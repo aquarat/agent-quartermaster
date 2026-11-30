@@ -184,7 +184,7 @@ func compareRepos(name, basehead string) ([]string, error) {
 		sides = strings.SplitN(basehead, "..", 2)
 	}
 	if len(sides) != 2 {
-		return nil, nil // a single commit-ish of this repository
+		sides = []string{basehead} // a single ref: the same rules
 	}
 	owner := name[:strings.IndexByte(name, '/')]
 	var out []string
@@ -243,6 +243,10 @@ func (c *call) newPull(name, route string) (Need, error) {
 		r, err := repoName(ho, hn)
 		if err != nil {
 			return Need{}, badReq("head_repo is not a repository name")
+		}
+		// A head OWNER:BRANCH must be in head_repo: another owner would name another fork.
+		if o, _, has := strings.Cut(head, ":"); has && !strings.EqualFold(o, r[:strings.IndexByte(r, '/')]) {
+			return Need{}, refused("head OWNER:BRANCH and head_repo name different owners")
 		}
 		repos = append(repos, r)
 	}
@@ -432,6 +436,10 @@ func (c *call) user() (Need, error) {
 // userCodespaces: the owner's codespaces are the user's; creating or starting one hands it the
 // Codespaces secrets (CapSecrets), and a new one is for a repository the grant must cover.
 func (c *call) userCodespaces(route string) (Need, error) {
+	if len(c.low) >= 3 && c.low[2] == "secrets" {
+		// The owner's Codespaces secrets, like a repository's.
+		return c.need(route, nil, ghaccess.CapUser, ghaccess.CapSecrets), nil
+	}
 	if len(c.low) >= 4 && (c.low[3] == "exports" || c.low[3] == "publish") {
 		// Exporting a codespace's changes, or publishing it as a repository.
 		return c.need(route, nil, ghaccess.CapUser, ghaccess.CapUserKeys), nil
@@ -542,6 +550,11 @@ func (c *call) search() (Need, error) {
 	}
 	kind := c.low[1]
 	route := "/search/" + kind
+	for k := range v {
+		if !searchParams[k] && !(kind == "labels" && k == "repository_id") {
+			return Need{}, badReq("search parameter " + k + " is not supported through aqmas (q, sort, order, per_page, page)")
+		}
+	}
 	repos, limited, canon, err := searchRepos(v.Get("q"))
 	if err != nil {
 		return Need{}, err
@@ -560,7 +573,7 @@ func (c *call) search() (Need, error) {
 		}
 		return withQuery(c.need(route, []string{name}))
 	}
-	if limited {
+	if limited && kind != "users" && kind != "topics" { // repo: does not limit those
 		return withQuery(c.need(route, repos))
 	}
 	if kind == "code" || kind == "commits" {
@@ -568,6 +581,8 @@ func (c *call) search() (Need, error) {
 	}
 	return withQuery(c.account(route))
 }
+
+var searchParams = map[string]bool{"q": true, "sort": true, "order": true, "per_page": true, "page": true}
 
 var searchQualifiers = map[string]bool{"repo": true, "org": true, "user": true, "owner": true, "is": true, "state": true,
 	"label": true, "author": true, "assignee": true, "mentions": true, "commenter": true, "involves": true, "in": true,
@@ -596,12 +611,13 @@ func searchRepos(q string) (repos []string, limited bool, canon string, err erro
 	}
 	widened := false
 	for _, t := range toks {
-		switch t {
-		case "AND", "OR", "NOT":
-			return nil, false, "", refused("search query: boolean operators are not supported through aqmas")
-		}
 		neg := strings.HasPrefix(t, "-")
 		body := strings.TrimPrefix(t, "-")
+		switch strings.ToLower(body) {
+		case "and", "or", "not":
+			// Operators in any case (the search may read them so); as words, quote them.
+			return nil, false, "", refused("search query: and, or and not are not supported through aqmas as bare words; quote them to search for the word")
+		}
 		if strings.HasPrefix(body, "\"") {
 			if !quotedPhrase(body) {
 				return nil, false, "", badReq("search query: a quoted phrase is one \"...\" token")

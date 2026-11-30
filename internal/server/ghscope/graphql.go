@@ -385,11 +385,19 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 			}
 			g.nodeSels = append(g.nodeSels, nodeSel{ids: ids, sel: f.SelectionSet})
 		case f.Name == "search":
-			q, _ := f.ArgumentMap(g.vars)["query"].(string)
+			sargs := f.ArgumentMap(g.vars)
+			q, _ := sargs["query"].(string)
 			repos, limited, _, err := searchRepos(q)
 			if err != nil {
 				g.fail(err.(*Refusal))
 				return
+			}
+			// Only these types are limited by repo: qualifiers as written; any other (users,
+			// semantic or hybrid issue search) is a search across GitHub.
+			switch typ, _ := sargs["type"].(string); typ {
+			case "ISSUE", "REPOSITORY", "DISCUSSION":
+			default:
+				limited = false
 			}
 			if limited {
 				g.repos = append(g.repos, repos...)
@@ -837,14 +845,16 @@ func newPullRequest(g *gqlWalk, args map[string]any) {
 	if !ok {
 		return
 	}
-	if hr, _ := in["headRepositoryId"].(string); hr != "" {
-		return // the head repository is resolved and must be granted
-	}
+	// The head's owner must own the head repository (headRepositoryId, resolved and granted
+	// like every ID) or, without one, the base repository: another owner names another fork.
 	repoID, _ := in["repositoryId"].(string)
+	if hr, _ := in["headRepositoryId"].(string); hr != "" {
+		repoID = hr
+	}
 	g.posts = append(g.posts, func(nodes map[string]Node) {
 		r := nodes[repoID].Repository
 		if r == "" || !strings.EqualFold(r[:strings.IndexByte(r, '/')], owner) {
-			g.fail(refused("createPullRequest: a headRefName OWNER:BRANCH of another owner names a fork aqmas cannot attribute; give headRepositoryId"))
+			g.fail(refused("createPullRequest: a headRefName OWNER:BRANCH whose owner does not own the head repository names a fork aqmas cannot attribute"))
 		}
 	})
 }

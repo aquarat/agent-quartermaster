@@ -237,7 +237,8 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 5. forwards to `https://{host}{path}?{query}` with `Authorization: token <PAT>` (API hosts) or
    `Authorization: Basic` of `<login>:<PAT>` (git on `github.com`), streaming the body; **never
    follows redirects** (decision `261130-163000-01` on tokenised download URLs). A GET or HEAD
-   with a body is refused. A query the decision parsed (search) is forwarded as rebuilt from what
+   whose length is not an explicit 0 is refused, and reads go upstream with no body; the agent
+   listener speaks HTTP/1.1 only (decision `261130-173000-01`). A query the decision parsed (search) is forwarded as rebuilt from what
    was parsed. A body the decision had to read (GraphQL, reviews, repository creation,
    forks, LFS batches, settings) is decoded strictly (exact key names, no duplicate key at any
    level, no unknown key where the shape is known, no `Content-Encoding`) and the **re-serialised**
@@ -286,11 +287,12 @@ level and capabilities; a call that maps to nothing is refused.
   `organization` or the owner's login, and `name` or the same name) is a repository the call
   touches, so the grant must name it; `POST generate` (from a template) → `create` with the new
   name. Sub-issue changes name the issue by a global ID aqmas cannot attribute and are refused
-  (use the GraphQL mutations with node IDs). **Fork network**: `compare/{base}...{head}` touches
-  the repository a side names as `OWNER:REPO:BRANCH`; a side `OWNER:BRANCH` of another owner
-  names a fork aqmas cannot attribute and is refused. `POST pulls` (body read): a `head`
-  `OWNER:BRANCH` of another owner needs `head_repo`, which the call then touches (`head_repo`
-  `NAME` is in the same owner, or the head's owner); a `base` with `:` is refused.
+  (use the GraphQL mutations with node IDs). **Fork network**: `compare/{base}...{head}` (and a
+  single ref, `compare/{ref}`) touches the repository a side names as `OWNER:REPO:BRANCH`; a
+  side `OWNER:BRANCH` of another owner names a fork aqmas cannot attribute and is refused.
+  `POST pulls` (body read): a `head` `OWNER:BRANCH` of another owner needs `head_repo`, which the
+  call then touches (`head_repo` `NAME` is in the head's owner), and the head's owner must own
+  `head_repo`; a `base` with `:` is refused.
   `POST merge-upstream` reads the fork's parent and is refused. Every sub-path of
   `/repositories/{id}/...` follows exactly these rules.
 * **Other REST**: `GET /user`, `/rate_limit`, `/meta`, `/octocat`, `/zen`, `/emojis`, `/versions`,
@@ -299,7 +301,8 @@ level and capabilities; a call that maps to nothing is refused.
   signing keys (`POST|DELETE /user/keys|gpg_keys|ssh_signing_keys`: an SSH key is git access to
   everything the owner reaches, and outlives the grant), `/user/migrations*` (repository
   exports), adding or removing an installation's repositories, and a codespace's `exports` and
-  `publish` → `user-keys`; reading keys, `/user/emails|blocks|social_accounts|interaction-limits`,
+  `publish` → `user-keys`; the owner's Codespaces secrets (`/user/codespaces/secrets*`, reads and
+  writes) → `user` and `secrets`; reading keys, `/user/emails|blocks|social_accounts|interaction-limits`,
   `PATCH /user` → `user`; `/user/codespaces` → `user`, and creating or starting one also
   `secrets` (a new one names its repository by `repository_id` or `pull_request.repository_id`,
   exactly one of them, which the call then touches);
@@ -312,13 +315,19 @@ level and capabilities; a call that maps to nothing is refused.
   tabs (other control and space characters, backslashes refused); a token is a term, one quoted
   phrase `"..."`, or an exact lower-case known qualifier (`repo:`, `is:`, `state:`, `label:`,
   `author:`, `in:`, `language:`, ...) with a bare or one quoted value, optionally negated; no
-  `AND`/`OR`/`NOT`, no parentheses. GitHub gets `q` rebuilt from the tokens and the parameters
-  re-encoded (`Need.Query`), not the caller's query string. A search whose `repo:` qualifiers
-  name only granted repositories, none negated, without `org:`, `user:` or `owner:`, needs
-  `read` on them; otherwise issue, repository, user and topic search need `account`, and **code
-  and commit search are refused** (they return repository content). Anything else is refused.
+  bare `and`/`or`/`not` in any case (quote them to search for the word), no parentheses. The
+  only parameters are `q`, `sort`, `order`, `per_page` and `page` (and `repository_id` for label
+  search); `advanced_search`, `search_type` and anything else are refused. GitHub gets `q`
+  rebuilt from the tokens and the parameters re-encoded (`Need.Query`), not the caller's query
+  string. An issue, repository, code or commit search whose `repo:` qualifiers name only granted
+  repositories, none negated, without `org:`, `user:` or `owner:`, needs `read` on them; user
+  and topic search need `account` whatever the qualifiers (`repo:` does not limit them);
+  otherwise issue and repository search need `account`, and **code and commit search are
+  refused** (they return repository content). Anything else is refused.
 * **`uploads.github.com/repos/{o}/{r}/releases/{id}/assets`** → `write`.
-* **Git smart HTTP on `github.com/{owner}/{repo}[.git]/...`**: `info/refs?service=git-upload-pack`
+* **Git smart HTTP on `github.com/{owner}/{repo}[.git]/...`** (the name resolved with
+  `Resolver.Canonical`, since GitHub serves an old name from the repository it moved to: the
+  call touches both names; a name that does not resolve is refused): `info/refs?service=git-upload-pack`
   and `git-upload-pack` → `read`; `git-receive-pack` → `write`. **LFS** batch: `download` →
   `read`, `upload` → `write`; locks → `write`. Other `github.com` paths (the website) are refused.
 * **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
@@ -332,8 +341,10 @@ level and capabilities; a call that maps to nothing is refused.
     the result of `repository(owner, name)` (resolved to the repository's current name with
     `Resolver.Canonical`, since GitHub answers an old name with the repository it moved to; the
     call touches both names), a node whose ID resolves to a repository, and the payload of a
-    mutation. Search results are always foreign (identity only): a search limited by `repo:`
-    qualifiers needs `read` on them, but the query string is GitHub's to interpret. From an own object,
+    mutation. Search results are always foreign (identity only): a search of type `ISSUE`,
+    `REPOSITORY` or `DISCUSSION` limited by `repo:` qualifiers needs `read` on them, any other
+    type (users, semantic or hybrid issue search) needs `account`, and the query string is
+    GitHub's to interpret. From an own object,
     only edges the schema keeps inside the same repository stay own (`Repository.issues`,
     `.pullRequests`, `.refs`, `.object`, `.labels`, `.milestones`, `.releases`, ...;
     `Issue.comments`, `.timelineItems`, `.labels`; `PullRequest.commits`, `.reviews`, `.files`,
@@ -377,7 +388,8 @@ level and capabilities; a call that maps to nothing is refused.
     repository (which the call then touches), or be an owner, a ProjectV2 node (`account`) or an
     organisation's ruleset (`org`); anything that resolves to neither, and an ID that is not a
     non-empty string, is refused. `createPullRequest` with `headRepositoryId` touches that
-    repository; a `headRefName` `OWNER:BRANCH` of another owner without it is refused, as is a
+    repository; a `headRefName` `OWNER:BRANCH` must name the owner of the head repository
+    (`headRepositoryId`, else the base repository) and is refused otherwise, as is a
     `baseRefName` with `:`. URL arguments
     (`subIssueUrl`, any `*Url` or `URI`) are refused except plain links (`homepageUrl`,
     `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). ID arguments inside a `node(...)`

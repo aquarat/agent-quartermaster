@@ -522,7 +522,8 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A GET or HEAD carries no body: GitHub would ignore one, or read it some other way.
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.ContentLength > 0 || len(r.TransferEncoding) > 0) {
+	// Over HTTP/2 a body of unknown length has ContentLength -1: only an explicit 0 is no body.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.ContentLength != 0 || len(r.TransferEncoding) > 0) {
 		ghFail(w, http.StatusBadRequest, "bad_request", "a GET or HEAD has no body", "")
 		return
 	}
@@ -653,8 +654,11 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	// A body the decision read is forwarded as the decision read it: the re-serialised JSON,
 	// never the caller's bytes (GitHub and Go could read those differently).
 	var upBody io.Reader = body
-	if need.Body != nil {
+	switch {
+	case need.Body != nil:
 		upBody = bytes.NewReader(need.Body)
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		upBody = http.NoBody // never a body upstream on a read, whatever the connection carried
 	}
 	query := r.URL.RawQuery
 	if need.Query != nil {
@@ -666,6 +670,9 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	up.ContentLength = r.ContentLength
+	if upBody == http.NoBody {
+		up.ContentLength = 0
+	}
 	for _, k := range ghForward {
 		if v := r.Header.Values(k); len(v) > 0 {
 			up.Header[k] = slices.Clone(v)

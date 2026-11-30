@@ -21,7 +21,13 @@ func (c *call) git() (Need, error) {
 	if err != nil {
 		return Need{}, err
 	}
-	repos := []string{name}
+	// GitHub serves an old name from the repository it moved to: both names are touched.
+	canon, err := c.res.Canonical(c.ctx, name)
+	canon = ghaccess.Normalise(canon)
+	if err != nil || !ghaccess.ValidName(canon) {
+		return Need{}, refused("repository " + name + " could not be resolved")
+	}
+	repos := []string{name, canon}
 	tail := strings.Join(l[2:], "/")
 	m := c.r.Method
 	mk := func(route, level string, write bool) Need {

@@ -267,9 +267,29 @@ func TestGitHubProxy(t *testing.T) {
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=Repo:acme/web", ""); resp.StatusCode/100 != 4 {
 		t.Fatalf("an upper-case qualifier: %d", resp.StatusCode)
 	}
-	// A GET carries no body.
+	// A GET carries no body, also over HTTP/2 where its length is unknown (ContentLength -1).
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web", `{"x":1}`); resp.StatusCode != 400 {
 		t.Fatalf("a GET with a body: %d", resp.StatusCode)
+	}
+	{
+		h2 := httptest.NewUnstartedServer(v.s.AgentHandler())
+		h2.TLS = v.s.PKI().TLSConfig()
+		h2.EnableHTTP2 = true
+		h2.StartTLS()
+		defer h2.Close()
+		tr := v.agent.Transport.(*http.Transport).Clone()
+		tr.ForceAttemptHTTP2 = true
+		c := &http.Client{Transport: tr}
+		pr, pw := io.Pipe()
+		go func() { pw.Write([]byte(`{"x":1}`)); pw.Close() }()
+		req, _ := http.NewRequest("GET", h2.URL+"/gh/api.github.com/repos/acme/web", pr)
+		req.Header.Set(api.HeaderGHGrant, grant)
+		resp, err := c.Do(req)
+		requireNoError(t, err)
+		resp.Body.Close()
+		if resp.ProtoMajor != 2 || resp.StatusCode != 400 {
+			t.Fatalf("a GET with a body over HTTP/%d: %d", resp.ProtoMajor, resp.StatusCode)
+		}
 	}
 	// A repeated query parameter is refused where a decision reads the query.
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=repo:acme/web&q=repo:acme/docs", ""); resp.StatusCode != 400 {
