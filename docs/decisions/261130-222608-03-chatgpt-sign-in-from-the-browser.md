@@ -1,3 +1,5 @@
+Superseded in part by `261130-225906-01-vetting-socket-activation-and-security-review.md` (the finish order: exchange, checks, save, then revoke the old sign-in; the sign-in address is pinned to OpenAI's)
+
 # The ChatGPT sign-in happens on the Shadow votes page
 
 - Date: 2026-11-30

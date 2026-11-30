@@ -1,3 +1,5 @@
+Superseded in part by `261130-225906-01-vetting-socket-activation-and-security-review.md` (a new sign-in revokes the one it replaces only after it is saved; an unsaved refresh is revoked too)
+
 # Fixes to the ChatGPT-plan vetter after its independent review
 
 - Date: 2026-11-30

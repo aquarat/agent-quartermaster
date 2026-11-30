@@ -1932,9 +1932,13 @@ socket = "/run/aqmas-vet/vet.sock"   # unset or "": vetting is not installed; no
 
 ```toml
 enabled = true                        # root's kill switch, re-read (by mtime) before every call
-socket = "/run/aqmas-vet/vet.sock"
-socket_group = ""                     # the socket is 0660 with this group; "" = the service's own
-                                      # (the broker's unit then gets SupplementaryGroups=aqmas-vet)
+socket = "/run/aqmas-vet/vet.sock"   # the broker's socket; under systemd socket activation
+                                      # (aqmas-vet.socket: root:aqmas 0660) systemd creates it
+operator_socket = "/run/aqmas-vet/operator.sock"   # the operator commands' socket
+                                      # (aqmas-vet-operator.socket: the service's user only);
+                                      # "" = the socket above
+# socket_group = ""                   # only when the service creates its sockets itself (no
+                                      # socket activation: tests, a start by hand)
 socket_users = ["aqmas"]              # peers (SO_PEERCRED) allowed besides the service's own user;
                                       # required for the broker (without it only the service's own
                                       # uid may connect); socket_uids = [...] takes numeric uids;
@@ -2008,9 +2012,12 @@ key and no credentials of `egress_proxy`.
 ## Socket (`/run/aqmas-vet/vet.sock`)
 
 HTTP/1.1 over a Unix stream socket, JSON bodies, errors `{"error","message"}`. The socket's
-permissions are the authentication; the broker is the only client (the `aqmasd vet` operator
-commands also use it). The broker's calls for inputs and labels have a 1 s deadline and are
-dropped on failure, never retried on a request's path.
+permissions are the authentication; the broker is the only client of this socket (root:aqmas
+0660, made by systemd's `aqmas-vet.socket`); the `aqmasd vet` operator commands use the same API
+on `operator_socket` (made by `aqmas-vet-operator.socket`, the service's user only). Every
+connection's peer uid (`SO_PEERCRED`) must be the broker's (`socket_users`) or the service's own.
+The broker's calls for inputs and labels have a 1 s deadline and are dropped on failure, never
+retried on a request's path.
 
 | Call | Body → answer |
 |---|---|
@@ -2028,7 +2035,7 @@ dropped on failure, never retried on a request's path.
 | `GET /v1/export?from&to&scope` | → `application/x-ndjson`, one `Record` per line |
 | `POST /v1/purge` | `PurgeRequest` → `PurgeResult` |
 | `POST /v1/chatgpt/start` | `{}` → `ChatGPTStart {attempt, authorize_url, expires_at}`: a ChatGPT sign-in of the OpenAI vetter (only when it runs with `auth = "chatgpt"`; else 409). Its PKCE verifier, state and nonce stay in the service; an attempt lives 15 minutes, at most four are open |
-| `POST /v1/chatgpt/finish` | `{attempt, callback}` (the address the browser was sent to) → `ChatGPTResult {signed_in, account, test, test_ok, revoked, note}`. `400 bad_callback` when the address is not this attempt's (the attempt stays open); `404 no_attempt` when it is unknown, used or expired; `409 sign_in_failed` with the reason otherwise (the attempt is spent). On success the sign-in it replaced was revoked, the token file written under its lock, and one test call made (not recorded) |
+| `POST /v1/chatgpt/finish` | `{attempt, callback}` (the address the browser was sent to) → `ChatGPTResult {signed_in, account, test, test_ok, revoked, note}`. `400 bad_callback` when the address is not this attempt's (the attempt stays open); `404 no_attempt` when it is unknown, used or expired; `409 sign_in_failed` with the reason otherwise (the attempt is spent; tokens OpenAI issued before the failure are revoked, the working sign-in stays). On success the token file is written under its lock, then the sign-in it replaced (and a renewal held only in memory) is revoked, and one test call made (not recorded) |
 | `POST /v1/chatgpt/signout` | `{}` → `ChatGPTResult` (`revoked`, or a `note` saying what failed): the tokens are removed (the client and host IDs kept) and revoked at OpenAI |
 
 **Agreement** (used by summary, cases and compare). A verdict *passes* when its risk is `low`.
@@ -2194,10 +2201,11 @@ aqmasd vet purge [-config …] (--scope ID | --before YYYY-MM-DD | --all)
 aqmasd vet health [-config …]                       # the running service's Health (JSON); exit 1 if it does not answer
 aqmasd vet chatgpt-login [-config …] [--no-test]    # auth = "chatgpt": sign in (interactive; the page does it too)
 aqmasd vet chatgpt-status [-config …]
-aqmasd vet chatgpt-logout [-config …]               # revoke at OpenAI, remove the tokens
+aqmasd vet chatgpt-logout [-config …] [--forget]    # revoke at OpenAI, remove the tokens (whatever
+                                                    # [openai] auth says); --forget deletes the file
 ```
 
-They talk to the running service through its socket. A replay sends stored input bytes
+They talk to the running service through its operator socket. A replay sends stored input bytes
 unchanged, obeys the current settings (an input whose scope is off, or a vetter its scope does
 not allow, is skipped and counted) and stops at `--max-cost` (and at a configured cap). On the
 ChatGPT plan calls cost 0, so a replay there is limited to 500 calls instead (inputs × prompts ×
@@ -2238,7 +2246,10 @@ that is not signed in is not called at all: no call is queued and no row is writ
   for a purge, `sign_in` (`ChatGPTResult`) for a sign-in or sign-out): the signed actions below.
   `callback` is the pasted address of a `sign-in` (only there); its SHA-256 must be the signed
   `callback_sha256`, else 400 and nothing reaches the vetting service.
-* `POST /api/ui/vetting/chatgpt/start` `{}` → `ChatGPTStart` (no tap: it changes nothing).
+* `POST /api/ui/vetting/chatgpt/start` `{}` → `ChatGPTStart` (no tap: it changes nothing). The
+  broker answers 409 unless `authorize_url` is `https://auth.openai.com/api/accounts/authorize?…`
+  (the page checks the same before opening it), and 409 without a connection to the vetting
+  service (so do the sign-in and sign-out decides).
 * Installing, changing and removing the vetting service are the Setup tasks `vetting-setup` and
   `vetting-remove` ([SETUP.md](SETUP.md)), shown on this page; `GET /api/ui/setup` carries the
   installed configuration (`vetting`). While `configured` is false the page shows only those.

@@ -37,8 +37,8 @@ as a pending card with the host's reason, and nothing runs until you tap.
 
 | Task | What it does | Your part | Reversible |
 |---|---|---|---|
-| **Set up LLM vetting** | Creates the `aqmas-vet` account, writes `/etc/aqmas-vet` (configuration from your settings, keys root-only), installs `aqmas-vet.service` and the broker's drop-in, sets `[vetting] socket`, restarts the broker and checks it reaches the vetting socket; if `PrivateUsers=yes` keeps the `aqmas-vet` group from opening it, switches to the broker's own group (after checking that exposes nothing) and checks again | Choose the vetters, models, efforts and prices; paste the API keys (stored keys are kept when left empty); tap **Run** | Run it again with other settings, or remove it. The broker's previous configuration is restored if it is unhealthy afterwards. |
-| **Remove LLM vetting** | Drops `[vetting] socket`, restarts the broker, signs the plan vetter out of ChatGPT, removes the unit, the drop-in, the configuration and the keys; deletes the recorded votes and the account unless you keep them | Keep the votes or not; tap **Run** | Set it up again (keys are entered again). |
+| **Set up LLM vetting** | Creates the `aqmas-vet` account (in no other group), writes `/etc/aqmas-vet` (configuration from your settings, keys root-only), installs `aqmas-vet.service` with its socket units (systemd makes the broker's socket root:aqmas 0660), sets `[vetting] socket`, restarts the broker and checks it reaches the socket; signs the OpenAI vetter out of ChatGPT when it switches to an API key | Choose the vetters, models, efforts and prices; paste the API keys (stored keys are kept when left empty); tap **Run** | Run it again with other settings, or remove it. The broker's previous configuration is restored if it is unhealthy afterwards. |
+| **Remove LLM vetting** | Drops `[vetting] socket`, restarts the broker, signs the plan vetter out of ChatGPT and deletes the sign-in, removes the units, the configuration and the keys; deletes the recorded votes and the account unless you keep them. Offered while anything is left: run again it finishes an interrupted removal or deletes votes kept earlier | Keep the votes or not; tap **Run** | Set it up again (keys are entered again). |
 
 Both restart the broker. The OpenAI vetter's ChatGPT sign-in is not a Setup task: it is made on
 the same page, in the vetting service (one passkey tap to finish, one to sign out).
@@ -177,10 +177,12 @@ Rebuild it instead.
 For LLM vetting the runner creates and deletes the `aqmas-vet` account, writes and deletes
 `/etc/aqmas-vet` (a configuration generated from the signed settings and proved by loading it
 with the vetting service's own loader; the keys root 0600), installs and removes
-`aqmas-vet.service` and the broker's drop-in, runs `aqmasd vet health` and `aqmasd vet
-chatgpt-logout` as `aqmas-vet` (fixed arguments), and edits `[vetting]` in `config.toml`. It
-learns whether the broker reaches the socket only from the broker's own record (setup-facts), and
-puts `aqmas-vet` in the broker's group only after checking which files that group can read.
+`aqmas-vet.service` and its socket units `aqmas-vet.socket` (root:aqmas 0660, made by systemd)
+and `aqmas-vet-operator.socket`, runs `aqmasd vet health` and `aqmasd vet chatgpt-logout
+--forget` as `aqmas-vet` (fixed arguments), and edits `[vetting]` in `config.toml`. It never puts
+an account in another account's group; it takes `aqmas-vet` out of the broker's group and removes
+the broker drop-in an earlier version installed. It learns whether the broker reaches the socket
+only from the broker's own record (setup-facts), and only to verify.
 
 For the bastion and routine tasks the runner additionally creates and deletes the
 `aqmas-inspect` account, runs the embedded host-trust installer against this machine's sshd,
@@ -261,7 +263,8 @@ All under a signed-in session. `GET` works in every mode, with every bucket clos
   `{mode, runner_installed, runner_version, secrets_key, deploy_key, passkeys[], current?, refused?, tasks[], update_sources, vetting?}`.
   `vetting` is the installed LLM vetting configuration as the runner last read it, without keys:
   `{installed, params (the task's parameters, key flags false), keys:{anthropic, openai, local:
-  stored or not}, variant ("aqmas-vet-group" or "broker-group"), problem?}`. Tasks carry `group`:
+  stored or not}, leftovers (not installed, but files of an earlier installation remain), problem?}`.
+  Tasks carry `group`:
   `""` the Setup queue, `bastion` and `routine` Settings → Bastion access, `vetting` Settings →
   Shadow votes.
   `mode` is `serve`, `cutover`, `seal-setup` or `bucket-migrate`. Each task is its fixed description (`id`,

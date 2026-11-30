@@ -1,3 +1,5 @@
+Superseded in part by `261130-225906-01-vetting-socket-activation-and-security-review.md` (socket activation replaces both variants and the fallback into the broker's group; the reach check only verifies; removal is re-runnable)
+
 # LLM vetting is set up, changed and removed from the web UI
 
 - Date: 2026-11-30

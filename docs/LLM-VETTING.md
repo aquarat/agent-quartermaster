@@ -41,47 +41,49 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
 | On the local model's inference host | The same if agents can work there; and the broker would ship metadata off the bastion for every vote. **No** for the service; that host only answers the local vetter's model calls. |
 | **On the bastion, its own user** | The bastion runs almost nothing and agents do not work there. The cost is one more small service with egress. A compromise of the `aqmas-vet` user (not of the broker) can read the metadata it sends to providers anyway, spend the keys and forge or suppress votes; in Phase 1 that distorts data and nothing else. For a later fast path the vetter is inside the broker's trust boundary already (root on the bastion is game over), so its placement need not change. **Built.** |
 
-* The socket `/run/aqmas-vet/vet.sock` is created by the service, mode 0660, with the service's
-  own group `aqmas-vet`; the broker's unit gets `SupplementaryGroups=aqmas-vet` (a drop-in), so the
-  broker can connect while `aqmas-vet` stays in no group that can read `/var/lib/aqmas`,
-  `/etc/aqmas` or the CA material. On top of the file mode, every connection's peer credentials
-  (`SO_PEERCRED`) must be the broker's user or the service's own (for the operator commands);
-  anything else is closed. The service refuses to run as root.
+* **The sockets come from systemd** (socket activation; decision
+  [`261130-225906-01`](decisions/261130-225906-01-vetting-socket-activation-and-security-review.md)).
+  `aqmas-vet.socket` makes `/run/aqmas-vet/vet.sock` owned by root with the **broker's own group**
+  `aqmas`, mode 0660; `aqmas-vet-operator.socket` makes `/run/aqmas-vet/operator.sock`, the
+  service's user only, for the `aqmasd vet` operator commands. `aqmas-vet.service` takes both
+  over from systemd (`Sockets=`, `LISTEN_FDS`). Why this way: `aqmasd.service` runs with
+  `PrivateUsers=yes`, and systemd.exec(5) says that under it only root and the unit's own user and
+  group map to themselves while resources of any other group "appear owned by the nobody user and
+  group"; it does not say whether a `SupplementaryGroups=` group such as `aqmas-vet` would still
+  open a socket (freedesktop.org systemd.exec man page, `PrivateUsers=` and
+  `SupplementaryGroups=`, read 2026-11-30). A socket of the broker's own group needs no such
+  answer, and because systemd (root) creates it, neither account joins the other's group: the
+  broker gets no drop-in, and `aqmas-vet` cannot change the socket's owner or mode. An earlier
+  design put `aqmas-vet` in the broker's group when the first way failed; that exposed the
+  broker's group-readable secrets and its maintenance spool to an internet-facing service and was
+  dropped. On top of the mode, every connection's peer credentials (`SO_PEERCRED`) must be the
+  broker's user or the service's own (for the operator commands); anything else is closed. The
+  service refuses to run as root. Keep `aqmas-vet.service` without `PrivateUsers=`: inside one,
+  the broker's uid would appear as `nobody` to `SO_PEERCRED` and every connection would be
+  refused.
 * **Set up from the page.** Settings → Shadow votes → **Set up LLM vetting** is a Setup task of the
   maintenance runner ([SETUP.md](SETUP.md); decision
   [`261130-222608-02`](decisions/261130-222608-02-vetting-setup-from-the-web-ui.md)): it creates
-  the account, writes `/etc/aqmas-vet` (configuration generated from the settings you sign, keys
-  sealed to the runner in your browser), installs the unit and the broker's drop-in, sets
-  `[vetting] socket`, restarts the broker, and **checks that the broker really reaches the
-  socket**, from the broker's own record of its first try. **Remove LLM vetting** undoes it.
-  Running the task again changes the settings; it owns the configuration file and the unit.
-* **The socket group under `PrivateUsers=yes`.** `aqmasd.service` runs with `PrivateUsers=yes`.
-  systemd.exec(5) says that under it only root and the unit's own user and group map to
-  themselves, and that resources of any other group "appear owned by the nobody user and group"
-  inside the unit; it does not say whether a `SupplementaryGroups=` group such as `aqmas-vet`
-  still grants access to such a file, so this could not be settled from the documentation
-  (freedesktop.org systemd.exec man page, `PrivateUsers=` and `SupplementaryGroups=`, read
-  2026-11-30). The setup task settles it on the machine: if the broker records that the socket
-  refused it (`permission`), the task switches to the fallback by itself and checks again: the
-  broker's own group, which `PrivateUsers=yes` maps to itself (`socket_group = "aqmas"` in
-  `/etc/aqmas-vet/config.toml`, `SupplementaryGroups=aqmas` on `aqmas-vet.service`, which has
-  no `PrivateUsers=`, and no broker drop-in). That puts `aqmas-vet` in the `aqmas` group, so the
-  task first checks that nothing under `/etc/aqmas` or the data directory (the CA files included)
-  is readable or writable by that group and not by everyone, apart from the configuration (unless
-  it still holds the ntfy topic URL), the bastion allowlist and the forge host keys; otherwise it
-  stops and names the files. The task's result and the runner's status say which variant is in
-  use. Keep `aqmas-vet.service` without `PrivateUsers=`: inside one, the broker's uid would
-  appear as `nobody` to `SO_PEERCRED` and every connection would be refused.
-* **By hand** (the fallback when the page cannot be used): create the `aqmas-vet` system account,
-  `/etc/aqmas-vet` root:aqmas-vet 0750 with `config.toml` 0640 (API.md, "Vetting service
-  configuration"; `socket_users = ["aqmas"]`) and the key files root 0600, install
+  the account (in no group but its own), writes `/etc/aqmas-vet` (configuration generated from the
+  settings you sign, keys sealed to the runner in your browser), installs the service and its two
+  socket units, sets `[vetting] socket`, restarts the broker, and **checks that the broker really
+  reaches the socket**, from the broker's own record (a first failed try is tolerated; the broker
+  tries again every minute). If it does not, the task fails and says what the broker recorded; it
+  changes nothing in response. An installation of the earlier design (a broker drop-in,
+  `aqmas-vet` in the broker's group) is converged. **Remove LLM vetting** undoes it, and run again
+  finishes an interrupted removal or deletes votes kept earlier. Running the setup again changes
+  the settings; it owns the configuration file and the units.
+* **By hand** (the fallback when the page cannot be used): create the `aqmas-vet` system account
+  (`useradd --system --user-group`, no other group), `/etc/aqmas-vet` root:aqmas-vet 0750 with
+  `config.toml` 0640 (API.md, "Vetting service configuration"; `socket_users = ["aqmas"]`,
+  `operator_socket = "/run/aqmas-vet/operator.sock"`) and the key files root 0600; install
   [`deploy/bastion/aqmas-vet.service`](../deploy/bastion/aqmas-vet.service) with one
-  `LoadCredential=` line per key in use, the drop-in
-  `/etc/systemd/system/aqmasd.service.d/50-aqmas-vetting.conf` (`[Service]`
-  `SupplementaryGroups=aqmas-vet`), `[vetting] socket = "/run/aqmas-vet/vet.sock"` in
-  `/etc/aqmas/config.toml`; `systemctl daemon-reload`, `enable --now aqmas-vet`, `restart
-  aqmasd`; then check that Settings → Shadow votes shows the service as reachable and `journalctl
-  -u aqmasd` shows no "vetting: input not delivered", and use the fallback above if not.
+  `LoadCredential=` line per key in use, and the socket units
+  [`aqmas-vet.socket`](../deploy/bastion/aqmas-vet.socket) and
+  [`aqmas-vet-operator.socket`](../deploy/bastion/aqmas-vet-operator.socket); set `[vetting]
+  socket = "/run/aqmas-vet/vet.sock"` in `/etc/aqmas/config.toml`; `systemctl daemon-reload`,
+  `enable --now aqmas-vet.socket aqmas-vet-operator.socket aqmas-vet.service`, `restart aqmasd`;
+  then check that Settings → Shadow votes shows the service as reachable.
 * **Egress**: only the two provider API hosts and the local inference host. Cloud calls go through
   the configured `egress_proxy` (or directly); the service never takes a proxy from its
   environment, so a stray `HTTPS_PROXY` cannot redirect provider traffic.
@@ -130,8 +132,13 @@ no two programs can share one), kept in `/var/lib/aqmas-vet/chatgpt.json` (0600,
 state directory: the service rewrites it on every refresh, so it cannot be a root-owned
 `LoadCredential=` file). With `auth = "chatgpt"` the `[openai]` section has no `key` and the unit
 loads no `openai.key` (the setup task writes both that way), and `base_url` must be
-`https://api.openai.com`. A new sign-in revokes the one it replaces; a sign-out keeps only the
-client and host IDs, so the next sign-in reuses the same client. The service renews the access
+`https://api.openai.com`. A new sign-in is saved first and then revokes the one it replaces (a
+sign-in that fails after OpenAI issued tokens revokes those instead, and the working one stays);
+a sign-out keeps only the client and host IDs, so the next sign-in reuses the same client. Either
+also revokes a renewal the service holds only in memory. The sign-in address the page opens must
+be `https://auth.openai.com/api/accounts/authorize`; the broker and the page refuse any other.
+Switching the OpenAI vetter to an API key, or removing vetting, signs it out and deletes the
+sign-in file. The service renews the access
 token itself (before a call's deadline starts, never cut by it); a renewed sign-in that cannot be
 saved is kept in memory and saved at the next call. When the sign-in expires or is revoked, the
 first calls are recorded with that error, the health and the page say "not signed in", and the
