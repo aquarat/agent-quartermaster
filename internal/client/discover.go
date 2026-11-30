@@ -131,7 +131,46 @@ func (e *Env) Targets(ctx context.Context, asJSON bool) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", sanitize(t.Name), sanitize(t.Address), t.Port, strings.Join(users, ","), approval, sanitize(t.Use))
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	for _, t := range cat.Targets {
+		for _, x := range t.ExecTemplates {
+			when := "no tap"
+			if x.Approval != "auto" {
+				when = "a tap"
+			}
+			var ps []string
+			for _, p := range x.Params {
+				switch p.Type {
+				case "enum":
+					ps = append(ps, p.Name+" one of "+strings.Join(p.Values, "|"))
+				case "int":
+					ps = append(ps, fmt.Sprintf("%s %d..%d", p.Name, derefInt(p.Min), derefInt(p.Max)))
+				case "path":
+					ps = append(ps, p.Name+" a path under "+strings.Join(p.Prefixes, " or "))
+				default:
+					ps = append(ps, p.Name+" a "+p.Type)
+				}
+			}
+			line := fmt.Sprintf("template %s on %s (%s; users %s): %s", x.Name, t.Name, when, strings.Join(x.Users, ","), strings.Join(x.Argv, " "))
+			if len(ps) > 0 {
+				line += "   [" + strings.Join(ps, "; ") + "]"
+			}
+			if x.Cwd != "" {
+				line += "   (cwd " + x.Cwd + ")"
+			}
+			fmt.Fprintln(e.Stdout, sanitize(line))
+		}
+	}
+	return nil
+}
+
+func derefInt(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 // GuideCommand is one entry of `aqmas guide --json`.
@@ -166,6 +205,7 @@ func GuideJSON() GuideSummary {
 			{"ls", "aqmas ls [--json]", "credential sets this host may ask for: path, kind, key names (never values); empty when the owner has listing off", "none"},
 			{"targets", "aqmas targets [--json]", "SSH targets this host may use: name, address, port, users", "none"},
 			{"list", "aqmas list [--json]", "this host's active grants", "none"},
+			{"exec", "aqmas exec [USER@]HOST --why TEXT [--cwd DIR] [--env NAME=VALUE] [--stdin FILE|-] -- COMMAND ARGS...", "run exactly one command on an SSH target, once, without a shell; the owner approves the command itself, or a command template does", "sometimes"},
 			{"ssh", "aqmas ssh [USER@]HOST --why TEXT [--ttl 30m] [-- COMMAND...]", "log in or run one command with a short-lived certificate (cached while valid)", "sometimes"},
 			{"mosh", "aqmas mosh [USER@]HOST --why TEXT", "mosh with the same certificate", "sometimes"},
 			{"cert", "aqmas cert [USER@]HOST --why TEXT", "only fetch the certificate and print its paths (rsync, scp)", "sometimes"},

@@ -130,12 +130,12 @@ type SSHGrant struct {
 }
 
 type Grant struct {
-	Indefinite bool      `json:"indefinite,omitempty"`
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	NotBefore  time.Time `json:"not_before"`
-	NotAfter   time.Time `json:"not_after"`
-	SSH        *SSHGrant `json:"ssh,omitempty"`
+	Indefinite bool       `json:"indefinite,omitempty"`
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	NotBefore  time.Time  `json:"not_before"`
+	NotAfter   time.Time  `json:"not_after"`
+	SSH        *SSHGrant  `json:"ssh,omitempty"`
 	Exec       *ExecGrant `json:"exec,omitempty"` // kind "exec"
 	// Cloudflare is set for kind "cloudflare" (milestone 2).
 	Cloudflare *CloudflareGrant `json:"cloudflare,omitempty"`

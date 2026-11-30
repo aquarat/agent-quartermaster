@@ -87,7 +87,7 @@ CREATE VIEW personal_requests AS
  SELECT r.id AS request_id,p.* FROM requests r JOIN request_bindings b ON b.request_id=r.id
  JOIN personal_resources p ON p.host_id=r.host_id AND p.set_id=b.set_id AND p.set_revision=b.set_revision
  AND p.policy_revision=b.policy_revision AND p.service_revision=b.service_revision AND p.generation=b.generation
- WHERE (p.kind='ssh-ca' AND r.kind='ssh' AND p.alias=r.target_host)
+ WHERE (p.kind='ssh-ca' AND r.kind IN ('ssh','exec') AND p.alias=r.target_host)
  OR (r.kind='cloudflare' AND ((p.kind='cloudflare-proxy' AND r.mode='proxy') OR (p.kind='cloudflare-mint' AND r.mode='token')));
 CREATE TRIGGER host_remove_admissions AFTER UPDATE OF revoked_at ON hosts WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
 BEGIN

@@ -437,7 +437,7 @@ func TestMCPServer(t *testing.T) {
 		if tool.Description == "" || tool.InputSchema.Type != "object" || tool.InputSchema.Properties == nil || tool.InputSchema.Required == nil {
 			t.Errorf("tool %s: incomplete definition", tool.Name)
 		}
-		needsOwner := tool.Name == "aqmas_run" || tool.Name == "aqmas_sign" || tool.Name == "aqmas_ssh_exec" || tool.Name == "aqmas_with_ssh_key" || tool.Name == "aqmas_store_env"
+		needsOwner := tool.Name == "aqmas_run" || tool.Name == "aqmas_sign" || tool.Name == "aqmas_exec" || tool.Name == "aqmas_with_ssh_key" || tool.Name == "aqmas_store_env"
 		if needsOwner != strings.Contains(tool.Description, "locks until the owner approves") {
 			t.Errorf("tool %s: blocking is not stated where it applies: %s", tool.Name, tool.Description)
 		}
@@ -448,7 +448,7 @@ func TestMCPServer(t *testing.T) {
 			t.Errorf("a tool that returns values: %s", tool.Name)
 		}
 	}
-	for _, want := range []string{"aqmas_guide", "aqmas_status", "aqmas_list_credentials", "aqmas_list_targets", "aqmas_run", "aqmas_sign", "aqmas_ssh_exec", "aqmas_with_ssh_key", "aqmas_store_env"} {
+	for _, want := range []string{"aqmas_guide", "aqmas_status", "aqmas_list_credentials", "aqmas_list_targets", "aqmas_run", "aqmas_sign", "aqmas_exec", "aqmas_with_ssh_key", "aqmas_store_env"} {
 		if !seen[want] {
 			t.Errorf("tools/list lacks %s", want)
 		}

@@ -105,8 +105,10 @@ func (s *Store) migrate(ctx context.Context) error {
 			if _, err := s.db.ExecContext(ctx, orgFlagsDDL); err != nil {
 				return err
 			}
-			_, err := s.db.ExecContext(ctx, execDDL)
-			return err
+			if _, err := s.db.ExecContext(ctx, execDDL); err != nil {
+				return err
+			}
+			return upgradeRequestsView(ctx, s.db)
 		}
 		return fmt.Errorf("store: database schema version %d is newer than this binary (%d)", ver, len(migrations))
 	}

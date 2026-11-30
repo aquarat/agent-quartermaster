@@ -43,6 +43,14 @@ Usage:
   aqmas ssh [USER@]HOST [--ttl 30m] [--why "..."] [--fresh] [-- COMMAND...]
       Log in with a short-lived certificate (cached and reused while >= 2 min valid).
       --why is required when stdin is not a terminal.
+  aqmas exec [USER@]TARGET [--user U] --why "..." [--cwd DIR] [--env NAME=VALUE]... [--stdin FILE|-] -- COMMAND ARGS...
+      Run exactly this command on the target, once: the owner approves the command itself
+      (or a command template the owner made does), the certificate can run nothing else
+      and lives one minute, and the target's own aqmas runs the words without a shell.
+      --stdin sends up to 64 KiB the owner sees on the card; otherwise stdin is empty.
+      --check prints the flags, tier and any matching template, and asks nothing.
+      Exit status: the command's (127: not found on the target, 126: refused there).
+  aqmas exec-helper ...       (on a target: the forced command of exec certificates)
   aqmas mosh [USER@]HOST[:PORT] [--ttl 30m] [--why "..."] [-- MOSH-OPTIONS...]
       Open mosh with the same certificate and host-key policy as ssh.
   aqmas cert [USER@]HOST [--ttl 30m] [--why "..."] [--fresh] [--quiet]
@@ -122,6 +130,16 @@ func run(args []string) int {
 		return client.ExitUsage
 	}
 	helpCommand = args[0]
+	if args[0] == "exec-helper" {
+		// The forced command of an exec certificate on a target: no configuration, no
+		// enrolment, no update notice, nothing on stdout but the command's own output.
+		h, err := client.DefaultExecHelperEnv()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "aqmas exec-helper: %v\n", err)
+			return 126
+		}
+		return client.ExecHelper(args[1:], h)
+	}
 	if !ownHelp[args[0]] && wantsHelp(args[1:]) {
 		if text, ok := commandUsage(args[0]); ok {
 			fmt.Print(text)
@@ -444,6 +462,45 @@ func run(args []string) int {
 		stop()
 		err = syscall.Exec(sshPath, argv, os.Environ())
 		return fail(fmt.Errorf("exec %s: %w", sshPath, err))
+	case "exec":
+		f, err := parseFlags(rest, map[string]bool{"why": true, "user": true, "cwd": true, "env": true, "stdin": true, "check": false})
+		if err != nil {
+			return fail(err)
+		}
+		if len(f.pos) != 1 || len(f.cmd) == 0 {
+			return fail(&client.UsageError{Msg: "usage: aqmas exec [USER@]TARGET [--user U] --why \"...\" [--cwd DIR] [--env NAME=VALUE]... [--stdin FILE|-] -- COMMAND ARGS..."})
+		}
+		target, err := client.ParseTarget(f.pos[0], env.User)
+		if err != nil {
+			return fail(err)
+		}
+		if u := f.str["user"]; u != "" {
+			if strings.Contains(f.pos[0], "@") && u != target.User {
+				return fail(&client.UsageError{Msg: "give the login user once: USER@TARGET or --user"})
+			}
+			target.User = u
+		}
+		o := client.ExecOptions{Target: target, Why: f.str["why"], Argv: f.cmd, Cwd: f.str["cwd"], Env: f.multi["env"]}
+		if name, given := f.str["stdin"]; given {
+			if o.Stdin, err = client.ReadExecStdin(name, os.Stdin); err != nil {
+				return fail(err)
+			}
+		}
+		if f.bool["check"] {
+			return fail(env.ExecCheck(ctx, o))
+		}
+		run, err := env.PrepareExec(ctx, o)
+		if err != nil {
+			return fail(err)
+		}
+		// Signals stay caught here: a Ctrl-C reaches ssh through the terminal, and this
+		// process lives on to remove the key and certificate.
+		defer run.Close()
+		code, err := env.RunExec(run)
+		if err != nil {
+			return fail(err)
+		}
+		return code
 	case "bastion":
 		if len(rest) == 0 {
 			return fail(env.BastionShow(ctx))
@@ -690,16 +747,17 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 }
 
 type flags struct {
-	str  map[string]string
-	bool map[string]bool
-	pos  []string
-	cmd  []string // after "--"; nil if no "--"
+	str   map[string]string
+	multi map[string][]string // every value of a repeated flag, in order
+	bool  map[string]bool
+	pos   []string
+	cmd   []string // after "--"; nil if no "--"
 }
 
 // parseFlags accepts --name VALUE, --name=VALUE and boolean --flag anywhere before "--";
 // spec maps flag name to whether it takes a value.
 func parseFlags(args []string, spec map[string]bool) (*flags, error) {
-	f := &flags{str: map[string]string{}, bool: map[string]bool{}}
+	f := &flags{str: map[string]string{}, multi: map[string][]string{}, bool: map[string]bool{}}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -730,6 +788,7 @@ func parseFlags(args []string, spec map[string]bool) (*flags, error) {
 			val = args[i]
 		}
 		f.str[name] = val
+		f.multi[name] = append(f.multi[name], val)
 	}
 	return f, nil
 }

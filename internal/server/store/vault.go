@@ -617,8 +617,8 @@ func (q *Q) SetHistory(ctx context.Context, set, path string, n int) ([]api.Audi
 // HostSet is one row of the host's own catalogue (GET /v2/catalogue).
 type HostSet struct {
 	OrgID, OrgSlug, OrgTitle, ServiceSlug, ServiceTitle, Provider string
-	SetID, SetSlug, SetTitle, Kind                         string
-	Revision                                               int
+	SetID, SetSlug, SetTitle, Kind                                string
+	Revision                                                      int
 }
 
 // HostSets lists the sets of every organisation that admits the host AND lets

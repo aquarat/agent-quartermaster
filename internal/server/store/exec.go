@@ -40,6 +40,40 @@ CREATE TABLE IF NOT EXISTS exec_templates(
 
 func noTable(err error) bool { return err != nil && strings.Contains(err.Error(), "no such table") }
 
+// personalRequestsView binds exec requests to their target's ssh-ca set like SSH requests. A
+// store cut over by an earlier binary has the view without "exec"; upgradeRequestsView
+// replaces it (an earlier binary reads the new view as before: it never writes exec rows).
+const personalRequestsView = `CREATE VIEW personal_requests AS
+ SELECT r.id AS request_id,p.* FROM requests r JOIN request_bindings b ON b.request_id=r.id
+ JOIN personal_resources p ON p.host_id=r.host_id AND p.set_id=b.set_id AND p.set_revision=b.set_revision
+ AND p.policy_revision=b.policy_revision AND p.service_revision=b.service_revision AND p.generation=b.generation
+ WHERE (p.kind='ssh-ca' AND r.kind IN ('ssh','exec') AND p.alias=r.target_host)
+ OR (r.kind='cloudflare' AND ((p.kind='cloudflare-proxy' AND r.mode='proxy') OR (p.kind='cloudflare-mint' AND r.mode='token')))`
+
+func upgradeRequestsView(ctx context.Context, db *sql.DB) error {
+	var text string
+	err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='view' AND name='personal_requests'`).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && strings.Contains(text, "'exec'") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP VIEW personal_requests`); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, personalRequestsView); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // EnsureExecTables creates the exec tables (idempotent).
 func (q *Q) EnsureExecTables(ctx context.Context) error {
 	_, err := q.q.ExecContext(ctx, execDDL)

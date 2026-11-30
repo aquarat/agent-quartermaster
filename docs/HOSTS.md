@@ -62,6 +62,23 @@ so a certificate copied off the requesting host is useless elsewhere.
 Rollout order: one canary host, verify cert login + plain key login + `sshd -t`, then the rest.
 Keep a second root session open while changing sshd on a host.
 
+## Targets that run `aqmas exec`
+
+A target runs bound commands ([EXEC.md](EXEC.md)) when, besides the above, the login user has
+the aqmas CLI (the Help page's install puts it in `~/.local/bin/aqmas`; enrolling the target is
+not needed) and aqmasd's `[[targets]]` entry names it:
+
+```toml
+exec_helper    = ".local/bin/aqmas"            # relative to the login user's home, or absolute
+exec_ca_file   = "/etc/ssh/aqmas_user_ca.pub"  # optional; the default, which this installer writes
+exec_state_dir = ".local/state/aqmas/exec"     # optional; the helper's replay cache
+```
+
+The certificate's forced command starts that binary as `aqmas exec-helper`, which checks a
+ticket signed by the same SSH CA, runs the command once and without a shell. Keep
+`ForceCommand` out of `sshd_config` for the login user and options off the principals line;
+either would change or break the forced command. A target without `exec_helper` refuses exec.
+
 ## Forgejo (built-in SSH server on :2222)
 
 Details and the source reading behind them: `deploy/hosts/forgejo-ca.md`. In short:
