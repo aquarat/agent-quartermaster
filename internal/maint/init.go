@@ -167,6 +167,8 @@ func Init(ctx context.Context, l Layout, repin bool, sources *Sources, out io.Wr
 // serving; otherwise the journal stays and the runner is started again.
 func (r *Runner) recover(ctx context.Context, j journal) (string, error) {
 	switch j.Task {
+	case TaskVetting, TaskVettingRemove:
+		return r.recoverVetting(ctx)
 	case TaskCutover, TaskSeal, TaskBuckets, TaskUpdates:
 	default:
 		// Nothing this release knows how to finish: do not touch the broker.

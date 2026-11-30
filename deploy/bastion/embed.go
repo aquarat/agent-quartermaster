@@ -15,3 +15,9 @@ var MaintUnit []byte
 
 //go:embed aqmas-maint.path
 var MaintPath []byte
+
+// VetUnit is the LLM vetting service's unit; "Set up LLM vetting" installs it with the
+// credential lines (and, if needed, the group) the chosen settings call for.
+//
+//go:embed aqmas-vet.service
+var VetUnit []byte

@@ -446,6 +446,10 @@ func blank(task string) (any, error) {
 		return DiskUsageParams{}, nil
 	case TaskJournalVacuum:
 		return JournalVacuumParams{}, nil
+	case TaskVetting:
+		return VettingParams{}, nil
+	case TaskVettingRemove:
+		return VettingRemoveParams{}, nil
 	}
 	return nil, errors.New("unknown setup task")
 }
@@ -494,6 +498,12 @@ func Decode(task string, raw []byte) (any, error) {
 		err, v = strict(&p), p
 	case TaskJournalVacuum:
 		var p JournalVacuumParams
+		err, v = strict(&p), p
+	case TaskVetting:
+		var p VettingParams
+		err, v = strict(&p), p
+	case TaskVettingRemove:
+		var p VettingRemoveParams
 		err, v = strict(&p), p
 	default:
 		return nil, errors.New("unknown setup task")
@@ -572,6 +582,8 @@ func SecretNames(task string, params any) []string {
 		if p.SecondToken {
 			out = append(out, "second_token")
 		}
+	case VettingParams:
+		out = vettingSecretNames(p)
 	}
 	return out
 }
@@ -582,6 +594,8 @@ func validSecret(name, value string) bool {
 		u, err := url.Parse(value)
 		return topicRE.MatchString(value) && err == nil && u.User == nil
 	case "ntfy_token", "github_token", "second_token":
+		return tokenRE.MatchString(value)
+	case "anthropic_key", "openai_key", "local_key":
 		return tokenRE.MatchString(value)
 	}
 	return false

@@ -1,0 +1,491 @@
+package maint
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/vet"
+)
+
+const (
+	keyAnthropic = "sk-ant-SENTINELvetKEY0123456789"
+	keyOpenAI    = "sk-proj-SENTINELvetKEY0123456789"
+	keyLocal     = "local-SENTINELvetKEY0123456789"
+	testPin      = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+// vetLab plays the machine for the vetting tasks: the account tools, systemctl and runuser
+// (sys), and a broker that records, at every start, whether it reached the vetting socket the
+// way the real one does (in the facts setup-facts prints). It reaches it through the drop-in,
+// unless "privateusers-blocks" exists, or through a socket of the broker's own group.
+type vetLab struct{ *lab }
+
+const vetSysScript = `#!/bin/bash
+d='DIR'
+echo "$*" >> "$d/sys.log"
+name=$1; shift
+case $name in
+getent) [[ $2 == aqmas-vet && -e $d/vet-user ]] || exit 2; cat "$d/vet-user" ;;
+useradd) echo "aqmas-vet:x:$(cat "$d/vet-uid" 2>/dev/null || echo 981):981::/:/usr/sbin/nologin" > "$d/vet-user" ;;
+userdel) rm -f "$d/vet-user" ;;
+id) cat "$d/vet-groups" 2>/dev/null || echo "aqmas-vet" ;;
+systemctl) [[ $1 == restart && -e $d/vet-fails ]] && exit 1; exit 0 ;;
+runuser) [[ " $* " == *" chatgpt-logout "* ]] && { echo logout >> "$d/vet-logout"; exit 0; }
+  [[ -e $d/vet-unhealthy ]] && exit 1
+  echo '{}' ;;
+esac
+exit 0
+`
+
+const vetHook = `#!/bin/sh
+d='DIR'
+echo "$*" >> "$d/hook.log"
+case $1 in
+stop) rm -f "$d/active" ;;
+start) [ -e "$d/refuse-always" ] && exit 1
+  [ -e "$d/refuse-once-$2" ] && { rm "$d/refuse-once-$2"; exit 1; }
+  echo "$2" > "$d/active"
+  if [ "$2" = serve ]; then
+    rm -f "$d/vetsock.json"
+    if grep -q '^\[vetting\]' "$d/etc/config.toml"; then
+      state=permission
+      if [ -e "$d/systemd/aqmasd.service.d/50-aqmas-vetting.conf" ]; then
+        [ -e "$d/privateusers-blocks" ] || state=ok
+      elif grep -q '^socket_group = "aqmas"' "$d/sysroot/etc/aqmas-vet/config.toml" 2>/dev/null; then
+        state=ok
+      fi
+      printf '{"state":"%s","at":"%s","detail":"connect: %s"}' "$state" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$state" > "$d/vetsock.json"
+    fi
+  fi ;;
+active) [ -e "$d/active" ] ;;
+sys) shift; exec "$d/sys" "$@" ;;
+esac
+`
+
+const vetFactsScript = `#!/bin/sh
+d='DIR'
+[ -e "$d/facts-fail" ] && exit 1
+if [ -e "$d/vetsock.json" ]; then
+  f=$(cat "$d/facts.json")
+  printf '%s,"vetting_socket":%s}' "${f%\}}" "$(cat "$d/vetsock.json")"
+else
+  cat "$d/facts.json"
+fi
+`
+
+func newVetLab(t *testing.T) *vetLab {
+	t.Helper()
+	b := &vetLab{lab: newLab(t)}
+	b.write(0755, strings.ReplaceAll(vetSysScript, "DIR", b.dir), "sys")
+	b.write(0755, strings.ReplaceAll(vetHook, "DIR", b.dir), "hook")
+	b.write(0755, strings.ReplaceAll(vetFactsScript, "DIR", b.dir), "aqmasd")
+	return b
+}
+
+func (b *vetLab) run(task string, params any, secrets map[string]string) (*TaskStatus, error) {
+	b.t.Helper()
+	b.queue(b.sign(task, params, secrets))
+	err := b.runner().Run(context.Background())
+	return b.last(task), err
+}
+
+func (b *vetLab) sysLog() string { return b.read("sys.log") }
+
+func (b *vetLab) clearSysLog() { _ = os.Remove(b.path("sys.log")) }
+
+func (b *vetLab) vet(p ...string) string {
+	return b.read(append([]string{"sysroot", "etc", "aqmas-vet"}, p...)...)
+}
+
+func vetParams() VettingParams {
+	return VettingParams{
+		Anthropic:     VetAnthropic{Enabled: true, Model: "claude-test-1", Effort: "low", Price: VetPrice{Input: "2", Output: "10", CacheRead: "0.1", CacheWrite: "2.5"}},
+		OpenAI:        VetOpenAI{Enabled: true, Auth: "chatgpt", Model: "gpt-test-1", Effort: "low"},
+		Local:         VetLocal{Enabled: true, BaseURL: "https://192.0.2.30:8443", Model: "qwen-test", TLSPin: testPin},
+		RetentionDays: 365,
+		AnthropicKey:  true,
+		LocalKey:      true,
+	}
+}
+
+func (b *vetLab) noKeysOutside() {
+	b.t.Helper()
+	_ = filepath.WalkDir(b.dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasPrefix(p, b.path("sysroot", "etc", "aqmas-vet")) {
+			return nil
+		}
+		x, _ := os.ReadFile(p)
+		if strings.Contains(string(x), "SENTINELvetKEY") {
+			b.t.Errorf("a key leaked into %s", strings.TrimPrefix(p, b.dir))
+		}
+		return nil
+	})
+}
+
+func TestVettingSetupAndRemove(t *testing.T) {
+	b := newVetLab(t)
+	before := b.read("etc", "config.toml")
+	p := vetParams()
+	st, err := b.run(TaskVetting, p, map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal})
+	if err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	// The configuration: generated, loadable by the service, root:aqmas-vet 0640, no key.
+	cfgPath := b.path("sysroot", "etc", "aqmas-vet", "config.toml")
+	cfg, err := vet.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OpenAI.Auth != vet.AuthChatGPT || cfg.Anthropic.Key != "anthropic.key" || cfg.Local.Key != "local.key" || cfg.OpenAI.Key != "" ||
+		cfg.SocketGroup != "" || len(cfg.SocketUsers) != 1 || cfg.SocketUsers[0] != "aqmas" || cfg.Socket != vetSocket {
+		t.Fatalf("config: %+v", cfg)
+	}
+	if pr := cfg.Prices["anthropic/claude-test-1"]; pr.Input != 2 || pr.Output != 10 || pr.CacheRead != 0.1 || pr.CacheWrite != 2.5 || !strings.HasPrefix(pr.Version, "setup-") {
+		t.Fatalf("price: %+v", pr)
+	}
+	if mode(t, cfgPath) != 0640 || mode(t, b.path("sysroot", "etc", "aqmas-vet")) != 0750 {
+		t.Fatal("modes of the configuration")
+	}
+	for name, want := range map[string]string{"anthropic.key": keyAnthropic, "local.key": keyLocal} {
+		if b.vet(name) != want+"\n" || mode(t, b.path("sysroot", "etc", "aqmas-vet", name)) != 0600 {
+			t.Fatalf("%s: %q", name, b.vet(name))
+		}
+	}
+	if _, err := os.Stat(b.path("sysroot", "etc", "aqmas-vet", "openai.key")); err == nil {
+		t.Fatal("an OpenAI key file on the plan")
+	}
+	// The unit: credential lines for the keys in use only; the broker joins the service's group.
+	unit := b.read("systemd", "aqmas-vet.service")
+	if !strings.Contains(unit, "LoadCredential=anthropic.key:"+b.path("sysroot", "etc", "aqmas-vet", "anthropic.key")+"\n") ||
+		!strings.Contains(unit, "LoadCredential=local.key:") || strings.Contains(unit, "LoadCredential=openai.key") ||
+		strings.Contains(unit, "SupplementaryGroups=") || !strings.Contains(unit, "ExecStart="+b.l.Bin+" vet serve -config "+cfgPath+"\n") {
+		t.Fatalf("unit:\n%s", unit)
+	}
+	if got := b.read("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf"); !strings.Contains(got, "[Service]\nSupplementaryGroups=aqmas-vet\n") {
+		t.Fatalf("drop-in: %q", got)
+	}
+	// The broker: [vetting] socket appended, the rest of the file untouched, restarted.
+	text := b.read("etc", "config.toml")
+	if !strings.HasPrefix(text, before) || !strings.HasSuffix(text, "\n[vetting]\nsocket = \"/run/aqmas-vet/vet.sock\"\n") {
+		t.Fatalf("broker config:\n%s", text)
+	}
+	if c, err := config.Load(b.l.Config); err != nil || c.Vetting.Socket != vetSocket {
+		t.Fatalf("broker config: %v", err)
+	}
+	log := b.sysLog()
+	for _, want := range []string{
+		"useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin --user-group aqmas-vet\n",
+		"systemctl daemon-reload\n", "systemctl enable aqmas-vet.service\n", "systemctl restart aqmas-vet.service\n",
+		"runuser -u aqmas-vet -- " + b.l.Bin + " vet health -config " + cfgPath + "\n",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("sys log lacks %q:\n%s", want, log)
+		}
+	}
+	if !strings.Contains(b.read("hook.log"), "stop\nstart serve\n") {
+		t.Fatalf("broker not restarted: %s", b.read("hook.log"))
+	}
+	if st.Result["variant"] != variantWords(VariantVetGroup) || !strings.Contains(st.Message, "Sign the OpenAI vetter in to ChatGPT") {
+		t.Fatalf("status: %+v", st)
+	}
+	// The page starts from what is installed: the same settings, without keys.
+	info := ReadStatus(b.l.status()).Runner.Vetting
+	want := p
+	want.AnthropicKey, want.LocalKey = false, false
+	if info == nil || !info.Installed || info.Params == nil || *info.Params != want || !info.Keys["anthropic"] || info.Keys["openai"] || !info.Keys["local"] || info.Variant != VariantVetGroup {
+		t.Fatalf("published: %+v", info)
+	}
+	if raw, _ := json.Marshal(info); strings.Contains(string(raw), "SENTINEL") {
+		t.Fatal("the published status carries a key")
+	}
+
+	// Again with an API key for OpenAI: the stored keys stay, the new one is added, the account
+	// is reused.
+	b.clearSysLog()
+	p2 := vetParams()
+	p2.OpenAI = VetOpenAI{Enabled: true, Auth: "key", Model: "gpt-test-1", Price: VetPrice{Input: "8", Output: "40", CacheRead: "0.4"}}
+	p2.AnthropicKey, p2.LocalKey, p2.OpenAIKey = false, false, true
+	if st, err = b.run(TaskVetting, p2, map[string]string{"openai_key": keyOpenAI}); err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	if b.vet("anthropic.key") != keyAnthropic+"\n" || b.vet("openai.key") != keyOpenAI+"\n" {
+		t.Fatal("keys after the second run")
+	}
+	if unit := b.read("systemd", "aqmas-vet.service"); !strings.Contains(unit, "LoadCredential=openai.key:") {
+		t.Fatalf("unit: %s", unit)
+	}
+	if strings.Contains(b.sysLog(), "useradd") || strings.Count(b.read("etc", "config.toml"), "[vetting]") != 1 {
+		t.Fatal("second run: account created again or [vetting] doubled")
+	}
+	if backups, _ := filepath.Glob(filepath.Join(b.l.Backups, "vet-config-*.toml")); len(backups) != 1 {
+		t.Fatalf("backups of the vetting configuration: %v", backups)
+	}
+
+	// Disabled: a key already stored is kept, a vetter without any key is refused up front.
+	p3 := p2
+	p3.OpenAIKey = false
+	p3.Local = VetLocal{Enabled: false}
+	if st, err = b.run(TaskVetting, p3, nil); err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	if unit := b.read("systemd", "aqmas-vet.service"); strings.Contains(unit, "LoadCredential=local.key") {
+		t.Fatalf("a disabled vetter's key is still loaded: %s", unit)
+	}
+	_ = os.Remove(b.path("sysroot", "etc", "aqmas-vet", "local.key"))
+	p4 := p3
+	p4.Local = vetParams().Local
+	cfgBefore := b.vet("config.toml")
+	if st, err = b.run(TaskVetting, p4, nil); err == nil || !strings.Contains(st.Message, "local is enabled but has no key") || b.vet("config.toml") != cfgBefore {
+		t.Fatalf("missing key: %v %+v", err, st)
+	}
+	b.noKeysOutside()
+
+	// Remove, keeping the votes: everything installed goes, the state and the account stay.
+	b.clearSysLog()
+	b.write(0600, "votes", "sysroot", "var", "lib", "aqmas-vet", "vet.db")
+	if st, err = b.run(TaskVettingRemove, VettingRemoveParams{KeepData: true}, nil); err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	for _, p := range []string{"sysroot/etc/aqmas-vet", "systemd/aqmas-vet.service", "systemd/aqmasd.service.d/50-aqmas-vetting.conf"} {
+		if _, err := os.Stat(b.path(p)); err == nil {
+			t.Errorf("%s left behind", p)
+		}
+	}
+	if b.read("sysroot", "var", "lib", "aqmas-vet", "vet.db") != "votes" || !strings.Contains(b.sysLog(), "systemctl disable --now aqmas-vet.service\n") || strings.Contains(b.sysLog(), "userdel") {
+		t.Fatalf("keep_data: %s", b.sysLog())
+	}
+	if got := b.read("etc", "config.toml"); strings.TrimRight(got, "\n") != strings.TrimRight(before, "\n") {
+		t.Fatalf("broker config after removal:\n%s", got)
+	}
+	if ReadStatus(b.l.status()).Runner.Vetting != nil {
+		t.Fatal("still published as installed")
+	}
+	b.noKeysOutside()
+}
+
+func TestVettingRemoveSignsOutAndDeletes(t *testing.T) {
+	b := newVetLab(t)
+	if st, err := b.run(TaskVetting, vetParams(), map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal}); err != nil {
+		t.Fatalf("%v %+v", err, st)
+	}
+	b.write(0600, "votes", "sysroot", "var", "lib", "aqmas-vet", "vet.db")
+	b.clearSysLog()
+	st, err := b.run(TaskVettingRemove, VettingRemoveParams{}, nil)
+	if err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	log := b.sysLog()
+	logout := "runuser -u aqmas-vet -- " + b.l.Bin + " vet chatgpt-logout -config " + b.path("sysroot", "etc", "aqmas-vet", "config.toml") + "\n"
+	if !strings.Contains(log, logout) || !strings.Contains(log, "userdel aqmas-vet\n") || strings.Index(log, logout) > strings.Index(log, "systemctl disable") {
+		t.Fatalf("removal: %s", log)
+	}
+	if _, err := os.Stat(b.path("sysroot", "var", "lib", "aqmas-vet")); err == nil {
+		t.Fatal("votes kept")
+	}
+	// Nothing left to remove.
+	if st, err := b.run(TaskVettingRemove, VettingRemoveParams{}, nil); err == nil || !strings.Contains(st.Message, "not installed") {
+		t.Fatalf("second removal: %v %+v", err, st)
+	}
+}
+
+// The broker cannot open a socket of the aqmas-vet group (PrivateUsers=yes): the task switches to
+// the broker's own group, but only once nothing the broker's group can read would leak.
+func TestVettingFallback(t *testing.T) {
+	b := newVetLab(t)
+	b.write(0600, "", "privateusers-blocks")
+	b.write(0640, "ghp_token", "etc", "github-read-token")
+	// As installed: /etc/aqmas root:aqmas 0750 with config.toml 0640, a release token 0440.
+	for p, m := range map[string]os.FileMode{"etc": 0750, "etc/config.toml": 0640, "etc/github-read-token": 0440} {
+		if err := os.Chmod(b.path(p), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := vetParams()
+	secrets := map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal}
+	st, err := b.run(TaskVetting, p, secrets)
+	if err == nil || !strings.Contains(st.Message, "PrivateUsers") || !strings.Contains(st.Message, "github-read-token") || !strings.Contains(st.Message, "config.toml") {
+		t.Fatalf("exposed files: %v %+v", err, st)
+	}
+	if strings.Contains(b.vet("config.toml"), `socket_group = "aqmas"`) {
+		t.Fatal("fallback applied despite the exposure")
+	}
+
+	// The configuration without the ntfy URL and the token unreadable to the group: the
+	// fallback is applied and checked.
+	cfg := b.read("etc", "config.toml")
+	i, j := strings.Index(cfg, "[ntfy]"), strings.Index(cfg, "[updates]")
+	b.write(0640, cfg[:i]+cfg[j:], "etc", "config.toml")
+	if err := os.Chmod(b.path("etc", "config.toml"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(b.path("etc", "github-read-token"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	b.write(0600, "", "hook.log")
+	p.AnthropicKey, p.LocalKey = false, false
+	if st, err = b.run(TaskVetting, p, nil); err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	if !strings.Contains(b.vet("config.toml"), "socket_group = \"aqmas\"\n") || !strings.Contains(b.read("systemd", "aqmas-vet.service"), "Group=aqmas-vet\n# The broker cannot") ||
+		!strings.Contains(b.read("systemd", "aqmas-vet.service"), "SupplementaryGroups=aqmas\n") {
+		t.Fatalf("fallback files:\n%s\n%s", b.vet("config.toml"), b.read("systemd", "aqmas-vet.service"))
+	}
+	if _, err := os.Stat(b.path("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")); err == nil {
+		t.Fatal("the broker's drop-in stayed")
+	}
+	if n := strings.Count(b.read("hook.log"), "start serve"); n != 2 || st.Result["variant"] != variantWords(VariantBrokerGroup) || st.Result["note"] == "" {
+		t.Fatalf("restarts %d, status %+v", n, st)
+	}
+	if info := ReadStatus(b.l.status()).Runner.Vetting; info == nil || info.Variant != VariantBrokerGroup {
+		t.Fatalf("published: %+v", info)
+	}
+	// Running it again starts from the variant that works.
+	b.write(0600, "", "hook.log")
+	if st, err = b.run(TaskVetting, p, nil); err != nil || st.State != "done" || strings.Count(b.read("hook.log"), "start serve") != 1 {
+		t.Fatalf("%v: %+v %s", err, st, b.read("hook.log"))
+	}
+}
+
+func TestVettingFailures(t *testing.T) {
+	b := newVetLab(t)
+	before := b.read("etc", "config.toml")
+	secrets := map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal}
+
+	// The service does not answer: nothing of the broker is touched.
+	b.write(0600, "", "vet-unhealthy")
+	starts := strings.Count(b.read("hook.log"), "start serve")
+	st, err := b.run(TaskVetting, vetParams(), secrets)
+	if err == nil || !strings.Contains(st.Message, "does not answer") || b.read("etc", "config.toml") != before || strings.Count(b.read("hook.log"), "start serve") != starts {
+		t.Fatalf("unhealthy service: %v %+v", err, st)
+	}
+	_ = os.Remove(b.path("vet-unhealthy"))
+
+	// The broker does not come up with [vetting]: its configuration is restored and it runs.
+	b.write(0600, "", "refuse-once-serve")
+	st, err = b.run(TaskVetting, vetParams(), secrets)
+	if err == nil || !strings.Contains(st.Message, "previous configuration was restored") || b.read("etc", "config.toml") != before || strings.TrimSpace(b.read("active")) != "serve" {
+		t.Fatalf("unhealthy broker: %v %+v\n%s", err, st, b.read("etc", "config.toml"))
+	}
+
+	// An existing aqmas-vet account in another group is refused.
+	b.write(0600, "aqmas-vet:x:981:981::/:/usr/sbin/nologin\n", "vet-user")
+	b.write(0600, "aqmas-vet wheel\n", "vet-groups")
+	if st, err = b.run(TaskVetting, vetParams(), secrets); err == nil || !strings.Contains(st.Message, "other groups") {
+		t.Fatalf("account in other groups: %v %+v", err, st)
+	}
+	_ = os.Remove(b.path("vet-groups"))
+
+	// A [vetting] socket set by hand elsewhere is not taken over.
+	b.write(0640, before+"\n[vetting]\nsocket = \"/run/other/vet.sock\"\n", "etc", "config.toml")
+	if st, err = b.run(TaskVetting, vetParams(), secrets); err == nil || !strings.Contains(st.Message, "/run/other/vet.sock") {
+		t.Fatalf("foreign socket: %v %+v", err, st)
+	}
+	b.write(0640, before, "etc", "config.toml")
+
+	// Interrupted (the runner died with the broker stopped): the next start brings the broker
+	// back and says so.
+	if err := os.WriteFile(b.l.journal(), []byte(`{"task":"vetting-setup","backup":"","started_at":"2026-11-30T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(b.path("active"))
+	_ = b.runner().Run(context.Background())
+	if strings.TrimSpace(b.read("active")) != "serve" {
+		t.Fatal("the broker was not started again")
+	}
+	if s := b.last(TaskVetting); s.State != "failed" || !strings.Contains(s.Message, "interrupted") {
+		t.Fatalf("recovery: %+v", s)
+	}
+	if _, err := os.Stat(b.l.journal()); err == nil {
+		t.Fatal("journal left")
+	}
+}
+
+func TestVettingParams(t *testing.T) {
+	ok := vetParams()
+	if _, err := Canonical(TaskVetting, ok); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := Canonical(TaskVetting, ok)
+	want := `{"anthropic":{"enabled":true,"model":"claude-test-1","effort":"low","price":{"input":"2","output":"10","cache_read":"0.1","cache_write":"2.5"}},` +
+		`"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-test-1","effort":"low","price":{"input":"","output":"","cache_read":"","cache_write":""}},` +
+		`"local":{"enabled":true,"base_url":"https://192.0.2.30:8443","model":"qwen-test","tls_pin_sha256":"` + testPin + `","model_sha256":""},` +
+		`"egress_proxy":"","retention_days":365,"anthropic_key":true,"openai_key":false,"local_key":true}`
+	if text != want {
+		t.Fatalf("canonical:\n%s\nwant\n%s", text, want)
+	}
+	if v, err := Parse(TaskVetting, text); err != nil || v.(VettingParams) != ok {
+		t.Fatalf("parse: %v", err)
+	}
+	if names := SecretNames(TaskVetting, ok); strings.Join(names, ",") != "anthropic_key,local_key" {
+		t.Fatalf("secret names: %v", names)
+	}
+	for name, edit := range map[string]func(p *VettingParams){
+		"nothing on": func(p *VettingParams) {
+			p.Anthropic.Enabled, p.OpenAI.Enabled, p.Local.Enabled, p.AnthropicKey, p.LocalKey = false, false, false, false, false
+		},
+		"trailing zero":       func(p *VettingParams) { p.Anthropic.Price.Input = "2.50" },
+		"no price":            func(p *VettingParams) { p.Anthropic.Price = VetPrice{} },
+		"zero cache":          func(p *VettingParams) { p.Anthropic.Price.CacheRead = "0" },
+		"plan with a price":   func(p *VettingParams) { p.OpenAI.Price.Input = "1" },
+		"unknown auth":        func(p *VettingParams) { p.OpenAI.Auth = "sso" },
+		"key on the plan":     func(p *VettingParams) { p.OpenAIKey = true },
+		"key for disabled":    func(p *VettingParams) { p.Local.Enabled = false },
+		"model with a quote":  func(p *VettingParams) { p.Anthropic.Model = `m"x` },
+		"model newline":       func(p *VettingParams) { p.OpenAI.Model = "m\n[x]" },
+		"http local":          func(p *VettingParams) { p.Local.BaseURL = "http://192.0.2.30:8443" },
+		"local credentials":   func(p *VettingParams) { p.Local.BaseURL = "https://u:p@192.0.2.30:8443" },
+		"local port":          func(p *VettingParams) { p.Local.BaseURL = "https://192.0.2.30:99999" },
+		"short pin":           func(p *VettingParams) { p.Local.TLSPin = "abc" },
+		"proxy with path":     func(p *VettingParams) { p.EgressProxy = "http://proxy.example:3128/x" },
+		"proxy credentials":   func(p *VettingParams) { p.EgressProxy = "http://u:p@proxy.example:3128" },
+		"retention":           func(p *VettingParams) { p.RetentionDays = 0 },
+		"effort":              func(p *VettingParams) { p.Anthropic.Effort = "Low" },
+		"price without model": func(p *VettingParams) { p.Anthropic.Enabled, p.AnthropicKey, p.Anthropic.Model = false, false, "" },
+	} {
+		p := vetParams()
+		edit(&p)
+		if _, err := Canonical(TaskVetting, p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Another key order or an unknown key is refused.
+	if _, err := Parse(TaskVetting, strings.Replace(text, `"egress_proxy":"",`, ``, 1)); err == nil {
+		t.Error("missing key accepted")
+	}
+	if _, err := Decode(TaskVetting, []byte(`{"anthropic":{},"extra":1}`)); err == nil {
+		t.Error("unknown key accepted")
+	}
+	if text, err := Canonical(TaskVettingRemove, VettingRemoveParams{KeepData: true}); err != nil || text != `{"keep_data":true}` {
+		t.Fatalf("remove: %q %v", text, err)
+	}
+	for _, id := range []string{TaskVetting, TaskVettingRemove} {
+		if s, ok := Lookup(id); !ok || s.Group != GroupVetting {
+			t.Errorf("%s not listed in the vetting group", id)
+		}
+	}
+}
+
+func TestVettingConfigEdits(t *testing.T) {
+	b := newLab(t)
+	raw := []byte(strings.Replace(b.read("etc", "config.toml"), "[[targets]]", "[vetting]   # by hand\nsocket = \"/run/old.sock\"\n\n[[targets]]", 1))
+	out, err := setVetting(raw, vetSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "[[targets]]\nname = \"db-1\"") || strings.Count(string(out), "[vetting]") != 1 || !strings.HasSuffix(string(out), "[vetting]\nsocket = \"/run/aqmas-vet/vet.sock\"\n") {
+		t.Fatalf("set:\n%s", out)
+	}
+	again, err := setVetting(out, vetSocket)
+	if err != nil || string(again) != string(out) {
+		t.Fatalf("set twice: %v", err)
+	}
+	back, err := removeVetting(out)
+	if err != nil || strings.Contains(string(back), "vetting") || !strings.Contains(string(back), "# owner's notes stay\n") {
+		t.Fatalf("remove:\n%s %v", back, err)
+	}
+}

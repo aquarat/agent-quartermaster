@@ -66,6 +66,15 @@ func SetupFacts(dataDir string) (maint.Facts, error) {
 	if err = rows.Err(); err != nil {
 		return f, err
 	}
+	// Whether the serving broker reached the vetting socket (absent before the vet_state table
+	// exists or before vetting was set up).
+	var reach string
+	if db.QueryRow(`SELECT value FROM vet_state WHERE key = ? AND length(value) <= 4096`, vetStateSocket).Scan(&reach) == nil {
+		var vf maint.VetSocketFact
+		if json.Unmarshal([]byte(reach), &vf) == nil {
+			f.Vetting = &vf
+		}
+	}
 	if f.Schema == 8 || f.Schema == store.SchemaBuckets {
 		// The manifest and the owner's signed activation, for root to verify against its pins.
 		var m string
@@ -113,6 +122,9 @@ type setupView struct {
 	Refused   *maint.Refusal    `json:"refused,omitempty"`
 	Tasks     []setupTask       `json:"tasks"`
 	Updates   setupSources      `json:"update_sources"`
+	// Vetting is the installed LLM vetting configuration as the runner reads it (no key), for
+	// the form on Settings → Shadow votes.
+	Vetting *maint.VettingInfo `json:"vetting,omitempty"`
 }
 
 // setupSources says where releases come from. Repo, GitHubAPI and SecondAPI are the sources
@@ -196,7 +208,7 @@ func (s *Server) updatesReady() bool {
 func (s *Server) setupView(ctx context.Context, sess string) (setupView, error) {
 	st, installed := s.runnerStatus()
 	v := setupView{Mode: "serve", Installed: installed, Version: st.Runner.Version, SecretKey: st.Runner.SecretsKey, DeployKey: st.Runner.DeployKey,
-		Current: st.Current, Refused: st.Refused, Passkeys: []setupPasskey{}, Updates: s.setupSources(st.Runner.Sources)}
+		Current: st.Current, Refused: st.Refused, Passkeys: []setupPasskey{}, Updates: s.setupSources(st.Runner.Sources), Vetting: st.Runner.Vetting}
 	if s.maintenance {
 		v.Mode = "cutover"
 	} else if s.bucketMigrate {
@@ -290,6 +302,16 @@ func (s *Server) setupView(ctx context.Context, sess string) (setupView, error) 
 			}
 		case maint.TaskOSUpdate, maint.TaskReboot, maint.TaskRestartTunnel, maint.TaskRestartBroker, maint.TaskDiskUsage, maint.TaskJournalVacuum:
 			t.Rerunnable = true
+		case maint.TaskVetting:
+			t.Rerunnable = true
+			if s.cfg.Vetting.Socket != "" {
+				t.State = "done"
+			}
+		case maint.TaskVettingRemove:
+			t.Rerunnable = true
+			if s.cfg.Vetting.Socket == "" && (st.Runner.Vetting == nil || !st.Runner.Vetting.Installed) {
+				t.State, t.Blocked, t.Rerunnable = "blocked", "LLM vetting is not installed.", false
+			}
 		}
 		if t.State == "available" && t.Last != nil && t.Last.State == "failed" {
 			t.State = "failed"

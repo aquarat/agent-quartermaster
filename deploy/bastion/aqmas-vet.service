@@ -2,22 +2,17 @@
 # vetters about every request the broker hands it and logs inputs and answers; it never decides
 # anything and cannot write to the broker.
 #
-# Install (as root, once):
-#   useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin aqmas-vet
-#   install -d -m 0750 -o root -g aqmas-vet /etc/aqmas-vet
-#   install -m 0640 -o root -g aqmas-vet config.toml /etc/aqmas-vet/config.toml   # see docs/API.md, "LLM vetting"
-#   install -m 0600 -o root -g root anthropic.key openai.key local.key /etc/aqmas-vet/
-#   # the broker reaches the socket through the vetting service's group:
-#   #   /etc/systemd/system/aqmasd.service.d/vetting.conf:  [Service] SupplementaryGroups=aqmas-vet
-#   # and in /etc/aqmas/config.toml:  [vetting] socket = "/run/aqmas-vet/vet.sock"
-#   # and in /etc/aqmas-vet/config.toml:  socket_users = ["aqmas"]  (otherwise only this unit's
-#   # own user may connect: the socket checks every peer's uid)
-#   systemctl daemon-reload; systemctl enable --now aqmas-vet; systemctl restart aqmasd
-#   # aqmasd runs with PrivateUsers=yes, and systemd does not document whether the supplementary
-#   # group still opens the socket then: check that Settings -> Shadow votes says "reachable".
-#   # If not, use the fallback in docs/LLM-VETTING.md section 1 (socket_group = "aqmas").
-#   # Do not add PrivateUsers= to this unit: the broker's uid would then look like nobody to
-#   # the peer check.
+# Installed by the maintenance runner: Settings -> Shadow votes -> "Set up LLM vetting" creates
+# the aqmas-vet account, writes /etc/aqmas-vet (configuration root:aqmas-vet 0640, keys root
+# 0600), installs this unit with one credential line per key in use, gives the broker its
+# drop-in (the socket's group), sets [vetting] socket in the broker's configuration, and checks
+# that the broker reaches the socket. If the broker's PrivateUsers=yes keeps the aqmas-vet group
+# from opening it, the task switches to the documented fallback (socket of the broker's group,
+# which this unit then joins). Running the task again rewrites this file: change the settings
+# there, not here. By hand: docs/LLM-VETTING.md section 1.
+#
+# Do not add PrivateUsers= to this unit: the broker's uid would then look like nobody to the
+# peer check.
 [Unit]
 Description=agent-quartermaster LLM vetting (shadow votes)
 Documentation=https://github.com/aquarat/agent-quartermaster
@@ -42,10 +37,9 @@ RuntimeDirectoryMode=0755
 UMask=0077
 
 # API keys: root-owned files handed over by systemd (read from $CREDENTIALS_DIRECTORY; never
-# logged, never in the database). Comment out the ones whose vetter is disabled, and openai.key
-# when [openai] auth = "chatgpt" (the ChatGPT sign-in lives in /var/lib/aqmas-vet instead:
-# sudo -u aqmas-vet aqmasd vet chatgpt-login). systemd refuses to start the unit while a
-# listed credential file is missing.
+# logged, never in the database). Only the keys of enabled vetters that use one are listed: not
+# openai.key when [openai] auth = "chatgpt" (that sign-in lives in /var/lib/aqmas-vet and is made
+# on the Shadow votes page). systemd refuses to start the unit while a listed file is missing.
 LoadCredential=anthropic.key:/etc/aqmas-vet/anthropic.key
 LoadCredential=openai.key:/etc/aqmas-vet/openai.key
 LoadCredential=local.key:/etc/aqmas-vet/local.key
