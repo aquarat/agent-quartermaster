@@ -26,7 +26,14 @@ export interface PageDef {
 export const PAGES: Record<PageId, PageDef> = {
   approvals: { title: "Approvals", tab: "approvals", sections: [] }, // two columns, laid out in app.ts
   vault: { title: "Vault", tab: "vault", sections: [["vault", "Vault"]] },
-  hosts: { title: "Hosts", tab: "hosts", sections: [["hosts", "Enrolled hosts"]] },
+  hosts: {
+    title: "Hosts",
+    tab: "hosts",
+    sections: [
+      ["fleet", "aqmas on each host"],
+      ["hosts", "Enrolled hosts"],
+    ],
+  },
   activity: { title: "Activity", tab: "activity", sections: [] }, // one section with filters, in app.ts
   security: {
     title: "Passkeys & security",

@@ -10,3 +10,21 @@ Read the log before changing behaviour it covers, and add a record for every dec
 while working on aqmas (design choices included, not only the owner's). Records before
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
+
+## Fleet CLI upgrades
+
+- `261130-213545-01-fleet-upgrade-pull-agent.md`: an opt-in timer on each host pulls and
+  upgrades through the verified path; the bastion never pushes.
+- `261130-213545-02-fleet-upgrade-standing-order.md`: the owner's order is a standing
+  "follow the bastion's release", signed once; off needs no passkey.
+- `261130-213545-03-fleet-client-reporting.md`: what each CLI reports, and mixed versions.
+- `261130-213545-04-fleet-installer-offer.md`: the Help installer offers automatic upgrades.
+- `261130-221734-01-fleet-root-timer-pins-trust.md`: a root timer trusts only the bastion and
+  CA pin root wrote into it; the user's configuration supplies the client certificate only
+  (supersedes part of `-213545-01`).
+- `261130-221734-02-fleet-review-fixes.md`: the installed version on the report, `disable`
+  without an enrolment, `--config-dir` always, report coalescing, an unreachable bastion is
+  exit 0, 503 while paused, unit details.
+- `261130-224004-01-fleet-root-timer-hardening.md`: a root-owned executable, children only by
+  absolute path and never while dropped, certificate failures are failures, the pin is shown
+  and confirmed, GitHub checked as root, regular files only.

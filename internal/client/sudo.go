@@ -89,6 +89,10 @@ func sudoInvoker(getenv func(string) string, euid int) (*Invoker, error) {
 	if inv.GID, err = strconv.Atoi(getenv("SUDO_GID")); err != nil || inv.GID < 0 {
 		return nil, errors.New("started through sudo (SUDO_UID is set) without a usable SUDO_GID; refusing to guess the invoking user's group")
 	}
+	if inv.GID == 0 {
+		// Giving up root while keeping group root (gid 0) would leave root's group's files open.
+		return nil, errors.New("the user who ran sudo has group 0 (root) as their primary group; refusing to act for them with root's group")
+	}
 	name, home, err := lookupHome(uid)
 	if err == nil && home != "" {
 		inv.Name, inv.Home = name, home
@@ -126,6 +130,41 @@ func sudoInvoker(getenv func(string) string, euid int) (*Invoker, error) {
 		return nil, fmt.Errorf("%s is not a directory; refusing to use it", inv.ConfigDir)
 	case owner != uid:
 		return nil, fmt.Errorf("%s is not owned by %s (uid %d), who ran sudo; refusing to use it", inv.ConfigDir, inv.Name, uid)
+	}
+	return inv, nil
+}
+
+// TimerInvoker is the user a system timer runs for (`aqmas autoupgrade run --uid --gid
+// --config-dir`, written by root at `sudo aqmas autoupgrade enable`). Unlike SudoInvoker it
+// consults no environment and never falls back to root's own enrolment: the enrolment
+// directory named in the unit must exist, be a directory and still belong to that uid (an
+// account deleted and its uid reused by someone else fails here unless the new account owns
+// that very directory; even then the run trusts only the bastion pinned in the unit).
+func TimerInvoker(uid, gid int, configDir string, euid int) (*Invoker, error) {
+	if euid != 0 {
+		return nil, errors.New("--uid and --gid are for the system timer, which runs as root")
+	}
+	if uid <= 0 || gid <= 0 || !filepath.IsAbs(configDir) || filepath.Clean(configDir) != configDir {
+		return nil, errors.New("the system timer needs --uid and --gid other than root's, and an absolute, clean --config-dir")
+	}
+	inv := &Invoker{UID: uid, GID: gid, Name: fmt.Sprintf("uid %d", uid), ConfigDir: configDir}
+	if name, home, err := lookupHome(uid); err == nil && home != "" {
+		inv.Name, inv.Home = name, home
+	}
+	if inv.Home == "" {
+		inv.Home = filepath.Dir(filepath.Dir(configDir))
+	}
+	inv.CacheDir = filepath.Join(inv.Home, ".cache", "aqmas")
+	owner, fi, err := ownerUID(configDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("the enrolment this root timer was enabled with is gone (%s): nothing is installed, and root's own enrolment is not used instead. Remove the timer with `sudo aqmas autoupgrade disable`", configDir)
+	case err != nil:
+		return nil, err
+	case fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir():
+		return nil, fmt.Errorf("%s is not a directory; refusing to use it", configDir)
+	case owner != uid:
+		return nil, fmt.Errorf("%s is not owned by uid %d, for whom this root timer was enabled; refusing to use it", configDir, uid)
 	}
 	return inv, nil
 }

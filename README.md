@@ -46,7 +46,10 @@ it checks that one build against the published file and says so. Per-platform in
 and the enroll-only command are on the same card for doing it by hand.
 
 Later, `aqmas upgrade` upgrades the CLI from the broker
-([docs/UPDATES.md](docs/UPDATES.md)); installed in `~/.local/bin` it needs no sudo.
+([docs/UPDATES.md](docs/UPDATES.md)); installed in `~/.local/bin` it needs no sudo. With
+`aqmas autoupgrade enable` (the install command offers it) a host upgrades itself instead,
+through the same checks, once the owner turns on fleet upgrades under **Hosts**: one passkey
+tap upgrades every host that opted in.
 
 ## For agents
 

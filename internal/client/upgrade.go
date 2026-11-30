@@ -92,25 +92,32 @@ func (e *Env) Upgrade(ctx context.Context, check, yes, single bool, expect strin
 	return e.upgrade(ctx, c, cfg.GitHub, path, Version, check, yes, single, expect, stderrTTY)
 }
 func (e *Env) upgrade(ctx context.Context, c *APIClient, source release.Source, path, current string, check, yes, single bool, expect string, tty bool) error {
+	_, err := e.upgradeRelease(ctx, c, source, path, current, check, yes, single, expect, tty)
+	return err
+}
+
+// upgradeRelease is upgrade, returning the version it installed ("" when it installed
+// nothing: no newer release, --check, or an error).
+func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.Source, path, current string, check, yes, single bool, expect string, tty bool) (string, error) {
 	original, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var m release.Metadata
 	if err = c.do(ctx, "GET", "/v1/releases/latest", nil, &m); err != nil {
-		return err
+		return "", err
 	}
 	if !m.Valid() || !release.ValidVersion(current) {
-		return errors.New("invalid running version or unverified release metadata")
+		return "", errors.New("invalid running version or unverified release metadata")
 	}
 	if !release.Newer(m.Version, current) {
 		e.logf("no newer verified release (running %s)", current)
-		return nil
+		return "", nil
 	}
 	// Before anything is verified or downloaded: can this run replace the executable at all?
 	if !check {
 		if err = e.canInstall(path); err != nil {
-			return err
+			return "", err
 		}
 	}
 	// The bastion has already compared the published sources it is configured with (GitHub,
@@ -124,53 +131,71 @@ func (e *Env) upgrade(ctx context.Context, c *APIClient, source release.Source, 
 	if e.goos != "" {
 		asset = "aqmas-" + e.goos + "-" + e.goarch
 	}
-	gh, err := source.Hashes(ctx, m.Version, true)
-	// A build listed in SHA256SUMS.extra (macOS x86-64) is checked against GitHub's copy of
-	// that file as well, the same way.
-	if err == nil && slices.Contains(release.ExtraAssets[:], asset) {
-		var extra release.Sums
-		if extra, err = source.ExtraHashes(ctx, m.Version, true); err == nil && !maps.Equal(extra, m.Extra) {
-			return errors.New("the bastion's verified release and GitHub's " + release.ExtraSums + " disagree (or the bastion has no record of " + asset + " for this release yet)")
+	var gh, extra release.Sums
+	extraOK := true
+	fetch := func() {
+		gh, err = source.Hashes(ctx, m.Version, true)
+		// A build listed in SHA256SUMS.extra (macOS x86-64) is checked against GitHub's copy of
+		// that file as well, the same way.
+		if err == nil && slices.Contains(release.ExtraAssets[:], asset) {
+			if extra, err = source.ExtraHashes(ctx, m.Version, true); err == nil && !maps.Equal(extra, m.Extra) {
+				extraOK = false
+			}
 		}
+	}
+	if source.TokenFile == "" {
+		// Reads nothing of the user's: under sudo it runs as root (root's HOME, so on macOS
+		// the system's certificate trust rather than the user's settings).
+		e.withRoot(fetch)
+	} else {
+		fetch() // the token file is read as the user
+	}
+	if !extraOK {
+		return "", errors.New("the bastion's verified release and GitHub's " + release.ExtraSums + " disagree (or the bastion has no record of " + asset + " for this release yet)")
 	}
 	switch {
 	case single && errors.Is(err, release.ErrOffline):
 		e.logf("WARNING: SINGLE SOURCE — GitHub unreachable; trusting only the bastion")
 	case err != nil:
-		return fmt.Errorf("GitHub verification: %w", err)
+		return "", fmt.Errorf("GitHub verification: %w", err)
 	case !m.GitHub.Agrees(gh):
-		return errors.New("the bastion's verified release and GitHub's SHA256SUMS disagree")
+		return "", errors.New("the bastion's verified release and GitHub's SHA256SUMS disagree")
 	default:
 		e.logf("bastion verified %s against %s and its own rebuild; GitHub agrees", m.Version, compared)
 	}
 	want := m.Hash(asset)
 	if want == "" {
 		if slices.Contains(release.ExtraAssets[:], asset) {
-			return fmt.Errorf("the bastion has no verified record of %s for %s (it is recorded from the bastion's next update on); install that release by hand from the Help page", asset, m.Version)
+			return "", fmt.Errorf("the bastion has no verified record of %s for %s (it is recorded from the bastion's next update on); install that release by hand from the Help page", asset, m.Version)
 		}
-		return errors.New("unsupported platform")
+		return "", errors.New("unsupported platform")
 	}
 	e.logf("%s version %s SHA-256 %s", asset, m.Version, want)
 	if expect != "" && expect != want {
-		return errors.New("expected SHA-256 differs")
+		return "", errors.New("expected SHA-256 differs")
 	}
 	if check {
-		return nil
+		return "", nil
 	}
 	if !yes && (!e.StdinIsTTY || !tty || e.agentSession()) {
-		return errors.New("not prompting outside an interactive owner terminal; use --check or --yes --expect-sha256 HEX")
+		return "", errors.New("not prompting outside an interactive owner terminal; use --check or --yes --expect-sha256 HEX")
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", c.base+"/v1/releases/"+m.Version+"/"+asset, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	resp, err := c.http.Do(req)
+	// No 60-second overall limit for the download (a slow link): the caller's context bounds it.
+	hc := c.proxyHTTP
+	if hc == nil {
+		hc = c.http
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("asset download: HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("asset download: HTTP %d", resp.StatusCode)
 	}
 	confirm := func() bool {
 		if yes {
@@ -183,10 +208,13 @@ func (e *Env) upgrade(ctx context.Context, c *APIClient, source release.Source, 
 	if e.Elevate != nil {
 		// Everything so far ran as the user who called sudo. Only the replacement is root's.
 		if err = e.Elevate(); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return replaceBinary(path, original, resp.Body, want, confirm)
+	if err = replaceBinary(path, original, resp.Body, want, confirm); err != nil {
+		return "", err
+	}
+	return m.Version, nil
 }
 
 // rootControlled is the condition for replacing an executable as root: its directory and

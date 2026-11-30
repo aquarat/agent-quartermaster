@@ -90,6 +90,7 @@ func (s *Server) WebHandler() http.Handler {
 	s.setupRoutes(api)
 	s.configRoutes(api)
 	s.vettingRoutes(api)
+	s.fleetRoutes(api)
 	root.Handle("/api/", s.apiGuard(s.guardedWeb(api)))
 	root.Handle("/", static)
 

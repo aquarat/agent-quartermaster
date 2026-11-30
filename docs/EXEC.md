@@ -200,7 +200,9 @@ behave are refused outright (`PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `EDITOR`, `*_P
   `PermitTunnel no` (the default).
 * **The aqmas CLI installed root-owned**, for example `/usr/local/bin/aqmas` (root:root 0755,
   in directories only root can write): `sudo install -o root -g root -m 0755 aqmas
-  /usr/local/bin/aqmas`, kept current with `sudo aqmas upgrade`. Enrolment is not needed.
+  /usr/local/bin/aqmas`, kept current with `sudo aqmas upgrade`. Enrolment is not needed. A
+  target that is also enrolled can keep it current by itself with `sudo aqmas autoupgrade
+  enable` ([UPDATES.md](UPDATES.md) "Automatic fleet upgrades"); upgrading needs an enrolment.
 * In aqmasd's configuration, per target:
 
   ```toml

@@ -256,6 +256,7 @@ func (c *APIClient) Proxy(ctx context.Context, pc *ProxyCall) (*http.Response, e
 		req.Header.Set(api.CFOverrideHeader, strings.Join(pc.Overrides, ","))
 	}
 	req.Header.Set("User-Agent", "aqmas/"+Version)
+	req.Header.Set(api.ClientHeader, clientHeader())
 	resp, err := c.proxyHTTP.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

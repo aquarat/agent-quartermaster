@@ -69,7 +69,12 @@ describe("Help: install the aqmas CLI", () => {
     expect(text).toContain("read -r name </dev/tty");
     expect(text).toContain("if ! (: </dev/tty) 2>/dev/null; then");
     // The name asked for is always passed: aqmasd replaces by name, so it is never left to guess.
-    expect(text).toContain(`"$HOME/.local/bin/aqmas" enroll --server 'https://agent.example.com:8443' --ca-pin '${pin}' --name "$name")`);
+    expect(text).toContain(`"$HOME/.local/bin/aqmas" enroll --server 'https://agent.example.com:8443' --ca-pin '${pin}' --name "$name"\n`);
+    // After the enrolment it offers automatic upgrades (Enter is yes), on the terminal.
+    expect(text.indexOf("enroll --server")).toBeLessThan(text.indexOf("autoupgrade enable"));
+    expect(text).toContain("read -r up </dev/tty || up=n");
+    expect(text).toContain(`case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) "$HOME/.local/bin/aqmas" autoupgrade enable --yes || echo`);
+    expect(card.textContent).toContain("sudo aqmas autoupgrade enable");
     // y, yes or Enter is yes; n or no is no; anything else asks again.
     expect(text).toContain(`case "$ok" in ""|[yY]|[yY][eE][sS]) break ;; [nN]|[nN][oO]) `);
     expect(text).toContain(`*) echo "Please answer y or n." ;; esac\ndone`);
@@ -208,7 +213,7 @@ describe("Help: install the aqmas CLI", () => {
     expect(installCommand("https://example.com/it's", "aqmas-linux-arm64", "b".repeat(64))).toContain(`-- 'https://example.com/it'\\''s/aqmas-linux-arm64'`);
     const t = setupCommand({ base: "https://example.com/it's", hashes: { "aqmas-linux-arm64": "b".repeat(64) }, version: "1.2.3'; x", server: "https://a.example.com/'$(id)", pin: "sha256:'x" });
     expect(t).toContain(`-o "$a" -- 'https://example.com/it'\\''s/'"$a"`);
-    expect(t).toContain(`enroll --server 'https://a.example.com/'\\''$(id)' --ca-pin 'sha256:'\\''x' --name "$name")`);
+    expect(t).toContain(`enroll --server 'https://a.example.com/'\\''$(id)' --ca-pin 'sha256:'\\''x' --name "$name"\n`);
     expect(t).toContain(`'aqmas 1.2.3'\\''; x' "$a"`);
   });
 });

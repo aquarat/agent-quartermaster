@@ -3309,3 +3309,63 @@ dialog.search-dialog::backdrop {
   display: grid;
   gap: 10px;
 }
+
+/* Hosts → aqmas on each host (fleet.ts). */
+.fleet-panel {
+  display: grid;
+  gap: 12px;
+}
+.fleet-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.fleet-table {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  min-width: 100%;
+}
+.fleet-table th,
+.fleet-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.fleet-table thead th {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fleet-table code {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+}
+.badge.fleet-ok,
+.badge.fleet-on {
+  background: var(--risk-low-bg);
+  border-color: transparent;
+  color: var(--risk-low);
+}
+.badge.fleet-behind,
+.badge.fleet-unknown {
+  background: var(--warn-bg);
+  border-color: transparent;
+  color: var(--warn-ink);
+}
+.badge.fleet-failed {
+  background: var(--risk-high-bg);
+  border-color: transparent;
+  color: var(--risk-high);
+}
+.fleet-host.behind th,
+.fleet-host.failed th {
+  border-left: 3px solid var(--high);
+}
+.fleet-error {
+  color: var(--risk-high);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.fleet-status.error {
+  color: var(--deny);
+}

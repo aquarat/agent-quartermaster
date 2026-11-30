@@ -91,6 +91,9 @@ export interface Api {
   execTemplates?(): Promise<import('./types').ExecTemplates[]>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
   hosts(): Promise<HostInfo[]>;
+  /** Hosts → aqmas on each host (docs/API.md "Fleet CLI upgrades"). */
+  fleet?(): Promise<import('./fleet').FleetView>;
+  fleetPost?<T>(path: 'off' | 'challenge' | 'decide', body: unknown): Promise<T>;
   updates(): Promise<import('./admin').UpdateView>;
   help(): Promise<HelpConfig>;
   state(): Promise<UIState>;
@@ -176,6 +179,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     pushTest: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/test`,{}),
     ntfyTest: () => call('POST','/api/ui/notifications/ntfy/test',{}),
     hosts: () => call('GET','/api/ui/hosts'),
+    fleet: () => call('GET','/api/ui/fleet'),
+    fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),

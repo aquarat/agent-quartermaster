@@ -71,6 +71,11 @@ const (
 	ActionSet     = "set"
 	ActionCap     = "cap"
 	ActionPurge   = "purge"
+	// ObjectFleet is the owner's standing order for fleet CLI upgrades (docs/UPDATES.md
+	// "Automatic fleet upgrades"): action set, id "cli", params the canonical JSON
+	// {"mode":"follow","version":"X.Y.Z"} (the bastion's verified release when signed).
+	ObjectFleet = "fleet"
+	FleetID     = "cli"
 )
 
 var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
@@ -79,6 +84,7 @@ var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
 var objectKeys = map[string][]string{
 	ObjectSetup:      {"params", "secrets_sha256"},
 	ObjectVetting:    {"params"},
+	ObjectFleet:      {"params"},
 	"update":         {"from_version", "from_commit", "to_version", "to_commit", "daemon_sha256", "linux_arm64_sha256", "linux_amd64_sha256", "darwin_arm64_sha256"},
 	ObjectRequest:    {"address", "principal", "requesting_host", "kind", "target", "target_address", "target_port", "login_user", "key_fingerprint", "ttl_seconds", "standing_hours"},
 	ObjectEnrollment: {"replaces_id", "class", "address", "requesting_host", "kind", "key_fingerprint", "replaces", "ttl_seconds", "standing_hours"},
@@ -148,6 +154,7 @@ var objectActions = map[string][]string{
 	"update":         {ActionApprove},
 	ObjectSetup:      {ActionRun},
 	ObjectVetting:    {ActionSet, ActionCap, ActionPurge},
+	ObjectFleet:      {ActionSet},
 	ObjectHost:       {ActionRevoke},
 	ObjectRequest:    {ActionApprove, ActionDeny},
 	ObjectEnrollment: {ActionApprove, ActionDeny},
@@ -296,6 +303,9 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	}
 	if a.Object == ObjectVetting && (len(a.Params) > 4<<10 || !json.Valid([]byte(a.Params)) || a.Params == "" || a.Params[0] != '{') {
 		return "", errors.New("invalid vetting fields")
+	}
+	if a.Object == ObjectFleet && (a.ID != FleetID || !ValidFleetParams(a.Params)) {
+		return "", errors.New("invalid fleet fields")
 	}
 	if a.Action == "" || a.ID == "" {
 		return "", errors.New("canon: action and id are required")

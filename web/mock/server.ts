@@ -250,6 +250,8 @@ export class MockStore {
   buckets!: MockBuckets;
   passkeyFlows!: MockPasskeyFlows;
   configReview!: MockConfigReview;
+  /** Hosts → aqmas on each host: the owner's fleet upgrade order. */
+  fleet: { mode: string; version: string; setAt: string; revision: number } = { mode: "off", version: "", setAt: "", revision: 0 };
 
   constructor(enrollCode: string | null) {
     this.enrollCode = enrollCode;
@@ -1011,6 +1013,49 @@ export function startMock(opts: MockOptions = {}) {
     const isPost = req.method === "POST";
     let m: RegExpMatchArray | null;
     if(p==='/api/ui/hosts' && !isPost){needSession();return json(store.vault.enabled?store.vault.hostList():[]);}
+    // Hosts → aqmas on each host (docs/API.md "Fleet CLI upgrades").
+    if (/^\/api\/ui\/fleet(\/(off|challenge|decide))?$/.test(p)) {
+      needSession();
+      const target = "0.13.0";
+      const view = () => {
+        const hosts = (store.vault.enabled ? store.vault.hostList() : []).filter((x) => !x.revoked_at).map((x, i) => {
+          const version = ["0.13.0", "0.12.0", "", "0.11.2"][i % 4]!;
+          const report = version !== "" && version !== "0.11.2";
+          return {
+            id: x.id, name: x.name, class: x.class, version,
+            os: report ? (i % 2 ? "darwin" : "linux") : "", arch: report ? "arm64" : "", install: report ? (i % 3 === 1 ? "system" : "user") : "",
+            autoupgrade: i === 0 ? "user" : "", seen_at: version ? new Date(Date.now() - (i + 1) * 300_000).toISOString() : null,
+            checkin_at: i === 0 ? new Date(Date.now() - 120_000).toISOString() : null,
+            result: i === 0 ? "upgraded" : "", result_from: i === 0 ? "0.12.0" : "", result_to: i === 0 ? "0.13.0" : "", result_error: "",
+            result_at: i === 0 ? new Date(Date.now() - 3_600_000).toISOString() : null, behind: version !== "" && version !== target,
+          };
+        });
+        return { bastion_version: target, target, target_sha256: {}, mode: store.fleet.mode, order_version: store.fleet.mode === "follow" ? store.fleet.version : undefined, order_set_at: store.fleet.mode === "follow" ? store.fleet.setAt : undefined, revision: store.fleet.revision, hosts };
+      };
+      if (!isPost) return json(view());
+      if (p.endsWith("/off")) {
+        if (body.expected_revision !== store.fleet.revision) throw new HttpError(409, "conflict", "the setting changed meanwhile: reload");
+        if (store.fleet.mode !== "off") store.fleet = { mode: "off", version: "", setAt: new Date().toISOString(), revision: store.fleet.revision + 1 };
+        return json(view());
+      }
+      if (p.endsWith("/challenge")) {
+        const params = isObj(body.params) ? body.params : {};
+        if (body.action !== "set" || body.id !== "cli" || params.mode !== "follow" || Object.keys(params).length !== 2) throw new HttpError(400, "bad_request", "a signed fleet order is {mode: follow, version}");
+        if (params.version !== target) throw new HttpError(409, "conflict", `the bastion's verified release is ${target} now: review again`);
+        const canonical = { v: 1, action: "set", object: "fleet", id: "cli", params: `{"mode":"follow","version":"${target}"}`, nonce: rid(32), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
+        const text = canonicalJSON(canonical);
+        const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+        return json({ challenge_id: id, canonical: text, public_key: requestOptions(req, rec.challenge, true) });
+      }
+      const rec = take(body.challenge_id, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      if (rec.canonical?.object !== "fleet") throw new HttpError(400, "bad_request", "challenge is for a different object");
+      checkCredential(body.assertion, rec, "webauthn.get");
+      store.applied.push({ object: "fleet", action: "set", canonical: rec.canonical });
+      store.fleet = { mode: "follow", version: target, setAt: new Date().toISOString(), revision: store.fleet.revision + 1 };
+      store.audit("owner", "fleet_upgrade_set", "fleet:cli", `follow ${target}`);
+      return json(view());
+    }
     // Settings → Setup, its cutover review, seal import and upgrade approval (mock/setup.ts).
     if (/^\/api\/ui\/(setup|migration|migrations|updates|seal)(\/|$)/.test(p)) {
       needSession();

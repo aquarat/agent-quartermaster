@@ -47,6 +47,15 @@ sources that differ from the running ones). A task that is running or waiting fo
 always in the queue. The folded cards stay complete, with the last run and "Run again" where
 allowed. The API marks them with `"settled": true` in `GET /api/ui/setup`.
 
+**The fleet's CLIs.** Upgrading aqmas here upgrades the bastion only. **Hosts → aqmas on each
+host** lists the aqmas version every enrolled host reports and which are behind, and turns
+automatic fleet upgrades on (one passkey approval) or off (no passkey). While it is on, every
+host that opted in follows the bastion's verified release within minutes, now and after each
+later "Upgrade aqmas" you approve here. A host opts in once, on the host: `aqmas autoupgrade
+enable` (`sudo aqmas autoupgrade enable` for a system-wide install); the Help page's install
+command offers it. The bastion never logs in to a host for this. Details:
+[UPDATES.md](UPDATES.md) "Automatic fleet upgrades".
+
 ## Changing the configuration
 
 After the switch to organisations the broker pins a fingerprint of its configuration (the SSH
