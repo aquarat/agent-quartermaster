@@ -81,6 +81,9 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	}
 	actions["host"] = []string{"revoke"}
 	actions["update"] = []string{"approve"}
+	// Fleet CLI upgrades (web/src/canonical.ts object "fleet").
+	allowed["fleet"] = append(slices.Clone(common), "params")
+	actions["fleet"] = []string{"set"}
 	al, ok := allowed[obj]
 	if kind, _ := v["kind"].(string); kind == "cloudflare" {
 		if al, ok = cfAllowed[obj]; !ok {

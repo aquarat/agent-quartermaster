@@ -110,6 +110,11 @@ type Server struct {
 	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
 	// unset or in any mode but normal serving.
 	vet *vetFeed
+
+	// fleetOn: the fleet tables exist and fleet CLI upgrades are served (normal serving
+	// only); fleet throttles recording what each host's CLI reports (fleet.go).
+	fleetOn bool
+	fleet   fleetState
 }
 
 // DBPath returns the database path for a data dir.
@@ -269,6 +274,11 @@ func New(o Options) (*Server, error) {
 			return nil, err
 		}
 		s.bastionOn = true
+		if err := st.InitFleet(context.Background()); err != nil {
+			st.Close()
+			return nil, err
+		}
+		s.fleetOn = true
 		if o.ConfigPath != "" {
 			s.bastionAllowFile = maint.AllowPath(filepath.Dir(o.ConfigPath))
 		}

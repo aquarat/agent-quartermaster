@@ -45,6 +45,9 @@ func (s *Server) AgentHandler() http.Handler {
 	s.githubAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))
 	mux.Handle("GET /v1/releases/{version}/{asset}", s.requireHost(s.releaseAsset))
+	if s.fleetOn {
+		mux.Handle("POST /v1/fleet/checkin", s.requireHost(s.fleetCheckin))
+	}
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /v1/enroll/{id}", s.handleEnrollStatus)
 	create := s.handleCreateRequest
@@ -154,6 +157,7 @@ func (s *Server) hostFromTLS(r *http.Request) (*store.Host, error) {
 	if h.Name != leaf.Subject.CommonName {
 		return nil, errForbidden("certificate name mismatch")
 	}
+	s.noteClient(r, h)
 	return h, nil
 }
 

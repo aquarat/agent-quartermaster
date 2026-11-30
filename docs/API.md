@@ -2516,3 +2516,97 @@ git repository are used and printed (none and no `--cap`: usage error). `--why` 
 new request when stdin is not a terminal. The local proxy and the child's environment:
 GITHUB.md §3.1. Exit codes: the command's status; 3 denied or refused by the bounds; 4 expired;
 5 unreachable; 130 cancelled. MCP: `aqmas_with_github` (GITHUB.md §3.6).
+
+# Fleet CLI upgrades (0.13.0)
+
+Design and the owner's steps: [UPDATES.md](UPDATES.md) "Automatic fleet upgrades"; decisions
+`261130-213545-01` to `-04`. The bastion never connects to a host: a host that opted in checks
+in, and upgrades itself through the verified path of `aqmas upgrade`. Everything here is
+additive; mixed versions keep working both ways (below).
+
+## What every CLI says about itself
+
+Every agent API request of the CLI carries `User-Agent: aqmas/<version>` (every release does)
+and, from 0.13.0, `X-Aqmas-Client: os=<goos>; arch=<goarch>; install=<kind>;
+autoupgrade=<off|user|system>` with `install` one of `user` (a directory the user owns),
+`system` (a root-controlled directory, the condition `sudo aqmas upgrade` checks) or `other`.
+Values are short lowercase tokens; unknown keys are skipped, a malformed header is ignored. The
+bastion records them for the authenticated host after the client certificate checks, at most
+once a minute per host unless they change. Only an aqmas User-Agent counts: requests a local
+proxy forwards for a command (curl, git) carry the command's own. A request with the
+User-Agent and no header (a CLI before 0.13.0) records the version; the platform fields are
+cleared when the version changed. Informational only: nothing is decided by them.
+
+## Agent API (client certificate required; any enrolled host, no admission needed)
+
+* `POST /v1/fleet/checkin {version, os, arch, install, autoupgrade, result?}` → 200
+  `{mode, version?, asset?, sha256?, interval_seconds, note?}`. `result` is `{outcome:
+  "upgraded"|"failed", from, to, error?}` after an automatic attempt; `error` is stored as one
+  line of at most 500 bytes with control and bidi characters replaced. `mode` is `off` or
+  `follow`. With `follow` and a verified release record (`latest.json`, what
+  `/v1/releases/latest` serves), `version` is that record's release and `asset`/`sha256` name
+  this platform's build and its verified digest (`sha256` is empty when the record has none
+  for it, for example `aqmas-darwin-amd64` in a record without `SHA256SUMS.extra`); without a
+  record `note` says so and `version` is absent. 400 for a malformed version, client field or
+  result. An audit row `fleet_upgrade_upgraded` / `fleet_upgrade_failed` (actor
+  `host:<name>`) records each reported attempt. A bastion before 0.13.0 answers 404: the CLI
+  then does nothing.
+
+## Web API (owner session)
+
+* `GET /api/ui/fleet` → `{bastion_version, target, target_sha256{asset: hex}, mode,
+  order_version?, order_set_at?, revision, hosts[]}`; each host (active enrolments only)
+  `{id (enrollment), name, class, version, os, arch, install, autoupgrade, seen_at,
+  checkin_at, result, result_from, result_to, result_error, result_at, behind}`. `version` is
+  `""` until the host's CLI has talked to this bastion; `behind` means older than `target`.
+* `POST /api/ui/fleet/challenge {action:"set", id:"cli", params:{mode:"follow",
+  version}}` → `ChallengeResponse`. `version` must be the verified record's release (409
+  otherwise, and 409 without a record); any other mode or parameter is 400.
+* `POST /api/ui/fleet/decide {challenge_id, assertion}` → the view. Refused (409) when the
+  record's release changed since the challenge. On a sealed store the signing passkey and
+  session must still be the owner's (as for every owner action). Audit `fleet_upgrade_set`
+  with the signed text.
+* `POST /api/ui/fleet/off {expected_revision}` → the view. Turning automatic upgrades off
+  needs no passkey (it only reduces what happens); 409 when the revision moved. Audit
+  `fleet_upgrade_off`.
+
+## Canonical text (object `fleet`, version 1)
+
+Keys: the common ones plus `params`. `action` is `set`, `id` is `cli`, and `params` is exactly
+`{"mode":"follow","version":"X.Y.Z"}` (keys in this order, no whitespace): the bastion's
+verified release when the owner signed. Example:
+
+```json
+{"action":"set","id":"cli","issued_at":"2026-11-30T21:40:00Z","nonce":"…","object":"fleet","params":"{\"mode\":\"follow\",\"version\":\"0.13.0\"}","v":1}
+```
+
+The order is standing: while it is on, hosts follow the bastion's verified record, so the next
+release they install is the one the owner approves for the bastion itself (whose `update`
+canonical text names the CLI digests). There is no signed `off`.
+
+## CLI
+
+```
+aqmas autoupgrade enable [--print]   # install the timer (sudo for a system-wide install)
+aqmas autoupgrade disable            # stop and remove it
+aqmas autoupgrade status             # install kind, timer, the owner's order
+aqmas autoupgrade run [--verbose]    # one check now (what the timer runs)
+```
+
+`run` checks in; with `mode:"follow"` and a `version` newer than its own it runs `aqmas
+upgrade --yes --expect-sha256 <sha256>` internally (the bastion's verified record, GitHub's
+`SHA256SUMS` checked by the host itself, the install directory checks, never a downgrade, never
+`--allow-single-source`), then checks in again with the `result`. A failed attempt for one
+release waits 5 minutes, then twice as long each time up to 6 hours (state in
+`~/.config/aqmas/autoupgrade-state`). The system timer runs `aqmas autoupgrade run --uid N --gid
+G [--config-dir DIR]` as root: those flags name the user whose enrolment it uses, as `sudo`
+did when it was enabled, and are refused unless the process is root. A user timer whose
+enrolment is not in `~/.config/aqmas` runs `aqmas autoupgrade run --config-dir DIR`. Exit status: 0 nothing to
+do or upgraded, 1 the attempt or the check-in failed, 2 usage.
+
+## Mixed versions
+
+| CLI \ bastion | before 0.13.0 | 0.13.0 on |
+|---|---|---|
+| before 0.13.0 | as before | listed with its version (User-Agent); no platform, no timer; "enable it" note |
+| 0.13.0 on | the header is ignored; `autoupgrade run` gets 404 and does nothing; `aqmas upgrade` as before | full reporting and automatic upgrades |

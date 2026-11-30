@@ -32,6 +32,10 @@ describe("classify", () => {
       passkey_remove: ["passkey", ["passkeys"]],
       passkey_enroll_code: ["passkey", ["passkeys"]],
       passkey_clone_warning: ["warning", ["passkeys"]],
+      fleet_upgrade_set: ["passkey", ["decisions", "hosts"]],
+      fleet_upgrade_off: ["revoke", ["decisions", "hosts"]],
+      fleet_upgrade_upgraded: ["system", ["hosts"]],
+      fleet_upgrade_failed: ["warning", ["hosts"]],
     };
     for (const [action, [kind, groups]] of Object.entries(want)) {
       const c = classify(e(action, "owner", "x"));

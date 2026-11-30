@@ -32,12 +32,22 @@ type Env struct {
 	// Elevate, when set, takes root back just before `upgrade` replaces the executable: the
 	// rest of a `sudo aqmas upgrade` runs as the invoking user (sudo.go).
 	Elevate func() error
+	// Invoker is the user who ran sudo, when a root command runs with that user's enrolment
+	// (upgrade, autoupgrade): `autoupgrade enable` writes their uid into the system timer.
+	Invoker *Invoker
+	// Command runs a program and returns its combined output (nil: the real one). Used by
+	// `autoupgrade` for systemctl, launchctl and loginctl.
+	Command func(name string, args ...string) (string, error)
 	// PollMin is the minimum delay between polls when the server answers a long-poll at once.
 	PollMin time.Duration
 	// RetryDelay is the backoff unit for transient failures while waiting (default 2 s).
 	RetryDelay time.Duration
 	// goos/goarch stand in for runtime.GOOS/GOARCH in tests of `upgrade` ("": the real ones).
 	goos, goarch string
+	// autoDirs and exe stand in for where `autoupgrade` writes its timer and which executable
+	// it is about, in tests (nil: the real ones).
+	autoDirs *autoDirs
+	exe      string
 }
 
 func (e *Env) retryBase() time.Duration {

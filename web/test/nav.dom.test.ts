@@ -103,7 +103,7 @@ describe("navigation", () => {
     expect(sections()).toEqual(["signing", "github", "env", "pending", "enroll", "grants", "standing"]);
     const pages: [string, string, string[]][] = [
       ["#/vault", "Vault", ["vault"]],
-      ["#/hosts", "Hosts", ["hosts"]],
+      ["#/hosts", "Hosts", ["fleet", "hosts"]],
       ["#/activity", "Activity", ["recent"]],
       ["#/security", "Security", ["readiness", "passkeys", "buckets", "recovery"]],
       ["#/settings", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]],

@@ -222,6 +222,9 @@ func (c *APIClient) doWith(ctx context.Context, method, path string, hdr http.He
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", "aqmas/"+Version)
+	// What this CLI is and whether it upgrades itself: shown on the Hosts page (additive; a
+	// bastion before 0.13.0 ignores it).
+	req.Header.Set(api.ClientHeader, clientHeader())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

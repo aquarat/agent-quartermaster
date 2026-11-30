@@ -62,6 +62,19 @@ aqmas list            # this host's active grants on the server
   the owner has not let it ask for anything. Ask the owner to admit it (Hosts tab), then
   run the command again.
 
+### Keeping aqmas up to date
+
+```sh
+aqmas version                # the version this guide belongs to
+aqmas autoupgrade status     # does this host upgrade itself, and what the owner ordered
+```
+
+Upgrading aqmas is the owner's call, not yours: do not run `aqmas upgrade --yes`,
+`aqmas autoupgrade enable` or `disable` unless the owner asked you to. A host that opted in
+upgrades itself (a timer, every few minutes) when the owner turns on fleet upgrades in the
+web UI; a newer version can appear between two of your commands, so read `aqmas guide`
+again if a command behaves differently than this guide says.
+
 ## Finding what exists
 
 Credentials are named `organisation/service/set`, for example `acme/billing/staging-env`.

@@ -93,6 +93,11 @@ const KNOWN: Record<string, EventInfo> = {
   exec_auto_approve: { kind: "auto", label: "Command auto-approved", groups: ["decisions", "requests"] },
   exec_cert_delivered: { kind: "token", label: "Command certificate collected", groups: ["requests"] },
   exec_templates_replace: { kind: "system", label: "Command templates changed", groups: ["decisions"] },
+  // Fleet CLI upgrades (docs/UPDATES.md "Automatic fleet upgrades").
+  fleet_upgrade_set: { kind: "passkey", label: "Automatic fleet upgrades on", groups: ["decisions", "hosts"] },
+  fleet_upgrade_off: { kind: "revoke", label: "Automatic fleet upgrades off", groups: ["decisions", "hosts"] },
+  fleet_upgrade_upgraded: { kind: "system", label: "Host upgraded aqmas", groups: ["hosts"] },
+  fleet_upgrade_failed: { kind: "warning", label: "Host could not upgrade aqmas", groups: ["hosts"] },
   // Cloudflare (API.md 5.7): writes and token events have their own colours, refusals warn.
   cf_auto_approve: { kind: "auto", label: "Cloudflare auto-approved", groups: ["decisions", "requests", "cloudflare"], cloudflare: true },
   cf_write: { kind: "cfwrite", label: "Cloudflare write", groups: ["cloudflare"], cloudflare: true },

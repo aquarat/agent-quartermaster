@@ -127,6 +127,14 @@ Usage:
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
       the enrolment of the user who ran sudo; only the replacement runs as root.
+  aqmas autoupgrade enable [--print] | disable | status | run [--verbose]
+      Opt this host in to fleet upgrades: enable installs a timer (systemd, or launchd
+      on macOS) that every 5 minutes asks the bastion whether the owner has ordered
+      fleet upgrades and, if so, upgrades this aqmas to the bastion's verified release
+      exactly as "aqmas upgrade" does (GitHub cross-check, never a downgrade).
+      --print shows the timer's files and changes nothing. A system-wide install:
+      sudo aqmas autoupgrade enable (the timer runs as root with your enrolment).
+      status shows the install, the timer and the owner's order; run checks once now.
 
 Exit codes: 0 ok (or ssh's own), 1 error, 2 usage, 3 denied, 4 expired,
 5 server unreachable / TLS failure, 130 cancelled.
@@ -168,7 +176,7 @@ func run(args []string) int {
 	defer stop()
 
 	cmd, rest := args[0], args[1:]
-	if cmd != "upgrade" && cmd != "update" && cmd != "mcp" && cmd != "guide" && term.IsTerminal(int(os.Stderr.Fd())) {
+	if cmd != "upgrade" && cmd != "update" && cmd != "autoupgrade" && cmd != "mcp" && cmd != "guide" && term.IsTerminal(int(os.Stderr.Fd())) {
 		env.UpdateNotice(ctx)
 	}
 	switch cmd {
@@ -356,24 +364,12 @@ func run(args []string) int {
 		}
 		// A system-wide install is upgraded with `sudo aqmas upgrade`: it runs as the user
 		// who called sudo, with that user's enrolment, until the executable is replaced.
-		inv, rootOwn, err := client.SudoInvoker(os.Getenv, os.Geteuid())
-		if err != nil {
+		if err := asInvoker(env, os.Getenv, false, true); err != nil {
 			return fail(err)
 		}
-		if rootOwn {
-			// The user who ran sudo is not enrolled: root's own enrolment, found from root's
-			// account and not from a HOME that sudo may have kept.
-			env.Paths = client.RootPaths()
-		}
-		if inv != nil {
-			env.Paths = inv.Paths()
-			if env.Elevate, err = inv.Drop(); err != nil {
-				return fail(err)
-			}
-			env.User = inv.Name
-			fmt.Fprintf(os.Stderr, "aqmas: started with sudo: using the enrolment of %s in %s; only replacing the executable runs as root\n", inv.Name, inv.ConfigDir)
-		}
 		return fail(env.Upgrade(ctx, f.bool["check"], f.bool["yes"], f.bool["allow-single-source"], f.str["expect-sha256"], term.IsTerminal(int(os.Stderr.Fd()))))
+	case "autoupgrade":
+		return runAutoUpgrade(ctx, env, rest)
 	case "help", "-h", "--help":
 		if len(rest) == 1 {
 			if text, ok := commandUsage(rest[0]); ok {

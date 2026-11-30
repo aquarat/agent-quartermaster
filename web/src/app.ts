@@ -54,6 +54,7 @@ import { CF_RISKS, cfScope, paramPairs, parseScopeParams, riskLabel, sentenceCas
 import { chevronIcon, cloudIcon, eventIcon, navIcon, passkeyIcon, syncIcon } from "./icons";
 import type { AuditEntry, GrantSummary, PasskeyChange, PasskeyInfo, PendingCloudflare, PendingItem, RegisterResult, StandingApproval, UIState } from "./types";
 import { hostCard, type HostInfo } from './admin';
+import { FleetPanel } from './fleet';
 import { SetupPage, setupSummary } from './setupPage';
 import { VettingPage } from './vettingPage';
 import type { SetupView } from './setup';
@@ -150,6 +151,8 @@ export class App {
   private bastionPanel?: BastionPanel;
   /** Settings → Notifications: reloads and redraws by itself after each action. */
   private notifyPanel?: NotificationsPanel;
+  /** Hosts → aqmas on each host: loads and redraws by itself while Hosts is open. */
+  private fleetPanel?: FleetPanel;
   private catalogue?: Catalogue|null;
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
   private configView?: ConfigView | null;
@@ -408,6 +411,8 @@ export class App {
     this.vettingPage = undefined;
     this.bastionPanel?.stop();
     this.bastionPanel = undefined;
+    this.fleetPanel?.stop();
+    this.fleetPanel = undefined;
     this.view = "signin";
     this.state = null;
     this.login = null;
@@ -530,6 +535,8 @@ export class App {
     this.bastionPanel?.stop();
     this.bastionPanel = undefined;
     this.notifyPanel = undefined;
+    this.fleetPanel?.stop();
+    this.fleetPanel = undefined;
     const filters = h(
       "div",
       { class: "filters", role: "group", "aria-label": "Show activity" },
@@ -603,6 +610,11 @@ export class App {
       if(this.page==='setup')this.root.querySelector('main')?.append(this.bastionPanel.el);
       this.bastionPanel.start();
     }
+    if (this.page === "hosts" && this.api.fleet && this.api.fleetPost) {
+      this.fleetPanel = new FleetPanel(this.api, this.auth, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
+      this.fleetPanel.render();
+      this.fleetPanel.start();
+    }
     if (this.page === "settings" && this.api.notifications) {
       this.notifyPanel = new NotificationsPanel(this.api, undefined, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
       this.notifyPanel.render();
@@ -674,6 +686,7 @@ export class App {
         break;
       }
       case "hosts":
+        this.section('fleet',!!this.fleetPanel,()=>this.fleetPanel?[this.fleetPanel.el]:[],!this.fleetPanel,false,0);
         this.section('hosts',[this.hosts,this.catalogue,(s.pending??[]).filter(p=>p.kind==='enrollment').length],()=>this.hostsPage(s),false,false,this.hosts.length);
         break;
       case "security": {

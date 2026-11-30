@@ -315,7 +315,90 @@ Ordinary installation/restart alone does not advance the version.
 
 Install `aqmas` with the single command under Help → “Install aqmas and enroll a machine” on the approval page (it picks the build for the machine; per-platform blocks are under “Manual steps”) (it installs `~/.local/bin/aqmas`, which upgrades without sudo), or system-wide at `/usr/local/bin/aqmas`. Use `aqmas upgrade --check`; `aqmas upgrade` (alias `update`) displays the version and digest, downloads and verifies the executable over mTLS, then prompts. For a deliberate non-interactive install supply **both** `--yes` and `--expect-sha256 HEX`. For a system-wide install (the executable in a root-owned directory such as `/usr/local/bin`) run `sudo aqmas upgrade`: plain `aqmas upgrade` says so before it downloads anything. Under sudo the CLI takes the identity of the user who ran sudo (from `SUDO_UID`/`SUDO_GID`, with none of root's groups) for everything except the last step: it reads that user's enrolment in `~/.config/aqmas` with the usual ownership and permission checks, talks to the bastion and to GitHub, and reads a configured token file as that user. It takes root back only to replace the executable, which still requires the install directory and all its parents to be root-controlled: owned by root and writable by nobody else. A group-writable directory such as a `root:staff` mode-2775 `/usr/local/bin` is refused with that reason; install `aqmas` in `~/.local/bin` there and upgrade it without sudo. Root therefore never reads a file on the configuration's say-so, and never writes or re-owns anything in the user's directories. If the user's configuration lives elsewhere, name it: `sudo AQMAS_CONFIG_DIR=/path/to/aqmas aqmas upgrade` (sudo passes a variable given on its command line only where the sudoers rule allows it, `SETENV` or a full `ALL` rule; where it does not, keep the configuration in `~/.config/aqmas`). If that user has no enrolment at all, root's own enrolled configuration is used as before, found from root's account entry and not from `HOME` (which sudo may have kept); an enrolment directory owned by anyone other than the invoking user is refused. What this accepts: whoever may run sudo decides, through their own enrolment, what root installs, as they could with sudo anyway. Do not give a narrowly scoped sudo rule for `aqmas upgrade` to an account you would not give root. GitHub uses a separate system-CA HTTPS client, never the mTLS client identity. The CLI's `[github]` table (in the host's `~/.config/aqmas/config.toml`) accepts the same optional `api` and `token_file` settings as `[updates.github]` above; without it the CLI asks the public repository. The CLI never talks to a second source and no credential for one goes on fleet hosts: the bastion has already compared it (the CLI prints whether the bastion compared one published source or two), and the CLI then checks the bastion's digests against GitHub itself.
 
-The only degraded mode is an explicit `--allow-single-source` when GitHub is unreachable from that host; it warns loudly and trusts the previously verified cache on the broker alone. It never overrides a malformed manifest or a mismatch. Without that exception, failure to verify is fatal. Interactive runs check the enrolled API for a one-line notice at most daily; no implicit install or prompt. **CLI and bastion of different versions** keep working in both directions: a bastion of this version repeats its verified digests under the key a 0.8.1 CLI reads (`forgejo`), and a CLI of this version reads a 0.8.1 bastion's two-source record. That repeat is GitHub's digests even when the bastion compared GitHub alone, so a 0.8.1 CLI believes two sources agreed where there was one plus the bastion's rebuild; it still fetches GitHub's manifest itself and refuses a mismatch. Roll back with a rename of `aqmas.prev` over `aqmas` in the install directory. On macOS Go's arm64 linker already ad-hoc signs release binaries. The installer clears quarantine on its staged file if present and checks the signature. Invalid signatures require a corrected release; re-signing bytes locally after verification would invalidate the approved digest.
+The only degraded mode is an explicit `--allow-single-source` when GitHub is unreachable from that host; it warns loudly and trusts the previously verified cache on the broker alone. It never overrides a malformed manifest or a mismatch. Without that exception, failure to verify is fatal. Interactive runs check the enrolled API for a one-line notice at most daily; no implicit install or prompt, except on a host whose owner opted in to automatic fleet upgrades (below). **CLI and bastion of different versions** keep working in both directions: a bastion of this version repeats its verified digests under the key a 0.8.1 CLI reads (`forgejo`), and a CLI of this version reads a 0.8.1 bastion's two-source record. That repeat is GitHub's digests even when the bastion compared GitHub alone, so a 0.8.1 CLI believes two sources agreed where there was one plus the bastion's rebuild; it still fetches GitHub's manifest itself and refuses a mismatch. Roll back with a rename of `aqmas.prev` over `aqmas` in the install directory. On macOS Go's arm64 linker already ad-hoc signs release binaries. The installer clears quarantine on its staged file if present and checks the signature. Invalid signatures require a corrected release; re-signing bytes locally after verification would invalidate the approved digest.
+
+### Automatic fleet upgrades
+
+One action in the web UI upgrades every host that opted in: **Hosts → aqmas on each host →
+Upgrade fleet CLIs to X…** (one passkey tap). Decisions `261130-213545-01` (pull, not push),
+`-02` (a standing order), `-03` (what hosts report) and `-04` (the installer offers it).
+
+**Pull, not push.** The bastion gains no SSH, no root and no other way into a host. A host takes
+part once its owner runs, on that host, with the new CLI:
+
+| Install | Command | Timer |
+|---|---|---|
+| `~/.local/bin/aqmas` (the Help installer's) | `aqmas autoupgrade enable` | Linux: systemd user units `~/.config/systemd/user/aqmas-autoupgrade.{service,timer}`; macOS: launchd agent `~/Library/LaunchAgents/aqmas-autoupgrade.plist` (log `~/Library/Logs/aqmas-autoupgrade.log`) |
+| `/usr/local/bin/aqmas` (root-controlled; needed for `aqmas exec-helper` targets) | `sudo aqmas autoupgrade enable` | Linux: `/etc/systemd/system/aqmas-autoupgrade.{service,timer}`; macOS: launchd daemon `/Library/LaunchDaemons/aqmas-autoupgrade.plist` (log `/Library/Logs/aqmas-autoupgrade.log`) |
+
+`--print` shows the files without installing anything. A timer does not see the shell's
+`AQMAS_CONFIG_DIR`, so an enrolment anywhere but `~/.config/aqmas` is written into it as
+`--config-dir DIR`. The timer runs `aqmas autoupgrade run`
+about every 5 minutes (systemd: 1 minute after enabling, then every 5 minutes plus up to a
+minute of jitter; launchd: at load and every 300 s). A user timer runs only while the user is
+logged in unless lingering is on (`loginctl enable-linger USER`; `enable` says so); a launchd
+agent runs while the user is logged in. A machine without systemd gets an error with a cron line
+to use instead (`*/5 * * * * ~/.local/bin/aqmas autoupgrade run`). An install in any other
+directory (group-writable, or owned by someone else) cannot be enabled: install in
+`~/.local/bin` instead. `aqmas autoupgrade status` shows the install, the timer and the owner's
+order; `aqmas autoupgrade disable` (with sudo for the system timer) stops and removes it.
+
+**What a run does.** It checks in with the host's own mTLS enrolment (`POST /v1/fleet/checkin`,
+[API.md](API.md) "Fleet CLI upgrades"), reporting its version, platform, install kind and timer.
+When the owner's order is on and the bastion's verified release is newer than the running CLI,
+it runs exactly the verified path of `aqmas upgrade --yes --expect-sha256 <the digest the
+bastion vouches for this platform>`: the bastion's verified record and download over mTLS,
+GitHub's `SHA256SUMS` (and `SHA256SUMS.extra`) fetched and compared by the host itself, the
+install directory checks, the old executable kept as `aqmas.prev`. It never downgrades (only a
+strictly newer release is installed) and never uses `--allow-single-source`: when GitHub is
+unreachable from the host, the attempt fails and is retried. It then checks in again with the
+outcome, which the Hosts page shows with the error text of a failure. A failed release waits 5
+minutes before the next attempt, then twice as long each time up to 6 hours, so a release that
+cannot be installed is not downloaded every five minutes (and a fleet behind one address does
+not exhaust GitHub's anonymous rate limit). Runs with nothing to do print nothing (`--verbose`
+says why).
+
+**System-wide installs.** The system timer runs as root but exactly as `sudo aqmas upgrade`
+does: `sudo aqmas autoupgrade enable` writes the uid and gid of the user who ran sudo into the
+unit (`aqmas autoupgrade run --uid N --gid G`, plus `--config-dir` for an enrolment outside
+`~/.config/aqmas`), and each run takes that user's identity (no supplementary groups of root's)
+for everything: reading the enrolment with its ownership checks, talking to the bastion and
+GitHub, keeping its retry state. It takes root back only to replace the executable, which still
+requires a root-controlled install directory. If that user's enrolment is gone, the run fails
+instead of falling back to root's own (remove the timer with `sudo aqmas autoupgrade disable`).
+Enabling a user install under sudo is refused, so root never writes into a user's directories.
+
+**The owner's order** is a standing setting, decided once: **on** means "keep opted-in hosts at
+the bastion's verified release". The passkey signs object `fleet` with the release the bastion
+holds at that moment (`{"mode":"follow","version":"0.13.0"}`); hosts upgrade within minutes.
+While it stays on, each later release follows the bastion: the per-version confirmation is the
+bastion upgrade you approve anyway (Settings → Setup → Upgrade aqmas), whose signed text already
+names the CLI digests, and hosts then follow without another tap. **Turn automatic upgrades
+off** needs no passkey (it only stops something); hosts keep what they run. The order needs a
+verified release record (self-update set up); without one there is nothing to offer.
+
+**What the Hosts page shows.** Every active enrolment with the aqmas version it last reported,
+platform and install kind, whether it upgrades itself, when it was last seen and checked in,
+and the last automatic upgrade (from, to, error). Hosts behind the bastion's release are marked;
+a host without the timer shows the command that opts it in; a CLI before 0.13.0 shows its
+version (from its User-Agent) and "not reported" for the rest.
+
+**Trust.** Turning the order on is a passkey action so that a stolen web session or an agent
+cannot start fleet-wide installs. A host does not verify the owner's passkey itself (it holds
+no copy of the owner's keys), so a compromised aqmasd could claim the order is on: what it can
+make a host install is still only a strictly newer release whose digest GitHub publishes and
+the bastion's record matches, the same bound as a manual `aqmas upgrade --yes`. A host that must
+never change without its owner at the keyboard simply does not enable the timer.
+
+**Mixed versions.** A CLI before 0.13.0 keeps working with a new bastion and is listed with its
+version; it upgrades only by hand. A 0.13.0 CLI against an older bastion: the header is ignored
+and `autoupgrade run` gets 404 and does nothing (no error). Upgrade the bastion first, then each
+host once by hand (`aqmas upgrade`, or `sudo aqmas upgrade`), then run `aqmas autoupgrade enable`
+there; from then on the fleet follows.
+
+**Rolling back from 0.13.0 to an earlier release.** The two new tables (`fleet_clients`,
+`fleet_order`) are ignored by 0.12.0; enabled timers then get 404 and do nothing. Back on
+0.13.0 the order is as it was left.
 **Vault tables (web form, reveal policy, signers):** additive tables and triggers created on a
 sealed start (`signer_keys`, `org_vault`, `sign_requests`), with no schema-version change. A
 previous binary ignores them. A signer set is stored as an application set at revision 0 with no

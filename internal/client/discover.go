@@ -224,6 +224,7 @@ func GuideJSON() GuideSummary {
 			{"gh", "aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...] --why TEXT [--ttl 1h] -- COMMAND...", "run git, gh or curl with GitHub access through the broker's proxy: the owner's token stays on the bastion, calls act as the owner and are checked against one grant (repositories from --repo or this directory's github.com remotes, a level, capabilities); a covering open grant is reused without asking; --show prints the item and its bounds, --end ends the grants", "sometimes"},
 			{"cf", "aqmas cf scopes|request|api|env|curl|token|snapshot ...", "Cloudflare API through the broker's proxy, by scope (aqmas cf help)", "sometimes"},
 			{"bastion", "aqmas bastion; aqmas bastion task NAME --why TEXT; aqmas ssh BASTION --why TEXT -- INSPECT-COMMAND", "read-only inspection and routine maintenance of the bastion", "owner"},
+			{"autoupgrade", "aqmas autoupgrade status", "whether this host upgrades aqmas by itself when the owner orders fleet upgrades, and what the owner ordered; enable, disable and upgrade are the owner's to run", "none"},
 			{"guide", "aqmas guide [--json]", "this guide", "none"},
 			{"mcp", "aqmas mcp", "MCP server on stdin/stdout with the same abilities", "none"},
 		},

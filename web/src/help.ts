@@ -166,7 +166,12 @@ export function setupCommand(o: SetupOptions) {
     '  read -r name </dev/tty || { echo; echo "No answer; not enrolled. To enroll later, run: $later"; exit 1; }',
     '  if [ -z "$name" ]; then name=$n; fi',
     "done",
-    `${enroll} --name "$name")`,
+    `${enroll} --name "$name"`,
+    // Opt in to fleet upgrades: a user timer that upgrades this install when the owner
+    // orders it (Hosts), through the same checks as aqmas upgrade.
+    "printf 'Upgrade aqmas on this machine automatically when the owner orders fleet upgrades (a timer checks every 5 minutes)? [Y/n] '",
+    "read -r up </dev/tty || up=n",
+    `case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) ${bin} autoupgrade enable || echo "aqmas: automatic upgrades were not enabled; run aqmas autoupgrade enable later." ;; esac)`,
   );
   return lines.join("\n");
 }
@@ -193,6 +198,18 @@ function installCard(c: HelpConfig, card: (title: string, ...children: Child[]) 
     h("h3", null, "Upgrade"),
     p("Installed in ", code("~/.local/bin"), ", aqmas upgrades itself later without sudo, from this broker and with the same checks. A system-wide install (for example /usr/local/bin) needs ", code("sudo aqmas upgrade"), " instead."),
     command("aqmas upgrade"),
+    p(
+      "Or let it upgrade itself: ",
+      code("aqmas autoupgrade enable"),
+      " (the install command above offers it) installs a timer that checks every 5 minutes whether you have turned on automatic fleet upgrades under Hosts, and then upgrades to the broker's verified release with the same checks, never to an older one. A system-wide install takes ",
+      code("sudo aqmas autoupgrade enable"),
+      "; the timer then runs as root with your enrolment, and only the replacement of the executable runs as root. ",
+      code("aqmas autoupgrade status"),
+      " shows what the machine does; ",
+      code("aqmas autoupgrade disable"),
+      " removes the timer.",
+    ),
+    command("aqmas autoupgrade enable"),
   ];
   if (!base)
     return card(
@@ -237,7 +254,7 @@ function installCard(c: HelpConfig, card: (title: string, ...children: Child[]) 
       code("~/.local/bin/aqmas"),
       " and prints its version; if another aqmas comes first on PATH it says so. ",
       c.agent_api_url
-        ? "Then it asks whether to enroll the machine with this broker and under which name (the hostname unless you type another), and runs the enrolment with this broker's agent API address and CA pin."
+        ? "Then it asks whether to enroll the machine with this broker and under which name (the hostname unless you type another), and runs the enrolment with this broker's agent API address and CA pin. Once the enrolment is approved it offers automatic upgrades (aqmas autoupgrade enable): the machine then follows the broker's release whenever you turn fleet upgrades on under Hosts."
         : "It does not enroll: this broker has no agent API address configured (agent_api_url), so ask the operator to set it.",
     ),
     h("div", { "data-setup": "" }, command(setupCommand({ base, hashes, version: c.release_version, server: c.agent_api_url || undefined, pin: c.ca_pin }))),
@@ -274,7 +291,7 @@ export function helpPage(c: HelpConfig) {
         ...[
           ["Approvals", "Everything waiting for you (access requests, signature requests, env releases, hosts asking to join), then who holds access now and your auto-approvals. The number on the tab counts what waits, on every page."],
           ["Vault", "Every credential the broker holds, as one searchable list: secrets, env sets, signing keys, SSH keys, the Cloudflare parent credential, the CAs and the access rules. Filter by type or organisation; open an item for its fields, who may ask for it and what happened to it. “Add item” creates a new one."],
-          ["Hosts", "Enrolled hosts, the organisations each may ask for (Admit, Remove) and Revoke. A host that has joined but is admitted nowhere is marked “Not admitted” and can ask for nothing; “Let it join…” on Approvals offers the admission in the same go."],
+          ["Hosts", "Enrolled hosts, the organisations each may ask for (Admit, Remove) and Revoke. A host that has joined but is admitted nowhere is marked “Not admitted” and can ask for nothing; “Let it join…” on Approvals offers the admission in the same go. At the top, “aqmas on each host” lists the version of aqmas each host runs, which hosts are behind and which upgrade themselves, and turns automatic fleet upgrades on (one passkey approval) or off."],
           ["Activity", "The audit log, with filters."],
           ["Security", "Whether your passkeys can open your credentials (and Enable for the ones that cannot), passkeys, the buckets open right now with Reopen, Rekey and Close all, approval windows, and the recovery key."],
           ["Settings", "Notifications, setup and upgrades, and each organisation's policies."],

@@ -137,6 +137,7 @@ type fakeServer struct {
 	bastion fakeBastion // the bastion itself (bastion_test.go)
 	ssh     fakeSSH     // one SSH key held by the broker (sshkey_test.go)
 	gh      fakeGH      // the GitHub proxy (gh_test.go)
+	fleet   fakeFleet   // fleet CLI upgrades (autoupgrade_test.go)
 	prop    fakeProps
 }
 
@@ -196,6 +197,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	f.setupProposals(mux)
 	f.setupSSH(mux)
 	f.setupGH(mux)
+	f.setupFleet(mux)
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // handshake failures are expected in some tests
 

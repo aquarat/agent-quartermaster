@@ -10,3 +10,12 @@ Read the log before changing behaviour it covers, and add a record for every dec
 while working on aqmas (design choices included, not only the owner's). Records before
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
+
+## Fleet CLI upgrades
+
+- `261130-213545-01-fleet-upgrade-pull-agent.md`: an opt-in timer on each host pulls and
+  upgrades through the verified path; the bastion never pushes.
+- `261130-213545-02-fleet-upgrade-standing-order.md`: the owner's order is a standing
+  "follow the bastion's release", signed once; off needs no passkey.
+- `261130-213545-03-fleet-client-reporting.md`: what each CLI reports, and mixed versions.
+- `261130-213545-04-fleet-installer-offer.md`: the Help installer offers automatic upgrades.

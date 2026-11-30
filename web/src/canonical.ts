@@ -70,6 +70,9 @@ const ALLOWED_KEYS: Record<string, string[]> = {
   // LLM vetting, shadow mode (docs/API.md "LLM vetting"): id names the scope, the provider,
   // "global" or "all"; params is the complete new setting as canonical JSON text.
   vetting: [...COMMON_KEYS, "params"],
+  // Fleet CLI upgrades (docs/UPDATES.md "Automatic fleet upgrades"): id "cli", params
+  // {"mode":"follow","version":"X.Y.Z"}.
+  fleet: [...COMMON_KEYS, "params"],
 };
 // kind "cloudflare" (API.md 5.4): a different, exact key set for request/standing/grant.
 const CF_KEYS: Record<string, string[]> = {
@@ -107,6 +110,7 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
   passkey: ["add", "rename", "remove"],
   setup: ["run"],
   vetting: ["set", "cap", "purge"],
+  fleet: ["set"],
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
 for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KEYS,'plan'];ALLOWED_ACTIONS[k]=v;}
@@ -248,6 +252,7 @@ export function parseCanonical(text: string): Canonical {
   }
   if (c.object === "setup") checkSetup(c);
   if (c.object === "vetting") checkVetting(c);
+  if (c.object === "fleet") checkFleet(c);
   if (c.object==='request' && !cf && (typeof c.principal!=='string'||!c.principal||typeof c.address!=='string'||!c.address)) throw new CanonicalError('invalid SSH source or principal');
   if (c.object==='enrollment' && (typeof c.replaces_id!=='string'||Boolean(c.replaces_id)!==c.replaces||c.ttl_seconds!==0||c.standing_hours!==0)) throw new CanonicalError('inconsistent enrollment');
   if ((c.object==='host'||c.object==='enrollment') && (typeof c.address!=='string'||!c.address||!['owner-device','agent'].includes(c.class ?? ''))) throw new CanonicalError('invalid host address or class');
@@ -562,6 +567,11 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
     const want = e.params ?? "";
     if (c.params !== want && c.params !== goEscape(want)) out.push(`params: expected ${JSON.stringify(want)}, server sent ${JSON.stringify(c.params ?? null)}`);
   }
+  if (e.object === "fleet" || c.object === "fleet") {
+    // Exactly the order the page chose; nothing is optional.
+    cmp("v", c.v, 1);
+    cmp("params", c.params, e.params ?? "");
+  }
   cmp("requesting_host", c.requesting_host, e.requesting_host);
   cmp("kind", c.kind, e.kind);
   cmp("target", c.target, e.target);
@@ -812,6 +822,7 @@ export function describe(c: Canonical): Description {
   if (c.kind === "cloudflare" && CF_KEYS[c.object]) return describeCloudflare(c);
   if (c.kind === "bastion" && c.object === "request") return describeBastion(c);
   if (c.object === "vetting") return describeVetting(c);
+  if (c.object === "fleet") return describeFleet(c);
   if (c.kind === "exec") return describeExec(c);
   const kind = kindLabel(c.kind ?? "ssh");
   const host = c.requesting_host ?? "?";
@@ -1133,5 +1144,42 @@ function describeVetting(c: Canonical): Description {
       headline = [`${c.action} vetting ${c.id}.`];
   }
   const fields = fieldList(c).map(([k, v]): [string, string] => (k === FIELD_LABELS["params"] ? ["Parameters", v] : k === FIELD_LABELS["id"] ? [c.action === "cap" ? "Provider" : "Scope", v] : [k, v]));
+  return { headline: partsText(headline), headlineParts: headline, warnings, fields };
+}
+
+// ---- object "fleet" (automatic fleet CLI upgrades) ----
+
+const RELEASE_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** The one accepted encoding of a fleet order's parameters (canon.FleetParams): the only
+ * signed order is "follow the bastion's verified release", which is `version` now. */
+export function fleetParams(version: string): string {
+  if (!RELEASE_RE.test(version) || version.length > 64) throw new CanonicalError(`invalid release version ${JSON.stringify(version)}`);
+  return `{"mode":"follow","version":"${version}"}`;
+}
+
+/** The version a fleet order's parameters name (they must be in exactly their canonical form). */
+export function fleetVersion(params: unknown): string {
+  const m = typeof params === "string" ? /^\{"mode":"follow","version":"([0-9.]{5,64})"\}$/.exec(params) : null;
+  if (!m || fleetParams(m[1]!) !== params) throw new CanonicalError("fleet parameters are not in canonical form");
+  return m[1]!;
+}
+
+/** Object "fleet": v1, id "cli", params exactly fleetParams(version). */
+function checkFleet(c: Canonical): void {
+  if (c.v !== 1) throw new CanonicalError("a fleet order requires canonical v1");
+  if (c.id !== "cli") throw new CanonicalError(`unknown fleet order ${JSON.stringify(c.id)}`);
+  fleetVersion(c.params);
+}
+
+/** Plain words for the owner's fleet order, from its signed parameters only. */
+function describeFleet(c: Canonical): Description {
+  const version = fleetVersion(c.params);
+  const headline: Part[] = ["Upgrade fleet CLIs to ", { value: version }, " and keep them at the bastion's release."];
+  const warnings = [
+    "Every enrolled host that has opted in (aqmas autoupgrade enable) upgrades its aqmas to the bastion's verified release within minutes: now this one, later each release you approve for the bastion.",
+    "Each host still checks the release against GitHub itself, never downgrades and keeps the old executable as aqmas.prev. Turning this off needs no passkey.",
+  ];
+  const fields = fieldList(c).map(([k, v]): [string, string] => (k === FIELD_LABELS["params"] ? ["Parameters", v] : k === FIELD_LABELS["id"] ? ["Order", `${v} (aqmas on opted-in hosts)`] : [k, v]));
   return { headline: partsText(headline), headlineParts: headline, warnings, fields };
 }
