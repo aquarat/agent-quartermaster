@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -49,6 +50,15 @@ type Config struct {
 	// (docs/BASTION-ACCESS.md). Written by the "bastion-access" Setup task, never by hand
 	// from a request. It is not part of the personal catalogue's configuration fingerprint.
 	Bastion Bastion `toml:"bastion"`
+	// Vetting, when its socket is set, hands a description of every request to the LLM
+	// vetting service for shadow votes (docs/LLM-VETTING.md). It never changes a decision. It is
+	// not part of the personal catalogue's configuration fingerprint.
+	Vetting Vetting `toml:"vetting"`
+}
+
+// Vetting configures the broker's side of LLM vetting (shadow mode).
+type Vetting struct {
+	Socket string `toml:"socket"` // the vetting service's Unix socket; "" = not installed
 }
 
 // InspectUser is the fixed name of the bastion's read-only account.
@@ -227,6 +237,9 @@ func Parse(b []byte) (*Config, error) {
 	}
 	if err := c.Updates.normalize(); err != nil {
 		return nil, err
+	}
+	if s := c.Vetting.Socket; s != "" && (!filepath.IsAbs(s) || filepath.Clean(s) != s) {
+		return nil, fmt.Errorf("config: vetting.socket must be a clean absolute path")
 	}
 	if err := c.Validate(); err != nil {
 		return nil, err

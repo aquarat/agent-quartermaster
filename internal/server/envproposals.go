@@ -272,6 +272,7 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 				ID: id, Host: h.Name, Kind: pkEnvProposal})
 		}
 	}
+	s.vetAfter(ctx, "env-proposal", id)
 	return x.P, nil
 }
 

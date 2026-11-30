@@ -44,6 +44,7 @@ SSH `ProxyJump` through aqmasd to cut sessions at expiry; KRL-based revocation.
 See [Organisations, services and credential sets](ORGANISATIONS.md) for organisation-scoped approvals and CLI delivery of application secrets.
 See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, exact-action batches and optional per-organisation approval windows.
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
+See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: three LLM vetters judge every request for study and replay, and never decide anything.
 
 ## Key decisions
 

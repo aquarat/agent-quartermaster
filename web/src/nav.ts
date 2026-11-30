@@ -5,7 +5,7 @@
 import { h } from "./dom";
 import { navIcon } from "./icons";
 
-export type PageId = "approvals" | "vault" | "hosts" | "activity" | "security" | "settings" | "setup" | "help";
+export type PageId = "approvals" | "vault" | "hosts" | "activity" | "security" | "settings" | "setup" | "vetting" | "help";
 
 export interface Route {
   page: PageId;
@@ -47,9 +47,11 @@ export const PAGES: Record<PageId, PageDef> = {
       ["setup", "Setup and upgrades"],
       ["bastion", "Bastion access"],
       ["orgs", "Organisations and policies"],
+      ["vetting", "Shadow votes"],
     ],
   },
   setup: { title: "Setup", tab: "settings", sections: [] },
+  vetting: { title: "Shadow votes", tab: "settings", sections: [] },
   help: { title: "Help", tab: "help", sections: [["help", "Operator cheat sheet"]] },
 };
 
@@ -78,6 +80,7 @@ export function parseRoute(hash: string): Route {
     case "security":
     case "settings":
     case "setup":
+    case "vetting":
     case "help":
       return { page: name };
     case "admin":

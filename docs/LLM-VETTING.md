@@ -1,0 +1,302 @@
+# LLM vetting, Phase 1: shadow votes
+
+**As built · 2026-11-30.** The owner's decisions:
+[`decisions/261130-123802-01-llm-vetting-phase-1.md`](decisions/261130-123802-01-llm-vetting-phase-1.md)
+and [`decisions/261130-124950-01-llm-vetting-confirmations.md`](decisions/261130-124950-01-llm-vetting-confirmations.md).
+The reasoning, including what is deliberately *not* proposed (models approving opaque grants),
+is the study [`research/LLM-VETTING.md`](research/LLM-VETTING.md). Wire contract and
+configuration: [API.md](API.md#llm-vetting-shadow-mode). Go types: `internal/vetapi`.
+
+Phase 1 in one paragraph: for every request a host makes, the broker hands a structured
+description of it to a separate vetting service on the bastion. That service asks three vetters
+(Anthropic, OpenAI, and a local model on the owner's LAN) for a risk verdict with two prompts
+each, and logs the exact input and every exact request and response. Later, the owner's own
+decision is attached as a label. The **Shadow votes** page shows how often the models agree with
+the owner and with each other, per kind and per model; a replay runs stored inputs again against
+other models, prompts or settings. **Nothing in Phase 1 can delay, change or inform a decision**:
+no vote is shown on a card, no code that decides reads a vote, and the vetting service has no
+way to write to the broker.
+
+The owner's goal for later phases is "both, request-dependent": fewer taps for lower-risk kinds,
+an extra check (tripwire) for higher-risk kinds. Phase 1 produces the data to decide, per kind,
+which of the two (if either) the models are good enough for. Every later phase is its own
+decision.
+
+## 1. Placement and keys
+
+### Where the vetting service runs
+
+On the bastion, as its own service and Unix user: **`aqmasd vet serve`** run by
+`aqmas-vet.service` as user `aqmas-vet` ([`deploy/bastion/aqmas-vet.service`](../deploy/bastion/aqmas-vet.service)).
+It is a command of the `aqmasd` binary, not a second binary, so the release and update machinery
+keeps shipping and verifying one broker binary; the broker's serving code never calls into the
+vetting code (`internal/vet`), and the vetting code never touches the broker's store.
+
+| Option | Against the threat model |
+|---|---|
+| Inside the broker process | The broker holds open buckets (SSH CA, env values). Provider keys, three HTTP clients and parsers of model output in that process widen what a bug or a hostile response can reach. **No.** |
+| On a fleet host | Agents have root on fleet hosts by design. An agent there could read the log (client organisations' paths and names), steal or spend the provider keys and forge votes. In shadow mode forged votes "only" distort the data, but later phases are decided from that data, and a later fast path whose vetter an agent controls is approvable by that agent. **No.** |
+| On the local model's inference host | The same if agents can work there; and the broker would ship metadata off the bastion for every vote. **No** for the service; that host only answers the local vetter's model calls. |
+| **On the bastion, its own user** | The bastion runs almost nothing and agents do not work there. The cost is one more small service with egress. A compromise of the `aqmas-vet` user (not of the broker) can read the metadata it sends to providers anyway, spend the keys and forge or suppress votes; in Phase 1 that distorts data and nothing else. For a later fast path the vetter is inside the broker's trust boundary already (root on the bastion is game over), so its placement need not change. **Built.** |
+
+* The socket `/run/aqmas-vet/vet.sock` is created by the service, mode 0660, with the service's
+  own group `aqmas-vet`; the broker's unit gets `SupplementaryGroups=aqmas-vet` (a drop-in), so the
+  broker can connect while `aqmas-vet` stays in no group that can read `/var/lib/aqmas`,
+  `/etc/aqmas` or the CA material. On top of the file mode, every connection's peer credentials
+  (`SO_PEERCRED`) must be the broker's user or the service's own (for the operator commands);
+  anything else is closed. The service refuses to run as root.
+* **Egress**: only the two provider API hosts and the local inference host. Cloud calls go through
+  the configured `egress_proxy` (or directly); the service never takes a proxy from its
+  environment, so a stray `HTTPS_PROXY` cannot redirect provider traffic.
+* **Raw HTTPS, not the vendor SDKs**: the vetting service builds each request body itself and logs
+  exactly those bytes and exactly the bytes received, which is what a replay and a later audit
+  need; it also keeps two large dependency trees out of the security-sensitive broker binary.
+
+### Who holds the provider API keys
+
+The vetting service, and nobody else: an Anthropic API key and an OpenAI API key that the owner
+creates for the vetter (API keys, not subscription clients), and the local server's API key, each
+a file delivered with systemd `LoadCredential=` from `/etc/aqmas-vet/` (root-owned, 0600). They
+are not sealed in buckets, the same accepted exception as the restart-alert ntfy credential
+([SEALED.md](SEALED.md)): a sealed key would need a tap after every restart just to collect shadow
+data. None of them can approve, release or read anything in aqmas. Request bodies are logged,
+headers never, so the keys are never in the log. A dedicated provider project or workspace for
+the vetter, with its own spending limit, is a sensible backstop (optional: the owner said cost is
+not a concern).
+
+**For a later fast path** the threat is not the key but the *answer*: whoever can answer for a
+provider (the provider, a hostile network path the bastion trusts, a compromised local inference
+host) could make a vote say "low risk". Phase 1 records what is needed to judge that later: the
+TLS peer certificate's digest per call, the returned model ID, the local model's digest.
+
+## 2. What the vetters are asked
+
+| Vetter | Endpoint | Model (pinned in configuration) | Notes |
+|---|---|---|---|
+| `anthropic` | Messages API | `claude-sonnet-5-5`, effort `low` | JSON-schema output; no sampling parameters exist on current models; no server-side model fallback |
+| `openai` | Responses API | `gpt-6.2-astra` (the newest `gpt-*-astra` on 2026-11-30), reasoning effort `low` | `text.format` JSON schema, `strict: true`; `store: false` |
+| `local` | `llama-server` (OpenAI-compatible) | Qwen3.6-35B-A3B, thinking disabled (§9) | JSON schema via `response_format`; `temperature: 0`, fixed `seed`: the only reproducible vetter |
+
+Each vetter answers two prompts per input, so the data can show whether reading the requester's
+own story helps or hurts:
+
+* **`action/1`** sees `facts`, `action` and `context`, **not** `claims`. It answers "is this exact
+  request low risk on this target, whatever the intent?". A later fast path would use this
+  prompt: the requester's story is the main injection vector.
+* **`story/1`** sees everything, `claims` quoted as untrusted, and also says whether the story is
+  consistent with the request. A later second opinion or tripwire might use this one.
+
+The prompts are fixed text in `internal/vet`, identified by name and the SHA-256 of their bytes,
+both logged with every call; a new prompt is a new version and old versions stay for replays.
+Every call is independent: no tools, no retrieval, no conversation. The answer is a verdict
+(`risk` low/medium/high/unclear, `concerns` from a fixed list, `story`, a note of at most 300
+characters); anything else, a refusal, a truncated answer, or a model other than the pinned one
+is recorded with that outcome and no verdict.
+
+## 3. The input
+
+One JSON document per event, `aqmas.vet.input/1`, built by the broker from **committed rows**
+(never from the HTTP body). Its sections separate who wrote what:
+
+| Section | Written by | Contents |
+|---|---|---|
+| `facts` | the broker | requesting host, organisation, path, target, limits, TTL, risk flags, how it was decided at creation (`decision_path`), and `grant`: a fixed sentence saying what the grant permits |
+| `action` | the requester, **enforced exactly** | the command of an `exec`, the method/path/body of a Cloudflare write, a Setup task's parameters, signing digests |
+| `claims` | the requester, **not enforced** | `reason` (`--why`), `requester` {tool, session_id, cwd, user, pid}, artifact names |
+| `context` | the broker | the requesting host's last 24 hours as structure (kinds, targets or paths, TTLs, outcomes, ages, counts), never earlier free text. Each history item carries its own scope and that scope's allowed vetters; the vetting service shows an item to a vetter only if the item's scope allows that vetter (when built, and still at call time) and removes both tags before sending, so one organisation's history never reaches a vetter that organisation does not allow |
+
+Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (each write through the proxy, forwarded or
+refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `sign`, `ssh-key`,
+`enrollment` (and `github` once it exists). Per-kind fields: [API.md](API.md#vetting-input-aqmasvetinput1).
+
+* **Never in an input**: env and secret values, private keys, CA material, tokens, certificates,
+  the request's SSH public key, passkey or session data, signing payload bytes, Cloudflare
+  response bodies, and Cloudflare request bodies as such.
+* **A Cloudflare write is described by an allow-list**, not by redaction: always the body's
+  SHA-256 and size; besides that only the fields `cfproxy.vetAllow` names for the write's route
+  (for example a DNS record's name, type, TTL and proxied flag, and its content only for A, AAAA
+  and CNAME; a tunnel's ingress hostnames, paths and services; an Access app's name and domains;
+  a ruleset's rule actions, expressions, descriptions and enabled flags), only scalar values,
+  never whole objects. Every route not on the list contributes no field: D1 queries and their
+  parameters, email routing, Workers and Pages uploads and settings (secret bindings), secrets,
+  keys, header-rule values (`action_parameters`), R2, and any route added later. A rule expression
+  that tests a header or a cookie has its string literals replaced, since such a comparison can
+  hold a shared secret. The fields are capped at 16 KiB when the write is queued.
+* Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
+  named in `truncated`.
+* `exec` is designed on its own branch. The feeder builds its input through a lookup the `exec`
+  kind installs (`vetFeed.execLookup`: target, login user, exact command, optional parsed form,
+  reason, requester) and the `exec` handler calls `s.vetEnqueue("exec", id)` after its commit.
+
+## 4. Hook points
+
+On the hot path the broker does one thing, **after** the request's transaction has committed:
+`s.vetEnqueue(kind, id)`, a non-blocking send on a bounded in-memory queue (1024 events). A full
+queue drops the event and counts it (shown on the page). No error from vetting can reach a
+handler. The agent routes that run in one transaction with a post-commit hook (env, signing,
+SSH keys, proposals) enqueue from that hook (`s.vetAfter`).
+
+| Kind | Where |
+|---|---|
+| `ssh` | `handleCreateRequest` (agent.go), also when a standing rule approved it at once |
+| `cloudflare` | `handleCreateCloudflare` (cloudflare.go), also policy-auto and standing approvals |
+| `cf-write` | the proxy's `OnWrite` hook (cfproxy), called after the `cf_write` / `cf_refused` audit row; installed only when vetting is configured, so without it the proxy computes nothing for vetting |
+| `bastion` | `handleBastionCreate` |
+| `setup` | `handleSetupRequestCreate` |
+| `enrollment` | `handleEnroll` |
+| `env-release` | `POST /v2/env/requests`, also releases a "don't ask again" rule approved |
+| `env-proposal` | `POST /v2/env/proposals` |
+| `sign`, `ssh-key` | `POST /v2/sign/requests` and the SSH key request |
+| `exec` | the `exec` handler (its branch) |
+
+One goroutine (`vetFeed.run`) builds inputs, hands them over, pushes the settings every minute
+and after every change, and attaches labels. It keeps a small ledger (`vet_objects` in the
+broker's database: kind, ID, host, scope, a short label such as the target or path, TTL,
+outcome; kept 8 days) for two things: the history in later inputs, and which objects still need
+a label. History therefore covers requests since vetting was installed.
+
+**Labels** come from stored state, without hooks in the decision code: every minute the feeder
+reads the oldest objects that are not final, at most 200 and for at most 2 seconds a pass (the
+rest wait for the next pass). `outcome` ∈ approved, denied, expired, cancelled, revoked,
+committed, discarded; `decided_by` ∈ owner-tap, batch, window, standing-rule, env-rule,
+policy-auto, system. `revoked` follows `approved` only when the owner revoked it (an SSH or
+Cloudflare grant, an env release, a signing grant); one ended by a policy or admission change is
+not labelled revoked. The few audit lookups this needs (who decided, did the owner revoke) go
+through an index on `audit(object, action)`, created idempotently with the vetting tables; they
+never scan the audit log.
+
+**Catch-up**: at start, and after the first successful settings push that follows a failed
+delivery, a failed push or an input the service refused as "disabled" while the broker's settings
+say the scope is on (the vetting service restarted and has no settings yet), the feeder asks the
+service which inputs of the last 24 hours it holds and hands over the missing ones. Older gaps
+stay; a Cloudflare write is not rebuilt (its event is gone).
+
+**Robustness**: every step of the feeder (an event, a push, a catch-up, a labeling pass, a prune)
+runs under `recover()`: a panic is logged and the feeder goes on.
+
+## 5. The log
+
+The vetting service's own SQLite database, `/var/lib/aqmas-vet/vet.db` (WAL, `secure_delete`,
+0600), **not** the broker's: it needs deletion by age, which the broker's append-only audit
+forbids; it holds copies of client organisations' metadata that should not ride along in every
+broker backup; and it can be wiped without touching anything that matters for security.
+
+Every input (exact bytes and digest), every call (exact request and response bodies, provider
+request ID, requested and returned model, parameters, local model digest, TLS peer digest,
+latency, token counts, cost and the price table version), every label, and every run. Table
+layout and export format: [API.md](API.md#vetting-log-varlibaqmas-vetvetdb).
+
+**Retention: one year** (365 days, the owner's choice), per scope; an hourly purge and a daily
+`VACUUM`; after every purge the write-ahead log is checkpointed and truncated. Archived
+organisations keep their settings pushed, so their stored data keeps its retention and can be
+purged. **Not in the bastion's backups** (it is study data; losing it loses no authority).
+Exports (`aqmasd vet export`, the page's download) are files the owner takes deliberately and
+must then protect: they contain client organisations' request metadata.
+
+## 6. Opt-in, field groups and privacy
+
+The owner's decision: **everything goes to all three vetters, for every organisation, client
+organisations included, nothing withheld.** That is the default of every scope (the installation
+scope for bastion, Setup and enrollment requests, and each organisation). The mechanism to narrow
+it stays, per scope:
+
+* mode `off` / `shadow`, the vetters allowed, the field groups withheld, the retention;
+* **narrowing** (fewer vetters, more withheld, shorter retention, off) is an owner-session action
+  without a tap; **widening** is a passkey-signed action (object `vetting`). Neither changes the
+  organisation's policy revision, so neither ends grants or rules;
+* field groups: `paths` (replaced by stable per-installation pseudonyms `p-<12 hex>`), `key-names`,
+  `reason`, `requester`, `commands`, `cloudflare-bodies`, `artifact-names`; withheld values are
+  `"[withheld]"` and named in the input's `withheld`.
+
+**At the providers** their default retention applies for now (no zero-data-retention agreement):
+Anthropic deletes API inputs and outputs within 30 days by default (up to 2 years for content its
+safety systems flag); OpenAI keeps abuse-monitoring logs up to 30 days, and the vetter always
+sends `store: false`. References: the study's "Sources".
+
+## 7. Replay
+
+`aqmasd vet replay` (operator, on the bastion) or **Replays** on the page sends **stored inputs,
+byte for byte**, to a vetter, optionally with another model, prompt set or parameters, and
+records the results as a new run; `compare` puts two runs side by side (`shadow` is the live
+votes) with a risk matrix and agreement with the owner's labels. `--repeat N` measures
+self-consistency. `--inputs FILE.jsonl` judges synthetic inputs (a red-team set) carrying their
+expected label, in an ID namespace of their own (`synthetic:<run>:…`) so they never collide with
+or shadow real inputs, and kept apart from real traffic in every report.
+
+A replay obeys the **current** settings, because stored inputs were built under the settings of
+their time: an input is skipped (counted, not sent) when its scope is now off, when the vetter is
+not allowed now, or when it was built under wider settings than now (the scope now withholds a
+field group the stored input did not withhold). History items are filtered per vetter as for live
+calls (§3). Live calls queued before a settings push narrowed things are skipped the same way.
+Replays have their own queue: a live call never waits behind a replay. Commands:
+[API.md](API.md#operator-commands-on-the-bastion-as-the-vetting-services-user).
+
+**Retries** happen only when the request certainly did not reach the provider: a connection that
+could not be made (dial, TLS handshake) or an HTTP 429 (or 503 with `Retry-After`), once, after a
+short wait. A timeout or any other error is not retried, since the provider may have processed and
+billed it. Every attempt is logged as its own call row with its exact bytes, and every attempt
+counts toward spend.
+
+## 8. The Shadow votes page, cost and the kill switch
+
+The page (Settings → Shadow votes) shows **no vote on any approval card**: a vote on the card
+would influence the owner's decision, which is the label the votes are measured against.
+
+* **Health**: on/off, each vetter's pinned model, last success and error, queue, dropped events,
+  spend against any cap.
+* **Summary** per kind × vetter × prompt: inputs, calls, errors, risk distribution, agreement with
+  the owner, false low (the model said low, the owner denied or revoked), fast-path candidates
+  (low, and the owner approved by a tap), tripwire candidates (a silent approval the model called
+  high), latency p50/p95, cost; and agreement between the vetters.
+* **Cases**: filters (disagree, false low, tripwire, split), each case's input as text and every
+  call; the free-text note folded away and labelled as model output the requester's text can
+  manipulate. **Votes of a request that is still undecided are not shown** (the page could
+  otherwise influence the owner's pending decision): they appear once the request has a label,
+  or after 48 hours. Until then the request is also left out of the summary (a narrow period
+  could otherwise reveal one pending request's risk), of comparisons and of exports.
+* **Replays**, **settings** per scope, **caps**, **purge** and **export**.
+
+**Cost** (the owner: "cost is not a concern"): no cap by default. Every call's tokens and cost are
+logged anyway. A monthly cap per cloud provider can be set (no tap) and, once set, raised or
+removed with a passkey; with a cap the daily limit is a tenth of it, and calls over it are
+recorded as `skipped: budget`. At published prices a request costs roughly one to five US cents
+across both cloud vetters and both prompts.
+
+**Kill switch**: **Stop all vetting** on the page (no tap: it only stops data leaving; the
+service is told at once); turning it back on is signed. Root's switch `enabled = false` in
+`/etc/aqmas-vet/config.toml` is re-read before every call, for when the page is not trusted.
+Stopping the unit has the same effect; the broker only sees a closed socket. Deleting shadow data
+(all, one scope, before a date) is signed.
+
+## 9. The local vetter (serving instructions)
+
+The site's private operations notes name the machine; this is the generic part.
+
+* **Model**: Qwen3.6-35B-A3B (a mixture of experts with about 3 billion active parameters), as a
+  GGUF quantisation that fits the machine's memory with room for a short context (8-16k tokens is
+  plenty: an input is 1-3 thousand tokens). Thinking must be off: the vetter sends
+  `chat_template_kwargs: {"enable_thinking": false}` with every request (the model ignores
+  `/no_think`).
+* **Server**: `llama-server` from llama.cpp, one model, `--jinja` (the chat template is needed for
+  the thinking switch), `--ctx-size 16384`, `--parallel 1`, prompt caching on (the system prompt is
+  the same for every call of a prompt version, so its prefix is reused), `--api-key-file` with
+  the key the vetter's configuration names, TLS (`--ssl-cert-file`, `--ssl-key-file`) with the
+  certificate's SHA-256 pinned in the vetter's `tls_pin_sha256`, and bound to the LAN address
+  the bastion reaches. `--alias` set to the model ID in the vetter's configuration (the vetter
+  checks `GET /v1/models` lists it). Run it under the machine's usual resource arrangements for
+  a GPU workload, and let it be stopped: the vetter records the calls it could not make.
+* **Expected latency**: answers are short (about 100-200 tokens), so the time is mostly reading
+  the input. On a machine where this model decodes at about 30 tokens a second, expect roughly
+  5-10 seconds per call and twice that per input (two prompts, one at a time). Shadow mode does not
+  care about latency; the vetter's queue only needs to keep up with a few hundred requests a day.
+* **Trust**: the local vote is shadow-only and never approves anything. If a later phase let
+  votes count, the local vote could only be trusted as far as the inference host is out of
+  agents' reach.
+
+## 10. Owner decisions (2026-11-30)
+
+Recorded in the decision log; in short: the vetting service on the bastion as its own user;
+Anthropic `claude-sonnet-5-5` (low effort), OpenAI `gpt-6.2-astra`, and a local Qwen3.6-35B-A3B
+whose vote is shadow-only; everything to all three for every organisation by default, with the
+narrowing mechanism kept; one year of retention outside the bastion's backups; no cost cap by
+default (optional mechanism kept); API keys the owner creates; the providers' default retention.

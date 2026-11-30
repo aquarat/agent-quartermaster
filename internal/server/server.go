@@ -100,6 +100,9 @@ type Server struct {
 	access           *cfaccess.Verifier
 	bcast            broadcaster
 	cf               cfState // milestone 2; zero when cloudflare.enabled is false
+	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
+	// unset or in any mode but normal serving.
+	vet *vetFeed
 }
 
 // DBPath returns the database path for a data dir.
@@ -261,6 +264,13 @@ func New(o Options) (*Server, error) {
 		if o.ConfigPath != "" {
 			s.bastionAllowFile = maint.AllowPath(filepath.Dir(o.ConfigPath))
 		}
+		if cfg.Vetting.Socket != "" {
+			if err := st.InitVetting(context.Background()); err != nil {
+				st.Close()
+				return nil, err
+			}
+			s.vet = newVetFeed(s, cfg.Vetting.Socket)
+		}
 	}
 	if cfg.Cloudflare.Enabled && !s.maintenance && !o.SealSetup && !o.Recovery {
 		if s.cfHeldErr() != nil {
@@ -371,6 +381,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if !s.maintenance && !s.sealSetup {
 		s.announceConfigChange(ctx)
+	}
+	if s.vet != nil {
+		go s.vet.run(ctx)
 	}
 	s.log.Info("aqmasd listening", "agent", agentLn.Addr().String(), "web", webLn.Addr().String())
 	var lockStop <-chan struct{}

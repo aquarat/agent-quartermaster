@@ -21,6 +21,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/sshcert"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
+	"github.com/aquarat/agent-quartermaster/internal/vetapi"
 )
 
 type ctxKey int
@@ -240,6 +241,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.bcast.notify()
+	s.vetEnqueue(vetapi.KindEnrollment, e.ID)
 	url := s.approveURL(e.ID)
 	s.announce(notice{Title: "aqmas: enrollment", Text: fmt.Sprintf("aqmas: %s wants to enroll as %s", e.PeerAddress, e.Hostname), URL: url,
 		ID: e.ID, Host: e.Hostname, Kind: pkEnrollment})
@@ -528,6 +530,7 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.holdCA(ctx, seal.RoleSSHCA, standingHold(standingUsed))
 	}
 	s.bcast.notify()
+	s.vetEnqueue(vetapi.KindSSH, req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	if req.Status == api.StatusPending {
 		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants ssh %s@%s", h.Name, req.LoginUser, req.TargetHost), URL: url,

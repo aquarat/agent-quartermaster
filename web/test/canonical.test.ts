@@ -157,3 +157,85 @@ describe("0.10.0: the policy switches in a signed policy replacement", () => {
     expect(() => parseCanonical(canonical(pol, { ...pol, list_values: true }))).toThrow();
   });
 });
+
+describe("LLM vetting: the signed object vetting", () => {
+  const scopeParams = '{"label":"personal","mode":"shadow","retention_days":365,"vetters":["anthropic","local","openai"],"withheld":[]}';
+  const text = (action: string, id: string, params: unknown, extra: Record<string, unknown> = {}) =>
+    canonicalJSON({ v: 1, action, object: "vetting", id, params, nonce: base.nonce, issued_at: base.issued_at, ...extra });
+
+  test("accepts the four actions and describes them from the signed parameters", () => {
+    const on = parseCanonical(text("set", "global", '{"enabled":true}'));
+    expect(describeAction(on).headline).toBe("Turn LLM vetting back on.");
+    const set = describeAction(parseCanonical(text("set", "installation", scopeParams)));
+    expect(set.headline).toBe("Vetting for personal: shadow votes by anthropic, local, openai; nothing withheld; kept 365 days.");
+    expect(set.warnings).toContain("Request metadata of this scope will be sent to the providers named (anthropic, openai).");
+    expect(set.fields).toContainEqual(["Scope", "installation"]);
+    expect(set.fields).toContainEqual(["Parameters", scopeParams]);
+    const local = describeAction(parseCanonical(text("set", "01JAORG", '{"label":"Client A","mode":"shadow","retention_days":30,"vetters":["local"],"withheld":["key-names","paths"]}')));
+    expect(local.headline).toBe("Vetting for Client A: shadow votes by local; withholding key-names, paths; kept 30 days.");
+    expect(local.warnings).toContain("Request metadata of this scope is sent to the local vetter only.");
+    expect(local.headlineParts).toContainEqual({ value: "Client A" });
+    const off = describeAction(parseCanonical(text("set", "01JAORG", '{"label":"Client A","mode":"off","retention_days":1,"vetters":["openai"],"withheld":[]}')));
+    expect(off.headline).toContain("off (nothing is sent)");
+    expect(off.headline).toContain("kept 1 day.");
+    expect(describeAction(parseCanonical(text("cap", "openai", '{"month_usd":50}'))).headline).toBe("Raise the openai spending cap to USD 50 a month.");
+    expect(describeAction(parseCanonical(text("cap", "anthropic", '{"month_usd":0}'))).headline).toBe("Remove the anthropic spending cap.");
+    expect(describeAction(parseCanonical(text("purge", "01JAORG", '{"before":"2026-06-01","label":"Client A"}'))).headline).toBe("Delete shadow data of Client A before 2026-06-01.");
+    const all = describeAction(parseCanonical(text("purge", "all", '{"before":"","label":""}')));
+    expect(all.headline).toBe("Delete all shadow data of every scope.");
+    expect(all.warnings[0]).toMatch(/cannot be undone/);
+  });
+
+  test("mismatches compare the parameters exactly (Go's HTML escaping is the same text)", () => {
+    const c = parseCanonical(text("set", "installation", scopeParams));
+    expect(mismatches(c, { action: "set", object: "vetting", id: "installation", params: scopeParams })).toEqual([]);
+    expect(mismatches(c, { action: "set", object: "vetting", id: "installation", params: scopeParams.replace("365", "366") })).toHaveLength(1);
+    expect(mismatches(c, { action: "set", object: "vetting", id: "01JAORG", params: scopeParams })).toHaveLength(1);
+    expect(mismatches(c, { action: "cap", object: "vetting", id: "installation", params: scopeParams })).toHaveLength(1);
+    expect(mismatches(c, { action: "set", object: "vetting", id: "installation" })).toHaveLength(1);
+    // A label with < and &: the server's json.Marshal escapes them inside params too.
+    const want = '{"before":"","label":"R&D <lab>"}';
+    const escaped = parseCanonical(text("purge", "01JAORG", want.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")));
+    expect(mismatches(escaped, { action: "purge", object: "vetting", id: "01JAORG", params: want })).toEqual([]);
+    const plain = parseCanonical(text("purge", "01JAORG", want));
+    expect(mismatches(plain, { action: "purge", object: "vetting", id: "01JAORG", params: want })).toEqual([]);
+    expect(describeAction(plain).headline).toBe("Delete all shadow data of R&D <lab>.");
+  });
+
+  test("refuses anything outside the schema", () => {
+    const bad: [string, string, unknown, Record<string, unknown>?][] = [
+      ["set", "global", '{"enabled":false}'],
+      ["set", "global", '{"enabled":true,"x":1}'],
+      ["set", "installation", scopeParams.replace('"mode":"shadow"', '"mode":"enforce"')],
+      ["set", "installation", scopeParams.replace("365", "0")],
+      ["set", "installation", scopeParams.replace("365", "3651")],
+      ["set", "installation", scopeParams.replace("365", "36.5")],
+      ["set", "installation", scopeParams.replace("365", '"365"')],
+      ["set", "installation", scopeParams.replace('"anthropic","local","openai"', '"local","anthropic","openai"')], // not sorted
+      ["set", "installation", scopeParams.replace('"anthropic","local","openai"', '"anthropic","anthropic"')],
+      ["set", "installation", scopeParams.replace('"anthropic","local","openai"', '"gemini"')],
+      ["set", "installation", scopeParams.replace('"withheld":[]', '"withheld":["values"]')],
+      ["set", "installation", scopeParams.replace('"label":"personal"', '"label":7')],
+      ["set", "installation", scopeParams.replace('"label":"personal",', "")],
+      ["set", "installation", scopeParams.replace(",", ", ")], // whitespace
+      ["set", "installation", '{"mode":"shadow","label":"personal","retention_days":365,"vetters":[],"withheld":[]}'], // unsorted keys
+      ["set", "all", scopeParams],
+      ["set", "../x", scopeParams],
+      ["cap", "local", '{"month_usd":5}'],
+      ["cap", "openai", '{"month_usd":-1}'],
+      ["cap", "openai", '{"month_usd":100001}'],
+      ["cap", "openai", '{"month_usd":1.5}'],
+      ["purge", "all", '{"before":"2026-02-30","label":""}'],
+      ["purge", "all", '{"before":"2026-6-1","label":""}'],
+      ["purge", "global", '{"before":"","label":""}'],
+      ["purge", "all", '{"before":""}'],
+      ["revoke", "installation", scopeParams],
+      ["set", "installation", JSON.parse(scopeParams)], // params as an object, not text
+      ["set", "installation", "not json"],
+      ["set", "installation", scopeParams, { v: 2 }],
+      ["set", "installation", scopeParams, { kind: "ssh" }],
+    ];
+    for (const [action, id, params, extra] of bad) expect(() => parseCanonical(text(action, id, params, extra))).toThrow();
+    expect(() => parseCanonical(canonicalJSON({ v: 1, action: "set", object: "vetting", id: "installation", nonce: base.nonce, issued_at: base.issued_at }))).toThrow(/lacks params/);
+  });
+});

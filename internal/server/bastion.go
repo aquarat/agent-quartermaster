@@ -218,6 +218,7 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 		return
 	}
 	s.bcast.notify()
+	s.vetEnqueue("bastion", req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	text, kind := fmt.Sprintf("aqmas: %s wants to read logs on the bastion (inspect)", h.Name), pkBastion
 	if in.Level == api.LevelRoot {

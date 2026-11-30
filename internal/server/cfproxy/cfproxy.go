@@ -9,6 +9,9 @@ package cfproxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -79,6 +82,202 @@ type Options struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 	HTTPClient  *http.Client // upstream client (tests inject one)
+	// OnWrite, when set, is told about every write that was forwarded or refused with an audit
+	// row (LLM vetting, shadow mode: docs/LLM-VETTING.md). It is called after the audit row
+	// and must not block; nothing it does changes the answer.
+	OnWrite func(WriteEvent)
+}
+
+// WriteEvent describes one write for LLM vetting. The body is never passed on as it is: Fields
+// holds only the fields an allow-list names for the write's route (nil for every other route,
+// and for D1, email routing, secrets, keys, uploads ...), BodySHA256 and BodySize describe the
+// whole body.
+type WriteEvent struct {
+	HostID      int64
+	HostName    string
+	PeerAddress string
+	GrantID     string
+	Scope       string
+	Route       string // the matched route template ("" when refused before matching)
+	Method      string
+	Path        string
+	Query       string
+	Fields      []byte // allow-listed fields of the JSON body, as a JSON object, or nil
+	BodySHA256  string
+	BodySize    int
+	Status      int // upstream status (0 when refused)
+	Refused     bool
+	Refusal     string // the refusal code and guard, when refused
+}
+
+// vetAllow names, per route path template, the body fields a vetting input may carry. A field
+// path is dot-separated; "[]" descends into every element of an array. Anything not named is
+// left out. Routes not listed contribute no fields at all (only the body's digest and size):
+// that covers D1 queries, email routing, Workers and Pages uploads and settings, secrets, keys,
+// R2 and everything added to the catalogue later.
+var vetAllow = map[string][]string{
+	"/zones/{zone}/dns_records":                            {"name", "type", "proxied", "ttl", "content"},
+	"/zones/{zone}/dns_records/{id}":                       {"name", "type", "proxied", "ttl", "content"},
+	"/accounts/{acct}/cfd_tunnel/{tunnel}/configurations":  {"config.ingress[].hostname", "config.ingress[].path", "config.ingress[].service"},
+	"/accounts/{acct}/access/apps":                         {"name", "domain", "type", "self_hosted_domains", "session_duration"},
+	"/accounts/{acct}/access/apps/{id}":                    {"name", "domain", "type", "self_hosted_domains", "session_duration"},
+	"/accounts/{acct}/access/apps/{id}/policies":           {"name", "decision"},
+	"/accounts/{acct}/access/apps/{id}/policies/{id}":      {"name", "decision"},
+	"/accounts/{acct}/access/policies":                     {"name", "decision"},
+	"/accounts/{acct}/access/policies/{id}":                {"name", "decision"},
+	"/zones/{zone}/rulesets/{id}":                          {"rules[].action", "rules[].expression", "rules[].description", "rules[].enabled"},
+	"/zones/{zone}/rulesets/phases/{phase*}/entrypoint":    {"rules[].action", "rules[].expression", "rules[].description", "rules[].enabled"},
+	"/zones/{zone}/rulesets/{id}/rules":                    {"action", "expression", "description", "enabled"},
+	"/zones/{zone}/rulesets/{id}/rules/{id}":               {"action", "expression", "description", "enabled"},
+	"/zones/{zone}/settings/{name}":                        {"value"},
+	"/zones/{zone}/settings":                               {"items[].id", "items[].value"},
+	"/zones/{zone}/workers/routes":                         {"pattern", "script"},
+	"/zones/{zone}/workers/routes/{id}":                    {"pattern", "script"},
+	"/zones/{zone}/purge_cache":                            {"files"},
+	"/accounts/{acct}/pages/projects/{project}":            {"name", "production_branch"},
+	"/accounts/{acct}/workers/scripts/{script*}/subdomain": {"enabled"},
+	"/accounts/{acct}/workers/scripts/{script}/subdomain":  {"enabled"},
+}
+
+// dnsContentTypes are the record types whose content is an address or a host name; the
+// content of any other type (TXT verification tokens, keys) is left out.
+var dnsContentTypes = map[string]bool{"A": true, "AAAA": true, "CNAME": true}
+
+// vetFields returns the allow-listed fields of a write body for its route template, or nil.
+// Only scalar values and arrays of scalars are copied; nested objects only along a listed path.
+// A ruleset expression that tests headers or cookies has its string literals replaced, since
+// such a comparison can hold a shared secret.
+func vetFields(template string, raw []byte) []byte {
+	_, path, _ := strings.Cut(template, " ")
+	if path == "" {
+		path = template
+	}
+	allow := vetAllow[path]
+	if len(allow) == 0 || len(raw) == 0 {
+		return nil
+	}
+	v, err := decodeJSON(raw)
+	if err != nil {
+		return nil
+	}
+	src, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	for _, p := range allow {
+		copyField(src, out, strings.Split(p, "."))
+	}
+	if strings.Contains(path, "dns_records") {
+		if t, _ := out["type"].(string); !dnsContentTypes[strings.ToUpper(t)] {
+			delete(out, "content")
+		}
+	}
+	scrubExpressions(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return encodeJSON(out)
+}
+
+// copyField copies src[path] into dst, creating the containers on the way.
+func copyField(src, dst map[string]any, path []string) {
+	key, arr := strings.CutSuffix(path[0], "[]")
+	val, ok := src[key]
+	if !ok {
+		return
+	}
+	if arr {
+		items, ok := val.([]any)
+		if !ok || len(path) == 1 {
+			return
+		}
+		existing, _ := dst[key].([]any)
+		if existing == nil {
+			existing = make([]any, len(items))
+			for i := range existing {
+				existing[i] = map[string]any{}
+			}
+		}
+		for i, it := range items {
+			if m, ok := it.(map[string]any); ok {
+				copyField(m, existing[i].(map[string]any), path[1:])
+			}
+		}
+		dst[key] = existing
+		return
+	}
+	if len(path) > 1 {
+		m, ok := val.(map[string]any)
+		if !ok {
+			return
+		}
+		sub, _ := dst[key].(map[string]any)
+		if sub == nil {
+			sub = map[string]any{}
+		}
+		copyField(m, sub, path[1:])
+		dst[key] = sub
+		return
+	}
+	if scalarOrScalars(val) {
+		dst[key] = val
+	}
+}
+
+func scalarOrScalars(v any) bool {
+	switch x := v.(type) {
+	case string, bool, json.Number, float64, nil:
+		return true
+	case []any:
+		for _, e := range x {
+			switch e.(type) {
+			case map[string]any, []any:
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+var exprString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// scrubExpressions replaces the string literals of a rule expression that looks at headers or
+// cookies.
+func scrubExpressions(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if s, ok := val.(string); ok && k == "expression" {
+				l := strings.ToLower(s)
+				if strings.Contains(l, "header") || strings.Contains(l, "cookie") {
+					x[k] = exprString.ReplaceAllString(s, `"[withheld]"`)
+				}
+				continue
+			}
+			scrubExpressions(val)
+		}
+	case []any:
+		for _, val := range x {
+			scrubExpressions(val)
+		}
+	}
+}
+
+// bodyDigest returns the hex SHA-256 and the size of a body ("" and 0 when there is none).
+func bodyDigest(raw []byte) (string, int) {
+	if len(raw) == 0 {
+		return "", 0
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), len(raw)
+}
+
+func (p *Proxy) onWrite(e WriteEvent) {
+	if p.o.OnWrite != nil {
+		p.o.OnWrite(e)
+	}
 }
 
 // Proxy serves the proxy and snapshot endpoints.
@@ -276,6 +475,14 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 		}
 		if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_refused", obj, clip(detail, 1000)); err != nil {
 			p.log.Error("cf proxy: audit", "error", err)
+		}
+		if call.Method != http.MethodGet {
+			refusal := rf.code
+			if rf.guard != "" {
+				refusal += " guard=" + rf.guard
+			}
+			p.onWrite(WriteEvent{HostID: c.HostID, HostName: c.HostName, PeerAddress: c.PeerAddress, GrantID: grantID,
+				Method: call.Method, Path: call.Path, Query: call.Query, Refused: true, Refusal: refusal})
 		}
 	}
 	if push {

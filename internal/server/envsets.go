@@ -230,6 +230,8 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 					ID: out.ID, Host: h.Name, Kind: pkEnvRelease})
 			}
 		}
+		// Last: it wraps the hook set above (shadow vetting, docs/LLM-VETTING.md).
+		s.vetAfter(ctx, "env-release", out.ID)
 		return out, nil
 	}
 	// Never longer than the owner signed: a longer request gets the signed TTL.
@@ -248,6 +250,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	// The answer is "pending" as for every new release (every CLI expects that
 	// of a request it just made); its first poll finds it approved.
+	s.vetAfter(ctx, "env-release", out.ID)
 	return out, q.Audit(ctx, now, "system", "env_auto_approve", "request:"+out.ID, fmt.Sprintf("%s revision=%d mode=%s standing=%s host=%s ttl=%d from=%s", b.Path, b.Revision, out.Mode, st.ID, h.Name, ttl, peer))
 }
 

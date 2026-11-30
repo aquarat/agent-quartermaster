@@ -1,0 +1,79 @@
+# LLM vetting service (shadow votes, docs/LLM-VETTING.md) on the bastion. It asks the configured
+# vetters about every request the broker hands it and logs inputs and answers; it never decides
+# anything and cannot write to the broker.
+#
+# Install (as root, once):
+#   useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin aqmas-vet
+#   install -d -m 0750 -o root -g aqmas-vet /etc/aqmas-vet
+#   install -m 0640 -o root -g aqmas-vet config.toml /etc/aqmas-vet/config.toml   # see docs/API.md, "LLM vetting"
+#   install -m 0600 -o root -g root anthropic.key openai.key local.key /etc/aqmas-vet/
+#   # the broker reaches the socket through the vetting service's group:
+#   #   /etc/systemd/system/aqmasd.service.d/vetting.conf:  [Service] SupplementaryGroups=aqmas-vet
+#   # and in /etc/aqmas/config.toml:  [vetting] socket = "/run/aqmas-vet/vet.sock"
+#   # and in /etc/aqmas-vet/config.toml:  socket_users = ["aqmas"]  (otherwise only this unit's
+#   # own user may connect: the socket checks every peer's uid)
+#   systemctl daemon-reload; systemctl enable --now aqmas-vet; systemctl restart aqmasd
+[Unit]
+Description=agent-quartermaster LLM vetting (shadow votes)
+Documentation=https://github.com/aquarat/agent-quartermaster
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aqmas-vet
+Group=aqmas-vet
+ExecStart=/usr/local/bin/aqmasd vet serve -config /etc/aqmas-vet/config.toml
+Restart=on-failure
+RestartSec=5
+
+# /var/lib/aqmas-vet holds the vetting log (vet.db, 0600). Keep it out of the bastion's backups
+# unless you mean to keep shadow data there too.
+StateDirectory=aqmas-vet
+StateDirectoryMode=0700
+# The socket is 0660 with this unit's group; the directory must be traversable by the broker.
+RuntimeDirectory=aqmas-vet
+RuntimeDirectoryMode=0755
+UMask=0077
+
+# API keys: root-owned files handed over by systemd (read from $CREDENTIALS_DIRECTORY; never
+# logged, never in the database). Comment out the ones whose vetter is disabled.
+LoadCredential=anthropic.key:/etc/aqmas-vet/anthropic.key
+LoadCredential=openai.key:/etc/aqmas-vet/openai.key
+LoadCredential=local.key:/etc/aqmas-vet/local.key
+
+# Hardening. Outbound HTTPS to the providers and the local inference host needs AF_INET/AF_INET6
+# and DNS; restrict destinations with egress_proxy or the site firewall.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+LimitNOFILE=4096
+LimitCORE=0
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

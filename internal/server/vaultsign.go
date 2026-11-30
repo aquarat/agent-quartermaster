@@ -208,6 +208,7 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 				ID: out.ID, Host: h.Name, Kind: pkSign})
 		}
 	}
+	s.vetAfter(ctx, "sign", out.ID)
 	return out, nil
 }
 func (s *Server) signEnd(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {

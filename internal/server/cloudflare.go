@@ -123,6 +123,7 @@ func (s *Server) setupCloudflare(o Options) error {
 		Log:         s.log,
 		Now:         s.now,
 		HTTPClient:  o.HTTPClient,
+		OnWrite:     s.vetOnWrite(),
 	})
 	if err != nil {
 		return fmt.Errorf("cloudflare proxy: %w", err)
@@ -419,6 +420,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		s.holdCF(ctx, cfHolds...)
 	}
 	s.bcast.notify()
+	s.vetEnqueue("cloudflare", req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	if req.Status == api.StatusPending {
 		text := fmt.Sprintf("aqmas: %s wants %s (%s)", h.Name, what, fmtTTL(ttl))

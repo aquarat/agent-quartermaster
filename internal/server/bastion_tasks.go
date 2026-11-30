@@ -102,6 +102,7 @@ func (s *Server) handleSetupRequestCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.bcast.notify()
+	s.vetEnqueue("setup", req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s asks to run “%s” on the bastion", h.Name, spec.Title), URL: url,
 		ID: req.ID, Host: h.Name, Kind: pkSetup})

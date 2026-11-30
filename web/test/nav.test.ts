@@ -16,6 +16,8 @@ describe("routes", () => {
       expect(PAGES[t.id].tab).toBe(t.id);
     }
     expect(PAGES.setup.tab).toBe("settings");
+    expect(PAGES.vetting.tab).toBe("settings");
+    expect(parseRoute("#/vetting")).toEqual({ page: "vetting" });
   });
   test("old and odd addresses", () => {
     expect(parseRoute("")).toEqual({ page: "approvals" });
