@@ -21,6 +21,8 @@ import {
   type CFRisk,
 } from "./cfscopes";
 import { duration, hours, isPlainName, kindLabel } from "./format";
+import { CERT_PROFILE, CERT_SECONDS, FLAG_HIGH_RISK, MAX_STDIN, flagSentence, decodeList, encodeList, execFlags, isHigh, sortEnv, specProblem, splitFlags, validHelper } from "./execspec";
+import { parseTemplatesPlan, templatePlanRows } from "./execplan";
 
 export interface Canonical {
   principal?: string; replaces_id?: string;
@@ -94,6 +96,15 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
 for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KEYS,'plan'];ALLOWED_ACTIONS[k]=v;}
+// Command templates (docs/EXEC.md §7): one organisation's whole list, replaced as one v2 plan.
+ALLOWED_KEYS["exec_templates"] = [...COMMON_KEYS, "plan"];
+ALLOWED_ACTIONS["exec_templates"] = ["replace"];
+// Kind "exec" (docs/EXEC.md §5): the SSH key set plus the command, at canonical v2 only.
+const EXEC_KEYS: Record<string, string[]> = {
+  request: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_helper", "template", "template_revision"],
+  standing: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256"],
+  grant: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256"],
+};
 const durationFlags=['indefinite','standing_indefinite','beyond_soft_cap','standing_beyond_soft_cap'];
 
 export class CanonicalError extends Error {
@@ -199,7 +210,16 @@ export function parseCanonical(text: string): Canonical {
   let allowed = cf ? CF_KEYS[c.object]! : bastion && c.object === "request" ? BASTION_KEYS : ALLOWED_KEYS[c.object]!;
   if(c.object==='migration'){if(typeof c.recovery_sha256!=='string' || !/^[0-9a-f]{64}$/.test(c.recovery_sha256) || typeof c.plan!=='string')throw new CanonicalError('invalid migration');planRows(c.plan,c.id);}
   else if(Object.hasOwn(catalogueVerbs,c.object)){if(c.v!==2||typeof c.plan!=='string')throw new CanonicalError('invalid catalogue change');catalogueRows(c.plan,c.object);}
-  else if(c.v===2){if(!['request','standing','grant'].includes(c.object)|| !['ssh','cloudflare'].includes(c.kind??''))throw new CanonicalError('unsupported scoped action');allowed=[...new Set([...allowed,...bindingKeys(c.kind),...durationFlags,'standing_seconds'])];validateBinding(c);}
+  else if (c.object === "exec_templates") {
+    if (c.v !== 2 || typeof c.plan !== "string") throw new CanonicalError("invalid template change");
+    try {
+      parseTemplatesPlan(c.plan, c.id);
+    } catch (e) {
+      throw new CanonicalError((e as Error).message);
+    }
+  }
+  else if(c.v===2){if(!['request','standing','grant'].includes(c.object)|| !['ssh','cloudflare','exec'].includes(c.kind??''))throw new CanonicalError('unsupported scoped action');allowed=[...new Set([...allowed,...(c.kind==='exec'?EXEC_KEYS[c.object]!:[]),...bindingKeys(c.kind),...durationFlags,'standing_seconds'])];validateBinding(c);}
+  else if (c.kind === "exec") throw new CanonicalError("a command (exec) needs canonical v2");
   if (!ALLOWED_ACTIONS[c.object]!.includes(c.action)) throw new CanonicalError(`unknown action ${JSON.stringify(c.action)} for ${c.object}`);
   const extra = Object.keys(c).filter((k) => !allowed.includes(k));
   if (extra.length) throw new CanonicalError(`canonical action has fields this page can't show (${extra.join(", ")})`);
@@ -227,9 +247,37 @@ export function parseCanonical(text: string): Canonical {
     }
   }
   if (cf) checkCloudflare(c, allowed);
+  if (c.kind === "exec") checkExec(c);
   if (bastion && c.object === "request") checkBastion(c);
   else for (const k of ["level", "host_id", "sealed", "open_buckets", "close_buckets", "alert_channel"]) if (c.v === 1 && Object.hasOwn(c, k)) throw new CanonicalError(`only a bastion session carries ${k}`);
   return c;
+}
+
+/** Kind "exec" (mirrors canon.validateExec): the command fields are canonical and agree with
+ * each other, so what the card renders is exactly what the certificate's ticket will carry. */
+function checkExec(c: Canonical): void {
+  const argv = decodeList(c.argv);
+  if (!argv) throw new CanonicalError("the command (argv) is not canonical");
+  const env = decodeList(c.env);
+  if (!env || encodeList(sortEnv(env)) !== c.env) throw new CanonicalError("the environment (env) is not canonical");
+  if (typeof c.cwd !== "string") throw new CanonicalError("invalid cwd");
+  const problem = specProblem(argv, c.cwd, env);
+  if (problem) throw new CanonicalError(`exec ${problem}`);
+  const n = c.stdin_bytes, sha = c.stdin_sha256;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > MAX_STDIN || typeof sha !== "string" || !/^([0-9a-f]{64})?$/.test(sha) || (n === 0) !== (sha === ""))
+    throw new CanonicalError("stdin size and digest disagree");
+  if (c.cert_profile !== CERT_PROFILE) throw new CanonicalError("wrong certificate profile for a command");
+  if (c.object !== "request") return;
+  if (typeof c.exec_flags !== "string") throw new CanonicalError("invalid exec_flags");
+  const flags = execFlags(String(c.login_user ?? ""), splitFlags(c.exec_flags).includes(FLAG_HIGH_RISK), argv[0]!);
+  if (flags.join(",") !== c.exec_flags) throw new CanonicalError("the risk flags do not match the command");
+  if (!validHelper(c.exec_helper)) throw new CanonicalError("invalid exec helper");
+  const tr = c.template_revision;
+  if (typeof c.template !== "string" || typeof tr !== "number" || !Number.isSafeInteger(tr) || tr < 0 || (c.template === "") !== (tr === 0) || (c.template !== "" && !/^[0-9a-f]{32}$/.test(c.template)))
+    throw new CanonicalError("invalid template reference");
+  if (c.standing_hours !== 0 || c.standing_indefinite || c.indefinite) throw new CanonicalError("a command takes no standing hours or indefinite choice");
+  if (isHigh(flags) && c.standing_seconds !== 0) throw new CanonicalError("no standing rule for a high-tier command");
+  if ((c.action === "approve" && c.ttl_seconds !== CERT_SECONDS) || (c.action === "deny" && c.ttl_seconds !== 0)) throw new CanonicalError("an exec certificate lives exactly one minute");
 }
 
 /** Object "setup": v1, the task's parameters as one JSON object text, and the digest of the
@@ -346,6 +394,22 @@ export interface Expectation extends UpdateFields {
   open_buckets?: readonly string[];
   close_buckets?: boolean;
   alert_channel?: boolean;
+  /** Kind "exec": the command exactly as the card showed it. Required for a request: a card
+   * that did not show the command cannot approve it. */
+  exec?: ExecExpect;
+}
+
+/** What an exec card showed (from api.PendingExec). */
+export interface ExecExpect {
+  argv: readonly string[];
+  cwd: string;
+  env: readonly string[];
+  stdin_bytes: number;
+  stdin_sha256: string;
+  exec_flags: readonly string[];
+  exec_helper: string;
+  template: string;
+  template_revision: number;
 }
 
 /** List of human-readable mismatches between canonical and the expectation (empty = ok). */
@@ -360,7 +424,7 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
   cmp("id", c.id, e.id);
   if(e.scoped_facts)cmp('standing_seconds',c.standing_seconds,e.standing_seconds??0);
   if(c.object==='migration'){cmp('plan',c.plan,e.plan??'');cmp('recovery_sha256',c.recovery_sha256,e.recovery_sha256??'');}
-  else if(Object.hasOwn(catalogueVerbs,c.object))cmp('plan',c.plan,e.plan??'');
+  else if(Object.hasOwn(catalogueVerbs,c.object)||c.object==='exec_templates'||e.object==='exec_templates')cmp('plan',c.plan,e.plan??'');
   else if(e.scoped_facts || c.v===2){cmp('v',c.v,2);cmp('indefinite',c.indefinite,e.indefinite??false);cmp('standing_indefinite',c.standing_indefinite,e.standing_indefinite??false);for(const k of bindingKeys(c.kind)){if(!e.scoped_facts || !Object.hasOwn(e.scoped_facts,k))out.push(`card lacks ${k}`);else cmp(k,c[k],e.scoped_facts[k]);}}
   if (e.object==='update') for (const k of UPDATE_KEYS) cmp(k,c[k],e[k]??'');
   if (e.object === "setup" || c.object === "setup") {
@@ -389,6 +453,25 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
     cmp("alert_channel", c.alert_channel, root ? (e.alert_channel ?? false) : false);
     if (e.action !== "approve") cmp("ttl_seconds", c.ttl_seconds, 0);
     else if (e.ttl_seconds === undefined) out.push("ttl_seconds: no duration was chosen");
+  }
+  if (c.kind === "exec" || e.kind === "exec") {
+    cmp("kind", c.kind, "exec");
+    const x = e.exec;
+    if (!x) {
+      if (c.object === "request" || e.object === "request") out.push("the card did not show the command");
+    } else {
+      cmp("argv", c.argv, encodeList(x.argv));
+      cmp("cwd", c.cwd, x.cwd);
+      cmp("env", c.env, encodeList(sortEnv(x.env)));
+      cmp("stdin_bytes", c.stdin_bytes, x.stdin_bytes);
+      cmp("stdin_sha256", c.stdin_sha256, x.stdin_sha256);
+      if (c.object === "request") {
+        cmp("exec_flags", c.exec_flags, x.exec_flags.join(","));
+        cmp("exec_helper", c.exec_helper, x.exec_helper);
+        cmp("template", c.template, x.template);
+        cmp("template_revision", c.template_revision, x.template_revision);
+      }
+    }
   }
   if (e.object === "enrollment") cmp("replaces", c.replaces ?? false, e.replaces ?? false);
   if (e.object === "passkey") {
@@ -521,6 +604,15 @@ const FIELD_LABELS: Record<string, string> = {
   open_buckets: "Buckets open",
   close_buckets: "Close them first",
   alert_channel: "Alert channel",
+  argv: "Command",
+  cwd: "In directory",
+  env: "Environment",
+  stdin_bytes: "Stdin bytes",
+  stdin_sha256: "Stdin SHA-256",
+  exec_flags: "Risk flags",
+  exec_helper: "Target's aqmas",
+  template: "Template",
+  template_revision: "Template revision",
   params: "Task parameters",
   secrets_sha256: "Sealed secrets (SHA-256)",
   id: "ID",
@@ -583,10 +675,12 @@ function policySwitchNotes(p: { old_policy?: Record<string, unknown>; new_policy
 /** Describe the canonical action in plain words. Built only from canonical's own fields. */
 export function describe(c: Canonical): Description {
   if(Object.hasOwn(catalogueVerbs,c.object)){const p=JSON.parse(String(c.plan));const headline=`${p.organisation.title}: ${c.action} ${c.object.replace('_',' ')}.`;return {headline,headlineParts:[{value:p.organisation.title},`: ${c.action} ${c.object.replace('_',' ')}.`],warnings:[...(c.object==='org_policy'||c.action==='remove'?['Affected pending work expires; broker grants and standing approvals end. Issued SSH certificates can still work until expiry, and sessions can continue.']:[]),...(c.object==='org_policy'?policySwitchNotes(p):[])],fields:catalogueRows(String(c.plan),c.object)};}
+  if (c.object === "exec_templates") return describeExecTemplates(c);
   if(c.object==='migration'){const headline='personal: activate organisation admissions and retire previous authority.';return {headline,headlineParts:[headline],warnings:['Pending requests expire; standing approvals and broker grants end. Issued SSH certificates and unverified children can still work until their original expiry.'],fields:[['Recovery SHA-256',String(c.recovery_sha256)],...planRows(String(c.plan),c.id)]};}
-  if(c.v===2){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');d.headline=`${path}: ${d.headline}`;d.headlineParts=[{value:path},': ',...d.headlineParts];if(c.indefinite||c.standing_indefinite)d.warnings.push(`INDEFINITE ${c.indefinite?'grant':'standing approval'} — active until revoked.`);if(Number(c.standing_seconds)>0)d.warnings.push(`Also auto-approve matching requests for ${duration(Number(c.standing_seconds))}.`);if(c.beyond_soft_cap||c.standing_beyond_soft_cap)d.warnings.push('Beyond soft cap: check the duration before approving.');d.fields=fieldList(c);return d;}
+  if(c.v===2){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');d.headline=`${path}: ${d.headline}`;d.headlineParts=[{value:path},': ',...d.headlineParts];if(c.indefinite||c.standing_indefinite)d.warnings.push(`INDEFINITE ${c.indefinite?'grant':'standing approval'} — active until revoked.`);if(Number(c.standing_seconds)>0)d.warnings.push(c.kind==='exec'?`Don't ask again for exactly this command, from this host and address, for ${duration(Number(c.standing_seconds))}.`:`Also auto-approve matching requests for ${duration(Number(c.standing_seconds))}.`);if(c.beyond_soft_cap||c.standing_beyond_soft_cap)d.warnings.push('Beyond soft cap: check the duration before approving.');d.fields=fieldList(c);return d;}
   if (c.kind === "cloudflare" && CF_KEYS[c.object]) return describeCloudflare(c);
   if (c.kind === "bastion" && c.object === "request") return describeBastion(c);
+  if (c.kind === "exec") return describeExec(c);
   const kind = kindLabel(c.kind ?? "ssh");
   const host = c.requesting_host ?? "?";
   let headline: Part[];
@@ -664,13 +758,104 @@ export function describe(c: Canonical): Description {
   };
 }
 
+/** The facts of a command (exec) decision, from the signed text only. */
+export interface ExecFacts {
+  action: string;
+  object: string;
+  host: string;
+  target: string;
+  user: string;
+  argv: string[];
+  cwd: string;
+  env: string[];
+  stdinBytes: number;
+  stdinSHA256: string;
+  flags: string[];
+  high: boolean;
+  helper: string;
+}
+
+export const EXEC_ONCE = "The certificate is valid for one minute and the target's aqmas runs this command once.";
+
+/** Read the command fields of a parsed exec canonical (parseCanonical has checked them). */
+export function execFacts(c: Canonical): ExecFacts {
+  const flags = typeof c.exec_flags === "string" ? splitFlags(c.exec_flags) : [];
+  return {
+    action: c.action, object: c.object, host: c.requesting_host ?? "?", target: c.target ?? "?", user: c.login_user ?? "?",
+    argv: decodeList(c.argv) ?? [], cwd: String(c.cwd ?? ""), env: decodeList(c.env) ?? [],
+    stdinBytes: Number(c.stdin_bytes ?? 0), stdinSHA256: String(c.stdin_sha256 ?? ""), flags, high: isHigh(flags), helper: String(c.exec_helper ?? ""),
+  };
+}
+
+/** A command, word by word, each value isolated: "systemctl" "status" "nginx.service". */
+function wordsParts(argv: readonly string[]): Part[] {
+  const out: Part[] = [];
+  argv.forEach((w, i) => {
+    if (i) out.push(" ");
+    out.push({ value: w === "" ? "''" : w });
+  });
+  return out;
+}
+
+function describeExec(c: Canonical): Description {
+  const x = execFacts(c);
+  const cmd = wordsParts(x.argv);
+  let headline: Part[];
+  switch (`${c.object}:${c.action}`) {
+    case "request:approve":
+      headline = t`Run on ${x.target} as ${x.user}, for ${x.host}: ${cmd}.`;
+      break;
+    case "request:deny":
+      headline = t`Deny running on ${x.target} as ${x.user}, for ${x.host}: ${cmd}.`;
+      break;
+    case "standing:revoke":
+      headline = t`Stop approving this command on ${x.target} as ${x.user} for ${x.host} without asking: ${cmd}.`;
+      break;
+    case "grant:revoke":
+      headline = t`Revoke ${x.host}'s command on ${x.target} as ${x.user}: ${cmd}.`;
+      break;
+    default:
+      headline = t`${c.action} ${c.object} ${c.id}.`;
+  }
+  const warnings: string[] = [];
+  if (c.object === "request" && c.action === "approve") {
+    for (const f of x.flags) warnings.push(flagSentence(f));
+    if (x.high) warnings.push("High risk: this is never approved by a template, a window, a batch or a standing rule.");
+    warnings.push(`Output goes to ${x.host}. ${EXEC_ONCE}`);
+  }
+  if (c.object === "grant" && c.action === "revoke") warnings.push("A certificate that was already collected stays valid for its minute; the target's aqmas runs the command at most once.");
+  for (const [k, label] of [["requesting_host", "requesting host"], ["target", "target host"], ["login_user", "login user"]] as const) {
+    if (c[k] !== undefined && !isPlainName(c[k])) warnings.push(`The ${label} name contains unusual characters: check it letter by letter.`);
+  }
+  if (x.argv.some((w) => !/^[\x20-\x7e]*$/.test(w)) || x.env.some((w) => !/^[\x20-\x7e]*$/.test(w))) warnings.push("The command contains characters outside plain ASCII: check it letter by letter.");
+  const details: Part[][] = [];
+  if (x.cwd) details.push(t`In directory ${x.cwd}.`);
+  for (const e of x.env) details.push(t`Environment ${e}.`);
+  details.push(x.stdinBytes ? t`Reads ${String(x.stdinBytes)} bytes on stdin, SHA-256 ${x.stdinSHA256}.` : ["Reads nothing on stdin."]);
+  if (c.object === "request") {
+    details.push(t`Resolved address: ${c.target_address!}, port ${String(c.target_port)}.`, t`Certificate principal ${c.principal!}, usable from ${c.address!} only, for this command only (${String(c.cert_profile)}).`);
+    details.push(t`Started on the target by its aqmas at ${x.helper}.`);
+    if (c.template) details.push(t`Matches the command template ${String(c.template)} (revision ${String(c.template_revision)}).`);
+  }
+  return { headline: partsText(headline), headlineParts: headline, warnings, details, fields: fieldList(c) };
+}
+
+function describeExecTemplates(c: Canonical): Description {
+  const p = parseTemplatesPlan(String(c.plan), c.id);
+  const headline: Part[] = [{ value: p.organisation.title }, ": replace the command templates."];
+  const warnings: string[] = [];
+  const autos = p.new_templates.filter((x) => x.approval === "auto");
+  if (autos.length) warnings.push(`${autos.length} template${autos.length === 1 ? "" : "s"} approve matching commands WITHOUT a tap, up to their hourly limits, while the SSH CA is open: ${autos.map((x) => x.name).join(", ")}.`);
+  return { headline: partsText(headline), headlineParts: headline, warnings, fields: templatePlanRows(p) };
+}
+
 const revisions=['set_revision','service_revision','policy_revision','admission_generation'];
 const offerFlags=['offers_indefinite','offers_standing','offers_standing_indefinite'];const policyNumbers=['soft_cap','hard_cap','standing_soft_cap','standing_default','max_standing_hours'];
-function bindingKeys(kind:unknown):string[]{return ['org_id','org_slug','org_title','service_id','service_slug','service_title','set_id','set_slug','set_title',...revisions,'host_id','class','address','profile_revision',...policyNumbers,...offerFlags,...(kind==='ssh'?['ssh_ca','host_key','cert_profile','principal','target_address','target_port','key_fingerprint']:['account_id','resource_ids','ip_condition'])];}
+function bindingKeys(kind:unknown):string[]{return ['org_id','org_slug','org_title','service_id','service_slug','service_title','set_id','set_slug','set_title',...revisions,'host_id','class','address','profile_revision',...policyNumbers,...offerFlags,...(kind==='ssh'||kind==='exec'?['ssh_ca','host_key','cert_profile','principal','target_address','target_port','key_fingerprint']:['account_id','resource_ids','ip_condition'])];}
 function validateBinding(c:Canonical){for(const k of [...bindingKeys(c.kind),...durationFlags]){const x=c[k];if(offerFlags.includes(k)||durationFlags.includes(k)){if(typeof x!=='boolean')throw new CanonicalError(`invalid ${k}`);}else if(revisions.includes(k)||policyNumbers.includes(k)||k==='target_port'){if(typeof x!=='number'||!Number.isSafeInteger(x)||x<(policyNumbers.includes(k)?0:1))throw new CanonicalError(`invalid ${k}`);}else if(typeof x!=='string'||(!x && k!=='resource_ids'&&k!=='ip_condition'))throw new CanonicalError(`invalid ${k}`);}
  const seconds=c.standing_seconds;if(typeof seconds!=='number'||!Number.isSafeInteger(seconds)||seconds<0||seconds>0&&(c.standing_hours!==0||!c.offers_standing||c.standing_indefinite||c.indefinite||c.object!=='request'||c.action!=='approve'||seconds>Number(c.max_standing_hours)*3600))throw new CanonicalError('invalid standing seconds');
- if(c.indefinite && (!c.offers_indefinite||c.kind==='ssh'||c.scope==='cf.admin'||c.scope==='cf.read.private'||c.ttl_seconds!==0) || c.standing_indefinite && (!c.offers_standing_indefinite||!c.offers_standing||c.standing_hours!==0) || c.beyond_soft_cap!==(c.indefinite||Number(c.ttl_seconds)>Number(c.soft_cap)) || c.standing_beyond_soft_cap!==(c.standing_indefinite||Math.max(seconds,Number(c.standing_hours)*3600)>Number(c.standing_soft_cap)))throw new CanonicalError('inconsistent duration policy');
- if(c.kind==='cloudflare' && (c.mode!=='proxy'|| c.ip_condition!=='' || !/^[0-9a-f]{32}$/.test(String(c.account_id))))throw new CanonicalError('unverified Cloudflare template');if(!['agent','owner-device'].includes(c.class??''))throw new CanonicalError('unknown host class');if(c.kind==='ssh'&&c.cert_profile!=='source-address;permit-pty;permit-port-forwarding')throw new CanonicalError('unknown certificate profile');}
+ if(c.indefinite && (!c.offers_indefinite||c.kind==='ssh'||c.kind==='exec'||c.scope==='cf.admin'||c.scope==='cf.read.private'||c.ttl_seconds!==0) || c.standing_indefinite && (!c.offers_standing_indefinite||!c.offers_standing||c.standing_hours!==0) || c.beyond_soft_cap!==(c.indefinite||Number(c.ttl_seconds)>Number(c.soft_cap)) || c.standing_beyond_soft_cap!==(c.standing_indefinite||Math.max(seconds,Number(c.standing_hours)*3600)>Number(c.standing_soft_cap)))throw new CanonicalError('inconsistent duration policy');
+ if(c.kind==='cloudflare' && (c.mode!=='proxy'|| c.ip_condition!=='' || !/^[0-9a-f]{32}$/.test(String(c.account_id))))throw new CanonicalError('unverified Cloudflare template');if(!['agent','owner-device'].includes(c.class??''))throw new CanonicalError('unknown host class');if(c.kind==='ssh'&&c.cert_profile!=='source-address;permit-pty;permit-port-forwarding')throw new CanonicalError('unknown certificate profile');if(c.kind==='exec'&&c.cert_profile!==CERT_PROFILE)throw new CanonicalError('wrong certificate profile for a command');}
 
 function fieldList(c: Canonical): Array<[string, string]> {
   const keys = Object.keys(c).sort((a, b) => {

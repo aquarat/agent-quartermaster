@@ -129,11 +129,70 @@ export interface BastionView {
   tasks: string[] | null;
 }
 
+/** Kind "exec" (api.PendingExec, docs/EXEC.md): one command bound into the certificate. */
+export interface PendingExec {
+  target_host: string;
+  target_address: string;
+  target_port: number;
+  login_user: string;
+  principal: string;
+  key_fingerprint: string;
+  argv: string[];
+  cwd: string;
+  env: string[] | null;
+  /** The exact stdin bytes, standard base64 (Go []byte); "" for none. */
+  stdin: string | null;
+  stdin_sha256: string;
+  exec_flags: string[] | null;
+  exec_helper: string;
+  tier: string; // "ordinary" | "high"
+  template?: string;
+  template_name?: string;
+  template_revision?: number;
+  /** Why a matching template did not decide (server's words, shown as such). */
+  template_note?: string;
+}
+
+/** One typed parameter of a command template (api.ExecParam). Fields that do not belong to
+ * the type are absent. */
+export interface ExecParam {
+  name: string;
+  type: "enum" | "int" | "name" | "path" | string;
+  values?: string[];
+  min?: number;
+  max?: number;
+  max_len?: number;
+  prefixes?: string[];
+}
+
+/** One command template (api.ExecTemplate, docs/EXEC.md §7). */
+export interface ExecTemplate {
+  id: string;
+  name: string;
+  targets: string[];
+  users: string[];
+  argv: string[];
+  params: ExecParam[];
+  cwd: string;
+  approval: "auto" | "tap" | string;
+  max_per_hour: number;
+  note: string;
+}
+
+/** GET /api/ui/exec-templates: one entry per organisation (api.ExecTemplates). */
+export interface ExecTemplates {
+  org_id: string;
+  revision: number;
+  templates: ExecTemplate[] | null;
+  uses_24h: Record<string, number> | null;
+}
+
 export interface PendingItem {
   scoped_facts?: Record<string,string|number>;
   max_standing_hours?: number;
   id: string;
-  kind: string; // "ssh" | "enrollment" | "cloudflare"
+  kind: string; // "ssh" | "enrollment" | "cloudflare" | "exec" | ...
+  exec?: PendingExec;
   created_at: string;
   expires_at: string;
   requesting_host: string;

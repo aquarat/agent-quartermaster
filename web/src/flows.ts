@@ -6,7 +6,8 @@
 // use that gesture up.
 
 import { ApiError, type Api, type ObjectKind } from "./api";
-import { challengeCommitsTo, describe, mismatches, parseCanonical, type Canonical, type Description, type Expectation } from "./canonical";
+import { challengeCommitsTo, describe, mismatches, parseCanonical, type Canonical, type Description, type ExecExpect, type Expectation } from "./canonical";
+import { decode } from "./b64url";
 import type { BastionDecision, BeginResponse, GrantSummary, PasskeyInfo, PendingItem, StandingApproval } from "./types";
 import { prepareTap, type PreparedOpen, type Tap } from "./buckets";
 import {
@@ -100,6 +101,47 @@ export interface ActionTarget {
   /** For a revoke: the ttl_seconds its canonical must carry (Cloudflare standing: the rule's
    * max TTL; Cloudflare grant: 0). Unset = not checked (M1 SSH). */
   revokeTTL?: number;
+  /** Kind "exec": the stdin bytes the card showed (standard base64). Their size and SHA-256
+   * are recomputed here before anything is signed. */
+  stdin?: string;
+}
+
+/** The command as an exec card showed it (from api.PendingExec). */
+export function execExpect(item: PendingItem): ExecExpect {
+  const x = item.exec;
+  let n = -1; // unreadable stdin: never equal to a signed size
+  try {
+    n = stdinBytes(x?.stdin ?? "").length;
+  } catch {
+    /* compared (and refused) in prepareAction */
+  }
+  return {
+    argv: x?.argv ?? [],
+    cwd: x?.cwd ?? "",
+    env: x?.env ?? [],
+    stdin_bytes: n,
+    stdin_sha256: x?.stdin_sha256 ?? "",
+    exec_flags: x?.exec_flags ?? [],
+    exec_helper: x?.exec_helper ?? "",
+    template: x?.template ?? "",
+    template_revision: x?.template_revision ?? 0,
+  };
+}
+
+/** Standard base64 (Go's []byte in JSON) to bytes; throws on anything else. */
+export function stdinBytes(b64: string): Uint8Array {
+  if (b64 === "") return new Uint8Array();
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) throw new FlowError("Not signing: the command's stdin is not valid base64.");
+  return new Uint8Array(decode(b64.replace(/\+/g, "-").replace(/\//g, "_")));
+}
+
+/** Lowercase hex SHA-256 of the stdin bytes, "" for none (execspec.StdinSHA256). */
+export async function stdinDigest(b: Uint8Array): Promise<string> {
+  if (b.length === 0) return "";
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new FlowError("Not signing: this page needs HTTPS (no Web Crypto) to check the command's stdin.");
+  const d = new Uint8Array(await subtle.digest("SHA-256", b as Uint8Array<ArrayBuffer>));
+  return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 /** Cloudflare facts from a card. Missing fields become "" so they are still compared: the
@@ -154,6 +196,26 @@ export function targetForPending(item: PendingItem): ActionTarget {
         key_fingerprint: item.enrollment?.csr_fingerprint ?? '',
         replaces: item.enrollment?.replaces_existing ?? false,
       },
+    };
+  }
+  if (item.kind === "exec") {
+    const x = item.exec;
+    // Missing facts become "" / [] so they are still compared: the page never signs a command
+    // it did not show.
+    return {
+      object: "request",
+      id: item.id,
+      facts: {
+        requesting_host: item.requesting_host,
+        kind: "exec",
+        scoped_facts: item.scoped_facts,
+        target: x?.target_host ?? "", target_address: x?.target_address ?? "", target_port: x?.target_port ?? 0,
+        principal: x?.principal ?? "", address: item.requesting_address ?? "",
+        login_user: x?.login_user ?? "",
+        key_fingerprint: x?.key_fingerprint ?? "",
+        exec: execExpect(item),
+      },
+      stdin: x?.stdin ?? "",
     };
   }
   if (item.kind === "cloudflare") {
@@ -316,6 +378,13 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
   });
   // Belt and braces: a bastion card and a bastion text always go together.
   if ((canonical.kind === "bastion") !== bastion && target.object === "request") problems.push("kind: the server's action is not the kind of request the card showed");
+  if (target.object === "request" && (canonical.kind === "exec" || target.facts.kind === "exec")) {
+    // The stdin bytes the card shows are the ones whose size and digest are signed.
+    const bytes = stdinBytes(target.stdin ?? "");
+    const digest = await stdinDigest(bytes);
+    if (digest !== canonical.stdin_sha256 || bytes.length !== canonical.stdin_bytes) problems.push("stdin: the bytes shown are not the ones whose digest would be signed");
+    if (digest !== target.facts.exec?.stdin_sha256) problems.push("stdin: the card's digest does not match its bytes");
+  }
   if (problems.length > 0) {
     throw new FlowError(`Not signing: the server's action differs from what you chose (${problems.join("; ")}).`);
   }

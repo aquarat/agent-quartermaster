@@ -2990,3 +2990,66 @@ dialog.search-dialog::backdrop {
 .vault-deleted {
   gap: 12px;
 }
+/* Commands (kind "exec"): one box per word, so spaces inside a word and empty words show. */
+.exec-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+}
+.exec-word {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.exec-word.empty {
+  color: var(--muted);
+}
+.exec-stdin-text {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  max-height: 16em;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.exec-flags {
+  margin: 6px 0;
+  padding-left: 1.2em;
+}
+.exec-flag.warn {
+  color: var(--risk-high);
+  font-weight: 600;
+}
+.exec-block.high {
+  border-left: 4px solid var(--high);
+  padding-left: 8px;
+}
+.exec-editor {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.exec-editor textarea {
+  font-family: var(--mono);
+  min-height: 5em;
+  width: 100%;
+}
+.exec-param {
+  display: grid;
+  gap: 6px;
+}
+.exec-tpl-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}

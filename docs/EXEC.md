@@ -165,7 +165,7 @@ interpreters, versioned names included), `privilege` (`sudo`, `su`, `doas`, `pke
 ## 7. Command templates
 
 **Where.** In the catalogue, per organisation, at a template revision; edited on the approval
-page (Settings → Command templates); every change is one passkey-signed action
+page (Settings, "Command templates" on each organisation's card); every change is one passkey-signed action
 `exec_templates:replace` whose plan holds the whole old and new list. It opens no bucket and is
 never window- or batch-eligible. Not in the configuration file (`261130-124500-03`).
 

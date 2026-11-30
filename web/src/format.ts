@@ -48,6 +48,7 @@ export function kindLabel(kind: string): string {
   if (kind === "cloudflare") return "Cloudflare";
   if (kind === "bastion") return "Bastion";
   if (kind === "setup") return "Maintenance";
+  if (kind === "exec") return "Command";
   return kind;
 }
 

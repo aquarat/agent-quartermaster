@@ -23,6 +23,7 @@ import { MockSetup } from "./setup";
 import { MockBastion } from "./bastion";
 import { MockBuckets } from "./buckets";
 import { MockPasskeyFlows } from "./passkeys";
+import { FLEET, MockExec } from "./exec";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -187,6 +188,8 @@ export interface MockOptions {
   setupStepMs?: number;
   /** Seed a pending inspect and root bastion request and a queued task (mock/bastion.ts). */
   bastion?: boolean;
+  /** Commands (kind "exec") and command templates (mock/exec.ts). */
+  exec?: boolean;
 }
 
 /** A mock passkey: credential id (for allowCredentials) plus what the UI lists. */
@@ -237,6 +240,7 @@ export class MockStore {
   /** Bastion access (mock/bastion.ts); set by startMock. */
   bastion!: MockBastion;
   vault!: MockVault;
+  exec!: MockExec;
   buckets!: MockBuckets;
   passkeyFlows!: MockPasskeyFlows;
 
@@ -684,6 +688,30 @@ export function startMock(opts: MockOptions = {}) {
     audit: (action, object, detail) => store.audit("owner", action, object, detail),
   });
   store.vault.enabled = opts.vault === true;
+  store.exec = new MockExec({
+    pending: () => store.pending,
+    setPending: (l) => {
+      store.pending = l;
+    },
+    issue: (text, canonical, session) => {
+      const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+      return { id, challenge: rec.challenge };
+    },
+    redeem: (challengeId, assertion, session) => {
+      const rec = take(challengeId, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      checkCredential(assertion, rec, "webauthn.get");
+      store.applied.push({ object: String(rec.canonical!.object), action: String(rec.canonical!.action), canonical: rec.canonical! });
+      return rec.canonical!;
+    },
+    requestOptions: (req, challenge) => requestOptions(req, challenge, true),
+    fail: (status, code, message) => {
+      throw new HttpError(status, code, message);
+    },
+    audit: (actor, action, object, detail) => store.audit(actor, action, object, detail),
+  });
+  store.exec.enabled = opts.exec === true;
+  if (store.exec.enabled && opts.seed !== false) store.exec.seed();
   store.buckets = new MockBuckets(
     {
       passkeys: () => store.passkeys.map((p) => ({ id: p.id, hex: p.info.id, name: p.info.nickname })),
@@ -978,6 +1006,28 @@ export function startMock(opts: MockOptions = {}) {
       const out = await store.buckets.handle(req, url, body, session);
       if (out !== undefined) return json(out);
     }
+    if (store.exec.enabled) {
+      if (p === "/api/ui/exec-templates" && !isPost) {
+        needSession();
+        return json(store.exec.list());
+      }
+      const em = p.match(/^\/api\/ui\/catalogue\/exec_templates\/([^/]+)\/(challenge|decide)$/);
+      if (em && isPost) {
+        needSession();
+        return json(store.exec.templatesAction(req, decodeURIComponent(em[1]!), em[2]!, body, session));
+      }
+      if (p === "/api/ui/catalogue" && !isPost && store.vault.enabled) {
+        // The vault's catalogue plus a demo organisation whose SSH targets templates can name.
+        needSession();
+        const cat = store.vault.catalogue();
+        store.exec.owner = cat.owner_id;
+        const org = {
+          ...FLEET.org, revision: 1, policy: { default_seconds: 3600, soft_cap_seconds: 86400, indefinite: true, standing_default_seconds: 3600, standing_soft_cap_seconds: 86400, standing_indefinite: true },
+          rules: [], services: [store.exec.fleetService()], hosts: [], auto_access: [],
+        };
+        return json({ ...cat, organisations: [...cat.organisations, org] });
+      }
+    }
     if (/^\/api\/ui\/(seal|catalogue)(\/|$)/.test(p)) {
       needSession();
       const out = await store.vault.handle(req, url, body, session);
@@ -1118,6 +1168,9 @@ export function startMock(opts: MockOptions = {}) {
       const object = { requests: "request", enrollments: "enrollment", standing: "standing", grants: "grant" }[coll!]!;
       const id = decodeURIComponent(rawId!);
       const applyVerb = object === "request" || object === "enrollment" ? "decide" : "revoke";
+      const cmd = object === "request" ? store.pending.find((x) => x.id === id && x.kind === "exec") : undefined;
+      if (cmd && verb === "challenge") return json(store.exec.challenge(req, cmd, body, session));
+      if (cmd && verb === "decide") return json(store.exec.decide(id, body, session));
       const sealed = store.buckets.enabled && store.buckets.mode === "buckets";
       if (verb === "challenge") {
         const canonical: Record<string, unknown> = canonicalFor(object, id, String(body.action), body);
@@ -1241,6 +1294,7 @@ if (import.meta.main) {
     enrollCode: args.includes("--code") ? args[args.indexOf("--code") + 1] : undefined,
     log: !args.includes("--quiet"),
     bastion: !args.includes("--no-bastion"),
+    exec: !args.includes("--no-exec"),
   });
   const url = m.url.replace("127.0.0.1", "localhost");
   console.log(`aqmas mock on ${url}  (open http://localhost:${m.server.port}: WebAuthn needs "localhost", not an IP)`);
