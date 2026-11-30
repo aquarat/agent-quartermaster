@@ -1,0 +1,127 @@
+// Mock of Settings → Notifications (docs/NOTIFICATIONS.md): GET /api/ui/notifications and the
+// Web Push subscribe/remove/test and ntfy test endpoints, in memory. The VAPID public key is a
+// real P-256 key made at start, so a real browser pointed at the mock can subscribe; tests
+// are recorded, nothing is sent.
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+
+export interface MockSub {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  label: string;
+  created_at: string;
+  last_success_at?: string;
+  last_failure_at?: string;
+  last_error: string;
+}
+
+const iso = (t = Date.now()) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const len = (s: string) => Buffer.from(s, "base64url").length;
+
+export class MockNotifications {
+  /** Push available (false mimics a broker mode without Web Push). */
+  available = true;
+  ntfy = { configured: true, host: "ntfy.example.com", source: "config" as "config" | "database" | "" };
+  max = 10;
+  subs: MockSub[] = [];
+  /** What tests sent: subscription ids and "ntfy". */
+  sent: string[] = [];
+  /** The answer to the next push test (an HTTP status the "push service" gives). */
+  nextTestStatus = 201;
+  readonly vapid: string;
+  private lastTest = 0;
+
+  constructor() {
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = publicKey.export({ format: "jwk" });
+    this.vapid = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+  }
+
+  view() {
+    return {
+      ntfy: this.ntfy.configured ? this.ntfy : { configured: false, host: "", source: "" },
+      push: {
+        available: this.available,
+        vapid_public_key: this.available ? this.vapid : "",
+        max_subscriptions: this.max,
+        subscriptions: this.available
+          ? this.subs.map((s) => ({
+              id: s.id,
+              label: s.label,
+              service: new URL(s.endpoint).hostname,
+              endpoint_sha256: createHash("sha256").update(s.endpoint, "utf8").digest("hex"),
+              created_at: s.created_at,
+              ...(s.last_success_at ? { last_success_at: s.last_success_at } : {}),
+              ...(s.last_failure_at ? { last_failure_at: s.last_failure_at } : {}),
+              last_error: s.last_error,
+            }))
+          : [],
+      },
+    };
+  }
+
+  /** Answer one request under /api/ui/notifications, or undefined for another path. */
+  handle(p: string, isPost: boolean, body: Record<string, unknown>, fail: (status: number, code: string, msg: string) => never): unknown {
+    if (p === "/api/ui/notifications" && !isPost) return this.view();
+    if (!isPost) return undefined;
+    if (p === "/api/ui/notifications/ntfy/test") {
+      if (!this.ntfy.configured) fail(409, "conflict", "ntfy is not configured on this broker");
+      this.sent.push("ntfy");
+      return { ok: true };
+    }
+    if (!p.startsWith("/api/ui/notifications/push/")) return undefined;
+    if (!this.available) fail(404, "not_found", "not found");
+    if (p === "/api/ui/notifications/push/subscribe") {
+      const keys = (body["keys"] ?? {}) as Record<string, unknown>;
+      const endpoint = body["endpoint"], p256dh = keys["p256dh"], auth = keys["auth"], label = body["label"];
+      if (typeof endpoint !== "string" || endpoint.length > 2048) fail(400, "bad_request", "invalid endpoint");
+      let u: URL;
+      try {
+        u = new URL(endpoint as string);
+      } catch {
+        return fail(400, "bad_request", "invalid endpoint");
+      }
+      if (u.protocol !== "https:" || (u.port !== "" && u.port !== "443")) fail(400, "bad_request", "the endpoint must be an https URL on port 443");
+      if (typeof p256dh !== "string" || !B64URL.test(p256dh) || len(p256dh) !== 65) fail(400, "bad_request", "invalid p256dh key");
+      if (typeof auth !== "string" || !B64URL.test(auth) || len(auth) !== 16) fail(400, "bad_request", "invalid auth secret");
+      if (typeof label !== "string" || !label.trim() || Buffer.byteLength(label) > 64 || /[\p{Cc}\p{Cf}]/u.test(label)) fail(400, "bad_request", "invalid label");
+      const old = this.subs.find((s) => s.endpoint === endpoint);
+      if (old) {
+        Object.assign(old, { p256dh, auth, label: (label as string).trim() });
+        return { id: old.id, created: false };
+      }
+      if (this.subs.length >= this.max) fail(409, "conflict", `at most ${this.max} browsers can get notifications; remove one first`);
+      const s: MockSub = { id: randomBytes(10).toString("hex"), endpoint: endpoint as string, p256dh: p256dh as string, auth: auth as string, label: (label as string).trim(), created_at: iso(), last_error: "" };
+      this.subs.push(s);
+      return { id: s.id, created: true };
+    }
+    const m = /^\/api\/ui\/notifications\/push\/([A-Za-z0-9_-]{1,64})\/(remove|test)$/.exec(p);
+    if (!m) return undefined;
+    const s = this.subs.find((x) => x.id === m[1]);
+    if (!s) fail(404, "not_found", "not found");
+    if (m[2] === "remove") {
+      this.subs = this.subs.filter((x) => x !== s);
+      return { ok: true };
+    }
+    if (Date.now() - this.lastTest < 5000 && this.lastTest !== 0 && this.rateLimit) fail(429, "rate_limited", "one test every 5 seconds");
+    this.lastTest = Date.now();
+    this.sent.push(s!.id);
+    const st = this.nextTestStatus;
+    this.nextTestStatus = 201;
+    if (st === 404 || st === 410) {
+      this.subs = this.subs.filter((x) => x !== s);
+      fail(410, "expired", "the push service no longer knows this browser's subscription; it was removed");
+    }
+    if (st >= 300) {
+      Object.assign(s!, { last_failure_at: iso(), last_error: `HTTP ${st}` });
+      fail(502, "push_failed", `the push service answered HTTP ${st}`);
+    }
+    s!.last_success_at = iso();
+    return { ok: true, status: st };
+  }
+
+  /** Tests turn the 5-second test limit off. */
+  rateLimit = true;
+}

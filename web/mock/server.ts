@@ -21,6 +21,7 @@ import { resolve, sep, extname } from "node:path";
 import type { AuditEntry, GrantSummary, PasskeyInfo, PendingCloudflare, PendingItem, StandingApproval } from "../src/types";
 import { MockSetup } from "./setup";
 import { MockBastion } from "./bastion";
+import { MockNotifications } from "./notifications";
 import { MockBuckets } from "./buckets";
 import { MockPasskeyFlows } from "./passkeys";
 
@@ -236,6 +237,8 @@ export class MockStore {
   setup!: MockSetup;
   /** Bastion access (mock/bastion.ts); set by startMock. */
   bastion!: MockBastion;
+  /** Settings → Notifications (mock/notifications.ts). */
+  notifications = new MockNotifications();
   vault!: MockVault;
   buckets!: MockBuckets;
   passkeyFlows!: MockPasskeyFlows;
@@ -968,6 +971,11 @@ export function startMock(opts: MockOptions = {}) {
       const out = store.bastion.handle(p, isPost, (st, code, msg) => { throw new HttpError(st, code, msg); });
       if (out !== undefined) return json(out);
     }
+    if (/^\/api\/ui\/notifications(\/|$)/.test(p)) {
+      needSession();
+      const out = store.notifications.handle(p, isPost, body, (st, code, msg) => { throw new HttpError(st, code, msg); });
+      if (out !== undefined) return json(out);
+    }
     if (/^\/api\/ui\/seal\/(passkeys|recovery)\//.test(p)) {
       needSession();
       const out = await store.passkeyFlows.handle(req, url, body, session);
@@ -1168,7 +1176,8 @@ export function startMock(opts: MockOptions = {}) {
     if (!(await f.exists())) {
       return new Response(isAsset ? "not found" : "web/dist missing: run `bun run build`", { status: 404 });
     }
-    const cache = rel === "/index.html" ? "no-cache" : "public, max-age=31536000, immutable";
+    // Like aqmasd: fixed addresses (the page, the service worker, its icon) are revalidated.
+    const cache = rel === "/index.html" || rel === "/sw.js" || rel === "/icon.svg" ? "no-cache" : "public, max-age=31536000, immutable";
     return new Response(f, { headers: { ...SEC_HEADERS, "Cache-Control": cache } });
   }
 

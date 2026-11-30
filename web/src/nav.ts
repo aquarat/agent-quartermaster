@@ -42,6 +42,7 @@ export const PAGES: Record<PageId, PageDef> = {
     title: "Settings",
     tab: "settings",
     sections: [
+      ["notifications", "Notifications"],
       ["setup", "Setup and upgrades"],
       ["bastion", "Bastion access"],
       ["orgs", "Organisations and policies"],
@@ -57,7 +58,7 @@ export const TABS: { id: PageId; label: string; hash: string; title: string }[] 
   { id: "hosts", label: "Hosts", hash: "#/hosts", title: "Enrolled hosts and which organisations they may ask for" },
   { id: "activity", label: "Activity", hash: "#/activity", title: "The audit log" },
   { id: "security", label: "Security", hash: "#/security", title: "Passkeys, open buckets and the recovery key" },
-  { id: "settings", label: "Settings", hash: "#/settings", title: "Setup, upgrades and organisation policies" },
+  { id: "settings", label: "Settings", hash: "#/settings", title: "Notifications, setup, upgrades and organisation policies" },
   { id: "help", label: "Help", hash: "#/help", title: "Enrollment and command examples" },
 ];
 

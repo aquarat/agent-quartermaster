@@ -394,7 +394,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
   };
   const g = h(
     "div",
-    { class: "env-proposal" },
+    { class: "env-proposal", "data-id": p.id },
     h("h3", null, visibleText(`${p.path} · ${p.host} · Ref ${p.ref}`)),
     h("p", { class: "env-proposal-who" }, h("span", { class: "kind" }, "Store values"), " ", visibleText(w.who)),
     w.creates ? h("p", { class: "warn env-proposal-creates" }, visibleText(w.creates)) : null,
@@ -517,6 +517,7 @@ export function envPanel(
     const meaning = h("p", { class: "hint muted env-standing-words" });
     if (!draft && item.status === "pending") {
       g.setAttribute("data-release", item.id);
+      g.setAttribute("data-id", item.id); // the #r=<id> address of a notification focuses it
       g.append(h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names))));
       g.append(h("label", null, "TTL seconds ", amount));
       if (item.ttl_seconds === -1 && item.offers_indefinite)

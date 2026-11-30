@@ -39,6 +39,16 @@ describe("built page", () => {
       const a = await fetch(m.url + "/" + js);
       expect(a.status).toBe(200);
       expect((await fetch(m.url + "/../package.json")).status).toBe(404);
+      // Web Push: the service worker at its fixed root address, and the Home Screen manifest
+      // (fetched with credentials: Cloudflare Access sits in front of it).
+      const sw = await fetch(m.url + "/sw.js");
+      expect(sw.status).toBe(200);
+      expect(await sw.text()).toContain("pushsubscriptionchange");
+      expect(html).toMatch(/<link rel="manifest" href="\/manifest-[a-z0-9]+\.webmanifest" crossorigin="use-credentials"/);
+      const manifest = /href="\/(manifest-[a-z0-9]+\.webmanifest)"/.exec(html)![1]!;
+      const mf = JSON.parse(await readFile(join(dist, manifest), "utf8"));
+      expect(mf.display).toBe("standalone");
+      expect((await fetch(m.url + mf.icons[0].src)).status).toBe(200);
     } finally {
       m.stop();
     }
