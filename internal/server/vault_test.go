@@ -80,11 +80,38 @@ func organise(t *testing.T, e *env) {
 	raw, _ := json.Marshal(plan)
 	requireNoError(t, organisations.Backfill(ctx, tx, s.cfg, s.sshPin(), s.pki.CAPin(), now, string(raw)))
 	requireNoError(t, tx.Commit())
+	// A Web Push flush scheduled by the enrolments above reads s.store from its timer
+	// goroutine: let it finish (or cancel it) before the store is swapped. Only this
+	// test helper swaps the store; the server never does.
+	settlePush(s)
 	s.store.Close()
 	s.store, err = store.Open(DBPath(s.cfg.DataDir))
 	requireNoError(t, err)
 	requireNoError(t, s.verifyPersonalConfig(""))
 	requireNoError(t, s.store.InitWindows(ctx))
+}
+
+// settlePush cancels a scheduled Web Push flush, or waits for one that has already
+// started, so nothing reads s.store while a test swaps it.
+func settlePush(s *Server) {
+	p := s.push
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	running := false
+	if p.timer != nil {
+		if p.timer.Stop() {
+			p.timer = nil // never started
+		} else {
+			running = true // started: flushPush will take the lock, then close flushed
+		}
+	}
+	done := p.flushed
+	p.mu.Unlock()
+	if running {
+		<-done
+	}
 }
 
 func newVault(t *testing.T) *vaultEnv {
