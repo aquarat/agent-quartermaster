@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,15 +32,6 @@ const (
 	MaxEnv       = 16
 	MaxCwdBytes  = 1024
 	MaxStdin     = 64 << 10
-)
-
-// Flags (sorted order is their byte order).
-const (
-	FlagHighRisk    = "high-risk-target"
-	FlagIndirect    = "indirect"
-	FlagInterpreter = "interpreter"
-	FlagPrivilege   = "privilege"
-	FlagRoot        = "root"
 )
 
 // Tiers.
@@ -76,22 +66,6 @@ var (
 	envNameRE  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	componentR = regexp.MustCompile(`^[A-Za-z0-9._@+-]+$`)
 )
-
-var envDenyExact = []string{"PATH", "HOME", "IFS", "ENV", "CDPATH", "SHELL", "USER", "LOGNAME", "TMPDIR", "PWD", "OLDPWD"}
-var envDenyPrefix = []string{"AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED", "LANG", "TZ"}
-
-// ValidEnvName reports whether NAME may be set by an exec request.
-func ValidEnvName(n string) bool {
-	if !envNameRE.MatchString(n) || slices.Contains(envDenyExact, n) {
-		return false
-	}
-	for _, p := range envDenyPrefix {
-		if strings.HasPrefix(n, p) {
-			return false
-		}
-	}
-	return true
-}
 
 // ValidAbsPath: "/" or an absolute path of [A-Za-z0-9._@+-] components, none "." or "..".
 func ValidAbsPath(p string, maxLen int) bool {
@@ -136,7 +110,7 @@ func (s Spec) Validate() error {
 	for i, e := range s.Env {
 		n, v, ok := strings.Cut(e, "=")
 		if !ok || !ValidEnvName(n) {
-			return fmt.Errorf("env[%d]: NAME=value with an upper-case NAME that does not change how programs run (not PATH, HOME, LD_*, SSH_*, LC_*, ...)", i)
+			return fmt.Errorf("env[%d]: NAME=value where NAME is upper case and not one of the names that change how programs, loaders, shells, pagers, editors or proxies behave (PATH, HOME, LD_*, PYTHON*, GIT_*, *_PROXY, LESSOPEN, ...: execspec/classify.json); any name but NO_COLOR, SYSTEMD_COLORS, COLUMNS or LINES also makes the request high tier", i)
 		}
 		if seen[n] {
 			return fmt.Errorf("env[%d]: %s is set twice", i, n)
@@ -206,59 +180,6 @@ func StdinSHA256(b []byte) string {
 func Digest(s Spec) string {
 	h := sha256.Sum256([]byte(compactJSON(map[string]string{"argv": EncodeArgv(s.Argv), "cwd": s.Cwd, "env": EncodeEnv(s.Env), "stdin_sha256": StdinSHA256(s.Stdin)})))
 	return "exec:" + hex.EncodeToString(h[:])
-}
-
-var (
-	interpreters = []string{"sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "busybox", "python", "python2", "python3", "perl", "ruby", "node", "nodejs", "bun", "deno", "php", "lua", "awk", "gawk", "mawk", "nawk", "sed", "expect", "tclsh", "wish", "osascript", "pwsh", "R", "Rscript", "irb", "jshell", "ipython", "ipython3"}
-	versioned    = regexp.MustCompile(`^(python|perl|ruby|php|lua|node|tclsh|pypy)[0-9][0-9.]*$`)
-	privileged   = []string{"sudo", "su", "doas", "pkexec", "runuser", "setpriv", "capsh", "chroot", "nsenter", "unshare", "machinectl", "systemd-run", "sudoedit", "run0"}
-	indirect     = []string{"env", "xargs", "nice", "nohup", "timeout", "setsid", "stdbuf", "flock", "watch", "time", "ionice", "taskset", "ssh", "scp", "rsync", "docker", "podman", "kubectl", "find", "parallel", "script", "screen", "tmux", "strace", "ltrace", "gdb", "make", "git"}
-)
-
-// Flags derives the risk flags of a request, sorted.
-func Flags(loginUser string, highRiskTarget bool, argv0 string) []string {
-	base := path.Base(argv0)
-	var out []string
-	if highRiskTarget {
-		out = append(out, FlagHighRisk)
-	}
-	if slices.Contains(indirect, base) {
-		out = append(out, FlagIndirect)
-	}
-	if slices.Contains(interpreters, base) || versioned.MatchString(base) {
-		out = append(out, FlagInterpreter)
-	}
-	if slices.Contains(privileged, base) {
-		out = append(out, FlagPrivilege)
-	}
-	if loginUser == "root" {
-		out = append(out, FlagRoot)
-	}
-	if out == nil {
-		out = []string{}
-	}
-	return out
-}
-
-// FlagText is the canonical text of flags: comma-joined, "" for none.
-func FlagText(flags []string) string { return strings.Join(flags, ",") }
-
-// High reports whether any flag puts the request in the high tier.
-func High(flags []string) bool {
-	for _, f := range flags {
-		if f != FlagIndirect && f != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// Tier is "high" or "ordinary".
-func Tier(flags []string) string {
-	if High(flags) {
-		return TierHigh
-	}
-	return TierOrdinary
 }
 
 var configPathRE = regexp.MustCompile(`^[A-Za-z0-9._/+-]{1,255}$`)

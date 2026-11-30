@@ -4,6 +4,8 @@
 // refuses to sign when the server's text disagrees with its own derivation.
 
 import type { ExecParam, ExecTemplate } from "./types";
+// Byte-identical to internal/execspec/classify.json (a Go test compares them).
+import classify from "./execclassify.json";
 
 export const CERT_PROFILE = "source-address;force-command";
 export const CERT_SECONDS = 60;
@@ -15,19 +17,23 @@ export const MAX_ENV = 16;
 export const MAX_CWD_BYTES = 1024;
 export const MAX_STDIN = 64 << 10;
 
+export const FLAG_ENV = "env";
 export const FLAG_HIGH_RISK = "high-risk-target";
 export const FLAG_INDIRECT = "indirect";
 export const FLAG_INTERPRETER = "interpreter";
 export const FLAG_PRIVILEGE = "privilege";
 export const FLAG_ROOT = "root";
+export const FLAG_STDIN_WRITE = "stdin-write";
 
 /** The card's fixed words for each flag (never the server's). */
 export const FLAG_WORDS: Record<string, string> = {
-  [FLAG_INTERPRETER]: "runs a shell or interpreter: it can do anything",
+  [FLAG_INTERPRETER]: "runs a shell, interpreter, editor or pager: it can do anything",
   [FLAG_PRIVILEGE]: "uses sudo or another privilege tool",
   [FLAG_ROOT]: "as root",
   [FLAG_HIGH_RISK]: "high-risk target",
-  [FLAG_INDIRECT]: "runs another program it names",
+  [FLAG_INDIRECT]: "runs another program or code it is given",
+  [FLAG_ENV]: "sets environment variables that can change how programs run",
+  [FLAG_STDIN_WRITE]: "writes the stdin shown below somewhere",
 };
 
 /** A flag as a sentence of its own: "Runs a shell or interpreter: it can do anything." */
@@ -47,11 +53,17 @@ export function validWord(s: string): boolean {
 }
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-const ENV_DENY_EXACT = ["PATH", "HOME", "IFS", "ENV", "CDPATH", "SHELL", "USER", "LOGNAME", "TMPDIR", "PWD", "OLDPWD"];
-const ENV_DENY_PREFIX = ["AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED", "LANG", "TZ"];
 
+/** execspec.HarmlessEnvName: setting only these keeps a command in the ordinary tier. */
+export function harmlessEnvName(n: string): boolean {
+  return classify.env_harmless.includes(n);
+}
+
+/** execspec.ValidEnvName (lists in execclassify.json, shared with the broker). */
 export function validEnvName(n: string): boolean {
-  return ENV_NAME.test(n) && !ENV_DENY_EXACT.includes(n) && !ENV_DENY_PREFIX.some((p) => n.startsWith(p));
+  if (harmlessEnvName(n)) return true;
+  return ENV_NAME.test(n) && !classify.env_deny_exact.includes(n) && !classify.env_deny_prefix.some((p) => n.startsWith(p)) &&
+    !classify.env_deny_suffix.some((p) => n.endsWith(p)) && !classify.env_deny_contains.some((p) => n.includes(p));
 }
 
 const COMPONENT = /^[A-Za-z0-9._@+-]+$/;
@@ -121,26 +133,52 @@ export function basename(p: string): string {
   return s.slice(s.lastIndexOf("/") + 1);
 }
 
-const INTERPRETERS = ["sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "busybox", "python", "python2", "python3", "perl", "ruby", "node", "nodejs", "bun", "deno", "php", "lua", "awk", "gawk", "mawk", "nawk", "sed", "expect", "tclsh", "wish", "osascript", "pwsh", "R", "Rscript", "irb", "jshell", "ipython", "ipython3"];
-const VERSIONED = /^(python|perl|ruby|php|lua|node|tclsh|pypy)[0-9][0-9.]*$/;
-const PRIVILEGED = ["sudo", "su", "doas", "pkexec", "runuser", "setpriv", "capsh", "chroot", "nsenter", "unshare", "machinectl", "systemd-run", "sudoedit", "run0"];
-const INDIRECT = ["env", "xargs", "nice", "nohup", "timeout", "setsid", "stdbuf", "flock", "watch", "time", "ionice", "taskset", "ssh", "scp", "rsync", "docker", "podman", "kubectl", "find", "parallel", "script", "screen", "tmux", "strace", "ltrace", "gdb", "make", "git"];
+const INTERPRETER_RE = classify.interpreter_patterns.map((p) => new RegExp(p));
+const INDIRECT_WITH = classify.indirect_with as Record<string, string[]>;
 
-/** execspec.Flags: the risk flags, sorted. */
-export function execFlags(loginUser: string, highRiskTarget: boolean, argv0: string): string[] {
-  const base = basename(argv0);
+const wordBase = (w: string) => basename(w).toLowerCase();
+
+/** execspec.wordNames: a word's base name and, for every "=", the value's (and each of its
+ * space-separated fields). */
+function wordNames(w: string): string[] {
+  const cands = [w];
+  for (let i = 0; i < w.length; i++) if (w[i] === "=" && i + 1 < w.length) cands.push(w.slice(i + 1));
   const out: string[] = [];
-  if (highRiskTarget) out.push(FLAG_HIGH_RISK);
-  if (INDIRECT.includes(base)) out.push(FLAG_INDIRECT);
-  if (INTERPRETERS.includes(base) || VERSIONED.test(base)) out.push(FLAG_INTERPRETER);
-  if (PRIVILEGED.includes(base)) out.push(FLAG_PRIVILEGE);
-  if (loginUser === "root") out.push(FLAG_ROOT);
+  for (const c of cands) {
+    out.push(wordBase(c));
+    if (c.includes(" ")) for (const f of c.split(/[ ]+/).filter((x) => x !== "")) out.push(wordBase(f));
+  }
   return out;
 }
 
-/** Any flag but "indirect" puts a command in the high tier. */
+const isInterpreter = (b: string) => classify.interpreters.includes(b) || INTERPRETER_RE.some((re) => re.test(b));
+
+/** execspec.Flags: the risk flags of a command, sorted; every word is looked at. */
+export function execFlags(loginUser: string, highRiskTarget: boolean, argv: readonly string[], env: readonly string[], hasStdin: boolean): string[] {
+  const set = new Set<string>();
+  for (const w of argv) {
+    for (const b of wordNames(w)) {
+      if (isInterpreter(b)) set.add(FLAG_INTERPRETER);
+      if (classify.privileged.includes(b)) set.add(FLAG_PRIVILEGE);
+      if (classify.indirect.includes(b)) set.add(FLAG_INDIRECT);
+      const opts = Object.hasOwn(INDIRECT_WITH, b) ? INDIRECT_WITH[b]! : null;
+      if (opts && argv.some((x) => opts.includes(x))) set.add(FLAG_INDIRECT);
+      if (hasStdin && classify.stdin_writers.includes(b)) set.add(FLAG_STDIN_WRITE);
+    }
+    if (hasStdin && classify.stdin_paths.some((p) => w.includes(p))) set.add(FLAG_STDIN_WRITE);
+  }
+  for (const e of env) {
+    const i = e.indexOf("=");
+    if (!harmlessEnvName(i < 0 ? e : e.slice(0, i))) set.add(FLAG_ENV);
+  }
+  if (highRiskTarget) set.add(FLAG_HIGH_RISK);
+  if (loginUser === "root") set.add(FLAG_ROOT);
+  return [...set].sort();
+}
+
+/** Any flag at all puts a command in the high tier. */
 export function isHigh(flags: readonly string[]): boolean {
-  return flags.some((f) => f !== "" && f !== FLAG_INDIRECT);
+  return flags.some((f) => f !== "");
 }
 
 export function splitFlags(text: string): string[] {
@@ -247,6 +285,27 @@ function paramProblem(p: ExecParam): string | null {
 
 const sortedUnique = (l: readonly string[]) => l.every((x, i) => i === 0 || bytewise(l[i - 1]!, x) < 0);
 
+/** execspec.templateWords: every word a template can produce that is known in advance. */
+function templateWords(t: ExecTemplate): string[] {
+  const out: string[] = [];
+  for (const w of t.argv) {
+    let pw: Word;
+    try {
+      pw = parseWord(w);
+    } catch {
+      continue;
+    }
+    if (!pw.has) {
+      out.push(pw.prefix);
+      continue;
+    }
+    out.push(pw.prefix + pw.suffix);
+    const p = t.params.find((x) => x.name === pw.param);
+    for (const v of p?.values ?? []) out.push(pw.prefix + v + pw.suffix, v);
+  }
+  return out;
+}
+
 /** execspec.ValidateTemplate: null when the template can be signed. */
 export function templateProblem(t: ExecTemplate): string | null {
   const bad = (m: string) => `template ${t.name}: ${m}`;
@@ -274,7 +333,8 @@ export function templateProblem(t: ExecTemplate): string | null {
   const a0 = parseWord(t.argv[0]!);
   if (a0.prefix === "" || a0.prefix.startsWith("-")) return bad("argv[0] is a program name, not starting with '-'");
   if (t.approval !== "auto" && t.approval !== "tap") return bad("approval is auto or tap");
-  if (t.approval === "auto" && isHigh(execFlags("", false, a0.prefix))) return bad("a shell, interpreter or privilege command can only be a tap template");
+  if (t.approval === "auto" && isHigh(execFlags("", false, templateWords(t), [], false)))
+    return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value) can only be a tap template");
   for (const p of t.params) {
     const problem = paramProblem(p);
     if (problem) return bad(problem);

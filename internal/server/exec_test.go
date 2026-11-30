@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
@@ -25,10 +28,10 @@ type execEnv struct {
 func newExecEnv(t *testing.T) *execEnv {
 	t.Helper()
 	cfg := testConfig(t.TempDir())
-	cfg.Targets[0].ExecHelper = ".local/bin/aqmas"
+	cfg.Targets[0].ExecHelper, cfg.Targets[0].ExecHelperUserOwned = ".local/bin/aqmas", true
 	cfg.Targets = append(cfg.Targets,
 		config.Target{Name: "web-1", Address: "192.0.2.62", Port: 22, Users: []string{"alice", "root"}, ExecHelper: "/usr/local/bin/aqmas", ExecCAFile: "/etc/ssh/aqmas_user_ca.pub"},
-		config.Target{Name: "vault-1", Address: "192.0.2.63", Port: 22, Users: []string{"alice"}, HighRisk: true, ExecHelper: ".local/bin/aqmas"},
+		config.Target{Name: "vault-1", Address: "192.0.2.63", Port: 22, Users: []string{"alice"}, HighRisk: true, ExecHelper: "/usr/local/bin/aqmas"},
 		config.Target{Name: "plain-1", Address: "192.0.2.64", Port: 22, Users: []string{"alice"}})
 	requireNoError(t, cfg.Validate())
 	e := newEnvWith(t, cfg, nil)
@@ -92,7 +95,7 @@ func (x *execEnv) audited(action string) int {
 func TestExecApproveOnceAndCertificate(t *testing.T) {
 	x := newExecEnv(t)
 	argv := []string{"systemctl", "status", "--no-pager", "nginx.service"}
-	rc, pub, st := x.ask("db-1", "alice", argv, func(r *api.ExecRequest) { r.Stdin = []byte("hello\n"); r.Env = []string{"APP_B=2", "APP_A=1 x"} })
+	rc, pub, st := x.ask("db-1", "alice", argv, func(r *api.ExecRequest) { r.Stdin = []byte("hello\n"); r.Env = []string{"NO_COLOR=1", "COLUMNS=80 x"} })
 	mustStatus(t, "create", st, 201)
 	if rc.Status != api.StatusPending {
 		t.Fatalf("status %s", rc.Status)
@@ -100,12 +103,12 @@ func TestExecApproveOnceAndCertificate(t *testing.T) {
 	var item api.PendingItem
 	mustStatus(t, "card", x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item), 200)
 	if item.Kind != api.KindExec || item.Exec == nil || !slices.Equal(item.Exec.Argv, argv) || item.Exec.Tier != "ordinary" || string(item.Exec.Stdin) != "hello\n" ||
-		item.Exec.Env[0] != "APP_A=1 x" || item.Exec.Helper != ".local/bin/aqmas" || item.TTLMax != 60 {
+		item.Exec.Env[0] != "COLUMNS=80 x" || item.Exec.Helper != ".local/bin/aqmas" || item.TTLMax != 60 {
 		t.Fatalf("card %+v", item.Exec)
 	}
 	sg, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
 	mustStatus(t, "approve", st, 200)
-	if sg.Kind != api.KindExec || sg.Argv != execspec.EncodeArgv(argv) || sg.Env != `["APP_A=1 x","APP_B=2"]` || sg.StdinBytes != 6 || sg.CertProfile != execspec.CertProfile || sg.TTLSeconds != 60 {
+	if sg.Kind != api.KindExec || sg.Argv != execspec.EncodeArgv(argv) || sg.Env != `["COLUMNS=80 x","NO_COLOR=1"]` || sg.StdinBytes != 6 || sg.CertProfile != execspec.CertProfile || sg.TTLSeconds != 60 {
 		t.Fatalf("signed %+v", sg.Action)
 	}
 	rs, st := x.status(x.agent, rc.ID, "")
@@ -115,11 +118,11 @@ func TestExecApproveOnceAndCertificate(t *testing.T) {
 		cert.ValidBefore-cert.ValidAfter != 120 || string(cert.Key.Marshal()) != string(pub.Marshal()) {
 		t.Fatalf("certificate %+v", cert.Permissions)
 	}
-	h, tok, err := execspec.ParseForceCommand(cert.CriticalOptions["force-command"])
+	h, target, tok, err := execspec.ParseForceCommand(cert.CriticalOptions["force-command"])
 	requireNoError(t, err)
 	tk, err := execspec.ParseTicket(tok, x.s.pki.SSHPublic)
 	requireNoError(t, err)
-	if h.Path != ".local/bin/aqmas" || !slices.Equal(tk.Argv, argv) || tk.User != "alice" || tk.Target != "db-1" || tk.Grant != rs.Grant.ID || tk.StdinSHA256 != execspec.StdinSHA256([]byte("hello\n")) ||
+	if h.Path != ".local/bin/aqmas" || !h.UserOwned || target != "db-1" || tk.Tier != "ordinary" || !slices.Equal(tk.Argv, argv) || tk.User != "alice" || tk.Target != "db-1" || tk.Grant != rs.Grant.ID || tk.StdinSHA256 != execspec.StdinSHA256([]byte("hello\n")) ||
 		rs.Grant.Exec.ForceCommand != cert.CriticalOptions["force-command"] {
 		t.Fatalf("ticket %+v", tk)
 	}
@@ -160,6 +163,13 @@ func TestExecRefusals(t *testing.T) {
 		{"PATH", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"PATH=/tmp"} }, 400},
 		{"relative cwd", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Cwd = "tmp" }, 400},
 		{"stdin size", "db-1", "alice", []string{"cat"}, func(r *api.ExecRequest) { r.Stdin = make([]byte, execspec.MaxStdin+1) }, 400},
+		{"ticket too large", "db-1", "alice", []string{"printf", strings.Repeat("x", 1000), strings.Repeat("y", 1000), strings.Repeat("z", 1000)}, func(r *api.ExecRequest) {
+			for i := range execspec.MaxEnv {
+				r.Env = append(r.Env, fmt.Sprintf("APP_V%02d=%s", i, strings.Repeat("v", 1000)))
+			}
+		}, 400},
+		{"lowercase env", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"app=1"} }, 400},
+		{"LESSOPEN", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"LESSOPEN=|id"} }, 400},
 	}
 	for _, c := range cases {
 		_, _, st := x.ask(c.target, c.user, c.argv, c.mod)
@@ -190,8 +200,15 @@ func TestExecHighTier(t *testing.T) {
 		{"vault-1", "alice", []string{"id"}, "high-risk-target"},
 		{"db-1", "alice", []string{"bash", "-c", "id"}, "interpreter"},
 		{"db-1", "alice", []string{"/usr/bin/sudo", "id"}, "privilege"},
+		{"db-1", "alice", []string{"nice", "-n", "5", "id"}, "indirect"},
+		{"db-1", "alice", []string{"systemctl", "status", "BASH"}, "interpreter"},
+		{"db-1", "alice", []string{"id"}, "env"},
 	} {
-		rc, _, st := x.ask(c.target, c.user, c.argv, nil)
+		var mod func(*api.ExecRequest)
+		if c.flag == "env" {
+			mod = func(r *api.ExecRequest) { r.Env = []string{"APP_MODE=x"} }
+		}
+		rc, _, st := x.ask(c.target, c.user, c.argv, mod)
 		mustStatus(t, c.flag, st, 201)
 		var item api.PendingItem
 		x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item)
@@ -201,11 +218,25 @@ func TestExecHighTier(t *testing.T) {
 		if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600}); st/100 == 2 {
 			t.Fatalf("%s: standing offered on the high tier", c.flag)
 		}
+		// Batches and approval windows decide through ordinary(): it refuses the high tier.
+		sess := ids.Hash(x.sess)
+		pk, err := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
+		requireNoError(t, err)
+		if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err == nil {
+			t.Fatalf("%s: a batch or window could approve a high-tier command", c.flag)
+		}
 		sg, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
 		mustStatus(t, c.flag+" approve", st, 200)
 		if !strings.Contains(sg.ExecFlags, c.flag) || ordinaryRisk(sg.Action, &store.Request{TTLRequested: 60}, false) {
 			t.Fatalf("%s: signed flags %q or batch-eligible", c.flag, sg.ExecFlags)
 		}
+	}
+	// The control: an ordinary command is batch- and window-eligible.
+	rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	sess := ids.Hash(x.sess)
+	pk, _ := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
+	if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err != nil {
+		t.Fatalf("ordinary exec refused by ordinary(): %v", err)
 	}
 }
 
@@ -285,6 +316,65 @@ func (x *execEnv) replaceTemplates(l []api.ExecTemplate) int {
 
 func i64p(n int64) *int64 { return &n }
 
+// On a sealed store an auto template decides only while the SSH CA is open: an exec approval
+// re-arms it (until Close all), an SSH approval does not.
+func TestExecTemplatesSealedRearm(t *testing.T) {
+	logs := &syncBuffer{}
+	cfg := testConfig(t.TempDir())
+	cfg.Targets[0].ExecHelper = "/usr/local/bin/aqmas"
+	requireNoError(t, cfg.Validate())
+	e := newEnvWith(t, cfg, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(logs, nil)) })
+	e.setupOwner()
+	cert := e.enrollHost("workload")
+	organise(t, e)
+	fix := sealBuckets(t, e, logs)
+	v := &vaultEnv{env: e, logs: logs, agent: e.agentClient(&cert), fix: fix}
+	x := &execEnv{env: e, agent: v.agent}
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("2", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	sshCA := func() []string {
+		var holds []string
+		if b, ok := openBuckets(t, e.s)["ssh-ca:installation"]; ok {
+			for _, h := range b.Holds {
+				holds = append(holds, h.Kind)
+			}
+		}
+		return holds
+	}
+	first, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	var item api.PendingItem
+	x.webDo("GET", "/api/ui/requests/"+first.ID, nil, &item)
+	if first.Status != api.StatusPending || !strings.Contains(item.Exec.TemplateNote, "closed") {
+		t.Fatalf("closed CA: %s %+v", first.Status, item.Exec)
+	}
+	mustStatus(t, "approve exec", v.decideTap(v.auth, "/api/ui/requests/"+first.ID, api.ChallengeRequest{Action: "approve"}), 200)
+	if !slices.Contains(sshCA(), "auto") {
+		t.Fatalf("exec approval did not re-arm templates: %v", sshCA())
+	}
+	again, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if again.Status != api.StatusApproved {
+		t.Fatal("template did not decide with the CA held open")
+	}
+	e.s.closeAll()
+	closed, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if closed.Status != api.StatusPending {
+		t.Fatal("template decided after Close all")
+	}
+	// An SSH approval opens the CA for its instant only: it does not re-arm templates.
+	rc, _, st := e.request(v.agent, "db-1", "alice", 300)
+	mustStatus(t, "ssh request", st, 201)
+	mustStatus(t, "approve ssh", v.decideTap(v.auth, "/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 300}), 200)
+	if slices.Contains(sshCA(), "auto") {
+		t.Fatal("an SSH approval re-armed exec templates")
+	}
+	after, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if after.Status != api.StatusPending {
+		t.Fatal("template decided after an unrelated SSH approval")
+	}
+}
+
 func TestExecTemplates(t *testing.T) {
 	x := newExecEnv(t)
 	c := x.catalogue()
@@ -335,7 +425,7 @@ func TestExecTemplates(t *testing.T) {
 	if notMatch.Status != api.StatusPending {
 		t.Fatal("non-canonical form matched")
 	}
-	withEnv, _, _ := x.ask("db-1", "alice", match, func(r *api.ExecRequest) { r.Env = []string{"APP_X=1"} })
+	withEnv, _, _ := x.ask("db-1", "alice", match, func(r *api.ExecRequest) { r.Env = []string{"NO_COLOR=1"} })
 	if withEnv.Status != api.StatusPending {
 		t.Fatal("a request with env matched a template")
 	}

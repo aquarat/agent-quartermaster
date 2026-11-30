@@ -28,6 +28,7 @@ type Ticket struct {
 	Grant       string   `json:"grant"`
 	Target      string   `json:"target"`
 	User        string   `json:"user"`
+	Tier        string   `json:"tier"` // ordinary | high: the helper refuses a resolved program of a higher tier
 	Argv        []string `json:"argv"`
 	Cwd         string   `json:"cwd"`
 	Env         []string `json:"env"`
@@ -58,6 +59,17 @@ func (t Ticket) payload() []byte {
 
 // Spec returns the command the ticket allows (stdin by size and digest only).
 func (t Ticket) Spec() Spec { return Spec{Argv: t.Argv, Cwd: t.Cwd, Env: t.Env} }
+
+// TicketSizeFor is the largest encoded size the ticket of a request can have once the broker
+// fills in the grant id, expiry and nonce: checked when the request is made, so that an
+// approval never fails on size.
+func TicketSizeFor(target, user string, s Spec) int {
+	t := Ticket{V: 1, Grant: strings.Repeat("0", 40), Target: target, User: user, Tier: TierOrdinary, Argv: s.Argv, Cwd: s.Cwd, Env: SortEnv(s.Env),
+		StdinBytes: MaxStdin, StdinSHA256: strings.Repeat("0", 64), NotAfter: 9_999_999_999, Nonce: strings.Repeat("0", 22)}
+	return base64.RawURLEncoding.EncodedLen(len(t.payload())) + 1 + base64.RawURLEncoding.EncodedLen(ed25519SigLen)
+}
+
+const ed25519SigLen = 64
 
 // SignTicket signs t with an Ed25519 signer (the SSH user CA).
 func SignTicket(t Ticket, signer ssh.Signer) (string, error) {
@@ -108,63 +120,76 @@ func ParseTicket(token string, ca ssh.PublicKey) (Ticket, error) {
 	if err := (Spec{Argv: t.Argv, Cwd: t.Cwd, Env: t.Env}).Validate(); err != nil {
 		return t, fmt.Errorf("exec ticket: %w", err)
 	}
-	if t.StdinBytes < 0 || t.StdinBytes > MaxStdin || (t.StdinBytes == 0) != (t.StdinSHA256 == "") || t.Nonce == "" || t.User == "" {
+	if t.StdinBytes < 0 || t.StdinBytes > MaxStdin || (t.StdinBytes == 0) != (t.StdinSHA256 == "") || t.Nonce == "" || t.User == "" || !targetRE.MatchString(t.Target) {
 		return t, errors.New("exec ticket is incomplete")
+	}
+	// The tier can only be raised by what the target sees, never lowered by the broker.
+	if t.Tier != TierOrdinary && t.Tier != TierHigh || t.Tier == TierOrdinary && High(Flags(t.User, false, t.Argv, t.Env, t.StdinBytes > 0)) {
+		return t, errors.New("exec ticket: its tier does not match its command")
 	}
 	return t, nil
 }
 
+var targetRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 // Helper describes how a target starts its exec helper (from the broker's configuration).
 type Helper struct {
-	Path     string // the aqmas binary; relative to the login user's home unless absolute
+	Path     string // the aqmas binary; absolute, or relative to the login user's home
 	CAFile   string // "" = the helper's default
 	StateDir string // "" = the helper's default
+	// UserOwned: the owner accepted a helper the login account can replace (in its home, or
+	// owned by it): the helper then skips its "root-owned, not writable" check.
+	UserOwned bool
 }
 
 // ForceCommand builds the certificate's forced command. Every word is restricted to
 // characters that no shell treats specially, so nothing is quoted.
-func ForceCommand(h Helper, token string) (string, error) {
+func ForceCommand(h Helper, target, token string) (string, error) {
 	if !ValidConfigPath(h.Path) || h.CAFile != "" && !ValidConfigPath(h.CAFile) || h.StateDir != "" && !ValidConfigPath(h.StateDir) {
 		return "", errors.New("exec helper paths must be [A-Za-z0-9._/+-]")
 	}
-	if !tokenRE.MatchString(token) {
-		return "", errors.New("invalid exec ticket")
+	if !targetRE.MatchString(target) || !tokenRE.MatchString(token) {
+		return "", errors.New("invalid exec target or ticket")
 	}
-	words := []string{"exec", h.Path, "exec-helper"}
+	words := []string{"exec", h.Path, "exec-helper", "--target", target}
 	if h.CAFile != "" {
 		words = append(words, "--ca", h.CAFile)
 	}
 	if h.StateDir != "" {
 		words = append(words, "--state", h.StateDir)
 	}
+	if h.UserOwned {
+		words = append(words, "--user-owned")
+	}
 	return strings.Join(append(words, token), " "), nil
 }
 
 // ParseForceCommand splits a forced command made by ForceCommand.
-func ParseForceCommand(fc string) (Helper, string, error) {
-	var h Helper
+func ParseForceCommand(fc string) (h Helper, target, token string, err error) {
+	bad := errors.New("not an exec helper command")
 	w := strings.Split(fc, " ")
-	if len(w) < 4 || w[0] != "exec" || w[2] != "exec-helper" {
-		return h, "", errors.New("not an exec helper command")
+	if len(w) < 6 || w[0] != "exec" || w[2] != "exec-helper" || w[3] != "--target" {
+		return h, "", "", bad
 	}
-	h.Path = w[1]
-	rest := w[3:]
+	h.Path, target = w[1], w[4]
+	rest := w[5:]
 	for len(rest) > 1 {
-		switch rest[0] {
-		case "--ca":
-			h.CAFile = rest[1]
-		case "--state":
-			h.StateDir = rest[1]
+		switch {
+		case rest[0] == "--ca":
+			h.CAFile, rest = rest[1], rest[2:]
+		case rest[0] == "--state":
+			h.StateDir, rest = rest[1], rest[2:]
+		case rest[0] == "--user-owned":
+			h.UserOwned, rest = true, rest[1:]
 		default:
-			return h, "", errors.New("not an exec helper command")
+			return h, "", "", bad
 		}
-		rest = rest[2:]
 	}
 	if len(rest) != 1 {
-		return h, "", errors.New("not an exec helper command")
+		return h, "", "", bad
 	}
-	if again, err := ForceCommand(h, rest[0]); err != nil || again != fc {
-		return h, "", errors.New("not a canonical exec helper command")
+	if again, err := ForceCommand(h, target, rest[0]); err != nil || again != fc {
+		return h, "", "", errors.New("not a canonical exec helper command")
 	}
-	return h, rest[0], nil
+	return h, target, rest[0], nil
 }

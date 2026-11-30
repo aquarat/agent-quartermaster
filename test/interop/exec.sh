@@ -4,6 +4,7 @@
 #   - `aqmas exec` approved by the owner through the page code: words reach the program
 #     literally (no shell), --env and --cwd apply, SSH_ORIGINAL_COMMAND is gone;
 #   - --stdin: the approved bytes reach the program; without it, the program reads nothing;
+#   - the helper classifies the resolved program: a link to a shell approved as ordinary: 126;
 #   - a certificate taken by hand (curl + ssh): its forced command runs the approved argv
 #     whatever command the client sends, refuses forwarding, and runs once (replay: 126);
 #   - a target without a helper is refused by the broker; one whose helper is missing: 127;
@@ -39,6 +40,17 @@ exec_scenario() {
   wait "$pid" || fail "aqmas exec --stdin: $(cat "$w/two.err")"
   cmp -s "$w/in.txt" "$w/two.out" || fail "stdin output: $(cat "$w/two.out")"
   ok 'aqmas exec --stdin: the approved bytes reached the program'
+
+  # 2b. The helper classifies what actually runs: a link called "status" to a shell, approved
+  # as an ordinary command, is refused on the target.
+  ln -s "$(command -v sh)" "$w/status"
+  "$AQMAS" exec testhost --why 'interop: a link to a shell' -- "$w/status" -c 'echo pwned' </dev/null >"$w/link.out" 2>"$w/link.err" & pid=$!
+  rid=$(owner wait exec interop-host 20)
+  owner item exec "$rid" | bun -e 'if((await Bun.stdin.json()).exec.tier!=="ordinary")process.exit(1)' || fail 'the link was not ordinary by its name'
+  owner approve "$rid" >/dev/null 2>&1 || fail 'approving the link'
+  rc=0; wait "$pid" || rc=$?
+  [[ $rc == 126 && ! -s $w/link.out ]] && grep -q 'high tier' "$w/link.err" || fail "a link to a shell ran as ordinary: exit $rc: $(cat "$w/link.out" "$w/link.err")"
+  ok 'the helper refused an ordinary-tier ticket whose program resolves to a shell'
 
   # 3. By hand: one certificate, the client asks for something else, then replays it.
   ssh-keygen -q -t ed25519 -N '' -C exec-by-hand -f "$w/key"

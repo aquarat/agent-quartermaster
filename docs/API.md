@@ -1765,11 +1765,11 @@ and templates: `internal/execspec`. Exec exists only after the organisation cut-
   `unicode.IsPrint`: no control or format character; the ASCII space is allowed); `argv[0]`
   non-empty, at most 255 bytes, not starting with `-`; at most 8192 bytes as canonical JSON.
   `cwd`: empty or `/` or an absolute path of `[A-Za-z0-9._@+-]` components without `.` or
-  `..`. `env`: at most 16 `NAME=value`, `NAME` `[A-Z][A-Z0-9_]{0,63}`, unique, not `PATH`,
-  `HOME`, `IFS`, `ENV`, `CDPATH`, `SHELL`, `USER`, `LOGNAME`, `TMPDIR`, `PWD`, `OLDPWD` nor
-  starting with a refused prefix (`LD_`, `DYLD_`, `BASH`, `SSH_`, `LC_`, `LANG`, `PYTHON`,
-  `GIT_`, `AQMAS_`, ...; `execspec.ValidEnvName`); values as argv words. `stdin`: at most
-  65536 bytes. A violation is 400 naming the item.
+  `..`. `env`: at most 16 `NAME=value`, `NAME` `[A-Z][A-Z0-9_]{0,63}`, unique, and not refused
+  by `execspec.ValidEnvName` (exact names, prefixes, suffixes and substrings in
+  `internal/execspec/classify.json`: `PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `*_PROXY`, `GIT_*`,
+  `*_OPTS`, `*RC`, `*_HOME`, ...); values as argv words. `stdin`: at most 65536 bytes. The
+  worst-case encoded ticket (EXEC.md §2) must fit 24 KiB. A violation is 400 naming the item.
 * `reason` is required. `ttl_seconds`, `indefinite`, `ssh` and `cloudflare` must be absent.
 * `201 RequestCreated`; `status` is already `approved` when a template, an exec "don't ask
   again" rule or an SSH standing rule decided it.
@@ -1784,7 +1784,7 @@ decided_at?, decision_note?, decided_by?, grant?}`, `decided_by` `owner`, `templ
          "target_host": "web-1", "target_address": "192.0.2.61", "target_port": 22,
          "login_user": "alice", "known_hosts_line": "..."},
  "exec": {"argv": [...], "cwd": "", "env": [], "stdin_bytes": 0, "stdin_sha256": "",
-          "force_command": "exec .local/bin/aqmas exec-helper TICKET",
+          "force_command": "exec /usr/local/bin/aqmas exec-helper --target web-1 TICKET",
           "template": "<id>", "template_revision": 3}}
 ```
 
@@ -1805,20 +1805,28 @@ in time: `status: "revoked"` and the grant is revoked.
 | extensions | none |
 | key id | `aqmas:<grant id>:<requesting host>:<target>:exec` |
 
-`force-command` = `exec HELPER exec-helper [--ca CAFILE] [--state DIR] TICKET`, single spaces,
-`--ca` and `--state` present only when the target's `exec_ca_file` / `exec_state_dir` are set.
+`force-command` = `exec HELPER exec-helper --target NAME [--ca CAFILE] [--state DIR]
+[--user-owned] TICKET`, single spaces; `--ca` and `--state` present only when the target's
+`exec_ca_file` / `exec_state_dir` are set, `--user-owned` only with `exec_helper_user_owned`.
 `TICKET` = `base64url(payload) "." base64url(signature)` (no padding), at most 24 KiB, where
 `payload` is the compact JSON (HTML escaping off, every field present, in this order) `{"v":1,
-"grant", "target", "user", "argv", "cwd", "env" (sorted by name), "stdin_bytes",
-"stdin_sha256" ("" when no stdin), "not_after" (unix seconds, the certificate's),
-"nonce" (16 random bytes, base64url)}` and `signature` the Ed25519 signature of the SSH user
-CA over `"aqmas-exec-ticket-v1\x00" || payload`.
+"grant", "target", "user", "tier" ("ordinary" or "high"), "argv", "cwd", "env" (sorted by
+name), "stdin_bytes", "stdin_sha256" ("" when no stdin), "not_after" (unix seconds, the
+certificate's), "nonce" (16 random bytes, base64url)}` and `signature` the Ed25519 signature
+of the SSH user CA over `"aqmas-exec-ticket-v1\x00" || payload`. A ticket whose tier is
+"ordinary" while its own command classifies higher is invalid.
 
-`aqmas exec-helper [--ca FILE] [--state DIR] TICKET` on the target: default CA file
-`/etc/ssh/aqmas_user_ca.pub` (every `ssh-ed25519` line is tried), default state directory
-`~/.local/state/aqmas/exec` (relative paths are relative to the home directory). Exit 126 on
-any refusal (signature, user, expiry plus 60 s skew, replay, stdin size or digest, missing
-`cwd`), 127 when `argv[0]` is not found, else the program's status (128+signal when killed).
+`aqmas exec-helper --target NAME [--ca FILE] [--state DIR] [--user-owned] TICKET` on the
+target: default CA file `/etc/ssh/aqmas_user_ca.pub` (every `ssh-ed25519` line is tried),
+default state directory `~/.local/state/aqmas/exec` (relative paths are relative to the home
+directory). Without `--user-owned` it refuses unless its executable and every directory above
+it are root-owned and not group- or other-writable. The child's environment is `HOME`, `USER`,
+`LOGNAME`, `PATH`, `SHELL`, `SSH_CONNECTION`, `SSH_CLIENT` from the helper's own plus the
+ticket's `env`. `PATH` lookup uses absolute entries only. Exit 126 on any refusal (ownership,
+signature, target, user, expiry plus 60 s skew, stdin size or digest, missing `cwd`, a resolved
+program of a higher tier than the ticket's, replay) and when the program cannot be executed
+(permission denied, exec format error); 127 only when the program is not found; else the
+program's status (128+signal when killed).
 
 ## Canonical text (v2, kind `exec`)
 
@@ -1831,13 +1839,13 @@ v2 SSH key set (v1 SSH keys, duration keys, SSH scope keys) plus:
 | `cwd` | all | the directory, `""` for none |
 | `env` | all | compact JSON array of `NAME=value`, sorted by `NAME`; `[]` for none |
 | `stdin_bytes`, `stdin_sha256` | all | size, and lowercase hex SHA-256 (`""` with size 0) |
-| `exec_flags` | request | sorted comma-joined subset of `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`; `""` for none; must equal the derivation |
+| `exec_flags` | request | sorted comma-joined subset of `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, every argv word, the env names and whether there is stdin) |
 | `exec_helper` | request | the target's `exec_helper` |
 | `template`, `template_revision` | request | the template the card names, or `""` and 0 |
 
 `cert_profile` is `source-address;force-command`; `ttl_seconds` is 60 on approve and 0 on
 deny; `standing_hours` and the indefinite choices are zero; `standing_seconds` ("don't ask again
-for exactly this command") is zero when `exec_flags` has anything but `indirect`. Exec never
+for exactly this command") is zero whenever `exec_flags` is not empty. Exec never
 builds at v1.
 
 ## Command templates
@@ -1874,7 +1882,7 @@ template_note?}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max`
 ```
 aqmas exec [USER@]TARGET [--user U] --why "…" [--cwd DIR] [--env NAME=VALUE]... [--stdin FILE|-] -- COMMAND ARGS...
 aqmas exec [USER@]TARGET --check [...] -- COMMAND ARGS...
-aqmas exec-helper [--ca FILE] [--state DIR] TICKET      (the forced command, on a target)
+aqmas exec-helper --target NAME [--ca FILE] [--state DIR] [--user-owned] TICKET   (the forced command, on a target)
 ```
 
 The CLI runs `ssh -T -o BatchMode=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o

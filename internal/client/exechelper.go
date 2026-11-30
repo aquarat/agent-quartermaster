@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,8 +24,8 @@ import (
 )
 
 // The exec helper is the forced command of an exec certificate on the target
-// (docs/EXEC.md §2): `aqmas exec-helper [--ca FILE] [--state DIR] TICKET`. It needs no
-// enrolment and no configuration of its own.
+// (docs/EXEC.md §2): `aqmas exec-helper --target NAME [--ca FILE] [--state DIR]
+// [--user-owned] TICKET`. It needs no enrolment and no configuration of its own.
 const (
 	DefaultExecCAFile   = "/etc/ssh/aqmas_user_ca.pub"
 	DefaultExecStateDir = ".local/state/aqmas/exec"
@@ -33,6 +35,11 @@ const (
 	execClockSkew       = time.Minute
 )
 
+// execEnvKeep are the only variables of the helper's own environment (what sshd and the
+// login shell set) that reach the command; everything else (AcceptEnv's LANG and LC_*,
+// whatever startup files export) is dropped. The ticket's env is added on top.
+var execEnvKeep = []string{"HOME", "USER", "LOGNAME", "PATH", "SHELL", "SSH_CONNECTION", "SSH_CLIENT"}
+
 // ExecHelperEnv is what the helper reads from its surroundings (tests replace it).
 type ExecHelperEnv struct {
 	Stdin          io.Reader
@@ -41,6 +48,10 @@ type ExecHelperEnv struct {
 	Home           string
 	User           string
 	Environ        []string
+	// Executable is the helper's own path (os.Executable); Owner reports a path's owner uid
+	// and mode (nil: the real file system).
+	Executable func() (string, error)
+	Owner      func(path string) (uid uint32, mode fs.FileMode, err error)
 }
 
 // DefaultExecHelperEnv is the real process's surroundings.
@@ -53,31 +64,85 @@ func DefaultExecHelperEnv() (ExecHelperEnv, error) {
 	if h, err := os.UserHomeDir(); err == nil && h != "" {
 		home = h
 	}
-	return ExecHelperEnv{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Home: home, User: u.Username, Environ: os.Environ()}, nil
+	return ExecHelperEnv{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Home: home, User: u.Username, Environ: os.Environ(), Executable: os.Executable}, nil
 }
 
-// ExecHelper verifies the ticket and runs its argv. It returns the exit status: the command's,
-// 126 when the ticket is refused, 127 when the program is not found.
+func fileOwner(path string) (uint32, fs.FileMode, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, errors.New("no owner information")
+	}
+	return st.Uid, fi.Mode(), nil
+}
+
+// checkHelperOwned refuses a helper the login account (or anyone but root) could have
+// replaced: the executable and every directory above it must be root-owned and not group- or
+// other-writable.
+func checkHelperOwned(h ExecHelperEnv) error {
+	owner := h.Owner
+	if owner == nil {
+		owner = fileOwner
+	}
+	exe, err := h.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	for p := exe; ; p = filepath.Dir(p) {
+		uid, mode, err := owner(p)
+		if err != nil {
+			return err
+		}
+		if uid != 0 || mode.Perm()&0o022 != 0 {
+			return fmt.Errorf("%s is not root-owned and protected (uid %d, mode %04o), so this account could have replaced the helper; install aqmas root-owned (e.g. /usr/local/bin/aqmas), or the owner sets exec_helper_user_owned for this target", p, uid, mode.Perm())
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
+// ExecHelper verifies the ticket and runs its argv. It returns the exit status: the command's
+// (128+signal when killed), 126 when the ticket is refused or the program cannot be run, 127
+// when the program is not found.
 func ExecHelper(args []string, h ExecHelperEnv) int {
 	refuse := func(format string, a ...any) int {
 		fmt.Fprintf(h.Stderr, "aqmas exec-helper: "+format+"\n", a...)
 		return execHelperRefused
 	}
-	caFile, stateDir, token := DefaultExecCAFile, DefaultExecStateDir, ""
+	caFile, stateDir, target, token, userOwned := DefaultExecCAFile, DefaultExecStateDir, "", "", false
 	for len(args) > 0 {
 		switch {
+		case len(args) >= 2 && args[0] == "--target":
+			target, args = args[1], args[2:]
 		case len(args) >= 2 && args[0] == "--ca":
 			caFile, args = args[1], args[2:]
 		case len(args) >= 2 && args[0] == "--state":
 			stateDir, args = args[1], args[2:]
+		case len(args) >= 1 && args[0] == "--user-owned":
+			userOwned, args = true, args[1:]
 		case len(args) == 1 && !strings.HasPrefix(args[0], "-"):
 			token, args = args[0], nil
 		default:
-			return refuse("usage: aqmas exec-helper [--ca FILE] [--state DIR] TICKET (run by sshd as an exec certificate's forced command)")
+			return refuse("usage: aqmas exec-helper --target NAME [--ca FILE] [--state DIR] [--user-owned] TICKET (run by sshd as an exec certificate's forced command)")
 		}
 	}
-	if token == "" {
-		return refuse("no ticket")
+	if token == "" || target == "" {
+		return refuse("no target or ticket")
+	}
+	if !userOwned {
+		if h.Executable == nil {
+			h.Executable = os.Executable
+		}
+		if err := checkHelperOwned(h); err != nil {
+			return refuse("%v", err)
+		}
 	}
 	keys, err := readCAKeys(resolveHome(caFile, h.Home))
 	if err != nil {
@@ -92,6 +157,9 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 	}
 	if err != nil {
 		return refuse("%v", err)
+	}
+	if t.Target != target {
+		return refuse("the ticket is for target %s, this is %s", t.Target, target)
 	}
 	if t.User != h.User {
 		return refuse("the ticket is for %s, this is %s", t.User, h.User)
@@ -109,10 +177,53 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 			return refuse("stdin is not the approved %d bytes", t.StdinBytes)
 		}
 	}
+	env := execChildEnv(h.Environ, t.Env)
+	dir := t.Cwd
+	if dir == "" {
+		dir = h.Home
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return refuse("the directory %s does not exist", dir)
+	}
+	prog, err := resolveProgram(t.Argv[0], dir, env)
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "aqmas exec-helper: %s: not found\n", t.Argv[0])
+		return execHelperNotFound
+	}
+	// What actually runs, after the PATH lookup and every symlink, is classified again: a
+	// "status" that is a link to busybox, or a PATH entry the agent did not expect, cannot run
+	// as an ordinary-tier command.
+	real, err := filepath.EvalSymlinks(prog)
+	if err != nil {
+		real = prog
+	}
+	words := append([]string{prog, real}, t.Argv[1:]...)
+	if t.Tier == execspec.TierOrdinary && execspec.High(execspec.Flags(t.User, false, words, t.Env, t.StdinBytes > 0)) {
+		return refuse("%s resolves to %s, which needs an individual approval (high tier); this ticket was approved as ordinary", t.Argv[0], real)
+	}
 	if err := recordTicket(resolveHome(stateDir, h.Home), t, h.Now()); err != nil {
 		return refuse("%v", err)
 	}
-	return runTicket(t, stdin, h)
+	return runTicket(t, prog, dir, env, stdin, h)
+}
+
+// execChildEnv keeps the allowlisted variables of the helper's environment and adds the
+// ticket's (replacing a kept one of the same name).
+func execChildEnv(environ, ticket []string) []string {
+	set := map[string]bool{}
+	for _, e := range ticket {
+		n, _, _ := strings.Cut(e, "=")
+		set[n] = true
+	}
+	var out []string
+	for _, e := range environ {
+		n, _, _ := strings.Cut(e, "=")
+		if !set[n] && slices.Contains(execEnvKeep, n) {
+			out = append(out, e)
+			set[n] = true
+		}
+	}
+	return append(out, ticket...)
 }
 
 func resolveHome(p, home string) string {
@@ -169,30 +280,40 @@ func recordTicket(dir string, t execspec.Ticket, now time.Time) error {
 	return err
 }
 
-// runTicket runs the argv as a child, without a shell, and returns its status.
-func runTicket(t execspec.Ticket, stdin []byte, h ExecHelperEnv) int {
-	env := make([]string, 0, len(h.Environ)+len(t.Env))
-	drop := map[string]bool{"SSH_ORIGINAL_COMMAND": true}
-	for _, e := range t.Env {
-		n, _, _ := strings.Cut(e, "=")
-		drop[n] = true
+// resolveProgram finds argv[0]: a name with a slash relative to the working directory, a bare
+// name in the absolute directories of PATH only (an empty, "." or relative PATH entry would
+// look in the working directory: ignored, as Go's exec.ErrDot does).
+func resolveProgram(name, dir string, env []string) (string, error) {
+	if strings.Contains(name, "/") {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(dir, name)
+		}
+		if _, err := os.Stat(name); err != nil {
+			return "", err
+		}
+		return name, nil
 	}
-	for _, e := range h.Environ {
-		if n, _, _ := strings.Cut(e, "="); !drop[n] {
-			env = append(env, e)
+	path := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			path = v
 		}
 	}
-	env = append(env, t.Env...)
-	name := t.Argv[0]
-	if !strings.Contains(name, "/") {
-		p, err := lookPathIn(name, env)
-		if err != nil {
-			fmt.Fprintf(h.Stderr, "aqmas exec-helper: %s: not found in PATH\n", name)
-			return execHelperNotFound
+	for _, d := range filepath.SplitList(path) {
+		if !filepath.IsAbs(d) {
+			continue
 		}
-		name = p
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return p, nil
+		}
 	}
-	cmd := &exec.Cmd{Path: name, Args: t.Argv, Env: env, Dir: t.Cwd, Stdout: h.Stdout, Stderr: h.Stderr}
+	return "", exec.ErrNotFound
+}
+
+// runTicket runs the program as a child, without a shell, and returns its status.
+func runTicket(t execspec.Ticket, prog, dir string, env []string, stdin []byte, h ExecHelperEnv) int {
+	cmd := &exec.Cmd{Path: prog, Args: t.Argv, Env: env, Dir: dir, Stdout: h.Stdout, Stderr: h.Stderr}
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -201,12 +322,10 @@ func runTicket(t execspec.Ticket, stdin []byte, h ExecHelperEnv) int {
 	defer signal.Stop(sig)
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(h.Stderr, "aqmas exec-helper: %v\n", err)
-		if t.Cwd != "" {
-			if _, serr := os.Stat(t.Cwd); serr != nil {
-				return execHelperRefused
-			}
+		if errors.Is(err, fs.ErrNotExist) {
+			return execHelperNotFound
 		}
-		return execHelperNotFound
+		return execHelperRefused // permission denied, exec format error, ...
 	}
 	done := make(chan struct{})
 	go func() {
@@ -233,24 +352,4 @@ func runTicket(t execspec.Ticket, stdin []byte, h ExecHelperEnv) int {
 		return 1
 	}
 	return 0
-}
-
-// lookPathIn is exec.LookPath against the PATH of env (the child's environment).
-func lookPathIn(name string, env []string) (string, error) {
-	path := ""
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, "PATH="); ok {
-			path = v
-		}
-	}
-	for _, dir := range filepath.SplitList(path) {
-		if dir == "" {
-			dir = "."
-		}
-		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", exec.ErrNotFound
 }

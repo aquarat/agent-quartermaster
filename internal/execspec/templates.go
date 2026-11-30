@@ -206,9 +206,8 @@ func ValidateTemplate(t api.ExecTemplate) error {
 	if t.Approval != ApprovalAuto && t.Approval != ApprovalTap {
 		return bad("approval is auto or tap")
 	}
-	flags := Flags("", false, a0.prefix)
-	if t.Approval == ApprovalAuto && High(flags) {
-		return bad("a shell, interpreter or privilege command can only be a tap template")
+	if t.Approval == ApprovalAuto && High(Flags("", false, templateWords(t), nil, false)) {
+		return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value) can only be a tap template")
 	}
 	for i, p := range t.Params {
 		if err := validParam(p); err != nil {
@@ -235,6 +234,31 @@ func ValidateTemplate(t api.ExecTemplate) error {
 		return bad("note: at most %d bytes of printable text", MaxTemplateNoteSize)
 	}
 	return nil
+}
+
+// templateWords lists every word a template can produce that is known in advance: each
+// literal word, each placeholder word with an empty value, and each with every enum value.
+// (Values of other types are classified per request: a request in the high tier never
+// matches a template.)
+func templateWords(t api.ExecTemplate) []string {
+	var out []string
+	for _, w := range t.Argv {
+		pw, err := parseWord(w)
+		if err != nil {
+			continue
+		}
+		if !pw.has {
+			out = append(out, pw.prefix)
+			continue
+		}
+		out = append(out, pw.prefix+pw.suffix)
+		if i := slices.IndexFunc(t.Params, func(p api.ExecParam) bool { return p.Name == pw.param }); i >= 0 {
+			for _, v := range t.Params[i].Values {
+				out = append(out, pw.prefix+v+pw.suffix, v)
+			}
+		}
+	}
+	return out
 }
 
 // ValidateTemplates checks a whole list: each template, at most 64, sorted by id, distinct

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -80,8 +81,12 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 		s.writeErr(w, r, errBad(err.Error()))
 		return
 	}
+	if n := execspec.TicketSizeFor(tgt.Name, e.LoginUser, spec); n > execspec.MaxTicketBytes {
+		s.writeErr(w, r, errBad(fmt.Sprintf("the command, its env and cwd are too large for an exec certificate (%d bytes encoded, at most %d)", n, execspec.MaxTicketBytes)))
+		return
+	}
 	now := s.now()
-	flags := execspec.Flags(e.LoginUser, tgt.HighRisk, spec.Argv[0])
+	flags := execspec.SpecFlags(e.LoginUser, tgt.HighRisk, spec)
 	req := &store.Request{
 		ID: ids.New(), HostID: h.ID, HostName: h.Name, PeerAddress: peerIP(r), Kind: api.KindExec,
 		RequestedTarget: e.TargetHost, TargetHost: tgt.Name, TargetAddress: tgt.Address, TargetPort: tgt.Port,
@@ -190,10 +195,21 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }
 
+// truncUTF8 cuts s to at most n bytes without splitting a character.
+func truncUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func execShort(argv []string) string {
 	t := strings.Join(argv, " ")
 	if len(t) > 120 {
-		t = t[:117] + "..."
+		t = truncUTF8(t, 117) + "..."
 	}
 	return t
 }
@@ -202,7 +218,7 @@ func execAuditLine(req *store.Request, rec *store.ExecRecord) string {
 	line := fmt.Sprintf("exec %s@%s argv=%s cwd=%s env=%s stdin=%d flags=%s key=%s from=%s", req.LoginUser, req.TargetHost, execspec.EncodeArgv(rec.Argv), rec.Cwd,
 		execspec.EncodeEnv(rec.Env), len(rec.Stdin), strings.Join(rec.Flags, ","), req.KeyFingerprint, req.PeerAddress)
 	if len(line) > 12<<10 {
-		line = line[:12<<10] + "…"
+		line = truncUTF8(line, 12<<10) + "…"
 	}
 	return line
 }
@@ -233,28 +249,28 @@ func (s *Server) execTemplateMatch(ctx context.Context, q *store.Q, b organisati
 		}
 	}
 	if len(autos) > 0 {
-		a := &matchedTemplate{autos[0], rev}
-		switch {
-		case !s.caOpen(ctx, q, seal.RoleSSHCA):
-			note = "matches template " + a.Name + "; the SSH CA is closed (approving re-arms templates until restart)"
-		default:
-			n, err := q.CountExecTemplateUses(ctx, host, a.ID, now.Add(-time.Hour))
+		first := &matchedTemplate{autos[0], rev}
+		if !s.caOpen(ctx, q, seal.RoleSSHCA) {
+			return nil, first, "matches template " + first.Name + "; the SSH CA is closed (approving re-arms templates until restart)", nil
+		}
+		all, err := q.CountExecTemplateUses(ctx, host, "", now.Add(-time.Hour))
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if all >= execspec.HostTemplatesPerHr {
+			return nil, first, fmt.Sprintf("matches template %s; this host is over %d template approvals an hour", first.Name, execspec.HostTemplatesPerHr), nil
+		}
+		// The first matching auto template that is under its own hourly cap decides.
+		for _, x := range autos {
+			n, err := q.CountExecTemplateUses(ctx, host, x.ID, now.Add(-time.Hour))
 			if err != nil {
 				return nil, nil, "", err
 			}
-			all, err := q.CountExecTemplateUses(ctx, host, "", now.Add(-time.Hour))
-			if err != nil {
-				return nil, nil, "", err
-			}
-			if n >= a.MaxPerHour {
-				note = fmt.Sprintf("matches template %s; over its limit of %d an hour for this host", a.Name, a.MaxPerHour)
-			} else if all >= execspec.HostTemplatesPerHr {
-				note = fmt.Sprintf("matches template %s; this host is over %d template approvals an hour", a.Name, execspec.HostTemplatesPerHr)
-			} else {
-				return a, nil, "", nil
+			if n < x.MaxPerHour {
+				return &matchedTemplate{x, rev}, nil, "", nil
 			}
 		}
-		return nil, a, note, nil
+		return nil, first, fmt.Sprintf("matches template %s; over its limit of %d an hour for this host", first.Name, first.MaxPerHour), nil
 	}
 	if len(taps) > 0 {
 		return nil, &matchedTemplate{taps[0], rev}, "matches template " + taps[0].Name + " (needs a tap)", nil
@@ -321,7 +337,7 @@ func (s *Server) issueExecGrant(ctx context.Context, q *store.Q, req *store.Requ
 		return nil, err
 	}
 	g.Serial = serial
-	tk := execspec.Ticket{V: 1, Grant: g.ID, Target: tgt.Name, User: req.LoginUser, Argv: rec.Argv, Cwd: rec.Cwd, Env: rec.Env,
+	tk := execspec.Ticket{V: 1, Grant: g.ID, Target: tgt.Name, User: req.LoginUser, Tier: execspec.Tier(execspec.SpecFlags(req.LoginUser, tgt.HighRisk, s.execSpec(rec))), Argv: rec.Argv, Cwd: rec.Cwd, Env: rec.Env,
 		StdinBytes: len(rec.Stdin), StdinSHA256: execspec.StdinSHA256(rec.Stdin), NotAfter: na.Unix(), Nonce: execspec.NewNonce()}
 	var cert *ssh.Certificate
 	var fc string
@@ -330,7 +346,7 @@ func (s *Server) issueExecGrant(ctx context.Context, q *store.Q, req *store.Requ
 		if err != nil {
 			return err
 		}
-		if fc, err = execspec.ForceCommand(helper, tok); err != nil {
+		if fc, err = execspec.ForceCommand(helper, tgt.Name, tok); err != nil {
 			return err
 		}
 		cert, err = sshcert.Sign(p.SSHSigner, sshcert.Params{Serial: uint64(serial), KeyID: fmt.Sprintf("aqmas:%s:%s:%s:exec", g.ID, req.HostName, tgt.Name),
@@ -367,6 +383,17 @@ func (s *Server) execAction(ctx context.Context, q *store.Q, r *store.Request, i
 	} else if in.StandingSeconds != 0 {
 		return a, errBad("deny takes no standing_seconds")
 	}
+	// Before any standing limit is looked at: the high tier never gets a rule.
+	if in.StandingSeconds != 0 {
+		rec, err := q.ExecRecordOf(ctx, r.ID)
+		if err != nil {
+			return a, errConflict("exec request record missing")
+		}
+		t, ok := s.cfg.Target(r.TargetHost)
+		if execspec.High(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))) {
+			return a, errBad("no \"don't ask again\" for a high-tier command: each one needs its own approval")
+		}
+	}
 	return s.bindAction(ctx, q, a)
 }
 
@@ -380,9 +407,9 @@ func (s *Server) bindExec(ctx context.Context, q *store.Q, a canon.Action, r *st
 	a.StdinBytes, a.StdinSHA256 = len(rec.Stdin), execspec.StdinSHA256(rec.Stdin)
 	if a.Object == canon.ObjectRequest {
 		t, ok := s.cfg.Target(r.TargetHost)
-		a.ExecFlags = execspec.FlagText(execspec.Flags(r.LoginUser, !ok || t.HighRisk, rec.Argv[0]))
+		a.ExecFlags = execspec.FlagText(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec)))
 		a.ExecHelper, a.Template, a.TemplateRevision = rec.Helper, rec.TemplateID, rec.TemplateRevision
-		if execspec.High(execspec.Flags(r.LoginUser, !ok || t.HighRisk, rec.Argv[0])) {
+		if execspec.High(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))) {
 			a.OffersStanding = false
 		}
 	}
@@ -490,7 +517,7 @@ func (s *Server) execItem(ctx context.Context, rq *store.Request, a canon.Action
 		return nil, err
 	}
 	t, ok := s.cfg.Target(rq.TargetHost)
-	flags := execspec.Flags(rq.LoginUser, !ok || t.HighRisk, rec.Argv[0])
+	flags := execspec.SpecFlags(rq.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
 	pe := &api.PendingExec{TargetHost: rq.TargetHost, TargetAddress: rq.TargetAddress, TargetPort: rq.TargetPort, LoginUser: rq.LoginUser, Principal: rq.Principal,
 		KeyFingerprint: rq.KeyFingerprint, Argv: rec.Argv, Cwd: rec.Cwd, Env: execspec.SortEnv(rec.Env), Stdin: rec.Stdin, StdinSHA256: execspec.StdinSHA256(rec.Stdin),
 		Flags: flags, Helper: rec.Helper, Tier: execspec.Tier(flags), Template: rec.TemplateID, TemplateRevision: rec.TemplateRevision, TemplateNote: rec.TemplateNote}
@@ -550,7 +577,7 @@ func (s *Server) execAutoLive(ctx context.Context, q *store.Q, id string) bool {
 // execAutoHoldFor returns the hold an approval of r re-arms, if its organisation has auto
 // templates.
 func (s *Server) execAutoHoldFor(ctx context.Context, q *store.Q, r *store.Request) (bucketHold, bool) {
-	if !q.Scoped() || r.Kind != api.KindSSH && r.Kind != api.KindExec {
+	if !q.Scoped() || r.Kind != api.KindExec { // only an exec approval re-arms templates
 		return bucketHold{}, false
 	}
 	b, err := q.BoundResource(ctx, r.HostID, r.ID, s.now())

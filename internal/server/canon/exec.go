@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
@@ -41,8 +40,8 @@ func validateExec(a Action) error {
 	if a.Object != ObjectRequest {
 		return nil
 	}
-	high := slices.Contains(strings.Split(a.ExecFlags, ","), execspec.FlagHighRisk)
-	if execspec.FlagText(execspec.Flags(a.LoginUser, high, argv[0])) != a.ExecFlags {
+	high := slices.Contains(execspec.SplitFlags(a.ExecFlags), execspec.FlagHighRisk)
+	if execspec.FlagText(execspec.Flags(a.LoginUser, high, argv, env, a.StdinBytes > 0)) != a.ExecFlags {
 		return errors.New("canon: exec flags do not match the command")
 	}
 	if !execspec.ValidConfigPath(a.ExecHelper) {
@@ -54,7 +53,7 @@ func validateExec(a Action) error {
 	if a.StandingHours != 0 || a.StandingIndefinite || a.Indefinite {
 		return errors.New("canon: exec takes no standing hours or indefinite choice")
 	}
-	if execspec.High(strings.Split(a.ExecFlags, ",")) && a.StandingSeconds != 0 {
+	if execspec.High(execspec.SplitFlags(a.ExecFlags)) && a.StandingSeconds != 0 {
 		return errors.New("canon: no standing rule for a high-tier command")
 	}
 	if a.Action == ActionApprove && a.TTLSeconds != execspec.CertSeconds || a.Action == ActionDeny && a.TTLSeconds != 0 {

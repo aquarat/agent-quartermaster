@@ -107,13 +107,17 @@ aqmas runs the words directly, **without a shell**: no pipes, redirections, glob
 `$VARIABLES`. If you really need a shell, ask for `-- sh -c '...'`; the owner sees that as
 high risk. stdin is empty unless you pass `--stdin FILE` (or `-`, up to 64 KiB), which the
 owner sees on the card; never put a secret in it or in `--env`. The exit status is the
-command's; 127 means the program is not on the target, 126 that the target's aqmas refused.
+command's; 127 means the program is not on the target, 126 that the target's aqmas refused or
+could not run it (the message says which).
 
 Routine commands can need no tap: the owner may define **command templates** (for example
 `systemctl status --no-pager {unit}`). `aqmas targets` shows them when listing is on; ask in
 exactly that form (`--lines=50`, not `--lines 50`) and the command runs at once. Commands as
-root, on high-risk targets, of shells and interpreters, or with `sudo` always wait for the
-owner. A target without the exec helper refuses `aqmas exec`; use `aqmas ssh` there.
+root, on high-risk targets, or that involve a shell, an interpreter, an editor or pager,
+`sudo`, or a program that runs another one (`env`, `nice`, `xargs`, `git`, `docker`, `find
+-exec`, ...) in any word, or that set environment variables, always wait for the owner, and
+so do commands that write stdin somewhere (`tee`, `crontab -`). A target without the exec
+helper refuses `aqmas exec`; use `aqmas ssh` there.
 
 ### SSH to another machine
 

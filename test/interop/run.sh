@@ -95,6 +95,7 @@ host_key = "$(cut -d' ' -f1-2 "$T/sshd/hostkey.pub")"
 exec_helper    = "$AQMAS"
 exec_ca_file   = "$T/sshd/ca.pub"
 exec_state_dir = "$T/exec-state"
+exec_helper_user_owned = true   # the test runs unprivileged: the helper is this user's file
 
 # exec is refused for a target without a helper ...
 [[targets]]

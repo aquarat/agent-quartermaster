@@ -269,7 +269,7 @@ function checkExec(c: Canonical): void {
   if (c.cert_profile !== CERT_PROFILE) throw new CanonicalError("wrong certificate profile for a command");
   if (c.object !== "request") return;
   if (typeof c.exec_flags !== "string") throw new CanonicalError("invalid exec_flags");
-  const flags = execFlags(String(c.login_user ?? ""), splitFlags(c.exec_flags).includes(FLAG_HIGH_RISK), argv[0]!);
+  const flags = execFlags(String(c.login_user ?? ""), splitFlags(c.exec_flags).includes(FLAG_HIGH_RISK), argv, env, n > 0);
   if (flags.join(",") !== c.exec_flags) throw new CanonicalError("the risk flags do not match the command");
   if (!validHelper(c.exec_helper)) throw new CanonicalError("invalid exec helper");
   const tr = c.template_revision;

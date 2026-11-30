@@ -4,6 +4,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { ExecTemplate, PendingItem } from "../src/types";
+import { execFlags } from "../src/execspec";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const nowISO = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -26,20 +27,6 @@ export function canonicalV2(v: Record<string, unknown>): string {
 /** Go's json.Marshal (HTML escaping on). */
 const goJSON = (v: unknown) => JSON.stringify(v).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 const list = (l: string[]) => JSON.stringify(l).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-
-const INTERPRETERS = ["sh", "bash", "dash", "zsh", "python3", "perl", "node"];
-const PRIVILEGED = ["sudo", "su", "doas"];
-const INDIRECT = ["env", "xargs", "find", "git", "docker"];
-function flagsFor(user: string, high: boolean, argv0: string): string[] {
-  const base = argv0.slice(argv0.lastIndexOf("/") + 1);
-  const out: string[] = [];
-  if (high) out.push("high-risk-target");
-  if (INDIRECT.includes(base)) out.push("indirect");
-  if (INTERPRETERS.includes(base)) out.push("interpreter");
-  if (PRIVILEGED.includes(base)) out.push("privilege");
-  if (user === "root") out.push("root");
-  return out;
-}
 
 export interface ExecDeps {
   pending: () => PendingItem[];
@@ -87,8 +74,9 @@ export class MockExec {
   spawn(o: { id?: string; target?: "web-1" | "db-1"; user?: string; argv: string[]; cwd?: string; env?: string[]; stdin?: string; reason?: string; template?: { id: string; name: string; revision: number; note?: string } }): PendingItem {
     const set = FLEET.sets.find((s) => s.slug === (o.target ?? "web-1"))!;
     const user = o.user ?? "alice";
-    const flags = flagsFor(user, set.high_risk, o.argv[0]!);
-    const high = flags.some((f) => f !== "indirect");
+    // The classification is the broker's (execspec.Flags); the page's mirror computes the same.
+    const flags = execFlags(user, set.high_risk, o.argv, o.env ?? [], (o.stdin ?? "") !== "");
+    const high = flags.length > 0;
     const key = "SHA256:" + randomBytes(32).toString("base64").replace(/=+$/, "");
     const stdin = Buffer.from(o.stdin ?? "", "utf8");
     const now = Date.now();

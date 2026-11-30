@@ -16,7 +16,7 @@ import (
 // execGrant builds what aqmasd sends for an approved exec request; mod may spoil any part.
 func execGrant(t *testing.T, ca ssh.Signer, pub ssh.PublicKey, s execspec.Spec, mod func(*execspec.Ticket, *ssh.Certificate)) *api.Grant {
 	now := time.Now()
-	tk := execspec.Ticket{V: 1, Grant: "G1", Target: "web-1", User: "alice", Argv: s.Argv, Cwd: s.Cwd, Env: execspec.SortEnv(s.Env),
+	tk := execspec.Ticket{V: 1, Grant: "G1", Target: "web-1", User: "alice", Tier: execspec.Tier(execspec.SpecFlags("alice", false, s)), Argv: s.Argv, Cwd: s.Cwd, Env: execspec.SortEnv(s.Env),
 		StdinBytes: len(s.Stdin), StdinSHA256: execspec.StdinSHA256(s.Stdin), NotAfter: now.Add(time.Minute).Unix(), Nonce: execspec.NewNonce()}
 	cert := &ssh.Certificate{Key: pub, Serial: 1, CertType: ssh.UserCert, KeyId: "k", ValidPrincipals: []string{"alice@web-1"},
 		ValidAfter: uint64(now.Add(-time.Minute).Unix()), ValidBefore: uint64(now.Add(time.Minute).Unix()),
@@ -28,7 +28,7 @@ func execGrant(t *testing.T, ca ssh.Signer, pub ssh.PublicKey, s execspec.Spec, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	fc, _ := execspec.ForceCommand(execspec.Helper{Path: ".local/bin/aqmas"}, tok)
+	fc, _ := execspec.ForceCommand(execspec.Helper{Path: "/usr/local/bin/aqmas"}, "web-1", tok)
 	if _, set := cert.CriticalOptions["force-command"]; !set {
 		cert.CriticalOptions["force-command"] = fc
 	}

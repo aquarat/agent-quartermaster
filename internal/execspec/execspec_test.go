@@ -1,8 +1,12 @@
 package execspec
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,25 +64,120 @@ func TestEncodingsAndFlags(t *testing.T) {
 	if _, err := DecodeList(`["a", "b"]`); err == nil {
 		t.Fatal("non-canonical list accepted")
 	}
-	cases := map[string]string{
-		"systemctl":       "",
-		"/usr/bin/sudo":   "privilege",
-		"bash":            "interpreter",
-		"python3.12":      "interpreter",
-		"xargs":           "indirect",
-		"/usr/bin/find":   "indirect",
-		"/opt/x/nonsense": "",
+}
+
+// The classifier looks at every word, case-folded, and every flag is high tier.
+func TestClassifier(t *testing.T) {
+	ordinary := [][]string{
+		{"systemctl", "status", "--no-pager", "nginx.service"},
+		{"journalctl", "-u", "nginx.service", "--since=-2h"},
+		{"df", "-h"},
+		{"find", "/var/log", "-name", "*.gz"},
+		{"cat", "/etc/os-release"},
+		{"ls", "/srv/app"},
 	}
-	for a0, want := range cases {
-		if got := FlagText(Flags("alice", false, a0)); got != want {
-			t.Errorf("%s: %q, want %q", a0, got, want)
+	for _, a := range ordinary {
+		if f := Flags("alice", false, a, nil, false); len(f) != 0 {
+			t.Errorf("%q: %v", a, f)
 		}
 	}
-	if got := FlagText(Flags("root", true, "sudo")); got != "high-risk-target,privilege,root" {
+	high := map[string][]string{
+		"env":            {"env", "FOO=1", "id"},
+		"nice bash":      {"nice", "-n", "5", "bash", "-c", "id"},
+		"timeout":        {"timeout", "5", "id"},
+		"nohup":          {"/usr/bin/nohup", "id"},
+		"stdbuf":         {"stdbuf", "-o0", "id"},
+		"chroot":         {"chroot", "/", "id"},
+		"setsid":         {"setsid", "id"},
+		"doas":           {"doas", "id"},
+		"docker exec":    {"docker", "exec", "c", "id"},
+		"podman run":     {"podman", "run", "img"},
+		"kubectl exec":   {"kubectl", "exec", "pod", "--", "id"},
+		"find -exec":     {"find", "/", "-exec", "id", ";"},
+		"find -delete":   {"find", "/tmp/x", "-delete"},
+		"xargs":          {"xargs", "id"},
+		"ssh":            {"ssh", "other", "id"},
+		"git -c":         {"git", "-c", "core.sshCommand=id", "fetch"},
+		"awk system":     {"awk", "BEGIN{system(\"id\")}"},
+		"sed e":          {"sed", "-n", "1e id", "/etc/hosts"},
+		"tar to-command": {"tar", "--to-command=id", "-xf", "a.tar"},
+		"rsync -e":       {"rsync", "-e", "id", "a", "b:"},
+		"crontab":        {"crontab", "-l"},
+		"at":             {"at", "now"},
+		"systemd-run":    {"systemd-run", "--user", "id"},
+		"upper case":     {"/usr/bin/BASH", "-c", "id"},
+		"pypy":           {"pypy3.10", "-c", "1"},
+		"ash":            {"ash"},
+		"busybox":        {"busybox", "sh"},
+		"toybox":         {"toybox", "sh"},
+		"vim":            {"vim", "-c", ":!id"},
+		"less":           {"less", "/etc/hosts"},
+		"sqlite3":        {"sqlite3", "x.db", ".shell id"},
+		"psql":           {"psql", "-c", "\\! id"},
+		"perl5.36":       {"perl5.36", "-e", "1"},
+		"loader":         {"/lib64/ld-linux-x86-64.so.2", "/bin/id"},
+		"sudo later":     {"/usr/bin/env", "sudo", "id"},
+		"option value":   {"frobnicate", "--to-command=/bin/sh"},
+		"command value":  {"frobnicate", "-o", "ProxyCommand=nc -x p %h %p"},
+		"spaced word":    {"frobnicate", "run bash now"},
+		"root":           nil,
+	}
+	for name, a := range high {
+		user := "alice"
+		if a == nil {
+			a, user = []string{"id"}, "root"
+		}
+		if f := Flags(user, false, a, nil, false); !High(f) {
+			t.Errorf("%s: %q not high (%v)", name, a, f)
+		}
+	}
+	if f := Flags("alice", false, []string{"tee", "/home/alice/.bashrc"}, nil, true); !slices.Contains(f, FlagStdinWrite) {
+		t.Errorf("tee with stdin: %v", f)
+	}
+	if f := Flags("alice", false, []string{"cp", "/dev/stdin", "/tmp/x"}, nil, true); !slices.Contains(f, FlagStdinWrite) {
+		t.Errorf("cp /dev/stdin: %v", f)
+	}
+	if f := Flags("alice", false, []string{"wc", "-l"}, nil, true); len(f) != 0 {
+		t.Errorf("wc with stdin: %v", f)
+	}
+	if f := Flags("alice", false, []string{"id"}, []string{"NO_COLOR=1", "COLUMNS=80"}, false); len(f) != 0 {
+		t.Errorf("harmless env: %v", f)
+	}
+	if f := Flags("alice", false, []string{"id"}, []string{"APP_MODE=x"}, false); FlagText(f) != "env" {
+		t.Errorf("other env: %v", f)
+	}
+	if got := FlagText(Flags("root", true, []string{"sudo", "bash"}, []string{"APP_X=1"}, true)); got != "env,high-risk-target,interpreter,privilege,root" {
 		t.Fatal(got)
 	}
-	if High([]string{FlagIndirect}) || !High([]string{FlagRoot}) {
+	if !High([]string{FlagIndirect}) || High([]string{}) || High([]string{""}) {
 		t.Fatal("tiers")
+	}
+}
+
+func TestEnvNames(t *testing.T) {
+	for _, n := range []string{"APP_MODE", "NO_COLOR", "SYSTEMD_COLORS", "COLUMNS", "LINES", "DEPLOY_TARGET", "RELEASE"} {
+		if !ValidEnvName(n) {
+			t.Errorf("%s refused", n)
+		}
+	}
+	for _, n := range []string{"PATH", "LD_PRELOAD", "LESSOPEN", "PAGER", "MANPAGER", "SYSTEMD_PAGER", "SYSTEMD_EDITOR", "VISUAL", "EDITOR", "SUDO_EDITOR",
+		"SUDO_ASKPASS", "OPENSSL_CONF", "KUBECONFIG", "DOCKER_HOST", "MAKEFLAGS", "CURL_HOME", "WGETRC", "PSQLRC", "LOCPATH", "NLSPATH",
+		"GLIBC_TUNABLES", "HOSTALIASES", "CLASSPATH", "HTTPS_PROXY", "APP_PROXY", "GIT_SSH_COMMAND", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT",
+		"NODE_OPTIONS", "BASH_ENV", "ENV", "LC_ALL", "LANG", "TZ", "APP_PATH", "APP_CONFIG", "APP_HOOK", "app_x", "1X"} {
+		if ValidEnvName(n) {
+			t.Errorf("%s accepted", n)
+		}
+	}
+}
+
+// The page classifies with the same data: its copy must be byte-identical.
+func TestClassifyCopy(t *testing.T) {
+	web, err := os.ReadFile("../../web/src/execclassify.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(web, classifyJSON) {
+		t.Fatal("web/src/execclassify.json differs from internal/execspec/classify.json")
 	}
 }
 
@@ -93,14 +192,14 @@ func testSigner(t *testing.T) ssh.Signer {
 
 func TestTicketAndForceCommand(t *testing.T) {
 	ca := testSigner(t)
-	tk := Ticket{V: 1, Grant: "g1", Target: "web-1", User: "alice", Argv: []string{"printf", "%s|", "a b"}, Env: []string{"APP_X=1"},
+	tk := Ticket{V: 1, Grant: "g1", Target: "web-1", User: "alice", Tier: TierOrdinary, Argv: []string{"printf", "%s|", "a b"}, Env: []string{"NO_COLOR=1"},
 		StdinBytes: 3, StdinSHA256: StdinSHA256([]byte("abc")), NotAfter: 1700000000, Nonce: NewNonce()}
 	tok, err := SignTicket(tk, ca)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := ParseTicket(tok, ca.PublicKey())
-	if err != nil || got.Argv[2] != "a b" || got.StdinSHA256 != tk.StdinSHA256 {
+	if err != nil || got.Argv[2] != "a b" || got.StdinSHA256 != tk.StdinSHA256 || got.Tier != TierOrdinary {
 		t.Fatalf("%v %+v", err, got)
 	}
 	if _, err := ParseTicket(tok, testSigner(t).PublicKey()); err == nil {
@@ -110,26 +209,50 @@ func TestTicketAndForceCommand(t *testing.T) {
 	if _, err := ParseTicket(p+"A."+s, ca.PublicKey()); err == nil {
 		t.Fatal("changed payload accepted")
 	}
+	lowered := tk
+	lowered.Argv = []string{"bash", "-c", "id"}
+	if tl, _ := SignTicket(lowered, ca); tl != "" {
+		if _, err := ParseTicket(tl, ca.PublicKey()); err == nil {
+			t.Fatal("an ordinary-tier ticket for a shell")
+		}
+	}
 	// The same key signing an SSH certificate does not produce a ticket signature and vice versa.
 	sig, _ := ca.Sign(rand.Reader, []byte(p))
 	if err := ca.PublicKey().Verify(append([]byte(TicketDomain), []byte(p)...), sig); err == nil {
 		t.Fatal("domain separation")
 	}
-	fc, err := ForceCommand(Helper{Path: ".local/bin/aqmas", CAFile: "/etc/ssh/aqmas_user_ca.pub"}, tok)
+	fc, err := ForceCommand(Helper{Path: "/usr/local/bin/aqmas", CAFile: "/etc/ssh/aqmas_user_ca.pub", UserOwned: true}, "web-1", tok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.ContainsAny(fc, "'\"$`\\;&|<>*?[]{}()~!#\n") {
 		t.Fatalf("forced command needs quoting: %s", fc)
 	}
-	h, tok2, err := ParseForceCommand(fc)
-	if err != nil || tok2 != tok || h.CAFile != "/etc/ssh/aqmas_user_ca.pub" || h.Path != ".local/bin/aqmas" {
+	h, target, tok2, err := ParseForceCommand(fc)
+	if err != nil || tok2 != tok || target != "web-1" || h.CAFile != "/etc/ssh/aqmas_user_ca.pub" || h.Path != "/usr/local/bin/aqmas" || !h.UserOwned {
 		t.Fatal(err, h)
 	}
 	for _, bad := range []Helper{{Path: "~/aqmas"}, {Path: "a b"}, {Path: "-x"}, {Path: "../aqmas"}, {Path: "x", CAFile: "$HOME/ca"}} {
-		if _, err := ForceCommand(bad, tok); err == nil {
+		if _, err := ForceCommand(bad, "web-1", tok); err == nil {
 			t.Errorf("%+v accepted", bad)
 		}
+	}
+	if _, err := ForceCommand(Helper{Path: "/usr/local/bin/aqmas"}, "Web 1", tok); err == nil {
+		t.Error("bad target accepted")
+	}
+	big := Spec{Argv: []string{"printf", strings.Repeat("x", 1000)}, Env: []string{}}
+	for i := 0; i < MaxEnv; i++ {
+		big.Env = append(big.Env, fmt.Sprintf("APP_%02d=%s", i, strings.Repeat("y", 1000)))
+	}
+	if n := TicketSizeFor("web-1", "alice", big); n <= MaxTicketBytes/2 {
+		t.Fatalf("size estimate %d", n)
+	}
+	tk.Env = big.Env
+	tk.Argv = big.Argv
+	tk.Tier = TierHigh
+	tok3, err := SignTicket(tk, ca)
+	if err != nil || len(tok3) > TicketSizeFor("web-1", "alice", big) {
+		t.Fatalf("the estimate is not an upper bound: %d > %d (%v)", len(tok3), TicketSizeFor("web-1", "alice", big), err)
 	}
 }
 
@@ -200,6 +323,9 @@ func TestTemplates(t *testing.T) {
 	broken := map[string]func(*api.ExecTemplate){
 		"auto shell":    func(t *api.ExecTemplate) { t.Argv[0] = "bash" },
 		"auto sudo":     func(t *api.ExecTemplate) { t.Argv[0] = "/usr/bin/sudo" },
+		"auto later":    func(t *api.ExecTemplate) { t.Argv[0], t.Argv[1] = "timeout", "bash" },
+		"auto enum":     func(t *api.ExecTemplate) { t.Params[1].Values = []string{"nginx.service", "BASH"} },
+		"auto prefix":   func(t *api.ExecTemplate) { t.Argv[3] = "--exec=xargs{n}" },
 		"param argv0":   func(t *api.ExecTemplate) { t.Argv[0] = "{unit}" },
 		"root":          func(t *api.ExecTemplate) { t.Users = []string{"root"} },
 		"unused param":  func(t *api.ExecTemplate) { t.Argv[3] = "--lines=5" },

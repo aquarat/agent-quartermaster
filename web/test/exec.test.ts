@@ -3,7 +3,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createApi } from "../src/api";
 import { CanonicalError, describe as describeCanonical, execFacts, mismatches, parseCanonical } from "../src/canonical";
-import { execFlags, matchWords, templateProblem } from "../src/execspec";
+import { execFlags, matchWords, templateProblem, validEnvName } from "../src/execspec";
 import { goJSON, parseTemplatesPlan, templatePlanRows, templatesPlan } from "../src/execplan";
 import { completeAction, completeLogin, FlowError, prepareAction, prepareLogin, targetForPending } from "../src/flows";
 import { canonicalV2 } from "../mock/exec";
@@ -57,7 +57,7 @@ describe("canonical text of a command decision", () => {
     const sudo = describeCanonical(parseCanonical(text({ argv: '["sudo","systemctl","restart","nginx"]', exec_flags: "privilege" })));
     expect(sudo.warnings.join(" ")).toContain("Uses sudo or another privilege tool.");
     expect(sudo.warnings.join(" ")).toContain("never approved by a template");
-    parseCanonical(text({ argv: '["crontab","-"]', stdin_bytes: 3, stdin_sha256: "b".repeat(64), env: '["APP_A=1","APP_B=x y"]', cwd: "/srv/app" }));
+    parseCanonical(text({ argv: '["crontab","-"]', stdin_bytes: 3, stdin_sha256: "b".repeat(64), env: '["APP_A=1","APP_B=x y"]', cwd: "/srv/app", exec_flags: "env,indirect,stdin-write" }));
     parseCanonical(text({ action: "deny", ttl_seconds: 0 }));
     const s = describeCanonical(parseCanonical(text({ standing_seconds: 3600 })));
     expect(s.warnings.join(" ")).toContain("Don't ask again for exactly this command");
@@ -101,11 +101,25 @@ describe("canonical text of a command decision", () => {
     expect(mismatches(c, { action: "approve", object: "request", id: "01REQ", kind: "exec", scoped_facts, ttl_seconds: 60 }).join(" ")).toContain("did not show the command");
   });
 
-  test("flags mirror execspec.Flags", () => {
-    expect(execFlags("alice", false, "/usr/bin/systemctl")).toEqual([]);
-    expect(execFlags("root", true, "/usr/bin/sudo")).toEqual(["high-risk-target", "privilege", "root"]);
-    expect(execFlags("alice", false, "python3.12")).toEqual(["interpreter"]);
-    expect(execFlags("alice", false, "xargs")).toEqual(["indirect"]);
+  test("flags mirror execspec.Flags (every word, case-folded, values after =)", () => {
+    expect(execFlags("alice", false, ["/usr/bin/systemctl", "status", "nginx.service"], [], false)).toEqual([]);
+    expect(execFlags("alice", false, ["find", "/var/log", "-name", "*.gz"], [], false)).toEqual([]);
+    expect(execFlags("root", true, ["/usr/bin/sudo", "id"], [], false)).toEqual(["high-risk-target", "privilege", "root"]);
+    expect(execFlags("alice", false, ["python3.12"], [], false)).toEqual(["interpreter"]);
+    expect(execFlags("alice", false, ["xargs", "id"], [], false)).toEqual(["indirect"]);
+    expect(execFlags("alice", false, ["nice", "BASH"], [], false)).toEqual(["indirect", "interpreter"]);
+    expect(execFlags("alice", false, ["find", "/", "-exec", "id", ";"], [], false)).toEqual(["indirect"]);
+    expect(execFlags("alice", false, ["frob", "--to-command=/bin/sh"], [], false)).toEqual(["interpreter"]);
+    expect(execFlags("alice", false, ["frob", "-o", "ProxyCommand=nc -x p %h %p"], [], false)).toEqual(["indirect"]);
+    expect(execFlags("alice", false, ["tee", "/home/alice/.bashrc"], [], true)).toEqual(["stdin-write"]);
+    expect(execFlags("alice", false, ["wc", "-l"], [], true)).toEqual([]);
+    expect(execFlags("alice", false, ["id"], ["NO_COLOR=1", "COLUMNS=80"], false)).toEqual([]);
+    expect(execFlags("root", true, ["sudo", "bash"], ["APP_X=1"], true)).toEqual(["env", "high-risk-target", "interpreter", "privilege", "root"]);
+  });
+
+  test("env names mirror execspec.ValidEnvName", () => {
+    for (const n of ["APP_MODE", "NO_COLOR", "SYSTEMD_COLORS", "COLUMNS"]) expect(validEnvName(n)).toBe(true);
+    for (const n of ["PATH", "LESSOPEN", "SYSTEMD_PAGER", "HTTPS_PROXY", "APP_PROXY", "OPENSSL_CONF", "KUBECONFIG", "GLIBC_TUNABLES", "APP_PATH", "app_x"]) expect(validEnvName(n)).toBe(false);
   });
 });
 

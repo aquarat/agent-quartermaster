@@ -87,7 +87,7 @@ func (e *Env) ExecCheck(ctx context.Context, o ExecOptions) error {
 			}
 		}
 	}
-	flags := execspec.Flags(o.Target.User, high, s.Argv[0])
+	flags := execspec.SpecFlags(o.Target.User, high, s)
 	w := e.Stdout
 	fmt.Fprintf(w, "target    %s\n", o.Target)
 	fmt.Fprintf(w, "argv      %s\n", execspec.EncodeArgv(s.Argv))
@@ -311,7 +311,7 @@ func VerifyExecCert(g *api.Grant, pub, caKey ssh.PublicKey, t Target, s execspec
 	if fc != g.Exec.ForceCommand {
 		return refuse("the forced command differs from the grant's")
 	}
-	_, token, err := execspec.ParseForceCommand(fc)
+	_, target, token, err := execspec.ParseForceCommand(fc)
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -320,7 +320,7 @@ func VerifyExecCert(g *api.Grant, pub, caKey ssh.PublicKey, t Target, s execspec
 		return refuse(err.Error())
 	}
 	if !slices.Equal(tk.Argv, s.Argv) || tk.Cwd != s.Cwd || !slices.Equal(tk.Env, execspec.SortEnv(s.Env)) || tk.StdinBytes != len(s.Stdin) ||
-		tk.StdinSHA256 != execspec.StdinSHA256(s.Stdin) || tk.User != t.User || tk.Target != t.Host || tk.Grant != g.ID {
+		tk.StdinSHA256 != execspec.StdinSHA256(s.Stdin) || tk.User != t.User || tk.Target != t.Host || target != t.Host || tk.Grant != g.ID {
 		return refuse("its ticket is not the command that was asked for")
 	}
 	return nil

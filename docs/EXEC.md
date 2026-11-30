@@ -36,13 +36,17 @@ aqmas exec web-1 --check -- systemctl status --no-pager nginx.service   # asks n
   remote shell: no pipes, redirections, globs or variables. A shell is `-- sh -c '...'`, which
   is high tier (§5).
 * `--cwd DIR` (absolute), `--env NAME=VALUE` (repeatable) and `--stdin FILE|-` (at most 64 KiB)
-  are shown on the card and signed. Their values are stored and logged: never a secret.
+  are shown on the card and signed. Their values are stored and logged: never a secret. Any
+  `--env` other than `NO_COLOR`, `SYSTEMD_COLORS`, `COLUMNS`, `LINES` makes the request high
+  tier (§5).
 * `--why` is required. There is no `--ttl`: the certificate lives one minute (§3).
 * `--check` prints the flags, the tier and, when the organisation lets hosts list what they
   may ask for, the template that would match. It sends no request.
-* Exit status: the command's. 127: the program (or the helper) was not found on the target;
-  126: the target's aqmas refused (ticket, replay, stdin, missing directory); 255: ssh's own.
-  Before the command runs: aqmas's 2, 3, 4, 5, 130.
+* Exit status: the command's (128+signal when it was killed). **127** only when the program
+  (or the helper itself) is not found on the target; **126** when the target's aqmas refused
+  (ticket, target, replay, stdin, missing directory, a program of a higher tier than approved)
+  or the program could not be executed (permission denied, exec format error); **255** is
+  ssh's own. Before the command runs: aqmas's 2, 3, 4, 5, 130.
 
 MCP: **`aqmas_exec`** (`target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds,
 approval_timeout_seconds`) returns `{exit_code, stdout, stderr, truncated?, timed_out?, note,
@@ -51,40 +55,54 @@ certificate (owner, 2026-11-30). `aqmas ssh HOST -- CMD` on the CLI stays a logi
 
 Exec exists only on a broker cut over to organisations (canonical v2), and only for targets
 whose configuration names the helper (`exec_helper`, §6); others are refused with "exec is not
-available for target ...". `aqmas ssh` is unchanged.
+available for target ...". `aqmas ssh` is unchanged. A request whose ticket would be larger
+than 24 KiB (a very long argv with large env values) is refused when it is made.
 
 ## 2. The exec helper on the target
 
 The certificate's `force-command` critical option is
 
-    exec HELPER exec-helper [--ca CAFILE] [--state DIR] TICKET
+    exec HELPER exec-helper --target NAME [--ca CAFILE] [--state DIR] [--user-owned] TICKET
 
 * **Nothing in it needs quoting.** `HELPER`, `CAFILE`, `DIR` come from the target's
-  configuration and are restricted to `[A-Za-z0-9._/+-]`; `TICKET` is base64url `.` base64url.
-  sshd runs the forced command with the login shell (`shell -c ...`); every shell reads these
-  words literally. The login shell only starts the helper.
-* **The ticket** is compact JSON `{v, grant, target, user, argv, cwd, env, stdin_bytes,
+  configuration and are restricted to `[A-Za-z0-9._/+-]`, `NAME` is the target's name,
+  `TICKET` is base64url `.` base64url. sshd runs the forced command with the login shell
+  (`shell -c ...`); every shell reads these words literally. The shell only starts the helper.
+* **The ticket** is compact JSON `{v, grant, target, user, tier, argv, cwd, env, stdin_bytes,
   stdin_sha256, not_after, nonce}`, signed by the **SSH user CA** (Ed25519) over
   `"aqmas-exec-ticket-v1\0" || payload`. Every target already trusts that key (the host
   installer writes `/etc/ssh/aqmas_user_ca.pub`), enrolled in aqmas or not. The prefix keeps a
   ticket signature from being valid as any SSH signature (certificate, user authentication,
   SSHSIG). The ticket is also inside the CA-signed certificate.
-* **The helper** (`aqmas exec-helper`, no configuration or enrolment needed) checks, before
-  anything runs: the signature against the CA file; the ticket's `user` is the account it runs
-  as; `not_after` (plus one minute of skew) is not past; the nonce is unused (single use:
-  an `O_EXCL` file per nonce hash in the state directory, default
-  `~/.local/state/aqmas/exec`, kept a day); and, when the ticket carries stdin, that the
-  bytes on stdin are exactly `stdin_bytes` long with that SHA-256. Then it removes
-  `SSH_ORIGINAL_COMMAND` (the client writes it), adds the ticket's `env`, changes to `cwd`, and
-  runs `argv[0]` (looked up in `PATH`) as a child with exactly the argv: stdin from the verified
-  bytes or `/dev/null`, its stdout and stderr straight to the connection, its exit status (or
-  128+signal) as the helper's. A refusal is exit 126 with one line on stderr.
+* **The helper** (`aqmas exec-helper`, no configuration or enrolment needed) checks, in order,
+  before anything runs:
+  1. unless `--user-owned`: its own executable and every directory above it are root-owned and
+     not group- or other-writable (§6, §9);
+  2. the ticket's signature against the CA file; its `target` is `--target`; its `user` is the
+     account it runs as; `not_after` (plus one minute of skew) is not past;
+  3. when the ticket carries stdin: the bytes on stdin are exactly `stdin_bytes` long (one
+     more byte is refused) with that SHA-256;
+  4. the working directory exists; the program is found: a name with a `/` relative to the
+     working directory, a bare name only in the **absolute** directories of `PATH` (empty, `.`
+     and relative entries are skipped);
+  5. **the tier of what actually runs**: the program after the PATH lookup and every symlink is
+     classified again (§5); a ticket approved as ordinary whose program classifies higher (a
+     `status` that links to a shell, a `PATH` entry pointing at busybox) is refused;
+  6. the nonce is unused (single use: an `O_EXCL` file per nonce hash in the state directory,
+     default `~/.local/state/aqmas/exec`, kept a day).
+
+  Then it runs the program as a child with exactly the argv, in the working directory (default:
+  home), with **an allowlisted environment**: `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`,
+  `SSH_CONNECTION`, `SSH_CLIENT` from its own environment, plus the ticket's `env`; everything
+  else sshd or the startup files passed (`LANG`, `LC_*`, `SSH_ORIGINAL_COMMAND`, ...) is
+  dropped. stdin is the verified bytes or `/dev/null`; stdout and stderr go straight to the
+  connection; the exit status is the program's. A refusal is exit 126 with one line on stderr.
 * **What the client still controls**: which command it sends (ignored: sshd runs the forced
   command for a command, a shell or a subsystem request) and stdin (ignored unless approved).
   It cannot get a pty, forward ports, agents or X11 (no extensions in the certificate).
 * **What still runs before the helper**: the target account's shell startup files
   (`~/.zshenv`, `~/.bashrc` where bash reads it for sshd sessions) and `/etc/ssh/sshrc`, as for
-  any SSH command. They belong to the account, which the owner trusts.
+  any SSH command. They belong to the account (§9).
 
 No shell-encoding fallback: a target without the helper is refused rather than given a weaker
 "replayable within a minute" mode (`261130-125300-02-exec-helper.md`).
@@ -101,11 +119,12 @@ No shell-encoding fallback: a target without the helper is refused rather than g
   within two minutes, carries the certificate; later polls carry the grant without it; not
   collected in time, the grant is revoked.
 * **Single use** is enforced by the helper: a second login with the same certificate within
-  its minute, or a second session channel on one connection, gets "already used" (126).
+  its minute, or a second session channel on one connection, gets "already used" (126), also
+  when they race (one exclusive file create wins).
 * The CLI refuses a certificate that is not exactly this: signed by the server's SSH CA, for
   its key, one principal `user@target`, at most five minutes, no extension, the two options,
-  and a ticket (verified with the CA key) whose argv, cwd, env, stdin digest, user, target and
-  grant are what it asked for.
+  `--target` the target, and a ticket (verified with the CA key) whose argv, cwd, env, stdin
+  digest, user, target and grant are what it asked for.
 
 ## 4. The card and what is signed
 
@@ -124,17 +143,37 @@ objects of kind `exec` carry the command too, so a revoke card names it.
 
 ## 5. Risk tiers
 
-Flags, derived by code from the target, the login user and `argv[0]`'s base name, signed and
-recomputed by the page: `root`, `high-risk-target`, `interpreter` (shells and script
-interpreters, versioned names included), `privilege` (`sudo`, `su`, `doas`, `pkexec`,
-`runuser`, `systemd-run`, ...), `indirect` (programs that run another program they are given:
-`env`, `xargs`, `find`, `ssh`, `git`, `docker`, ...). Lists: `internal/execspec/execspec.go`.
+Flags are derived by code from the target, the login user, **every word** of the argv, the env
+names and whether there is stdin; the broker signs them, the page recomputes them, and the
+helper recomputes them again from the program that actually runs. Each word contributes its
+lower-cased base name, the value after each `=` (`--to-command=sh`), and the fields of a word
+that is itself a command line (`ProxyCommand=nc -x ...`). The lists are data,
+`internal/execspec/classify.json` (the page's `web/src/execclassify.json` is a byte-identical
+copy, checked by a test):
+
+| Flag | When |
+|---|---|
+| `interpreter` | a shell (sh, bash, dash, zsh, ksh, ash, rbash, yash, fish, csh, tcsh, elvish, nu, xonsh, busybox, toybox, ...), a script interpreter (python, pypy, perl, ruby, node, php, lua, awk, sed, ... with version suffixes), an editor or pager that can run commands (ed, ex, vi, vim, nvim, emacs, nano, less, more, man), a database shell (sqlite3, psql, mysql, ...), make, gdb, or the dynamic loader |
+| `privilege` | sudo, su, doas, pkexec, run0, runuser, setpriv, chroot, nsenter, unshare, systemd-run, mount, modprobe, ... |
+| `indirect` | a program that runs another program or code it is given: env, nice, nohup, timeout, stdbuf, setsid, xargs, parallel, ssh, rsync, git, docker, podman, kubectl, tar, zip, crontab, at, strace, package managers, gpg, openssl, ...; `find` with `-exec`, `-execdir`, `-ok`, `-delete`, `-fprint*` |
+| `stdin-write` | stdin, and a program that writes it somewhere (tee, dd, cp, install, patch, crontab, at, systemd-run, ...) or a word naming `/dev/stdin` |
+| `env` | any env variable except `NO_COLOR`, `SYSTEMD_COLORS`, `COLUMNS`, `LINES` |
+| `root` | login user `root` |
+| `high-risk-target` | the target has `high_risk = true` |
+
+**Every flag puts the request in the high tier.** False positives (a word `time` or `info` as a
+plain argument) cost a tap, never safety.
 
 | Tier | Requests | Decided by |
 |---|---|---|
-| auto | an `auto` template matches (§7); ordinary tier; no env, no stdin | the broker, without a tap, while the SSH CA is open; audited `exec_auto_approve` |
-| ordinary | none of root, high-risk-target, interpreter, privilege | one tap; batches and approval windows; "don't ask again for exactly this command"; an SSH standing rule for the same host, address, target and user covers it |
-| high | any of root, high-risk-target, interpreter, privilege | a red card and an individual tap, every time: never by template, window, batch or rule (owner, 2026-11-30) |
+| auto | an `auto` template matches (§7); no flag; no env, no stdin | the broker, without a tap, while the SSH CA is open; audited `exec_auto_approve` |
+| ordinary | no flag | one tap; batches and approval windows; "don't ask again for exactly this command"; an SSH standing rule for the same host, address, target and user covers it |
+| high | any flag | a red card and an individual tap, every time: never by template, window, batch or rule (owner, 2026-11-30) |
+
+Environment names that change how programs, loaders, shells, pagers, editors, proxies or tools
+behave are refused outright (`PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `EDITOR`, `*_PROXY`,
+`GIT_*`, `PYTHON*`, `KUBECONFIG`, `GLIBC_TUNABLES`, names ending in `PATH`, `_OPTS`, `RC`,
+`_HOME`, `_CONFIG`, ...: the lists in `classify.json`).
 
 ## 6. What a target needs
 
@@ -142,25 +181,31 @@ interpreters, versioned names included), `privilege` (`sudo`, `su`, `doas`, `pke
   No `ForceCommand` for the login user in `sshd_config` (it would win over the certificate's)
   and no options on the principals line (a different `command=` there makes the login fail).
   `PermitTunnel no` (the default).
-* The aqmas CLI installed for the login user, by the existing install path (the Help page puts
-  it in `~/.local/bin/aqmas`; `aqmas upgrade` keeps it current). Enrolment is not needed.
+* **The aqmas CLI installed root-owned**, for example `/usr/local/bin/aqmas` (root:root 0755,
+  in directories only root can write): `sudo install -o root -g root -m 0755 aqmas
+  /usr/local/bin/aqmas`, kept current with `sudo aqmas upgrade`. Enrolment is not needed.
 * In aqmasd's configuration, per target:
 
   ```toml
   [[targets]]
   name = "web-1"
   # ...
-  exec_helper    = ".local/bin/aqmas"            # relative to the login user's home, or absolute
+  exec_helper    = "/usr/local/bin/aqmas"
   exec_ca_file   = "/etc/ssh/aqmas_user_ca.pub"  # optional (this is the default)
   exec_state_dir = ".local/state/aqmas/exec"     # optional (this is the default)
+  # exec_helper_user_owned = true                # only to accept a helper the account can replace
   ```
 
+  `exec_helper` must be absolute. A helper in the login user's home (the Help page's
+  `~/.local/bin/aqmas`, as `.local/bin/aqmas`) or any binary the account owns needs
+  `exec_helper_user_owned = true`, which the owner sets knowing §9; without it the helper
+  refuses to run from a location it does not find root-owned and protected.
   The keys are left out of the configuration fingerprint while unset, so existing pins stay
   valid; setting one on a cut-over broker is a configuration change, which needs the re-pin
   review (`261130-103833-03-config-change-review.md`, on `ws/config-review`). Not allowed on a
   target with a `principal` override (Forgejo).
-* With several login users on a target, each needs the helper at the configured path (or an
-  absolute path all of them can run).
+* On a system where common programs are links to busybox or toybox, every exec is high tier:
+  the helper classifies what the links resolve to.
 
 ## 7. Command templates
 
@@ -188,19 +233,21 @@ never window- or batch-eligible. Not in the configuration file (`261130-124500-0
   accepts a value starting with `-`.
 * `targets` are explicit SSH target sets of the organisation that have the helper; `users` are
   login users of every listed target, never `root`. `approval`: `auto` or `tap` (a labelled
-  card). An `auto` template cannot name a high-risk target or start with an interpreter or a
-  privilege program. `max_per_hour` 1-600 (default 60).
+  card). An `auto` template cannot name a high-risk target, and none of its literal words or
+  enum values may carry a flag of §5 (a shell, a privilege tool, `nice`, `git`, ...). `max_per_hour` 1-600 (default 60).
 
 **Matching**, in the request's transaction, ordinary tier only, no env, no stdin: same number of
 words; literal words equal byte for byte; placeholder words have the literal prefix and suffix
 around a valid value; `cwd` equal. Nothing is normalised (`--lines 50` does not match
-`--lines={lines}`). An `auto` match approves when the SSH CA is open and the host is under the
-template's hourly cap and 120 template approvals an hour; otherwise the card names the
-template and says why. The decision records the template id and revision.
+`--lines={lines}`). An `auto` match approves when the SSH CA is open, the host is under 120
+template approvals an hour, and one of the matching `auto` templates (tried in id order) is
+under its own hourly cap; otherwise the card names the template and says why. The decision
+records the template id and revision.
 
-**Buckets.** On a sealed store an `auto` approval needs the SSH CA open: an approval that opens
-the CA while the organisation has auto templates adds an "exec templates" hold until restart,
-Close all or the next template change.
+**Buckets.** On a sealed store an `auto` approval needs the SSH CA open: an **exec** approval
+that opens the CA while the organisation has auto templates adds an "exec templates" hold until
+restart, Close all or the next template change. An SSH (login) approval opens the CA for its
+instant only and does not re-arm templates.
 
 **Listing.** With "Hosts may list what they can ask for" on, `aqmas targets` and
 `aqmas_list_targets` show `exec: true` and each target's templates.
@@ -220,23 +267,48 @@ Close all or the next template change.
 ## 9. What it does not protect against
 
 The requesting host sees the command's output: a command that reads a secret discloses it. A
-program can do anything its arguments allow (`find / -delete` is a well-formed argv); the card,
-the flags and the template types are how the owner judges that. The target account's own
-startup files and `PATH` are trusted. A compromised host can still ask; it cannot run anything
-the owner (or a template) did not approve, and not twice.
+program can do anything its arguments allow (`rm -rf ~/data` is a well-formed ordinary argv);
+the card, the flags and the template types are how the owner judges that. A compromised host
+can still ask; it cannot run anything the owner (or a template) did not approve, and not twice.
+
+**An approved write to the account's home is an amplifier.** The target account's startup
+files (`~/.bashrc`, `~/.zshenv`, ...) run before the helper for every later exec and login, and
+a helper in the home (`exec_helper_user_owned`) can be replaced like any of the account's
+files. So an approved command that writes there, such as `tee ~/.bashrc` with stdin (high tier,
+`stdin-write`) or `cp /tmp/x ~/.local/bin/aqmas`, turns into arbitrary code on the next exec.
+Read such cards as "this account's next commands"; install the helper root-owned (§6) so that at
+least the helper cannot be replaced.
+
+**The replay cache is the account's own.** The helper runs as the login user, so whatever it can
+write that account can also delete. An approved command that deletes
+`~/.local/state/aqmas/exec` (or the directory `exec_state_dir` names) within the certificate's
+minute would let that same certificate run its same command again until the minute ends. This
+needs both an approved deletion and a second login within 60 s, and only repeats an approved
+command.
+
+**Classification has false negatives too.** The lists name programs; a program they do not name
+that runs code it is given (a site-specific tool, a renamed interpreter that is not a symlink)
+is ordinary tier. Templates should name the programs they intend.
 
 ## 10. Tests
 
-* `internal/execspec`: rules, flags, encodings, ticket signing and refusal, forced command,
-  templates (match and save-time refusals).
-* `internal/client`: the helper (single use, refusals, stdin, env, cwd, exit status) and the
-  CLI's certificate check.
-* `internal/server`: create, card, signed text, one-time delivery, late collection, refusals,
-  high tier (never standing, never batch), standing rules, templates (caps, notes, high-risk
-  and shell refusals), canonical vectors (`canon/exec_test.go`), the view upgrade.
-* `web/test`: canonical exec checks, the card, the template plan encoding and editor.
+* `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
+  stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
+  tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the
+  loader, option values, command-line values), env names, ticket signing, tier and size,
+  forced command, templates (whole-argv classification), the web copy of the lists.
+* `internal/client`: the helper (single use, concurrent replay, refusals incl. wrong target
+  and extra stdin bytes, ownership check, environment allowlist, resolved-program tier,
+  `PATH` without `.`, exit codes 126/127) and the CLI's certificate check.
+* `internal/server`: create, card, signed text, one-time delivery, late collection, refusals
+  (incl. a ticket too large), high tier (never standing; refused by the batch/window decision
+  path), standing rules, templates (caps, notes, high-risk and shell refusals), the sealed
+  re-arm path (exec re-arms, SSH does not, Close all ends it), canonical vectors, the view
+  upgrade.
+* `web/test`: canonical exec checks, the classifier mirror, the card, the template plan
+  encoding and editor.
 * `test/interop/exec.sh` (real sshd, real binaries, the page's own code): owner-approved exec
-  with literal words, env, cwd; stdin; a certificate taken by hand (forced command whatever the
-  client asks, no forwarding, stdin ignored, replay refused); refusal without a helper and 127
-  with a missing one; templates (listed, exact match without a tap from the CLI and MCP,
-  audited, anything else asks).
+  with literal words, env, cwd; stdin; a link to a shell refused as ordinary; a certificate
+  taken by hand (forced command whatever the client asks, no forwarding, stdin ignored, replay
+  refused); refusal without a helper and 127 with a missing one; templates (listed, exact match
+  without a tap from the CLI and MCP, audited, anything else asks).

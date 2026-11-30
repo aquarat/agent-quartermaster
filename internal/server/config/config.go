@@ -157,6 +157,11 @@ type Target struct {
 	ExecHelper   string `toml:"exec_helper" json:",omitempty"`
 	ExecCAFile   string `toml:"exec_ca_file" json:",omitempty"`
 	ExecStateDir string `toml:"exec_state_dir" json:",omitempty"`
+	// ExecHelperUserOwned accepts a helper the login account can replace (a path in its home,
+	// or a binary it owns). Without it the helper must be an absolute path, and the helper
+	// refuses to run unless it and its directories are root-owned and not group- or
+	// other-writable (docs/EXEC.md §6, §9).
+	ExecHelperUserOwned bool `toml:"exec_helper_user_owned" json:",omitempty"`
 }
 
 // Exec returns how the target starts its exec helper; ok is false when it offers no exec.
@@ -164,7 +169,7 @@ func (t Target) Exec() (execspec.Helper, bool) {
 	if t.ExecHelper == "" || t.PrincipalOverride != "" || t.ForgejoUser != "" {
 		return execspec.Helper{}, false
 	}
-	return execspec.Helper{Path: t.ExecHelper, CAFile: t.ExecCAFile, StateDir: t.ExecStateDir}, true
+	return execspec.Helper{Path: t.ExecHelper, CAFile: t.ExecCAFile, StateDir: t.ExecStateDir, UserOwned: t.ExecHelperUserOwned}, true
 }
 
 // AllowsUser reports whether login user u is configured for t.
@@ -368,7 +373,10 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: target %q host_key: %v", tg.Name, err)
 			}
 		}
-		if tg.ExecHelper != "" || tg.ExecCAFile != "" || tg.ExecStateDir != "" {
+		if tg.ExecHelper != "" && !strings.HasPrefix(tg.ExecHelper, "/") && !tg.ExecHelperUserOwned {
+			return fmt.Errorf("config: target %q: exec_helper %q is inside the login user's home, where the account itself (and so an approved command) can replace it; install aqmas root-owned (e.g. /usr/local/bin/aqmas) or set exec_helper_user_owned = true to accept that", tg.Name, tg.ExecHelper)
+		}
+		if tg.ExecHelper != "" || tg.ExecCAFile != "" || tg.ExecStateDir != "" || tg.ExecHelperUserOwned {
 			if tg.ExecHelper == "" || !execspec.ValidConfigPath(tg.ExecHelper) || tg.ExecCAFile != "" && (!execspec.ValidConfigPath(tg.ExecCAFile) || !strings.HasPrefix(tg.ExecCAFile, "/")) ||
 				tg.ExecStateDir != "" && !execspec.ValidConfigPath(tg.ExecStateDir) {
 				return fmt.Errorf("config: target %q: exec_helper (required for exec_ca_file and exec_state_dir) and exec_state_dir are paths of [A-Za-z0-9._/+-]; exec_ca_file is absolute", tg.Name)

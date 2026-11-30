@@ -56,7 +56,7 @@ func ordinaryRisk(a canon.Action, r *store.Request, high bool) bool {
 	case "exec":
 		// The high tier (root, high-risk target, interpreter, privilege) is never batched or
 		// confirmed under a window: each one is an individual tap.
-		return !high && a.LoginUser != "root" && !execspec.High(strings.Split(a.ExecFlags, ","))
+		return !high && a.LoginUser != "root" && !execspec.High(execspec.SplitFlags(a.ExecFlags))
 	}
 	return false
 }
