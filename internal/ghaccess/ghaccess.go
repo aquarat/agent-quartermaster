@@ -50,13 +50,13 @@ type Capability struct {
 
 // Capabilities is the catalogue, in the order cards list them.
 var Capabilities = []Capability{
-	{CapAccount, "account-wide reads: your repository and organisation lists, notifications, stars, search across GitHub", false},
+	{CapAccount, "account-wide lists: your repositories and organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", false},
 	{CapGists, "your gists: read, create, edit, delete", false},
 	{CapForks, "fork the granted repositories into your account or an organisation", false},
 	{CapApprove, "approve pull requests as you", true},
 	{CapActions, "run, re-run and cancel workflows; delete runs, logs, artifacts and caches", true},
 	{CapWorkflows, "change workflow files under .github/workflows", true},
-	{CapSecrets, "read and change Actions, Dependabot, Codespaces and environment secrets and variables", true},
+	{CapSecrets, "read and change Actions, Dependabot, Codespaces and environment secrets and variables; create Codespaces (they receive Codespaces secrets)", true},
 	{CapAdmin, "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys, collaborators, environments, Pages, runners", true},
 	{CapDelete, "delete, transfer or rename repositories", true},
 	{CapCreate, "create repositories (named in the grant)", true},
@@ -85,20 +85,23 @@ func CapNames() []string {
 
 // Limits (docs/GITHUB.md §2.6).
 const (
-	HighRiskMaxSeconds  = 3600
-	MaxTTLSeconds       = 8 * 3600
-	MinTTLSeconds       = 60
-	DefaultTTLSeconds   = 3600
-	MaxRepositories     = 100
-	DefaultMaxRepos     = 10
-	MaxPatterns         = 100
-	MaxStandingSeconds  = 86400
-	MaxRequestsPerHour  = 30
-	MaxProxyPerMinute   = 600
-	MaxWritesPerMinute  = 60
-	MaxSmallBodyBytes   = 8 << 20
-	MaxStreamBodyBytes  = 2 << 30
-	TokenExpiryWarnDays = 10
+	HighRiskMaxSeconds = 3600
+	MaxTTLSeconds      = 8 * 3600
+	MinTTLSeconds      = 60
+	DefaultTTLSeconds  = 3600
+	MaxRepositories    = 100
+	DefaultMaxRepos    = 10
+	MaxPatterns        = 100
+	MaxStandingSeconds = 86400
+	MaxRequestsPerHour = 30
+	MaxProxyPerMinute  = 600
+	MaxWritesPerMinute = 60
+	// MaxCallsPerGrantHour bounds one grant's share of the owner's GitHub rate limit
+	// (5000 an hour for a classic token).
+	MaxCallsPerGrantHour = 1500
+	MaxSmallBodyBytes    = 8 << 20
+	MaxStreamBodyBytes   = 2 << 30
+	TokenExpiryWarnDays  = 10
 )
 
 var (
@@ -253,6 +256,10 @@ type Need struct {
 	Detail string `json:"detail,omitempty"`
 	// Route is the path template for the audit row ("PUT /repos/{o}/{r}/contents/{path}").
 	Route string `json:"route"`
+	// Body, when non-nil, is the JSON this decision was made on, re-serialised: the proxy
+	// forwards exactly these bytes as application/json (no Content-Encoding), never the
+	// caller's own encoding of it (GitHub and Go may read the same bytes differently).
+	Body []byte `json:"-"`
 }
 
 // Allows reports whether grant g covers need n.

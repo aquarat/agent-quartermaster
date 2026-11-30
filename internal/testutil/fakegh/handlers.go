@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/cgi"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -79,54 +78,60 @@ func (f *Fake) api(w http.ResponseWriter, r *http.Request, path string, tok *Tok
 	return ""
 }
 
-func readJSON(r *http.Request, v any) bool {
+// readMap reads a JSON object the way GitHub does: keys exactly as written (the last of two
+// equal keys wins).
+func readMap(r *http.Request) (map[string]any, bool) {
 	b, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
-	return err == nil && json.Unmarshal(b, v) == nil
+	if err != nil {
+		return nil, false
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
+func badJSON(w http.ResponseWriter) {
+	writeJSON(w, 400, map[string]any{"message": "Problems parsing JSON"})
 }
 
 func (f *Fake) repoAPI(w http.ResponseWriter, r *http.Request, rp *repo, rest []string, tok *Token) {
 	full := rp.Owner + "/" + rp.Name
+	key := strings.ToLower(full)
 	m := r.Method
 	switch {
 	case len(rest) == 0 && m == http.MethodGet:
 		writeJSON(w, 200, f.repoJSON(rp))
-	case len(rest) == 1 && rest[0] == "issues":
-		f.mu.Lock()
-		defer f.mu.Unlock()
+	case len(rest) == 1 && (rest[0] == "issues" || rest[0] == "pulls"):
+		typ, list := "Issue", &f.issues
+		if rest[0] == "pulls" {
+			typ, list = "PullRequest", &f.pulls
+		}
 		if m == http.MethodGet {
-			writeJSON(w, 200, append([]map[string]any{}, rp.issues...))
+			f.mu.Lock()
+			out := append([]map[string]any{}, (*list)[key]...)
+			f.mu.Unlock()
+			writeJSON(w, 200, out)
 			return
 		}
-		var in map[string]any
-		if !readJSON(r, &in) {
-			writeJSON(w, 400, map[string]any{"message": "Problems parsing JSON"})
+		in, ok := readMap(r)
+		if !ok {
+			badJSON(w)
 			return
 		}
-		n := len(rp.issues) + len(rp.pulls) + 1
-		is := map[string]any{"number": n, "title": in["title"], "html_url": "https://github.com/" + full + "/issues/" + strconv.Itoa(n)}
-		rp.issues = append(rp.issues, is)
-		writeJSON(w, 201, is)
-	case len(rest) == 1 && rest[0] == "pulls":
 		f.mu.Lock()
-		defer f.mu.Unlock()
-		if m == http.MethodGet {
-			writeJSON(w, 200, append([]map[string]any{}, rp.pulls...))
-			return
+		it := f.newItem(key, typ, str(in["title"]), str(in["body"]))
+		if typ == "PullRequest" {
+			it["headRefName"], it["baseRefName"] = str(in["head"]), str(in["base"])
 		}
-		var in map[string]any
-		if !readJSON(r, &in) {
-			writeJSON(w, 400, map[string]any{"message": "Problems parsing JSON"})
-			return
-		}
-		n := len(rp.issues) + len(rp.pulls) + 1
-		pr := map[string]any{"number": n, "title": in["title"], "head": map[string]any{"ref": in["head"]}, "base": map[string]any{"ref": in["base"]}, "html_url": "https://github.com/" + full + "/pull/" + strconv.Itoa(n)}
-		rp.pulls = append(rp.pulls, pr)
-		writeJSON(w, 201, pr)
+		out := map[string]any{"number": it["number"], "node_id": it["id"], "title": it["title"], "html_url": it["url"]}
+		f.mu.Unlock()
+		writeJSON(w, 201, out)
 	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "reviews" && m == http.MethodPost:
-		var in map[string]any
-		_ = readJSON(r, &in)
+		in, _ := readMap(r)
 		state := "PENDING"
-		if ev, _ := in["event"].(string); ev != "" {
+		if ev := str(in["event"]); ev != "" {
 			state = map[string]string{"APPROVE": "APPROVED", "COMMENT": "COMMENTED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[strings.ToUpper(ev)]
 		}
 		writeJSON(w, 200, map[string]any{"id": 1, "state": state, "user": map[string]any{"login": tok.Login}})
@@ -152,14 +157,12 @@ func (f *Fake) repoAPI(w http.ResponseWriter, r *http.Request, rp *repo, rest []
 				writeJSON(w, 200, map[string]any{"content": nil})
 				return
 			}
-			var in struct {
-				Content string `json:"content"`
-			}
-			if !readJSON(r, &in) {
-				writeJSON(w, 400, map[string]any{"message": "Problems parsing JSON"})
+			in, ok := readMap(r)
+			if !ok {
+				badJSON(w)
 				return
 			}
-			b, _ := base64.StdEncoding.DecodeString(in.Content)
+			b, _ := base64.StdEncoding.DecodeString(str(in["content"]))
 			rp.files[p] = string(b)
 			writeJSON(w, 201, map[string]any{"content": map[string]any{"path": p}})
 		default:
@@ -174,71 +177,6 @@ func (f *Fake) repoAPI(w http.ResponseWriter, r *http.Request, rp *repo, rest []
 	default:
 		notFound(w)
 	}
-}
-
-var opRE = regexp.MustCompile(`\b(?:query|mutation)\s+([A-Za-z_][A-Za-z0-9_]*)`)
-
-// graphqlAnswer resolves nodes (variables.ids) or answers with the canned data of the
-// operation.
-func (f *Fake) graphqlAnswer(w http.ResponseWriter, r *http.Request, tok *Token) string {
-	var in struct {
-		Query         string         `json:"query"`
-		Variables     map[string]any `json:"variables"`
-		OperationName string         `json:"operationName"`
-	}
-	if !readJSON(r, &in) {
-		writeJSON(w, 400, map[string]any{"message": "Problems parsing JSON"})
-		return ""
-	}
-	if ids, ok := in.Variables["ids"].([]any); ok && strings.Contains(in.Query, "nodes(") {
-		f.mu.Lock()
-		out := []any{}
-		for _, x := range ids {
-			id, _ := x.(string)
-			n, ok := f.nodes[id]
-			if !ok {
-				out = append(out, nil)
-				continue
-			}
-			v := map[string]any{"__typename": n.Type, "id": id}
-			switch {
-			case n.Type == "Repository":
-				v["nameWithOwner"] = n.Repository
-			case n.Repository != "":
-				v["repository"] = map[string]any{"nameWithOwner": n.Repository}
-			case n.Type == "Team":
-				v["organization"] = map[string]any{"login": n.Login}
-			case n.Login != "":
-				v["login"] = n.Login
-			}
-			out = append(out, v)
-		}
-		f.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"data": map[string]any{"nodes": out}})
-		return "nodes"
-	}
-	op := in.OperationName
-	if op == "" {
-		if m := opRE.FindStringSubmatch(in.Query); m != nil {
-			op = m[1]
-		}
-	}
-	f.mu.Lock()
-	data, ok := f.graphql[op]
-	f.mu.Unlock()
-	switch {
-	case ok:
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":` + string(data) + `}`))
-	case strings.Contains(in.Query, "viewer"):
-		writeJSON(w, 200, map[string]any{"data": map[string]any{"viewer": map[string]any{"login": tok.Login}}})
-	default:
-		writeJSON(w, 200, map[string]any{"data": nil, "errors": []any{map[string]any{"message": "fakegh: no canned answer for " + op}}})
-	}
-	if op == "" {
-		op = "anonymous"
-	}
-	return op
 }
 
 func (f *Fake) uploads(w http.ResponseWriter, r *http.Request, path string, tok *Token) {
@@ -308,22 +246,20 @@ func (f *Fake) git(w http.ResponseWriter, r *http.Request, path string, tok *Tok
 }
 
 func (f *Fake) lfsBatch(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Operation string `json:"operation"`
-		Objects   []struct {
-			OID  string `json:"oid"`
-			Size int64  `json:"size"`
-		} `json:"objects"`
-	}
-	if r.Method != http.MethodPost || !readJSON(r, &in) || in.Operation != "download" && in.Operation != "upload" {
+	in, ok := readMap(r)
+	op := str(in["operation"])
+	if r.Method != http.MethodPost || !ok || op != "download" && op != "upload" {
 		http.Error(w, "bad batch", 422)
 		return
 	}
+	objs, _ := in["objects"].([]any)
 	out := []any{}
-	for _, o := range in.Objects {
-		href := "http://" + r.Host + "/storage/" + o.OID
-		out = append(out, map[string]any{"oid": o.OID, "size": o.Size, "authenticated": true,
-			"actions": map[string]any{in.Operation: map[string]any{"href": href, "expires_in": 3600}}})
+	for _, x := range objs {
+		o, _ := x.(map[string]any)
+		oid := str(o["oid"])
+		href := "http://" + r.Host + "/storage/" + oid
+		out = append(out, map[string]any{"oid": oid, "size": o["size"], "authenticated": true,
+			"actions": map[string]any{op: map[string]any{"href": href, "expires_in": 3600}}})
 	}
 	w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"transfer": "basic", "objects": out})

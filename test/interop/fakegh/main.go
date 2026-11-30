@@ -3,7 +3,12 @@
 // AQMASD_GITHUB_TEST_BASE.
 //
 //	go run ./test/interop/fakegh -listen 127.0.0.1:0 -git-root /tmp/x/git -tokens /tmp/x/tokens.json \
-//	    -repo acme/web=42 [-node I_1=Issue:acme/web] [-node U_1=User:alice] [-graphql OP=FILE]
+//	    -repo acme/web=42 [-node I_1=Issue:acme/web] [-node U_1=User:alice] \
+//	    [-label acme/web=bug:LA_bug] [-milestone acme/web=v1:MI_v1] [-ref acme/web=refs/heads/fix-42:REF_fix42]
+//
+// GraphQL is executed against a model of these seeds (internal/testutil/fakegh): issues and
+// pull requests created through it get node IDs too; GET /__fake/model?repo=OWNER/NAME shows
+// the issues, pull requests and deleted refs.
 //
 // The tokens file is a JSON array of {"token","label","login","user_id","scopes","expires"};
 // token values are never printed. The three GitHub hosts are served under /{host}/..., LFS
@@ -34,13 +39,15 @@ func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 func main() {
-	var repos, nodes, canned list
+	var repos, nodes, labels, milestones, refs list
 	listen := flag.String("listen", "127.0.0.1:0", "address to listen on")
 	gitRoot := flag.String("git-root", "", "directory for the bare repositories (required)")
 	tokenFile := flag.String("tokens", "", "JSON file with the accepted tokens (required)")
-	flag.Var(&repos, "repo", "repository OWNER/NAME=ID, repeatable")
+	flag.Var(&repos, "repo", "repository OWNER/NAME=ID (its node ID is R_<ID>), repeatable")
 	flag.Var(&nodes, "node", "GraphQL node ID=TYPE:OWNER/NAME (repository-scoped) or ID=TYPE:LOGIN (User, Organization, Bot), repeatable")
-	flag.Var(&canned, "graphql", "canned GraphQL data OPERATION=FILE (the JSON of \"data\"), repeatable")
+	flag.Var(&labels, "label", "label OWNER/NAME=LABEL:NODE_ID, repeatable")
+	flag.Var(&milestones, "milestone", "milestone OWNER/NAME=TITLE:NODE_ID, repeatable")
+	flag.Var(&refs, "ref", "ref node OWNER/NAME=refs/heads/BRANCH:NODE_ID (deleteRef deletes the branch), repeatable")
 	flag.Parse()
 	log.SetFlags(0)
 	log.SetPrefix("fakegh: ")
@@ -94,14 +101,19 @@ func main() {
 		}
 		f.AddNode(id, n)
 	}
-	for _, c := range canned {
-		op, file, ok := strings.Cut(c, "=")
-		data, err := os.ReadFile(file)
-		if !ok || err != nil || !json.Valid(data) {
-			log.Fatalf("-graphql %q: want OPERATION=FILE with JSON", c)
+	seed := func(flagName string, l list, add func(repo, name, id string)) {
+		for _, x := range l {
+			repo, spec, ok1 := strings.Cut(x, "=")
+			i := strings.LastIndex(spec, ":")
+			if !ok1 || i <= 0 || i == len(spec)-1 {
+				log.Fatalf("-%s %q: want OWNER/NAME=VALUE:NODE_ID", flagName, x)
+			}
+			add(repo, spec[:i], spec[i+1:])
 		}
-		f.SetGraphQL(op, data)
 	}
+	seed("label", labels, f.AddLabel)
+	seed("milestone", milestones, f.AddMilestone)
+	seed("ref", refs, f.AddRef)
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)

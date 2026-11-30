@@ -104,13 +104,13 @@ Capabilities add what a level does not:
 
 | Capability | Allows | Risk |
 |---|---|---|
-| `account` | account-wide reads and harmless account state: your repository and organisation lists, notifications, stars, watches, follows, issues across repositories, search across GitHub, other users' public data | normal |
+| `account` | account-wide lists and harmless account state: your repositories and organisations by name, notifications, stars, watches, follows, issue and repository search, other users' public data; never the content of repositories outside the grant (code search and GraphQL traversal stay limited to granted repositories) | normal |
 | `gists` | your gists: read, create, edit, delete | normal |
 | `forks` | fork a granted repository (the fork must also be granted for pushes) | normal |
 | `approve` | approve pull requests as you | **high** |
 | `actions` | run, re-run and cancel workflows; delete runs, logs, artifacts and caches | **high** |
 | `workflows` | change files under `.github/workflows` (the workflow token, §3.4) | **high** |
-| `secrets` | Actions, Dependabot, Codespaces and environment secrets and variables | **high** |
+| `secrets` | Actions, Dependabot, Codespaces and environment secrets and variables; creating Codespaces (they receive Codespaces secrets) | **high** |
 | `admin` | repository settings and visibility, archiving, branch protection, rulesets, webhooks, deploy keys, collaborators and invitations, environments, Pages, runners, security settings | **high** |
 | `delete` | delete, transfer or rename repositories | **high** |
 | `create` | create repositories (each named in the grant), also from templates | **high** |
@@ -169,7 +169,9 @@ ends the item's grants, rules and pending requests):
 | `standing_cap_seconds` | 0 | 0-86400 |
 
 Per host: 5 pending (shared with every kind), 30 GitHub requests an hour; proxy 600 calls and 60
-writes a minute. Bodies: 8 MiB, streamed up to 2 GiB for git packs and release assets.
+writes a minute. Per grant: 1500 calls an hour, so no grant can spend the owner's own GitHub rate
+limit (5000 an hour for a classic token). The broker's lookup caches hold at most 10000 entries
+each. Bodies: 8 MiB, streamed up to 2 GiB for git packs and release assets.
 
 ## 3. The proxy
 
@@ -232,7 +234,11 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
    `workflows` and the item has one, else the main token;
 5. forwards to `https://{host}{path}?{query}` with `Authorization: token <PAT>` (API hosts) or
    `Authorization: Basic` of `<login>:<PAT>` (git on `github.com`), streaming the body; **never
-   follows redirects**;
+   follows redirects**. A body the decision had to read (GraphQL, reviews, repository creation,
+   forks, LFS batches, settings) is decoded strictly (exact key names, no duplicate key at any
+   level, no unknown key where the shape is known, no `Content-Encoding`) and the **re-serialised**
+   JSON is what is forwarded, as `application/json`: GitHub never sees bytes the decision did not
+   read the same way (decision `261130-150000-01`);
 6. returns GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used` and
    any warning;
 7. audits writes (`github_write`: grant, method, host, route template, repositories, status, and
@@ -244,9 +250,18 @@ Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documenta
 
 ### 3.3 The route catalogue (`internal/server/ghscope`)
 
+
 Every call maps to the repositories it touches (or to account or organisation state) and to a
 level and capabilities; a call that maps to nothing is refused.
 
+* **Strict inputs.** A body a decision reads (GraphQL, reviews, repository creation, generate,
+  forks, `PATCH` of a repository, new codespaces, the LFS batch) is decoded token by token:
+  valid UTF-8, exact keys (GitHub reads keys exactly; Go would match them ignoring case), no
+  duplicate key at any depth, no trailing data, nesting at most 64. The decision is made on that
+  value and the proxy forwards it re-serialised (`Need.Body`), never the bytes it was sent; such
+  a body must not be compressed (400). A query parameter may appear once and never as `key[]`.
+  `POST /graphql` takes no query string, and its body exactly `query`, `variables` and
+  `operationName`.
 * **REST under `/repos/{owner}/{repo}/...`** (and `/repositories/{id}/...`, mapped to the name
   through a cached lookup): the repository is the path's. GET/HEAD need `read`, other methods
   `write`, except the capability routes: settings (`PATCH /repos/{o}/{r}`), visibility and
@@ -254,53 +269,99 @@ level and capabilities; a call that maps to nothing is refused.
   `environments` writes, `pages` writes, `actions/runners`, `actions/permissions`,
   `vulnerability-alerts`, `automated-security-fixes`, `private-vulnerability-reporting`,
   `interaction-limits`, `autolinks`, `topics`, `properties` → `admin`; `DELETE /repos/{o}/{r}`,
-  `transfer`, renames → `delete`; secrets and variables of Actions, Dependabot, Codespaces and
-  environments (reads and writes) → `secrets`; workflow dispatch, re-runs, cancels, approvals of
-  runs, deleting runs, logs, artifacts and caches, any other write under `actions/`, repository
-  dispatches and deployment writes (deployments start workflows with secrets) → `actions`;
-  `PUT|DELETE contents/.github/workflows/...`
-  → `workflows`; a review or review event with `APPROVE` → `approve`; `POST forks` → `forks`;
-  `POST generate` (from a template) → `create` with the new name.
+  `transfer`, renames (`PATCH` with another `name`) → `delete`; secrets and variables of
+  Actions, Dependabot, Codespaces and environments (reads and writes), and creating codespaces
+  (`POST codespaces`, `POST pulls/{n}/codespaces`: a codespace receives the Codespaces secrets)
+  → `secrets`; workflow dispatch, re-runs, cancels, approvals of runs, deleting runs, logs,
+  artifacts and caches, any other write under `actions/`, repository dispatches, deployment
+  writes (deployments start workflows with secrets) and re-requested check suites and runs →
+  `actions`; `PUT|DELETE contents/.github/workflows/...` → `workflows`; a review or review
+  event with `APPROVE` → `approve`; `POST forks` → `forks`, and the fork (the body's
+  `organization` or the owner's login, and `name` or the same name) is a repository the call
+  touches, so the grant must name it; `POST generate` (from a template) → `create` with the new
+  name. Sub-issue changes name the issue by a global ID aqmas cannot attribute and are refused
+  (use the GraphQL mutations with node IDs).
 * **Other REST**: `GET /user`, `/rate_limit`, `/meta`, `/octocat`, `/zen`, `/emojis`, `/versions`,
-  `/users/{login}` → any grant; `/user/repos` and `/orgs/{org}/repos` creation → `create` with the
-  name from the body; `/gists*` → `gists`; `/user/keys|gpg_keys|ssh_signing_keys|emails|blocks|
-  social_accounts|interaction-limits`, `PATCH /user` → `user`; `/orgs/{org}/...` reads at `read` with
-  `account`, writes → `org` for an owner of a granted repository; `/user/*` and `/users/*` reads,
-  `/notifications`, `/issues`, `/user/starred`, follows → `account`; `/search/*` → `read` when every
-  `repo:` qualifier is granted and nothing widens it, else `account`. Anything else is refused.
+  `/users/{login}`, `/orgs/{org}` → any grant; `/user/repos` and `/orgs/{org}/repos` creation →
+  `create` with the name from the body; `/gists*` → `gists`;
+  `/user/keys|gpg_keys|ssh_signing_keys|emails|blocks|social_accounts|interaction-limits|migrations`,
+  `PATCH /user` → `user`; `/user/codespaces` → `user`, and creating or starting one also
+  `secrets` (a new one names its repository by `repository_id`, which the call then touches);
+  `/orgs/{org}/...` reads at `read` with `account`, except secrets, variables, hooks, audit log,
+  token and migration routes, and all writes → `org` for an owner of a granted repository;
+  `/user/*` and `/users/*` reads, `/notifications`, `/issues`, `/user/starred`, follows →
+  `account`. **Search**: the query may use only known qualifiers (`repo:`, `is:`, `state:`,
+  `label:`, `author:`, `in:`, `language:`, ...), no `AND`/`OR`/`NOT` and no parentheses; a search
+  whose `repo:` qualifiers name only granted repositories, none negated, without `org:`, `user:`
+  or `owner:`, needs `read` on them; otherwise issue, repository, user and topic search need
+  `account`, and **code and commit search are refused** (they return repository content).
+  Anything else is refused.
 * **`uploads.github.com/repos/{o}/{r}/releases/{id}/assets`** → `write`.
 * **Git smart HTTP on `github.com/{owner}/{repo}[.git]/...`**: `info/refs?service=git-upload-pack`
   and `git-upload-pack` → `read`; `git-receive-pack` → `write`. **LFS** batch: `download` →
   `read`, `upload` → `write`; locks → `write`. Other `github.com` paths (the website) are refused.
 * **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
-  schema (octokit/graphql-schema, MIT): one operation, no subscriptions or introspection beyond
-  `__typename`, at most 64 KiB, depth 20, variables substituted. **Queries**: `repository(owner,
-  name)` must be granted; `node(s)` IDs must resolve to granted repositories (or to users,
-  organisations, bots, teams); `viewer` identity fields need nothing more, other `viewer` fields
-  need `account`; `search` follows the REST rule; `organization`, `user`, `repositoryOwner` identity
-  fields need nothing, more needs `account`; `rateLimit`, `meta`, `licenses`, `codeOfConduct(s)`
-  free; `resource(url:)` is refused; any other top-level field needs `account`. A field reached by
-  traversal that returns another `Repository` (or a connection or edge of them), or a fragment
-  narrowing to `Repository`, may select identity fields only (`id`, `name`, `nameWithOwner`,
-  `owner { login }`, `url`, `isFork`, `isPrivate`, `isArchived`, `databaseId`, `visibility`,
-  `defaultBranchRef { name }`); selecting more makes the call need `account`. The same holds for
-  owners (users, organisations, bots, teams) reached anywhere: identity fields (`id`, `login`,
-  `name`, `databaseId`, `url`, `avatarUrl`, `slug`) or `account`. Content of other repositories
-  reachable through objects that are not repositories (a cross-reference in a granted
-  repository's timeline) is read as part of the granted repository. **Mutations**: a table maps
-  each known mutation to a level and capabilities
-  (`addPullRequestReview`/`submitPullRequestReview` with `APPROVE` → `approve`; `createRepository`,
-  `cloneTemplateRepository` → `create`; `archiveRepository`, `updateRepository`, branch
-  protection and rulesets → `admin`; `createCommitOnBranch` touching
-  `.github/workflows/` → `workflows`; deployments and re-requested check suites → `actions`;
-  ProjectV2 mutations, stars and follows → `account`; `changeUserStatus` → `user`; organisation
-  settings mutations → `org`; the rest of repository content → `write`); every `ID` argument
-  (inside `input` too) is resolved and must belong to a repository (which the call then touches),
-  or be a user, bot, team, organisation, mannequin or enterprise, or a ProjectV2 node (`account`);
-  ID arguments inside a `node(...)` selection are refused; a mutation not in the table is refused.
-  ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with `ghscope.ParseNodes`)
-  with the main token, cached for 10 minutes. A field or mutation the embedded schema does not
-  know is refused (owner: acceptable); the schema is refreshed with releases.
+  schema (octokit/graphql-schema, MIT). Before validation the document's size after expanding
+  fragments (memoised, so a fragment bomb costs linear time) is limited to 5000 selections and
+  depth 20, and fragment cycles are refused; then one operation, no subscriptions, no
+  introspection beyond `__typename`, variables substituted. The walk is **deny by default**:
+  * **Own and foreign.** An object is *own* when it belongs to a repository the call touches:
+    the result of `repository(owner, name)`, a node whose ID resolves to a repository, the results
+    of a search limited by `repo:` qualifiers, and the payload of a mutation. From an own object,
+    only edges the schema keeps inside the same repository stay own (`Repository.issues`,
+    `.pullRequests`, `.refs`, `.object`, `.labels`, `.milestones`, `.releases`, ...;
+    `Issue.comments`, `.timelineItems`, `.labels`; `PullRequest.commits`, `.reviews`, `.files`,
+    `.baseRef`, `.mergeCommit`; `Commit.history`, `.statusCheckRollup`; the table in
+    `scope.go`). Any other field whose type can belong to a repository (repositories, anything
+    with a `repository` field or implementing `RepositoryNode`, git objects and refs, discussions
+    and their comments, releases, checks, statuses, workflow runs, rulesets, linked branches,
+    projects and their items, timeline events, and unions and interfaces that include them) may
+    select **identity fields only**: `id`, `url`, `resourcePath`, `number`, `title`, `name`,
+    `nameWithOwner`, `state`, `closed`, `databaseId`, `oid`, `isFork`, `isPrivate`, `isArchived`,
+    `visibility`, `prefix`, and a repository's short metadata and the owner's own permission
+    (`description`, `sshUrl`, `viewerPermission`, `isEmpty`, `isTemplate`, `isInOrganization`, `has*Enabled`, the merge
+    method switches, `deleteBranchOnMerge`: what `gh pr create` reads about a fork's parent), with
+    `repository`, `owner` and `defaultBranchRef` limited the same way.
+    Anything more is refused, with or without `account`. So a pull request's `headRepository`,
+    `headRef`, `closingIssuesReferences`, a commit's `associatedPullRequests`, an issue's
+    `linkedBranches`, `subIssues`, `parent`, a cross-reference's `source`, a project's items read
+    as identities only.
+  * **Owners** (users, organisations, bots, teams, mannequins, enterprises and interfaces of
+    them): identity fields (`id`, `login`, `name`, `databaseId`, `url`, `avatarUrl`, `slug`,
+    a team's `organization`) are free; any other field of an owner needs `account` (lists:
+    repositories by name, organisations, stars, ...), and what it reaches is foreign. `viewer`,
+    `user`, `organization`, `repositoryOwner` and `enterprise` start foreign; `rateLimit`,
+    `meta`, `license(s)`, `codeOfConduct(s)` are free; `resource(url:)` is refused; any other
+    top-level field needs `account` and is foreign. Gists need `gists`.
+  * **Mutations**: a table maps each known mutation to a level and capabilities
+    (`addPullRequestReview`/`submitPullRequestReview` with `APPROVE` → `approve`;
+    `createRepository`, `cloneTemplateRepository` → `create` with the new name;
+    `updateRepository` → `admin`, and `delete` with another `name`; `archiveRepository`,
+    environments, branch protection → `admin`; `create|update|deleteRepositoryRuleset` → `admin`
+    for a repository's ruleset, `org` for an organisation's (decided by the resolved source or
+    ruleset); `createCommitOnBranch` touching `.github/workflows/` → `workflows`; deployments and
+    re-requested check suites → `actions`; ProjectV2 mutations, stars and follows → `account`;
+    `changeUserStatus` → `user`; organisation settings mutations → `org`; the rest of repository
+    content → `write`). Every `ID` argument (inside `input` too) is resolved and must belong to a
+    repository (which the call then touches), or be an owner, a ProjectV2 node (`account`) or an
+    organisation's ruleset (`org`); anything that resolves to neither is refused. URL arguments
+    (`subIssueUrl`, any `*Url` or `URI`) are refused except plain links (`homepageUrl`,
+    `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). ID arguments inside a `node(...)`
+    selection are refused; a mutation not in the table is refused.
+  * ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with
+    `ghscope.ParseNodes`) with the main token, cached for 10 minutes; it resolves every node type
+    the mutation table accepts (repository-scoped types by their repository, labels, milestones,
+    refs, checks, deployments and their statuses, releases and assets, review threads, discussion
+    comments, commits, trees, tags, workflow runs, linked branches, rulesets by their source,
+    projects by their owner's login, actors by login, teams by organisation). A field or mutation
+    the embedded schema does not know is refused (owner: acceptable); the schema is refreshed with
+    releases.
+* **Accepted residual.** What an own object returns as its own data is read in full, and some of
+  it can mention other repositories: titles and numbers of cross-referenced issues (identity
+  fields), REST timelines, sub-issue lists and parents of a granted repository's issues, issue
+  search results with `account` (REST returns their bodies), notifications and `/issues` with
+  `account`. Labels and milestones reached through a timeline event are taken to be the
+  repository's own.
 
 ### 3.4 Pushes and workflow files
 

@@ -47,17 +47,16 @@ func (c *call) git() (Need, error) {
 		n.Detail = PushDetail(c.r.Body)
 		return n, nil
 	case tail == "info/lfs/objects/batch" && m == http.MethodPost:
-		var body struct {
-			Operation string `json:"operation"`
-		}
-		if err := c.jsonBody(&body); err != nil {
+		body, err := c.strictObject(false)
+		if err != nil {
 			return Need{}, err
 		}
-		switch body.Operation {
+		op, _ := str(body, "operation")
+		switch op {
 		case "download":
-			return mk("info/lfs/objects/batch download", ghaccess.LevelRead, false), nil
+			return withBody(mk("info/lfs/objects/batch download", ghaccess.LevelRead, false), body)
 		case "upload":
-			return mk("info/lfs/objects/batch upload", ghaccess.LevelWrite, true), nil
+			return withBody(mk("info/lfs/objects/batch upload", ghaccess.LevelWrite, true), body)
 		}
 		return Need{}, badReq("LFS operation is download or upload")
 	case tail == "info/lfs/locks" || strings.HasPrefix(tail, "info/lfs/locks/"):

@@ -38,12 +38,13 @@ const GHProxyTimeout = 30 * time.Minute
 // ghState is the GitHub part of a Server.
 type ghState struct {
 	// base, when set (tests, interop builds), replaces https://{host} by base+"/"+host.
-	base   string
-	client *http.Client
-	mu     sync.Mutex
-	nodes  map[string]ghCached // "set|node id" → node
-	repos  map[string]ghCached // "set|repo id" → owner/name
-	rate   map[int64]*ghRate
+	base      string
+	client    *http.Client
+	mu        sync.Mutex
+	nodes     map[string]ghCached // "set|node id" → node
+	repos     map[string]ghCached // "set|repo id" → owner/name
+	rate      map[int64]*ghRate   // per host, per minute
+	grantRate map[string]*ghRate  // per grant, per hour
 }
 
 type ghCached struct {
@@ -82,7 +83,7 @@ func (s *Server) setupGitHub(o Options) {
 	c := *s.gh.client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.gh.client = &c
-	s.gh.nodes, s.gh.repos, s.gh.rate = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}
+	s.gh.nodes, s.gh.repos, s.gh.rate, s.gh.grantRate = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}, map[string]*ghRate{}
 }
 
 func (s *Server) ghURL(host, path, rawQuery string) string {
@@ -609,8 +610,8 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		ghFail(w, http.StatusForbidden, "no_grant", "the grant does not cover this call ("+need.Route+"); ask for a grant with "+missing, missing)
 		return
 	}
-	if !s.ghRateOK(h.ID, need.Write) {
-		ghFail(w, http.StatusTooManyRequests, "rate_limited", "too many GitHub calls a minute from this host", "")
+	if ok, why := s.ghRateOK(h.ID, g.Grant, need.Write); !ok {
+		ghFail(w, http.StatusTooManyRequests, "rate_limited", why, "")
 		return
 	}
 	item, err := s.store.Q().GitHubItem(ctx, set)
@@ -628,7 +629,13 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	if useWorkflow {
 		scopes = item.Workflow.Scopes
 	}
-	up, err := http.NewRequestWithContext(ctx, r.Method, s.ghURL(host, path, r.URL.RawQuery), body)
+	// A body the decision read is forwarded as the decision read it: the re-serialised JSON,
+	// never the caller's bytes (GitHub and Go could read those differently).
+	var upBody io.Reader = body
+	if need.Body != nil {
+		upBody = bytes.NewReader(need.Body)
+	}
+	up, err := http.NewRequestWithContext(ctx, r.Method, s.ghURL(host, path, r.URL.RawQuery), upBody)
 	if err != nil {
 		ghFail(w, http.StatusBadRequest, "bad_path", "invalid call", "")
 		return
@@ -638,6 +645,15 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values(k); len(v) > 0 {
 			up.Header[k] = slices.Clone(v)
 		}
+	}
+	if need.Body != nil {
+		up.ContentLength = int64(len(need.Body))
+		ct := "application/json"
+		if mt, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); strings.EqualFold(strings.TrimSpace(mt), "application/vnd.git-lfs+json") {
+			ct = "application/vnd.git-lfs+json" // the LFS batch keeps its own JSON media type
+		}
+		up.Header.Set("Content-Type", ct)
+		up.Header.Del("Content-Encoding")
 	}
 	if up.Header.Get("User-Agent") == "" {
 		up.Header.Set("User-Agent", "aqmas")
@@ -688,7 +704,9 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) ghRateOK(host int64, write bool) bool {
+// ghRateOK counts a call against the host's per-minute limits and the grant's hourly one,
+// so that no host, and no single grant, can spend the owner's own GitHub rate limit.
+func (s *Server) ghRateOK(host int64, grant string, write bool) (bool, string) {
 	s.gh.mu.Lock()
 	defer s.gh.mu.Unlock()
 	now := time.Now()
@@ -697,14 +715,53 @@ func (s *Server) ghRateOK(host int64, write bool) bool {
 		r = &ghRate{start: now}
 		s.gh.rate[host] = r
 	}
-	if r.calls >= ghaccess.MaxProxyPerMinute || write && r.writes >= ghaccess.MaxWritesPerMinute {
-		return false
+	g := s.gh.grantRate[grant]
+	if g == nil || now.Sub(g.start) >= time.Hour {
+		if len(s.gh.grantRate) >= ghCacheMax {
+			for k, v := range s.gh.grantRate {
+				if now.Sub(v.start) >= time.Hour {
+					delete(s.gh.grantRate, k)
+				}
+			}
+		}
+		g = &ghRate{start: now}
+		s.gh.grantRate[grant] = g
+	}
+	switch {
+	case r.calls >= ghaccess.MaxProxyPerMinute || write && r.writes >= ghaccess.MaxWritesPerMinute:
+		return false, "too many GitHub calls a minute from this host"
+	case g.calls >= ghaccess.MaxCallsPerGrantHour:
+		return false, fmt.Sprintf("this grant has made %d GitHub calls this hour (the owner's GitHub rate limit is shared); ask for a new grant later", g.calls)
 	}
 	r.calls++
+	g.calls++
 	if write {
 		r.writes++
 	}
-	return true
+	return true, ""
+}
+
+// ghCacheMax bounds each in-memory map (node and repository lookups, grant counters).
+const ghCacheMax = 10000
+
+// ghCachePut stores a lookup, evicting expired entries (and, if still full, half of the
+// rest) so that a host cannot grow the broker's memory with distinct IDs. Caller holds mu.
+func ghCachePut(m map[string]ghCached, key string, v ghCached) {
+	if len(m) >= ghCacheMax {
+		now := time.Now()
+		for k, x := range m {
+			if now.Sub(x.at) >= ghCacheTTL {
+				delete(m, k)
+			}
+		}
+		for k := range m {
+			if len(m) < ghCacheMax/2 {
+				break
+			}
+			delete(m, k)
+		}
+	}
+	m[key] = v
 }
 
 // ghScopeImplied lists what a classic scope implies (GitHub's scope hierarchy).
@@ -887,7 +944,7 @@ func (r ghResolver) Nodes(ctx context.Context, idsIn []string) (map[string]ghsco
 			continue
 		}
 		out[id] = node
-		r.s.gh.nodes[r.set+"|"+id] = ghCached{node: node, at: now}
+		ghCachePut(r.s.gh.nodes, r.set+"|"+id, ghCached{node: node, at: now})
 	}
 	return out, nil
 }
@@ -911,7 +968,7 @@ func (r ghResolver) RepoByID(ctx context.Context, id int64) (string, error) {
 		return "", &ghscope.Refusal{Status: http.StatusForbidden, Code: "refused", Message: "the repository ID could not be resolved"}
 	}
 	r.s.gh.mu.Lock()
-	r.s.gh.repos[key] = ghCached{node: ghscope.Node{Type: "Repository", Repository: name}, at: time.Now()}
+	ghCachePut(r.s.gh.repos, key, ghCached{node: ghscope.Node{Type: "Repository", Repository: name}, at: time.Now()})
 	r.s.gh.mu.Unlock()
 	return name, nil
 }

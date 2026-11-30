@@ -36,13 +36,22 @@ github_scenario() {
   timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS https://api.github.com/repos/acme/web </dev/null >"$w/curl.out" 2>"$w/curl.err" || { cat "$w/curl.err"; fail 'curl through aqmas gh'; }
   grep -q '"acme/web"\|"full_name"' "$w/curl.out" || fail "curl answer: $(cat "$w/curl.out")"
   if command -v gh >/dev/null; then
-    timeout 60 "$AQMAS" gh --repo acme/web --access write -- gh api repos/acme/web </dev/null >"$w/gh.out" 2>"$w/gh.err" || { cat "$w/gh.err"; fail 'gh api through aqmas gh'; }
+    local -a ghx=(timeout 60 "$AQMAS" gh --repo acme/web --access write --)
+    "${ghx[@]}" gh api repos/acme/web </dev/null >"$w/gh.out" 2>"$w/gh.err" || { cat "$w/gh.err"; fail 'gh api through aqmas gh'; }
     grep -q 'full_name' "$w/gh.out" || fail "gh api answer: $(cat "$w/gh.out")"
+    # gh's own flows: GraphQL with label, milestone and ref node IDs that must resolve to acme/web.
+    "${ghx[@]}" gh issue create -R acme/web --title t --body b --label bug </dev/null >"$w/gh-issue.out" 2>"$w/gh-issue.err" || { cat "$w/gh-issue.err"; fail 'gh issue create --label through aqmas gh'; }
+    "${ghx[@]}" gh pr create -R acme/web --head fix-42 --base main --title t --body b --milestone v1 </dev/null >"$w/gh-pr.out" 2>"$w/gh-pr.err" || { cat "$w/gh-pr.err"; fail 'gh pr create --milestone through aqmas gh'; }
+    "${ghx[@]}" gh api graphql -f query='mutation($id:ID!){deleteRef(input:{refId:$id}){clientMutationId}}' -f id=REF_fix42 </dev/null >"$w/gh-delref.out" 2>"$w/gh-delref.err" || { cat "$w/gh-delref.err"; fail 'deleteRef through aqmas gh'; }
+    curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web" | bun -e 'const m=await Bun.stdin.json(); const i=m.issues.find(x=>x.title==="t"), p=m.pulls.find(x=>x.title==="t");
+      if(!i||JSON.stringify(i.labelIds)!==JSON.stringify(["LA_bug"])||!p||p.headRefName!=="fix-42"||p.milestoneId!=="MI_v1"||!m.deleted_refs.includes("REF_fix42"))process.exit(1)' || fail "gh flows did not reach the fake as expected: $(curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web")"
+    # A node of another repository is not attributed to acme/web: refused before GitHub.
+    if "${ghx[@]}" gh api graphql -f query='mutation($id:ID!){deleteRef(input:{refId:$id}){clientMutationId}}' -f id=R_102 </dev/null >/dev/null 2>"$w/gh-foreign.err"; then fail 'a mutation on another repository was forwarded'; fi
   fi
   # Outside the grant: refused by aqmas, and the CLI says which grant would allow it.
   if timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS https://api.github.com/repos/acme/docs </dev/null >/dev/null 2>"$w/docs.err"; then fail 'a repository outside the grant was reachable'; fi
   grep -q -- '--repo acme/docs' "$w/docs.err" || fail "the refusal does not name the flags: $(cat "$w/docs.err")"
-  ok 'curl and gh reach the API through the proxy; a call outside the grant is refused with the flags that would allow it'
+  ok 'curl and gh reach the API through the proxy (gh api, gh issue create --label, gh pr create --milestone, deleteRef); a call outside the grant is refused with the flags that would allow it'
 
   # Revoke: the next command asks again; the owner denies; exit 3.
   owner github-decide revoke >/dev/null 2>"$w/revoke.err" || { cat "$w/revoke.err"; fail 'revoking the GitHub grant'; }

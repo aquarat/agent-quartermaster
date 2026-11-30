@@ -2,7 +2,6 @@ package ghscope
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -49,13 +48,21 @@ func Peek(host, method, path, rawQuery string) int {
 		if method == http.MethodPost && len(low) == 1 && low[0] == "graphql" {
 			return PeekBytes
 		}
-		if method == http.MethodPost && (eq(low, "user", "repos") || len(low) == 3 && low[0] == "orgs" && low[2] == "repos") {
+		if method == http.MethodPost && (eq(low, "user", "repos") || eq(low, "user", "codespaces") || len(low) == 3 && low[0] == "orgs" && low[2] == "repos") {
 			return PeekBytes
 		}
-		if len(low) >= 3 && low[0] == "repos" {
-			rest := low[3:]
+		var rest []string
+		switch {
+		case len(low) >= 3 && low[0] == "repos":
+			rest = low[3:]
+		case len(low) >= 2 && low[0] == "repositories":
+			rest = low[2:]
+		default:
+			return 0
+		}
+		{
 			switch {
-			case method == http.MethodPost && len(rest) == 1 && rest[0] == "generate":
+			case method == http.MethodPost && len(rest) == 1 && (rest[0] == "generate" || rest[0] == "forks"):
 				return PeekBytes
 			case method == http.MethodPatch && len(rest) == 0:
 				return PeekBytes
@@ -95,6 +102,23 @@ func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
 	}
 	if msg := checkQuery(r.RawQuery); msg != "" {
 		return Need{}, badPath(msg)
+	}
+	// One value per parameter: GitHub and Go's url package may not agree on which of two wins,
+	// or on what a "key[]" array means.
+	q, qerr := url.ParseQuery(r.RawQuery)
+	if qerr != nil {
+		return Need{}, badPath("invalid query")
+	}
+	for k, v := range q {
+		if len(v) > 1 || strings.ContainsAny(k, "[]") {
+			return Need{}, badPath("a query parameter may appear once, without [] (" + k + ")")
+		}
+	}
+	// A body the decision reads must be the bytes the decision read: no content coding.
+	if n := Peek(r.Host, r.Method, r.Path, r.RawQuery); n > 0 && !strings.HasSuffix(r.Path, "/git-receive-pack") {
+		if ce := strings.TrimSpace(r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+			return Need{}, badReq("a compressed body cannot be checked by the proxy; send it uncompressed")
+		}
 	}
 	c := &call{ctx: ctx, r: r, res: res, segs: segs, low: lowered(segs), login: strings.ToLower(r.Login)}
 	var n Need
@@ -253,18 +277,4 @@ func repoName(owner, name string) (string, error) {
 		return "", badPath("not a repository name: " + owner + "/" + name)
 	}
 	return n, nil
-}
-
-// jsonBody decodes the peeked body, which must be complete.
-func (c *call) jsonBody(v any) error {
-	if !c.r.Complete {
-		return refuse(http.StatusRequestEntityTooLarge, "bad_request", "body too large for the proxy to check")
-	}
-	if len(c.r.Body) == 0 {
-		return badReq("JSON body required")
-	}
-	if err := json.Unmarshal(c.r.Body, v); err != nil {
-		return badReq("invalid JSON body")
-	}
-	return nil
 }

@@ -96,17 +96,9 @@ func TestAPI(t *testing.T) {
 	if res, body := do(t, "GET", api+"/repositories/42", mainTok, nil); res.StatusCode != 200 || body["full_name"] != "acme/site" {
 		t.Fatalf("by id: %d %v", res.StatusCode, body)
 	}
-	f.AddNode("I_1", Node{Type: "Issue", Repository: "acme/site"})
-	f.AddNode("U_1", Node{Type: "User", Login: "alice"})
-	_, body = do(t, "POST", api+"/graphql", mainTok, map[string]any{"query": "query AqmasNodes($ids: [ID!]!) { nodes(ids: $ids) { id } }", "variables": map[string]any{"ids": []string{"I_1", "U_1", "X"}}})
-	nodes := body["data"].(map[string]any)["nodes"].([]any)
-	if len(nodes) != 3 || nodes[0].(map[string]any)["repository"].(map[string]any)["nameWithOwner"] != "acme/site" || nodes[1].(map[string]any)["login"] != "alice" || nodes[2] != nil {
-		t.Fatalf("nodes: %v", nodes)
-	}
-	f.SetGraphQL("RepositoryInfo", json.RawMessage(`{"repository":{"name":"site"}}`))
-	_, body = do(t, "POST", api+"/graphql", mainTok, map[string]any{"query": "query RepositoryInfo { repository(owner:\"acme\",name:\"site\") { name } }"})
-	if body["data"].(map[string]any)["repository"].(map[string]any)["name"] != "site" {
-		t.Fatalf("canned: %v", body)
+	_, body = do(t, "POST", api+"/graphql", mainTok, map[string]any{"query": "query RepositoryInfo { repository(owner:\"acme\",name:\"site\") { name nameWithOwner } }"})
+	if body["data"].(map[string]any)["repository"].(map[string]any)["nameWithOwner"] != "acme/site" {
+		t.Fatalf("repository: %v", body)
 	}
 	calls := f.Calls()
 	if len(calls) == 0 || calls[0].Token != "main" || calls[1].Token != "invalid" {

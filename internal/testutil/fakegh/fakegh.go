@@ -70,24 +70,27 @@ type repo struct {
 	ID       int64
 	Owner    string // as created
 	Name     string
-	issues   []map[string]any
-	pulls    []map[string]any
 	files    map[string]string
 	releases int
 }
 
 // Fake is the fake GitHub. Use it as an http.Handler.
 type Fake struct {
-	o        Options
-	mu       sync.Mutex
-	calls    []Call
-	repos    map[string]*repo // lower owner/name
-	renamed  map[string]int64 // old lower owner/name -> id
-	nodes    map[string]Node
-	graphql  map[string]json.RawMessage
-	lfs      map[string][]byte
-	backend  string
-	hookPath string
+	o       Options
+	mu      sync.Mutex
+	calls   []Call
+	repos   map[string]*repo // lower owner/name
+	renamed map[string]int64 // old lower owner/name -> id
+	// The node table: only these IDs resolve, as on GitHub. nodeData holds a node's fields.
+	nodes      map[string]Node
+	nodeData   map[string]map[string]any
+	labels     map[string][]map[string]any // by lower owner/name
+	milestones map[string][]map[string]any
+	issues     map[string][]map[string]any
+	pulls      map[string][]map[string]any
+	deleted    []string
+	lfs        map[string][]byte
+	backend    string
 }
 
 // New makes a Fake.
@@ -95,7 +98,9 @@ func New(o Options) (*Fake, error) {
 	if len(o.Tokens) == 0 {
 		return nil, errors.New("fakegh: at least one token")
 	}
-	f := &Fake{o: o, repos: map[string]*repo{}, renamed: map[string]int64{}, nodes: map[string]Node{}, graphql: map[string]json.RawMessage{}, lfs: map[string][]byte{}}
+	f := &Fake{o: o, repos: map[string]*repo{}, renamed: map[string]int64{}, nodes: map[string]Node{}, nodeData: map[string]map[string]any{},
+		labels: map[string][]map[string]any{}, milestones: map[string][]map[string]any{}, issues: map[string][]map[string]any{},
+		pulls: map[string][]map[string]any{}, lfs: map[string][]byte{}}
 	if o.GitRoot != "" {
 		exe := o.GitExecPath
 		if exe == "" {
@@ -118,13 +123,6 @@ func (f *Fake) AddNode(id string, n Node) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nodes[id] = n
-}
-
-// SetGraphQL sets the canned "data" for an operation name ("" for anonymous operations).
-func (f *Fake) SetGraphQL(operation string, data json.RawMessage) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.graphql[operation] = data
 }
 
 // Calls returns the recorded calls.
@@ -258,6 +256,12 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(f.Calls())
+		return
+	}
+	if r.URL.Path == "/__fake/model" {
+		repo := r.URL.Query().Get("repo")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"issues": f.Issues(repo), "pulls": f.Pulls(repo), "deleted_refs": f.DeletedRefs()})
 		return
 	}
 	host, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")

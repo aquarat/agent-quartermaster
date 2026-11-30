@@ -17,8 +17,20 @@ import (
 
 // ghUpstream is a small stand-in for GitHub's three hosts, served under /{host}/...
 type ghUpstream struct {
-	mu    sync.Mutex
-	calls []string // "METHOD /host/path auth"
+	mu     sync.Mutex
+	calls  []string // "METHOD /host/path auth"
+	bodies []string // GraphQL bodies as they arrived
+}
+
+func (u *ghUpstream) sawBody(b string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, x := range u.bodies {
+		if x == b {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -55,7 +67,10 @@ func (u *ghUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api.github.com/graphql" && r.Method == http.MethodPost:
 		// A peeked body (GraphQL) must reach GitHub whole.
 		b, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(b), "rateLimit") || int64(len(b)) != r.ContentLength {
+		u.mu.Lock()
+		u.bodies = append(u.bodies, string(b))
+		u.mu.Unlock()
+		if !strings.Contains(string(b), "rateLimit") || int64(len(b)) != r.ContentLength || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "body lost", http.StatusBadRequest)
 			return
 		}
@@ -214,9 +229,28 @@ func TestGitHubProxy(t *testing.T) {
 	if !v.audited("github_write", "acme/web") {
 		t.Fatal("the write was not audited")
 	}
-	resp, body = v.ghCall(v.agent, grant, "POST", "api.github.com", "/graphql", `{"query":"query { rateLimit { remaining } }"}`)
+	// The body is forwarded as it was judged: re-serialised, never the caller's bytes.
+	resp, body = v.ghCall(v.agent, grant, "POST", "api.github.com", "/graphql", "{ \"query\" : \"query { rateLimit { remaining } }\" }")
 	if resp.StatusCode != 200 || !strings.Contains(body, "4999") {
 		t.Fatalf("a GraphQL call (peeked body) through the proxy: %d %s", resp.StatusCode, body)
+	}
+	if !up.sawBody(`{"query":"query { rateLimit { remaining } }"}`) {
+		t.Fatal("the proxy forwarded the caller's bytes instead of the checked JSON")
+	}
+	// Decoys GitHub would read differently: another case, a duplicate key, a query string.
+	for _, decoy := range []struct{ path, body string }{
+		{"/graphql", `{"query":"query { rateLimit { remaining } }","Query":"mutation { deleteRepository }"}`},
+		{"/graphql", `{"query":"query { rateLimit { remaining } }","query":"query { viewer { repositories { nodes { name } } } }"}`},
+		{"/graphql", `{"query":"query { rateLimit { remaining } }","variables":{"a":1,"a":2}}`},
+		{"/graphql?query=mutation", `{"query":"query { rateLimit { remaining } }"}`},
+	} {
+		if resp, b := v.ghCall(v.agent, grant, "POST", "api.github.com", decoy.path, decoy.body); resp.StatusCode != 400 {
+			t.Fatalf("decoy %s %s: %d %s", decoy.path, decoy.body, resp.StatusCode, b)
+		}
+	}
+	// A repeated query parameter is refused where a decision reads the query.
+	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=repo:acme/web&q=repo:acme/docs", ""); resp.StatusCode != 400 {
+		t.Fatalf("a repeated query parameter: %d", resp.StatusCode)
 	}
 	// Another repository, and a capability the grant lacks: no_grant with the flags that would do.
 	resp, _ = v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/docs", "")

@@ -19,13 +19,13 @@ export interface Capability {
 
 /** The catalogue, in the order cards list them (internal/ghaccess.Capabilities). */
 export const CAPABILITIES: readonly Capability[] = [
-  { name: "account", title: "account-wide reads: your repository and organisation lists, notifications, stars, search across GitHub", high_risk: false },
+  { name: "account", title: "account-wide lists: your repositories and organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", high_risk: false },
   { name: "gists", title: "your gists: read, create, edit, delete", high_risk: false },
   { name: "forks", title: "fork the granted repositories into your account or an organisation", high_risk: false },
   { name: "approve", title: "approve pull requests as you", high_risk: true },
   { name: "actions", title: "run, re-run and cancel workflows; delete runs, logs, artifacts and caches", high_risk: true },
   { name: "workflows", title: "change workflow files under .github/workflows", high_risk: true },
-  { name: "secrets", title: "read and change Actions, Dependabot, Codespaces and environment secrets and variables", high_risk: true },
+  { name: "secrets", title: "read and change Actions, Dependabot, Codespaces and environment secrets and variables; create Codespaces (they receive Codespaces secrets)", high_risk: true },
   { name: "admin", title: "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys, collaborators, environments, Pages, runners", high_risk: true },
   { name: "delete", title: "delete, transfer or rename repositories", high_risk: true },
   { name: "create", title: "create repositories (named in the grant)", high_risk: true },

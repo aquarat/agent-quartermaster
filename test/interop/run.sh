@@ -102,7 +102,8 @@ printf 'ghp_interopmain%s' "$(openssl rand -hex 12)" >"$GH_MAIN_FILE"
 printf 'ghp_interopwf%s' "$(openssl rand -hex 12)" >"$GH_WF_FILE"
 chmod 600 "$GH_MAIN_FILE" "$GH_WF_FILE"
 bun -e 'const [m,w]=[await Bun.file(process.argv[1]).text(),await Bun.file(process.argv[2]).text()]; console.log(JSON.stringify([{token:m,label:"main",login:"Octo-Owner",user_id:583231,scopes:["repo","read:org"]},{token:w,label:"workflow",login:"Octo-Owner",user_id:583231,scopes:["repo","read:org","workflow"]}]))' "$GH_MAIN_FILE" "$GH_WF_FILE" >"$T/gh-tokens.json"
-"$T/fakegh" -listen 127.0.0.1:0 -git-root "$GH_GIT" -tokens "$T/gh-tokens.json" -repo acme/web=101 -repo acme/docs=102 >"$T/fakegh.log" 2>&1 &
+"$T/fakegh" -listen 127.0.0.1:0 -git-root "$GH_GIT" -tokens "$T/gh-tokens.json" -repo acme/web=101 -repo acme/docs=102 \
+	-label acme/web=bug:LA_bug -milestone acme/web=v1:MI_v1 -ref acme/web=refs/heads/fix-42:REF_fix42 >"$T/fakegh.log" 2>&1 &
 GH_PID=$!
 for _ in $(seq 100); do grep -q '^fakegh: listening on ' "$T/fakegh.log" && break; sleep 0.1; done
 export AQMASD_GITHUB_TEST_BASE=$(sed -n 's/^fakegh: listening on //p' "$T/fakegh.log")
