@@ -107,15 +107,42 @@ describe("App in a DOM", () => {
     expect(f.log.length).toBe(fetches);
     expect([...dlg.querySelectorAll("button")].some((b) => b.textContent === "Cancel")).toBe(false);
 
-    await until(() => !!dlg.querySelector("h2.ok"));
-    expect(dlg.querySelector("h2.ok")!.textContent).toBe("Approved");
+    // No acknowledgement to tap: the sheet closes by itself and the result is announced in the
+    // page's live region.
+    await until(() => !dlg.open);
+    const notice = root.querySelector<HTMLElement>("#notice")!;
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.getAttribute("aria-live")).toBe("polite");
+    expect(notice.querySelector(".notice-word.ok")!.textContent).toBe("Approved:");
+    expect(notice.textContent).toContain("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
+    expect(notice.textContent).toContain("web-1 can now use alice@db-1");
+    expect([...notice.querySelectorAll("button")].length).toBe(0); // nothing to click
+    expect([...dlg.querySelectorAll("button")].some((b) => b.textContent === "Done")).toBe(false);
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ ttl_seconds: 900, target: "db-1" });
+  });
+
+  test("after a decision, focus stays near the decided card, not on <body>", async () => {
+    const doc = win.document as unknown as Document;
+    const card = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0ROOT00000002"]')!;
+    const deny = card.querySelector<HTMLButtonElement>("button.deny")!;
+    deny.focus(); // as a keyboard user who tabbed to it
+    deny.click();
+    const dlg = doc.querySelector("dialog")!;
+    await until(() => !!dlg.querySelector("button.confirm"));
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => !dlg.open);
+    expect(root.querySelector("#notice .notice-word.neg")!.textContent).toBe("Denied:");
+    // The card leaves the list once the page has refreshed; focus goes to the list's heading.
+    await until(() => !root.querySelector('[data-id="01JDEMO0SSH0ROOT00000002"]'));
+    const at = doc.activeElement as HTMLElement | null;
+    expect(at).not.toBe(doc.body);
+    expect(at?.id).toBe("sec-pending-h");
   });
 
   test("no auto-approval choice for a high-risk request", async () => {
     const doc = win.document as unknown as Document;
     doc.querySelector("dialog")?.close();
-    const card = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0ROOT00000002"]')!;
+    const card = root.querySelector<HTMLElement>(`[data-id="${unbound.id}"]`)!;
     card.querySelector<HTMLButtonElement>("button.approve")!.click();
     const dlg = doc.querySelector("dialog")!;
     await until(() => !!dlg.querySelector('input[name="ttl"]'));
@@ -152,6 +179,32 @@ describe("App in a DOM", () => {
     await until(() => !!dlg.querySelector("button.confirm"));
     expect(dlg.querySelector(".headline")!.textContent).toMatch(/^Rename the passkey YubiKey on keyring \(id [0-9A-F]{6}\) to Desk key\.$/);
     dlg.close();
+  });
+
+  test("adding a passkey: after the new passkey is created the sheet closes by itself", async () => {
+    const doc = win.document as unknown as Document;
+    const add = [...root.querySelectorAll<HTMLButtonElement>("#sec-passkeys button")].find((b) => b.textContent === "Add a passkey")!;
+    add.focus();
+    add.click();
+    const dlg = doc.querySelector("dialog")!;
+    await until(() => !!dlg.querySelector("input#pk-new-name"));
+    dlg.querySelector<HTMLInputElement>("input#pk-new-name")!.value = "Spare key";
+    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    // Creating the passkey is its own tap (the browser needs a gesture for it), not a notice.
+    await until(() => [...dlg.querySelectorAll("button")].some((b) => b.textContent === "Create the new passkey"));
+    const creates = auth.creates.length;
+    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Create the new passkey")!.click();
+    expect(auth.creates.length).toBe(creates + 1);
+    await until(() => !dlg.open);
+    const notice = root.querySelector<HTMLElement>("#notice")!;
+    expect(notice.querySelector(".notice-word.ok")!.textContent).toBe("Passkey added.");
+    expect(notice.textContent).toContain("Spare key");
+    expect(notice.querySelector("button")).toBeNull();
+    // Back where the owner started (the list was redrawn with the new passkey, so the button
+    // is a new one with the same label).
+    await until(() => (doc.activeElement as HTMLElement | null)?.textContent === "Add a passkey" && doc.activeElement!.isConnected);
   });
 
   test("activity: day groups, kinds as text + icon, filters, untrusted detail as text", async () => {

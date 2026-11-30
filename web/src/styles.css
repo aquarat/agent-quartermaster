@@ -923,6 +923,49 @@ input.text {
   }
 }
 
+/* ---- result notice ----
+   What a confirmed action did, after the sheet closed by itself: no click needed. The region
+   is always in the page (an empty live region takes no room) so it is announced. */
+
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(36rem, calc(100% - 32px));
+  z-index: 20;
+  pointer-events: none;
+}
+.notice-body {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-ctl);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--approve);
+  box-shadow: 0 12px 32px rgb(5 10 15 / 0.25);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.notice-body.warn {
+  border-left-color: var(--high);
+  font-weight: normal;
+}
+.notice-body p {
+  margin: 0;
+}
+.notice-body .btn.small {
+  justify-self: start;
+}
+.notice-word.ok {
+  color: var(--approve);
+}
+.notice-word.neg {
+  color: var(--deny);
+}
+
 /* ---- sheet ---- */
 
 dialog.sheet {

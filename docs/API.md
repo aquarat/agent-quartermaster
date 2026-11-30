@@ -545,7 +545,10 @@ catalogue again, proposes the `org_host:admit` plan for the new host row and sho
 confirmation (host, class, certificate fingerprint, organisation, the services it may then
 ask for and what is granted without asking, all read from the text to be signed). Both need
 an individual passkey confirmation: neither enrolment nor admission is eligible for an
-approval window. If the admission fails or is cancelled, the enrolment stays approved; the
+approval window. When the admission goes through, the sheet closes by itself and the page's
+notice says the host has joined and is admitted (there is no result screen to dismiss, see
+`docs/decisions/261130-233338-01-no-confirm-modal.md`). If the admission fails or is
+cancelled, the enrolment stays approved; the
 sheet says "Joined, but not admitted" with the reason and "Try the admission again", and
 Hosts marks the host "Not admitted" with Admit next to each organisation. Until it is
 admitted the host's CLI is told `not_admitted` (above).

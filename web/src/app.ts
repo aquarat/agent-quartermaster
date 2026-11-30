@@ -92,6 +92,45 @@ const POLL_MS = 5000;
 const LOGIN_REFRESH_MS = 45_000;
 /** Lists don't re-render for this long after a touch, so cards don't move under a finger. */
 const TOUCH_SETTLE_MS = 1500;
+/** How long the result of a confirmed action stays in the notice before it goes by itself. */
+const NOTICE_MS = 8000;
+
+/** What had focus, remembered so focus can land somewhere sensible when that element is
+ * redrawn or removed (a decided card leaves its list). */
+type FocusMark = { el: HTMLElement; card?: string; label: string; section?: string };
+
+function focusMark(el: Element | null): FocusMark | null {
+  if (!el || !(el instanceof HTMLElement) || el === document.body) return null;
+  return { el, card: el.closest<HTMLElement>("[data-id]")?.dataset["id"], label: el.textContent ?? "", section: el.closest("section.section")?.id || undefined };
+}
+
+function usable(el: HTMLElement | null | undefined): el is HTMLElement {
+  return !!el && el.isConnected && !el.closest("dialog:not([open]), [hidden]") && !(el as HTMLButtonElement).disabled;
+}
+
+function focusOn(el: HTMLElement): void {
+  if (!el.matches("button, a[href], input, select, textarea, [tabindex]")) el.setAttribute("tabindex", "-1");
+  el.focus();
+}
+
+/** Focus after a redraw or a closed sheet, never <body>: the same element if it is still
+ * there, else the same button in the redrawn card, else that card, else the heading of the
+ * section it was in, else the page's main region. */
+function refocus(root: ParentNode, m: FocusMark): void {
+  if (usable(m.el)) return m.el.focus();
+  const card = m.card ? root.querySelector<HTMLElement>(`[data-id="${CSS.escape(m.card)}"]`) : null;
+  if (card && usable(card)) {
+    const same = m.label ? [...card.querySelectorAll<HTMLElement>("button, a[href]")].find((c) => c.textContent === m.label && usable(c)) : undefined;
+    return focusOn(same ?? card);
+  }
+  const sec = m.section ? root.querySelector<HTMLElement>(`#${CSS.escape(m.section)}`) : null;
+  // Not on a card (e.g. "Add a passkey" under the list): the same button in that section.
+  const same = !m.card && sec && m.label ? [...sec.querySelectorAll<HTMLElement>("button, a[href]")].find((c) => c.textContent === m.label && usable(c)) : undefined;
+  if (same) return same.focus();
+  const heading = sec?.querySelector<HTMLElement>("h2");
+  const to = usable(heading) ? heading : root.querySelector<HTMLElement>("main");
+  if (to) focusOn(to);
+}
 
 /** Short reference shown on cards; the CLI prints the same so the owner can match them. */
 export function refCode(id: string): string {
@@ -164,6 +203,11 @@ export class App {
   private login: PreparedLogin | null = null;
   private loginTimer: number | undefined;
   private sheet: Sheet;
+  /** The result of a confirmed action (docs/decisions/261130-233338-01-no-confirm-modal.md):
+   * announced politely, never needs a click. The region stays in the page while empty so
+   * screen readers announce what is put in it. */
+  private notice = h("div", { class: "notice", id: "notice", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  private noticeTimer: number | undefined;
   private focusId: string | null = null;
   private pointerDown = false;
   private lastTouch = 0;
@@ -300,6 +344,30 @@ export class App {
     void this.refresh();
   }
 
+  /** Says what a confirmed action did, without asking for a click: an ordinary result goes by
+   * itself after a few seconds (the lists show it too); a warning stays until it is dismissed
+   * or replaced by the next result. */
+  notify(content: Child[], tone: "ok" | "warn" = "ok"): void {
+    window.clearTimeout(this.noticeTimer);
+    const persist = tone === "warn";
+    const dismiss = persist ? h("button", { class: "btn small", type: "button", on: { click: () => this.clearNotice() } }, "Dismiss") : null;
+    replace(this.notice, h("div", { class: `notice-body ${tone}`, "data-tone": tone }, content, dismiss));
+    if (!persist) this.noticeTimer = window.setTimeout(() => this.clearNotice(), NOTICE_MS);
+  }
+
+  private clearNotice(): void {
+    window.clearTimeout(this.noticeTimer);
+    const had = this.notice.contains(document.activeElement);
+    replace(this.notice);
+    const main = this.root.querySelector<HTMLElement>("main");
+    if (had && main) focusOn(main);
+  }
+
+  /** Focus for the sheet once it has closed, when what opened it is gone. */
+  refocus(m: FocusMark): void {
+    if (this.view === "main") refocus(this.root, m);
+  }
+
   /** Is this object still live on the server, as of the last poll? undefined = can't tell. */
   stillLive(t: ActionTarget): boolean | undefined {
     const s = this.state;
@@ -404,6 +472,7 @@ export class App {
   }
 
   private showSignin(message?: string, note?: string): void {
+    this.clearNotice();
     this.tab.end();
     this.setupPage?.stop();
     this.setupPage = undefined;
@@ -584,6 +653,7 @@ export class App {
       this.root,
       h("header", { class: "topbar" }, h("h1", { class: "brand" }, nav('aqmas','#/','Approvals')), navBar(), h("div", { class: "top-tools" }, this.search.button, this.tray.el, this.signOutButton(), h("p", { class: "status", id: "status" }))),
       main,
+      this.notice,
     );
     if(this.sealOnTop())this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));
     if(this.page!=='vault')this.vaultView?.clearSecrets();
@@ -1091,7 +1161,10 @@ export class App {
     sec.hidden = hidden;
     this.rendered.set(name, key);
     const list = $(".list", sec);
+    // A decided card leaves its list: focus that was in the list stays near it, not on <body>.
+    const had = list.contains(document.activeElement) ? focusMark(document.activeElement) : null;
     replace(list, build());
+    if (had && !list.contains(document.activeElement)) refocus(this.root, had);
     const countEl = sec.querySelector(".count");
     const n = count ?? (Array.isArray(data) ? data.length : 0);
     if (countEl) countEl.textContent = n > 0 ? String(n) : "";
@@ -1600,6 +1673,8 @@ class Sheet {
   /** Bumped whenever a flow starts or the sheet closes; async results for an older flow are
    * dropped so they can never draw over (or act in) a different flow. */
   private seq = 0;
+  /** What had focus when the sheet opened: focus goes back there (or near it) on close. */
+  private from: FocusMark | null = null;
 
   constructor(private app: App) {
     this.body = h("div", { class: "sheet-body" });
@@ -1615,6 +1690,12 @@ class Sheet {
       this.target = null;
       this.retry = null;
       this.admitAfter = this.chain = null;
+      // The browser returns focus to the opener; when that button was redrawn or its card
+      // decided meanwhile, focus would fall to <body>.
+      const from = this.from;
+      this.from = null;
+      const at = document.activeElement;
+      if (from && (!at || at === document.body || this.dlg.contains(at))) this.app.refocus(from);
     });
     document.body.appendChild(this.dlg);
   }
@@ -1638,6 +1719,7 @@ class Sheet {
     this.admitAfter = null;
     if (!chained) this.chain = null;
     if (!this.dlg.open) {
+      this.from = focusMark(document.activeElement);
       this.render();
       this.dlg.showModal();
     }
@@ -2117,14 +2199,12 @@ class Sheet {
           if (!this.current(seq)) return;
           this.step = "done";
           const pk = (res && typeof res === "object" ? (res as RegisterResult).passkey : undefined) ?? undefined;
-          this.render(
-            h("h2", { id: "sheet-title", class: "ok" }, "Passkey added"),
-            pk && typeof pk.nickname === "string"
-              ? h("p", null, "It's called ", h("bdi", { class: "val" }, vt(pk.nickname)), " (", vt(pk.authenticator || "Unknown authenticator"), "). You can rename it in the Passkeys list.")
-              : null,
-            h("p", null, "You can now sign in and approve with it."),
-            h("div", { class: "actions" }, h("button", { class: "btn", type: "button", "data-autofocus": "", on: { click: () => this.close() } }, "Done")),
-          );
+          // No "Done" to tap: the sheet closes, the Passkeys list shows the new one, and the
+          // notice says so.
+          this.app.notify([
+            h("p", null, h("strong", { class: "notice-word ok" }, "Passkey added."), " ", pk && typeof pk.nickname === "string" ? ["It's called ", h("bdi", { class: "val" }, vt(pk.nickname)), " (", vt(pk.authenticator || "Unknown authenticator"), "). "] : null, "You can now sign in and approve with it."),
+          ]);
+          this.close();
         },
         (e) => {
           if (this.current(seq)) this.showError(e);
@@ -2138,6 +2218,10 @@ class Sheet {
     );
   }
 
+  /** The action went through: the sheet closes by itself and the page-level notice says what
+   * happened (the lists update too). No acknowledgement to tap (decision
+   * 261130-233338-01-no-confirm-modal). Only the admission that follows an enrolment approval
+   * stays in the sheet, because it is a second confirmation, not a result. */
   private showDone(p: PreparedAction, res: unknown): void {
     this.step = "done";
     const c = p.canonical;
@@ -2145,14 +2229,12 @@ class Sheet {
     const expected: Record<string, string> = { approve: "approved", deny: "denied" };
     const want = c.object === "request" || c.object === "enrollment" ? expected[c.action] : undefined;
     const status = typeof r.status === "string" ? r.status : undefined;
-    const done = h("button", { class: "btn big", type: "button", "data-autofocus": "", on: { click: () => this.close() } }, "Done");
+    const headline = h("span", { class: "notice-headline" }, renderParts(p.description.headlineParts));
 
     if (want && status && status !== want) {
-      this.render(
-        h("h2", { id: "sheet-title", class: "neg" }, "Check this"),
-        h("p", null, `aqmas accepted your passkey but reports the ${c.object} as "${vt(status)}", not "${want}".`),
-        h("div", { class: "actions" }, done),
-      );
+      // Unexpected: kept on screen (not timed out) until dismissed or replaced.
+      this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Check this:"), " ", `aqmas accepted your passkey but reports the ${c.object} as "${vt(status)}", not "${want}".`), h("p", null, headline)], "warn");
+      this.close();
       return;
     }
     if (c.object === "enrollment" && c.action === "approve" && this.admitAfter) {
@@ -2192,10 +2274,10 @@ class Sheet {
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {
+      // Something is still missing: this one stays until dismissed, with the way to Hosts.
       const hosts = nav("Open Hosts", "#/hosts", "Hosts");
-      hosts.className = "btn approve";
-      hosts.addEventListener("click", () => this.close());
-      lines.push(h("p", { class: "warn not-admitted-note" }, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined but is not admitted to an organisation, so it can ask for nothing yet. Admit it under Hosts, where it is marked “Not admitted”."), h("p", null, hosts));
+      hosts.className = "btn small";
+      lines.push(h("p", { class: "warn not-admitted-note" }, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined but is not admitted to an organisation, so it can ask for nothing yet. Admit it under Hosts, where it is marked “Not admitted”. ", hosts));
     }
     else if (c.object === "enrollment" && c.action === "approve") lines.push(h("span", null, h("bdi", null, vt(c.requesting_host ?? "The host")), " can now ask for access."));
     else if (c.object === "org_host" && c.action === "admit" && this.chain)
@@ -2215,12 +2297,18 @@ class Sheet {
         ),
       );
     }
-    this.render(
-      h("h2", { id: "sheet-title", class: c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace" ? "ok" : "neg" }, words[c.action] ?? "Done"),
-      h("p", { class: "headline" }, renderParts(p.description.headlineParts)),
-      lines.map((l) => (l instanceof HTMLElement && l.tagName === "P" ? l : h("p", null, l))),
-      h("div", { class: "actions" }, done),
+    const positive = c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace";
+    // A result that carries a warning (buckets left open, an alert not delivered, a host that
+    // joined but is not admitted) stays until dismissed instead of going by itself.
+    const tone = lines.some((l) => l instanceof HTMLElement && (l.matches(".warn, .breakglass") || !!l.querySelector(".warn, .breakglass"))) ? "warn" : "ok";
+    this.app.notify(
+      [
+        h("p", null, h("strong", { class: `notice-word ${positive ? "ok" : "neg"}` }, `${words[c.action] ?? "Done"}:`), " ", headline),
+        lines.map((l) => (l instanceof HTMLElement && l.tagName === "P" ? l : h("p", null, l))),
+      ],
+      tone,
     );
+    this.close();
   }
 
   private showError(e: unknown): void {

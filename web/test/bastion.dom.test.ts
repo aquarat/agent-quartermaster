@@ -36,6 +36,7 @@ describe("bastion access in a DOM", () => {
   const bodies = (suffix: string) => f.log.filter((x) => x.url.endsWith(suffix)).map((x) => x.body as Record<string, unknown>);
   const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const notice = () => root.querySelector<HTMLElement>("#notice")!;
   /** Ask the app to poll now (it does when the tab becomes visible). */
   const poke = () => void doc.dispatchEvent(new win.Event("visibilitychange") as unknown as Event);
 
@@ -130,12 +131,16 @@ describe("bastion access in a DOM", () => {
     const gets = auth.gets.length;
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(gets + 1); // the prompt starts inside the tap
-    await until(() => !!dlg.querySelector("h2.ok"));
+    // The sheet closes by itself; the result is in the page's notice and, since buckets were
+    // left open, it stays until dismissed.
+    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", close_buckets: false, ttl_seconds: 1800 });
-    expect(dlg.textContent).toContain("left open");
-    expect(dlg.textContent).toContain("Alert sent.");
-    expect(dlg.textContent).toContain("cannot be recalled");
-    dlg.close();
+    expect(notice().textContent).toContain("left open");
+    expect(notice().textContent).toContain("Alert sent.");
+    expect(notice().textContent).toContain("cannot be recalled");
+    expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn");
+    button(notice(), "Dismiss").click();
+    expect(notice().textContent).toBe("");
   });
 
   test("while the root certificate is valid a red banner shows on every page", async () => {
@@ -158,10 +163,11 @@ describe("bastion access in a DOM", () => {
     button(dlg, "Continue").click();
     await until(() => !!dlg.querySelector("button.confirm"));
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !!dlg.querySelector("h2.ok"));
-    expect(dlg.textContent).toContain("1 bucket closed");
-    expect(dlg.querySelector(".breakglass")!.textContent).toContain("ALERT NOT DELIVERED");
-    dlg.close();
+    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    expect(notice().textContent).toContain("1 bucket closed");
+    expect(notice().querySelector(".breakglass")!.textContent).toContain("ALERT NOT DELIVERED");
+    expect(notice().querySelector(".breakglass")!.getAttribute("role")).toBe("alert");
+    expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn"); // stays
     m.store.bastion.alertOutcome = "sent";
   });
 
@@ -177,9 +183,11 @@ describe("bastion access in a DOM", () => {
     expect(dlg.querySelector(".headline")!.textContent).toContain("read-only inspect access");
     expect(bodies(`/requests/${inspectItem.id}/challenge`).at(-1)).toEqual({ action: "approve", ttl_seconds: 3600 });
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !!dlg.querySelector("h2.ok"));
+    await until(() => !dlg.open && notice().textContent!.includes("inspect certificate is on its way"));
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ level: "inspect", open_buckets: "[]", close_buckets: false });
-    dlg.close();
+    // An ordinary result replaces the warning before it and goes by itself.
+    expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("ok");
+    expect(notice().querySelector("button")).toBeNull();
   });
 
   test("a queued task: its card, approval through the setup flow naming the request, and dismiss", async () => {

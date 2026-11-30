@@ -28,3 +28,9 @@ those decisions in their "owner decisions" sections.
 - `261130-224004-01-fleet-root-timer-hardening.md`: a root-owned executable, children only by
   absolute path and never while dropped, certificate failures are failures, the pin is shown
   and confirmed, GitHub checked as root, regular files only.
+
+## Web UI
+
+- `261130-233338-01-no-confirm-modal.md`: after a confirmed action the decision sheet closes
+  by itself and the result is announced in a page notice (no "Done" to tap); warnings stay
+  until dismissed, errors stay in the sheet with their retry; focus never falls to `<body>`.

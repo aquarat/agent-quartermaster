@@ -75,9 +75,8 @@ describe("buckets in the UI", () => {
     const before = auth.gets.length;
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(before + 1); // inside the tap
-    await until(() => !!dlg.querySelector("h2.ok"));
+    await until(() => !dlg.open && !!root.querySelector("#notice .notice-word.ok"));
     expect(f.log.filter((x) => x.url.endsWith("/decide")).at(-1)!.body).toHaveProperty("open");
-    button(dlg, /^Done$|^Close$/)?.click();
   });
 
   test("Security → Buckets: scopes, holds, paused users with Reopen, Create, Rekey and Close all", async () => {
