@@ -302,7 +302,7 @@ export function helpPage(c: HelpConfig) {
     ),
     card(
       "Add, change and look at a credential",
-      p("Vault → Add item. Choose Secret (one value, such as an API key), Env set (several values a command gets as environment variables), Signing key or SSH key (a key pair whose public line you add to a forge or a server), then the organisation and service it belongs to and its name. A new organisation or service is created on the way: each is one passkey approval, and a new organisation also gets its own encryption key (three taps). The slug becomes part of the path hosts ask for and cannot be changed later."),
+      p("Vault → Add item. Choose Secret (one value, such as an API key), Env set (several values a command gets as environment variables), Signing key, SSH key (a key pair whose public line you add to a forge or a server) or GitHub (your GitHub account for aqmas gh, set up step by step: make the token on GitHub, check it, choose what hosts may ask for), then the organisation and service it belongs to and its name. A new organisation or service is created on the way: each is one passkey approval, and a new organisation also gets its own encryption key (three taps). The slug becomes part of the path hosts ask for and cannot be changed later."),
       p("Open an env set to add, replace or remove keys, or drop a .env file on it; “Review and save” shows exactly what changes before the tap. The form is write-only: stored values are never loaded into it. Reveal shows one value, or all of them, for 60 seconds after a passkey tap of its own, and each reveal is logged with the key names; Copy is next to a revealed value. An organisation can have Reveal turned off (the item's “More”)."),
       p("Delete is on the item's page: one passkey tap moves a secret, env set, signing key or SSH key to Vault → Deleted. From that tap agents cannot use it, and its grants, “don't ask again” rules and waiting requests end. For 7 days you can restore it there (as it was, without those grants and rules) or purge it; after that aqmas destroys it for good. The path is free for a new item at once. A backup of the store made before the purge still contains the sealed item. There is no rename or move: create a new item and delete the old one."),
     ),
@@ -323,6 +323,14 @@ export function helpPage(c: HelpConfig) {
       h("h3", null, "One secret"),
       command('aqmas run acme/infra/tailnet-api-key --why "list devices for the inventory report" -- ./inventory.sh'),
       p("When you approve such a request you can choose “don't ask again” for a while, up to the limit you set on the item (Vault → the item → More): the same machine then gets the same value again without a new tap."),
+      h("h3", null, "GitHub"),
+      command('aqmas gh --access write --why "push the fix for issue 42 and open the PR" -- sh -c \'git push -u origin fix-42 && gh pr create --fill\''),
+      p("git, gh and curl run through aqmas, which adds your GitHub token to each call a grant you approved allows; the token never reaches the machine. It needs a GitHub item: Vault → Add item → GitHub walks you through making the token on GitHub, checks it, and later reminds you to rotate it."),
+      (() => {
+        const a = h("a", { class: "btn small" }, "Set up GitHub…");
+        a.href = "#/vault/new-github";
+        return h("p", null, a);
+      })(),
       h("h3", null, "An SSH key for a forge or a server"),
       command('aqmas ssh-agent acme/forge/deploy-key --why "push the release branch" -- git push ssh://git@forge.example.com/acme/app.git release'),
       p("The command runs with an SSH agent that offers only that key; the private key stays in aqmas, which answers each login under one time-boxed grant you approve (--ttl, --count). It works with git, ssh, scp and rsync. Only when you turned “May be handed out” on for the key can a machine ask for the key file itself (aqmas ssh-key), on a red card: a key handed out cannot be recalled."),

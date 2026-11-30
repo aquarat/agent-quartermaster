@@ -305,6 +305,9 @@ export class MockVault {
 
   /** GitHub requests, live grants and rules (every status; `state` lists the live ones). */
   github: GHOwnerRequest[] = [];
+  /** "Check again" (POST /api/ui/github/recheck): `closed` answers 423 as a closed bucket
+   * does; `answer` overrides fields of the answer (GitHub refusing a token, scopes changed). */
+  ghRecheck: { closed?: boolean; answer?: Record<string, unknown> } = {};
 
   /** The mock's GitHub `GET /user`: a token is `gh?_` and eight or more word characters.
    * "other" in a token makes it another user's, "wf" gives the main token the workflow scope,
@@ -312,8 +315,10 @@ export class MockVault {
   ghUser(token: string, slot: "main" | "workflow"): { login: string; user_id: number; rec: GHTokenRecord } {
     if (!/^gh[pousr]_[A-Za-z0-9_]{8,}$/.test(token)) return this.deps.fail(400, "bad_request", `GitHub refused the ${slot} token (401 Bad credentials)`);
     const scopes = ["admin:gpg_key", "admin:org", "admin:public_key", "admin:repo_hook", "admin:ssh_signing_key", "codespace", "delete_repo", "gist", "notifications", "project", "read:org", "read:packages", "repo", "user"];
-    if (slot === "workflow" || token.includes("wf")) scopes.push("workflow");
-    const expires = token.includes("exp") ? new Date(Date.now() + 5 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z") : "";
+    // "noflow": a workflow token made without the workflow scope.
+    if ((slot === "workflow" && !token.includes("noflow")) || token.includes("wf")) scopes.push("workflow");
+    // "expd": expired yesterday (GitHub itself would answer 401; the page must refuse it too).
+    const expires = token.includes("expd") ? new Date(Date.now() - 86_400_000).toISOString().replace(/\.\d+Z$/, "Z") : token.includes("exp") ? new Date(Date.now() + 5 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z") : "";
     const other = token.includes("other");
     return { login: other ? "someone-else" : "octo-owner", user_id: other ? 700001 : 583231, rec: { digest: hex(sha256(token).subarray(0, 8)), expires_at: expires, scopes: sortedSet(scopes) } };
   }
@@ -327,13 +332,13 @@ export class MockVault {
     return { login: m.login, user_id: m.user_id, main: m.rec, workflow: w?.rec ?? { ...NO_TOKEN, scopes: [] }, warnings };
   }
   /** A GitHub item as the broker lists it (the mock keeps no token). */
-  addGithubItem(path: string, title: string, opts: { workflow?: boolean; bounds?: Partial<Bounds>; login?: string } = {}): VaultSet {
+  addGithubItem(path: string, title: string, opts: { workflow?: boolean; bounds?: Partial<Bounds>; login?: string; expiresAt?: string } = {}): VaultSet {
     const [o, v, slug] = path.split("/") as [string, string, string];
     const org = this.orgs.find((x) => x.slug === o)!;
     let svc = this.services.find((x) => x.org_id === org.id && x.slug === v);
     if (!svc) this.services.push((svc = { id: id32(o + "/" + v), org_id: org.id, slug: v, title: v === "github" ? "GitHub" : v }));
     const word = slug.replace(/[^A-Za-z0-9]/g, "_");
-    const main = this.ghUser("ghp_mockmaintoken" + word, "main").rec;
+    const main = { ...this.ghUser("ghp_mockmaintoken" + word, "main").rec, ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}) };
     const workflow = opts.workflow ? this.ghUser("ghp_mockworkflow" + word, "workflow").rec : { ...NO_TOKEN, scopes: [] };
     const bounds: Bounds = { repositories: ["*/*"], levels: ["read", "write"], caps: sortedSet(CAPABILITIES.map((c) => c.name).filter((c) => c !== "workflows" || opts.workflow)), wildcards: false, max_repositories: 10, default_ttl_seconds: 3600, max_ttl_seconds: 3600, standing_cap_seconds: 0, ...opts.bounds };
     const s: VaultSet = { org_id: org.id, org_slug: org.slug, org_title: org.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: id32("github:" + path), set_slug: slug, set_title: title, kind: "github", revision: 0, names: [], allow_reveal: org.allow_reveal, signatures: 0, login: opts.login ?? "octo-owner", user_id: 583231, main, workflow, bounds, checked_at: Date.now() };
@@ -958,6 +963,14 @@ export class MockVault {
       const packet = JSON.parse((await this.open(a, "github-pat", body.attempt_id as string, set)).toString("utf8")) as { main?: unknown; workflow?: unknown };
       a.check = this.ghCheck(packet);
       return a.check;
+    }
+    if (p === "/api/ui/github/recheck" && post) {
+      const set = this.sets.find((s) => s.set_id === body.set_id && s.kind === "github") ?? fail(404, "not_found", "not found");
+      if (this.ghRecheck.closed) fail(423, "locked", `${set.org_slug}/${set.service_slug}/${set.set_slug} is closed: waiting for the owner to reopen it`);
+      const now = Date.now();
+      const out = { set_id: set.set_id, checked_at: now, ok: true, main: { ...set.main! }, workflow: { ...set.workflow! }, main_status: "ok", workflow_status: set.workflow?.digest ? "ok" : "none", problems: [] as string[], ...this.ghRecheck.answer };
+      if (out.ok) set.checked_at = now;
+      return out;
     }
     if (!p.startsWith("/api/ui/seal/vault/")) return undefined;
     const verb = p.slice("/api/ui/seal/vault/".length);

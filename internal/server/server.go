@@ -448,6 +448,7 @@ func (s *Server) sweeper(ctx context.Context) {
 				s.purgeDue(ctx) // binned Vault items whose seven days are over
 				s.reconcileHolds(ctx)
 				s.refreshNoticeTopic(ctx)
+				s.ghExpirySweep(ctx) // GitHub tokens near or past their expiry (github_guide.go)
 			}
 			n, err := s.store.Q().ExpireStale(ctx, s.now())
 			if err != nil {

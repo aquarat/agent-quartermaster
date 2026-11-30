@@ -22,6 +22,7 @@ import (
 
 func (s *Server) githubWebRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/github/check", s.ghCheck)
+	s.sealedEndpoint(m, "POST /api/ui/github/recheck", s.ghRecheck)
 }
 
 // ghCheck opens the pasted tokens (sealed to a vault attempt), asks GitHub who they are, and
@@ -67,6 +68,9 @@ func (s *Server) ghCheck(ctx context.Context, r *http.Request, sess string) (any
 			out.Warnings = append(out.Warnings, "the workflow token has no workflow scope: it adds nothing")
 		}
 		out.Workflow = rec
+	}
+	if len(out.Main.Scopes) == 0 {
+		out.Warnings = append(out.Warnings, "GitHub reported no scopes for the main token: a fine-grained token, or a classic one made without scopes; aqmas needs a classic token with the recommended scopes")
 	}
 	if slices.Contains(out.Main.Scopes, "workflow") {
 		out.Warnings = append(out.Warnings, "the main token has the workflow scope: ordinary write grants can then change workflow files; prefer a main token without it and a separate workflow token")

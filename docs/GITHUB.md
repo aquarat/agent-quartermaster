@@ -3,7 +3,8 @@
 **Design · 2026-11-30 · phase 1.** Owner decisions:
 [`261130-120027-01`](decisions/261130-120027-01-github-pat-proxy.md) and
 [`261130-134500-01`](decisions/261130-134500-01-github-owner-answers.md); design records
-`261130-120027-*` and `261130-134500-*`. Wire contract: [API.md](API.md#github-proxy). An
+`261130-120027-*` and `261130-134500-*`; the guided setup, check again and rotation
+`261130-220718-*`. Wire contract: [API.md](API.md#github-proxy). An
 earlier GitHub App design (`261130-104617-*`) is superseded and deferred.
 
 The owner must reach **every repository their account can reach**, including organisations
@@ -61,15 +62,119 @@ signer registry, so `aqmas sign`, `aqmas ssh-agent` and every signer route answe
 for it; env and secret routes never resolve a set with a signer row. No route returns a token;
 there is no reveal.
 
-**Entering and replacing.** Vault → Add item → GitHub: the owner pastes the main token and
-optionally the workflow token. The page encrypts them to a one-time broker key (Vault transport
-encryption, purpose `github-pat`). Before the tap the broker calls `GET /user` with each token
-and returns login, user ID, scopes and expiry (both must be the same user; a main token with
-`workflow` is shown red). One tap (`github-create`) signs those facts and the initial bounds;
-the record is sealed to the new bucket's public key. **Replace** (`github-replace`) takes new
-tokens of the same user ID and bumps the revision, ending grants. Ten days before a token
-expires the item and a push say so. Rotation: create a new token on GitHub, Replace, delete the
-old one on GitHub.
+**Entering and replacing.** The page encrypts pasted tokens to a one-time broker key (Vault
+transport encryption, purpose `github-pat`). Before the tap the broker calls `GET /user` with
+each token and returns login, user ID, scopes and expiry (both must be the same user). One tap
+(`github-create`) signs those facts and the initial bounds; the record is sealed to the new
+bucket's public key. **Replace** (`github-replace`) takes new tokens of the same user ID and
+bumps the revision, ending grants. The page around these two taps is a guided flow (§1.1-1.3,
+decision `261130-220718-01`); the taps, the signed facts and the routes they use are unchanged.
+
+### 1.1 The guided setup
+
+Vault → Add item → GitHub, also reached at `#/vault/new-github`, from the Vault's empty pane
+while no GitHub item exists ("Set up GitHub…"), from search ("Set up GitHub"), from Help, and
+named by `aqmas gh`'s `not_found` message. It starts in a service with the slug `github` when
+one exists. Five steps, one tap:
+
+1. **What it is**: one classic token of the owner's account, never on a host, every call checked
+   against a grant, everything acts as the owner; why classic (fine-grained tokens and GitHub
+   Apps reach only organisations whose owners approve them); SSO and organisations that forbid
+   classic tokens.
+2. **Main token**: a link opens GitHub's new-classic-token page in a new tab with the
+   recommended scopes ticked and a note `aqmas main token (ORG/SERVICE), DATE`:
+   `https://github.com/settings/tokens/new?scopes=repo,read:org,...&description=...`. The
+   `scopes` (comma-separated) and `description` parameters are **community-documented, not in
+   GitHub's documentation** (GitHub documents prefill parameters only for fine-grained tokens),
+   so the page also lists the scopes to check by hand and says what to do if nothing is ticked.
+   Expiration: **90 days** recommended (aqmas reminds ten days before; "No expiration" works but
+   a leaked token stays valid). Keep GitHub's tab open until the item exists (GitHub shows a
+   token once). The paste field judges the string's shape as it is typed, before anything is
+   sent: `github_pat_` (fine-grained) and `ghu_`/`ghs_`/`ghr_` (app tokens) are refused, `gho_`
+   (an OAuth token such as `gh auth token`'s) and other shapes are warned about.
+3. **Workflow token (optional)**: why it exists (GitHub refuses pushes that touch
+   `.github/workflows` from a token without `workflow`; aqmas cannot see the paths in a pushed
+   pack), its own link (the same scopes plus `workflow`, note `aqmas workflow token ...`), the
+   same expiry as the main token. Skipping it means agents cannot change workflow files.
+4. **What GitHub says**: one `POST /api/ui/github/check` (both fields cleared at the click),
+   then in plain words: the account it acts as; each recommended scope ticked or missing; for
+   each missing scope what GitHub will refuse and which level or capabilities (§1.2's table)
+   stop working fully; extra scopes nothing needs (with the narrower one that would do); the
+   expiry with its date. **Refused** (the setup cannot go on): GitHub reported no scopes (a
+   fine-grained token), a workflow token without `workflow`, an expired token, two accounts.
+   `workflow` **on the main token** is shown red with its consequence (any write grant can
+   change workflow files, and through them reach the repository's secrets) and going on needs
+   an explicit tick. Missing scopes are warnings, never refusals: the owner may choose a smaller
+   token.
+5. **Name and limits**: name and slug (`GitHub`/`github` by default), the bounds editor with
+   the defaults of §2.5; a capability the token cannot fully serve is marked "the token lacks
+   SCOPE" (still offered: GitHub refuses what the scope does not allow). Approve within five
+   minutes of the check (the sealed packet is kept that long). One tap.
+
+### 1.2 What each scope is for
+
+| Scope | Without it GitHub refuses | Level / capabilities affected |
+|---|---|---|
+| `repo` | private repositories, and writes to public ones (`public_repo` covers public ones only) | `read`, `write`; `approve`, `actions`, `secrets`, `admin`, `forks`, `create` |
+| `read:org` | organisation membership and teams (gh reads them) | `account` |
+| `gist` | gists | `gists` |
+| `notifications` | notifications | `account` |
+| `user` | profile, emails, follows | `user`, `account` |
+| `read:packages` | packages through the API | none of §2.2 |
+| `project` | Projects | `write` (project changes), `account` |
+| `delete_repo` | deleting repositories | `delete` |
+| `admin:repo_hook` | repository webhooks | `admin` |
+| `admin:org` | organisation administration | `org` |
+| `admin:public_key` | the account's SSH keys | `user-keys` |
+| `admin:gpg_key` | the account's GPG keys | `user-keys`, `user` |
+| `admin:ssh_signing_key` | the account's SSH signing keys | `user-keys` |
+| `codespace` | Codespaces | `secrets`, `user`, `user-keys` |
+| `workflow` | changes under `.github/workflows` | `workflows` (the workflow token only) |
+
+A parent scope covers its children (`admin:org` covers `write:org` and `read:org`, `repo`
+covers `public_repo`, ...), as GitHub nests them; `X-OAuth-Scopes` reports only the parent. The
+table is `web/src/ghscopes.ts`; it describes, it decides nothing: what a call needs is §3.3's.
+
+### 1.3 Status, check again, rotation, expiry notices
+
+The item's **status panel** shows the account, each token's digest, its scopes against the
+recommended ones ("12 of 14 recommended scopes; missing ..."), its expiry with the days left,
+when GitHub last confirmed the tokens (`checked_at`), and the setup's warnings for the stored
+records ("To look at").
+
+**Check again** (`POST /api/ui/github/recheck`, decision `261130-220718-02`): no tap and
+read-only. The broker opens the sealed record (the item's bucket must already be open: a live
+grant or rule, or a Reopen; otherwise 423 and the page says the bucket is closed, not that the
+token is bad), calls `GET /user` with each token and answers what GitHub says now: whether it
+still accepts each token, whether it is still the item's user, and the scopes and expiry GitHub
+reports now, set against the sealed ones (a classic token's scopes can be edited on GitHub
+without changing the token; `workflow` added to the main token there is called out). Only a
+401 means the token is bad (deleted, regenerated or expired on GitHub: `refused`, red, with
+"Replace the tokens…"); rate limiting (429, or 403 with no requests left), any other status or
+an unreadable answer, and no answer at all are warnings to try later (decision
+`261130-222617-01`). Nothing signed changes: not the token records, the bounds or the
+revision; only `checked_at` moves, and only when every token answered as the item's user. If
+the item's tokens changed between reading its records and using them (a Replace meanwhile) the
+answer is 409 and nothing is recorded; the page also drops an earlier answer once the item
+holds other tokens. Audited `vault_github_check`; at most one check per item every ten seconds
+(a 423 does not count).
+
+**Replace, guided** ("Replace (rotate)…"; "Replace now…" when a token is within ten days of
+expiry; "Replace the tokens…" after Check again found a token refused): new tokens first (the
+same prefilled links; "Generate new token", not "Regenerate", which changes the old token's
+value at once and makes calls fail until the Replace), paste, check (the same plain words, plus:
+the same account is required, the very tokens the item holds are refused, the scope changes
+against the old main token, and a token with `workflow` is required while the bounds offer
+`workflows`), one tap. Afterwards the item reminds the owner to delete the old token(s) on
+GitHub (`https://github.com/settings/tokens`), naming the old digests and notes, until "Done:
+deleted" (page memory only).
+
+**Expiry notices**: from 09:00 on the broker's local clock, once an hour, the serving broker
+looks at every live GitHub item; a token that expires within ten days, or expired at most three
+days ago, gets a notification (`aqmas: the GitHub main token of ORG/SERVICE/NAME expires in 4
+days (4 Dec 2026): make a new one and Replace it in the Vault`), linking to the item, at most
+once a local day per token. The day of the last notice is kept in the store
+(`github_expiry_notices`), so a restart does not repeat it.
 
 ## 2. Requests, cards, limits
 
@@ -480,7 +585,12 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   gh's own queries and traversal and mutation attacks.
 * Server: grant selection, address binding, 423 after restart and Reopen, revocation at the next
   call, workflow-token choice, audit and notices, no token in DB, WAL, logs or audit (sentinel),
-  the item unreachable through every env, secret, signer and SSH route.
+  the item unreachable through every env, secret, signer and SSH route; check again (423 while
+  closed, no tap once open, nothing signed moves, spacing, drift and refusal wording) and the
+  expiry notices (`github_guide_test.go`).
+* Page: the scope table, nesting, findings, token shapes and the prefilled URL
+  (`ghscopes.test.ts`); the guided setup, refusals, the status panel, check again and the
+  guided Replace against the mock (`github.dom.test.ts`).
 * Client: the local proxy (bearer, Origin, MITM, tunnels), the child's environment, real `git
   clone`/`push` and `curl` through the fake, inference, MCP.
 * Interop (`test/interop/github.sh`, run by `make interop`): real binaries, `fakegh`, the soft

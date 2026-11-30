@@ -101,6 +101,27 @@ type GHCheck struct {
 	Warnings []string      `json:"warnings"`
 }
 
+// GHRecheck is what POST /api/ui/github/recheck found out about an item's sealed tokens: what
+// GitHub says about them now. It changes nothing that was signed; only CheckedAt is recorded,
+// and only when OK.
+type GHRecheck struct {
+	SetID     string `json:"set_id"`
+	CheckedAt int64  `json:"checked_at"` // ms
+	// OK: every token answered as the item's user.
+	OK bool `json:"ok"`
+	// Main and Workflow are the stored digests with the scopes and expiry GitHub reports now
+	// (scopes [] and expires_at "" when GitHub refused the token or there is none).
+	Main     GHTokenRecord `json:"main"`
+	Workflow GHTokenRecord `json:"workflow"`
+	// MainStatus, WorkflowStatus: "ok"; "refused" (401 only: the token is bad); "rate_limited"
+	// (429, or 403 with no requests left); "github_error" (any other status, or an unreadable
+	// answer); "unreachable"; "other_user"; "none" (no workflow token). Only "refused" and
+	// "other_user" say something about the token itself.
+	MainStatus     string   `json:"main_status"`
+	WorkflowStatus string   `json:"workflow_status"`
+	Problems       []string `json:"problems"`
+}
+
 // GHOwnerRequest is one GitHub request or grant on the owner's page.
 type GHOwnerRequest struct {
 	ID                   string   `json:"id"`

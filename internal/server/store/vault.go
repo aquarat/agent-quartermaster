@@ -462,6 +462,7 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM sign_requests WHERE set_id=?`,
 		`DELETE FROM gh_requests WHERE set_id=?`,
 		`DELETE FROM github_items WHERE set_id=?`,
+		`DELETE FROM github_expiry_notices WHERE set_id=?`,
 		`DELETE FROM signer_keys WHERE set_id=?`,
 		`DELETE FROM ssh_keys WHERE set_id=?`,
 		`DELETE FROM secret_sets WHERE set_id=?`,

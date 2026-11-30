@@ -46,6 +46,10 @@ type ghState struct {
 	rate      map[int64]*ghRate   // per host, per minute
 	grantRate map[string]*ghRate  // per grant, per hour
 	inflight  map[int64]int       // per host, calls in flight
+	// The guided setup's helpers (github_guide.go): the last "check again" per item and the
+	// expiry sweep's last run (the day of each notice is in the store).
+	recheckAt map[string]time.Time
+	expiryAt  time.Time
 }
 
 type ghCached struct {
@@ -87,6 +91,7 @@ func (s *Server) setupGitHub(o Options) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.gh.client = &c
 	s.gh.nodes, s.gh.repos, s.gh.rate, s.gh.grantRate, s.gh.inflight = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}, map[string]*ghRate{}, map[int64]int{}
+	s.gh.recheckAt = map[string]time.Time{}
 }
 
 func (s *Server) ghURL(host, path, rawQuery string) string {
@@ -114,31 +119,83 @@ func ghDigest(tok string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// ghTokenRecord asks GitHub who a token is (GET /user) and describes it without its value.
+// ghCheckToken asks GitHub who a token is (GET /user) and describes it without its value.
 func (s *Server) ghCheckToken(ctx context.Context, tok string) (login string, id int64, rec api.GHTokenRecord, err error) {
+	w := s.ghWhoAmI(ctx, tok)
+	if w.Outcome != ghWhoOK {
+		return "", 0, rec, errBad(w.Words("the token"))
+	}
+	return w.Login, w.ID, w.Rec, nil
+}
+
+// GitHub's answer about one token (ghWhoAmI). Only a 401 says the token itself is bad.
+const (
+	ghWhoOK          = "ok"
+	ghWhoRefused     = "refused"      // 401: wrong, deleted, regenerated or expired
+	ghWhoRateLimited = "rate_limited" // 429, or 403 with no requests left or a Retry-After
+	ghWhoError       = "github_error" // any other status, or an answer that cannot be read
+	ghWhoUnreachable = "unreachable"
+)
+
+type ghWho struct {
+	Login   string
+	ID      int64
+	Rec     api.GHTokenRecord
+	Outcome string
+	Status  int  // GitHub's HTTP status (0: not reached)
+	Garbled bool // a 200 whose body could not be read
+}
+
+// Words says what went wrong for `what` ("the token", "the main token"), for a refusal or a
+// problem line; "" for ok.
+func (w ghWho) Words(what string) string {
+	switch w.Outcome {
+	case ghWhoRefused:
+		return fmt.Sprintf("GitHub refuses %s (HTTP 401): it is wrong, or was deleted, regenerated or has expired on GitHub", what)
+	case ghWhoRateLimited:
+		return fmt.Sprintf("GitHub is rate limiting %s (HTTP %d); nothing is known about it yet: try again later", what, w.Status)
+	case ghWhoError:
+		if w.Garbled {
+			return fmt.Sprintf("GitHub's answer about %s could not be read; try again later", what)
+		}
+		return fmt.Sprintf("GitHub answered HTTP %d about %s, which says nothing about the token: try again later", w.Status, what)
+	case ghWhoUnreachable:
+		return fmt.Sprintf("GitHub could not be reached to check %s; try again later", what)
+	}
+	return ""
+}
+
+// ghWhoAmI asks GitHub who a token is (GET /user) and describes it without its value.
+func (s *Server) ghWhoAmI(ctx context.Context, tok string) ghWho {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.ghURL("api.github.com", "/user", ""), nil)
 	if err != nil {
-		return "", 0, rec, err
+		return ghWho{Outcome: ghWhoUnreachable}
 	}
 	req.Header.Set("Authorization", "token "+tok)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "aqmas")
 	resp, err := s.gh.client.Do(req)
 	if err != nil {
-		return "", 0, rec, errBad("GitHub could not be reached to check the token")
+		return ghWho{Outcome: ghWhoUnreachable}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", 0, rec, errBad(fmt.Sprintf("GitHub refused the token (HTTP %d)", resp.StatusCode))
+	switch st := resp.StatusCode; {
+	case st == http.StatusOK:
+	case st == http.StatusUnauthorized:
+		return ghWho{Outcome: ghWhoRefused, Status: st}
+	case st == http.StatusTooManyRequests, st == http.StatusForbidden && (resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""):
+		return ghWho{Outcome: ghWhoRateLimited, Status: st}
+	default:
+		return ghWho{Outcome: ghWhoError, Status: st}
 	}
 	var u struct {
 		Login string `json:"login"`
 		ID    int64  `json:"id"`
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&u); err != nil || u.Login == "" || u.ID <= 0 {
-		return "", 0, rec, errBad("GitHub's answer about the token could not be read")
+		return ghWho{Outcome: ghWhoError, Status: resp.StatusCode, Garbled: true}
 	}
-	rec = api.GHTokenRecord{Digest: ghDigest(tok), Scopes: []string{}}
+	rec := api.GHTokenRecord{Digest: ghDigest(tok), Scopes: []string{}}
 	for _, sc := range strings.Split(resp.Header.Get("X-OAuth-Scopes"), ",") {
 		if sc = strings.TrimSpace(sc); sc != "" {
 			rec.Scopes = append(rec.Scopes, sc)
@@ -150,7 +207,7 @@ func (s *Server) ghCheckToken(ctx context.Context, tok string) (login string, id
 			rec.ExpiresAt = t.UTC().Format(time.RFC3339)
 		}
 	}
-	return strings.ToLower(u.Login), u.ID, rec, nil
+	return ghWho{Login: strings.ToLower(u.Login), ID: u.ID, Rec: rec, Outcome: ghWhoOK, Status: resp.StatusCode}
 }
 
 func parseGHTime(v string) (time.Time, error) {
@@ -953,16 +1010,28 @@ func (s *Server) ghAfterCall(ctx context.Context, h *store.Host, g *store.GHReq,
 
 // ghToken opens the item's sealed record for one call.
 func (s *Server) ghToken(ctx context.Context, set string, workflow bool) (string, error) {
+	t, err := s.ghOpenTokens(ctx, set)
+	if err != nil {
+		return "", err
+	}
+	if workflow && t.Workflow != "" {
+		return t.Workflow, nil
+	}
+	return t.Main, nil
+}
+
+// ghOpenTokens opens the item's sealed record (its bucket must be open: 423 otherwise).
+func (s *Server) ghOpenTokens(ctx context.Context, set string) (ghTokens, error) {
 	q := s.store.Q()
 	scheme, public, rec, err := q.SignerKey(ctx, set)
 	if err != nil || scheme != store.GitHubScheme {
-		return "", errConflict("the GitHub item is gone")
+		return ghTokens{}, errConflict("the GitHub item is gone")
 	}
 	row, err := s.setRow(ctx, q, "signer", set)
 	if err != nil || !bytes.Equal(rec.Wrap, row.ID) {
-		return "", errConflict("the GitHub item is not sealed to its bucket")
+		return ghTokens{}, errConflict("the GitHub item is not sealed to its bucket")
 	}
-	var tok string
+	var tok ghTokens
 	err = s.withBucket(row, func(b seal.Bucket, k *seal.Key) error {
 		p, err := b.Open(k, seal.RoleSignerKey, signerFields(store.VaultTarget{SetID: set, Scheme: scheme, PublicKey: public}), rec.Payload)
 		if err != nil {
@@ -978,10 +1047,7 @@ func (s *Server) ghToken(ctx context.Context, set string, workflow bool) (string
 		if err = json.Unmarshal(sec.Private, &t); err != nil || t.Main == "" {
 			return errConflict("the GitHub item's record failed authentication")
 		}
-		tok = t.Main
-		if workflow && t.Workflow != "" {
-			tok = t.Workflow
-		}
+		tok = t
 		return nil
 	})
 	return tok, err

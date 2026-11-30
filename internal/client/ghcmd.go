@@ -143,7 +143,7 @@ func (e *Env) ghBinding(ctx context.Context, c *APIClient, item string) (api.GHB
 	if err != nil {
 		if plainNotFound(err) {
 			if item == "" {
-				return b, fmt.Errorf("%w (no single GitHub item for this host: there is none, or several; name one with --item ORG/SERVICE/NAME)", err)
+				return b, fmt.Errorf("%w (no single GitHub item for this host: there is none, or several; name one with --item ORG/SERVICE/NAME. If there is none, the owner sets GitHub up on the approval page: Vault → Add item → GitHub)", err)
 			}
 			return b, fmt.Errorf("%w (no GitHub item %s for this host)", err, sanitize(item))
 		}

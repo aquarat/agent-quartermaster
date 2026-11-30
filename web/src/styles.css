@@ -3369,3 +3369,102 @@ dialog.search-dialog::backdrop {
 .fleet-status.error {
   color: var(--deny);
 }
+
+/* ---- GitHub: the guided setup, the status panel, the guided Replace ---- */
+
+.gh-wizard .gh-step {
+  display: grid;
+  gap: 10px;
+}
+.gh-wizard .gh-step[hidden] {
+  display: none;
+}
+.gh-progress li.done {
+  color: var(--ink);
+}
+.gh-progress li.done::after {
+  content: " ✓";
+}
+.gh-howto {
+  display: grid;
+  gap: 8px;
+  padding-left: 1.4em;
+}
+.gh-howto > li > .gh-link {
+  margin-right: 4px;
+}
+.gh-scopes {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.gh-scopes li {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.gh-scopes li.has {
+  background: var(--risk-low-bg);
+  color: var(--risk-low);
+  border-color: transparent;
+}
+.gh-scopes li.missing {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: transparent;
+}
+.gh-findings {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.gh-f {
+  padding: 6px 10px;
+  border-left: 4px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  overflow-wrap: anywhere;
+}
+.gh-f-ok {
+  border-left-color: var(--approve);
+}
+.gh-f-warn {
+  border-left-color: var(--high);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.gh-f-bad {
+  border-left-color: var(--admin);
+  background: var(--admin-bg);
+  color: var(--admin);
+}
+.gh-report h5,
+.gh-status h5 {
+  margin: 8px 0 2px;
+}
+.gh-status {
+  display: grid;
+  gap: 8px;
+}
+.gh-lacks {
+  color: var(--risk-medium);
+  font-weight: 600;
+}
+.gh-rotate > li {
+  display: grid;
+  gap: 6px;
+}
+.gh-rotated ul {
+  margin: 4px 0;
+}
+.gh-setup-pointer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
