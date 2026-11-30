@@ -21,8 +21,9 @@ const (
 
 // vetLab plays the machine for the vetting tasks: the account tools, systemctl and runuser
 // (sys), and a broker that records, at every start, whether it reached the vetting socket the
-// way the real one does (in the facts setup-facts prints). It reaches it through the drop-in,
-// unless "privateusers-blocks" exists, or through a socket of the broker's own group.
+// way the real one does (in the facts setup-facts prints): it does when systemd's broker socket
+// unit is installed with the broker's group, unless "vet-unreachable" exists. "vet-flaky"
+// makes the first record read an error (the broker's first try failed; it tries again).
 type vetLab struct{ *lab }
 
 const vetSysScript = `#!/bin/bash
@@ -34,7 +35,8 @@ getent) [[ $2 == aqmas-vet && -e $d/vet-user ]] || exit 2; cat "$d/vet-user" ;;
 useradd) echo "aqmas-vet:x:$(cat "$d/vet-uid" 2>/dev/null || echo 981):981::/:/usr/sbin/nologin" > "$d/vet-user" ;;
 userdel) rm -f "$d/vet-user" ;;
 id) cat "$d/vet-groups" 2>/dev/null || echo "aqmas-vet" ;;
-systemctl) [[ $1 == restart && -e $d/vet-fails ]] && exit 1; exit 0 ;;
+gpasswd) echo "aqmas-vet" > "$d/vet-groups" ;;
+systemctl) [[ $1 == start && -e $d/vet-fails ]] && exit 1; exit 0 ;;
 runuser) [[ " $* " == *" chatgpt-logout "* ]] && { echo logout >> "$d/vet-logout"; exit 0; }
   [[ -e $d/vet-unhealthy ]] && exit 1
   echo '{}' ;;
@@ -54,9 +56,7 @@ start) [ -e "$d/refuse-always" ] && exit 1
     rm -f "$d/vetsock.json"
     if grep -q '^\[vetting\]' "$d/etc/config.toml"; then
       state=permission
-      if [ -e "$d/systemd/aqmasd.service.d/50-aqmas-vetting.conf" ]; then
-        [ -e "$d/privateusers-blocks" ] || state=ok
-      elif grep -q '^socket_group = "aqmas"' "$d/sysroot/etc/aqmas-vet/config.toml" 2>/dev/null; then
+      if grep -q '^SocketGroup=aqmas$' "$d/systemd/aqmas-vet.socket" 2>/dev/null && [ ! -e "$d/vet-unreachable" ]; then
         state=ok
       fi
       printf '{"state":"%s","at":"%s","detail":"connect: %s"}' "$state" "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" "$state" > "$d/vetsock.json"
@@ -72,7 +72,12 @@ d='DIR'
 [ -e "$d/facts-fail" ] && exit 1
 if [ -e "$d/vetsock.json" ]; then
   f=$(cat "$d/facts.json")
-  printf '%s,"vetting_socket":%s}' "${f%\}}" "$(cat "$d/vetsock.json")"
+  s=$(cat "$d/vetsock.json")
+  if [ -e "$d/vet-flaky" ]; then
+    rm "$d/vet-flaky"
+    s=$(echo "$s" | sed 's/"state":"ok"/"state":"error"/')
+  fi
+  printf '%s,"vetting_socket":%s}' "${f%\}}" "$s"
 else
   cat "$d/facts.json"
 fi
@@ -142,7 +147,7 @@ func TestVettingSetupAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.OpenAI.Auth != vet.AuthChatGPT || cfg.Anthropic.Key != "anthropic.key" || cfg.Local.Key != "local.key" || cfg.OpenAI.Key != "" ||
-		cfg.SocketGroup != "" || len(cfg.SocketUsers) != 1 || cfg.SocketUsers[0] != "aqmas" || cfg.Socket != vetSocket {
+		cfg.SocketGroup != "" || len(cfg.SocketUsers) != 1 || cfg.SocketUsers[0] != "aqmas" || cfg.Socket != vetSocket || cfg.OperatorSocket != vetOperatorSocket {
 		t.Fatalf("config: %+v", cfg)
 	}
 	if pr := cfg.Prices["anthropic/claude-test-1"]; pr.Input != 2 || pr.Output != 10 || pr.CacheRead != 0.1 || pr.CacheWrite != 2.5 || !strings.HasPrefix(pr.Version, "setup-") {
@@ -159,15 +164,23 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	if _, err := os.Stat(b.path("sysroot", "etc", "aqmas-vet", "openai.key")); err == nil {
 		t.Fatal("an OpenAI key file on the plan")
 	}
-	// The unit: credential lines for the keys in use only; the broker joins the service's group.
+	// The unit: credential lines for the keys in use only, its sockets from systemd, no group.
 	unit := b.read("systemd", "aqmas-vet.service")
 	if !strings.Contains(unit, "LoadCredential=anthropic.key:"+b.path("sysroot", "etc", "aqmas-vet", "anthropic.key")+"\n") ||
 		!strings.Contains(unit, "LoadCredential=local.key:") || strings.Contains(unit, "LoadCredential=openai.key") ||
-		strings.Contains(unit, "SupplementaryGroups=") || !strings.Contains(unit, "ExecStart="+b.l.Bin+" vet serve -config "+cfgPath+"\n") {
+		strings.Contains(unit, "SupplementaryGroups=") || strings.Contains(unit, "RuntimeDirectory=") || !strings.Contains(unit, "\nSockets=aqmas-vet.socket aqmas-vet-operator.socket\n") ||
+		!strings.Contains(unit, "ExecStart="+b.l.Bin+" vet serve -config "+cfgPath+"\n") {
 		t.Fatalf("unit:\n%s", unit)
 	}
-	if got := b.read("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf"); !strings.Contains(got, "[Service]\nSupplementaryGroups=aqmas-vet\n") {
-		t.Fatalf("drop-in: %q", got)
+	sock := b.read("systemd", "aqmas-vet.socket")
+	if !strings.Contains(sock, "\nListenStream=/run/aqmas-vet/vet.sock\n") || !strings.Contains(sock, "\nSocketUser=root\nSocketGroup=aqmas\nSocketMode=0660\n") || mode(t, b.path("systemd", "aqmas-vet.socket")) != 0644 {
+		t.Fatalf("broker socket unit:\n%s", sock)
+	}
+	if op := b.read("systemd", "aqmas-vet-operator.socket"); !strings.Contains(op, "\nSocketUser=aqmas-vet\nSocketGroup=aqmas-vet\nSocketMode=0600\n") {
+		t.Fatalf("operator socket unit:\n%s", op)
+	}
+	if _, err := os.Stat(b.path("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")); err == nil {
+		t.Fatal("the broker got a drop-in")
 	}
 	// The broker: [vetting] socket appended, the rest of the file untouched, restarted.
 	text := b.read("etc", "config.toml")
@@ -180,24 +193,28 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	log := b.sysLog()
 	for _, want := range []string{
 		"useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin --user-group aqmas-vet\n",
-		"systemctl daemon-reload\n", "systemctl enable aqmas-vet.service\n", "systemctl restart aqmas-vet.service\n",
+		"systemctl daemon-reload\nsystemctl enable aqmas-vet.socket aqmas-vet-operator.socket aqmas-vet.service\nsystemctl stop aqmas-vet.service\n" +
+			"systemctl restart aqmas-vet.socket aqmas-vet-operator.socket\nsystemctl start aqmas-vet.service\n",
 		"runuser -u aqmas-vet -- " + b.l.Bin + " vet health -config " + cfgPath + "\n",
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("sys log lacks %q:\n%s", want, log)
 		}
 	}
+	if strings.Contains(log, "gpasswd") || strings.Contains(log, "chatgpt-logout") {
+		t.Fatalf("sys log: %s", log)
+	}
 	if !strings.Contains(b.read("hook.log"), "stop\nstart serve\n") {
 		t.Fatalf("broker not restarted: %s", b.read("hook.log"))
 	}
-	if st.Result["variant"] != variantWords(VariantVetGroup) || !strings.Contains(st.Message, "Sign the OpenAI vetter in to ChatGPT") {
+	if !strings.Contains(st.Result["socket"], "socket activation") || !strings.Contains(st.Message, "Sign the OpenAI vetter in to ChatGPT") {
 		t.Fatalf("status: %+v", st)
 	}
 	// The page starts from what is installed: the same settings, without keys.
 	info := ReadStatus(b.l.status()).Runner.Vetting
 	want := p
 	want.AnthropicKey, want.LocalKey = false, false
-	if info == nil || !info.Installed || info.Params == nil || *info.Params != want || !info.Keys["anthropic"] || info.Keys["openai"] || !info.Keys["local"] || info.Variant != VariantVetGroup {
+	if info == nil || !info.Installed || info.Params == nil || *info.Params != want || !info.Keys["anthropic"] || info.Keys["openai"] || !info.Keys["local"] || info.Leftovers {
 		t.Fatalf("published: %+v", info)
 	}
 	if raw, _ := json.Marshal(info); strings.Contains(string(raw), "SENTINEL") {
@@ -205,13 +222,20 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	}
 
 	// Again with an API key for OpenAI: the stored keys stay, the new one is added, the account
-	// is reused.
+	// is reused, and the ChatGPT sign-in is ended (revoked and deleted).
 	b.clearSysLog()
+	b.write(0600, `{"client_id":"c","refresh_token":"r"}`, "sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")
 	p2 := vetParams()
 	p2.OpenAI = VetOpenAI{Enabled: true, Auth: "key", Model: "gpt-test-1", Price: VetPrice{Input: "8", Output: "40", CacheRead: "0.4"}}
 	p2.AnthropicKey, p2.LocalKey, p2.OpenAIKey = false, false, true
 	if st, err = b.run(TaskVetting, p2, map[string]string{"openai_key": keyOpenAI}); err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
+	}
+	if !strings.Contains(b.sysLog(), "runuser -u aqmas-vet -- "+b.l.Bin+" vet chatgpt-logout --forget -config "+cfgPath+"\n") || st.Result["chatgpt"] == "" {
+		t.Fatalf("switch to a key: %s %+v", b.sysLog(), st.Result)
+	}
+	if _, err := os.Stat(b.path("sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")); err == nil {
+		t.Fatal("the sign-in file stayed")
 	}
 	if b.vet("anthropic.key") != keyAnthropic+"\n" || b.vet("openai.key") != keyOpenAI+"\n" {
 		t.Fatal("keys after the second run")
@@ -251,21 +275,33 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	if st, err = b.run(TaskVettingRemove, VettingRemoveParams{KeepData: true}, nil); err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
 	}
-	for _, p := range []string{"sysroot/etc/aqmas-vet", "systemd/aqmas-vet.service", "systemd/aqmasd.service.d/50-aqmas-vetting.conf"} {
+	for _, p := range []string{"sysroot/etc/aqmas-vet", "systemd/aqmas-vet.service", "systemd/aqmas-vet.socket", "systemd/aqmas-vet-operator.socket"} {
 		if _, err := os.Stat(b.path(p)); err == nil {
 			t.Errorf("%s left behind", p)
 		}
 	}
-	if b.read("sysroot", "var", "lib", "aqmas-vet", "vet.db") != "votes" || !strings.Contains(b.sysLog(), "systemctl disable --now aqmas-vet.service\n") || strings.Contains(b.sysLog(), "userdel") {
+	if b.read("sysroot", "var", "lib", "aqmas-vet", "vet.db") != "votes" || !strings.Contains(b.sysLog(), "systemctl disable --now aqmas-vet.service aqmas-vet.socket aqmas-vet-operator.socket\n") || strings.Contains(b.sysLog(), "userdel") {
 		t.Fatalf("keep_data: %s", b.sysLog())
 	}
 	if got := b.read("etc", "config.toml"); strings.TrimRight(got, "\n") != strings.TrimRight(before, "\n") {
 		t.Fatalf("broker config after removal:\n%s", got)
 	}
-	if ReadStatus(b.l.status()).Runner.Vetting != nil {
-		t.Fatal("still published as installed")
+	if info := ReadStatus(b.l.status()).Runner.Vetting; info == nil || info.Installed || !info.Leftovers {
+		t.Fatalf("after keeping the votes: %+v", info)
 	}
 	b.noKeysOutside()
+
+	// Running it again without keeping them finishes the job.
+	b.clearSysLog()
+	if st, err = b.run(TaskVettingRemove, VettingRemoveParams{}, nil); err != nil || st.State != "done" {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	if _, err := os.Stat(b.path("sysroot", "var", "lib", "aqmas-vet")); err == nil || !strings.Contains(b.sysLog(), "userdel aqmas-vet\n") {
+		t.Fatalf("leftovers: %v %s", err, b.sysLog())
+	}
+	if ReadStatus(b.l.status()).Runner.Vetting != nil {
+		t.Fatal("still published")
+	}
 }
 
 func TestVettingRemoveSignsOutAndDeletes(t *testing.T) {
@@ -274,13 +310,14 @@ func TestVettingRemoveSignsOutAndDeletes(t *testing.T) {
 		t.Fatalf("%v %+v", err, st)
 	}
 	b.write(0600, "votes", "sysroot", "var", "lib", "aqmas-vet", "vet.db")
+	b.write(0600, `{"client_id":"c","refresh_token":"r"}`, "sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")
 	b.clearSysLog()
 	st, err := b.run(TaskVettingRemove, VettingRemoveParams{}, nil)
 	if err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
 	}
 	log := b.sysLog()
-	logout := "runuser -u aqmas-vet -- " + b.l.Bin + " vet chatgpt-logout -config " + b.path("sysroot", "etc", "aqmas-vet", "config.toml") + "\n"
+	logout := "runuser -u aqmas-vet -- " + b.l.Bin + " vet chatgpt-logout --forget -config " + b.path("sysroot", "etc", "aqmas-vet", "config.toml") + "\n"
 	if !strings.Contains(log, logout) || !strings.Contains(log, "userdel aqmas-vet\n") || strings.Index(log, logout) > strings.Index(log, "systemctl disable") {
 		t.Fatalf("removal: %s", log)
 	}
@@ -293,61 +330,48 @@ func TestVettingRemoveSignsOutAndDeletes(t *testing.T) {
 	}
 }
 
-// The broker cannot open a socket of the aqmas-vet group (PrivateUsers=yes): the task switches to
-// the broker's own group, but only once nothing the broker's group can read would leak.
-func TestVettingFallback(t *testing.T) {
+// An installation made by the earlier variant (a broker drop-in, aqmas-vet in the broker's
+// group, a self-made socket) converges to socket activation; the reach check only verifies, and
+// a first failed try of the broker is tolerated.
+func TestVettingConvergesAndChecks(t *testing.T) {
 	b := newVetLab(t)
-	b.write(0600, "", "privateusers-blocks")
-	b.write(0640, "ghp_token", "etc", "github-read-token")
-	// As installed: /etc/aqmas root:aqmas 0750 with config.toml 0640, a release token 0440.
-	for p, m := range map[string]os.FileMode{"etc": 0750, "etc/config.toml": 0640, "etc/github-read-token": 0440} {
-		if err := os.Chmod(b.path(p), m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := vetParams()
-	secrets := map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal}
-	st, err := b.run(TaskVetting, p, secrets)
-	if err == nil || !strings.Contains(st.Message, "PrivateUsers") || !strings.Contains(st.Message, "github-read-token") || !strings.Contains(st.Message, "config.toml") {
-		t.Fatalf("exposed files: %v %+v", err, st)
-	}
-	if strings.Contains(b.vet("config.toml"), `socket_group = "aqmas"`) {
-		t.Fatal("fallback applied despite the exposure")
-	}
-
-	// The configuration without the ntfy URL and the token unreadable to the group: the
-	// fallback is applied and checked.
-	cfg := b.read("etc", "config.toml")
-	i, j := strings.Index(cfg, "[ntfy]"), strings.Index(cfg, "[updates]")
-	b.write(0640, cfg[:i]+cfg[j:], "etc", "config.toml")
-	if err := os.Chmod(b.path("etc", "config.toml"), 0640); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(b.path("etc", "github-read-token"), 0400); err != nil {
-		t.Fatal(err)
-	}
-	b.write(0600, "", "hook.log")
-	p.AnthropicKey, p.LocalKey = false, false
-	if st, err = b.run(TaskVetting, p, nil); err != nil || st.State != "done" {
+	b.write(0644, "[Service]\nSupplementaryGroups=aqmas-vet\n", "systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")
+	b.write(0644, "[Service]\nUser=aqmas-vet\nGroup=aqmas-vet\nSupplementaryGroups=aqmas\nRuntimeDirectory=aqmas-vet\n", "systemd", "aqmas-vet.service")
+	b.write(0640, "socket_group = \"aqmas\"\n", "sysroot", "etc", "aqmas-vet", "config.toml")
+	b.write(0600, "aqmas-vet:x:981:981::/:/usr/sbin/nologin\n", "vet-user")
+	b.write(0600, "aqmas-vet aqmas\n", "vet-groups")
+	b.write(0600, "", "vet-flaky")
+	st, err := b.run(TaskVetting, vetParams(), map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal})
+	if err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
 	}
-	if !strings.Contains(b.vet("config.toml"), "socket_group = \"aqmas\"\n") || !strings.Contains(b.read("systemd", "aqmas-vet.service"), "Group=aqmas-vet\n# The broker cannot") ||
-		!strings.Contains(b.read("systemd", "aqmas-vet.service"), "SupplementaryGroups=aqmas\n") {
-		t.Fatalf("fallback files:\n%s\n%s", b.vet("config.toml"), b.read("systemd", "aqmas-vet.service"))
-	}
 	if _, err := os.Stat(b.path("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")); err == nil {
-		t.Fatal("the broker's drop-in stayed")
+		t.Fatal("the old drop-in stayed")
 	}
-	if n := strings.Count(b.read("hook.log"), "start serve"); n != 2 || st.Result["variant"] != variantWords(VariantBrokerGroup) || st.Result["note"] == "" {
-		t.Fatalf("restarts %d, status %+v", n, st)
+	if !strings.Contains(b.sysLog(), "gpasswd -d aqmas-vet aqmas\n") || st.Result["converged"] == "" {
+		t.Fatalf("group membership: %s %+v", b.sysLog(), st.Result)
 	}
-	if info := ReadStatus(b.l.status()).Runner.Vetting; info == nil || info.Variant != VariantBrokerGroup {
-		t.Fatalf("published: %+v", info)
+	if unit := b.read("systemd", "aqmas-vet.service"); strings.Contains(unit, "SupplementaryGroups") || strings.Contains(unit, "RuntimeDirectory") {
+		t.Fatalf("unit:\n%s", unit)
 	}
-	// Running it again starts from the variant that works.
-	b.write(0600, "", "hook.log")
-	if st, err = b.run(TaskVetting, p, nil); err != nil || st.State != "done" || strings.Count(b.read("hook.log"), "start serve") != 1 {
-		t.Fatalf("%v: %+v %s", err, st, b.read("hook.log"))
+	if strings.Contains(b.vet("config.toml"), "socket_group") {
+		t.Fatal("config keeps socket_group")
+	}
+	if _, err := os.Stat(b.path("vet-flaky")); err == nil {
+		t.Fatal("the transient record was never read")
+	}
+
+	// The broker cannot reach the socket: the task says so; nothing is put in another group.
+	b.clearSysLog()
+	b.write(0600, "", "vet-unreachable")
+	p := vetParams()
+	p.AnthropicKey, p.LocalKey = false, false
+	st, err = b.run(TaskVetting, p, nil)
+	if err == nil || !strings.Contains(st.Message, "does not reach its socket") {
+		t.Fatalf("unreachable: %v %+v", err, st)
+	}
+	if strings.Contains(b.sysLog(), "gpasswd") || strings.Contains(b.read("systemd", "aqmas-vet.service"), "SupplementaryGroups") {
+		t.Fatal("a group was added")
 	}
 }
 

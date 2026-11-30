@@ -246,7 +246,6 @@ describe("Shadow votes page", () => {
       vetting: {
         installed: true,
         keys: { anthropic: true, openai: false, local: false },
-        variant: "aqmas-vet-group",
         params: {
           anthropic: { enabled: true, model: "claude-x", effort: "medium", price: { input: "2", output: "10", cache_read: "", cache_write: "" } },
           openai: { enabled: true, auth: "key", model: "gpt-x", effort: "", price: { input: "8", output: "40", cache_read: "0.4", cache_write: "" } },

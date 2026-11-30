@@ -1,0 +1,25 @@
+# The broker's way to the LLM vetting service (docs/LLM-VETTING.md section 1). systemd, as
+# root, creates the socket owned by root with the broker's own group: aqmasd runs with
+# PrivateUsers=yes, which maps its own group (and root) to themselves, so the group opens the
+# socket for it. systemd hands the listening socket to aqmas-vet.service (socket activation),
+# so the vetting service's account belongs to no other group and cannot change the socket's
+# owner or mode. On top of the mode, the service checks every peer's uid (SO_PEERCRED).
+#
+# Installed by the maintenance runner ("Set up LLM vetting"); running that task again
+# rewrites it.
+[Unit]
+Description=agent-quartermaster LLM vetting: the broker's socket
+Documentation=https://github.com/aquarat/agent-quartermaster
+
+[Socket]
+ListenStream=/run/aqmas-vet/vet.sock
+FileDescriptorName=broker
+SocketUser=root
+SocketGroup=aqmas
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Service=aqmas-vet.service
+
+[Install]
+WantedBy=sockets.target

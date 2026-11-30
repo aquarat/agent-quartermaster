@@ -1,10 +1,16 @@
 package maint
 
 // "Set up LLM vetting" and "Remove LLM vetting" (docs/LLM-VETTING.md §1): the vetting service's
-// account, configuration, keys and unit, the broker's drop-in and [vetting] socket, and a check
-// that the broker really reaches the socket. The configuration is generated from the validated
+// account, configuration, keys and units, the broker's [vetting] socket, and a check that the
+// broker really reaches the socket. The configuration is generated from the validated
 // parameters and proved by parsing it with the vetting service's own loader; nothing a request
 // carries is written as free text.
+//
+// The broker reaches the service through systemd socket activation: aqmas-vet.socket is created
+// by systemd as root:aqmas 0660 (the broker's own group, which its PrivateUsers=yes maps to
+// itself) and handed to the service, so the vetting account joins no group and the broker needs
+// no drop-in. An installation made by an earlier version of this task (a broker drop-in joining
+// aqmas-vet, or aqmas-vet joining the broker's group) is converged to that.
 
 import (
 	"context"
@@ -12,14 +18,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/deploy/bastion"
@@ -27,16 +31,17 @@ import (
 )
 
 const (
-	vetUser     = "aqmas-vet"
-	vetSocket   = "/run/aqmas-vet/vet.sock"
-	vetUnitName = "aqmas-vet.service"
-	vetDropIn   = "50-aqmas-vetting.conf"
-	// The two ways the broker may reach the socket (LLM-VETTING.md §1).
-	VariantVetGroup    = "aqmas-vet-group" // the socket's group is aqmas-vet; the broker's unit joins it
-	VariantBrokerGroup = "broker-group"    // the socket's group is the broker's own; aqmas-vet joins that
+	vetUser           = "aqmas-vet"
+	vetSocket         = "/run/aqmas-vet/vet.sock"
+	vetOperatorSocket = "/run/aqmas-vet/operator.sock"
+	vetUnitName       = "aqmas-vet.service"
+	vetSocketName     = "aqmas-vet.socket"
+	vetOperatorName   = "aqmas-vet-operator.socket"
+	// vetDropIn is the broker drop-in an earlier version installed (removed on every run).
+	vetDropIn = "50-aqmas-vetting.conf"
 )
 
-// vetVetters are the vetters and the name of each one's key file and secret.
+// vetVetters are the vetters with a key file each.
 var vetVetters = []string{"anthropic", "openai", "local"}
 
 func (l Layout) vetDir() string    { return l.sysPath("etc", "aqmas-vet") }
@@ -44,8 +49,15 @@ func (l Layout) vetConfig() string { return filepath.Join(l.vetDir(), "config.to
 func (l Layout) vetKey(n string) string {
 	return filepath.Join(l.vetDir(), n+".key")
 }
-func (l Layout) vetState() string  { return l.sysPath("var", "lib", "aqmas-vet") }
-func (l Layout) vetUnit() string   { return filepath.Join(l.UnitDir, vetUnitName) }
+func (l Layout) vetState() string     { return l.sysPath("var", "lib", "aqmas-vet") }
+func (l Layout) vetTokenFile() string { return filepath.Join(l.vetState(), "chatgpt.json") }
+func (l Layout) vetUnit() string      { return filepath.Join(l.UnitDir, vetUnitName) }
+func (l Layout) vetSocketUnit() string {
+	return filepath.Join(l.UnitDir, vetSocketName)
+}
+func (l Layout) vetOperatorUnit() string {
+	return filepath.Join(l.UnitDir, vetOperatorName)
+}
 func (l Layout) vetDropIn() string { return filepath.Join(l.UnitDir, "aqmasd.service.d", vetDropIn) }
 func (l Layout) brokerUser() string {
 	if l.User != "" {
@@ -60,13 +72,20 @@ type VettingInfo struct {
 	Installed bool            `json:"installed"`
 	Params    *VettingParams  `json:"params,omitempty"` // key flags always false
 	Keys      map[string]bool `json:"keys"`             // anthropic, openai, local: a key file is stored
-	Variant   string          `json:"variant,omitempty"`
-	Problem   string          `json:"problem,omitempty"`
+	// Leftovers: not installed, but files of an earlier installation remain (kept votes, an
+	// interrupted removal): "Remove LLM vetting" can finish the job.
+	Leftovers bool   `json:"leftovers,omitempty"`
+	Problem   string `json:"problem,omitempty"`
 }
 
 func keyStored(path string) bool {
 	st, err := os.Lstat(path)
 	return err == nil && st.Mode().IsRegular() && st.Size() > 0
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 func (l Layout) storedKeys() map[string]bool {
@@ -77,11 +96,13 @@ func (l Layout) storedKeys() map[string]bool {
 	return out
 }
 
-// readVetting describes the installed vetting service, or nil when there is none.
+// readVetting describes the installed vetting service, or nil when nothing of it is there.
 func (l Layout) readVetting() *VettingInfo {
-	_, errC := os.Stat(l.vetConfig())
-	_, errU := os.Stat(l.vetUnit())
-	if errC != nil && errU != nil {
+	installed := exists(l.vetConfig()) || exists(l.vetUnit()) || exists(l.vetSocketUnit()) || exists(l.vetOperatorUnit())
+	if !installed {
+		if exists(l.vetDir()) || exists(l.vetState()) || exists(l.vetDropIn()) {
+			return &VettingInfo{Leftovers: true, Keys: l.storedKeys()}
+		}
 		return nil
 	}
 	vi := &VettingInfo{Installed: true, Keys: l.storedKeys()}
@@ -92,10 +113,6 @@ func (l Layout) readVetting() *VettingInfo {
 	}
 	p, problem := paramsFromConfig(cfg)
 	vi.Params, vi.Problem = &p, problem
-	vi.Variant = VariantVetGroup
-	if cfg.SocketGroup == l.brokerUser() {
-		vi.Variant = VariantBrokerGroup
-	}
 	return vi
 }
 
@@ -166,17 +183,14 @@ func tomlFloat(s string) string {
 // renderVetConfig writes the vetting service's configuration for the parameters. Every value
 // passed the task's patterns, so quoting cannot open a key or a table; the result is parsed
 // back before it is used.
-func (l Layout) renderVetConfig(p VettingParams, variant string) string {
+func (l Layout) renderVetConfig(p VettingParams) string {
 	q := strconv.Quote
 	var b strings.Builder
 	b.WriteString("# Written by the aqmas maintenance runner (“Set up LLM vetting”, Settings → Shadow votes).\n")
 	b.WriteString("# Running that task again rewrites this file: change the settings there. No key is in it.\n")
-	group := ""
-	if variant == VariantBrokerGroup {
-		group = l.brokerUser()
-	}
-	fmt.Fprintf(&b, "enabled = true\nsocket = %s\nsocket_group = %s\nsocket_users = [%s]\ndb = %s\nretention_days = %d\negress_proxy = %s\n",
-		q(vetSocket), q(group), q(l.brokerUser()), q("/var/lib/aqmas-vet/vet.db"), p.RetentionDays, q(p.EgressProxy))
+	b.WriteString("# The sockets come from systemd (aqmas-vet.socket, aqmas-vet-operator.socket).\n")
+	fmt.Fprintf(&b, "enabled = true\nsocket = %s\noperator_socket = %s\nsocket_users = [%s]\ndb = %s\nretention_days = %d\negress_proxy = %s\n",
+		q(vetSocket), q(vetOperatorSocket), q(l.brokerUser()), q("/var/lib/aqmas-vet/vet.db"), p.RetentionDays, q(p.EgressProxy))
 	a, o, lo := p.Anthropic, p.OpenAI, p.Local
 	fmt.Fprintf(&b, "\n[anthropic]\nenabled = %v\n", a.Enabled)
 	if a.Model != "" {
@@ -226,8 +240,11 @@ func (l Layout) renderVetConfig(p VettingParams, variant string) string {
 
 // provedVetConfig renders the configuration and parses it with the vetting service's loader:
 // it must load, and read back as exactly these parameters.
-func (r *Runner) provedVetConfig(p VettingParams, variant string) (string, error) {
-	text := r.l.renderVetConfig(p, variant)
+func (r *Runner) provedVetConfig(p VettingParams) (string, error) {
+	text := r.l.renderVetConfig(p)
+	if err := os.MkdirAll(r.l.State, 0700); err != nil {
+		return "", err
+	}
 	dir, err := os.MkdirTemp(r.l.State, "vet-config-")
 	if err != nil {
 		return "", err
@@ -244,17 +261,15 @@ func (r *Runner) provedVetConfig(p VettingParams, variant string) (string, error
 	got, _ := paramsFromConfig(cfg)
 	want := p
 	want.AnthropicKey, want.OpenAIKey, want.LocalKey = false, false, false
-	if got != want {
+	if got != want || cfg.SocketGroup != "" || cfg.OperatorSocket != vetOperatorSocket {
 		return "", errors.New("the vetting configuration does not read back as the settings you signed")
 	}
 	return text, nil
 }
 
-// renderVetUnit is the shipped unit with exactly the credential lines of the keys in use and,
-// for the broker-group variant, the broker's group.
-func (l Layout) renderVetUnit(creds []string, variant string) ([]byte, error) {
+// renderVetUnit is the shipped unit with exactly the credential lines of the keys in use.
+func (l Layout) renderVetUnit(creds []string) ([]byte, error) {
 	var out []string
-	out = append(out, "# Installed by the aqmas maintenance runner (“Set up LLM vetting”); running that task again rewrites it.")
 	inserted := false
 	for _, line := range strings.Split(strings.TrimSuffix(string(bastion.VetUnit), "\n"), "\n") {
 		switch {
@@ -268,10 +283,8 @@ func (l Layout) renderVetUnit(creds []string, variant string) ([]byte, error) {
 			continue
 		case strings.HasPrefix(line, "ExecStart="):
 			line = "ExecStart=" + l.Bin + " vet serve -config " + l.vetConfig()
-		case line == "Group="+vetUser && variant == VariantBrokerGroup:
-			out = append(out, line, "# The broker cannot open a socket of the aqmas-vet group under its PrivateUsers=yes:",
-				"# the socket belongs to the broker's group instead, which this service joins.", "SupplementaryGroups="+l.brokerUser())
-			continue
+		case strings.HasPrefix(line, "SupplementaryGroups="), strings.HasPrefix(line, "PrivateUsers="):
+			return nil, errors.New("the shipped vetting unit joins a group or maps users: refusing it")
 		}
 		out = append(out, line)
 	}
@@ -281,26 +294,32 @@ func (l Layout) renderVetUnit(creds []string, variant string) ([]byte, error) {
 	return []byte(strings.Join(out, "\n") + "\n"), nil
 }
 
-const vetDropInText = `# Written by the aqmas maintenance runner (“Set up LLM vetting”): the broker reaches the
-# vetting service's socket through that service's group.
-[Service]
-SupplementaryGroups=aqmas-vet
-`
+// renderVetSockets are the two socket units; the broker's socket gets the broker's group.
+func (l Layout) renderVetSockets() (broker, operator []byte, err error) {
+	b := string(bastion.VetSocket)
+	if strings.Count(b, "\nSocketGroup=aqmas\n") != 1 || !strings.Contains(b, "\nListenStream="+vetSocket+"\n") ||
+		!strings.Contains(string(bastion.VetOperatorSocket), "\nListenStream="+vetOperatorSocket+"\n") {
+		return nil, nil, errors.New("the shipped vetting socket units are not the expected ones")
+	}
+	b = strings.Replace(b, "\nSocketGroup=aqmas\n", "\nSocketGroup="+l.brokerUser()+"\n", 1)
+	return []byte(b), bastion.VetOperatorSocket, nil
+}
 
-// applyVetVariant writes the unit and, for the aqmas-vet-group variant, the broker's drop-in.
-func (r *Runner) applyVetVariant(p VettingParams, variant string) error {
-	unit, err := r.l.renderVetUnit(neededKeys(p), variant)
+// installVetUnits writes the service and socket units and removes what an earlier version of
+// this task gave the broker (its drop-in joining aqmas-vet).
+func (r *Runner) installVetUnits(p VettingParams) error {
+	unit, err := r.l.renderVetUnit(neededKeys(p))
 	if err != nil {
 		return err
 	}
-	if err := writeOwned(r.l.vetUnit(), unit, 0, 0, 0644); err != nil {
+	sock, op, err := r.l.renderVetSockets()
+	if err != nil {
 		return err
 	}
-	if variant == VariantVetGroup {
-		if err := os.MkdirAll(filepath.Dir(r.l.vetDropIn()), 0755); err != nil {
+	for path, body := range map[string][]byte{r.l.vetUnit(): unit, r.l.vetSocketUnit(): sock, r.l.vetOperatorUnit(): op} {
+		if err := writeOwned(path, body, 0, 0, 0644); err != nil {
 			return err
 		}
-		return writeOwned(r.l.vetDropIn(), []byte(vetDropInText), 0, 0, 0644)
 	}
 	if err := os.Remove(r.l.vetDropIn()); err != nil && !os.IsNotExist(err) {
 		return err
@@ -321,7 +340,8 @@ func (l Layout) groupID(name string) (int, error) {
 }
 
 // ensureVetUser creates the vetting service's account, or checks the one that exists: a system
-// account in no group but its own.
+// account in no group but its own. A membership in the broker's group (an earlier version's
+// fallback) is removed.
 func (r *Runner) ensureVetUser(ctx context.Context) error {
 	out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser)
 	if err != nil || strings.TrimSpace(out) == "" {
@@ -341,13 +361,22 @@ func (r *Runner) ensureVetUser(ctx context.Context) error {
 	if err != nil {
 		return errors.New("the aqmas-vet account's groups could not be read")
 	}
-	if g := strings.Fields(groups); len(g) != 1 || g[0] != vetUser {
-		return errors.New("the existing aqmas-vet account is in other groups (" + clean(strings.Join(g, " ")) + "); it may only be in its own")
+	for _, g := range strings.Fields(groups) {
+		switch g {
+		case vetUser:
+		case r.l.brokerUser():
+			if err := r.l.sys(ctx, "gpasswd", "-d", vetUser, g); err != nil {
+				return errors.New("aqmas-vet could not be taken out of the broker's group")
+			}
+			r.result("converged", "aqmas-vet was taken out of the broker's group")
+		default:
+			return errors.New("the existing aqmas-vet account is in other groups (" + clean(g) + "); it may only be in its own")
+		}
 	}
 	return nil
 }
 
-// vetAnswers waits until the vetting service answers its own user on the socket.
+// vetAnswers waits until the vetting service answers its own user on the operator socket.
 func (r *Runner) vetAnswers(ctx context.Context) error {
 	for range 30 {
 		if _, err := r.l.sysOut(ctx, "runuser", "-u", vetUser, "--", r.l.Bin, "vet", "health", "-config", r.l.vetConfig()); err == nil {
@@ -358,120 +387,48 @@ func (r *Runner) vetAnswers(ctx context.Context) error {
 	return errors.New("the vetting service did not start or does not answer (journalctl -u aqmas-vet says why)")
 }
 
-// startVet reloads the units and (re)starts the vetting service.
+// startVet reloads the units and (re)starts the sockets and the service: the sockets are made
+// again by systemd with their current owner and mode.
 func (r *Runner) startVet(ctx context.Context) error {
-	if err := r.l.sys(ctx, "systemctl", "daemon-reload"); err != nil {
-		return err
+	for _, args := range [][]string{
+		{"daemon-reload"},
+		{"enable", vetSocketName, vetOperatorName, vetUnitName},
+		{"stop", vetUnitName},
+		{"restart", vetSocketName, vetOperatorName},
+	} {
+		if err := r.l.sys(ctx, "systemctl", args...); err != nil {
+			return errors.New("systemctl " + args[0] + " failed for the vetting units (journalctl says why)")
+		}
 	}
-	if err := r.l.sys(ctx, "systemctl", "enable", vetUnitName); err != nil {
-		return err
-	}
-	if err := r.l.sys(ctx, "systemctl", "restart", vetUnitName); err != nil {
+	if err := r.l.sys(ctx, "systemctl", "start", vetUnitName); err != nil {
 		return errors.New("the vetting service did not start (journalctl -u aqmas-vet says why)")
 	}
 	return r.vetAnswers(ctx)
 }
 
-// awaitVetReach waits for the broker's own record of reaching the socket, made since `since`.
+// awaitVetReach waits for the broker's own record, made since `since`, that it reached the
+// socket. A first error is tolerated (the broker tries again every minute); the last record
+// made since then is returned when none says ok in time.
 func (r *Runner) awaitVetReach(ctx context.Context, since time.Time) (string, string) {
-	deadline := r.now().Add(60 * r.poll)
+	deadline := r.now().Add(90 * r.poll)
+	state, detail := "", "the broker did not report whether it reached the vetting service"
 	for {
 		if f, err := r.l.facts(ctx); err == nil && f.Vetting != nil {
 			if at, err := time.Parse(time.RFC3339Nano, f.Vetting.At); err == nil && !at.Before(since) {
-				return f.Vetting.State, f.Vetting.Detail
+				state, detail = f.Vetting.State, f.Vetting.Detail
+				if state == "ok" {
+					return state, detail
+				}
 			}
 		}
 		if !r.now().Before(deadline) {
-			return "", "the broker did not report whether it reached the vetting service"
+			return state, detail
 		}
 		time.Sleep(r.poll)
 	}
 }
 
-// brokerGroupExposure lists what joining the broker's group would let the vetting service's
-// account read or write that it cannot now: group-readable files and group-writable
-// directories under /etc/aqmas and the data directory (CA files included) that are not
-// already open to everyone. The configuration (unless it still holds the ntfy topic URL), the
-// bastion allowlist and the forge host keys hold nothing secret and are not counted.
-func (r *Runner) brokerGroupExposure() []string {
-	_, gid, err := r.l.serviceIDs()
-	if err != nil {
-		return []string{"the broker's group could not be resolved"}
-	}
-	allowed := map[string]bool{AllowPath(r.l.ConfigDir): true, r.l.KnownHosts: true, r.l.Config: r.cfg.Ntfy.TopicURL == ""}
-	var out []string
-	for _, root := range []string{r.l.ConfigDir, r.cfg.DataDir} {
-		if root == "" {
-			continue
-		}
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if !(path == root && errors.Is(err, fs.ErrNotExist)) {
-					out = append(out, path+" (could not be checked)")
-				}
-				return nil
-			}
-			info, err := os.Lstat(path)
-			if err != nil {
-				out = append(out, path+" (could not be checked)")
-				return nil
-			}
-			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok {
-				return nil
-			}
-			mode, ours := info.Mode().Perm(), int(st.Gid) == gid
-			if info.IsDir() {
-				if mode&0o001 == 0 && !(ours && mode&0o010 != 0) {
-					return filepath.SkipDir // the group cannot enter it
-				}
-				if ours && mode&0o020 != 0 && mode&0o002 == 0 {
-					out = append(out, path+" (writable by the group)")
-				}
-				return nil
-			}
-			readable := mode&0o040 != 0 && mode&0o004 == 0
-			writable := mode&0o020 != 0 && mode&0o002 == 0
-			if info.Mode().IsRegular() && ours && (readable || writable) && !allowed[path] {
-				out = append(out, path)
-			}
-			return nil
-		})
-	}
-	slices.Sort(out)
-	return out
-}
-
-func otherVariant(v string) string {
-	if v == VariantBrokerGroup {
-		return VariantVetGroup
-	}
-	return VariantBrokerGroup
-}
-
-func variantWords(v string) string {
-	if v == VariantBrokerGroup {
-		return "the socket belongs to the broker's group, which aqmas-vet joins (SupplementaryGroups=aqmas on aqmas-vet)"
-	}
-	return "the socket belongs to the aqmas-vet group, which the broker joins (SupplementaryGroups=aqmas-vet on aqmasd)"
-}
-
-// switchVariant rewrites the configuration and units for a variant and restarts the service.
-func (r *Runner) switchVariant(ctx context.Context, p VettingParams, variant string, gid int) error {
-	text, err := r.provedVetConfig(p, variant)
-	if err != nil {
-		return err
-	}
-	if err := writeOwned(r.l.vetConfig(), []byte(text), 0, gid, 0640); err != nil {
-		return err
-	}
-	if err := r.applyVetVariant(p, variant); err != nil {
-		return err
-	}
-	return r.startVet(ctx)
-}
-
-// restartAndReach restarts the broker and returns its record of reaching the socket. Only a
+// restartAndReach restarts the broker and waits for its record of reaching the socket. Only a
 // record made after the old process stopped counts.
 func (r *Runner) restartAndReach(ctx context.Context) (string, string, error) {
 	if err := r.l.stop(ctx); err != nil {
@@ -488,6 +445,24 @@ func (r *Runner) restartAndReach(ctx context.Context) (string, string, error) {
 	return state, detail, nil
 }
 
+// signOutChatGPT signs the plan vetter out (revoked at OpenAI) and deletes its sign-in file,
+// whatever [openai] auth says now. It returns a note for the result ("" when there was none).
+func (r *Runner) signOutChatGPT(ctx context.Context) string {
+	if !exists(r.l.vetTokenFile()) {
+		return ""
+	}
+	note := "signed out (revoked at OpenAI) and the sign-in deleted"
+	if _, err := r.l.sysOut(ctx, "runuser", "-u", vetUser, "--", r.l.Bin, "vet", "chatgpt-logout", "--forget", "-config", r.l.vetConfig()); err != nil {
+		note = "the sign-in could not be revoked from here and was deleted: remove “aqmas vetting” under ChatGPT → Settings → Connected apps"
+	}
+	for _, p := range []string{r.l.vetTokenFile(), r.l.vetTokenFile() + ".lock"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			note = "the sign-in file could not be deleted: " + clean(err.Error())
+		}
+	}
+	return note
+}
+
 func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[string]string) (string, error) {
 	r.step("Checking the settings and the keys")
 	if s := r.cfg.Vetting.Socket; s != "" && s != vetSocket {
@@ -499,11 +474,7 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 			return "", errors.New(n + " is enabled but has no key: paste one (none is stored on this machine)")
 		}
 	}
-	variant := VariantVetGroup
-	if old := r.l.readVetting(); old != nil && old.Variant == VariantBrokerGroup {
-		variant = VariantBrokerGroup // keep what worked; it is checked again below
-	}
-	text, err := r.provedVetConfig(p, variant)
+	text, err := r.provedVetConfig(p)
 	if err != nil {
 		return "", err
 	}
@@ -511,13 +482,11 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 	if err != nil {
 		return "", err
 	}
-	if _, err := r.l.renderVetUnit(neededKeys(p), variant); err != nil {
+	if _, err := r.l.renderVetUnit(neededKeys(p)); err != nil {
 		return "", err
 	}
-	if variant == VariantBrokerGroup {
-		if exp := r.brokerGroupExposure(); len(exp) > 0 {
-			return "", errors.New(clean("the installed variant puts aqmas-vet in the broker's group, which would now let it read or write: " + strings.Join(exp, ", ") + ". Fix those permissions, or remove LLM vetting and set it up again"))
-		}
+	if _, _, err := r.l.renderVetSockets(); err != nil {
+		return "", err
 	}
 	// From here the machine changes. An interruption leaves the broker running on its config.
 	if err := r.writeJournal(journal{Task: TaskVetting}); err != nil {
@@ -532,6 +501,11 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 	gid, err := r.l.groupID(vetUser)
 	if err != nil {
 		return "", errors.New("the aqmas-vet group could not be found")
+	}
+	if p.OpenAI.Auth != "chatgpt" && exists(r.l.vetTokenFile()) {
+		// No plan any more: a sign-in left from before is a live destination; end it.
+		r.step("Signing the OpenAI vetter out of ChatGPT (it uses an API key now)")
+		r.result("chatgpt", r.signOutChatGPT(ctx))
 	}
 	r.step("Writing the configuration and the keys to /etc/aqmas-vet")
 	if err := os.MkdirAll(r.l.vetDir(), 0750); err != nil {
@@ -567,8 +541,8 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 	if err := writeOwned(r.l.vetConfig(), []byte(text), 0, gid, 0640); err != nil {
 		return "", err
 	}
-	r.step("Installing the service unit and starting the service")
-	if err := r.applyVetVariant(p, variant); err != nil {
+	r.step("Installing the service and its sockets and starting it")
+	if err := r.installVetUnits(p); err != nil {
 		return "", err
 	}
 	if err := r.startVet(ctx); err != nil {
@@ -582,45 +556,23 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 			return "", err
 		}
 	}
-	restore := func() {
+	r.step("Checking that the broker reaches the vetting service")
+	state, detail, err := r.restartAndReach(ctx)
+	if err != nil {
 		if string(oldRaw) != string(r.raw) {
 			if rerr := replaceFile(r.l.Config, oldRaw); rerr == nil {
 				_ = r.loadConfig()
 			}
 		}
 		_ = r.restartServe(ctx)
-	}
-	r.step("Checking that the broker reaches the vetting service")
-	state, detail, err := r.restartAndReach(ctx)
-	if err != nil {
-		restore()
 		return "", errors.New("the broker was not healthy with [vetting] set; its previous configuration was restored (the vetting service stays installed)")
-	}
-	if state == "permission" {
-		other := otherVariant(variant)
-		if other == VariantBrokerGroup {
-			if exp := r.brokerGroupExposure(); len(exp) > 0 {
-				return "", errors.New(clean("the broker cannot open the socket through the aqmas-vet group (its PrivateUsers=yes), and the fallback would put aqmas-vet in the broker's group, which would let it read or write: " +
-					strings.Join(exp, ", ") + ". Make those files unreadable to the group (or remove the secret from the configuration), then run this task again"))
-			}
-		}
-		r.step("The broker cannot open the socket this way: switching to " + variantWords(other))
-		if err := r.switchVariant(ctx, p, other, gid); err != nil {
-			return "", err
-		}
-		variant = other
-		if state, detail, err = r.restartAndReach(ctx); err != nil {
-			restore()
-			return "", errors.New("the broker was not healthy after the switch; its previous configuration was restored")
-		}
 	}
 	if state != "ok" {
 		if detail == "" {
 			detail = state
 		}
-		return "", errors.New(clean("the vetting service is installed and running, but the broker does not reach it: " + detail))
+		return "", errors.New(clean("the vetting service is installed and running, but the broker does not reach its socket (" + detail + "). Check that the group in /etc/systemd/system/aqmas-vet.socket is the broker's own, then run this task again"))
 	}
-	r.result("variant", variantWords(variant))
 	var on []string
 	for _, n := range vetVetters {
 		switch {
@@ -631,11 +583,9 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 		}
 	}
 	r.result("vetters", strings.Join(on, ", "))
+	r.result("socket", "systemd socket activation: "+vetSocket+" root:"+r.l.brokerUser()+" 0660")
 	if len(replaced) > 0 {
 		r.result("keys_stored", strings.Join(replaced, ", "))
-	}
-	if variant == VariantBrokerGroup {
-		r.result("note", "aqmas-vet is in the broker's group: it can also drop files in the maintenance spool, which the runner treats as hostile (a request there still needs your passkey)")
 	}
 	msg := "LLM vetting is installed and the broker reaches it."
 	if p.OpenAI.Enabled && p.OpenAI.Auth == "chatgpt" {
@@ -644,12 +594,22 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 	return msg, nil
 }
 
+// vettingRemove removes everything of LLM vetting that is there; run again after an
+// interruption (or after keeping the votes) it finishes the job.
 func (r *Runner) vettingRemove(ctx context.Context, p VettingRemoveParams) (string, error) {
-	vi := r.l.readVetting()
 	if s := r.cfg.Vetting.Socket; s != "" && s != vetSocket {
 		return "", errors.New("the broker's [vetting] socket is " + s + ", not " + vetSocket + ": that installation was not made by this task; remove it by hand")
 	}
-	if vi == nil && r.cfg.Vetting.Socket == "" {
+	account := false
+	if out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser); err == nil && strings.TrimSpace(out) != "" {
+		account = true
+	}
+	units := []string{r.l.vetUnit(), r.l.vetSocketUnit(), r.l.vetOperatorUnit(), r.l.vetDropIn()}
+	anything := r.cfg.Vetting.Socket != "" || exists(r.l.vetDir()) || exists(r.l.vetTokenFile()) || (!p.KeepData && (account || exists(r.l.vetState())))
+	for _, u := range units {
+		anything = anything || exists(u)
+	}
+	if !anything {
 		return "", errors.New("LLM vetting is not installed")
 	}
 	if err := r.writeJournal(journal{Task: TaskVettingRemove}); err != nil {
@@ -674,21 +634,23 @@ func (r *Runner) vettingRemove(ctx context.Context, p VettingRemoveParams) (stri
 			return "", errors.New("the broker was not healthy without [vetting]; the previous configuration was restored and nothing else was changed")
 		}
 	}
-	if vi != nil && vi.Params != nil && vi.Params.OpenAI.Auth == "chatgpt" {
+	if exists(r.l.vetTokenFile()) {
 		r.step("Signing the OpenAI vetter out of ChatGPT")
-		if _, err := r.l.sysOut(ctx, "runuser", "-u", vetUser, "--", r.l.Bin, "vet", "chatgpt-logout", "-config", r.l.vetConfig()); err != nil {
-			r.result("chatgpt", "the sign-in could not be revoked from here: remove “aqmas vetting” under ChatGPT → Settings → Connected apps")
-		} else {
-			r.result("chatgpt", "signed out (revoked at OpenAI if it was signed in)")
+		r.result("chatgpt", r.signOutChatGPT(ctx))
+	}
+	r.step("Stopping the service and removing its units")
+	var present []string
+	for _, n := range []string{vetUnitName, vetSocketName, vetOperatorName} {
+		if exists(filepath.Join(r.l.UnitDir, n)) {
+			present = append(present, n)
 		}
 	}
-	r.step("Stopping the service and removing its unit and the broker's drop-in")
-	if _, err := os.Stat(r.l.vetUnit()); err == nil {
-		if err := r.l.sys(ctx, "systemctl", "disable", "--now", vetUnitName); err != nil {
-			return "", errors.New("the vetting service could not be stopped; nothing else was removed")
+	if len(present) > 0 {
+		if err := r.l.sys(ctx, "systemctl", append([]string{"disable", "--now"}, present...)...); err != nil {
+			return "", errors.New("the vetting service could not be stopped; run this task again")
 		}
 	}
-	for _, f := range []string{r.l.vetUnit(), r.l.vetDropIn()} {
+	for _, f := range units {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
@@ -713,9 +675,9 @@ func (r *Runner) vettingRemove(ctx context.Context, p VettingRemoveParams) (stri
 	if err := os.RemoveAll(r.l.vetState()); err != nil {
 		return "", err
 	}
-	if out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser); err == nil && strings.TrimSpace(out) != "" {
+	if account {
 		if err := r.l.sys(ctx, "userdel", vetUser); err != nil {
-			r.result("account", "aqmas-vet could not be deleted")
+			return "", errors.New("the aqmas-vet account could not be deleted; run this task again")
 		}
 	}
 	return "LLM vetting is removed, with its recorded votes.", nil

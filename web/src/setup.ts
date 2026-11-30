@@ -111,8 +111,9 @@ export interface VettingInfo {
   params?: VettingParams | null;
   /** anthropic, openai, local: a key file is stored on the machine. */
   keys: Record<string, boolean> | null;
-  /** "aqmas-vet-group" or "broker-group": how the broker reaches the socket. */
-  variant?: string;
+  /** Not installed, but files of an earlier installation remain (kept votes, an interrupted
+   * removal): "Remove LLM vetting" finishes the job. */
+  leftovers?: boolean;
   problem?: string;
 }
 

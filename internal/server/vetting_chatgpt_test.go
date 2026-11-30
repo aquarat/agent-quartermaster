@@ -22,6 +22,8 @@ type fakeVetSocket struct {
 	mu     sync.Mutex
 	calls  []string
 	bodies []string
+	// authorize is the sign-in address the fake hands out ("" = OpenAI's).
+	authorize string
 }
 
 func (f *fakeVetSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,13 +31,17 @@ func (f *fakeVetSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	f.bodies = append(f.bodies, string(b))
+	authorize := f.authorize
 	f.mu.Unlock()
+	if authorize == "" {
+		authorize = "https://auth.openai.com/api/accounts/authorize?x=1"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
 	case "/v1/health":
 		io.WriteString(w, `{"enabled":true,"config_enabled":true,"auth":{"openai":"chatgpt"},"chatgpt":{"signed_in":false,"error":"not signed in"}}`)
 	case "/v1/chatgpt/start":
-		io.WriteString(w, `{"attempt":"AAAAAAAAAAAAAAAAAAAAAAAA","authorize_url":"https://auth.example/api/accounts/authorize?x=1","expires_at":"2026-11-30T12:15:00Z"}`)
+		json.NewEncoder(w).Encode(map[string]string{"attempt": "AAAAAAAAAAAAAAAAAAAAAAAA", "authorize_url": authorize, "expires_at": "2026-11-30T12:15:00Z"})
 	case "/v1/chatgpt/finish":
 		io.WriteString(w, `{"signed_in":true,"account":"owner@example.com","test":"Test call: ok","test_ok":true,"revoked":false}`)
 	case "/v1/chatgpt/signout":
@@ -73,9 +79,20 @@ func TestVettingChatGPTSignIn(t *testing.T) {
 	// Starting needs only the session; the attempt's secrets stay in the service.
 	var start vetapi.ChatGPTStart
 	mustStatus(t, "start", e.webDo("POST", "/api/ui/vetting/chatgpt/start", map[string]any{}, &start), 200)
-	if start.Attempt != "AAAAAAAAAAAAAAAAAAAAAAAA" || !strings.HasPrefix(start.AuthorizeURL, "https://auth.example/") {
+	if start.Attempt != "AAAAAAAAAAAAAAAAAAAAAAAA" || !strings.HasPrefix(start.AuthorizeURL, "https://auth.openai.com/api/accounts/authorize?") {
 		t.Fatalf("start: %+v", start)
 	}
+	// The owner's browser goes to OpenAI's sign-in page and nowhere else.
+	for _, bad := range []string{"https://auth.example/api/accounts/authorize?x=1", "http://auth.openai.com/api/accounts/authorize?x=1",
+		"https://auth.openai.com/other?x=1", "https://user@auth.openai.com/api/accounts/authorize?x=1"} {
+		fake.mu.Lock()
+		fake.authorize = bad
+		fake.mu.Unlock()
+		mustStatus(t, "start "+bad, e.webDo("POST", "/api/ui/vetting/chatgpt/start", map[string]any{}, nil), 409)
+	}
+	fake.mu.Lock()
+	fake.authorize = ""
+	fake.mu.Unlock()
 
 	cb := "http://127.0.0.1:41234/auth/callback?code=c&state=s&client_id=x"
 	signIn := func(callback string) challengeResp {
@@ -144,6 +161,13 @@ func TestVettingChatGPTSignIn(t *testing.T) {
 	if err := e.s.store.DB().QueryRow(`SELECT COUNT(*) FROM audit WHERE action IN ('vetting_chatgpt_start','vetting_chatgpt_sign_in','vetting_chatgpt_sign_out')`).Scan(&audits); err != nil || audits != 3 {
 		t.Fatalf("audit rows: %d %v", audits, err)
 	}
+
+	// Without a connection to the service nothing answers 200.
+	e.s.vet.api = nil
+	mustStatus(t, "start without the service", e.webDo("POST", "/api/ui/vetting/chatgpt/start", map[string]any{}, nil), 409)
+	mustStatus(t, "sign-in without the service", decideWith(signIn(cb), cb, nil), 409)
+	mustStatus(t, "sign-out challenge", e.webDo("POST", "/api/ui/vetting/challenge", map[string]any{"action": "sign-out", "id": "chatgpt", "params": map[string]any{}}, &out), 200)
+	mustStatus(t, "sign-out without the service", e.decide("/api/ui/vetting", "decide", out, nil), 409)
 	_ = api.OK{}
 }
 

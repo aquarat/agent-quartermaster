@@ -598,8 +598,13 @@ export async function startChatGPT(api: Api): Promise<ChatGPTStart> {
   } catch {
     throw new FlowError("The vetting service sent an address that is not one.");
   }
-  if (u.protocol !== "https:") throw new FlowError("The sign-in address is not https: not opening it.");
+  if (!chatgptAuthorizeURL(u)) throw new FlowError("The sign-in address is not OpenAI's sign-in page: not opening it.");
   return r;
+}
+
+/** OpenAI's authorization page and nothing else: https://auth.openai.com/api/accounts/authorize. */
+export function chatgptAuthorizeURL(u: URL): boolean {
+  return u.protocol === "https:" && u.origin === "https://auth.openai.com" && u.username === "" && u.password === "" && u.pathname === "/api/accounts/authorize" && u.hash === "";
 }
 
 export interface PreparedVetting {

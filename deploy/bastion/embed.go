@@ -21,3 +21,12 @@ var MaintPath []byte
 //
 //go:embed aqmas-vet.service
 var VetUnit []byte
+
+// VetSocket and VetOperatorSocket are its socket units (socket activation): the broker's socket
+// root:aqmas 0660 and the operator commands' socket.
+//
+//go:embed aqmas-vet.socket
+var VetSocket []byte
+
+//go:embed aqmas-vet-operator.socket
+var VetOperatorSocket []byte

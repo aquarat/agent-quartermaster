@@ -4,7 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { CanonicalError, describe as describeCanonical, parseCanonical, vettingParams } from "../src/canonical";
 import { FlowError } from "../src/flows";
 import { canonicalParams, secretNames } from "../src/setup";
-import { callbackProblem, signInAction, signOutAction } from "../src/vetting";
+import type { Api } from "../src/api";
+import { callbackProblem, chatgptAuthorizeURL, signInAction, signOutAction, startChatGPT } from "../src/vetting";
 import { DEFAULT_VETTING, credentialWords, keySecrets, needsSetup, needsSignIn, normalPrice, vettingProblem } from "../src/vettingSetup";
 import { Invalid } from "../src/setupPage";
 import { canonicalJSON } from "../mock/server";
@@ -108,6 +109,23 @@ describe("the ChatGPT sign-in's signed parameters", () => {
     expect(callbackProblem("http://127.0.0.1:1/auth/callback?error=access_denied&state=s")).toBe("");
     await expect(signInAction("AbCdEfGhIjKlMnOpQrStUvWx", "nonsense")).rejects.toThrow(FlowError);
     await expect(signInAction("short", cb)).rejects.toThrow(FlowError);
+  });
+
+  test("the sign-in link opens OpenAI's sign-in page and nothing else", async () => {
+    const start = (authorize_url: string) =>
+      startChatGPT({ vettingPost: async () => ({ attempt: "AbCdEfGhIjKlMnOpQrStUvWx", authorize_url, expires_at: "2026-11-30T12:15:00Z" }) } as unknown as Api);
+    expect((await start("https://auth.openai.com/api/accounts/authorize?client_id=x")).attempt).toBe("AbCdEfGhIjKlMnOpQrStUvWx");
+    for (const bad of [
+      "https://auth.openai.com.evil.example/api/accounts/authorize?x=1",
+      "http://auth.openai.com/api/accounts/authorize?x=1",
+      "https://auth.openai.com/api/accounts/other?x=1",
+      "https://u:p@auth.openai.com/api/accounts/authorize?x=1",
+      "https://auth.openai.com:8443/api/accounts/authorize?x=1",
+      "javascript:alert(1)",
+    ]) {
+      await expect(start(bad)).rejects.toThrow(FlowError);
+    }
+    expect(chatgptAuthorizeURL(new URL("https://auth.openai.com/api/accounts/authorize#x"))).toBe(false);
   });
 
   test("the canonical check and words", () => {

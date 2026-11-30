@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -68,12 +69,21 @@ func (s *Server) vettingRoutes(m *http.ServeMux) {
 // vetChatGPTStart starts a ChatGPT sign-in in the vetting service: the owner gets the address
 // to open; the attempt's secrets stay in the service. Finishing it is a signed action.
 func (s *Server) vetChatGPTStart(w http.ResponseWriter, r *http.Request, _ string) {
-	if !s.vetConfigured(w, r) || s.vet.api == nil {
+	if !s.vetConfigured(w, r) {
+		return
+	}
+	if s.vet.api == nil {
+		s.writeErr(w, r, errConflict(vetNoService))
 		return
 	}
 	st, err := s.vet.api.ChatGPTStart(r.Context())
 	if err != nil {
 		s.writeErr(w, r, errConflict(err.Error()))
+		return
+	}
+	if !chatgptAuthorizeURL(st.AuthorizeURL) || !vetAttemptRE.MatchString(st.Attempt) {
+		// The owner's browser is sent to this address: only OpenAI's sign-in page will do.
+		s.writeErr(w, r, errConflict("the vetting service answered with a sign-in address that is not OpenAI's"))
 		return
 	}
 	_ = s.store.Q().Audit(r.Context(), s.now(), "owner", "vetting_chatgpt_start", "vetting:chatgpt", "attempt="+st.Attempt[:min(6, len(st.Attempt))])
@@ -84,6 +94,14 @@ var (
 	vetAttemptRE = regexp.MustCompile(vetapi.ChatGPTAttemptPattern)
 	vetSHA256RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+const vetNoService = "the broker has no connection to the vetting service"
+
+// chatgptAuthorizeURL: OpenAI's authorization endpoint, https, no credentials or fragment.
+func chatgptAuthorizeURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host == "auth.openai.com" && u.User == nil && u.Path == "/api/accounts/authorize" && u.Fragment == "" && u.RawQuery != ""
+}
 
 // vetCallbackHash is what a signed sign-in binds: SHA-256 of the pasted address, exactly as sent.
 func vetCallbackHash(callback string) string {
@@ -566,7 +584,12 @@ func (s *Server) vetDecide(w http.ResponseWriter, r *http.Request, sess string) 
 			Attempt        string `json:"attempt"`
 			CallbackSHA256 string `json:"callback_sha256"`
 		}
-		if err = json.Unmarshal([]byte(sg.Params), &p); err != nil || s.vet.api == nil {
+		if json.Unmarshal([]byte(sg.Params), &p) != nil || !vetAttemptRE.MatchString(p.Attempt) {
+			err = errBad("invalid sign-in")
+			break
+		}
+		if s.vet.api == nil {
+			err = errConflict(vetNoService)
 			break
 		}
 		if vetCallbackHash(in.Callback) != p.CallbackSHA256 {
@@ -583,6 +606,7 @@ func (s *Server) vetDecide(w http.ResponseWriter, r *http.Request, sess string) 
 		_ = s.store.Q().Audit(ctx, s.now(), "owner", "vetting_chatgpt_sign_in", "vetting:chatgpt", fmt.Sprintf("passkey=%d account=%q test_ok=%v revoked_previous=%v", pkID, res.Account, res.TestOK, res.Revoked))
 	case canon.ActionSignOut:
 		if s.vet.api == nil {
+			err = errConflict(vetNoService)
 			break
 		}
 		var res vetapi.ChatGPTResult

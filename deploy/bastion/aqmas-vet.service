@@ -4,19 +4,20 @@
 #
 # Installed by the maintenance runner: Settings -> Shadow votes -> "Set up LLM vetting" creates
 # the aqmas-vet account, writes /etc/aqmas-vet (configuration root:aqmas-vet 0640, keys root
-# 0600), installs this unit with one credential line per key in use, gives the broker its
-# drop-in (the socket's group), sets [vetting] socket in the broker's configuration, and checks
-# that the broker reaches the socket. If the broker's PrivateUsers=yes keeps the aqmas-vet group
-# from opening it, the task switches to the documented fallback (socket of the broker's group,
-# which this unit then joins). Running the task again rewrites this file: change the settings
-# there, not here. By hand: docs/LLM-VETTING.md section 1.
+# 0600), installs this unit with one credential line per key in use and its two socket units,
+# sets [vetting] socket in the broker's configuration, and checks that the broker reaches the
+# socket. Running the task again rewrites this file: change the settings there, not here. By
+# hand: docs/LLM-VETTING.md section 1.
 #
-# Do not add PrivateUsers= to this unit: the broker's uid would then look like nobody to the
-# peer check.
+# The sockets come from systemd (aqmas-vet.socket: root:aqmas 0660 for the broker;
+# aqmas-vet-operator.socket: this unit's user only), so this account joins no other group. Do
+# not add PrivateUsers= to this unit: the broker's uid would then look like nobody to the peer
+# check.
 [Unit]
 Description=agent-quartermaster LLM vetting (shadow votes)
 Documentation=https://github.com/aquarat/agent-quartermaster
-After=network-online.target
+Requires=aqmas-vet.socket aqmas-vet-operator.socket
+After=network-online.target aqmas-vet.socket aqmas-vet-operator.socket
 Wants=network-online.target
 
 [Service]
@@ -24,16 +25,14 @@ Type=simple
 User=aqmas-vet
 Group=aqmas-vet
 ExecStart=/usr/local/bin/aqmasd vet serve -config /etc/aqmas-vet/config.toml
+Sockets=aqmas-vet.socket aqmas-vet-operator.socket
 Restart=on-failure
 RestartSec=5
 
-# /var/lib/aqmas-vet holds the vetting log (vet.db, 0600). Keep it out of the bastion's backups
-# unless you mean to keep shadow data there too.
+# /var/lib/aqmas-vet holds the vetting log (vet.db, 0600) and the ChatGPT sign-in. Keep it out
+# of the bastion's backups unless you mean to keep shadow data there too.
 StateDirectory=aqmas-vet
 StateDirectoryMode=0700
-# The socket is 0660 with this unit's group; the directory must be traversable by the broker.
-RuntimeDirectory=aqmas-vet
-RuntimeDirectoryMode=0755
 UMask=0077
 
 # API keys: root-owned files handed over by systemd (read from $CREDENTIALS_DIRECTORY; never

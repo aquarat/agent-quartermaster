@@ -361,9 +361,12 @@ function setupSummary(p: VettingParams, info: VettingInfo | null | undefined): C
   ];
 }
 
-function removeForm(label: string, run: (label: string, collect: () => Collected) => HTMLElement): Child[] {
-  const keep = tick("Keep the recorded votes (and the aqmas-vet account)", true);
+function removeForm(v: SetupView, label: string, run: (label: string, collect: () => Collected) => HTMLElement): Child[] {
+  // Only leftovers (votes kept earlier, an interrupted removal): finishing means deleting them.
+  const leftovers = !!v.vetting?.leftovers && !v.vetting.installed;
+  const keep = tick("Keep the recorded votes (and the aqmas-vet account)", !leftovers);
   return [
+    leftovers ? h("p", { class: "muted" }, "LLM vetting is not installed, but files of an earlier installation are still on the bastion (recorded votes, or a removal that was interrupted). Running this removes them.") : null,
     keep.row,
     run(label, () => ({
       params: { keep_data: keep.el.checked },
@@ -390,14 +393,14 @@ export class VettingSetupPanel {
       pollMs: hooks.pollMs,
       idleMs: hooks.idleMs ?? 15_000,
       groups: ["vetting"],
-      formKey: (t, v) => (t.id === "vetting-setup" ? [v.vetting, v.secrets_key] : null),
+      formKey: (t, v) => (t.id === "vetting-setup" || t.id === "vetting-remove" ? [v.vetting, v.secrets_key] : null),
       form: (t: SetupTask, v: SetupView, can: boolean, label: string, run) => {
         if (!can) return [];
         if (t.id === "vetting-setup") {
           const f = setupForm(v, label, run);
           return t.state === "done" ? [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Change the setup"), f)] : f;
         }
-        if (t.id === "vetting-remove") return [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Remove…"), removeForm("Remove…", run))];
+        if (t.id === "vetting-remove") return [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Remove…"), removeForm(v, "Remove…", run))];
         return undefined;
       },
     });

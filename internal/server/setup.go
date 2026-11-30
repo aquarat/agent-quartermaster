@@ -309,7 +309,8 @@ func (s *Server) setupView(ctx context.Context, sess string) (setupView, error) 
 			}
 		case maint.TaskVettingRemove:
 			t.Rerunnable = true
-			if s.cfg.Vetting.Socket == "" && (st.Runner.Vetting == nil || !st.Runner.Vetting.Installed) {
+			// Also with only leftovers (kept votes, an interrupted removal): it finishes the job.
+			if s.cfg.Vetting.Socket == "" && st.Runner.Vetting == nil {
 				t.State, t.Blocked, t.Rerunnable = "blocked", "LLM vetting is not installed.", false
 			}
 		}
