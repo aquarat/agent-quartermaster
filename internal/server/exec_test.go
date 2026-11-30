@@ -201,7 +201,7 @@ func TestExecHighTier(t *testing.T) {
 		{"db-1", "alice", []string{"bash", "-c", "id"}, "interpreter"},
 		{"db-1", "alice", []string{"/usr/bin/sudo", "id"}, "privilege"},
 		{"db-1", "alice", []string{"nice", "-n", "5", "id"}, "indirect"},
-		{"db-1", "alice", []string{"systemctl", "status", "BASH"}, "interpreter"},
+		{"db-1", "alice", []string{"/usr/local/bin/frob", "--to-command=/bin/BASH"}, "interpreter"},
 		{"db-1", "alice", []string{"id"}, "env"},
 	} {
 		var mod func(*api.ExecRequest)
@@ -231,8 +231,9 @@ func TestExecHighTier(t *testing.T) {
 			t.Fatalf("%s: signed flags %q or batch-eligible", c.flag, sg.ExecFlags)
 		}
 	}
-	// The control: an ordinary command is batch- and window-eligible.
-	rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	// The control: an ordinary command is batch- and window-eligible, also when an argument
+	// equals a program name (not a command position).
+	rc, _, _ := x.ask("db-1", "alice", []string{"journalctl", "-u", "time", "info", "bash"}, nil)
 	sess := ids.Hash(x.sess)
 	pk, _ := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
 	if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err != nil {

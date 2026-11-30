@@ -75,6 +75,13 @@ func TestClassifier(t *testing.T) {
 		{"find", "/var/log", "-name", "*.gz"},
 		{"cat", "/etc/os-release"},
 		{"ls", "/srv/app"},
+		// Plain arguments that equal a program name are not command positions.
+		{"systemctl", "status", "info"},
+		{"journalctl", "-u", "time"},
+		{"ls", "bash"},
+		{"grep", "-e", "sudo", "/etc/group"},
+		{"systemctl", "status", "exec", "at.service", "Sh"},
+		{"frobnicate", "run bash now"},
 	}
 	for _, a := range ordinary {
 		if f := Flags("alice", false, a, nil, false); len(f) != 0 {
@@ -119,7 +126,14 @@ func TestClassifier(t *testing.T) {
 		"sudo later":     {"/usr/bin/env", "sudo", "id"},
 		"option value":   {"frobnicate", "--to-command=/bin/sh"},
 		"command value":  {"frobnicate", "-o", "ProxyCommand=nc -x p %h %p"},
-		"spaced word":    {"frobnicate", "run bash now"},
+		"-oProxyCmd":     {"frobnicate", "-oProxyCommand=cat"},
+		"option + word":  {"frobnicate", "--exec", "cat"},
+		"git-like conf":  {"frobnicate", "-c", "core.pager=cat", "log"},
+		"git alias":      {"frobnicate", "-c", "alias.x=!id"},
+		"after wrapper":  {"/usr/bin/nice", "-n", "5", "cat"},
+		"wrapper sudo":   {"env", "A=1", "sudo", "cat"},
+		"slash path":     {"frobnicate", "/bin/bash"},
+		"rsync -e ssh":   {"rsync", "-e", "ssh -i k", "a", "b:"},
 		"root":           nil,
 	}
 	for name, a := range high {
@@ -324,7 +338,7 @@ func TestTemplates(t *testing.T) {
 		"auto shell":    func(t *api.ExecTemplate) { t.Argv[0] = "bash" },
 		"auto sudo":     func(t *api.ExecTemplate) { t.Argv[0] = "/usr/bin/sudo" },
 		"auto later":    func(t *api.ExecTemplate) { t.Argv[0], t.Argv[1] = "timeout", "bash" },
-		"auto enum":     func(t *api.ExecTemplate) { t.Params[1].Values = []string{"nginx.service", "BASH"} },
+		"auto enum":     func(t *api.ExecTemplate) { t.Params[1].Values = []string{"nginx.service", "/bin/bash"} },
 		"auto prefix":   func(t *api.ExecTemplate) { t.Argv[3] = "--exec=xargs{n}" },
 		"param argv0":   func(t *api.ExecTemplate) { t.Argv[0] = "{unit}" },
 		"root":          func(t *api.ExecTemplate) { t.Users = []string{"root"} },
@@ -338,6 +352,14 @@ func TestTemplates(t *testing.T) {
 		"bad approval":  func(t *api.ExecTemplate) { t.Approval = "always" },
 		"cap":           func(t *api.ExecTemplate) { t.MaxPerHour = 0 },
 		"targets":       func(t *api.ExecTemplate) { t.Targets = nil },
+		"enum command":  func(t *api.ExecTemplate) { t.Argv[2] = "--exec"; t.Argv[3] = "--lines={lines}" },
+	}
+	// An enum value that merely equals a program name, in a plain argument position, is fine.
+	plain := testTemplate()
+	plain.Params = append([]api.ExecParam{}, plain.Params...)
+	plain.Params[1].Values = []string{"nginx.service", "bash", "time"}
+	if err := ValidateTemplate(plain); err != nil {
+		t.Errorf("plain enum values: %v", err)
 	}
 	for name, f := range broken {
 		x := testTemplate()

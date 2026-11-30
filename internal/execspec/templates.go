@@ -206,8 +206,8 @@ func ValidateTemplate(t api.ExecTemplate) error {
 	if t.Approval != ApprovalAuto && t.Approval != ApprovalTap {
 		return bad("approval is auto or tap")
 	}
-	if t.Approval == ApprovalAuto && High(Flags("", false, templateWords(t), nil, false)) {
-		return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value) can only be a tap template")
+	if t.Approval == ApprovalAuto && slices.ContainsFunc(templateVariants(t), func(argv []string) bool { return High(Flags("", false, argv, nil, false)) }) {
+		return bad("a command that runs a shell, an interpreter, a privilege tool or another program (with any of its enum values) can only be a tap template")
 	}
 	for i, p := range t.Params {
 		if err := validParam(p); err != nil {
@@ -236,25 +236,30 @@ func ValidateTemplate(t api.ExecTemplate) error {
 	return nil
 }
 
-// templateWords lists every word a template can produce that is known in advance: each
-// literal word, each placeholder word with an empty value, and each with every enum value.
-// (Values of other types are classified per request: a request in the high tier never
-// matches a template.)
-func templateWords(t api.ExecTemplate) []string {
-	var out []string
-	for _, w := range t.Argv {
+// templateVariants are the argvs a template can produce that are known in advance: every
+// placeholder empty, and, for each enum parameter, the same with each of its values. (Values
+// of other types are classified per request: a request in the high tier never matches.)
+func templateVariants(t api.ExecTemplate) [][]string {
+	base := make([]string, len(t.Argv))
+	words := make([]word, len(t.Argv))
+	for i, w := range t.Argv {
 		pw, err := parseWord(w)
 		if err != nil {
-			continue
+			return nil
 		}
+		words[i] = pw
+		base[i] = pw.prefix + pw.suffix
+	}
+	out := [][]string{base}
+	for i, pw := range words {
 		if !pw.has {
-			out = append(out, pw.prefix)
 			continue
 		}
-		out = append(out, pw.prefix+pw.suffix)
-		if i := slices.IndexFunc(t.Params, func(p api.ExecParam) bool { return p.Name == pw.param }); i >= 0 {
-			for _, v := range t.Params[i].Values {
-				out = append(out, pw.prefix+v+pw.suffix, v)
+		if j := slices.IndexFunc(t.Params, func(p api.ExecParam) bool { return p.Name == pw.param }); j >= 0 {
+			for _, v := range t.Params[j].Values {
+				a := slices.Clone(base)
+				a[i] = pw.prefix + v + pw.suffix
+				out = append(out, a)
 			}
 		}
 	}

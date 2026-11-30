@@ -197,7 +197,7 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 	if err != nil {
 		real = prog
 	}
-	words := append([]string{prog, real}, t.Argv[1:]...)
+	words := append([]string{real}, t.Argv[1:]...)
 	if t.Tier == execspec.TierOrdinary && execspec.High(execspec.Flags(t.User, false, words, t.Env, t.StdinBytes > 0)) {
 		return refuse("%s resolves to %s, which needs an individual approval (high tier); this ticket was approved as ordinary", t.Argv[0], real)
 	}

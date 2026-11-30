@@ -1839,7 +1839,7 @@ v2 SSH key set (v1 SSH keys, duration keys, SSH scope keys) plus:
 | `cwd` | all | the directory, `""` for none |
 | `env` | all | compact JSON array of `NAME=value`, sorted by `NAME`; `[]` for none |
 | `stdin_bytes`, `stdin_sha256` | all | size, and lowercase hex SHA-256 (`""` with size 0) |
-| `exec_flags` | request | sorted comma-joined subset of `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, every argv word, the env names and whether there is stdin) |
+| `exec_flags` | request | sorted comma-joined subset of `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, the argv (program names in command positions only, EXEC.md §5), the env names and whether there is stdin) |
 | `exec_helper` | request | the target's `exec_helper` |
 | `template`, `template_revision` | request | the template the card names, or `""` and 0 |
 

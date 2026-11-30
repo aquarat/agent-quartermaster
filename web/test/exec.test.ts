@@ -109,7 +109,13 @@ describe("canonical text of a command decision", () => {
     expect(execFlags("alice", false, ["xargs", "id"], [], false)).toEqual(["indirect"]);
     expect(execFlags("alice", false, ["nice", "BASH"], [], false)).toEqual(["indirect", "interpreter"]);
     expect(execFlags("alice", false, ["find", "/", "-exec", "id", ";"], [], false)).toEqual(["indirect"]);
-    expect(execFlags("alice", false, ["frob", "--to-command=/bin/sh"], [], false)).toEqual(["interpreter"]);
+    expect(execFlags("alice", false, ["frob", "--to-command=/bin/sh"], [], false)).toEqual(["indirect", "interpreter"]);
+    expect(execFlags("alice", false, ["frob", "--exec", "bash"], [], false)).toEqual(["indirect", "interpreter"]);
+    expect(execFlags("alice", false, ["frob", "-c", "core.pager=less"], [], false)).toEqual(["indirect", "interpreter"]);
+    expect(execFlags("alice", false, ["frob", "/usr/bin/sudo"], [], false)).toEqual(["privilege"]);
+    // Plain arguments that equal a program name are not command positions.
+    for (const a of [["systemctl", "status", "info"], ["journalctl", "-u", "time"], ["ls", "bash"], ["grep", "-e", "sudo", "/etc/group"], ["frob", "run bash now"]])
+      expect(execFlags("alice", false, a, [], false)).toEqual([]);
     expect(execFlags("alice", false, ["frob", "-o", "ProxyCommand=nc -x p %h %p"], [], false)).toEqual(["indirect"]);
     expect(execFlags("alice", false, ["tee", "/home/alice/.bashrc"], [], true)).toEqual(["stdin-write"]);
     expect(execFlags("alice", false, ["wc", "-l"], [], true)).toEqual([]);

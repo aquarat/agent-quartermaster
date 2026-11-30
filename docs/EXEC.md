@@ -143,11 +143,24 @@ objects of kind `exec` carry the command too, so a revoke card names it.
 
 ## 5. Risk tiers
 
-Flags are derived by code from the target, the login user, **every word** of the argv, the env
-names and whether there is stdin; the broker signs them, the page recomputes them, and the
-helper recomputes them again from the program that actually runs. Each word contributes its
-lower-cased base name, the value after each `=` (`--to-command=sh`), and the fields of a word
-that is itself a command line (`ProxyCommand=nc -x ...`). The lists are data,
+Flags are derived by code from the target, the login user, the argv, the env names and whether
+there is stdin; the broker signs them, the page recomputes them, and the helper recomputes them
+again from the program that actually runs. A program name (the lower-cased base name of a word)
+counts only in a **command position**:
+
+* `argv[0]`;
+* every word after a wrapper (env, nice, timeout, nohup, stdbuf, setsid, chroot, sudo, doas,
+  xargs, strace, ssh, ...), which is itself high tier;
+* the value of an option that takes a command (`--to-command=`, `--rsh`, `-exec`, `-execdir`,
+  `-ok`, `--use-compress-program`, `--pager`, `--editor`, ...), as `--opt=value` or as the next
+  word, and of a setting whose value is a command (`ProxyCommand=`, also `-oProxyCommand=`;
+  git's `core.pager=`, `core.sshCommand=`, `core.fsmonitor=`, `alias.*=`, ...). Such an option
+  or setting is `indirect` by itself; of its value, the first field and any field with a slash
+  are classified;
+* any word containing a slash (`/bin/bash` as an argument).
+
+A plain argument that equals a program name does not count: `systemctl status info`,
+`journalctl -u time` and `ls bash` are ordinary. The lists are data,
 `internal/execspec/classify.json` (the page's `web/src/execclassify.json` is a byte-identical
 copy, checked by a test):
 
@@ -161,8 +174,8 @@ copy, checked by a test):
 | `root` | login user `root` |
 | `high-risk-target` | the target has `high_risk = true` |
 
-**Every flag puts the request in the high tier.** False positives (a word `time` or `info` as a
-plain argument) cost a tap, never safety.
+**Every flag puts the request in the high tier.** A word with a slash that happens to end in a
+program name (`/var/log/time`) is the remaining false positive: it costs a tap, never safety.
 
 | Tier | Requests | Decided by |
 |---|---|---|
@@ -295,7 +308,8 @@ is ordinary tier. Templates should name the programs they intend.
 * `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
   stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
   tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the
-  loader, option values, command-line values), env names, ticket signing, tier and size,
+  loader, option values, command-line values) and its false positives (`systemctl status
+  info`, `journalctl -u time`, `ls bash` stay ordinary), env names, ticket signing, tier and size,
   forced command, templates (whole-argv classification), the web copy of the lists.
 * `internal/client`: the helper (single use, concurrent replay, refusals incl. wrong target
   and extra stdin bytes, ownership check, environment allowlist, resolved-program tier,

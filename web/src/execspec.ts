@@ -137,36 +137,62 @@ const INTERPRETER_RE = classify.interpreter_patterns.map((p) => new RegExp(p));
 const INDIRECT_WITH = classify.indirect_with as Record<string, string[]>;
 
 const wordBase = (w: string) => basename(w).toLowerCase();
-
-/** execspec.wordNames: a word's base name and, for every "=", the value's (and each of its
- * space-separated fields). */
-function wordNames(w: string): string[] {
-  const cands = [w];
-  for (let i = 0; i < w.length; i++) if (w[i] === "=" && i + 1 < w.length) cands.push(w.slice(i + 1));
-  const out: string[] = [];
-  for (const c of cands) {
-    out.push(wordBase(c));
-    if (c.includes(" ")) for (const f of c.split(/[ ]+/).filter((x) => x !== "")) out.push(wordBase(f));
-  }
-  return out;
-}
+const fields = (s: string) => s.split(" ").filter((x) => x !== "");
+const trimDashes = (s: string) => s.replace(/^-+/, "");
 
 const isInterpreter = (b: string) => classify.interpreters.includes(b) || INTERPRETER_RE.some((re) => re.test(b));
 
-/** execspec.Flags: the risk flags of a command, sorted; every word is looked at. */
+/** execspec.commandOption: "--to-command", "-exec", "--rsh=..." */
+function commandOption(w: string): boolean {
+  if (!w.startsWith("-")) return false;
+  const k = trimDashes(w).split("=")[0]!.toLowerCase();
+  return classify.command_options.includes(k);
+}
+
+/** execspec.commandSetting: ProxyCommand=..., -oProxyCommand=..., core.pager=..., alias.x=... */
+function commandSetting(w: string): boolean {
+  const i = w.indexOf("=");
+  if (i < 0) return false;
+  const k = trimDashes(w.slice(0, i)).toLowerCase();
+  const match = (k: string) => classify.command_settings.some((s) => k === s || k.startsWith(s + "."));
+  return match(k) || (k.startsWith("o") && match(k.slice(1)));
+}
+
+/** execspec.commandNames: a command line's first field and any field with a slash. */
+function commandNames(v: string): string[] {
+  const f = fields(v);
+  if (!f.length) return [];
+  return [wordBase(f[0]!), ...f.slice(1).filter((x) => x.includes("/")).map(wordBase)];
+}
+
+/** execspec.Flags: the risk flags of a command, sorted. Program names count only in command
+ * positions: argv[0], every word after a wrapper, the value of an option or setting that takes
+ * a command (and the word after such an option), and any word with a slash. */
 export function execFlags(loginUser: string, highRiskTarget: boolean, argv: readonly string[], env: readonly string[], hasStdin: boolean): string[] {
   const set = new Set<string>();
-  for (const w of argv) {
-    for (const b of wordNames(w)) {
+  const cmdPos = new Set<number>([0]);
+  let afterWrapper = false;
+  argv.forEach((w, i) => {
+    const names: string[] = [];
+    if (afterWrapper) cmdPos.add(i);
+    if (cmdPos.has(i) || w.includes("/")) names.push(...commandNames(w));
+    if (commandOption(w) || commandSetting(w)) {
+      set.add(FLAG_INDIRECT);
+      const e = w.indexOf("=");
+      if (e >= 0) names.push(...commandNames(w.slice(e + 1)));
+      else if (i + 1 < argv.length) cmdPos.add(i + 1);
+    }
+    for (const b of names) {
       if (isInterpreter(b)) set.add(FLAG_INTERPRETER);
       if (classify.privileged.includes(b)) set.add(FLAG_PRIVILEGE);
       if (classify.indirect.includes(b)) set.add(FLAG_INDIRECT);
       const opts = Object.hasOwn(INDIRECT_WITH, b) ? INDIRECT_WITH[b]! : null;
       if (opts && argv.some((x) => opts.includes(x))) set.add(FLAG_INDIRECT);
       if (hasStdin && classify.stdin_writers.includes(b)) set.add(FLAG_STDIN_WRITE);
+      if (cmdPos.has(i) && classify.wrappers.includes(b)) afterWrapper = true;
     }
     if (hasStdin && classify.stdin_paths.some((p) => w.includes(p))) set.add(FLAG_STDIN_WRITE);
-  }
+  });
   for (const e of env) {
     const i = e.indexOf("=");
     if (!harmlessEnvName(i < 0 ? e : e.slice(0, i))) set.add(FLAG_ENV);
@@ -175,6 +201,7 @@ export function execFlags(loginUser: string, highRiskTarget: boolean, argv: read
   if (loginUser === "root") set.add(FLAG_ROOT);
   return [...set].sort();
 }
+
 
 /** Any flag at all puts a command in the high tier. */
 export function isHigh(flags: readonly string[]): boolean {
@@ -285,24 +312,25 @@ function paramProblem(p: ExecParam): string | null {
 
 const sortedUnique = (l: readonly string[]) => l.every((x, i) => i === 0 || bytewise(l[i - 1]!, x) < 0);
 
-/** execspec.templateWords: every word a template can produce that is known in advance. */
-function templateWords(t: ExecTemplate): string[] {
-  const out: string[] = [];
-  for (const w of t.argv) {
-    let pw: Word;
-    try {
-      pw = parseWord(w);
-    } catch {
-      continue;
-    }
-    if (!pw.has) {
-      out.push(pw.prefix);
-      continue;
-    }
-    out.push(pw.prefix + pw.suffix);
-    const p = t.params.find((x) => x.name === pw.param);
-    for (const v of p?.values ?? []) out.push(pw.prefix + v + pw.suffix, v);
+/** execspec.templateVariants: the argvs a template can produce that are known in advance. */
+function templateVariants(t: ExecTemplate): string[][] {
+  let words: Word[];
+  try {
+    words = t.argv.map(parseWord);
+  } catch {
+    return [];
   }
+  const base = words.map((w) => w.prefix + w.suffix);
+  const out = [base];
+  words.forEach((w, i) => {
+    if (!w.has) return;
+    const p = t.params.find((x) => x.name === w.param);
+    for (const v of p?.values ?? []) {
+      const a = base.slice();
+      a[i] = w.prefix + v + w.suffix;
+      out.push(a);
+    }
+  });
   return out;
 }
 
@@ -333,7 +361,7 @@ export function templateProblem(t: ExecTemplate): string | null {
   const a0 = parseWord(t.argv[0]!);
   if (a0.prefix === "" || a0.prefix.startsWith("-")) return bad("argv[0] is a program name, not starting with '-'");
   if (t.approval !== "auto" && t.approval !== "tap") return bad("approval is auto or tap");
-  if (t.approval === "auto" && isHigh(execFlags("", false, templateWords(t), [], false)))
+  if (t.approval === "auto" && templateVariants(t).some((argv) => isHigh(execFlags("", false, argv, [], false))))
     return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value) can only be a tap template");
   for (const p of t.params) {
     const problem = paramProblem(p);

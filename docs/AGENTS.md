@@ -115,7 +115,7 @@ Routine commands can need no tap: the owner may define **command templates** (fo
 exactly that form (`--lines=50`, not `--lines 50`) and the command runs at once. Commands as
 root, on high-risk targets, or that involve a shell, an interpreter, an editor or pager,
 `sudo`, or a program that runs another one (`env`, `nice`, `xargs`, `git`, `docker`, `find
--exec`, ...) in any word, or that set environment variables, always wait for the owner, and
+-exec`, ...) as the command or as a command it runs, or that set environment variables, always wait for the owner, and
 so do commands that write stdin somewhere (`tee`, `crontab -`). A target without the exec
 helper refuses `aqmas exec`; use `aqmas ssh` there.
 

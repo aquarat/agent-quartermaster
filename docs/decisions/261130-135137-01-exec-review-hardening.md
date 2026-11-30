@@ -1,3 +1,6 @@
+Superseded in part by `261130-140158-01-exec-command-positions.md` (program names count only in
+command positions, not in every word).
+
 # Exec hardening after the independent review
 
 - Date: 2026-11-30

@@ -22,6 +22,9 @@ type classifyData struct {
 	Privileged          []string            `json:"privileged"`
 	Indirect            []string            `json:"indirect"`
 	IndirectWith        map[string][]string `json:"indirect_with"`
+	Wrappers            []string            `json:"wrappers"`
+	CommandOptions      []string            `json:"command_options"`
+	CommandSettings     []string            `json:"command_settings"`
 	StdinWriters        []string            `json:"stdin_writers"`
 	StdinPaths          []string            `json:"stdin_paths"`
 	EnvHarmless         []string            `json:"env_harmless"`
@@ -58,30 +61,8 @@ const (
 	FlagStdinWrite  = "stdin-write"
 )
 
-// wordBase is the lower-cased base name of a word (a program name or path in any position).
+// wordBase is the lower-cased base name of a word.
 func wordBase(w string) string { return strings.ToLower(path.Base(w)) }
-
-// wordNames are the program names a word may carry: its own base name and, for an option
-// such as --to-command=sh or ProxyCommand=ssh, the base name of every value after an "=".
-func wordNames(w string) []string {
-	cands := []string{w}
-	for i := 0; i < len(w); i++ {
-		if w[i] == '=' && i+1 < len(w) {
-			cands = append(cands, w[i+1:])
-		}
-	}
-	var out []string
-	for _, c := range cands {
-		out = append(out, wordBase(c))
-		// A value that is itself a command line ("ProxyCommand=nc -x p %h %p").
-		if strings.Contains(c, " ") {
-			for _, f := range strings.Fields(c) {
-				out = append(out, wordBase(f))
-			}
-		}
-	}
-	return out
-}
 
 func isInterpreter(b string) bool {
 	if slices.Contains(classify.Interpreters, b) {
@@ -95,13 +76,73 @@ func isInterpreter(b string) bool {
 	return false
 }
 
-// Flags classifies a request. Every word of argv is looked at, not only argv[0]: a program
-// that runs another program (`nice bash`, `git -c core.sshCommand=...`) is caught by its own
-// name or by the other's.
+// commandOption reports whether w is an option that takes a command: "--to-command",
+// "-exec", "--rsh=..." (one or more leading dashes, the name before any "=").
+func commandOption(w string) bool {
+	if !strings.HasPrefix(w, "-") {
+		return false
+	}
+	k, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
+	return slices.Contains(classify.CommandOptions, strings.ToLower(k))
+}
+
+// commandSetting reports whether w is a "key=value" setting whose value is a command:
+// ssh's ProxyCommand=... (also as -oProxyCommand=...), git's core.pager=..., alias.x=...
+func commandSetting(w string) bool {
+	k, _, ok := strings.Cut(w, "=")
+	if !ok {
+		return false
+	}
+	k = strings.ToLower(strings.TrimLeft(k, "-"))
+	match := func(k string) bool {
+		return slices.ContainsFunc(classify.CommandSettings, func(s string) bool { return k == s || strings.HasPrefix(k, s+".") })
+	}
+	return match(k) || strings.HasPrefix(k, "o") && match(k[1:])
+}
+
+// commandNames are the program names in a value that is a command line: its first field, and
+// any field with a slash.
+func commandNames(v string) []string {
+	f := strings.Fields(v)
+	if len(f) == 0 {
+		return nil
+	}
+	out := []string{wordBase(f[0])}
+	for _, x := range f[1:] {
+		if strings.Contains(x, "/") {
+			out = append(out, wordBase(x))
+		}
+	}
+	return out
+}
+
+// Flags classifies a request. Program names count only in command positions (docs/EXEC.md
+// §5): argv[0]; every word after a wrapper (env, nice, timeout, sudo, ...); the value of an
+// option or setting that takes a command (--to-command=, -exec, ProxyCommand=, core.pager=,
+// and the word after such an option); and any word with a slash (a path that may be a
+// program). A plain argument that equals a program name ("systemctl status info") does not
+// count. An option or setting that takes a command makes the request indirect by itself.
 func Flags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin bool) []string {
 	set := map[string]bool{}
-	for _, w := range argv {
-		for _, b := range wordNames(w) {
+	cmdPos := map[int]bool{0: true}
+	afterWrapper := false
+	for i, w := range argv {
+		var names []string
+		if afterWrapper {
+			cmdPos[i] = true
+		}
+		if cmdPos[i] || strings.Contains(w, "/") {
+			names = append(names, commandNames(w)...)
+		}
+		if commandOption(w) || commandSetting(w) {
+			set[FlagIndirect] = true
+			if _, v, ok := strings.Cut(w, "="); ok {
+				names = append(names, commandNames(v)...)
+			} else if i+1 < len(argv) {
+				cmdPos[i+1] = true
+			}
+		}
+		for _, b := range names {
 			if isInterpreter(b) {
 				set[FlagInterpreter] = true
 			}
@@ -116,6 +157,9 @@ func Flags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin b
 			}
 			if hasStdin && slices.Contains(classify.StdinWriters, b) {
 				set[FlagStdinWrite] = true
+			}
+			if cmdPos[i] && slices.Contains(classify.Wrappers, b) {
+				afterWrapper = true
 			}
 		}
 		if hasStdin && slices.ContainsFunc(classify.StdinPaths, func(p string) bool { return strings.Contains(w, p) }) {
