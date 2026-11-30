@@ -71,6 +71,10 @@ const (
 	ActionSet     = "set"
 	ActionCap     = "cap"
 	ActionPurge   = "purge"
+	// ActionSignIn and ActionSignOut (id "chatgpt") finish and end the OpenAI vetter's ChatGPT
+	// sign-in: they add or remove a destination for request metadata.
+	ActionSignIn  = "sign-in"
+	ActionSignOut = "sign-out"
 )
 
 var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
@@ -147,7 +151,7 @@ func keysFor(object, kind string) ([]string, bool) {
 var objectActions = map[string][]string{
 	"update":         {ActionApprove},
 	ObjectSetup:      {ActionRun},
-	ObjectVetting:    {ActionSet, ActionCap, ActionPurge},
+	ObjectVetting:    {ActionSet, ActionCap, ActionPurge, ActionSignIn, ActionSignOut},
 	ObjectHost:       {ActionRevoke},
 	ObjectRequest:    {ActionApprove, ActionDeny},
 	ObjectEnrollment: {ActionApprove, ActionDeny},
