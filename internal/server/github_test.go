@@ -75,6 +75,11 @@ func (u *ghUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Write([]byte(`{"data":{"rateLimit":{"remaining":4999}}}`))
+	case r.URL.Path == "/api.github.com/search/issues":
+		u.mu.Lock()
+		u.bodies = append(u.bodies, "search?"+r.URL.RawQuery)
+		u.mu.Unlock()
+		w.Write([]byte(`{"total_count":0,"items":[]}`))
 	case r.URL.Path == "/api.github.com/repos/acme/web/hooks" && r.Method == http.MethodPost:
 		w.Header().Set("X-Accepted-OAuth-Scopes", "admin:repo_hook, write:repo_hook")
 		w.WriteHeader(http.StatusNotFound)
@@ -247,6 +252,24 @@ func TestGitHubProxy(t *testing.T) {
 		if resp, b := v.ghCall(v.agent, grant, "POST", "api.github.com", decoy.path, decoy.body); resp.StatusCode != 400 {
 			t.Fatalf("decoy %s %s: %d %s", decoy.path, decoy.body, resp.StatusCode, b)
 		}
+	}
+	// A search is forwarded as parsed: q rebuilt from its tokens, not the caller's bytes.
+	resp, body = v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=repo:acme/web%20%20is:open&per_page=5", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("search: %d %s", resp.StatusCode, body)
+	}
+	up.mu.Lock()
+	last := up.bodies[len(up.bodies)-1]
+	up.mu.Unlock()
+	if !strings.HasPrefix(last, "search?") || strings.Contains(last, "%20%20") || !strings.Contains(last, "per_page=5") {
+		t.Fatalf("search forwarded as %q", last)
+	}
+	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=Repo:acme/web", ""); resp.StatusCode/100 != 4 {
+		t.Fatalf("an upper-case qualifier: %d", resp.StatusCode)
+	}
+	// A GET carries no body.
+	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web", `{"x":1}`); resp.StatusCode != 400 {
+		t.Fatalf("a GET with a body: %d", resp.StatusCode)
 	}
 	// A repeated query parameter is refused where a decision reads the query.
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=repo:acme/web&q=repo:acme/docs", ""); resp.StatusCode != 400 {

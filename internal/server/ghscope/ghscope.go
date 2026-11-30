@@ -42,6 +42,11 @@ type Resolver interface {
 	Nodes(ctx context.Context, ids []string) (map[string]Node, error)
 	// RepoByID maps a repository's numeric ID to its lower-case owner/name.
 	RepoByID(ctx context.Context, id int64) (string, error)
+	// OwnerByID maps an organisation's (org) or user's numeric ID to its lower-case login.
+	OwnerByID(ctx context.Context, org bool, id int64) (string, error)
+	// Canonical is a repository's current lower-case owner/name (after renames and
+	// transfers); an error when there is none.
+	Canonical(ctx context.Context, name string) (string, error)
 }
 
 // Refusal is a call the proxy will not forward. Status is the HTTP status (400 for a

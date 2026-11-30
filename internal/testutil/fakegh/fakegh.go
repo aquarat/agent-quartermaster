@@ -89,8 +89,22 @@ type Fake struct {
 	issues     map[string][]map[string]any
 	pulls      map[string][]map[string]any
 	deleted    []string
+	accounts   map[int64]account
 	lfs        map[string][]byte
 	backend    string
+}
+
+type account struct {
+	login string
+	org   bool
+}
+
+// AddAccount registers a user or organisation (org) by numeric ID for GET /user/{id} and GET
+// /organizations/{id}. Token users are registered by their UserID.
+func (f *Fake) AddAccount(login string, id int64, org bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accounts[id] = account{login: login, org: org}
 }
 
 // New makes a Fake.
@@ -100,7 +114,12 @@ func New(o Options) (*Fake, error) {
 	}
 	f := &Fake{o: o, repos: map[string]*repo{}, renamed: map[string]int64{}, nodes: map[string]Node{}, nodeData: map[string]map[string]any{},
 		labels: map[string][]map[string]any{}, milestones: map[string][]map[string]any{}, issues: map[string][]map[string]any{},
-		pulls: map[string][]map[string]any{}, lfs: map[string][]byte{}}
+		pulls: map[string][]map[string]any{}, accounts: map[int64]account{}, lfs: map[string][]byte{}}
+	for _, t := range o.Tokens {
+		if t.UserID != 0 {
+			f.accounts[t.UserID] = account{login: t.Login}
+		}
+	}
 	if o.GitRoot != "" {
 		exe := o.GitExecPath
 		if exe == "" {

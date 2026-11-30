@@ -38,7 +38,8 @@ const (
 	CapDelete    = "delete"    // delete, transfer or rename a repository (high)
 	CapCreate    = "create"    // create repositories (high)
 	CapOrg       = "org"       // organisation administration (high)
-	CapUser      = "user"      // the owner's keys, emails, settings and blocks (high)
+	CapUser      = "user"      // the owner's profile, settings, emails, blocks (high)
+	CapUserKeys  = "user-keys" // keys that outlive the grant; repository exports (high)
 )
 
 // Capability describes one capability; Title is the card's short wording.
@@ -57,11 +58,12 @@ var Capabilities = []Capability{
 	{CapActions, "run, re-run and cancel workflows; delete runs, logs, artifacts and caches", true},
 	{CapWorkflows, "change workflow files under .github/workflows", true},
 	{CapSecrets, "read and change Actions, Dependabot, Codespaces and environment secrets and variables; create Codespaces (they receive Codespaces secrets)", true},
-	{CapAdmin, "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys, collaborators, environments, Pages, runners", true},
+	{CapAdmin, "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys (they outlive this grant), collaborators, environments, Pages, runners", true},
 	{CapDelete, "delete, transfer or rename repositories", true},
 	{CapCreate, "create repositories (named in the grant)", true},
 	{CapOrg, "organisation administration: settings, members, teams, organisation secrets and webhooks", true},
-	{CapUser, "your account's SSH, GPG and signing keys, emails, settings and blocks", true},
+	{CapUser, "your account's profile, settings, emails, blocks, social accounts and status", true},
+	{CapUserKeys, "adds keys that outlive this grant (an SSH key is git access to every repository you can reach) and exports repositories", true},
 }
 
 // Lookup returns a capability by name.
@@ -260,6 +262,10 @@ type Need struct {
 	// forwards exactly these bytes as application/json (no Content-Encoding), never the
 	// caller's own encoding of it (GitHub and Go may read the same bytes differently).
 	Body []byte `json:"-"`
+	// Query, when non-nil, is the query string this decision was made on, rebuilt from what
+	// it parsed (for example a canonical search `q`): the proxy forwards it instead of the
+	// caller's.
+	Query *string `json:"-"`
 }
 
 // Allows reports whether grant g covers need n.

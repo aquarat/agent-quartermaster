@@ -39,7 +39,7 @@ func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 func main() {
-	var repos, nodes, labels, milestones, refs list
+	var repos, nodes, labels, milestones, refs, orgs list
 	listen := flag.String("listen", "127.0.0.1:0", "address to listen on")
 	gitRoot := flag.String("git-root", "", "directory for the bare repositories (required)")
 	tokenFile := flag.String("tokens", "", "JSON file with the accepted tokens (required)")
@@ -48,6 +48,7 @@ func main() {
 	flag.Var(&labels, "label", "label OWNER/NAME=LABEL:NODE_ID, repeatable")
 	flag.Var(&milestones, "milestone", "milestone OWNER/NAME=TITLE:NODE_ID, repeatable")
 	flag.Var(&refs, "ref", "ref node OWNER/NAME=refs/heads/BRANCH:NODE_ID (deleteRef deletes the branch), repeatable")
+	flag.Var(&orgs, "org", "organisation LOGIN=ID for GET /organizations/{id} (token users are known by their user_id), repeatable")
 	flag.Parse()
 	log.SetFlags(0)
 	log.SetPrefix("fakegh: ")
@@ -110,6 +111,14 @@ func main() {
 			}
 			add(repo, spec[:i], spec[i+1:])
 		}
+	}
+	for _, o := range orgs {
+		login, id, ok := strings.Cut(o, "=")
+		n, err := strconv.ParseInt(id, 10, 64)
+		if !ok || err != nil {
+			log.Fatalf("-org %q: want LOGIN=ID", o)
+		}
+		f.AddAccount(login, n, true)
 	}
 	seed("label", labels, f.AddLabel)
 	seed("milestone", milestones, f.AddMilestone)

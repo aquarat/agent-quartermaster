@@ -62,6 +62,16 @@ func TestAPI(t *testing.T) {
 	if res.StatusCode != 200 || body["login"] != "octo" || res.Header.Get("X-OAuth-Scopes") != "repo, read:org" || res.Header.Get("github-authentication-token-expiration") == "" {
 		t.Fatalf("user: %d %v %v", res.StatusCode, body, res.Header)
 	}
+	f.AddAccount("Acme", 3, true)
+	if res, body := do(t, "GET", api+"/organizations/3", mainTok, nil); res.StatusCode != 200 || body["login"] != "Acme" {
+		t.Fatalf("org by id: %d %v", res.StatusCode, body)
+	}
+	if res, body := do(t, "GET", api+"/user/7", mainTok, nil); res.StatusCode != 200 || body["login"] != "octo" {
+		t.Fatalf("user by id: %d %v", res.StatusCode, body)
+	}
+	if res, _ := do(t, "GET", api+"/user/3", mainTok, nil); res.StatusCode != 404 {
+		t.Fatalf("an organisation answered as a user: %d", res.StatusCode)
+	}
 	if res, _ := do(t, "GET", api+"/user", "nope", nil); res.StatusCode != 401 {
 		t.Fatalf("bad token: %d", res.StatusCode)
 	}
@@ -101,7 +111,7 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("repository: %v", body)
 	}
 	calls := f.Calls()
-	if len(calls) == 0 || calls[0].Token != "main" || calls[1].Token != "invalid" {
+	if len(calls) < 5 || calls[0].Token != "main" || calls[4].Token != "invalid" {
 		t.Fatalf("calls: %+v", calls)
 	}
 	for _, c := range calls {

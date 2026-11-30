@@ -26,11 +26,12 @@ export const CAPABILITIES: readonly Capability[] = [
   { name: "actions", title: "run, re-run and cancel workflows; delete runs, logs, artifacts and caches", high_risk: true },
   { name: "workflows", title: "change workflow files under .github/workflows", high_risk: true },
   { name: "secrets", title: "read and change Actions, Dependabot, Codespaces and environment secrets and variables; create Codespaces (they receive Codespaces secrets)", high_risk: true },
-  { name: "admin", title: "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys, collaborators, environments, Pages, runners", high_risk: true },
+  { name: "admin", title: "repository settings and visibility, branch protection, rulesets, webhooks, deploy keys (they outlive this grant), collaborators, environments, Pages, runners", high_risk: true },
   { name: "delete", title: "delete, transfer or rename repositories", high_risk: true },
   { name: "create", title: "create repositories (named in the grant)", high_risk: true },
   { name: "org", title: "organisation administration: settings, members, teams, organisation secrets and webhooks", high_risk: true },
-  { name: "user", title: "your account's SSH, GPG and signing keys, emails, settings and blocks", high_risk: true },
+  { name: "user", title: "your account's profile, settings, emails, blocks, social accounts and status", high_risk: true },
+  { name: "user-keys", title: "adds keys that outlive this grant (an SSH key is git access to every repository you can reach) and exports repositories", high_risk: true },
 ];
 export const CAP_WORKFLOWS = "workflows";
 

@@ -45,6 +45,7 @@ type ghState struct {
 	repos     map[string]ghCached // "set|repo id" → owner/name
 	rate      map[int64]*ghRate   // per host, per minute
 	grantRate map[string]*ghRate  // per grant, per hour
+	inflight  map[int64]int       // per host, calls in flight
 }
 
 type ghCached struct {
@@ -57,7 +58,9 @@ type ghRate struct {
 	calls, writes int
 }
 
-const ghCacheTTL = 10 * time.Minute
+// ghCacheTTL is short: issues move between repositories, repositories are renamed and
+// transferred, and a stale answer would attribute a call to the wrong one.
+const ghCacheTTL = time.Minute
 
 // ghTestBase is set by the interop build (github_interop.go) from AQMASD_GITHUB_TEST_BASE.
 var ghTestBase func() string
@@ -83,7 +86,7 @@ func (s *Server) setupGitHub(o Options) {
 	c := *s.gh.client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.gh.client = &c
-	s.gh.nodes, s.gh.repos, s.gh.rate, s.gh.grantRate = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}, map[string]*ghRate{}
+	s.gh.nodes, s.gh.repos, s.gh.rate, s.gh.grantRate, s.gh.inflight = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}, map[string]*ghRate{}, map[int64]int{}
 }
 
 func (s *Server) ghURL(host, path, rawQuery string) string {
@@ -518,6 +521,23 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		ghFail(w, http.StatusBadRequest, "bad_path", "unknown GitHub host", "")
 		return
 	}
+	// A GET or HEAD carries no body: GitHub would ignore one, or read it some other way.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.ContentLength > 0 || len(r.TransferEncoding) > 0) {
+		ghFail(w, http.StatusBadRequest, "bad_request", "a GET or HEAD has no body", "")
+		return
+	}
+	// Limits before any work: every call counts, refused ones too, and a host has at most
+	// ghMaxConcurrent calls in flight.
+	if ok, why := s.ghHostRate(h.ID); !ok {
+		ghFail(w, http.StatusTooManyRequests, "rate_limited", why, "")
+		return
+	}
+	release, ok := s.ghEnter(h.ID)
+	if !ok {
+		ghFail(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("at most %d GitHub calls at once from one host", ghMaxConcurrent), "")
+		return
+	}
+	defer release()
 	limit := int64(ghaccess.MaxSmallBodyBytes)
 	if ghStreams(host, path) {
 		limit = ghaccess.MaxStreamBodyBytes
@@ -586,7 +606,8 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(buf[:m]), body), body}
 	}
-	need, err := ghscope.Classify(ctx, ghscope.Request{Host: host, Method: r.Method, Path: path, RawQuery: r.URL.RawQuery, Header: r.Header, Body: prefix, Complete: complete, Login: login}, ghResolver{s: s, set: set})
+	// The broker's own lookups (node and repository IDs) spend the first offered grant's budget.
+	need, err := ghscope.Classify(ctx, ghscope.Request{Host: host, Method: r.Method, Path: path, RawQuery: r.URL.RawQuery, Header: r.Header, Body: prefix, Complete: complete, Login: login}, ghResolver{s: s, set: set, grant: grants[0].Grant})
 	if err != nil {
 		var rf *ghscope.Refusal
 		if errors.As(err, &rf) && rf.Status == http.StatusForbidden {
@@ -610,7 +631,7 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		ghFail(w, http.StatusForbidden, "no_grant", "the grant does not cover this call ("+need.Route+"); ask for a grant with "+missing, missing)
 		return
 	}
-	if ok, why := s.ghRateOK(h.ID, g.Grant, need.Write); !ok {
+	if ok, why := s.ghGrantRate(h.ID, g.Grant, need.Write); !ok {
 		ghFail(w, http.StatusTooManyRequests, "rate_limited", why, "")
 		return
 	}
@@ -635,7 +656,11 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	if need.Body != nil {
 		upBody = bytes.NewReader(need.Body)
 	}
-	up, err := http.NewRequestWithContext(ctx, r.Method, s.ghURL(host, path, r.URL.RawQuery), upBody)
+	query := r.URL.RawQuery
+	if need.Query != nil {
+		query = *need.Query // the query as the decision parsed it, rebuilt
+	}
+	up, err := http.NewRequestWithContext(ctx, r.Method, s.ghURL(host, path, query), upBody)
 	if err != nil {
 		ghFail(w, http.StatusBadRequest, "bad_path", "invalid call", "")
 		return
@@ -704,17 +729,76 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// ghRateOK counts a call against the host's per-minute limits and the grant's hourly one,
-// so that no host, and no single grant, can spend the owner's own GitHub rate limit.
-func (s *Server) ghRateOK(host int64, grant string, write bool) (bool, string) {
+// ghMaxConcurrent bounds the proxied calls one host has in flight.
+const ghMaxConcurrent = 16
+
+// ghEnter admits one more call of a host in flight; release ends it.
+func (s *Server) ghEnter(host int64) (release func(), ok bool) {
 	s.gh.mu.Lock()
 	defer s.gh.mu.Unlock()
-	now := time.Now()
+	if s.gh.inflight[host] >= ghMaxConcurrent {
+		return nil, false
+	}
+	s.gh.inflight[host]++
+	return func() {
+		s.gh.mu.Lock()
+		defer s.gh.mu.Unlock()
+		if s.gh.inflight[host]--; s.gh.inflight[host] <= 0 {
+			delete(s.gh.inflight, host)
+		}
+	}, true
+}
+
+// hostWindow is the host's current minute. Caller holds mu.
+func (s *Server) hostWindow(host int64, now time.Time) *ghRate {
 	r := s.gh.rate[host]
 	if r == nil || now.Sub(r.start) >= time.Minute {
 		r = &ghRate{start: now}
 		s.gh.rate[host] = r
 	}
+	return r
+}
+
+// ghHostRate counts every call of a host before any work is done for it, refused ones too.
+func (s *Server) ghHostRate(host int64) (bool, string) {
+	s.gh.mu.Lock()
+	defer s.gh.mu.Unlock()
+	r := s.hostWindow(host, time.Now())
+	if r.calls >= ghaccess.MaxProxyPerMinute {
+		return false, "too many GitHub calls a minute from this host"
+	}
+	r.calls++
+	return true, ""
+}
+
+// ghSpend takes one call from a grant's hourly budget (the broker's own lookups included).
+func (s *Server) ghSpend(grant string) (bool, string) {
+	s.gh.mu.Lock()
+	defer s.gh.mu.Unlock()
+	return s.spendLocked(grant, time.Now())
+}
+
+// ghGrantRate counts a call that is about to be forwarded: the host's writes a minute and
+// the grant's hourly budget, so that no grant can spend the owner's own GitHub rate limit.
+func (s *Server) ghGrantRate(host int64, grant string, write bool) (bool, string) {
+	s.gh.mu.Lock()
+	defer s.gh.mu.Unlock()
+	now := time.Now()
+	r := s.hostWindow(host, now)
+	if write && r.writes >= ghaccess.MaxWritesPerMinute {
+		return false, "too many GitHub writes a minute from this host"
+	}
+	if ok, why := s.spendLocked(grant, now); !ok {
+		return false, why
+	}
+	if write {
+		r.writes++
+	}
+	return true, ""
+}
+
+// spendLocked: caller holds mu.
+func (s *Server) spendLocked(grant string, now time.Time) (bool, string) {
 	g := s.gh.grantRate[grant]
 	if g == nil || now.Sub(g.start) >= time.Hour {
 		if len(s.gh.grantRate) >= ghCacheMax {
@@ -727,17 +811,10 @@ func (s *Server) ghRateOK(host int64, grant string, write bool) (bool, string) {
 		g = &ghRate{start: now}
 		s.gh.grantRate[grant] = g
 	}
-	switch {
-	case r.calls >= ghaccess.MaxProxyPerMinute || write && r.writes >= ghaccess.MaxWritesPerMinute:
-		return false, "too many GitHub calls a minute from this host"
-	case g.calls >= ghaccess.MaxCallsPerGrantHour:
+	if g.calls >= ghaccess.MaxCallsPerGrantHour {
 		return false, fmt.Sprintf("this grant has made %d GitHub calls this hour (the owner's GitHub rate limit is shared); ask for a new grant later", g.calls)
 	}
-	r.calls++
 	g.calls++
-	if write {
-		r.writes++
-	}
 	return true, ""
 }
 
@@ -905,8 +982,77 @@ func (s *Server) ghToken(ctx context.Context, set string, workflow bool) (string
 // ghResolver resolves GraphQL node IDs and repository IDs with the item's main token,
 // cached per item for ten minutes.
 type ghResolver struct {
-	s   *Server
-	set string
+	s     *Server
+	set   string
+	grant string // whose hourly budget the lookups spend
+}
+
+// lookup is one call of aqmasd's own on api.github.com for this resolver, spending the grant's budget.
+func (r ghResolver) lookup(ctx context.Context, method, path string, body []byte, out any) error {
+	if ok, why := r.s.ghSpend(r.grant); !ok {
+		return &ghscope.Refusal{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: why}
+	}
+	return r.s.ghAPI(ctx, r.set, method, path, body, out)
+}
+
+// OwnerByID maps an organisation's (org) or user's numeric ID to its lower-case login.
+func (r ghResolver) OwnerByID(ctx context.Context, org bool, id int64) (string, error) {
+	kind, path := "user", "/user/"+strconv.FormatInt(id, 10)
+	if org {
+		kind, path = "org", "/organizations/"+strconv.FormatInt(id, 10)
+	}
+	key := r.set + "|" + kind + ":" + strconv.FormatInt(id, 10)
+	if v, ok := r.cached(r.s.gh.repos, key); ok {
+		return v.Login, nil
+	}
+	var res struct {
+		Login string `json:"login"`
+	}
+	if err := r.lookup(ctx, http.MethodGet, path, nil, &res); err != nil {
+		return "", err
+	}
+	login := strings.ToLower(res.Login)
+	if !ghaccess.ValidOwner(login) {
+		return "", &ghscope.Refusal{Status: http.StatusForbidden, Code: "refused", Message: "the " + kind + " ID could not be resolved"}
+	}
+	r.put(r.s.gh.repos, key, ghscope.Node{Type: kind, Login: login})
+	return login, nil
+}
+
+// Canonical is a repository's current owner/name: GitHub answers a renamed or transferred
+// repository's old name with a redirect to /repositories/{id}, which is followed here.
+func (r ghResolver) Canonical(ctx context.Context, name string) (string, error) {
+	key := r.set + "|name:" + name
+	if v, ok := r.cached(r.s.gh.repos, key); ok {
+		return v.Repository, nil
+	}
+	var res struct {
+		FullName string `json:"full_name"`
+	}
+	if err := r.lookup(ctx, http.MethodGet, "/repos/"+name, nil, &res); err != nil {
+		return "", err
+	}
+	full := strings.ToLower(res.FullName)
+	if !ghaccess.ValidName(full) {
+		return "", &ghscope.Refusal{Status: http.StatusForbidden, Code: "refused", Message: "the repository could not be resolved"}
+	}
+	r.put(r.s.gh.repos, key, ghscope.Node{Type: "Repository", Repository: full})
+	return full, nil
+}
+
+func (r ghResolver) cached(m map[string]ghCached, key string) (ghscope.Node, bool) {
+	r.s.gh.mu.Lock()
+	defer r.s.gh.mu.Unlock()
+	if c, ok := m[key]; ok && time.Since(c.at) < ghCacheTTL {
+		return c.node, true
+	}
+	return ghscope.Node{}, false
+}
+
+func (r ghResolver) put(m map[string]ghCached, key string, n ghscope.Node) {
+	r.s.gh.mu.Lock()
+	defer r.s.gh.mu.Unlock()
+	ghCachePut(m, key, ghCached{node: n, at: time.Now()})
 }
 
 func (r ghResolver) Nodes(ctx context.Context, idsIn []string) (map[string]ghscope.Node, error) {
@@ -930,7 +1076,7 @@ func (r ghResolver) Nodes(ctx context.Context, idsIn []string) (map[string]ghsco
 	}
 	body, _ := json.Marshal(map[string]any{"query": ghscope.NodesQuery, "variables": map[string]any{"ids": missing}})
 	var raw json.RawMessage
-	if err := r.s.ghAPI(ctx, r.set, http.MethodPost, "/graphql", body, &raw); err != nil {
+	if err := r.lookup(ctx, http.MethodPost, "/graphql", body, &raw); err != nil {
 		return nil, err
 	}
 	got, err := ghscope.ParseNodes(raw)
@@ -960,7 +1106,7 @@ func (r ghResolver) RepoByID(ctx context.Context, id int64) (string, error) {
 	var res struct {
 		FullName string `json:"full_name"`
 	}
-	if err := r.s.ghAPI(ctx, r.set, http.MethodGet, "/repositories/"+strconv.FormatInt(id, 10), nil, &res); err != nil {
+	if err := r.lookup(ctx, http.MethodGet, "/repositories/"+strconv.FormatInt(id, 10), nil, &res); err != nil {
 		return "", err
 	}
 	name := strings.ToLower(res.FullName)
@@ -998,6 +1144,18 @@ func (s *Server) ghAPI(ctx context.Context, set, method, path string, body []byt
 		return &ghscope.Refusal{Status: http.StatusBadGateway, Code: "upstream", Message: "GitHub could not be reached to attribute the call"}
 	}
 	defer resp.Body.Close()
+	// A renamed or transferred repository answers with a redirect to /repositories/{id} on the
+	// same API host: aqmasd follows exactly that, once, for its own GET.
+	if method == http.MethodGet && (resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect) {
+		base := s.ghURL("api.github.com", "", "")
+		if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, base+"/repositories/") && !strings.HasPrefix(path, "/repositories/") {
+			next := strings.TrimPrefix(loc, base)
+			if i := strings.IndexAny(next, "?#"); i >= 0 {
+				next = next[:i]
+			}
+			return s.ghAPI(ctx, set, method, next, nil, out)
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &ghscope.Refusal{Status: http.StatusForbidden, Code: "refused", Message: fmt.Sprintf("the call could not be attributed (GitHub answered %d to aqmas's lookup)", resp.StatusCode)}
 	}

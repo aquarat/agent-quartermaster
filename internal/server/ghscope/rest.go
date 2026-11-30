@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 )
@@ -45,11 +46,35 @@ func (c *call) api() (Need, error) {
 		}
 		return c.repo(name, 2, "/repositories/{id}")
 	case "user":
+		if len(l) >= 2 && isNumeric(l[1]) {
+			// GET /user/{account_id}: a user by ID, as /users/{login}.
+			login, err := c.ownerByID(false, l[1])
+			if err != nil {
+				return Need{}, err
+			}
+			return c.users(login, 2)
+		}
 		return c.user()
 	case "users":
-		return c.users()
+		if len(l) < 2 {
+			return Need{}, refused("name a user: /users/{login}")
+		}
+		return c.users(l[1], 2)
 	case "orgs":
-		return c.orgs()
+		if len(l) < 2 {
+			return Need{}, refused("name an organisation: /orgs/{org}")
+		}
+		return c.orgs(l[1], 2)
+	case "organizations":
+		if len(l) == 1 {
+			return c.account("/organizations"), nil
+		}
+		// /organizations/{id}/...: the organisation by ID, exactly as /orgs/{login}/...
+		login, err := c.ownerByID(true, l[1])
+		if err != nil {
+			return Need{}, err
+		}
+		return c.orgs(login, 2)
 	case "gists":
 		return c.need(routeOf("/gists", c.low[1:]), nil, ghaccess.CapGists), nil
 	case "search":
@@ -68,7 +93,7 @@ func (c *call) api() (Need, error) {
 			return c.free("/" + l[0]), nil
 		}
 		return Need{}, refused("read-only route")
-	case "notifications", "issues", "feeds", "events", "organizations", "marketplace_listing", "markdown", "projects":
+	case "notifications", "issues", "feeds", "events", "marketplace_listing", "markdown", "projects":
 		return c.account("/" + l[0]), nil
 	case "teams":
 		return Need{}, refused("/teams/{id} cannot be attributed to an organisation: use /orgs/{org}/teams/{slug}")
@@ -91,6 +116,35 @@ func (c *call) repoByID(s string) (string, error) {
 		return "", refused("repository " + s + " could not be resolved")
 	}
 	return name, nil
+}
+
+func isNumeric(s string) bool {
+	if s == "" || len(s) > 19 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ownerByID maps a numeric organisation (org) or user ID to its login.
+func (c *call) ownerByID(org bool, s string) (string, error) {
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
+		return "", badPath("not an account ID")
+	}
+	login, err := c.res.OwnerByID(c.ctx, org, id)
+	if err != nil {
+		return "", refused("account " + s + " could not be resolved")
+	}
+	login = strings.ToLower(login)
+	if !ghaccess.ValidOwner(strings.TrimSuffix(login, "[bot]")) {
+		return "", refused("account " + s + " could not be resolved")
+	}
+	return login, nil
 }
 
 // free is a call any grant allows.
@@ -116,6 +170,84 @@ var adminRoutes = map[string]bool{"hooks": true, "keys": true, "collaborators": 
 	"topics": true, "properties": true, "interaction-limits": true, "vulnerability-alerts": true, "automated-security-fixes": true,
 	"private-vulnerability-reporting": true, "rulesets": true, "environments": true, "pages": true, "lfs": true,
 	"immutable-releases": true, "code-security-configuration": true, "teams": true}
+
+var adminReads = map[string]bool{"hooks": true, "keys": true, "collaborators": true, "invitations": true, "teams": true}
+
+var adminReadActions = map[string]bool{"runners": true, "runner-groups": true, "hosted-runners": true}
+
+// compareRepos reads a compare base...head (or base..head) of repository name: the
+// repositories other than name it names. OWNER:BRANCH names a fork the proxy cannot attribute,
+// unless OWNER is name's own owner.
+func compareRepos(name, basehead string) ([]string, error) {
+	sides := strings.SplitN(basehead, "...", 2)
+	if len(sides) != 2 {
+		sides = strings.SplitN(basehead, "..", 2)
+	}
+	if len(sides) != 2 {
+		return nil, nil // a single commit-ish of this repository
+	}
+	owner := name[:strings.IndexByte(name, '/')]
+	var out []string
+	for _, s := range sides {
+		p := strings.Split(s, ":")
+		switch len(p) {
+		case 1:
+		case 2:
+			if !strings.EqualFold(p[0], owner) {
+				return nil, refused("compare with OWNER:BRANCH names a fork aqmas cannot attribute; use OWNER:REPO:BRANCH")
+			}
+		case 3:
+			r, err := repoName(p[0], p[1])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		default:
+			return nil, badPath("invalid compare")
+		}
+	}
+	return out, nil
+}
+
+// newPull: POST /repos/{o}/{r}/pulls. A head in another repository (head_repo, or a head
+// OWNER:BRANCH of another owner, which names a fork aqmas cannot attribute) is touched too.
+func (c *call) newPull(name, route string) (Need, error) {
+	body, err := c.strictObject(false)
+	if err != nil {
+		return Need{}, err
+	}
+	head, ok1 := str(body, "head")
+	base, ok2 := str(body, "base")
+	headRepo, ok3 := str(body, "head_repo")
+	if !ok1 || !ok2 || !ok3 {
+		return Need{}, badReq("head, base and head_repo must be strings")
+	}
+	owner := name[:strings.IndexByte(name, '/')]
+	repos := []string{name}
+	if strings.Contains(base, ":") {
+		return Need{}, badReq("base is a branch of this repository")
+	}
+	if o, _, ok := strings.Cut(head, ":"); ok && !strings.EqualFold(o, owner) {
+		if headRepo == "" {
+			return Need{}, refused("a head OWNER:BRANCH of another owner names a fork aqmas cannot attribute; give head_repo")
+		}
+	}
+	if headRepo != "" {
+		ho, hn, ok := strings.Cut(headRepo, "/")
+		if !ok {
+			ho, hn = owner, headRepo
+			if o, _, has := strings.Cut(head, ":"); has {
+				ho = o
+			}
+		}
+		r, err := repoName(ho, hn)
+		if err != nil {
+			return Need{}, badReq("head_repo is not a repository name")
+		}
+		repos = append(repos, r)
+	}
+	return withBody(c.need(route, repos), body)
+}
 
 var adminActions = map[string]bool{"runners": true, "permissions": true, "oidc": true, "runner-groups": true, "hosted-runners": true}
 
@@ -227,6 +359,22 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		return withBody(n, body)
 	case r0 == "issues" && len(rest) >= 3 && (rest[2] == "sub_issues" || rest[2] == "sub_issue") && !c.read():
 		return Need{}, refused("sub-issue changes name an issue by its global ID, which aqmas cannot attribute to a repository; use the GraphQL addSubIssue/removeSubIssue mutations with node IDs")
+	case r0 == "merge-upstream":
+		return Need{}, refused("merge-upstream reads the fork's parent, which aqmas cannot attribute; fetch the parent and push instead")
+	case r0 == "compare" && len(raw) >= 2:
+		// base...head, each side a branch of this repository, OWNER:BRANCH (a fork of OWNER)
+		// or OWNER:REPO:BRANCH: the other repository is touched too.
+		others, err := compareRepos(name, strings.Join(raw[1:], "/"))
+		if err != nil {
+			return Need{}, err
+		}
+		return c.need(route, append(repos, others...)), nil
+	case r0 == "pulls" && len(rest) == 1 && m == http.MethodPost:
+		return c.newPull(name, route)
+	case adminReads[r0], r0 == "actions" && adminReadActions[r1]:
+		// Webhooks (with their deliveries), deploy keys, collaborators, invitations, teams and
+		// runners: administration even to read.
+		return c.need(route, repos, ghaccess.CapAdmin), nil
 	case c.read():
 		return c.need(route, repos), nil
 	case adminRoutes[r0], r0 == "actions" && adminActions[r1], r0 == "branches" && len(rest) >= 3 && rest[2] == "protection",
@@ -246,7 +394,10 @@ func workflowPath(p string) bool {
 }
 
 var userCaps = map[string]bool{"keys": true, "gpg_keys": true, "ssh_signing_keys": true, "emails": true, "public_emails": true,
-	"email": true, "blocks": true, "social_accounts": true, "interaction-limits": true, "migrations": true}
+	"email": true, "blocks": true, "social_accounts": true, "interaction-limits": true}
+
+// keyRoutes add keys to the account that outlive any grant.
+var keyRoutes = map[string]bool{"keys": true, "gpg_keys": true, "ssh_signing_keys": true}
 
 func (c *call) user() (Need, error) {
 	l := c.low
@@ -260,6 +411,12 @@ func (c *call) user() (Need, error) {
 	switch {
 	case l[1] == "codespaces":
 		return c.userCodespaces(route)
+	case keyRoutes[l[1]] && !c.read(), l[1] == "migrations",
+		l[1] == "installations" && len(l) >= 4 && l[3] == "repositories" && !c.read():
+		// Keys outlive the grant (an SSH key is git access to everything the owner reaches);
+		// migrations export repositories; adding a repository to an installation hands an
+		// app access to it.
+		return c.need(route, nil, ghaccess.CapUserKeys), nil
 	case userCaps[l[1]]:
 		return c.need(route, nil, ghaccess.CapUser), nil
 	case l[1] == "repos" && len(l) == 2 && c.r.Method == http.MethodPost:
@@ -275,6 +432,10 @@ func (c *call) user() (Need, error) {
 // userCodespaces: the owner's codespaces are the user's; creating or starting one hands it the
 // Codespaces secrets (CapSecrets), and a new one is for a repository the grant must cover.
 func (c *call) userCodespaces(route string) (Need, error) {
+	if len(c.low) >= 4 && (c.low[3] == "exports" || c.low[3] == "publish") {
+		// Exporting a codespace's changes, or publishing it as a repository.
+		return c.need(route, nil, ghaccess.CapUser, ghaccess.CapUserKeys), nil
+	}
 	if c.read() {
 		return c.need(route, nil, ghaccess.CapUser), nil
 	}
@@ -286,7 +447,10 @@ func (c *call) userCodespaces(route string) (Need, error) {
 		return Need{}, err
 	}
 	id := body["repository_id"]
-	if pr, ok := body["pull_request"].(map[string]any); ok && id == nil {
+	if pr, ok := body["pull_request"].(map[string]any); ok {
+		if id != nil {
+			return Need{}, badReq("name the codespace's repository once: repository_id or pull_request.repository_id")
+		}
 		id = pr["repository_id"]
 	}
 	num, ok := id.(json.Number)
@@ -320,28 +484,30 @@ func (c *call) createIn(owner, route string) (Need, error) {
 	return withBody(c.need(route, []string{name}, ghaccess.CapCreate), body)
 }
 
-func (c *call) users() (Need, error) {
-	l := c.low
-	if len(l) < 2 || !ghaccess.ValidOwner(strings.TrimSuffix(l[1], "[bot]")) {
+// users classifies /users/{login}/... (rest starts at c.low[at]); /user/{id} comes here too.
+func (c *call) users(login string, at int) (Need, error) {
+	rest := c.low[at:]
+	if !ghaccess.ValidOwner(strings.TrimSuffix(login, "[bot]")) {
 		return Need{}, refused("name a user: /users/{login}")
 	}
 	if !c.read() {
 		return Need{}, refused("read-only route")
 	}
-	if len(l) == 2 {
+	if len(rest) == 0 {
 		return c.free("/users/{login}"), nil
 	}
-	return c.account(routeOf("/users/{login}", l[2:])), nil
+	return c.account(routeOf("/users/{login}", rest)), nil
 }
 
-func (c *call) orgs() (Need, error) {
-	l := c.low
-	if len(l) < 2 || !ghaccess.ValidOwner(l[1]) {
+// orgs classifies /orgs/{org}/... (rest starts at c.low[at]); /organizations/{id}/... comes here
+// too, with the same rules.
+func (c *call) orgs(org string, at int) (Need, error) {
+	rest := c.low[at:]
+	if !ghaccess.ValidOwner(org) {
 		return Need{}, refused("name an organisation: /orgs/{org}")
 	}
-	org := l[1]
-	route := routeOf("/orgs/{org}", l[2:])
-	if len(l) == 3 && l[2] == "repos" && c.r.Method == http.MethodPost {
+	route := routeOf("/orgs/{org}", rest)
+	if len(rest) == 1 && rest[0] == "repos" && c.r.Method == http.MethodPost {
 		return c.createIn(org, route)
 	}
 	orgNeed := func() Need {
@@ -349,13 +515,13 @@ func (c *call) orgs() (Need, error) {
 		n.Owners = []string{org}
 		return n
 	}
-	if !c.read() || len(l) > 2 && l[2] == "migrations" {
+	if !c.read() || len(rest) > 0 && rest[0] == "migrations" {
 		return orgNeed(), nil
 	}
-	if len(l) == 2 {
+	if len(rest) == 0 {
 		return c.free("/orgs/{org}"), nil
 	}
-	for _, s := range l[2:] {
+	for _, s := range rest {
 		if strings.Contains(s, "secret") || strings.Contains(s, "variable") || s == "hooks" || s == "credential-authorizations" || s == "audit-log" || s == "personal-access-tokens" || s == "personal-access-token-requests" {
 			return orgNeed(), nil
 		}
@@ -376,24 +542,31 @@ func (c *call) search() (Need, error) {
 	}
 	kind := c.low[1]
 	route := "/search/" + kind
+	repos, limited, canon, err := searchRepos(v.Get("q"))
+	if err != nil {
+		return Need{}, err
+	}
+	// GitHub gets the query as aqmas read it: q rebuilt from its tokens, the parameters
+	// re-encoded.
+	if v.Has("q") {
+		v.Set("q", canon)
+	}
+	query := v.Encode()
+	withQuery := func(n Need) (Need, error) { n.Query = &query; return n, nil }
 	if kind == "labels" {
 		name, err := c.repoByID(v.Get("repository_id"))
 		if err != nil {
 			return Need{}, err
 		}
-		return c.need(route, []string{name}), nil
-	}
-	repos, limited, err := searchRepos(v.Get("q"))
-	if err != nil {
-		return Need{}, err
+		return withQuery(c.need(route, []string{name}))
 	}
 	if limited {
-		return c.need(route, repos), nil
+		return withQuery(c.need(route, repos))
 	}
 	if kind == "code" || kind == "commits" {
 		return Need{}, refused("code and commit search return repository content: limit it with repo: qualifiers naming granted repositories")
 	}
-	return c.account(route), nil
+	return withQuery(c.account(route))
 }
 
 var searchQualifiers = map[string]bool{"repo": true, "org": true, "user": true, "owner": true, "is": true, "state": true,
@@ -408,34 +581,48 @@ var searchQualifiers = map[string]bool{"repo": true, "org": true, "user": true, 
 	"parent": true, "tree": true, "committer": true, "author-name": true, "author-email": true, "committer-name": true,
 	"committer-email": true, "author-date": true, "committer-date": true, "merge": true, "visibility": true}
 
-// searchRepos reads a search query: it refuses boolean operators, parentheses and unknown
-// qualifiers, and returns the repo: qualifiers with limited true when they are what limits the
-// search (at least one, none negated, no org:, user: or owner:).
-func searchRepos(q string) (repos []string, limited bool, err error) {
-	toks, ok := searchTokens(q)
-	if !ok {
-		return nil, false, badReq("search query: unbalanced quotes")
+// searchRepos reads a search query strictly and returns it rebuilt (canon: its tokens joined by
+// single spaces, which is how GitHub gets it), and the repo: qualifiers with limited true when
+// they are what limits the search (at least one, none negated, no org:, user: or owner:).
+//
+// A token is a term, a quoted phrase ("..."), or QUALIFIER:VALUE with an exact lower-case
+// qualifier from searchQualifiers and a bare or quoted value, each optionally negated with "-".
+// A quote anywhere else, a backslash, control or unusual space characters, boolean operators,
+// parentheses and unknown qualifiers are refused.
+func searchRepos(q string) (repos []string, limited bool, canon string, err error) {
+	toks, err := searchTokens(q)
+	if err != nil {
+		return nil, false, "", err
 	}
 	widened := false
 	for _, t := range toks {
-		if strings.HasPrefix(t, "\"") {
-			continue // a quoted phrase is a term
-		}
 		switch t {
 		case "AND", "OR", "NOT":
-			return nil, false, refused("search query: boolean operators are not supported through aqmas")
-		}
-		if strings.ContainsAny(t, "()") {
-			return nil, false, refused("search query: parentheses are not supported through aqmas")
+			return nil, false, "", refused("search query: boolean operators are not supported through aqmas")
 		}
 		neg := strings.HasPrefix(t, "-")
-		k, v, isQual := strings.Cut(strings.TrimPrefix(t, "-"), ":")
-		if !isQual {
+		body := strings.TrimPrefix(t, "-")
+		if strings.HasPrefix(body, "\"") {
+			if !quotedPhrase(body) {
+				return nil, false, "", badReq("search query: a quoted phrase is one \"...\" token")
+			}
 			continue
 		}
-		k = strings.ToLower(k)
+		if strings.ContainsAny(body, "()") {
+			return nil, false, "", refused("search query: parentheses are not supported through aqmas")
+		}
+		k, v, isQual := strings.Cut(body, ":")
+		if !isQual {
+			if strings.Contains(body, "\"") {
+				return nil, false, "", badReq("search query: a quote may only open a whole \"...\" phrase")
+			}
+			continue
+		}
 		if !searchQualifiers[k] {
-			return nil, false, refused("search query: qualifier " + k + ": is not one aqmas knows")
+			return nil, false, "", refused("search query: qualifier " + k + ": is not one aqmas knows (qualifiers are lower case)")
+		}
+		if strings.Contains(v, "\"") && !quotedPhrase(v) {
+			return nil, false, "", badReq("search query: a quoted value is one \"...\" phrase")
 		}
 		switch k {
 		case "repo":
@@ -449,36 +636,50 @@ func searchRepos(q string) (repos []string, limited bool, err error) {
 			widened = true
 		}
 	}
+	canon = strings.Join(toks, " ")
 	if len(repos) == 0 || widened {
-		return nil, false, nil
+		return nil, false, canon, nil
 	}
 	slices.Sort(repos)
-	return slices.Compact(repos), true, nil
+	return slices.Compact(repos), true, canon, nil
 }
 
-// searchTokens splits on spaces outside double quotes.
-func searchTokens(q string) ([]string, bool) {
+// quotedPhrase: exactly "..." with no quote or backslash inside.
+func quotedPhrase(s string) bool {
+	return len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && !strings.ContainsAny(s[1:len(s)-1], "\"\\")
+}
+
+// searchTokens splits on spaces outside double quotes. Only the ASCII space and tab separate
+// tokens; any other control or space character is refused.
+func searchTokens(q string) ([]string, error) {
 	var out []string
 	var cur strings.Builder
 	in := false
 	for _, r := range q {
 		switch {
+		case r == '\\':
+			return nil, badReq("search query: backslashes are not supported through aqmas")
 		case r == '"':
 			in = !in
 			cur.WriteRune(r)
-		case (r == ' ' || r == '\t' || r == '\n') && !in:
+		case (r == ' ' || r == '\t') && !in:
 			if cur.Len() > 0 {
 				out = append(out, cur.String())
 				cur.Reset()
 			}
+		case r < 0x20 || r == 0x7f || r != ' ' && unicode.IsSpace(r) || unicode.Is(unicode.Cf, r):
+			return nil, badReq("search query: control and unusual space characters are not supported")
 		default:
 			cur.WriteRune(r)
 		}
 	}
+	if in {
+		return nil, badReq("search query: unbalanced quotes")
+	}
 	if cur.Len() > 0 {
 		out = append(out, cur.String())
 	}
-	return out, !in
+	return out, nil
 }
 
 // uploads classifies uploads.github.com: release assets only.

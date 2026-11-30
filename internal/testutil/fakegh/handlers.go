@@ -34,6 +34,21 @@ func (f *Fake) api(w http.ResponseWriter, r *http.Request, path string, tok *Tok
 			w.Header().Set("github-authentication-token-expiration", tok.Expires)
 		}
 		writeJSON(w, 200, map[string]any{"login": tok.Login, "id": tok.UserID, "type": "User"})
+	case len(s) == 2 && (s[0] == "organizations" || s[0] == "user") && r.Method == http.MethodGet && strings.Trim(s[1], "0123456789") == "":
+		// An account by numeric ID, as GitHub answers GET /organizations/{id} and /user/{id}.
+		id, _ := strconv.ParseInt(s[1], 10, 64)
+		f.mu.Lock()
+		a, ok := f.accounts[id]
+		f.mu.Unlock()
+		if !ok || a.org != (s[0] == "organizations") {
+			notFound(w)
+			return ""
+		}
+		typ := "User"
+		if a.org {
+			typ = "Organization"
+		}
+		writeJSON(w, 200, map[string]any{"login": a.login, "id": id, "type": typ})
 	case len(s) == 1 && s[0] == "rate_limit":
 		writeJSON(w, 200, map[string]any{"resources": map[string]any{"core": map[string]any{"limit": 5000, "remaining": 4999}}})
 	case len(s) == 1 && s[0] == "graphql" && r.Method == http.MethodPost:

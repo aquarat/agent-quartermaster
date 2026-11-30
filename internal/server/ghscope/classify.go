@@ -48,7 +48,7 @@ func Peek(host, method, path, rawQuery string) int {
 		if method == http.MethodPost && len(low) == 1 && low[0] == "graphql" {
 			return PeekBytes
 		}
-		if method == http.MethodPost && (eq(low, "user", "repos") || eq(low, "user", "codespaces") || len(low) == 3 && low[0] == "orgs" && low[2] == "repos") {
+		if method == http.MethodPost && (eq(low, "user", "repos") || eq(low, "user", "codespaces") || len(low) == 3 && (low[0] == "orgs" || low[0] == "organizations") && low[2] == "repos") {
 			return PeekBytes
 		}
 		var rest []string
@@ -62,7 +62,7 @@ func Peek(host, method, path, rawQuery string) int {
 		}
 		{
 			switch {
-			case method == http.MethodPost && len(rest) == 1 && (rest[0] == "generate" || rest[0] == "forks"):
+			case method == http.MethodPost && len(rest) == 1 && (rest[0] == "generate" || rest[0] == "forks" || rest[0] == "pulls"):
 				return PeekBytes
 			case method == http.MethodPatch && len(rest) == 0:
 				return PeekBytes
@@ -114,10 +114,14 @@ func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
 			return Need{}, badPath("a query parameter may appear once, without [] (" + k + ")")
 		}
 	}
-	// A body the decision reads must be the bytes the decision read: no content coding.
+	// A body the decision reads must be the bytes the decision read: no content coding, and no
+	// query string that GitHub might read in its place.
 	if n := Peek(r.Host, r.Method, r.Path, r.RawQuery); n > 0 && !strings.HasSuffix(r.Path, "/git-receive-pack") {
 		if ce := strings.TrimSpace(r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
 			return Need{}, badReq("a compressed body cannot be checked by the proxy; send it uncompressed")
+		}
+		if r.RawQuery != "" {
+			return Need{}, badReq("this call is decided on its body: send it without a query string")
 		}
 	}
 	c := &call{ctx: ctx, r: r, res: res, segs: segs, low: lowered(segs), login: strings.ToLower(r.Login)}

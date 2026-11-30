@@ -20,8 +20,9 @@ import (
 // the call touches) or "foreign".
 //
 //   - Entry points: repository(owner, name) touches that repository and is own; node/nodes IDs
-//     are resolved, and a repository-scoped node touches its repository and is own; a search
-//     limited by repo: qualifiers touches them and its results are own; viewer, user,
+//     are resolved, and a repository-scoped node touches its repository and is own (a
+//     repository(owner, name) also touches its canonical name); a search limited by repo:
+//     qualifiers touches them but its results are foreign (identities only); viewer, user,
 //     organization, repositoryOwner, enterprise and any other top-level field are foreign.
 //   - Deny by default: a field whose type can belong to a repository (scope.go: repositories,
 //     anything with a repository field, git objects, discussions, projects, events, ...) stays
@@ -43,7 +44,10 @@ import (
 
 const (
 	maxDepth  = 20
-	maxVisits = 5000
+	maxVisits = 2000
+	// maxSameName bounds the fields sharing a response name in one selection (validation
+	// compares them pairwise).
+	maxSameName = 12
 )
 
 var ownerIdentity = map[string]bool{"id": true, "login": true, "name": true, "databaseId": true, "url": true,
@@ -246,6 +250,77 @@ func complexity(query string) *Refusal {
 	if total > maxVisits {
 		return refused("GraphQL query too large after expanding fragments")
 	}
+	// Fields sharing a response name in one selection (through its fragments) are compared
+	// pairwise by validation: bound how many there may be.
+	nameMemo := map[string]map[string]int{}
+	var names func(sel ast.SelectionSet, depth int) map[string]int
+	names = func(sel ast.SelectionSet, depth int) map[string]int {
+		out := map[string]int{}
+		if depth > maxDepth {
+			return out
+		}
+		add := func(m map[string]int) {
+			for k, v := range m {
+				out[k] = min(out[k]+v, 1<<20)
+			}
+		}
+		for _, s := range sel {
+			switch x := s.(type) {
+			case *ast.Field:
+				key := x.Alias
+				if key == "" {
+					key = x.Name
+				}
+				out[key]++
+			case *ast.InlineFragment:
+				add(names(x.SelectionSet, depth+1))
+			case *ast.FragmentSpread:
+				m, seen := nameMemo[x.Name]
+				if !seen {
+					nameMemo[x.Name] = map[string]int{} // cycles were refused above
+					if f := frags[x.Name]; f != nil {
+						m = names(f.SelectionSet, depth+1)
+					}
+					nameMemo[x.Name] = m
+				}
+				add(m)
+			}
+		}
+		return out
+	}
+	var check func(sel ast.SelectionSet) *Refusal
+	check = func(sel ast.SelectionSet) *Refusal {
+		for _, n := range names(sel, 0) {
+			if n > maxSameName {
+				return refused("GraphQL query repeats one response name too often in a selection")
+			}
+		}
+		for _, s := range sel {
+			var sub ast.SelectionSet
+			switch x := s.(type) {
+			case *ast.Field:
+				sub = x.SelectionSet
+			case *ast.InlineFragment:
+				sub = x.SelectionSet
+			}
+			if len(sub) > 0 {
+				if rf := check(sub); rf != nil {
+					return rf
+				}
+			}
+		}
+		return nil
+	}
+	for _, op := range doc.Operations {
+		if rf := check(op.SelectionSet); rf != nil {
+			return rf
+		}
+	}
+	for _, f := range doc.Fragments {
+		if rf := check(f.SelectionSet); rf != nil {
+			return rf
+		}
+	}
 	return nil
 }
 
@@ -292,7 +367,15 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 				g.fail(badReq("GraphQL repository(owner, name) is not a repository name"))
 				return
 			}
-			g.repos = append(g.repos, repo)
+			// GitHub answers an old name with the repository it moved to: the grant must cover
+			// the repository GitHub will actually read.
+			canon, err := g.c.res.Canonical(g.c.ctx, repo)
+			canon = ghaccess.Normalise(canon)
+			if err != nil || !ghaccess.ValidName(canon) {
+				g.fail(refused("GraphQL repository " + repo + " could not be resolved"))
+				return
+			}
+			g.repos = append(g.repos, repo, canon)
 			g.walk(f.SelectionSet, t, true, 1)
 		case f.Name == "node" || f.Name == "nodes":
 			ids := g.idArgs(f)
@@ -303,7 +386,7 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 			g.nodeSels = append(g.nodeSels, nodeSel{ids: ids, sel: f.SelectionSet})
 		case f.Name == "search":
 			q, _ := f.ArgumentMap(g.vars)["query"].(string)
-			repos, limited, err := searchRepos(q)
+			repos, limited, _, err := searchRepos(q)
 			if err != nil {
 				g.fail(err.(*Refusal))
 				return
@@ -313,7 +396,9 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 			} else {
 				g.need(ghaccess.CapAccount)
 			}
-			g.walk(f.SelectionSet, t, limited, 1)
+			// Results are identities only, limited or not: the query string is GitHub's to
+			// interpret, so aqmas does not vouch that every result is in a granted repository.
+			g.walk(f.SelectionSet, t, false, 1)
 		case ownerTop[f.Name]:
 			g.args(f)
 			g.walk(f.SelectionSet, t, false, 1)
@@ -361,6 +446,15 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 			if g.scope.owner(parent) && !ownerIdentity[x.Name] {
 				g.need(ghaccess.CapAccount)
 			}
+			if c, ok := fieldCaps[parent+"."+x.Name]; ok {
+				g.need(c)
+			}
+			if parent == "Ref" && x.Name == "compare" {
+				if h, _ := x.ArgumentMap(g.vars)["headRef"].(string); strings.Contains(h, ":") {
+					g.fail(refused("GraphQL compare with OWNER:BRANCH names a fork aqmas cannot attribute"))
+					return
+				}
+			}
 			t := x.Definition.Type.Name()
 			if strings.HasPrefix(t, "Gist") {
 				g.need(ghaccess.CapGists)
@@ -399,12 +493,18 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 var identityScalars = map[string]bool{"id": true, "__typename": true, "url": true, "resourcePath": true, "number": true,
 	"title": true, "name": true, "nameWithOwner": true, "state": true, "databaseId": true, "oid": true,
 	"abbreviatedOid": true, "isFork": true, "isPrivate": true, "isArchived": true, "visibility": true, "prefix": true,
-	"closed": true,
-	// Repository settings and the owner's own permission: metadata gh reads about the parent of
-	// a fork (`gh pr create`), never repository content.
-	"viewerPermission": true, "sshUrl": true, "description": true, "isEmpty": true, "isTemplate": true, "isInOrganization": true, "hasIssuesEnabled": true,
-	"hasWikiEnabled": true, "hasDiscussionsEnabled": true, "hasProjectsEnabled": true, "mergeCommitAllowed": true,
-	"rebaseMergeAllowed": true, "squashMergeAllowed": true, "deleteBranchOnMerge": true}
+	"closed": true}
+
+// repoIdentityScalars are allowed on a Repository only: its settings and the owner's own
+// permission, metadata gh reads about the parent of a fork (`gh pr create`), never repository
+// content.
+var repoIdentityScalars = map[string]bool{"viewerPermission": true, "sshUrl": true, "description": true, "isEmpty": true,
+	"isTemplate": true, "isInOrganization": true, "hasIssuesEnabled": true, "hasWikiEnabled": true,
+	"hasDiscussionsEnabled": true, "hasProjectsEnabled": true, "mergeCommitAllowed": true, "rebaseMergeAllowed": true,
+	"squashMergeAllowed": true, "deleteBranchOnMerge": true}
+
+// fieldCaps are fields of an own object that need a capability to read.
+var fieldCaps = map[string]string{"Repository.collaborators": ghaccess.CapAdmin, "Repository.deployKeys": ghaccess.CapAdmin}
 
 // identity reports whether sel selects only identity fields of a repository-scoped object of
 // type t (or a connection or edge of them): identity scalars, repository { identity },
@@ -427,8 +527,24 @@ func (g *gqlWalk) identity(sel ast.SelectionSet, t string, depth int) bool {
 				ft = x.Definition.Type.Name()
 			}
 			g.args(x)
+			owner := g.scope.owner(t)
 			switch {
 			case x.Name == "__typename":
+			case owner && x.Name == "organization":
+				if !g.ownerOnly(x.SelectionSet, depth+1) {
+					return false
+				}
+			case owner && (x.Name == "repository" || x.Name == "repositories") && ft != "" && g.scope.scoped(ft):
+				// An owner's repositories by name: a list (account), identities only.
+				g.need(ghaccess.CapAccount)
+				if !g.identity(x.SelectionSet, ft, depth+1) {
+					return false
+				}
+			case owner:
+				if !ownerIdentity[x.Name] || len(x.SelectionSet) > 0 {
+					return false
+				}
+			case (t == "Repository" || t == "RepositoryInfo") && repoIdentityScalars[x.Name] && len(x.SelectionSet) == 0:
 			case wrapper && (x.Name == "totalCount" || x.Name == "cursor"):
 			case wrapper && x.Name == "pageInfo":
 			case wrapper && (x.Name == "nodes" || x.Name == "node" || x.Name == "edges"):
@@ -555,9 +671,12 @@ func (g *gqlWalk) collectIDs(name string, t *ast.Type, v any, out *[]string, dep
 		return
 	}
 	if t.NamedType == "ID" {
-		if s, ok := v.(string); ok && s != "" {
-			*out = append(*out, s)
+		s, ok := v.(string)
+		if !ok || s == "" {
+			g.fail(refused("GraphQL ID argument " + name + " must be a non-empty string"))
+			return
 		}
+		*out = append(*out, s)
 		return
 	}
 	def := g.sch.Types[t.NamedType]
@@ -566,6 +685,7 @@ func (g *gqlWalk) collectIDs(name string, t *ast.Type, v any, out *[]string, dep
 	}
 	m, ok := v.(map[string]any)
 	if !ok {
+		g.fail(badReq("GraphQL input " + name + " must be an object"))
 		return
 	}
 	for _, fd := range def.Fields {
@@ -704,6 +824,31 @@ func approveEvent(g *gqlWalk, args map[string]any) {
 	}
 }
 
+// newPullRequest: a head in another repository is named by headRepositoryId (resolved like
+// every ID); a headRefName OWNER:BRANCH of another owner names a fork aqmas cannot attribute.
+func newPullRequest(g *gqlWalk, args map[string]any) {
+	in := input(args)
+	if base, _ := in["baseRefName"].(string); strings.Contains(base, ":") {
+		g.fail(badReq("createPullRequest: baseRefName is a branch of the repository"))
+		return
+	}
+	head, _ := in["headRefName"].(string)
+	owner, _, ok := strings.Cut(head, ":")
+	if !ok {
+		return
+	}
+	if hr, _ := in["headRepositoryId"].(string); hr != "" {
+		return // the head repository is resolved and must be granted
+	}
+	repoID, _ := in["repositoryId"].(string)
+	g.posts = append(g.posts, func(nodes map[string]Node) {
+		r := nodes[repoID].Repository
+		if r == "" || !strings.EqualFold(r[:strings.IndexByte(r, '/')], owner) {
+			g.fail(refused("createPullRequest: a headRefName OWNER:BRANCH of another owner names a fork aqmas cannot attribute; give headRepositoryId"))
+		}
+	})
+}
+
 func commitOnBranch(g *gqlWalk, args map[string]any) {
 	in := input(args)
 	if br, ok := in["branch"].(map[string]any); ok {
@@ -775,7 +920,7 @@ func renameRepo(g *gqlWalk, args map[string]any) {
 // mutationRules: every mutation the proxy forwards, with its capabilities (level write).
 var mutationRules = map[string]mutRule{
 	// Pull requests and reviews.
-	"createPullRequest": write, "updatePullRequest": write, "updatePullRequestBranch": write, "mergePullRequest": write,
+	"createPullRequest": {special: newPullRequest}, "updatePullRequest": write, "updatePullRequestBranch": write, "mergePullRequest": write,
 	"closePullRequest": write, "reopenPullRequest": write, "markPullRequestReadyForReview": write,
 	"convertPullRequestToDraft": write, "enablePullRequestAutoMerge": write, "disablePullRequestAutoMerge": write,
 	"enqueuePullRequest": write, "dequeuePullRequest": write, "revertPullRequest": write,
