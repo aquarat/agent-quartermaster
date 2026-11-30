@@ -67,6 +67,20 @@ export interface Health {
   spend: Record<string, Spend> | null;
   inputs: number;
   calls: number;
+  /** 0.12.1+: how each running cloud vetter authenticates ("key" or "chatgpt"). */
+  auth?: Record<string, string>;
+  /** 0.12.1+: configured vetters that are not called, and why. */
+  unavailable?: Record<string, string>;
+  /** 0.12.1+: the OpenAI vetter's ChatGPT sign-in, when it uses one. */
+  chatgpt?: ChatGPTSignIn;
+}
+
+export interface ChatGPTSignIn {
+  signed_in: boolean;
+  signed_in_at?: string;
+  expires_at?: string;
+  refreshed_at?: string;
+  error?: string;
 }
 
 /** GET /api/ui/vetting (and the answer of off, narrow, cap and decide). */

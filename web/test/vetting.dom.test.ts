@@ -130,7 +130,39 @@ describe("Shadow votes page", () => {
     expect(root.textContent).toContain("Vetting is not installed: [vetting] socket is not set");
     expect(root.querySelector("section")).toBeNull();
     expect(log.map((x) => x.path)).toEqual([""]);
+    // The setup steps are there, open: install first, then the credentials.
+    const guide = root.querySelector<HTMLDetailsElement>('[data-vet="setup"]')!;
+    expect(guide.hasAttribute("open")).toBe(true);
+    expect(guide.textContent).toContain("First install the vetting service");
+    expect(guide.textContent).toContain("/etc/aqmas-vet/anthropic.key");
+    expect(guide.textContent).toContain("sudo -u aqmas-vet aqmasd vet chatgpt-login");
     page.stop();
+  });
+
+  test("credentials: a key, the ChatGPT plan, a missing one opens the setup steps", async () => {
+    const base = view();
+    const ok = view({ health: { ...base.health!, auth: { anthropic: "key", openai: "chatgpt" }, chatgpt: { signed_in: true, expires_at: "2026-11-30T11:00:00Z" } } });
+    const { root, page } = mount(ok);
+    await until(() => !!root.querySelector('[data-vet-credential="openai"]'));
+    const cell = (n: string) => root.querySelector(`[data-vet-credential="${n}"]`)!.textContent;
+    expect(cell("anthropic")).toBe("API key");
+    expect(cell("openai")).toBe("ChatGPT plan, signed in");
+    expect(root.textContent).toContain("ChatGPT plan (its usage limits, no API spend)");
+    const guide = root.querySelector<HTMLDetailsElement>('[data-vet="setup"]')!;
+    expect(guide.hasAttribute("open")).toBe(false);
+    page.stop();
+
+    const missing = view({
+      health: { ...base.health!, auth: { openai: "chatgpt" }, unavailable: { anthropic: HOSTILE }, chatgpt: { signed_in: false, error: "not signed in" } },
+    });
+    const m = mount(missing);
+    await until(() => !!m.root.querySelector('[data-vet-credential="anthropic"]'));
+    const c = m.root.querySelector('[data-vet-credential="anthropic"]')!;
+    expect(c.textContent).toBe("not called: " + HOSTILE);
+    expect(c.querySelector("img")).toBeNull();
+    expect(m.root.querySelector('[data-vet-credential="openai"]')!.textContent).toBe("ChatGPT plan: not signed in");
+    expect(m.root.querySelector('[data-vet="setup"]')!.hasAttribute("open")).toBe(true);
+    m.page.stop();
   });
 
   test("status, a case with a hostile note, and the stop switch", async () => {

@@ -42,7 +42,10 @@ RuntimeDirectoryMode=0755
 UMask=0077
 
 # API keys: root-owned files handed over by systemd (read from $CREDENTIALS_DIRECTORY; never
-# logged, never in the database). Comment out the ones whose vetter is disabled.
+# logged, never in the database). Comment out the ones whose vetter is disabled, and openai.key
+# when [openai] auth = "chatgpt" (the ChatGPT sign-in lives in /var/lib/aqmas-vet instead:
+# sudo -u aqmas-vet aqmasd vet chatgpt-login). systemd refuses to start the unit while a
+# listed credential file is missing.
 LoadCredential=anthropic.key:/etc/aqmas-vet/anthropic.key
 LoadCredential=openai.key:/etc/aqmas-vet/openai.key
 LoadCredential=local.key:/etc/aqmas-vet/local.key

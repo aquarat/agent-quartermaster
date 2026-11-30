@@ -82,6 +82,32 @@ headers never, so the keys are never in the log. A dedicated provider project or
 the vetter, with its own spending limit, is a sensible backstop (optional: the owner said cost is
 not a concern).
 
+**Or the OpenAI vetter on the owner's ChatGPT plan** (`[openai] auth = "chatgpt"`; decision
+[`261130-213846-01`](decisions/261130-213846-01-openai-vetter-on-chatgpt-plan.md)): instead of an
+API key, an access token from "Sign in with ChatGPT" (token sharing), used against the same
+Responses API and counted against the plan's usage limits rather than API credit (calls are
+logged at cost 0, with `auth: chatgpt` in their parameters). The owner signs in once on the
+bastion as the service's user:
+
+```sh
+sudo -u aqmas-vet aqmasd vet chatgpt-login     # prints an address; paste back where the browser lands
+sudo -u aqmas-vet aqmasd vet chatgpt-status
+sudo -u aqmas-vet aqmasd vet chatgpt-logout    # revokes the sign-in at OpenAI and removes it
+```
+
+The sign-in is aqmas's own (a client registered on the owner's account; refresh tokens rotate, so
+no two programs can share one), kept in `/var/lib/aqmas-vet/chatgpt.json` (0600, the service's
+state directory: the service rewrites it on every refresh, so it cannot be a root-owned
+`LoadCredential=` file). With `auth = "chatgpt"` the `[openai]` section has no `key`, and the unit's
+`LoadCredential=openai.key` line must go (systemd refuses to start a unit whose credential file
+is missing). The login command makes one test call and reports whether the plan accepted the
+vetter's request. The service renews the access token itself; when the sign-in expires or is
+revoked, the OpenAI calls are recorded with that error and nothing is sent until the owner signs
+in again (no restart needed then; a service that started with no sign-in at all needs one
+restart). Egress then also needs `auth.openai.com`. Requests made this way may follow the
+ChatGPT account's data controls rather than the API's; the owner checks the training setting
+there. The Shadow votes page shows each vetter's credential and carries these setup steps.
+
 **For a later fast path** the threat is not the key but the *answer*: whoever can answer for a
 provider (the provider, a hostile network path the bastion trusts, a compromised local inference
 host) could make a vote say "low risk". Phase 1 records what is needed to judge that later: the

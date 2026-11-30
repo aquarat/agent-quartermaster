@@ -279,6 +279,21 @@ type Health struct {
 	Spend         map[string]Spend  `json:"spend"`
 	Inputs        int               `json:"inputs"`
 	Calls         int               `json:"calls"`
+	// Auth says how each running cloud vetter authenticates: "key" or "chatgpt" (0.12.1+).
+	Auth map[string]string `json:"auth,omitempty"`
+	// Unavailable lists the vetters in the configuration that are not called, and why (0.12.1+).
+	Unavailable map[string]string `json:"unavailable,omitempty"`
+	// ChatGPT is the OpenAI vetter's ChatGPT sign-in, when it uses one (0.12.1+). No token.
+	ChatGPT *ChatGPTSignIn `json:"chatgpt,omitempty"`
+}
+
+// ChatGPTSignIn describes the ChatGPT sign-in without any token. Times are RFC 3339.
+type ChatGPTSignIn struct {
+	SignedIn    bool   `json:"signed_in"`
+	SignedInAt  string `json:"signed_in_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"` // the current access token's
+	RefreshedAt string `json:"refreshed_at,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // SummaryRow is one (kind, vetter, prompt) line of the Shadow tab.

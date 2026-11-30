@@ -1961,6 +1961,11 @@ model = "gpt-6.2-astra"
 reasoning_effort = "low"              # "" = not sent
 max_output_tokens = 4096
 key = "openai.key"
+# auth = "key"                        # or "chatgpt": the owner's ChatGPT plan instead of an API
+                                      # key (no `key` then, and no price needed); sign in with
+                                      # `aqmasd vet chatgpt-login` (LLM-VETTING.md §1)
+# token_file = "/var/lib/aqmas-vet/chatgpt.json"   # auth = "chatgpt": the sign-in, rewritten on
+                                      # every refresh; its directory must not be writable by others
 timeout_seconds = 30
 concurrency = 2
 
@@ -2179,11 +2184,23 @@ aqmasd vet replay [-config …] --inputs FILE.jsonl --vetter V …     # synthet
 aqmasd vet compare [-config …] RUN_A RUN_B
 aqmasd vet export [-config …] [--from D] [--to D] [--scope ID] > shadow.jsonl
 aqmasd vet purge [-config …] (--scope ID | --before YYYY-MM-DD | --all)
+aqmasd vet chatgpt-login [-config …] [--no-test]    # auth = "chatgpt": sign in (interactive)
+aqmasd vet chatgpt-status [-config …]
+aqmasd vet chatgpt-logout [-config …]               # revoke at OpenAI, remove the file
 ```
 
 They talk to the running service through its socket. A replay sends stored input bytes
 unchanged, obeys the current settings (an input whose scope is off, or a vetter its scope does
 not allow, is skipped and counted) and stops at `--max-cost` (and at a configured cap).
+
+The `chatgpt-*` commands do not use the socket: they read the configuration and the sign-in
+file (`[openai] token_file`) and talk to OpenAI through the configured egress. `chatgpt-login`
+prints the authorization address, waits up to 15 minutes for the address the browser was sent
+to (pasted, or received on its loopback port), verifies the ID token, writes the file under its
+lock and makes one test call with the configured model (`--no-test` skips it). `chatgpt-login`
+and `chatgpt-logout` refuse to run as root. `Health` (0.12.1+) also carries `auth` (per running
+cloud vetter: `key` or `chatgpt`), `unavailable` (configured vetters not called, and why) and
+`chatgpt` (`signed_in`, `signed_in_at`, `expires_at`, `refreshed_at`, `error`; never a token).
 
 ## Web API (owner session)
 

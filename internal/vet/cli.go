@@ -32,6 +32,9 @@ const cliUsage = `usage: aqmasd vet <command> [-config PATH] ...
   compare  [-config PATH] RUN_A RUN_B                              ("shadow" = the live votes)
   export   [-config PATH] [--from D] [--to D] [--scope ID] > shadow.jsonl
   purge    [-config PATH] (--scope ID | --before YYYY-MM-DD | --all)
+  chatgpt-login  [-config PATH] [--no-test]   sign the OpenAI vetter in to a ChatGPT plan
+  chatgpt-status [-config PATH]
+  chatgpt-logout [-config PATH]               revoke the sign-in and remove it
 
 Run as the vetting service's user. Every command but serve talks to the running service.
 `
@@ -216,6 +219,30 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		fmt.Fprintf(stdout, "deleted %d inputs, %d calls, %d labels\n", res.Inputs, res.Calls, res.Labels)
+		return 0
+	case "chatgpt-login", "chatgpt-status", "chatgpt-logout":
+		noTest := false
+		if cmd == "chatgpt-login" {
+			fs.BoolVar(&noTest, "no-test", false, "skip the test call after signing in")
+		}
+		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+			return usageErr("")
+		}
+		cfg, err := LoadConfig(*cfgPath)
+		if err != nil {
+			return fail(err)
+		}
+		switch cmd {
+		case "chatgpt-login":
+			err = chatgptLoginCommand(cfg, os.Stdin, stdout, !noTest)
+		case "chatgpt-status":
+			err = chatgptStatusCommand(cfg, stdout)
+		default:
+			err = chatgptLogoutCommand(cfg, stdout)
+		}
+		if err != nil {
+			return fail(err)
+		}
 		return 0
 	}
 	return usageErr(fmt.Sprintf("unknown command %q", cmd))

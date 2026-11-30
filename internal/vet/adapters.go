@@ -30,8 +30,9 @@ const maxResponse = 1 << 20
 // (not the vendor SDKs) so that the exact request and response bytes are logged and replayable.
 type vetter struct {
 	vetterSettings
-	key    string
-	client *http.Client
+	key     string
+	chatgpt *chatgptAuth // auth = "chatgpt": the plan's token instead of key
+	client  *http.Client
 
 	mu     sync.Mutex
 	models map[string]modelCheck // local only: the /v1/models check per model id
@@ -223,13 +224,21 @@ func (v *vetter) endpoint() string {
 	return v.baseURL + "/v1/chat/completions"
 }
 
-func (v *vetter) authorize(req *http.Request) {
-	if v.name == vetapi.VetterAnthropic {
+func (v *vetter) authorize(ctx context.Context, req *http.Request) error {
+	switch {
+	case v.chatgpt != nil:
+		tok, err := v.chatgpt.access(ctx)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	case v.name == vetapi.VetterAnthropic:
 		req.Header.Set("x-api-key", v.key)
 		req.Header.Set("anthropic-version", "2023-06-01")
-	} else {
+	default:
 		req.Header.Set("Authorization", "Bearer "+v.key)
 	}
+	return nil
 }
 
 // exchange is one HTTP exchange's result.
@@ -241,6 +250,7 @@ type exchange struct {
 	timedOut   bool
 	connected  bool // a connection was obtained: the request may have reached the provider
 	retryAfter bool // the answer carried Retry-After
+	signIn     bool // no credential to send (the ChatGPT sign-in is missing or failed): nothing was sent
 }
 
 // do sends one request (no retry). The body is at most maxResponse bytes.
@@ -257,7 +267,9 @@ func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange
 	if err != nil {
 		return exchange{err: err}
 	}
-	v.authorize(req)
+	if err := v.authorize(ctx, req); err != nil {
+		return exchange{err: err, signIn: true}
+	}
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
 	}
@@ -290,7 +302,7 @@ func isTimeout(err error) bool {
 // timeout, another 5xx, or an error once a connection carried the request.
 func retryable(x exchange) bool {
 	switch {
-	case x.timedOut:
+	case x.timedOut, x.signIn:
 		return false
 	case x.err != nil:
 		return !x.connected

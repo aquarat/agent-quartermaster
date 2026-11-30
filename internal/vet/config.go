@@ -66,9 +66,20 @@ type OpenAIConfig struct {
 	Key             string `toml:"key" json:"-"`
 	TimeoutSeconds  int    `toml:"timeout_seconds" json:"timeout_seconds"`
 	Concurrency     int    `toml:"concurrency" json:"concurrency"`
-	// AllowInsecureBaseURL permits an http:// base_url. Tests only.
+	// Auth is how the vetter authenticates: "key" (an API key file, the default) or "chatgpt"
+	// (the owner's ChatGPT plan through "Sign in with ChatGPT", see chatgpt.go).
+	Auth string `toml:"auth" json:"auth"`
+	// TokenFile is where `aqmasd vet chatgpt-login` stores the sign-in and the service keeps it
+	// refreshed (auth = "chatgpt"). It must be writable by the service's user.
+	TokenFile string `toml:"token_file" json:"token_file"`
+	// AuthURL is the ChatGPT sign-in issuer. Tests only; the default is OpenAI's.
+	AuthURL string `toml:"auth_url" json:"auth_url"`
+	// AllowInsecureBaseURL permits an http:// base_url (and auth_url). Tests only.
 	AllowInsecureBaseURL bool `toml:"allow_insecure_base_url" json:"allow_insecure_base_url"`
 }
+
+// chatgpt reports whether the OpenAI vetter uses the ChatGPT sign-in instead of an API key.
+func (o *OpenAIConfig) chatgpt() bool { return o != nil && o.Auth == AuthChatGPT }
 
 // LocalConfig is the [local] section (llama-server).
 type LocalConfig struct {
@@ -106,6 +117,8 @@ type vetterSettings struct {
 	params      map[string]string // the adapter parameters and their configured values
 	modelDigest string
 	tlsPin      []byte
+	tokenFile   string // auth = "chatgpt": the sign-in file
+	authURL     string // auth = "chatgpt": the issuer
 }
 
 func on(b *bool) bool { return b == nil || *b }
@@ -174,6 +187,30 @@ func (c *Config) check() error {
 		defInt(&o.Concurrency, 2)
 		if err := checkVetter("openai", on(o.Enabled), o.AllowInsecureBaseURL, o.BaseURL, o.Model, o.TimeoutSeconds, o.Concurrency, o.MaxOutputTokens); err != nil {
 			return err
+		}
+		switch o.Auth {
+		case "", AuthKey:
+			o.Auth = AuthKey
+			if o.TokenFile != "" || o.AuthURL != "" {
+				return errors.New(`openai.token_file and openai.auth_url go with auth = "chatgpt"`)
+			}
+		case AuthChatGPT:
+			if o.Key != "" {
+				return errors.New(`openai.key is not used with auth = "chatgpt": remove it (and its LoadCredential= line)`)
+			}
+			def(&o.TokenFile, DefaultTokenFile)
+			def(&o.AuthURL, chatgptIssuer)
+			if !filepath.IsAbs(o.TokenFile) {
+				return errors.New("openai.token_file must be an absolute path")
+			}
+			u, err := url.Parse(o.AuthURL)
+			if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.Path, "/") != "" ||
+				(u.Scheme != "https" && (u.Scheme != "http" || !o.AllowInsecureBaseURL)) {
+				return errors.New("openai.auth_url must be an https origin")
+			}
+			o.AuthURL = strings.TrimRight(o.AuthURL, "/")
+		default:
+			return fmt.Errorf(`openai.auth must be "key" or "chatgpt", not %q`, o.Auth)
 		}
 	}
 	if l := c.Local; l != nil {
@@ -326,8 +363,14 @@ func (c *Config) vetters() []vetterSettings {
 		if o.ReasoningEffort != "" {
 			p["reasoning_effort"] = o.ReasoningEffort
 		}
-		out = append(out, vetterSettings{name: vetapi.VetterOpenAI, enabled: on(o.Enabled), baseURL: strings.TrimRight(o.BaseURL, "/"),
-			model: o.Model, keyRef: o.Key, timeout: time.Duration(o.TimeoutSeconds) * time.Second, concurrency: o.Concurrency, params: p})
+		vs := vetterSettings{name: vetapi.VetterOpenAI, enabled: on(o.Enabled), baseURL: strings.TrimRight(o.BaseURL, "/"),
+			model: o.Model, keyRef: o.Key, timeout: time.Duration(o.TimeoutSeconds) * time.Second, concurrency: o.Concurrency, params: p}
+		if o.chatgpt() {
+			// Logged with every call (params_json), so the data says which calls ran on the plan.
+			p["auth"] = AuthChatGPT
+			vs.tokenFile, vs.authURL = o.TokenFile, o.AuthURL
+		}
+		out = append(out, vs)
 	}
 	if l := c.Local; l != nil {
 		p := map[string]string{"max_tokens": fmt.Sprint(l.MaxTokens), "temperature": "0", "seed": "1"}

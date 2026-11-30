@@ -59,6 +59,7 @@ import {
   type VettingAction,
   type VettingView,
 } from "./vetting";
+import { credentialWords, needsSetup, onPlan, setupGuide } from "./vettingSetup";
 import type { Authenticator } from "./webauthn";
 
 export interface VettingHooks {
@@ -157,10 +158,13 @@ export class VettingPage {
   private casesBox = h("div", { class: "vet-block", "data-vet": "cases" });
   private runsBox = h("div", { class: "vet-block", "data-vet": "runs" });
   private settingsBox = h("div", { class: "vet-block", "data-vet": "settings" });
+  /** The setup steps: built once so that a status refresh never folds them while being read. */
+  private guide = setupGuide(null, true, false);
+  private guideNeeded = false;
   private body = h(
     "div",
     { class: "vet-body" },
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-status-h" }, h("h3", { id: "vet-status-h" }, "Status"), this.statusBox),
+    h("section", { class: "card vet-section", "aria-labelledby": "vet-status-h" }, h("h3", { id: "vet-status-h" }, "Status"), this.statusBox, this.guide),
     h("section", { class: "card vet-section", "aria-labelledby": "vet-summary-h" }, h("h3", { id: "vet-summary-h" }, "Summary"), this.summaryBox),
     h("section", { class: "card vet-section", "aria-labelledby": "vet-cases-h" }, h("h3", { id: "vet-cases-h" }, "Cases"), this.casesBox),
     h("section", { class: "card vet-section", "aria-labelledby": "vet-runs-h" }, h("h3", { id: "vet-runs-h" }, "Replays"), this.runsBox),
@@ -231,7 +235,11 @@ export class VettingPage {
       this.built = false;
       this.banner.hidden = false;
       this.banner.textContent = "";
-      replace(this.root, h("p", { class: "muted", "data-vet": "not-configured" }, "Vetting is not installed: [vetting] socket is not set in the broker's configuration."));
+      replace(
+        this.root,
+        h("p", { class: "muted", "data-vet": "not-configured" }, "Vetting is not installed: [vetting] socket is not set in the broker's configuration."),
+        setupGuide(null, false),
+      );
       return;
     }
     this.banner.hidden = true;
@@ -284,9 +292,10 @@ export class VettingPage {
       out.push(
         table(
           "Vetters",
-          ["Vetter", "Model", "Queue", "Last answer", "Last error"],
+          ["Vetter", "Credential", "Model", "Queue", "Last answer", "Last error"],
           names.map((n) => [
             vt(n),
+            h("bdi", { "data-vet-credential": n }, vt(credentialWords(hl, n))),
             h("span", { class: "mono" }, vt(hl.models?.[n] ?? "–")),
             String(hl.queue?.[n] ?? 0),
             when(hl.last_ok?.[n]),
@@ -299,6 +308,7 @@ export class VettingPage {
           "Spending (cloud vetters)",
           ["Provider", "This month", "Monthly cap", "Today", "Daily cap"],
           CLOUD_VETTERS.map((p) => {
+            if (onPlan(hl, p)) return [p, "ChatGPT plan (its usage limits, no API spend)", "–", "–", "–"];
             const s = hl.spend?.[p];
             const cap = v.caps[p] ?? s?.cap_usd ?? 0;
             return [p, s ? dollars(s.month_usd) : "–", cap > 0 ? dollars(cap) : "no cap", s ? dollars(s.day_usd) : "–", cap > 0 ? dollars(s?.day_cap_usd || cap / 10) : "no cap"];
@@ -309,6 +319,10 @@ export class VettingPage {
     const box = h("div", { class: "vet-run" });
     out.push(box);
     replace(this.statusBox, out);
+    // Open the setup steps when a credential goes missing; otherwise leave them as the owner set them.
+    const need = needsSetup(hl);
+    if (need && !this.guideNeeded) this.guide.setAttribute("open", "");
+    this.guideNeeded = need;
     if (v.enabled) this.stopControl(box);
     else this.turnOnControl(box);
   }

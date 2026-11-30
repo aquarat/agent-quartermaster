@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -59,6 +60,8 @@ type Service struct {
 	replayQ map[string]chan *job // replay and synthetic calls, served when no live call waits
 	peers   map[int]bool         // uids allowed on the socket
 	shadow  string               // this start's shadow run
+	// unavailable: configured vetters that are not called, and why (fixed at start).
+	unavailable map[string]string
 
 	mu        sync.Mutex
 	settings  *vetapi.Settings // nil until the broker's first push
@@ -125,20 +128,37 @@ func New(cfgPath string, opt Options) (*Service, error) {
 		kill:    &killSwitch{path: cfgPath, log: opt.Logger},
 		vetters: map[string]*vetter{}, queues: map[string]chan *job{}, replayQ: map[string]chan *job{},
 		lastOK: map[string]string{}, lastError: map[string]string{}, runs: map[string]*runState{},
-		stop: make(chan struct{})}
+		stop: make(chan struct{}), unavailable: map[string]string{}}
 	for _, vs := range cfg.vetters() {
 		if !vs.enabled {
 			s.log.Info("vetter disabled in the configuration", "vetter", vs.name)
+			s.unavailable[vs.name] = "disabled in the configuration"
 			continue
 		}
-		key, err := readKey(vs.keyRef)
-		if err != nil || key == "" {
-			s.log.Warn("vetter has no key: not called", "vetter", vs.name, "err", err)
-			continue
+		var key string
+		if vs.tokenFile != "" {
+			// The ChatGPT plan: the sign-in must exist at start; later re-sign-ins are picked
+			// up from the file without a restart.
+			if _, _, err := readTokenFile(vs.tokenFile); err != nil {
+				s.log.Warn("vetter is not signed in to ChatGPT: not called (run `aqmasd vet chatgpt-login`, then restart)",
+					"vetter", vs.name, "err", err)
+				s.unavailable[vs.name] = "not signed in to ChatGPT when the service started: sign in, then restart aqmas-vet"
+				continue
+			}
+		} else {
+			key, err = readKey(vs.keyRef)
+			if err != nil || key == "" {
+				s.log.Warn("vetter has no key: not called", "vetter", vs.name, "err", err)
+				s.unavailable[vs.name] = "no API key: the key file is missing or empty"
+				continue
+			}
 		}
 		v, err := newVetter(vs, key, cfg.EgressProxy)
 		if err != nil {
 			return nil, err
+		}
+		if vs.tokenFile != "" {
+			v.chatgpt = &chatgptAuth{path: vs.tokenFile, issuer: vs.authURL, client: v.client, now: opt.Now}
 		}
 		s.vetters[vs.name] = v
 		s.queues[vs.name] = make(chan *job, queueSize)
@@ -426,7 +446,10 @@ func (s *Service) execute(j *job) {
 		return
 	}
 	var price Price
-	if v.cloud() {
+	if v.chatgpt != nil {
+		// On the plan a call costs nothing in money; it counts against the plan's limits.
+		price = Price{Version: "chatgpt-plan"}
+	} else if v.cloud() {
 		p, ok := s.cfg.Prices[j.vetter+"/"+j.model]
 		if !ok {
 			skip("price")
@@ -468,7 +491,13 @@ func (s *Service) execute(j *job) {
 		startedAt, start := s.now(), time.Now()
 		x := v.do(context.Background(), http.MethodPost, v.endpoint(), body)
 		res := s.attempt(j, v, price, body, x, start, startedAt)
-		if attempt == 1 && retryable(x) {
+		// A refused plan token (expired early, or revoked and re-signed) is refreshed once; the
+		// request was not processed, so a second attempt cannot double it.
+		reauth := v.chatgpt != nil && x.err == nil && x.status == http.StatusUnauthorized
+		if reauth {
+			v.chatgpt.invalidate()
+		}
+		if attempt == 1 && (retryable(x) || reauth) {
 			select {
 			case <-time.After(s.opt.RetryDelay):
 			case <-s.stop:
@@ -499,6 +528,9 @@ func (s *Service) attempt(j *job, v *vetter, price Price, body []byte, x exchang
 	switch {
 	case x.timedOut:
 		res.outcome, res.errText = "timeout", "timeout"
+	case x.signIn:
+		// Nothing was sent: the row keeps the body that would have been, for a replay.
+		res.outcome, res.errText = "http", x.err.Error()
 	case x.err != nil:
 		res.outcome, res.errText = "http", "request failed"
 	case x.status != http.StatusOK:
@@ -654,6 +686,34 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 	for name, v := range s.vetters {
 		h.Queue[name] = len(s.queues[name]) + len(s.replayQ[name])
 		h.Models[name] = v.model
+		if v.cloud() {
+			if h.Auth == nil {
+				h.Auth = map[string]string{}
+			}
+			h.Auth[name] = AuthKey
+			if v.chatgpt != nil {
+				h.Auth[name] = AuthChatGPT
+			}
+		}
+	}
+	if len(s.unavailable) > 0 {
+		h.Unavailable = maps.Clone(s.unavailable)
+	}
+	if s.cfg.OpenAI.chatgpt() {
+		si := &vetapi.ChatGPTSignIn{}
+		t, _, err := readTokenFile(s.cfg.OpenAI.TokenFile)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			si.Error = "not signed in"
+		case err != nil:
+			si.Error = err.Error()
+		default:
+			si.SignedIn, si.SignedInAt, si.ExpiresAt = true, ts(t.SignedInAt), ts(t.ExpiresAt)
+			if !t.RefreshedAt.IsZero() {
+				si.RefreshedAt = ts(t.RefreshedAt)
+			}
+		}
+		h.ChatGPT = si
 	}
 	now := s.now()
 	for _, p := range []string{vetapi.VetterAnthropic, vetapi.VetterOpenAI} {
