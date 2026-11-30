@@ -46,6 +46,9 @@ type PushSubscribe struct {
 		Auth   string `json:"auth"`
 	} `json:"keys"`
 	Label string `json:"label"`
+	// Replaces is this browser's previous endpoint, when the browser rotated its
+	// subscription: the entry keeps its id and label and nothing is announced.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // PushSubscribed answers a subscribe.

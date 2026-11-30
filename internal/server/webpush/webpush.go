@@ -91,7 +91,7 @@ func (v *VAPID) Authorization(endpoint, subject string, now time.Time) (string, 
 		Aud string `json:"aud"`
 		Exp int64  `json:"exp"`
 		Sub string `json:"sub"`
-	}{u.Scheme + "://" + u.Host, now.Add(12 * time.Hour).Unix(), subject})
+	}{Origin(u), now.Add(12 * time.Hour).Unix(), subject})
 	if err != nil {
 		return "", err
 	}
@@ -105,6 +105,19 @@ func (v *VAPID) Authorization(endpoint, subject string, now time.Time) (string, 
 	r.FillBytes(sig[:32])
 	s.FillBytes(sig[32:])
 	return "vapid t=" + signing + "." + b64.EncodeToString(sig) + ", k=" + v.PublicKey(), nil
+}
+
+// Origin is the RFC 6454 serialisation of u's origin: lower-case scheme and host, the port
+// only when it is not the scheme's default (the VAPID "aud" claim must match it exactly).
+func Origin(u *url.URL) string {
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" && !(scheme == "https" && p == "443") && !(scheme == "http" && p == "80") {
+		host += ":" + p
+	}
+	return scheme + "://" + host
 }
 
 // ---- message encryption (RFC 8291) ----
@@ -294,25 +307,66 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),        // IPv4-compatible
 	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can reach IPv4 private space
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),  // discard-only
+	netip.MustParsePrefix("2001::/32"), // Teredo embeds IPv4
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"), // 6to4 embeds IPv4
+	netip.MustParsePrefix("fec0::/10"), // site-local (deprecated)
 }
 
+// Lookup resolves a host name to addresses (net.DefaultResolver in production).
+type Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+
+func defaultLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+var errNonPublic = errors.New("webpush: refusing a non-public address")
+
 // Client returns an HTTP client for push services: total timeout, no proxy, no redirects, and
-// a dialer that refuses non-public addresses after DNS resolution.
-func Client(timeout time.Duration) *http.Client {
+// a dialer that resolves the name itself and refuses non-public addresses.
+func Client(timeout time.Duration) *http.Client { return ClientWith(timeout, defaultLookup) }
+
+// ClientWith is Client with its own resolver (tests).
+func ClientWith(timeout time.Duration, lookup Lookup) *http.Client {
 	d := &net.Dialer{Timeout: timeout, Control: func(network, address string, _ syscall.RawConn) error {
+		// A second check on the address actually dialled.
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || !PublicAddr(ap.Addr()) {
-			return errors.New("webpush: refusing a non-public address")
+			return errNonPublic
 		}
 		return nil
 	}}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		var addrs []netip.Addr
+		if a, err := netip.ParseAddr(host); err == nil {
+			addrs = []netip.Addr{a}
+		} else if addrs, err = lookup(ctx, host); err != nil {
+			return nil, err
+		}
+		var last error = errNonPublic
+		for _, a := range addrs {
+			if !PublicAddr(a) {
+				continue
+			}
+			c, err := d.DialContext(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
 	tr := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           d.DialContext,
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
@@ -389,7 +443,9 @@ func (s *Sender) Send(ctx context.Context, sub Subscription, m Message) Result {
 	if c == nil {
 		c = Client(5 * time.Second)
 	}
-	resp, err := c.Do(req)
+	client := *c // whatever client is given, a redirect is an answer, never followed
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		// The endpoint is a capability: never put it (url.Error carries it) in an error.
 		if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {

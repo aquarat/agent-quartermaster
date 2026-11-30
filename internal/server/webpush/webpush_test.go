@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -236,7 +237,8 @@ func TestParseSubscription(t *testing.T) {
 
 func TestPublicAddr(t *testing.T) {
 	for s, want := range map[string]bool{"1.1.1.1": true, "2606:4700::1111": true, "10.0.0.1": false, "172.16.0.1": false,
-		"192.0.2.1": false, "::ffff:10.0.0.1": false, "fc00::1": false, "2001:db8::1": false, "224.0.0.1": false} {
+		"192.0.2.1": false, "::ffff:10.0.0.1": false, "fc00::1": false, "2001:db8::1": false, "224.0.0.1": false,
+		"::10.0.0.1": false, "fec0::1": false, "100::1": false, "2001:0:4136:e378::1": false} {
 		if got := PublicAddr(netip.MustParseAddr(s)); got != want {
 			t.Errorf("%s: %v", s, got)
 		}
@@ -285,6 +287,66 @@ func TestSendToFakeService(t *testing.T) {
 	s.AllowPrivate = false
 	if r := s.Send(context.Background(), sub, Message{Payload: []byte("x")}); r.OK() || r.Status != 0 {
 		t.Fatalf("private endpoint: %+v", r)
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Push.Example.NET:443/x": "https://push.example.net",
+		"https://push.example.net/x":     "https://push.example.net",
+		"https://push.example.net:8443/": "https://push.example.net:8443",
+		"https://[2001:db8::1]:443/x":    "https://[2001:db8::1]",
+		"http://push.example.net:80/x":   "http://push.example.net",
+	} {
+		u, _ := url.Parse(in)
+		if got := Origin(u); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+}
+
+// A public-looking name that resolves to a private address is never dialled.
+func TestClientRefusesNameResolvingPrivate(t *testing.T) {
+	var asked []string
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		asked = append(asked, host)
+		return []netip.Addr{netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	c := ClientWith(2*time.Second, lookup)
+	resp, err := c.Get("https://push.example.net/x")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("dialled a private address")
+	}
+	if !strings.Contains(err.Error(), "non-public") || len(asked) != 1 || asked[0] != "push.example.net" {
+		t.Fatalf("%v %v", err, asked)
+	}
+	raw, _ := NewVAPIDKey()
+	v, _ := ParseVAPID(raw)
+	ua, _ := ecdh.P256().GenerateKey(rand.Reader)
+	s := &Sender{VAPID: v, Subject: "https://aqmas.example.com", Client: c}
+	r := s.Send(context.Background(), Subscription{Endpoint: "https://push.example.net/x", P256DH: ua.PublicKey().Bytes(), Auth: make([]byte, 16)}, Message{Payload: []byte("x")})
+	if r.OK() || r.Status != 0 || strings.Contains(r.Err.Error(), "push.example.net") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A redirect is the push service's answer: never followed, even with a client that would.
+func TestSendDoesNotFollowRedirects(t *testing.T) {
+	hit := false
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true; w.WriteHeader(201) }))
+	defer other.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	raw, _ := NewVAPIDKey()
+	v, _ := ParseVAPID(raw)
+	ua, _ := ecdh.P256().GenerateKey(rand.Reader)
+	s := &Sender{VAPID: v, Subject: "https://aqmas.example.com", Client: srv.Client(), AllowPrivate: true}
+	r := s.Send(context.Background(), Subscription{Endpoint: srv.URL + "/p", P256DH: ua.PublicKey().Bytes(), Auth: make([]byte, 16)}, Message{Payload: []byte("x")})
+	if hit || r.OK() || r.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("redirect followed or accepted: hit=%v %+v", hit, r)
 	}
 }
 

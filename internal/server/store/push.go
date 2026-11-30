@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -94,6 +95,88 @@ func (q *Q) InsertPushSubscription(ctx context.Context, p *PushSubscription) err
 // subscribes again); its delivery history starts over.
 func (q *Q) RefreshPushSubscription(ctx context.Context, id string, p256dh, auth []byte, label string) error {
 	return one(q.q.ExecContext(ctx, `UPDATE push_subscriptions SET p256dh=?,auth=?,label=?,last_success=NULL,last_failure=NULL,last_error='' WHERE id=?`, p256dh, auth, label, id))
+}
+
+// ReplacePushEndpoint moves a subscription to the new endpoint of the same browser (the
+// browser rotated it); id and label stay, the delivery history starts over.
+func (q *Q) ReplacePushEndpoint(ctx context.Context, id, endpoint string, p256dh, auth []byte) error {
+	return one(q.q.ExecContext(ctx, `UPDATE push_subscriptions SET endpoint=?,p256dh=?,auth=?,last_success=NULL,last_failure=NULL,last_error='' WHERE id=?`, endpoint, p256dh, auth, id))
+}
+
+// PendingNote is one item waiting for the owner, as a notice names it.
+type PendingNote struct {
+	ID, Host, Kind string
+	At             int64 // when it was asked for (unix ms), for ordering
+}
+
+// PendingSnapshot lists every item waiting for the owner, newest first: the Approvals page's
+// cards (requests, enrolments, maintenance tasks, env releases, signing and SSH key requests,
+// env proposals). Tables that do not exist in this mode are skipped. Kinds are the push
+// payload's: a bastion request is bastion-inspect when its login user is inspectUser,
+// bastion-root otherwise; env releases and signing requests have only a deadline, so their
+// time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
+func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
+	have := map[string]bool{}
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals')`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		have[n] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	t, pt, xt := ms(now), pendingTTL.Milliseconds(), proposalTTL.Milliseconds()
+	var parts []string
+	var args []any
+	if have["requests"] {
+		parts = append(parts, `SELECT id,host_name,CASE WHEN kind='bastion' THEN CASE WHEN login_user=? THEN 'bastion-inspect' ELSE 'bastion-root' END ELSE kind END,created_at FROM requests WHERE status='pending' AND expires_at>?`)
+		args = append(args, inspectUser, t)
+	}
+	if have["enrollments"] {
+		parts = append(parts, `SELECT id,hostname,'enrollment',created_at FROM enrollments WHERE status='pending' AND expires_at>?`)
+		args = append(args, t)
+	}
+	if have["setup_requests"] {
+		parts = append(parts, `SELECT id,host_name,'setup',created_at FROM setup_requests WHERE status='pending' AND expires_at>?`)
+		args = append(args, t)
+	}
+	if have["env_releases"] {
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'env-release',r.deadline-? FROM env_releases r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, pt, t)
+	}
+	if have["sign_requests"] {
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),CASE r."use" WHEN 'ssh-agent' THEN 'ssh-key' WHEN 'ssh-handout' THEN 'ssh-handout' ELSE 'sign' END,r.deadline-? FROM sign_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, pt, t)
+	}
+	if have["env_proposals"] {
+		parts = append(parts, `SELECT p.id,coalesce(h.name,''),'env-proposal',p.expires-? FROM env_proposals p LEFT JOIN hosts h ON h.id=p.host WHERE p.status='pending' AND p.expires>?`)
+		args = append(args, xt, t)
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	rows, err = q.q.QueryContext(ctx, strings.Join(parts, " UNION ALL ")+` ORDER BY 4 DESC, 1 DESC`, args...) // ids are time-ordered
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PendingNote
+	for rows.Next() {
+		var p PendingNote
+		if err := rows.Scan(&p.ID, &p.Host, &p.Kind, &p.At); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // DeletePushSubscription removes a subscription.

@@ -25,6 +25,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
 	"github.com/aquarat/agent-quartermaster/internal/webui"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 )
 
 // version is set with -ldflags "-X main.version=...".
@@ -48,8 +49,9 @@ commands:
   print-client-ca       print the internal CA certificate (PEM; signs the agent-API server cert too)
   tls-fingerprint       print the CA pin for ` + "`aqmas enroll --ca-pin`" + ` (sha256:<hex>)
   revoke-host NAME      revoke an enrolled host's identity (client certificate) at once
-  notice-topic          sealed broker: read the ntfy topic URL for approval notices from stdin
-                        (one line; an empty line turns ntfy notices off); no restart needed
+  notice-topic [--clear]  sealed broker: prompt for the ntfy topic URL for approval notices
+                        (https, read from stdin, not echoed), or turn ntfy notices off; the old
+                        topic is told first; no restart needed
   setup-facts           print the schema version and public passkey records (JSON) for the runner
   version               print the version
 
@@ -94,7 +96,8 @@ func main() {
 	}
 	needsArg := fs.Arg(0) == "revoke-host" || fs.Arg(0) == "organisations-plan" || fs.Arg(0) == "seal-recover"
 	offline := fs.Arg(0) == "seal-drill"
-	if !(offline && fs.NArg() == 3) && (fs.NArg() < 1 || needsArg != (fs.NArg() == 2) || fs.NArg() > 2 || offline) {
+	optionalArg := fs.Arg(0) == "notice-topic" // [--clear]
+	if !(offline && fs.NArg() == 3) && (fs.NArg() < 1 || (!optionalArg && needsArg != (fs.NArg() == 2)) || fs.NArg() > 2 || offline) {
 		fs.Usage()
 		os.Exit(2)
 	}
@@ -227,15 +230,28 @@ func run(cmd, cfgPath string, out io.Writer, args ...string) error {
 		fmt.Fprintf(out, "revoked %s (restarting aqmasd is not needed)\n", args[0])
 		return nil
 	case "notice-topic":
-		// From stdin, never an argument: the topic URL is a capability and argv is visible
-		// to every user of the machine.
-		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
+		topic := ""
+		switch {
+		case len(args) == 1 && args[0] == "--clear":
+		case len(args) == 0:
+			// From stdin, never an argument: the topic URL is a capability and argv is
+			// visible to every user of the machine. Not echoed on a terminal.
+			topic, err = readTopic(os.Stdin, os.Stderr)
+			if err != nil {
+				return err
+			}
+			if topic == "" {
+				return errors.New("no topic given: nothing changed (aqmasd notice-topic --clear turns ntfy notices off)")
+			}
+		default:
+			return errors.New("usage: aqmasd notice-topic [--clear]")
+		}
+		warning, err := server.SetNoticeTopic(cfg, topic, time.Now())
+		if err != nil {
 			return err
 		}
-		topic := strings.TrimSpace(line)
-		if err := server.SetNoticeTopic(cfg, topic, time.Now()); err != nil {
-			return err
+		if warning != "" {
+			fmt.Fprintln(os.Stderr, "aqmasd: warning:", warning)
 		}
 		if topic == "" {
 			fmt.Fprintln(out, "ntfy approval notices turned off (a running aqmasd follows within 15 seconds)")
@@ -259,6 +275,21 @@ func run(cmd, cfgPath string, out io.Writer, args ...string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
+}
+
+// readTopic prompts for the ntfy topic URL and reads one line: without echo on a terminal.
+func readTopic(in *os.File, prompt io.Writer) (string, error) {
+	fmt.Fprint(prompt, "ntfy topic URL for approval notices (https://..., not shown): ")
+	if term.IsTerminal(int(in.Fd())) {
+		b, err := term.ReadPassword(int(in.Fd()))
+		fmt.Fprintln(prompt)
+		return strings.TrimSpace(string(b)), err
+	}
+	line, err := bufio.NewReader(io.LimitReader(in, 4096)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // maintenance is the root side of Settings → Setup. It takes no path or command from its

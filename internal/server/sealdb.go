@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/notify"
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -127,32 +129,46 @@ func (s *Server) setupSealedNotices() error {
 // store: `aqmasd notice-topic`, run as the service user. An unsealed broker reads
 // ntfy.topic_url from its configuration instead. A running broker picks the change up within
 // a sweep (15 s). The URL is a capability: it is never logged or audited, only its host.
-func SetNoticeTopic(cfg *config.Config, topic string, now time.Time) error {
+// Before the switch the old topic (if any) is told that it is being replaced or turned off,
+// so that a change the owner did not make is noticed where the owner was listening; when the
+// old topic cannot be reached, the change still goes ahead and the warning says so.
+func SetNoticeTopic(cfg *config.Config, topic string, now time.Time) (warning string, err error) {
 	if !cfg.Seal.Required || cfg.Seal.Manifest == "" {
-		return errors.New("this broker is not sealed: put the topic in the configuration as [ntfy] topic_url and restart aqmasd")
+		return "", errors.New("this broker is not sealed: put the topic in the configuration as [ntfy] topic_url and restart aqmasd")
 	}
 	host := ""
 	if topic != "" {
 		u, err := url.Parse(topic)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(topic) > 2048 || hasControl(topic, false) {
-			return errors.New("the topic must be an http(s) URL such as https://ntfy.sh/<long random topic name>")
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(topic) > 2048 || hasControl(topic, false) {
+			return "", errors.New("the topic must be an https URL such as https://ntfy.sh/<long random topic name>")
 		}
 		host = u.Host
 	}
 	st, err := store.Open(DBPath(cfg.DataDir))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer st.Close()
 	ctx := context.Background()
 	var n int
 	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='notice_channel'`).Scan(&n); err != nil {
-		return err
+		return "", err
 	}
 	if n != 1 {
-		return errors.New("this store has no notice channel (not a per-credential-bucket store)")
+		return "", errors.New("this store has no notice channel (not a per-credential-bucket store)")
 	}
-	return st.Tx(ctx, func(q *store.Q) error {
+	old, err := st.Q().NoticeTopic(ctx)
+	if err != nil {
+		return "", err
+	}
+	if old != "" && old != topic {
+		actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if announceTopicChange(actx, nil, old, cfg.PublicBaseURL, host, now) != nil {
+			warning = "could not tell the old topic about the change (unreachable or refused); changed anyway"
+		}
+		cancel()
+	}
+	return warning, st.Tx(ctx, func(q *store.Q) error {
 		if err := q.SetNoticeTopic(ctx, topic); err != nil {
 			return err
 		}
@@ -161,6 +177,17 @@ func SetNoticeTopic(cfg *config.Config, topic string, now time.Time) error {
 		}
 		return q.Audit(ctx, now, "system", "notice_topic_set", "ntfy", "host="+host+" via aqmasd notice-topic")
 	})
+}
+
+// announceTopicChange tells the old topic that approval notices move to newHost ("" = off).
+func announceTopicChange(ctx context.Context, client *http.Client, old, base, newHost string, now time.Time) error {
+	text := "Approval notices from aqmas are being turned off"
+	if newHost != "" {
+		text = "Approval notices from aqmas move to another ntfy topic on " + newHost
+	}
+	text += ", set on the bastion at " + now.UTC().Format("2006-01-02 15:04 UTC") + ". If you did not do this, check the bastion."
+	n := &notify.Notifier{TopicURL: old, Client: client}
+	return n.Deliver(ctx, "aqmas: ntfy topic changed", text, base+"/#/settings")
 }
 
 // refreshNoticeTopic follows a change of notice_channel (`aqmasd notice-topic`) while

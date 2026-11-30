@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,15 +14,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/server/webpush"
 )
 
 // Alerts for waiting requests (docs/NOTIFICATIONS.md): every new pending item goes through
-// announce, which publishes the ntfy notice it always had and queues a Web Push for every
-// subscribed browser. Pushes are coalesced, sent in the background with short timeouts and
-// never hold up the request that caused them.
+// announce, which publishes the ntfy notice it always had and schedules a Web Push to every
+// subscribed browser. A push is a snapshot of everything waiting (the count and the newest
+// few), so a notification never under-counts after the browser was offline or the owner
+// swiped one away. Pushes are coalesced, sent in the background with short timeouts and never
+// hold up the request that caused them.
 
 // Web Push tunables.
 const (
@@ -29,12 +33,18 @@ const (
 	pushWindow           = 500 * time.Millisecond // gather a burst into one push
 	pushGap              = 10 * time.Second       // at most one push per gap
 	pushTimeout          = 5 * time.Second        // per push service request
-	pushTestEvery        = 5 * time.Second        // one test per channel (or browser) per this
-	pushQueueMax         = 50
-	pushTopic            = "aqmas-pending" // RFC 8030 Topic: replaces an undelivered earlier push
+	pushTestEvery        = 5 * time.Second        // one push test and one ntfy test per this
+	pushListed           = 4                      // items a push names; the count covers all
+	pushTopic            = "aqmas-pending"        // RFC 8030 Topic: a newer snapshot replaces an undelivered one
+	// Adding or removing browsers (each announced on ntfy and to the other browsers) is
+	// limited so that a stolen session cannot flood ntfy, whose rate limit the synchronous
+	// root-on-the-bastion alert shares.
+	subChangesMax    = 5
+	subChangesWindow = 10 * time.Minute
 )
 
-// Pending kinds, as the push payload names them (web/src/sw.ts has the same list).
+// Pending kinds, as the push payload names them (web/src/pushPayload.ts KINDS has the same
+// words).
 const (
 	pkSSH         = "ssh"
 	pkCloudflare  = "cloudflare"
@@ -50,23 +60,30 @@ const (
 )
 
 var pendingWords = map[string]string{
-	pkSSH: "SSH access", pkCloudflare: "Cloudflare access", pkBastion: "to read logs on the bastion", pkBastionRoot: "ROOT on the bastion",
-	pkSetup: "to run a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store values",
-	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a private SSH key handed out",
+	pkSSH: "SSH access", pkCloudflare: "Cloudflare access", pkBastion: "bastion logs (inspect)", pkBastionRoot: "ROOT on the bastion",
+	pkSetup: "a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store env values",
+	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
+}
+
+func kindWords(k string) string {
+	if w, ok := pendingWords[k]; ok {
+		return w
+	}
+	return k
 }
 
 // notice is one new pending item: the ntfy notice as it has always read, and what the push
 // says (host, kind, the card's id; never a reason, a path or a value).
 type notice struct {
 	Title, Text, URL string // ntfy
-	ID, Host, Kind   string // push
+	ID, Host, Kind   string // the item (the push itself reports the snapshot)
 }
 
 // announce tells the owner about a new pending item on every configured channel. Call it
 // after the item's transaction has committed.
 func (s *Server) announce(n notice) {
 	s.notify.Send(n.Title, n.Text, n.URL)
-	s.push.enqueue(pushItem{ID: n.ID, Host: n.Host, Kind: n.Kind}, s.flushPush)
+	s.push.kick(s.flushPush)
 }
 
 type pushItem struct {
@@ -81,18 +98,18 @@ type pushState struct {
 	window time.Duration
 	gap    time.Duration
 
-	mu     sync.Mutex
-	queue  []pushItem
-	timer  *time.Timer
-	last   time.Time
-	closed bool
-	tested map[string]time.Time
+	mu      sync.Mutex
+	timer   *time.Timer
+	last    time.Time
+	closed  bool
+	tested  map[string]time.Time
+	changes []time.Time // recent subscription additions and removals
 	// flushed is closed and replaced after every background flush (tests wait on it).
 	flushed chan struct{}
 }
 
 // setupPush creates the table and loads (or creates, once) the VAPID key. It runs in the
-// serving modes only: never in recovery, seal staging or the personal cutover.
+// serving modes only: never in recovery, seal staging, migration or the personal cutover.
 func (s *Server) setupPush(ctx context.Context) error {
 	if err := s.store.InitPush(ctx); err != nil {
 		return err
@@ -120,17 +137,14 @@ func (s *Server) setupPush(ctx context.Context) error {
 	return nil
 }
 
-func (p *pushState) enqueue(it pushItem, flush func()) {
-	if p == nil || it.ID == "" {
+// kick schedules a snapshot push: after the window, and no sooner than gap after the last.
+func (p *pushState) kick(flush func()) {
+	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || len(p.queue) >= pushQueueMax {
-		return
-	}
-	p.queue = append(p.queue, it)
-	if p.timer != nil {
+	if p.closed || p.timer != nil {
 		return
 	}
 	delay := p.window
@@ -153,12 +167,11 @@ func (p *pushState) stop() {
 	p.mu.Unlock()
 }
 
-// flushPush sends what is queued as one push to every subscription.
+// flushPush sends the current snapshot of waiting items to every subscription.
 func (s *Server) flushPush() {
 	p := s.push
 	p.mu.Lock()
-	items := p.queue
-	p.queue, p.timer, p.last = nil, nil, time.Now()
+	p.timer, p.last = nil, time.Now()
 	closed := p.closed
 	p.mu.Unlock()
 	defer func() {
@@ -167,7 +180,7 @@ func (s *Server) flushPush() {
 		p.flushed = make(chan struct{})
 		p.mu.Unlock()
 	}()
-	if closed || len(items) == 0 {
+	if closed {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*pushTimeout)
@@ -180,9 +193,23 @@ func (s *Server) flushPush() {
 	if len(subs) == 0 {
 		return
 	}
-	payload := pushPayload(items)
+	snap, err := s.store.Q().PendingSnapshot(ctx, s.now(), config.InspectUser, secs(s.cfg.TTL.PendingExpirySeconds), ProposalTTL)
+	if err != nil {
+		s.log.Warn("push: cannot list what is waiting")
+		return
+	}
+	if len(snap) == 0 {
+		return // decided before the push went out
+	}
+	s.deliverAll(ctx, subs, snapshotPayload(snap), "")
+}
+
+func (s *Server) deliverAll(ctx context.Context, subs []*store.PushSubscription, payload []byte, except string) {
 	var wg sync.WaitGroup
 	for _, sub := range subs {
+		if sub.ID == except {
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -193,7 +220,7 @@ func (s *Server) flushPush() {
 }
 
 // deliver sends one push and records the outcome; a subscription its service no longer knows
-// (404, 410) is removed.
+// (404, 410) is removed, and the owner is told on the other channels.
 func (s *Server) deliver(ctx context.Context, sub *store.PushSubscription, payload []byte) webpush.Result {
 	sctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
@@ -210,7 +237,10 @@ func (s *Server) deliver(ctx context.Context, sub *store.PushSubscription, paylo
 			}
 			return q.Audit(dctx, now, "system", "push_expired", "push:"+sub.ID, fmt.Sprintf("label=%s service=%s status=%d", sub.Label, webpush.Service(sub.Endpoint), res.Status))
 		})
-		if err != nil && !errors.Is(err, store.ErrConflict) {
+		switch {
+		case err == nil:
+			s.settingsNotice(fmt.Sprintf("aqmas: %q stopped receiving notifications: its push service no longer knows it (HTTP %d) [id %s]. Enable it again on that browser.", sub.Label, res.Status, ref(sub.ID)), sub.ID)
+		case !errors.Is(err, store.ErrConflict):
 			s.log.Warn("push: cannot drop an expired subscription")
 		}
 		return res
@@ -229,47 +259,64 @@ func (s *Server) deliver(ctx context.Context, sub *store.PushSubscription, paylo
 	return res
 }
 
-// pushPayload is what the service worker receives: short, no reason text, no path, no value.
-func pushPayload(items []pushItem) []byte {
-	for i := range items {
-		items[i].Host = cleanHost(items[i].Host)
-		items[i].Ref = ref(items[i].ID)
+// settingsNotice tells the owner about a change to the notification channels themselves: on
+// ntfy and, in the background, to every browser but except. It is not a pending item.
+func (s *Server) settingsNotice(text, except string) {
+	s.notify.Send("aqmas: notifications", text, s.cfg.PublicBaseURL+"/#/settings")
+	if s.push == nil {
+		return
 	}
-	n := len(items)
+	b, _ := json.Marshal(map[string]any{"v": 1, "title": "aqmas: notifications changed", "body": cleanLine(text, 300), "url": "/#/settings", "items": []any{}, "notice": true})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*pushTimeout)
+		defer cancel()
+		subs, err := s.store.Q().PushSubscriptions(ctx)
+		if err != nil {
+			return
+		}
+		s.deliverAll(ctx, subs, b, except)
+	}()
+}
+
+// snapshotPayload is what the service worker receives: the count of everything waiting and
+// the newest few items. Short: no reason text, no path, no value.
+func snapshotPayload(snap []store.PendingNote) []byte {
+	n := len(snap)
+	var items []pushItem
+	for i, it := range snap {
+		if i == pushListed {
+			break
+		}
+		items = append(items, pushItem{ID: it.ID, Ref: ref(it.ID), Host: cleanHost(it.Host), Kind: it.Kind})
+	}
 	p := struct {
 		V     int        `json:"v"`
 		Title string     `json:"title"`
 		Body  string     `json:"body"`
 		URL   string     `json:"url"`
+		Total int        `json:"total"`
 		Items []pushItem `json:"items"`
 		Test  bool       `json:"test"`
-	}{V: 1, Title: fmt.Sprintf("aqmas: %d requests waiting", n), URL: "/", Items: items}
+	}{V: 1, Title: fmt.Sprintf("aqmas: %d requests waiting", n), URL: "/", Total: n, Items: items}
 	if n == 1 {
 		it := items[0]
 		p.Title = "aqmas: 1 request waiting"
-		p.Body = it.Host + " wants " + pendingWords[it.Kind] + " · Ref " + it.Ref
+		p.Body = it.Host + ": " + kindWords(it.Kind) + " · Ref " + it.Ref
 		if validCardID(it.ID) {
 			p.URL = "/#r=" + it.ID
 		}
 	} else {
 		var parts []string
-		for i, it := range items {
-			if i == 4 {
-				parts = append(parts, "…")
-				break
-			}
-			parts = append(parts, it.Host+": "+pendingWords[it.Kind])
+		for _, it := range items {
+			parts = append(parts, it.Host+": "+kindWords(it.Kind))
 		}
 		p.Body = strings.Join(parts, "; ")
-	}
-	// Bounded: at most pushQueueMax items, each with a capped host name.
-	for {
-		b, _ := json.Marshal(p)
-		if len(b) <= 3000 || len(p.Items) <= 1 {
-			return b
+		if n > len(items) {
+			p.Body += "; …"
 		}
-		p.Items = p.Items[:len(p.Items)/2]
 	}
+	b, _ := json.Marshal(p) // at most pushListed items with capped host names: well under 3 KB
+	return b
 }
 
 func testPayload() []byte {
@@ -289,21 +336,64 @@ func validCardID(id string) bool {
 	return true
 }
 
-// cleanHost keeps a host name (agent-chosen for enrolments) short and printable.
-func cleanHost(h string) string {
+// cleanLine keeps text printable and short.
+func cleanLine(h string, max int) string {
 	h = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
 			return -1
 		}
 		return r
 	}, h)
-	if utf8.RuneCountInString(h) > 64 {
-		h = string([]rune(h)[:64]) + "…"
+	if utf8.RuneCountInString(h) > max {
+		h = string([]rune(h)[:max]) + "…"
 	}
-	if h == "" {
+	return h
+}
+
+// cleanHost keeps a host name (agent-chosen for enrolments) short and printable.
+func cleanHost(h string) string {
+	if h = cleanLine(h, 64); h == "" {
 		h = "a host"
 	}
 	return h
+}
+
+// whereFrom names the client of an owner request as the broker sees it, for tripwire notices:
+// behind Cloudflare, the address and country Cloudflare reports (the client cannot set them);
+// otherwise the TCP peer. Plus the time, in UTC.
+func (s *Server) whereFrom(r *http.Request) string {
+	ip := peerIP(r)
+	if v := strings.TrimSpace(r.Header.Get("Cf-Connecting-Ip")); net.ParseIP(v) != nil {
+		ip = v
+	}
+	out := "from " + ip
+	if c := r.Header.Get("Cf-Ipcountry"); len(c) == 2 && c[0] >= 'A' && c[0] <= 'Z' && c[1] >= 'A' && c[1] <= 'Z' {
+		out += " (" + c + ")"
+	}
+	return out + " at " + s.now().UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// changeAllowed applies the limit on subscription additions and removals.
+func (p *pushState) changeAllowed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	kept := p.changes[:0]
+	for _, t := range p.changes {
+		if now.Sub(t) < subChangesWindow {
+			kept = append(kept, t)
+		}
+	}
+	p.changes = kept
+	if len(p.changes) >= subChangesMax {
+		return false
+	}
+	p.changes = append(p.changes, now)
+	return true
+}
+
+func errTooManyChanges() *apiErr {
+	return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("at most %d browsers can be added or removed per %d minutes: wait a little", subChangesMax, int(subChangesWindow/time.Minute))}
 }
 
 // ---- owner web API ----
@@ -352,7 +442,8 @@ func pushUnavailable() *apiErr {
 	return &apiErr{http.StatusNotFound, "not_found", "Web Push is not available while the broker runs in this mode"}
 }
 
-// testAllowed rate-limits test sends per key.
+// testAllowed rate-limits test sends per channel ("push" for every browser together, so that
+// adding and removing browsers cannot get around it, and "ntfy").
 func (s *Server) testAllowed(key string) bool {
 	p := s.push
 	if p == nil {
@@ -363,11 +454,6 @@ func (s *Server) testAllowed(key string) bool {
 	now := time.Now()
 	if last, ok := p.tested[key]; ok && now.Sub(last) < pushTestEvery {
 		return false
-	}
-	for k, t := range p.tested {
-		if now.Sub(t) > time.Minute {
-			delete(p.tested, k)
-		}
 	}
 	p.tested[key] = now
 	return true
@@ -382,7 +468,7 @@ func (s *Server) handleNtfyTest(w http.ResponseWriter, r *http.Request, _ string
 		s.writeErr(w, r, errConflict("no ntfy topic is configured (docs/NOTIFICATIONS.md)"))
 		return
 	}
-	if s.push != nil && !s.testAllowed("ntfy") {
+	if !s.testAllowed("ntfy") {
 		s.writeErr(w, r, errTestTooSoon())
 		return
 	}
@@ -410,6 +496,12 @@ func validLabel(l string) string {
 	return l
 }
 
+// handlePushSubscribe adds a browser, or re-registers one: the same endpoint again (keys and
+// label refreshed), or a new endpoint that names the browser's previous one in `replaces`
+// (the browser rotated its subscription). Only the endpoint URL proves a re-registration, and
+// the page never sees another browser's endpoint, so a stolen session cannot pass a new
+// browser off as an old one. A re-registration is audited but not announced; a new browser is
+// announced on ntfy and to the other browsers (decision 261130-120000-01).
 func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, _ string) {
 	if s.push == nil {
 		s.writeErr(w, r, pushUnavailable())
@@ -431,6 +523,10 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, _ s
 			return
 		}
 	}
+	if len(in.Replaces) > webpush.MaxEndpointLen {
+		s.writeErr(w, r, errBad("replaces is not an endpoint"))
+		return
+	}
 	key, secret, err := webpush.ParseKeys(in.Keys.P256DH, in.Keys.Auth)
 	if err != nil {
 		s.writeErr(w, r, errBad(err.Error()))
@@ -439,16 +535,38 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, _ s
 	ctx, now := r.Context(), s.now()
 	out := api.PushSubscribed{}
 	err = s.store.Tx(ctx, func(q *store.Q) error {
-		old, err := q.PushSubscriptionByEndpoint(ctx, in.Endpoint)
-		switch {
-		case err == nil:
-			out.ID = old.ID
-			if err := q.RefreshPushSubscription(ctx, old.ID, key, secret, label); err != nil {
+		service := "service=" + webpush.Service(in.Endpoint)
+		// The previous endpoint of this browser, when it names one we know.
+		var prev *store.PushSubscription
+		if in.Replaces != "" && in.Replaces != in.Endpoint {
+			p, err := q.PushSubscriptionByEndpoint(ctx, in.Replaces)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			return q.Audit(ctx, now, "owner", "push_resubscribe", "push:"+old.ID, "label="+label+" service="+webpush.Service(in.Endpoint))
+			prev = p
+		}
+		cur, err := q.PushSubscriptionByEndpoint(ctx, in.Endpoint)
+		switch {
+		case err == nil:
+			out.ID = cur.ID
+			if err := q.RefreshPushSubscription(ctx, cur.ID, key, secret, label); err != nil {
+				return err
+			}
+			if prev != nil && prev.ID != cur.ID {
+				if err := q.DeletePushSubscription(ctx, prev.ID); err != nil {
+					return err
+				}
+			}
+			return q.Audit(ctx, now, "owner", "push_resubscribe", "push:"+cur.ID, "label="+label+" "+service)
 		case !errors.Is(err, store.ErrNotFound):
 			return err
+		case prev != nil:
+			// The same browser under a new endpoint: it keeps its id and label.
+			out.ID = prev.ID
+			if err := q.ReplacePushEndpoint(ctx, prev.ID, in.Endpoint, key, secret); err != nil {
+				return err
+			}
+			return q.Audit(ctx, now, "owner", "push_resubscribe", "push:"+prev.ID, "label="+prev.Label+" new endpoint "+service)
 		}
 		n, err := q.CountPushSubscriptions(ctx)
 		if err != nil {
@@ -457,19 +575,23 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, _ s
 		if n >= MaxPushSubscriptions {
 			return errConflict(fmt.Sprintf("at most %d browsers can receive notifications: remove one first", MaxPushSubscriptions))
 		}
+		if !s.push.changeAllowed() {
+			return errTooManyChanges()
+		}
 		out.ID, out.Created = ids.New(), true
 		if err := q.InsertPushSubscription(ctx, &store.PushSubscription{ID: out.ID, Endpoint: in.Endpoint, P256DH: key, Auth: secret, Label: label, Created: now}); err != nil {
 			return err
 		}
-		return q.Audit(ctx, now, "owner", "push_subscribe", "push:"+out.ID, "label="+label+" service="+webpush.Service(in.Endpoint))
+		return q.Audit(ctx, now, "owner", "push_subscribe", "push:"+out.ID, "label="+label+" "+service)
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
 	if out.Created {
-		// A tripwire, like "passkey added": a browser the owner did not add shows up on ntfy.
-		s.notify.Send("aqmas: notifications", fmt.Sprintf("aqmas: notifications enabled on %q [id %s]", label, ref(out.ID)), s.cfg.PublicBaseURL+"/#/settings")
+		// A tripwire, like "passkey added": a browser the owner did not add shows up on ntfy
+		// and on the browsers already enabled, with where it was added from.
+		s.settingsNotice(fmt.Sprintf("aqmas: notifications enabled on a new browser, %q, %s [id %s]. If this was not you, remove it in Settings → Notifications and sign out everywhere.", label, s.whereFrom(r), ref(out.ID)), out.ID)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -488,6 +610,9 @@ func (s *Server) handlePushRemove(w http.ResponseWriter, r *http.Request, _ stri
 		} else if err != nil {
 			return err
 		}
+		if !s.push.changeAllowed() {
+			return errTooManyChanges()
+		}
 		label = p.Label
 		if err := q.DeletePushSubscription(ctx, id); err != nil {
 			return err
@@ -498,7 +623,7 @@ func (s *Server) handlePushRemove(w http.ResponseWriter, r *http.Request, _ stri
 		s.writeErr(w, r, err)
 		return
 	}
-	s.notify.Send("aqmas: notifications", fmt.Sprintf("aqmas: notifications turned off on %q [id %s]", label, ref(id)), s.cfg.PublicBaseURL+"/#/settings")
+	s.settingsNotice(fmt.Sprintf("aqmas: notifications turned off on %q, %s [id %s].", label, s.whereFrom(r), ref(id)), id)
 	writeJSON(w, http.StatusOK, api.OK{OK: true})
 }
 
@@ -516,7 +641,7 @@ func (s *Server) handlePushTest(w http.ResponseWriter, r *http.Request, _ string
 		s.writeErr(w, r, err)
 		return
 	}
-	if !s.testAllowed("push:" + id) {
+	if !s.testAllowed("push") {
 		s.writeErr(w, r, errTestTooSoon())
 		return
 	}

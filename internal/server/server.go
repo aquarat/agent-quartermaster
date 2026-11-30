@@ -244,7 +244,7 @@ func New(o Options) (*Server, error) {
 	if o.SealSetup {
 		s.notify = &notify.Notifier{}
 	}
-	if !o.Maintenance && !o.SealSetup && !o.Recovery {
+	if !o.Maintenance && !o.SealSetup && !o.Recovery && mode != modeMigration {
 		if err := s.setupPush(context.Background()); err != nil {
 			st.Close()
 			return nil, err

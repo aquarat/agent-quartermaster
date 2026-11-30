@@ -21,40 +21,47 @@ import (
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
 // fakePushService is a push service on 127.0.0.1 that decrypts what it receives with the
-// browser's key, like a user agent would.
+// browser's key, like a user agent would. Every subscription on it shares that key.
 type fakePushService struct {
 	t      *testing.T
 	srv    *httptest.Server
 	ua     *ecdh.PrivateKey
 	auth   []byte
 	mu     sync.Mutex
-	status int
+	status map[string]int // by path; default 201
 	got    chan pushMsg
 	header http.Header
 }
 
 type pushMsg struct {
-	V     int        `json:"v"`
-	Title string     `json:"title"`
-	Body  string     `json:"body"`
-	URL   string     `json:"url"`
-	Items []pushItem `json:"items"`
-	Test  bool       `json:"test"`
-	raw   string
+	V      int        `json:"v"`
+	Title  string     `json:"title"`
+	Body   string     `json:"body"`
+	URL    string     `json:"url"`
+	Total  int        `json:"total"`
+	Items  []pushItem `json:"items"`
+	Test   bool       `json:"test"`
+	Notice bool       `json:"notice"`
+	raw    string
+	path   string
 }
 
 func newFakePush(t *testing.T) *fakePushService {
-	f := &fakePushService{t: t, status: http.StatusCreated, got: make(chan pushMsg, 32)}
+	f := &fakePushService{t: t, status: map[string]int{}, got: make(chan pushMsg, 64)}
 	f.ua, _ = ecdh.P256().GenerateKey(rand.Reader)
 	f.auth = make([]byte, 16)
 	rand.Read(f.auth)
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
-		st := f.status
+		st, ok := f.status[r.URL.Path]
+		if !ok {
+			st = http.StatusCreated
+		}
 		f.header = r.Header.Clone()
 		f.mu.Unlock()
 		if st/100 == 2 {
@@ -63,7 +70,7 @@ func newFakePush(t *testing.T) *fakePushService {
 			if err := json.Unmarshal(pt, &m); err != nil {
 				t.Errorf("payload %q: %v", pt, err)
 			}
-			m.raw = string(pt)
+			m.raw, m.path = string(pt), r.URL.Path
 			f.got <- m
 		}
 		w.WriteHeader(st)
@@ -72,7 +79,11 @@ func newFakePush(t *testing.T) *fakePushService {
 	return f
 }
 
-func (f *fakePushService) setStatus(st int) { f.mu.Lock(); f.status = st; f.mu.Unlock() }
+func (f *fakePushService) setStatus(path string, st int) {
+	f.mu.Lock()
+	f.status[path] = st
+	f.mu.Unlock()
+}
 
 func (f *fakePushService) open(msg []byte) []byte {
 	t := f.t
@@ -111,6 +122,16 @@ func (f *fakePushService) next(t *testing.T) pushMsg {
 	return pushMsg{}
 }
 
+// none checks that nothing arrives for a while.
+func (f *fakePushService) none(t *testing.T, d time.Duration) {
+	t.Helper()
+	select {
+	case m := <-f.got:
+		t.Fatalf("unexpected push to %s: %s", m.path, m.raw)
+	case <-time.After(d):
+	}
+}
+
 func (f *fakePushService) subscription(path string) map[string]any {
 	return map[string]any{
 		"endpoint":       f.srv.URL + path,
@@ -127,6 +148,62 @@ func (e *env) usePush(f *fakePushService) {
 	p.mu.Lock()
 	p.window, p.gap = 20*time.Millisecond, 0
 	p.mu.Unlock()
+}
+
+func (e *env) allowPushTests() {
+	e.s.push.mu.Lock()
+	clear(e.s.push.tested)
+	e.s.push.changes = nil
+	e.s.push.mu.Unlock()
+}
+
+// fakeNtfy records ntfy notices.
+type fakeNtfy struct {
+	mu     sync.Mutex
+	titles []string
+	bodies []string
+}
+
+func (n *fakeNtfy) start(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		n.mu.Lock()
+		n.titles = append(n.titles, r.Header.Get("Title"))
+		n.bodies = append(n.bodies, string(b))
+		n.mu.Unlock()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/topic"
+}
+
+// waitFor returns the first ntfy body containing s.
+func (n *fakeNtfy) waitFor(t *testing.T, s string) string {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		n.mu.Lock()
+		for _, b := range n.bodies {
+			if strings.Contains(b, s) {
+				n.mu.Unlock()
+				return b
+			}
+		}
+		n.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no ntfy notice with %q; got %q", s, n.bodies)
+	return ""
+}
+
+func (n *fakeNtfy) count(s string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	c := 0
+	for _, b := range n.bodies {
+		if strings.Contains(b, s) {
+			c++
+		}
+	}
+	return c
 }
 
 func validKeys(t *testing.T) map[string]string {
@@ -184,9 +261,13 @@ func TestPushSubscriptions(t *testing.T) {
 		t.Fatalf("%s", raw)
 	}
 	for i := 2; i <= MaxPushSubscriptions; i++ {
+		if i%4 == 0 {
+			e.allowPushTests() // the change limit is tested on its own below
+		}
 		s := map[string]any{"endpoint": "https://push.example.net/sub/" + string(rune('a'+i)), "keys": keys, "label": "b"}
 		mustStatus(t, "fill", e.webDo("POST", "/api/ui/notifications/push/subscribe", s, nil), 200)
 	}
+	e.allowPushTests()
 	over := map[string]any{"endpoint": "https://push.example.net/sub/over", "keys": keys, "label": "b"}
 	mustStatus(t, "over the cap", e.webDo("POST", "/api/ui/notifications/push/subscribe", over, nil), 409)
 	mustStatus(t, "remove", e.webDo("POST", "/api/ui/notifications/push/"+r1.ID+"/remove", map[string]any{}, nil), 200)
@@ -213,7 +294,24 @@ func TestPushSubscriptions(t *testing.T) {
 	}
 }
 
-func TestPushForNewRequests(t *testing.T) {
+// Additions and removals are limited, so a stolen session cannot flood ntfy with tripwires.
+func TestPushChangeLimit(t *testing.T) {
+	e := newEnv(t)
+	e.setupOwner()
+	keys := validKeys(t)
+	var ids []string
+	for i := 0; i < subChangesMax; i++ {
+		var r api.PushSubscribed
+		mustStatus(t, "add", e.webDo("POST", "/api/ui/notifications/push/subscribe", map[string]any{"endpoint": "https://push.example.net/c/" + string(rune('a'+i)), "keys": keys, "label": "b"}, &r), 200)
+		ids = append(ids, r.ID)
+	}
+	mustStatus(t, "one more", e.webDo("POST", "/api/ui/notifications/push/subscribe", map[string]any{"endpoint": "https://push.example.net/c/z", "keys": keys, "label": "b"}, nil), 429)
+	mustStatus(t, "remove", e.webDo("POST", "/api/ui/notifications/push/"+ids[0]+"/remove", map[string]any{}, nil), 429)
+	// Re-registering a known browser is not a change.
+	mustStatus(t, "refresh", e.webDo("POST", "/api/ui/notifications/push/subscribe", map[string]any{"endpoint": "https://push.example.net/c/a", "keys": keys, "label": "b"}, nil), 200)
+}
+
+func TestPushSnapshotForNewRequests(t *testing.T) {
 	f := newFakePush(t)
 	e := newEnv(t)
 	e.setupOwner()
@@ -221,14 +319,13 @@ func TestPushForNewRequests(t *testing.T) {
 	var sub api.PushSubscribed
 	mustStatus(t, "subscribe", e.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/1"), &sub), 200)
 
-	key, csr := newCSR(t, "hosta")
-	_ = key
+	_, csr := newCSR(t, "hosta")
 	var er api.EnrollResponse
 	if st, err := agentDo(t, e.agentClient(nil), "POST", e.agent.URL+"/v1/enroll", api.EnrollRequest{Class: api.ClassAgent, Hostname: "hosta", CSRPEM: csr, Note: "n"}, &er); err != nil || st != 201 {
 		t.Fatalf("enroll %d %v", st, err)
 	}
 	m := f.next(t)
-	if m.V != 1 || m.Title != "aqmas: 1 request waiting" || m.URL != "/#r="+er.ID || len(m.Items) != 1 || m.Items[0].Kind != "enrollment" || m.Items[0].Host != "hosta" || m.Items[0].Ref != ref(er.ID) {
+	if m.V != 1 || m.Total != 1 || m.Title != "aqmas: 1 request waiting" || m.URL != "/#r="+er.ID || len(m.Items) != 1 || m.Items[0].Kind != "enrollment" || m.Items[0].Host != "hosta" || m.Items[0].Ref != ref(er.ID) || m.Body != "hosta: to enrol · Ref "+ref(er.ID) {
 		t.Fatalf("%+v", m)
 	}
 	f.mu.Lock()
@@ -239,18 +336,21 @@ func TestPushForNewRequests(t *testing.T) {
 	}
 
 	c := e.agentClient(ptr(e.enrollHost("hostb")))
-	f.next(t) // hostb's enrolment
-	pub, line := newSSHKey(t)
-	_ = pub
+	f.next(t) // hostb's enrolment, approved since
+	_, line := newSSHKey(t)
 	const why = "rotate-the-secret-in-PLAIN-words"
 	var rc api.RequestCreated
 	if st, err := agentDo(t, c, "POST", e.agent.URL+"/v1/requests", api.AccessRequest{Kind: "ssh", SSH: &api.SSHRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line},
 		Reason: why, TTLSeconds: 600, Requester: api.Requester{Tool: "other", User: "alice"}}, &rc); err != nil || st != 201 {
 		t.Fatalf("request %d %v", st, err)
 	}
+	// The snapshot counts everything still waiting: hosta's enrolment and the request.
 	m = f.next(t)
-	if len(m.Items) != 1 || m.Items[0].ID != rc.ID || m.Items[0].Kind != "ssh" || m.Body != "hostb wants SSH access · Ref "+ref(rc.ID) {
+	if m.Total != 2 || m.Title != "aqmas: 2 requests waiting" || m.URL != "/" || len(m.Items) != 2 || m.Items[0].ID != rc.ID || m.Items[0].Kind != "ssh" || m.Items[1].ID != er.ID {
 		t.Fatalf("%+v", m)
+	}
+	if m.Body != "hostb: SSH access; hosta: to enrol" {
+		t.Fatalf("body %q", m.Body)
 	}
 	if strings.Contains(m.raw, why) || strings.Contains(m.raw, "db-1") || strings.Contains(m.raw, "alice") {
 		t.Fatalf("payload says too much: %s", m.raw)
@@ -261,30 +361,119 @@ func TestPushForNewRequests(t *testing.T) {
 		t.Fatalf("delivery not recorded: %+v", v.Push.Subscriptions[0])
 	}
 
-	// A failing service is recorded; a gone subscription is dropped.
-	f.setStatus(http.StatusForbidden)
+	// A failing service is recorded.
+	f.setStatus("/push/1", http.StatusForbidden)
 	mustStatus(t, "test 403", e.webDo("POST", "/api/ui/notifications/push/"+sub.ID+"/test", map[string]any{}, nil), 502)
 	e.webDo("GET", "/api/ui/notifications", nil, &v)
 	if s := v.Push.Subscriptions[0]; s.LastFailureAt == nil || s.LastError != "HTTP 403" {
 		t.Fatalf("failure not recorded: %+v", s)
 	}
 	mustStatus(t, "test too soon", e.webDo("POST", "/api/ui/notifications/push/"+sub.ID+"/test", map[string]any{}, nil), 429)
-	e.s.push.mu.Lock()
-	clear(e.s.push.tested)
-	e.s.push.mu.Unlock()
-	f.setStatus(http.StatusCreated)
+	e.allowPushTests()
+	f.setStatus("/push/1", http.StatusCreated)
 	var tested api.PushTested
 	mustStatus(t, "test ok", e.webDo("POST", "/api/ui/notifications/push/"+sub.ID+"/test", map[string]any{}, &tested), 200)
 	if m := f.next(t); !m.Test || m.URL != "/#/settings" || tested.Status != 201 {
 		t.Fatalf("test push %+v %+v", m, tested)
 	}
-	e.s.push.mu.Lock()
-	clear(e.s.push.tested)
-	e.s.push.mu.Unlock()
-	f.setStatus(http.StatusGone)
-	mustStatus(t, "test gone", e.webDo("POST", "/api/ui/notifications/push/"+sub.ID+"/test", map[string]any{}, nil), 410)
+}
+
+// A new browser is announced on ntfy and to the browsers already enabled, with where it was
+// added from; a re-registration of a known browser (same endpoint, or a rotated one naming its
+// predecessor) is not; a browser its push service forgot is announced as gone.
+func TestPushTripwires(t *testing.T) {
+	f := newFakePush(t)
+	var nt fakeNtfy
+	e := newEnv(t)
+	e.s.notify.TopicURL = nt.start(t)
+	e.setupOwner()
+	e.usePush(f)
+	var first api.PushSubscribed
+	mustStatus(t, "first", e.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/first"), &first), 200)
+	nt.waitFor(t, "a new browser")
+	f.none(t, 100*time.Millisecond) // nobody else to tell
+
+	// A second browser: the first one hears of it, with the address Cloudflare reported.
+	sec := f.subscription("/push/second")
+	sec["label"] = "Chrome on Windows"
+	b, _ := json.Marshal(sec)
+	req, _ := http.NewRequest("POST", e.web.URL+"/api/ui/notifications/push/subscribe", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Aqmas", "1")
+	req.Header.Set("Cookie", sessionCookie+"="+e.sess)
+	req.Header.Set("Cf-Connecting-Ip", "203.0.113.77")
+	req.Header.Set("Cf-Ipcountry", "NL")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("second: %v %v", resp.StatusCode, err)
+	}
+	var second api.PushSubscribed
+	json.NewDecoder(resp.Body).Decode(&second)
+	resp.Body.Close()
+	m := f.next(t)
+	if m.path != "/push/first" || !m.Notice || m.URL != "/#/settings" || !strings.Contains(m.Body, `"Chrome on Windows"`) || !strings.Contains(m.Body, "from 203.0.113.77 (NL) at ") {
+		t.Fatalf("tripwire push %+v", m)
+	}
+	if body := nt.waitFor(t, "Chrome on Windows"); !strings.Contains(body, "203.0.113.77 (NL)") {
+		t.Fatalf("ntfy %q", body)
+	}
+	f.none(t, 100*time.Millisecond)
+
+	// Re-registrations are quiet: the same endpoint again, and a rotated endpoint.
+	before := nt.count("a new browser")
+	mustStatus(t, "same again", e.webDo("POST", "/api/ui/notifications/push/subscribe", sec, nil), 200)
+	rot := f.subscription("/push/second-rotated")
+	rot["label"] = "whatever the worker says"
+	rot["replaces"] = f.srv.URL + "/push/second"
+	var rotated api.PushSubscribed
+	mustStatus(t, "rotated", e.webDo("POST", "/api/ui/notifications/push/subscribe", rot, &rotated), 200)
+	if rotated.Created || rotated.ID != second.ID {
+		t.Fatalf("rotation made a new browser: %+v", rotated)
+	}
+	f.none(t, 200*time.Millisecond)
+	if nt.count("a new browser") != before {
+		t.Fatal("a re-registration was announced")
+	}
+	var v api.Notifications
 	e.webDo("GET", "/api/ui/notifications", nil, &v)
-	if len(v.Push.Subscriptions) != 0 {
+	h := sha256.Sum256([]byte(f.srv.URL + "/push/second-rotated"))
+	if len(v.Push.Subscriptions) != 2 || v.Push.Subscriptions[1].Label != "Chrome on Windows" || v.Push.Subscriptions[1].EndpointSHA256 != hex.EncodeToString(h[:]) {
+		t.Fatalf("%+v", v.Push.Subscriptions)
+	}
+	// "replaces" naming an endpoint nobody knows is a new browser, announced.
+	other := f.subscription("/push/third")
+	other["replaces"] = "https://push.example.net/not-ours"
+	var third api.PushSubscribed
+	mustStatus(t, "third", e.webDo("POST", "/api/ui/notifications/push/subscribe", other, &third), 200)
+	if !third.Created {
+		t.Fatal("an unknown predecessor passed for a re-registration")
+	}
+	for range 2 {
+		if m := f.next(t); !m.Notice {
+			t.Fatalf("%+v", m)
+		}
+	}
+
+	// Removal is announced to the rest.
+	mustStatus(t, "remove", e.webDo("POST", "/api/ui/notifications/push/"+third.ID+"/remove", map[string]any{}, nil), 200)
+	for range 2 {
+		if m := f.next(t); !m.Notice || !strings.Contains(m.Body, "turned off") {
+			t.Fatalf("%+v", m)
+		}
+	}
+	nt.waitFor(t, "turned off")
+
+	// The push service forgets the second browser: it is dropped and the first one is told.
+	f.setStatus("/push/second-rotated", http.StatusGone)
+	e.allowPushTests()
+	mustStatus(t, "test gone", e.webDo("POST", "/api/ui/notifications/push/"+second.ID+"/test", map[string]any{}, nil), 410)
+	m = f.next(t)
+	if m.path != "/push/first" || !m.Notice || !strings.Contains(m.Body, "stopped receiving notifications") {
+		t.Fatalf("%+v", m)
+	}
+	nt.waitFor(t, "stopped receiving notifications")
+	e.webDo("GET", "/api/ui/notifications", nil, &v)
+	if len(v.Push.Subscriptions) != 1 {
 		t.Fatal("a gone subscription was kept")
 	}
 }
@@ -299,7 +488,7 @@ func TestPushForEnvRelease(t *testing.T) {
 	rel, st := v.ask(v.agent, "client-a/paas/tailnet", "process")
 	mustStatus(t, "env request", st, 200)
 	m := f.next(t)
-	if len(m.Items) != 1 || m.Items[0].ID != rel.ID || m.Items[0].Kind != "env-release" || m.Items[0].Host != "workload" || m.URL != "/#r="+rel.ID {
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != rel.ID || m.Items[0].Kind != "env-release" || m.Items[0].Host != "workload" || m.URL != "/#r="+rel.ID {
 		t.Fatalf("%+v", m)
 	}
 	if strings.Contains(m.raw, "tailnet") || strings.Contains(m.raw, "API key") || strings.Contains(m.raw, "sentinel") {
@@ -313,33 +502,33 @@ func TestPushCoalesces(t *testing.T) {
 	e.setupOwner()
 	e.usePush(f)
 	e.s.push.mu.Lock()
-	e.s.push.window = 200 * time.Millisecond
+	e.s.push.window = 300 * time.Millisecond
 	e.s.push.mu.Unlock()
 	mustStatus(t, "subscribe", e.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/2"), nil), 200)
-	for _, id := range []string{"AAAAAAAAAAAA", "BBBBBBBBBBBB", "CCCCCCCCCCCC"} {
-		e.s.announce(notice{ID: id, Host: "h-" + id[:1], Kind: pkSign})
+	for _, name := range []string{"h-a", "h-b", "h-c"} {
+		_, csr := newCSR(t, name)
+		if st, err := agentDo(t, e.agentClient(nil), "POST", e.agent.URL+"/v1/enroll", api.EnrollRequest{Class: api.ClassAgent, Hostname: name, CSRPEM: csr, Note: "n"}, nil); err != nil || st != 201 {
+			t.Fatalf("enroll %d %v", st, err)
+		}
 	}
 	m := f.next(t)
-	if m.Title != "aqmas: 3 requests waiting" || len(m.Items) != 3 || m.URL != "/" || m.Body != "h-A: signatures; h-B: signatures; h-C: signatures" {
+	if m.Title != "aqmas: 3 requests waiting" || m.Total != 3 || len(m.Items) != 3 || m.URL != "/" {
 		t.Fatalf("%+v", m)
 	}
-	select {
-	case extra := <-f.got:
-		t.Fatalf("burst sent more than one push: %+v", extra)
-	case <-time.After(300 * time.Millisecond):
-	}
+	f.none(t, 400*time.Millisecond)
 }
 
-func TestPushPayloadBounded(t *testing.T) {
-	var items []pushItem
-	for i := 0; i < pushQueueMax; i++ {
-		items = append(items, pushItem{ID: strings.Repeat("x", 26), Host: strings.Repeat("h", 200), Kind: pkSSHHandout})
+func TestSnapshotPayload(t *testing.T) {
+	var snap []store.PendingNote
+	for i := 0; i < 50; i++ {
+		snap = append(snap, store.PendingNote{ID: strings.Repeat("x", 26), Host: strings.Repeat("h", 200), Kind: pkSSHHandout})
 	}
-	if b := pushPayload(items); len(b) > 3000 || !json.Valid(b) {
-		t.Fatalf("%d bytes", len(b))
-	}
-	b := pushPayload([]pushItem{{ID: "bad id\"", Host: "", Kind: pkSSH}})
+	b := snapshotPayload(snap)
 	var m pushMsg
+	if err := json.Unmarshal(b, &m); err != nil || len(b) > 3000 || m.Total != 50 || len(m.Items) != pushListed || !strings.HasSuffix(m.Body, "; …") {
+		t.Fatalf("%d bytes: %s", len(b), b)
+	}
+	b = snapshotPayload([]store.PendingNote{{ID: "bad id\"", Host: "", Kind: pkSSH}})
 	json.Unmarshal(b, &m)
 	if m.URL != "/" || m.Items[0].Host != "a host" {
 		t.Fatalf("%s", b)
@@ -349,20 +538,29 @@ func TestPushPayloadBounded(t *testing.T) {
 	}
 }
 
-// aqmasd notice-topic: a sealed broker's topic lives in notice_channel and is followed live.
+// aqmasd notice-topic: a sealed broker's topic lives in notice_channel and is followed live;
+// the old topic hears of a change first.
 func TestNoticeTopicCommand(t *testing.T) {
 	plain := testConfig(t.TempDir())
-	if err := SetNoticeTopic(plain, "https://ntfy.example.com/x", time.Now()); err == nil {
+	if _, err := SetNoticeTopic(plain, "https://ntfy.example.com/x", time.Now()); err == nil {
 		t.Fatal("an unsealed broker took a database topic")
 	}
 	v := newVault(t)
-	for _, bad := range []string{"ftp://ntfy.example.com/x", "https://user:pw@ntfy.example.com/x", "ntfy.example.com/x", "https://ntfy.example.com/a\nb"} {
-		if err := SetNoticeTopic(v.cfg, bad, time.Now()); err == nil {
+	for _, bad := range []string{"http://ntfy.example.com/x", "ftp://ntfy.example.com/x", "https://user:pw@ntfy.example.com/x", "ntfy.example.com/x", "https://ntfy.example.com/a\nb"} {
+		if _, err := SetNoticeTopic(v.cfg, bad, time.Now()); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
 	}
-	if err := SetNoticeTopic(v.cfg, "https://ntfy.example.com/long-random-topic", time.Now()); err != nil {
+	var old fakeNtfy
+	oldURL := old.start(t)
+	oldURL = strings.Replace(oldURL, "http://", "https://", 1) // the stored value must be https
+	if _, err := v.s.store.DB().Exec(`INSERT INTO notice_channel VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET topic_url=excluded.topic_url`, oldURL); err != nil {
 		t.Fatal(err)
+	}
+	// The old topic is not reachable over https here: the change goes ahead with a warning.
+	warn, err := SetNoticeTopic(v.cfg, "https://ntfy.example.com/long-random-topic", time.Now())
+	if err != nil || !strings.Contains(warn, "could not") {
+		t.Fatalf("%q %v", warn, err)
 	}
 	v.s.refreshNoticeTopic(t.Context())
 	var n api.Notifications
@@ -374,7 +572,7 @@ func TestNoticeTopicCommand(t *testing.T) {
 	if err := v.s.store.DB().QueryRow(`SELECT group_concat(detail) FROM audit WHERE action LIKE 'notice_topic_%'`).Scan(&detail); err != nil || strings.Contains(detail, "long-random-topic") || !strings.Contains(detail, "host=ntfy.example.com") {
 		t.Fatalf("audit %q %v", detail, err)
 	}
-	if err := SetNoticeTopic(v.cfg, "", time.Now()); err != nil {
+	if _, err := SetNoticeTopic(v.cfg, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	v.s.refreshNoticeTopic(t.Context())
@@ -384,19 +582,30 @@ func TestNoticeTopicCommand(t *testing.T) {
 	}
 }
 
-func TestNtfyVisibleAndTest(t *testing.T) {
-	var mu sync.Mutex
-	var titles []string
-	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		titles = append(titles, r.Header.Get("Title"))
-		mu.Unlock()
+// The announcement to the old topic itself, with a reachable server.
+func TestNoticeTopicAnnouncesToOld(t *testing.T) {
+	var old fakeNtfy
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		old.mu.Lock()
+		old.bodies = append(old.bodies, string(b))
+		old.mu.Unlock()
 	}))
-	defer ntfy.Close()
+	defer srv.Close()
+	if err := announceTopicChange(t.Context(), srv.Client(), srv.URL+"/old", "https://aqmas.example.com", "ntfy.example.com", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if old.count("ntfy.example.com") != 1 {
+		t.Fatalf("%q", old.bodies)
+	}
+}
+
+func TestNtfyVisibleAndTest(t *testing.T) {
+	var nt fakeNtfy
 	e := newEnv(t)
 	e.setupOwner()
 	mustStatus(t, "test without a topic", e.webDo("POST", "/api/ui/notifications/ntfy/test", map[string]any{}, nil), 409)
-	e.s.notify.TopicURL = ntfy.URL + "/secret-topic-name"
+	e.s.notify.SetTopic(strings.Replace(nt.start(t), "/topic", "/secret-topic-name", 1))
 	var v api.Notifications
 	req, _ := http.NewRequest("GET", e.web.URL+"/api/ui/notifications", nil)
 	req.Header.Set("Cookie", sessionCookie+"="+e.sess)
@@ -412,9 +621,9 @@ func TestNtfyVisibleAndTest(t *testing.T) {
 	}
 	mustStatus(t, "ntfy test", e.webDo("POST", "/api/ui/notifications/ntfy/test", map[string]any{}, nil), 200)
 	mustStatus(t, "ntfy test too soon", e.webDo("POST", "/api/ui/notifications/ntfy/test", map[string]any{}, nil), 429)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(titles) != 1 || titles[0] != "aqmas: test notification" {
-		t.Fatalf("%v", titles)
+	nt.mu.Lock()
+	defer nt.mu.Unlock()
+	if len(nt.titles) != 1 || nt.titles[0] != "aqmas: test notification" {
+		t.Fatalf("%v", nt.titles)
 	}
 }
