@@ -283,16 +283,16 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
 | endpoint | body | response |
 |---|---|---|
 | `GET /api/ui/notifications` | | `{ntfy: {configured, host, source}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}}` |
-| `POST /api/ui/notifications/push/subscribe` | `{endpoint, keys: {p256dh, auth}, label}` (a `PushSubscription.toJSON()` plus a label; other fields are ignored) | `{id, created}`; the same endpoint again updates its keys and label (`created` false) |
-| `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown |
-| `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last test of that browser |
+| `POST /api/ui/notifications/push/subscribe` | `{endpoint, keys: {p256dh, auth}, label, replaces?}` (a `PushSubscription.toJSON()` plus a label; other fields are ignored) | `{id, created}`. A re-registration (`created` false, not announced): the same endpoint again (keys and label updated), or a new endpoint with `replaces` = this browser's previous endpoint URL (the entry keeps its id and label). Anything else is a new browser: 429 `rate_limited` beyond 5 additions or removals per 10 minutes |
+| `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown; 429 as above |
+| `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last push test (to any browser) |
 | `POST /api/ui/notifications/ntfy/test` | `{}` | `OK`; 409 `conflict` without a topic, 502 `push_failed` when the ntfy server refused, 429 within 5 s |
 
 - `ntfy.host` is the host of the topic URL only (the URL is a capability and is never sent);
   `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
   `""`.
-- `push.available` is false while the broker runs without Web Push (seal staging, personal
-  cutover, recovery); the POSTs then answer 404.
+- `push.available` is false while the broker runs without Web Push (seal staging, migration
+  required, personal cutover, recovery); the POSTs then answer 404.
 - `PushSubscription {id, label, service, endpoint_sha256, created_at, last_success_at?,
   last_failure_at?, last_error}`: `service` is the push service's host name; the endpoint URL
   itself is not returned (a page recognises its own browser by the lowercase hex SHA-256 of its
@@ -306,7 +306,14 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
 - Audit: `push_subscribe`, `push_resubscribe`, `push_remove`, `push_test`, `push_expired`
   (system, after a 404/410), `ntfy_test`, `notice_topic_set`, `notice_topic_clear` (object
   `push:<id>` or `ntfy`; the detail has the label and the service or ntfy host, never a URL).
-  A new or removed subscription is also announced on ntfy.
+  A new or removed subscription, and one dropped after a 404/410, is also announced on ntfy
+  and by Web Push to the other browsers, with the client address and country as the broker
+  sees them (`Cf-Connecting-Ip`/`Cf-Ipcountry` behind Cloudflare, else the TCP peer) and the
+  time (decision `261130-120000-01-notification-review-fixes.md`).
+- Push payloads (decrypted JSON): requests `{v: 1, title, body, url, total, items: [{id, ref,
+  host, kind}], test: false}`, a snapshot of everything waiting (`total`) with the newest four
+  items; channel notices `{v: 1, title, body, url: "/#/settings", items: [], notice: true}`;
+  tests `{..., test: true}`.
 
 ### Approval challenge (the security boundary)
 

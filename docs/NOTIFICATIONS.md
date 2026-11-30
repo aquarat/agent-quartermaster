@@ -55,12 +55,22 @@ itself, or offers the Enable button.
 
 ### What a notification says and does
 
-A notice carries the title, one line and, per item, the card's id, its Ref, the host and the
-kind ("hostb wants SSH access · Ref 3F9A1C"). It never carries the agent's reason, a path, a
-target, a user name or a value. Several requests in a burst become one push ("aqmas: 3
-requests waiting"), and the browser merges later ones into the notification already shown, so
-the count stays right. A click focuses an open aqmas tab (or opens one) at the card, or at the
-Approvals page for several. Opening the Approvals page clears these notifications.
+Every push is a snapshot of everything waiting: the count, and per item for the newest four
+the card's id, its Ref, the host and the kind ("hostb: SSH access · Ref 3F9A1C"). It never
+carries the agent's reason, a path, a target, a user name or a value. The newest snapshot
+replaces the notification shown, so the count is right even after the browser was offline or
+you swiped a notification away. A burst of requests becomes one push. A click focuses an open
+aqmas tab (or opens one) at the card when one thing waits, or at the Approvals page for
+several. Looking at the Approvals page (visible and focused) clears these notifications.
+
+Changes to the channels themselves are announced too, on ntfy and as a separate notification
+on every other enabled browser: a browser added ("notifications enabled on a new browser"),
+one removed, and one whose push service forgot it. Each says where the change came from (the
+address and country Cloudflare saw) and when. If you did not add that browser, remove it and
+sign out. A browser re-registering itself (its push service rotated its subscription) is not
+announced: it proves it is the same browser with its previous endpoint, which the page never
+shows. At most 5 browsers can be added or removed per 10 minutes, and one test push is sent
+per 5 seconds.
 
 ### How it works
 
@@ -78,19 +88,24 @@ Approvals page for several. Opening the Approvals page clears these notification
   a capability: it is never shown, logged or audited; the page recognises its own browser by
   the endpoint's SHA-256.
 - **Endpoints are checked (SSRF):** https on port 443, a public host; at every delivery the
-  resolved address is checked again before connecting (no loopback, private, link-local,
-  shared or documentation address), no proxy, no redirects, 5 s timeout.
-- **Delivery:** after the request's transaction has committed, the item is queued; the first
-  waits 500 ms for others, then at most one push per 10 s carries everything queued. Headers:
-  `TTL` = the pending expiry, `Urgency: high`, `Topic: aqmas-pending` (an undelivered older push
-  is replaced). A 404 or 410 from the push service removes the subscription (audited
-  `push_expired`); other failures are shown in the list.
+  broker resolves the name itself and connects only to public addresses (no loopback,
+  private, link-local, shared, documentation, IPv4-compatible, Teredo or site-local address),
+  no proxy, no redirects, 5 s timeout.
+- **Delivery:** after the request's transaction has committed, a push is scheduled: 500 ms
+  later (to gather a burst), then at most one per 10 s, each carrying the snapshot at that
+  moment (none when nothing waits any more). Headers: `TTL` = the pending expiry,
+  `Urgency: high`, `Topic: aqmas-pending` (an undelivered older snapshot is replaced). A 404 or
+  410 from the push service removes the subscription (audited `push_expired`, announced);
+  other failures are shown in the list.
+- **Modes:** Web Push runs while the broker serves; not during seal staging, a format-1 store
+  waiting for migration, the personal cutover or recovery.
 - **The service worker** (`/sw.js`) only shows pushes and handles clicks: no fetch handler, no
   cache, plain text only, and a click opens only `/`, `/#r=<id>` or `/#/settings` on its own
   origin. CSP allows it as `worker-src 'self'`.
 - **No passkey tap** to add or remove a browser: a push reveals nothing the signed-in page
   does not, and every card still needs its own tap. Adding and removing are audited and
-  announced on ntfy as a tripwire (decision `decisions/261130-105500-02-push-subscribe-no-tap.md`).
+  announced as a tripwire (decisions `decisions/261130-105500-02-push-subscribe-no-tap.md`,
+  `decisions/261130-120000-01-notification-review-fixes.md`).
 - **The bastion** needs outbound HTTPS to the push services (for example `fcm.googleapis.com`,
   `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`).
 
@@ -131,13 +146,16 @@ broker refuses to start with it); the topic lives in the database's unsealed
 on the bastion
 
 ```sh
-sudo -u aqmas aqmasd notice-topic
+sudo -u aqmas aqmasd notice-topic           # prompts for the URL (https only, not echoed)
+sudo -u aqmas aqmasd notice-topic --clear   # turns ntfy notices off
 ```
 
-and paste the URL on the prompt line (it is read from stdin, never from the command line,
-which other users of the machine can see), then Enter. An empty line turns ntfy notices off.
-The running broker picks the change up within 15 seconds; no restart (a restart would close
-every bucket). The change is audited with the host only.
+The URL is read from stdin, never from the command line (which other users of the machine
+can see), and not echoed on a terminal; empty input changes nothing. Before switching, the
+**old** topic is told that notices move (to which host) or stop, and when, so that a change
+you did not make shows up where you were listening; if the old topic cannot be reached the
+command warns and changes anyway. The running broker picks the change up within 15 seconds;
+no restart (a restart would close every bucket). The change is audited with the host only.
 
 ### 3. Subscribe on the phone
 
