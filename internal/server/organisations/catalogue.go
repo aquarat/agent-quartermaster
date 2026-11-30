@@ -78,7 +78,7 @@ func Backfill(ctx context.Context, tx *sql.Tx, cfg *config.Config, sshPin, clien
 				if t.MaxTTLSeconds > 0 {
 					cap = min(cap, t.MaxTTLSeconds)
 				}
-				if err := policy("", p.TTL.DefaultSeconds, cap, false, !t.HighRisk); err != nil {
+				if err := policy("", p.TTL.DefaultSeconds, cap, false, !t.HighRisk && !t.Unbound()); err != nil {
 					return err
 				}
 				continue

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -89,5 +90,89 @@ principal = "alice@forgejo"
 	low := strings.Replace(example, `principal = "alice@forgejo"`, "principal = \"alice@forgejo\"\nmax_ttl_seconds = 30", 1)
 	if _, err := Parse([]byte(low)); err == nil {
 		t.Fatal("max_ttl_seconds below ttl.min_seconds accepted")
+	}
+}
+
+// source_address (docs/HOSTS.md): bound unless a target says false; false needs a short TTL
+// cap; the bastion's own certificates cannot be configured unbound at all.
+func TestTargetSourceAddress(t *testing.T) {
+	forgejo := func(extra string) string {
+		return strings.Replace(example, `principal = "alice@forgejo"`, "principal = \"alice@forgejo\"\n"+extra, 1)
+	}
+	parse := func(text string) Target {
+		t.Helper()
+		c, err := Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tg, _ := c.Target("forgejo")
+		return tg
+	}
+	if tg := parse(example); tg.Unbound() || tg.SourceAddress != nil || tg.MaxTTLSeconds != 0 {
+		t.Fatalf("default must be bound with no extra cap: %+v", tg)
+	}
+	// An explicit true is the default: it must leave no trace (the catalogue fingerprint
+	// covers the JSON form of every target).
+	if tg := parse(forgejo("source_address = true")); tg.Unbound() || tg.SourceAddress != nil || tg.MaxTTLSeconds != 0 {
+		t.Fatalf("explicit true: %+v", tg)
+	}
+	if tg := parse(forgejo("source_address = false")); !tg.Unbound() || tg.MaxTTLSeconds != UnboundMaxTTLSeconds {
+		t.Fatalf("false without max_ttl_seconds must be capped at %d: %+v", UnboundMaxTTLSeconds, tg)
+	}
+	if tg := parse(forgejo("source_address = false\nmax_ttl_seconds = 900")); !tg.Unbound() || tg.MaxTTLSeconds != 900 {
+		t.Fatalf("false with a shorter cap: %+v", tg)
+	}
+	if tg := parse(forgejo("source_address = false\nmax_ttl_seconds = 3600")); !tg.Unbound() || tg.MaxTTLSeconds != 3600 {
+		t.Fatalf("false with the longest cap: %+v", tg)
+	}
+	if db, _ := mustParse(t, forgejo("source_address = false")).Target("db-1"); db.Unbound() {
+		t.Fatal("source_address = false leaked to another target")
+	}
+	_, err := Parse([]byte(forgejo("source_address = false\nmax_ttl_seconds = 3601")))
+	if err == nil || !strings.Contains(err.Error(), "source_address = false") {
+		t.Fatalf("false with max_ttl_seconds above an hour accepted: %v", err)
+	}
+	// The cap cannot be satisfied when even the shortest grant is longer than an hour.
+	long := strings.Replace(forgejo("source_address = false"), "max_seconds = 14400", "max_seconds = 14400\nmin_seconds = 7200\ndefault_seconds = 7200", 1)
+	if _, err := Parse([]byte(long)); err == nil {
+		t.Fatal("unbound target accepted although ttl.min_seconds exceeds the cap")
+	}
+	if _, err := Parse([]byte(forgejo(`source_address = "no"`))); err == nil {
+		t.Fatal("non-boolean source_address accepted")
+	}
+	// The bastion is not a target and has no such key: its certificates are always bound.
+	bastion := "\n[bastion]\nname = \"bastion\"\naddress = \"192.0.2.60\"\nadmin_user = \"alice\"\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGilJAtWZP1K8q90h5+KBdPRC0+wBFVVtHkOZQLmI9jB\"\n"
+	mustParse(t, example+bastion)
+	if _, err := Parse([]byte(example + bastion + "source_address = false\n")); err == nil || !strings.Contains(err.Error(), "unknown keys") {
+		t.Fatalf("[bastion] source_address accepted: %v", err)
+	}
+}
+
+func mustParse(t *testing.T, text string) *Config {
+	t.Helper()
+	c, err := Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The organisations catalogue fingerprints the JSON form of each target: a bound target's
+// must stay exactly what it was before source_address existed.
+func TestTargetJSONFormIsStable(t *testing.T) {
+	c := mustParse(t, strings.Replace(example, `principal = "alice@forgejo"`, "principal = \"alice@forgejo\"\nsource_address = true", 1))
+	bound, _ := c.Target("forgejo")
+	b, err := json.Marshal(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"Aliases":null,"Name":"forgejo","Address":"192.0.2.50","Port":2222,"Users":["git"],"HostKey":"","PrincipalOverride":"alice@forgejo","ForgejoUser":"","MaxTTLSeconds":0,"HighRisk":false}`
+	if string(b) != want {
+		t.Fatalf("bound target JSON changed:\n got %s\nwant %s", b, want)
+	}
+	f := false
+	bound.SourceAddress = &f
+	if b, _ = json.Marshal(bound); !strings.HasSuffix(string(b), `,"SourceAddress":false}`) {
+		t.Fatalf("unbound target JSON: %s", b)
 	}
 }

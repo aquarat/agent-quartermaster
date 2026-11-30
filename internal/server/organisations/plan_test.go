@@ -212,3 +212,30 @@ func TestInventoryLimit(t *testing.T) {
 		t.Fatalf("oversize inventory: %v", err)
 	}
 }
+
+// The fingerprint a cutover pins must not move for targets that keep the default
+// source_address, and must move when a target stops binding its certificates.
+func TestFingerprintCoversSourceAddress(t *testing.T) {
+	_, cfg, _ := fixture(t)
+	print := func() string {
+		t.Helper()
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		h, err := organisations.ConfigFingerprint(cfg, []byte("handle"), "SHA256:ssh", "tls")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := print()
+	yes, no := true, false
+	cfg.Targets[0].SourceAddress = &yes
+	if print() != base {
+		t.Fatal("source_address = true changed the fingerprint")
+	}
+	cfg.Targets[0].SourceAddress = &no
+	if print() == base {
+		t.Fatal("source_address = false did not change the fingerprint")
+	}
+}

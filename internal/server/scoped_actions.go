@@ -85,7 +85,7 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 		a.TargetPort = r.TargetPort
 		a.KeyFingerprint = r.KeyFingerprint
 		a.SSHCA = s.sshPin()
-		a.CertProfile = "source-address;permit-pty;permit-port-forwarding"
+		a.CertProfile = sshProfile(t)
 		a.HostKey = "unpinned"
 		if t.HostKey != "" {
 			pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(t.HostKey))

@@ -667,11 +667,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 	writeJSON(w, http.StatusOK, out)
 }
 
-// highRisk marks requests the card flags as risk "high": unknown or high_risk targets, root,
-// TTLs above 4 h. Standing approvals are refused for them.
+// highRisk marks requests the card flags as risk "high": unknown or high_risk targets, targets
+// whose certificates are not bound to the requesting host (source_address = false), root, TTLs
+// above 4 h. Standing approvals, batches and approval windows are refused for them.
 func (s *Server) highRisk(rq *store.Request) bool {
 	tgt, ok := s.cfg.Target(rq.TargetHost)
-	return !ok || tgt.HighRisk || rq.LoginUser == "root" || rq.TTLRequested > 4*3600
+	return !ok || tgt.HighRisk || tgt.Unbound() || rq.LoginUser == "root" || rq.TTLRequested > 4*3600
 }
 
 func (s *Server) requestItem(ctx context.Context, rq *store.Request) (*api.PendingItem, error) {

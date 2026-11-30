@@ -103,3 +103,56 @@ func TestKnownHostsLine(t *testing.T) {
 		t.Fatal("line without host key")
 	}
 }
+
+// A server that checks certificates with x/crypto's CertChecker.CheckCert and declares no
+// supported critical options (Forgejo's built-in SSH server does) refuses a certificate that
+// carries source-address, and accepts one issued with Unbound.
+func TestUnboundForServersWithoutCriticalOptions(t *testing.T) {
+	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ca, _ := ssh.NewSignerFromKey(caPriv)
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	sp, _ := ssh.NewPublicKey(pub)
+	approved := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	issue := func(unbound bool) *ssh.Certificate {
+		t.Helper()
+		c, err := Sign(ca, Params{Serial: 7, KeyID: "aqmas:G:build-box:forgejo", Principals: []string{"alice@forgejo"},
+			SourceAddress: "192.0.2.50", Unbound: unbound, ApprovedAt: approved, TTL: 30 * time.Minute, PublicKey: sp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Through the wire format, as a server receives it.
+		parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(Marshal(c)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed.(*ssh.Certificate)
+	}
+	bound, unbound := issue(false), issue(true)
+	if bound.CriticalOptions["source-address"] != "192.0.2.50/32" {
+		t.Fatalf("bound critical options %v", bound.CriticalOptions)
+	}
+	if len(unbound.CriticalOptions) != 0 {
+		t.Fatalf("unbound certificate carries critical options %v", unbound.CriticalOptions)
+	}
+	// Everything else is the same certificate.
+	if !slices.Equal(unbound.ValidPrincipals, bound.ValidPrincipals) || unbound.ValidBefore != bound.ValidBefore || unbound.ValidAfter != bound.ValidAfter ||
+		len(unbound.Extensions) != 2 || unbound.CertType != ssh.UserCert {
+		t.Fatalf("unbound certificate differs beyond source-address: %+v", unbound)
+	}
+	strict := ssh.CertChecker{
+		IsUserAuthority: func(auth ssh.PublicKey) bool { return string(auth.Marshal()) == string(ca.PublicKey().Marshal()) },
+		Clock:           func() time.Time { return approved },
+	}
+	if err := strict.CheckCert("alice@forgejo", unbound); err != nil {
+		t.Fatalf("unbound certificate refused by a checker without critical options: %v", err)
+	}
+	if err := strict.CheckCert("alice@forgejo", bound); err == nil || !strings.Contains(err.Error(), "source-address") {
+		t.Fatalf("bound certificate must be refused by a checker without critical options: %v", err)
+	}
+	// An unbound certificate still needs a parsable requester address and still refuses a
+	// smuggled source-address.
+	if _, err := Sign(ca, Params{Serial: 1, KeyID: "k", Principals: []string{"p"}, SourceAddress: "192.0.2.50", Unbound: true, ApprovedAt: approved, TTL: time.Minute, PublicKey: sp,
+		Critical: map[string]string{"source-address": "0.0.0.0/0"}}); err == nil {
+		t.Fatal("source-address accepted as an extra critical option")
+	}
+}

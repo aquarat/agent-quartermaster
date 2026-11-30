@@ -48,7 +48,7 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		if t.MaxTTLSeconds > 0 {
 			l.Hard = min(l.Hard, t.MaxTTLSeconds)
 		}
-		l.Standing = l.Standing && !t.HighRisk
+		l.Standing = l.Standing && !t.HighRisk && !t.Unbound()
 	case "cloudflare-proxy":
 		if s.cf.cat == nil {
 			return l, errNotFound()

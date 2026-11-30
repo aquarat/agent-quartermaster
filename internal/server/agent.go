@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
@@ -382,6 +383,12 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.writeErr(w, r, errBad(err.Error()))
 		return
 	}
+	// Only the organisations canonical signs the certificate profile, so only there can the
+	// owner approve a certificate that is not bound to the requesting host.
+	if tgt.Unbound() && !s.store.Q().Scoped() {
+		s.writeErr(w, r, errConflict("this target has source_address = false, which needs the organisations catalogue"))
+		return
+	}
 	pub, err := sshcert.ParseEd25519(in.SSH.PublicKey)
 	if err != nil {
 		s.writeErr(w, r, errBad(err.Error()))
@@ -476,7 +483,7 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 			if err := q.UseStanding(ctx, st.ID, now); err != nil {
 				return err
 			}
-			g, err := s.issueGrant(ctx, q, req, ttl, now)
+			g, err := s.issueGrant(ctx, q, req, ttl, now, canon.ProfileSSH)
 			if err != nil {
 				if isLocked(err) {
 					return errStandingClosed

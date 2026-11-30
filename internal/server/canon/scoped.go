@@ -10,10 +10,19 @@ import (
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 )
 
 const Migration = "migration"
+
+// The certificate profiles of an SSH target, as signed in "cert_profile". The unbound one
+// belongs to a target configured with source_address = false (docs/HOSTS.md): its certificate
+// carries no source-address option and works from any address until it expires.
+const (
+	ProfileSSH        = "source-address;permit-pty;permit-port-forwarding"
+	ProfileSSHUnbound = "no-source-address;permit-pty;permit-port-forwarding"
+)
 
 var CatalogueActions = map[string][]string{"organisation": {"create"}, "service": {"create"}, "credential_set": {"create"}, "org_host": {"admit", "remove"}, "org_policy": {"replace"}}
 
@@ -101,6 +110,18 @@ func validateV2(a Action, nonce string) error {
 	}
 	if a.Kind == "ssh" && (a.SSHCA == "" || a.HostKey == "" || a.CertProfile == "" || a.KeyFingerprint == "" || a.Principal == "" || a.TargetAddress == "" || a.TargetPort <= 0) {
 		return errors.New("incomplete SSH authority")
+	}
+	if a.Kind == "ssh" {
+		switch a.CertProfile {
+		case ProfileSSH:
+		case ProfileSSHUnbound:
+			// Not bound to the requesting host: short, and never without the owner's own tap.
+			if a.TTLSeconds > config.UnboundMaxTTLSeconds || a.OffersStanding || a.StandingHours != 0 || a.StandingSeconds != 0 || a.StandingIndefinite {
+				return errors.New("an unbound certificate is at most an hour and takes no standing approval")
+			}
+		default:
+			return errors.New("unknown SSH certificate profile")
+		}
 	}
 	if a.Kind == KindCloudflare && (!lowerHex(a.AccountID, 32) || a.Mode != "proxy") {
 		return errors.New("invalid Cloudflare authority")

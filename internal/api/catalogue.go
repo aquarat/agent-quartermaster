@@ -134,6 +134,9 @@ type HostTarget struct {
 	Users      []string `json:"users"`
 	HighRisk   bool     `json:"high_risk,omitempty"`
 	MaxSeconds int      `json:"max_seconds,omitempty"`
+	// Unbound: this target's certificates carry no source-address option (the target has
+	// source_address = false), so a copy works from any address until it expires.
+	Unbound bool `json:"not_address_bound,omitempty"`
 	// Approval: "owner" (every request), or "owner-or-standing" (a tap unless
 	// an auto-approval the owner made earlier covers this host, target and user).
 	Approval string `json:"approval"`
