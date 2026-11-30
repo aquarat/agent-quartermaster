@@ -43,20 +43,23 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
 
 * **The sockets come from systemd** (socket activation; decision
   [`261130-225906-01`](decisions/261130-225906-01-vetting-socket-activation-and-security-review.md)).
-  `aqmas-vet.socket` makes `/run/aqmas-vet/vet.sock` owned by root with the **broker's own group**
-  `aqmas`, mode 0660; `aqmas-vet-operator.socket` makes `/run/aqmas-vet/operator.sock`, the
-  service's user only, for the `aqmasd vet` operator commands. `aqmas-vet.service` takes both
-  over from systemd (`Sockets=`, `LISTEN_FDS`). Why this way: `aqmasd.service` runs with
-  `PrivateUsers=yes`, and systemd.exec(5) says that under it only root and the unit's own user and
-  group map to themselves while resources of any other group "appear owned by the nobody user and
-  group"; it does not say whether a `SupplementaryGroups=` group such as `aqmas-vet` would still
-  open a socket (freedesktop.org systemd.exec man page, `PrivateUsers=` and
-  `SupplementaryGroups=`, read 2026-11-30). A socket of the broker's own group needs no such
-  answer, and because systemd (root) creates it, neither account joins the other's group: the
-  broker gets no drop-in, and `aqmas-vet` cannot change the socket's owner or mode. An earlier
-  design put `aqmas-vet` in the broker's group when the first way failed; that exposed the
+  `aqmas-vet.socket` makes `/run/aqmas-vet/vet.sock` owned by root with the **broker**
+  account's primary group (`aqmas`, looked up), mode 0660; `aqmas-vet-operator.socket` makes
+  `/run/aqmas-vet/operator.sock`, the service's user only, for the `aqmasd vet` operator commands.
+  `aqmas-vet.service` takes both over from systemd (`Sockets=`, `LISTEN_FDS`). `aqmasd.service`
+  runs with `PrivateUsers=yes`; on systemd 259 (Fedora 44) it was verified (decision
+  [`261130-231949-01`](decisions/261130-231949-01-vetting-re-review-fixes.md)) that such a service
+  whose primary group owns a root:group 0660 socket-activated socket connects to it, that a
+  service outside the group is refused, that a supplementary group would also have worked under
+  `PrivateUsers=yes` (the group shows as 65534 inside, access is granted), and that
+  `RemoveOnStop=yes` removes the socket but leaves its directory. Socket activation is kept
+  because systemd (root) creates the socket: neither account joins the other's group, the broker
+  gets no drop-in, and `aqmas-vet` cannot change the socket's owner or mode. An earlier,
+  unreleased design put `aqmas-vet` in the broker's group as a fallback; that exposed the
   broker's group-readable secrets and its maintenance spool to an internet-facing service and was
-  dropped. On top of the mode, every connection's peer credentials (`SO_PEERCRED`) must be the
+  dropped before any release. Anyone who installed it by hand from those commits should run "Set
+  up LLM vetting" again (it takes the account out of the group) and rotate what is root:aqmas
+  0440 under `/etc/aqmas` (release-reading tokens, deploy key). On top of the mode, every connection's peer credentials (`SO_PEERCRED`) must be the
   broker's user or the service's own (for the operator commands); anything else is closed. The
   service refuses to run as root. Keep `aqmas-vet.service` without `PrivateUsers=`: inside one,
   the broker's uid would appear as `nobody` to `SO_PEERCRED` and every connection would be
@@ -135,15 +138,21 @@ loads no `openai.key` (the setup task writes both that way), and `base_url` must
 `https://api.openai.com`. A new sign-in is saved first and then revokes the one it replaces (a
 sign-in that fails after OpenAI issued tokens revokes those instead, and the working one stays);
 a sign-out keeps only the client and host IDs, so the next sign-in reuses the same client. Either
-also revokes a renewal the service holds only in memory. The sign-in address the page opens must
-be `https://auth.openai.com/api/accounts/authorize`; the broker and the page refuse any other.
-Switching the OpenAI vetter to an API key, or removing vetting, signs it out and deletes the
-sign-in file. The service renews the access
-token itself (before a call's deadline starts, never cut by it); a renewed sign-in that cannot be
-saved is kept in memory and saved at the next call. When the sign-in expires or is revoked, the
-first calls are recorded with that error, the health and the page say "not signed in", and the
-vetter is not called (no rows) until the owner signs in again; a vetter that is not signed in at
-all is never called. Either way the next sign-in takes effect at once, without a restart. Egress
+also revokes a renewal the service holds only in memory (the terminal commands go through the
+running service for that, and work on the file alone only when it is not running). The sign-in
+address the page opens must be `https://auth.openai.com/api/accounts/authorize`; the broker and
+the page refuse any other. Switching the OpenAI vetter to an API key, or removing vetting, signs
+it out and deletes the sign-in file. The service renews the access token itself (before a call's
+deadline starts, never cut by it); a renewed sign-in that cannot be saved is kept in memory, saved
+at the next call, and saved (or, failing that, revoked) when the service stops. When OpenAI
+refuses a renewal (the sign-in expired or was revoked), the first calls are recorded with that
+error, the health and the page say "expired or was revoked (OpenAI refused to renew it): sign
+out, then sign in again", and the vetter is not called (no rows) until then; a vetter that is not
+signed in at all is never called. A new sign-in takes effect at once, without a restart, and does
+not revoke a sign-in OpenAI already refused. **Sign out, then sign in** is the way back in every
+case: should OpenAI revoke per client rather than per grant, revoking a replaced sign-in would also
+end the new one (the test call right after a sign-in would probably not show it: the new access
+token works until its first renewal), and a sign-in after a sign-out has nothing to revoke. Egress
 then also needs `auth.openai.com`. Requests made this way may follow the ChatGPT account's data
 controls rather than the API's; the owner checks the training setting there.
 

@@ -179,9 +179,12 @@ For LLM vetting the runner creates and deletes the `aqmas-vet` account, writes a
 with the vetting service's own loader; the keys root 0600), installs and removes
 `aqmas-vet.service` and its socket units `aqmas-vet.socket` (root:aqmas 0660, made by systemd)
 and `aqmas-vet-operator.socket`, runs `aqmasd vet health` and `aqmasd vet chatgpt-logout
---forget` as `aqmas-vet` (fixed arguments), and edits `[vetting]` in `config.toml`. It never puts
-an account in another account's group; it takes `aqmas-vet` out of the broker's group and removes
-the broker drop-in an earlier version installed. It learns whether the broker reaches the socket
+--forget` as `aqmas-vet` (fixed arguments; the logout goes through the running service, so a
+renewal it holds only in memory is revoked too), and edits `[vetting]` in `config.toml`. It never
+puts an account in another account's group; it takes `aqmas-vet` out of the broker's group,
+removes the broker drop-in (before restarting the broker) and a `/run/aqmas-vet` that is not
+root's that an earlier, unreleased version left. It deletes `aqmas-vet` only if it is a system
+account. It learns whether the broker reaches the socket
 only from the broker's own record (setup-facts), and only to verify.
 
 For the bastion and routine tasks the runner additionally creates and deletes the

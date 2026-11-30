@@ -2211,14 +2211,19 @@ not allow, is skipped and counted) and stops at `--max-cost` (and at a configure
 ChatGPT plan calls cost 0, so a replay there is limited to 500 calls instead (inputs × prompts ×
 repeat; a larger one is refused before anything is stored) and its snapshot says `auth: chatgpt`.
 
-The `chatgpt-*` commands do not use the socket: they read the configuration and the sign-in
-file (`[openai] token_file`) and talk to OpenAI through the configured egress. `chatgpt-login`
-prints the authorization address, waits up to 15 minutes for the address the browser was sent
-to (pasted, or received on its loopback port), verifies the ID token, writes the file under its
-lock and makes one test call with the configured model (`--no-test` skips it); a running service
-uses the new sign-in at once. `chatgpt-logout` removes the tokens (keeping the client and host
-IDs, so that the next sign-in reuses the issued client) and revokes them. `chatgpt-login` and
-`chatgpt-logout` refuse to run as root. `Health` (0.12.1+) also carries `auth` (per running cloud
+`chatgpt-login` and `chatgpt-logout` go through the running service over the operator socket
+(`/v1/chatgpt/start|finish|signout`, as the Shadow votes page does), which also covers a renewal
+the service holds only in memory. `chatgpt-login` then prints the authorization address and
+sends each pasted address to the service until one is this attempt's. Only when nothing listens on
+the operator socket (the service is not running) do they work on the sign-in file
+(`[openai] token_file`) alone, talking to OpenAI through the configured egress: `chatgpt-login`
+then also listens on its loopback port, verifies the ID token, writes the file under its lock and
+makes one test call (`--no-test` skips it). `chatgpt-logout` removes the tokens (keeping the
+client and host IDs, so that the next sign-in reuses the issued client) and revokes them; it
+prints "Signed out: the sign-in is revoked at OpenAI …" only when everything live was revoked and
+"Not signed in." when there was nothing, and fails when the service is there but does not answer.
+`chatgpt-status` reads the file. The `aqmasd vet` commands make themselves non-dumpable first.
+`chatgpt-login` and `chatgpt-logout` refuse to run as root. `Health` (0.12.1+) also carries `auth` (per running cloud
 vetter: `key` or `chatgpt`), `unavailable` (configured vetters not called because a credential is
 missing — no key file, or not signed in to ChatGPT — and why), `disabled` (vetters switched off
 in the configuration) and `chatgpt` (`signed_in` — false also when OpenAI refused the sign-in —,
