@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { startMock } from "../mock/server";
+import { SSH_PROFILE_UNBOUND, SSH_UNBOUND_WARNING } from "../src/canonical";
 import { fakeAuth, jarFetch } from "./helpers";
 
 const win = new Window({ url: "http://localhost/" });
@@ -21,6 +22,11 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
 
 describe("App in a DOM", () => {
   const m = startMock({ port: 0, distDir: null });
+  // A request for a target with source_address = false, as aqmasd describes it on the card.
+  const unbound = m.store.spawnRequest({
+    ssh: { principal: "alice@forgejo", target_address: "192.0.2.50", target_port: 2222, target_host: "forgejo", login_user: "git", key_fingerprint: "SHA256:unbound" },
+    ttl_requested: 3600, ttl_max: 3600, risk: "high", scoped_facts: { cert_profile: SSH_PROFILE_UNBOUND },
+  });
   const f = jarFetch();
   const api = createApi({ base: m.url, fetch: f });
   const auth = fakeAuth(m.url);
@@ -71,6 +77,14 @@ describe("App in a DOM", () => {
     // The trusted facts are outside it.
     expect(card.querySelector(".target")!.textContent).toBe("root@laptop-2");
     expect(agent.contains(card.querySelector(".target"))).toBe(false);
+  });
+
+  test("a certificate that is not bound to the requesting host says so on its card, and only there", async () => {
+    const card = root.querySelector<HTMLElement>(`[data-id="${unbound.id}"]`)!;
+    expect(card.querySelector(".target")!.textContent).toBe("git@forgejo");
+    expect(card.querySelector("p.warn.unbound")!.textContent).toBe(SSH_UNBOUND_WARNING);
+    expect(card.querySelector(".risk")!.textContent).toBe("High risk");
+    expect(root.querySelectorAll("p.warn.unbound").length).toBe(1);
   });
 
   test("approve: canonical shown, then the passkey prompt starts inside the tap, no Cancel while signing", async () => {

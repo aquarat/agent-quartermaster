@@ -79,6 +79,16 @@ const BASTION_KEYS = [...COMMON_KEYS, "kind", "level", "requesting_host", "host_
   "key_fingerprint", "ssh_ca", "host_key", "cert_profile", "ttl_seconds", "sealed", "open_buckets", "close_buckets", "alert_channel"];
 /** A root session certificate lasts at most this long (canon.BastionRootMaxSeconds). */
 export const BASTION_ROOT_MAX_SECONDS = 3600;
+/** The certificate profiles of an SSH target, as signed in cert_profile. The unbound one belongs
+ * to a target configured with source_address = false: its certificate carries no source-address
+ * option and works from any address until it expires. */
+export const SSH_PROFILE = "source-address;permit-pty;permit-port-forwarding";
+export const SSH_PROFILE_UNBOUND = "no-source-address;permit-pty;permit-port-forwarding";
+export const SSH_UNBOUND_WARNING = "This certificate is NOT bound to the requesting host: a copy of it works from any address until it expires.";
+/** Whether the signed text says the certificate is not bound to the requesting host. */
+export function sshUnbound(c: { kind?: unknown; cert_profile?: unknown }): boolean {
+  return c.kind === "ssh" && c.cert_profile === SSH_PROFILE_UNBOUND;
+}
 const BASTION_PROFILES: Record<string, string> = { inspect: "source-address;force-command", root: "source-address;permit-pty" };
 const STRING_KEYS = ["requesting_host", "kind", "target", "login_user", "key_fingerprint", "nickname", "new_nickname", "scope", "scope_params", "mode", "ip_condition", "nonce", "issued_at", "level", "host_id", "ssh_ca", "host_key", "cert_profile", "open_buckets"] as const;
 const ALLOWED_ACTIONS: Record<string, string[]> = {
@@ -606,6 +616,7 @@ export function describe(c: Canonical): Description {
       if ((c.standing_hours ?? 0) > 0) {
         standing = t`Also auto-approve the same request (${host} to ${who(c)}) for the next ${hours(c.standing_hours!)}.`;
       }
+      if (sshUnbound(c)) warnings.push(SSH_UNBOUND_WARNING);
       break;
     case "request:deny":
       headline = t`Deny ${kind} as ${who(c)}, requested by ${host}.`;
@@ -659,7 +670,7 @@ export function describe(c: Canonical): Description {
     standing: standing ? partsText(standing) : undefined,
     standingParts: standing,
     warnings,
-    details: c.object==='enrollment' ? [t`Class: ${c.class!}. Enrolling from ${c.address!}.`, ...(c.replaces ? [t`Replaces enrollment ${c.replaces_id!}.`] : [])] : c.object==='request' ? [t`Resolved address: ${c.target_address!}, port ${String(c.target_port)}.`,t`Certificate principal ${c.principal!}, usable from ${c.address!}.`] : undefined,
+    details: c.object==='enrollment' ? [t`Class: ${c.class!}. Enrolling from ${c.address!}.`, ...(c.replaces ? [t`Replaces enrollment ${c.replaces_id!}.`] : [])] : c.object==='request' ? [t`Resolved address: ${c.target_address!}, port ${String(c.target_port)}.`,sshUnbound(c) ? t`Certificate principal ${c.principal!}, requested from ${c.address!} but usable from any address.` : t`Certificate principal ${c.principal!}, usable from ${c.address!}.`] : undefined,
     fields: fieldList(c),
   };
 }
@@ -670,7 +681,9 @@ function bindingKeys(kind:unknown):string[]{return ['org_id','org_slug','org_tit
 function validateBinding(c:Canonical){for(const k of [...bindingKeys(c.kind),...durationFlags]){const x=c[k];if(offerFlags.includes(k)||durationFlags.includes(k)){if(typeof x!=='boolean')throw new CanonicalError(`invalid ${k}`);}else if(revisions.includes(k)||policyNumbers.includes(k)||k==='target_port'){if(typeof x!=='number'||!Number.isSafeInteger(x)||x<(policyNumbers.includes(k)?0:1))throw new CanonicalError(`invalid ${k}`);}else if(typeof x!=='string'||(!x && k!=='resource_ids'&&k!=='ip_condition'))throw new CanonicalError(`invalid ${k}`);}
  const seconds=c.standing_seconds;if(typeof seconds!=='number'||!Number.isSafeInteger(seconds)||seconds<0||seconds>0&&(c.standing_hours!==0||!c.offers_standing||c.standing_indefinite||c.indefinite||c.object!=='request'||c.action!=='approve'||seconds>Number(c.max_standing_hours)*3600))throw new CanonicalError('invalid standing seconds');
  if(c.indefinite && (!c.offers_indefinite||c.kind==='ssh'||c.scope==='cf.admin'||c.scope==='cf.read.private'||c.ttl_seconds!==0) || c.standing_indefinite && (!c.offers_standing_indefinite||!c.offers_standing||c.standing_hours!==0) || c.beyond_soft_cap!==(c.indefinite||Number(c.ttl_seconds)>Number(c.soft_cap)) || c.standing_beyond_soft_cap!==(c.standing_indefinite||Math.max(seconds,Number(c.standing_hours)*3600)>Number(c.standing_soft_cap)))throw new CanonicalError('inconsistent duration policy');
- if(c.kind==='cloudflare' && (c.mode!=='proxy'|| c.ip_condition!=='' || !/^[0-9a-f]{32}$/.test(String(c.account_id))))throw new CanonicalError('unverified Cloudflare template');if(!['agent','owner-device'].includes(c.class??''))throw new CanonicalError('unknown host class');if(c.kind==='ssh'&&c.cert_profile!=='source-address;permit-pty;permit-port-forwarding')throw new CanonicalError('unknown certificate profile');}
+ if(c.kind==='cloudflare' && (c.mode!=='proxy'|| c.ip_condition!=='' || !/^[0-9a-f]{32}$/.test(String(c.account_id))))throw new CanonicalError('unverified Cloudflare template');if(!['agent','owner-device'].includes(c.class??''))throw new CanonicalError('unknown host class');if(c.kind==='ssh'&&c.cert_profile!==SSH_PROFILE&&c.cert_profile!==SSH_PROFILE_UNBOUND)throw new CanonicalError('unknown certificate profile');
+ // Not bound to the requesting host: at most an hour, and never with an auto-approval.
+ if(sshUnbound(c)&&(Number(c.ttl_seconds)>3600||c.offers_standing||c.standing_hours||seconds>0||c.standing_indefinite))throw new CanonicalError('an unbound certificate is at most an hour and takes no standing approval');}
 
 function fieldList(c: Canonical): Array<[string, string]> {
   const keys = Object.keys(c).sort((a, b) => {
