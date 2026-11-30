@@ -236,6 +236,8 @@ type chatgptAuth struct {
 	client *http.Client
 	now    func() time.Time
 	log    *slog.Logger
+	// save replaces writeTokenFile (tests make it fail).
+	save func(path string, t *chatgptToken) error
 
 	rmu sync.Mutex
 
@@ -407,15 +409,19 @@ func (a *chatgptAuth) refresh(ctx context.Context) (string, error) {
 	}
 	a.seen, a.mod, a.size = true, st.ModTime(), st.Size()
 	base := disk
+	// onDisk is the refresh token the file holds at each moment below: what an unsaved
+	// refresh replaces (never the token that was there when we started, if a save succeeded since).
+	onDisk := disk.RefreshToken
 	switch {
 	case unsaved && cur != nil && disk.RefreshToken == from:
 		// The file still holds the sign-in our unsaved refresh came from: ours is the live one.
 		a.mu.Unlock()
 		base = cur
-		if err := writeTokenFile(a.path, cur); err != nil {
+		if err := a.write(cur); err != nil {
 			a.noteErr(fmt.Errorf("refreshed, but the sign-in file could not be written: %v", err))
 			a.logger().Error("ChatGPT: the refreshed sign-in still cannot be saved; keeping it in memory", "err", err)
 		} else {
+			onDisk = cur.RefreshToken
 			a.saved(cur)
 		}
 		if a.usable(cur, stale) {
@@ -448,11 +454,11 @@ func (a *chatgptAuth) refresh(ctx context.Context) (string, error) {
 	a.mu.Lock()
 	a.tok, a.stale, a.dead, a.errText = next, false, false, ""
 	a.mu.Unlock()
-	if err := writeTokenFile(a.path, next); err != nil {
+	if err := a.write(next); err != nil {
 		// The old refresh token is spent: the new one exists only here now. Keep it, use it, and
-		// save it at the next access.
+		// save it at the next access (while the file still holds what it holds now).
 		a.mu.Lock()
-		a.unsaved, a.unsavedFrom = true, disk.RefreshToken
+		a.unsaved, a.unsavedFrom = true, onDisk
 		a.errText, a.errAt = "refreshed, but the sign-in file could not be written: "+err.Error(), a.now()
 		a.mu.Unlock()
 		a.logger().Error("ChatGPT: refreshed, but the sign-in could not be saved; keeping it in memory and retrying at the next call", "err", err)
@@ -460,6 +466,29 @@ func (a *chatgptAuth) refresh(ctx context.Context) (string, error) {
 	}
 	a.saved(next)
 	return next.AccessToken, nil
+}
+
+// write saves the sign-in (save replaces writeTokenFile in tests).
+func (a *chatgptAuth) write(t *chatgptToken) error {
+	if a.save != nil {
+		return a.save(a.path, t)
+	}
+	return writeTokenFile(a.path, t)
+}
+
+// unsavedToken is the live sign-in when only this process holds it (a refresh it could not
+// save): a sign-in or a sign-out must revoke it too. nil otherwise.
+func (a *chatgptAuth) unsavedToken() *chatgptToken {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.unsaved || a.tok == nil {
+		return nil
+	}
+	t := *a.tok
+	return &t
 }
 
 // usable: valid for the margin and not just refused by the API.
@@ -695,16 +724,37 @@ func (a *chatgptAttempt) match(cb callback) error {
 // chatgptResult is what a finished sign-in reports.
 type chatgptResult struct {
 	Token *chatgptToken
-	// Revoked: the sign-in this one replaced was revoked at OpenAI first. RevokeError says why
-	// not, when there was one to revoke.
+	// Revoked: the sign-in this one replaced was revoked at OpenAI (after the new one was
+	// saved). RevokeError says why not, when there was one to revoke.
 	Revoked     bool
 	RevokeError string
 }
 
-// complete exchanges the code, checks the ID token and writes the token file. Everything happens
-// under the file lock: the sign-in it replaces is revoked first (so that no live refresh token is
-// left behind), and no refresh of the old sign-in can overwrite the new one.
-func (a *chatgptAttempt) complete(ctx context.Context, o *OpenAIConfig, client *http.Client, cb callback, now func() time.Time) (*chatgptResult, error) {
+// revokeAll revokes each distinct refresh token, best effort; it reports the first failure.
+func revokeAll(ctx context.Context, client *http.Client, issuer string, toks ...*chatgptToken) (int, error) {
+	seen := map[string]bool{}
+	n := 0
+	var first error
+	for _, t := range toks {
+		if t == nil || t.RefreshToken == "" || seen[t.RefreshToken] {
+			continue
+		}
+		seen[t.RefreshToken] = true
+		n++
+		if err := revokeChatGPT(ctx, client, issuer, t); err != nil && first == nil {
+			first = err
+		}
+	}
+	return n, first
+}
+
+// complete exchanges the code, checks the token-sharing scope and the ID token, writes the token
+// file under the lock (so no refresh of the old sign-in can overwrite the new one), and only
+// then revokes the sign-in it replaced, best effort and outside the lock: a failed sign-in never
+// costs the working one. Whatever fails after the exchange, the new refresh token is revoked.
+// live is the running service's sign-in state (nil in the terminal command): a refresh it holds
+// only in memory is revoked too.
+func (a *chatgptAttempt) complete(ctx context.Context, o *OpenAIConfig, client *http.Client, cb callback, now func() time.Time, live *chatgptAuth) (*chatgptResult, error) {
 	if err := a.match(cb); err != nil {
 		return nil, err
 	}
@@ -717,19 +767,6 @@ func (a *chatgptAttempt) complete(ctx context.Context, o *OpenAIConfig, client *
 	}
 	if clientID == "" {
 		return nil, errors.New("ChatGPT did not return a client ID (the pasted address has no client_id): sign in again")
-	}
-	unlock, err := lockFile(o.TokenFile + ".lock")
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	res := &chatgptResult{}
-	if old, _, err := readTokenFile(o.TokenFile); err == nil {
-		if err := revokeChatGPT(ctx, client, o.AuthURL, old); err != nil {
-			res.RevokeError = err.Error()
-		} else {
-			res.Revoked = true
-		}
 	}
 	ectx, cancel := context.WithTimeout(ctx, chatgptHTTPBound)
 	defer cancel()
@@ -752,49 +789,79 @@ func (a *chatgptAttempt) complete(ctx context.Context, o *OpenAIConfig, client *
 	if err := json.Unmarshal(body, &r); err != nil || r.AccessToken == "" || r.RefreshToken == "" {
 		return nil, errors.New("token exchange: unexpected answer")
 	}
+	// From here OpenAI has issued a live sign-in: any failure revokes it again.
+	issued := &chatgptToken{ClientID: clientID, RefreshToken: r.RefreshToken}
+	fail := func(err error) (*chatgptResult, error) {
+		if rerr := revokeChatGPT(context.WithoutCancel(ctx), client, o.AuthURL, issued); rerr != nil {
+			err = fmt.Errorf("%w (and revoking the half-made sign-in failed: remove “%s” under ChatGPT → Settings → Connected apps)", err, chatgptAgentName)
+		}
+		return nil, err
+	}
 	scopes := strings.Fields(r.Scope)
 	if !slices.Contains(scopes, chatgptSharingScope) {
-		return nil, errors.New("the sign-in finished without token sharing: sign in again and allow it (or use an API key)")
+		return fail(errors.New("the sign-in finished without token sharing: sign in again and allow it (or use an API key)"))
 	}
 	if r.IDToken == "" {
-		return nil, errors.New("the sign-in returned no ID token")
+		return fail(errors.New("the sign-in returned no ID token"))
 	}
 	claims, err := verifyIDToken(ectx, client, o.AuthURL, r.IDToken, clientID, a.nonce, now())
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	t := &chatgptToken{ClientID: clientID, HostID: a.hostID, Subject: claims.Sub, Account: claims.Email, AccessToken: r.AccessToken,
 		RefreshToken: r.RefreshToken, ExpiresAt: now().Add(expiresIn(r.ExpiresIn)), Scopes: scopes, SignedInAt: now()}
-	if err := writeTokenFile(o.TokenFile, t); err != nil {
-		return nil, err
+	unlock, err := lockFile(o.TokenFile + ".lock")
+	if err != nil {
+		return fail(err)
 	}
-	res.Token = t
+	old, _, oerr := readTokenFile(o.TokenFile)
+	if oerr != nil {
+		old = nil
+	}
+	held := live.unsavedToken() // read under the lock: the service cannot refresh meanwhile
+	if err := writeTokenFile(o.TokenFile, t); err != nil {
+		unlock()
+		return fail(err)
+	}
+	unlock()
+	res := &chatgptResult{Token: t}
+	if n, err := revokeAll(ctx, client, o.AuthURL, old, held); err != nil {
+		res.RevokeError = err.Error()
+	} else {
+		res.Revoked = n > 0
+	}
 	return res, nil
 }
 
 // signOutChatGPT removes the sign-in (keeping the client and host IDs) under the lock, then
 // revokes its refresh token outside it, so that the service's workers never wait for OpenAI.
-// It returns false when there was no sign-in.
-func signOutChatGPT(ctx context.Context, o *OpenAIConfig, client *http.Client, now time.Time) (bool, error) {
+// live (nil outside the service) adds a refresh the service holds only in memory. It returns
+// false when there was no sign-in.
+func signOutChatGPT(ctx context.Context, o *OpenAIConfig, client *http.Client, now time.Time, live *chatgptAuth) (bool, error) {
 	unlock, err := lockFile(o.TokenFile + ".lock")
 	if err != nil {
 		return false, err
 	}
 	t, _, err := readTokenFile(o.TokenFile)
-	if signedOut(err) {
+	held := live.unsavedToken()
+	if signedOut(err) && held == nil {
 		unlock()
 		return false, nil
 	}
-	if err != nil {
+	if err != nil && !signedOut(err) {
 		unlock()
 		return false, err
 	}
-	err = writeTokenFile(o.TokenFile, signedOutStub(t, now))
+	stubFrom := t
+	if stubFrom == nil {
+		stubFrom = held
+	}
+	err = writeTokenFile(o.TokenFile, signedOutStub(stubFrom, now))
 	unlock()
 	if err != nil {
 		return false, err
 	}
-	if err := revokeChatGPT(ctx, client, o.AuthURL, t); err != nil {
+	if _, err := revokeAll(ctx, client, o.AuthURL, t, held); err != nil {
 		return true, fmt.Errorf("signed out here, but revoking the sign-in at OpenAI failed (%v): remove “%s” under ChatGPT → Settings → Connected apps", err, chatgptAgentName)
 	}
 	return true, nil

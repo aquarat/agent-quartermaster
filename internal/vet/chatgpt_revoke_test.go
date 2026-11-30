@@ -1,0 +1,233 @@
+package vet
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aquarat/agent-quartermaster/internal/vetapi"
+)
+
+// A sign-in that fails after OpenAI issued its tokens (here: the ID token's nonce) revokes the
+// new refresh token and leaves the working sign-in alone: on disk, at OpenAI and in use.
+func TestChatGPTFinishFailureKeepsOldSignIn(t *testing.T) {
+	f := newFakeIssuer(t)
+	h := start(t, setup{vetters: []string{vetapi.VetterOpenAI}, chatgpt: f.srv.URL, noPrice: vetapi.VetterOpenAI,
+		token: signedIn("access-1", "refresh-1", time.Now().Add(time.Hour))})
+	h.push(true, nil, shadowScope("org-a"))
+	f.set(func(f *fakeIssuer) { f.badNonce, f.codeAccess, f.codeRefresh = true, "access-new", "refresh-new" })
+	if _, err := browserSignIn(t, h, f); err == nil || !strings.Contains(err.Error(), "nonce") {
+		t.Fatalf("finish: %v", err)
+	}
+	if r := f.revokedTokens(); !slices.Equal(r, []string{"refresh-new"}) {
+		t.Fatalf("revoked: %v", r)
+	}
+	if disk, _, err := readTokenFile(h.tokenFile()); err != nil || disk.RefreshToken != "refresh-1" {
+		t.Fatalf("file: %+v %v", disk, err)
+	}
+	f.set(func(f *fakeIssuer) {
+		if !f.valid["refresh-1"] || f.valid["refresh-new"] {
+			t.Errorf("at OpenAI: %v", f.valid)
+		}
+	})
+	h.postInput(mkInput(inputSpec{object: "o1"}))
+	h.waitCalls(1)
+	if a := authsOf(h.fakes[vetapi.VetterOpenAI]); a[len(a)-1] != "Bearer access-1" {
+		t.Fatalf("calls: %v", a)
+	}
+}
+
+// failingSave fails the writes whose number (from 1) is listed.
+type failingSave struct {
+	mu   sync.Mutex
+	n    int
+	fail map[int]bool
+}
+
+func (s *failingSave) save(path string, t *chatgptToken) error {
+	s.mu.Lock()
+	s.n++
+	bad := s.fail[s.n]
+	s.mu.Unlock()
+	if bad {
+		return errors.New("disk full")
+	}
+	return writeTokenFile(path, t)
+}
+
+func planAuth(t *testing.T, f *fakeIssuer, now *time.Time, fail map[int]bool) (*chatgptAuth, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "chatgpt.json")
+	if err := writeTokenFile(path, signedIn("access-1", "refresh-1", now.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	s := &failingSave{fail: fail}
+	return &chatgptAuth{path: path, issuer: f.srv.URL, client: http.DefaultClient, now: func() time.Time { return *now }, save: s.save}, path
+}
+
+// Two failed saves around a successful one: the service must remember what the file holds after
+// the successful save, or it would later take the spent token from the file.
+func TestChatGPTTwoSaveFailures(t *testing.T) {
+	f := newFakeIssuer(t)
+	now := time.Now()
+	// Write 1 (after the first refresh) fails, write 2 (the retry) works, write 3 (after the
+	// second refresh) fails, write 4 works.
+	a, path := planAuth(t, f, &now, map[int]bool{1: true, 3: true})
+	if tok, err := a.access(t.Context()); err != nil || tok != "access-2" {
+		t.Fatalf("first: %q %v", tok, err)
+	}
+	now = now.Add(2 * time.Hour) // access-2 has expired
+	if tok, err := a.access(t.Context()); err != nil || tok != "access-3" {
+		t.Fatalf("second: %q %v", tok, err)
+	}
+	if disk, _, _ := readTokenFile(path); disk.RefreshToken != "refresh-2" {
+		t.Fatalf("after the second refresh the file holds %s", disk.RefreshToken)
+	}
+	// The next access saves refresh-3 instead of adopting the spent refresh-2 from the file.
+	if tok, err := a.access(t.Context()); err != nil || tok != "access-3" {
+		t.Fatalf("third: %q %v", tok, err)
+	}
+	if disk, _, _ := readTokenFile(path); disk.RefreshToken != "refresh-3" || f.refreshCount() != 2 {
+		t.Fatalf("file %s after %d refreshes", disk.RefreshToken, f.refreshCount())
+	}
+	if !a.ready() {
+		t.Fatal("the sign-in died")
+	}
+}
+
+// A refresh held only in memory is the live sign-in: signing out and signing in again revoke it.
+func TestChatGPTRevokesUnsavedRefresh(t *testing.T) {
+	f := newFakeIssuer(t)
+	now := time.Now()
+	a, path := planAuth(t, f, &now, map[int]bool{1: true})
+	if _, err := a.access(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	o := &OpenAIConfig{TokenFile: path, AuthURL: f.srv.URL}
+	if had, err := signOutChatGPT(t.Context(), o, http.DefaultClient, now, a); !had || err != nil {
+		t.Fatalf("sign-out: %v %v", had, err)
+	}
+	if r := f.revokedTokens(); !slices.Contains(r, "refresh-2") {
+		t.Fatalf("the unsaved refresh was not revoked: %v", r)
+	}
+	if a.ready() {
+		t.Fatal("still signed in")
+	}
+
+	// Again with a new sign-in instead of a sign-out.
+	f2 := newFakeIssuer(t)
+	a2, path2 := planAuth(t, f2, &now, map[int]bool{1: true})
+	if _, err := a2.access(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	o2 := &OpenAIConfig{TokenFile: path2, AuthURL: f2.srv.URL}
+	att, err := newChatGPTAttempt(o2, "http://127.0.0.1:1/auth/callback", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2.set(func(f *fakeIssuer) { f.codeAccess, f.codeRefresh = "access-new", "refresh-new" })
+	cb, err := parseCallback(f2.browse(att.AuthURL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := att.complete(t.Context(), o2, http.DefaultClient, cb, time.Now, a2)
+	if err != nil || !res.Revoked {
+		t.Fatalf("sign-in: %+v %v", res, err)
+	}
+	if r := f2.revokedTokens(); !slices.Contains(r, "refresh-2") || slices.Contains(r, "refresh-new") {
+		t.Fatalf("revoked: %v", r)
+	}
+	if tok, err := a2.access(t.Context()); err != nil || tok != "access-new" {
+		t.Fatalf("after the sign-in: %q %v", tok, err)
+	}
+}
+
+// chatgpt-logout --forget signs out and deletes the file, also when [openai] uses an API key now
+// (a sign-in left from an earlier plan setup).
+func TestChatGPTLogoutForget(t *testing.T) {
+	f := newFakeIssuer(t)
+	oa := newFake(t, vetapi.VetterOpenAI, modelOpenAI)
+	dir := t.TempDir()
+	cfg := writeChatGPTConfig(t, dir, oa.srv.URL, f.srv.URL)
+	if err := writeTokenFile(cfg.OpenAI.TokenFile, signedIn("access-1", "refresh-1", time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := chatgptLogoutCommand(cfg, &out, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cfg.OpenAI.TokenFile); !os.IsNotExist(err) {
+		t.Fatalf("file kept: %v", err)
+	}
+	if r := f.revokedTokens(); !slices.Equal(r, []string{"refresh-1"}) {
+		t.Fatalf("revoked: %v", r)
+	}
+}
+
+// The service takes over the sockets systemd made (LISTEN_PID, LISTEN_FDS, LISTEN_FDNAMES).
+func TestSocketActivation(t *testing.T) {
+	if os.Getenv("AQMAS_ACTIVATION_CHILD") == "1" {
+		lns, err := activationListeners()
+		if err != nil || len(lns) != 1 || os.Getenv("LISTEN_FDS") != "" {
+			fmt.Println("child:", len(lns), err)
+			os.Exit(3)
+		}
+		c, err := lns[0].Accept()
+		if err != nil {
+			os.Exit(4)
+		}
+		io.WriteString(c, "taken over\n")
+		c.Close()
+		os.Exit(0)
+	}
+	dir, err := os.MkdirTemp("", "act")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "vet.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	file, err := ln.(*net.UnixListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	// The shell's PID is the child's: exec keeps it, as systemd's LISTEN_PID names the service.
+	cmd := exec.Command("sh", "-c", `LISTEN_PID=$$ exec "$0" -test.run='^TestSocketActivation$'`, os.Args[0])
+	cmd.Env = append(os.Environ(), "AQMAS_ACTIVATION_CHILD=1", "LISTEN_FDS=1", "LISTEN_FDNAMES=broker")
+	cmd.ExtraFiles = []*os.File{file}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(c)
+	c.Close()
+	if err := cmd.Wait(); err != nil || string(b) != "taken over\n" {
+		t.Fatalf("child: %v %q %s", err, b, stdout.String())
+	}
+}

@@ -189,7 +189,7 @@ Waiting (up to %d minutes)...
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return a.complete(ctx, o, client, cb, opt.now)
+	return a.complete(ctx, o, client, cb, opt.now, nil)
 }
 
 func chatgptLoginCommand(cfg *Config, in io.Reader, out io.Writer, test bool) error {
@@ -210,7 +210,7 @@ func chatgptLoginCommand(cfg *Config, in io.Reader, out io.Writer, test bool) er
 	}
 	fmt.Fprintf(out, "\nSigned in%s (client %s). The sign-in is in %s.\n", who, res.Token.ClientID, cfg.OpenAI.TokenFile)
 	if res.Revoked {
-		fmt.Fprintln(out, "The sign-in it replaced was revoked at OpenAI.")
+		fmt.Fprintln(out, "The sign-in it replaced is revoked at OpenAI.")
 	} else if res.RevokeError != "" {
 		fmt.Fprintf(out, "The sign-in it replaced could not be revoked (%s): remove the older “%s” under ChatGPT → Settings → Connected apps.\n", res.RevokeError, chatgptAgentName)
 	}
@@ -256,15 +256,30 @@ func chatgptStatusCommand(cfg *Config, out io.Writer) error {
 	return nil
 }
 
-func chatgptLogoutCommand(cfg *Config, out io.Writer) error {
+// chatgptLogoutCommand signs out whatever the configuration says about [openai] auth: a
+// sign-in left behind by an earlier plan setup is revoked too (the default token file and
+// issuer then). forget also deletes the file (the setup task's switch to an API key, removal).
+func chatgptLogoutCommand(cfg *Config, out io.Writer, forget bool) error {
 	if err := refuseRoot(); err != nil {
 		return err
 	}
-	v, err := chatgptVetter(cfg, time.Now)
+	o := &OpenAIConfig{TokenFile: DefaultTokenFile, AuthURL: chatgptIssuer}
+	if cfg.OpenAI.chatgpt() {
+		o = cfg.OpenAI
+	}
+	// The configured egress, as every call to OpenAI uses.
+	v, err := newVetter(vetterSettings{name: vetapi.VetterOpenAI}, "", cfg.EgressProxy)
 	if err != nil {
 		return err
 	}
-	had, err := signOutChatGPT(context.Background(), cfg.OpenAI, v.client, time.Now())
+	had, err := signOutChatGPT(context.Background(), o, v.client, time.Now(), nil)
+	if forget {
+		for _, p := range []string{o.TokenFile, o.TokenFile + ".lock"} {
+			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
+				err = rerr
+			}
+		}
+	}
 	if !had && err == nil {
 		fmt.Fprintln(out, "Not signed in.")
 		return nil

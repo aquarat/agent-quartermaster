@@ -222,14 +222,31 @@ func Serve(ctx context.Context, cfgPath string, opt Options) error {
 	return s.Run(ctx)
 }
 
-// Run listens on the socket and serves until ctx ends, then closes the service.
+// Run serves until ctx ends, then closes the service. Under systemd socket activation it takes
+// over the sockets systemd made (the broker's root:aqmas socket and the operator socket);
+// otherwise it creates its own (tests, a start by hand).
 func (s *Service) Run(ctx context.Context) error {
 	defer s.close()
-	sock, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup)
+	lns, err := activationListeners()
 	if err != nil {
 		return err
 	}
-	ln := &peerListener{Listener: sock, allowed: s.peers, log: s.log}
+	activated := len(lns) > 0
+	if !activated {
+		sock, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup, 0o660)
+		if err != nil {
+			return err
+		}
+		lns = append(lns, sock)
+		if op := s.cfg.OperatorSocket; op != "" && op != s.cfg.Socket {
+			opl, err := listenSocket(op, "", 0o600)
+			if err != nil {
+				sock.Close()
+				return err
+			}
+			lns = append(lns, opl)
+		}
+	}
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
 	for name, v := range s.vetters {
 		for range v.concurrency {
@@ -239,9 +256,12 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.workers.Add(1)
 	go s.housekeeping()
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	s.log.Info("vetting service listening", "socket", s.cfg.Socket, "vetters", len(s.vetters), "run", s.shadow)
+	errc := make(chan error, len(lns))
+	for _, l := range lns {
+		ln := &peerListener{Listener: l, allowed: s.peers, log: s.log}
+		go func() { errc <- srv.Serve(ln) }()
+	}
+	s.log.Info("vetting service listening", "socket", s.cfg.Socket, "socket_activation", activated, "listeners", len(lns), "vetters", len(s.vetters), "run", s.shadow)
 	if s.opt.Ready != nil {
 		s.opt.Ready()
 	}
@@ -252,7 +272,12 @@ func (s *Service) Run(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = srv.Shutdown(sctx)
 	cancel()
-	_ = os.Remove(s.cfg.Socket)
+	if !activated {
+		_ = os.Remove(s.cfg.Socket)
+		if s.cfg.OperatorSocket != "" {
+			_ = os.Remove(s.cfg.OperatorSocket)
+		}
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
@@ -268,8 +293,8 @@ func (s *Service) close() {
 	s.log.Info("vetting service stopped")
 }
 
-// listenSocket removes a stale socket file, listens, and sets mode 0660 and the group.
-func listenSocket(path, group string) (net.Listener, error) {
+// listenSocket removes a stale socket file, listens, and sets the mode and the group.
+func listenSocket(path, group string, mode os.FileMode) (net.Listener, error) {
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("%s exists and is not a socket", path)
@@ -283,7 +308,7 @@ func listenSocket(path, group string) (net.Listener, error) {
 		return nil, err
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(true)
-	if err := os.Chmod(path, 0o660); err != nil {
+	if err := os.Chmod(path, mode); err != nil {
 		ln.Close()
 		return nil, err
 	}

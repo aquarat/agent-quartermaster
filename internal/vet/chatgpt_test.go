@@ -33,15 +33,15 @@ type fakeIssuer struct {
 	srv *httptest.Server
 	key *rsa.PrivateKey
 
-	mu         sync.Mutex
-	authorize  url.Values // the last authorization URL's query (set by the test's browser)
-	scope      string
-	badNonce   bool
-	badSig     bool
-	refreshTok string // the refresh token currently valid
-	refreshes  int
-	revoked    []string
-	forms      []url.Values
+	mu        sync.Mutex
+	authorize url.Values // the last authorization URL's query (set by the test's browser)
+	scope     string
+	badNonce  bool
+	badSig    bool
+	valid     map[string]bool // the refresh tokens OpenAI accepts now
+	refreshes int
+	revoked   []string
+	forms     []url.Values
 	// What a code exchange hands out.
 	codeAccess, codeRefresh string
 	// entered (when set) hears of every refresh request; gate (when set) holds it until closed.
@@ -54,7 +54,7 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeIssuer{t: t, key: k, scope: chatgptScopes, refreshTok: "refresh-1", codeAccess: "access-1", codeRefresh: "refresh-1"}
+	f := &fakeIssuer{t: t, key: k, scope: chatgptScopes, valid: map[string]bool{"refresh-1": true}, codeAccess: "access-1", codeRefresh: "refresh-1"}
 	f.srv = httptest.NewServer(f)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -142,28 +142,29 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.badNonce {
 				nonce = "another"
 			}
-			f.refreshTok = f.codeRefresh
+			f.valid[f.codeRefresh] = true
 			json.NewEncoder(w).Encode(map[string]any{"access_token": f.codeAccess, "refresh_token": f.codeRefresh,
 				"id_token": f.idToken(testClientID, nonce), "expires_in": 3600, "scope": f.scope})
 		case "refresh_token":
-			if r.PostForm.Get("refresh_token") != f.refreshTok || r.PostForm.Get("client_id") != testClientID {
+			rt := r.PostForm.Get("refresh_token")
+			if !f.valid[rt] || r.PostForm.Get("client_id") != testClientID {
 				w.WriteHeader(http.StatusBadRequest)
 				io.WriteString(w, `{"error":"invalid_grant","error_description":"refresh token reused"}`)
 				return
 			}
+			delete(f.valid, rt) // rotation: a refresh token works once
 			f.refreshes++
 			n := f.refreshes + 1
-			f.refreshTok = fmt.Sprintf("refresh-%d", n)
-			json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("access-%d", n), "refresh_token": f.refreshTok,
+			next := fmt.Sprintf("refresh-%d", n)
+			f.valid[next] = true
+			json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("access-%d", n), "refresh_token": next,
 				"expires_in": 3600, "scope": chatgptScopes})
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	case "/api/accounts/oauth/revoke":
 		f.revoked = append(f.revoked, r.PostForm.Get("token"))
-		if r.PostForm.Get("token") == f.refreshTok {
-			f.refreshTok = "revoked"
-		}
+		delete(f.valid, r.PostForm.Get("token"))
 	default:
 		http.NotFound(w, r)
 	}
@@ -486,7 +487,7 @@ func TestChatGPTService(t *testing.T) {
 	// A revoked sign-in: nothing is sent, the first calls say why, the health shows it, and the
 	// vetter is not called again (no rows) until there is another sign-in.
 	sent := len(oa.requests())
-	f.set(func(f *fakeIssuer) { f.refreshTok = "revoked" })
+	f.set(func(f *fakeIssuer) { f.valid = map[string]bool{} })
 	if err := writeTokenFile(h.tokenFile(), signedIn("access-x", "refresh-old", time.Now().Add(-time.Minute))); err != nil {
 		t.Fatal(err)
 	}
@@ -853,7 +854,7 @@ func TestChatGPTCommands(t *testing.T) {
 
 	// Logout revokes the refresh token and keeps only the IDs.
 	out.Reset()
-	if err := chatgptLogoutCommand(cfg, &out); err != nil {
+	if err := chatgptLogoutCommand(cfg, &out, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.revokedTokens(); len(r) != 1 || r[0] != "refresh-1" {
@@ -871,7 +872,7 @@ func TestChatGPTCommands(t *testing.T) {
 		t.Fatalf("status after logout: %q %v", out.String(), err)
 	}
 	out.Reset()
-	if err := chatgptLogoutCommand(cfg, &out); err != nil || !strings.Contains(out.String(), "Not signed in.") {
+	if err := chatgptLogoutCommand(cfg, &out, false); err != nil || !strings.Contains(out.String(), "Not signed in.") {
 		t.Fatalf("second logout: %q %v", out.String(), err)
 	}
 }

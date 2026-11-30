@@ -36,7 +36,8 @@ const cliUsage = `usage: aqmasd vet <command> [-config PATH] ...
   chatgpt-login  [-config PATH] [--no-test]   sign the OpenAI vetter in to a ChatGPT plan
                                               (the Shadow votes page does this too)
   chatgpt-status [-config PATH]
-  chatgpt-logout [-config PATH]               revoke the sign-in and remove it
+  chatgpt-logout [-config PATH] [--forget]    revoke the sign-in and remove it (whatever
+                                              [openai] auth says; --forget deletes the file)
 
 Run as the vetting service's user. Every command but serve talks to the running service.
 `
@@ -147,12 +148,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return fail(err)
 			}
-			id, err = startSyntheticRun(cfg.Socket, req, inputs)
+			id, err = startSyntheticRun(cfg.clientSocket(), req, inputs)
 			if err != nil {
 				return fail(err)
 			}
 		} else {
-			id, err = vetapi.NewClient(cfg.Socket).StartRun(context.Background(), req)
+			id, err = vetapi.NewClient(cfg.clientSocket()).StartRun(context.Background(), req)
 			if err != nil {
 				return fail(err)
 			}
@@ -167,7 +168,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		c, err := vetapi.NewClient(cfg.Socket).Compare(context.Background(), fs.Arg(0), fs.Arg(1))
+		c, err := vetapi.NewClient(cfg.clientSocket()).Compare(context.Background(), fs.Arg(0), fs.Arg(1))
 		if err != nil {
 			return fail(err)
 		}
@@ -191,7 +192,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 				q.Set(k, v)
 			}
 		}
-		if err := vetapi.NewClient(cfg.Socket).Export(context.Background(), q, stdout, nil); err != nil {
+		if err := vetapi.NewClient(cfg.clientSocket()).Export(context.Background(), q, stdout, nil); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -216,7 +217,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		res, err := vetapi.NewClient(cfg.Socket).Purge(context.Background(), p)
+		res, err := vetapi.NewClient(cfg.clientSocket()).Purge(context.Background(), p)
 		if err != nil {
 			return fail(err)
 		}
@@ -230,7 +231,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		h, err := vetapi.NewClient(cfg.Socket).Health(context.Background())
+		h, err := vetapi.NewClient(cfg.clientSocket()).Health(context.Background())
 		if err != nil {
 			return fail(err)
 		}
@@ -239,9 +240,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		_ = enc.Encode(h)
 		return 0
 	case "chatgpt-login", "chatgpt-status", "chatgpt-logout":
-		noTest := false
+		noTest, forget := false, false
 		if cmd == "chatgpt-login" {
 			fs.BoolVar(&noTest, "no-test", false, "skip the test call after signing in")
+		}
+		if cmd == "chatgpt-logout" {
+			fs.BoolVar(&forget, "forget", false, "also delete the sign-in file (client and host IDs included)")
 		}
 		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
 			return usageErr("")
@@ -256,7 +260,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		case "chatgpt-status":
 			err = chatgptStatusCommand(cfg, stdout)
 		default:
-			err = chatgptLogoutCommand(cfg, stdout)
+			err = chatgptLogoutCommand(cfg, stdout, forget)
 		}
 		if err != nil {
 			return fail(err)

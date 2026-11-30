@@ -25,8 +25,15 @@ const DefaultConfigPath = "/etc/aqmas-vet/config.toml"
 // Config is the vetting service's configuration (docs/API.md, "Vetting service configuration").
 // It names key files but never holds a key.
 type Config struct {
-	Enabled     *bool  `toml:"enabled" json:"enabled"`
-	Socket      string `toml:"socket" json:"socket"`
+	Enabled *bool  `toml:"enabled" json:"enabled"`
+	Socket  string `toml:"socket" json:"socket"`
+	// OperatorSocket is where the `aqmasd vet` operator commands talk to the service ("" = the
+	// socket above). Under socket activation systemd creates both (aqmas-vet.socket for the
+	// broker, root:aqmas 0660; aqmas-vet-operator.socket, the service's user only) and the
+	// service only takes them over.
+	OperatorSocket string `toml:"operator_socket" json:"operator_socket"`
+	// SocketGroup is the group of a socket the service creates itself (no socket activation:
+	// tests, a by-hand start). Ignored under socket activation.
 	SocketGroup string `toml:"socket_group" json:"socket_group"`
 	// SocketUsers and SocketUIDs are the peers (SO_PEERCRED) allowed on the socket, besides
 	// the service's own uid (the operator commands). Names are resolved at start.
@@ -150,8 +157,8 @@ func (c *Config) check() error {
 	if c.DB == "" {
 		c.DB = "/var/lib/aqmas-vet/vet.db"
 	}
-	if !filepath.IsAbs(c.Socket) || !filepath.IsAbs(c.DB) {
-		return errors.New("socket and db must be absolute paths")
+	if !filepath.IsAbs(c.Socket) || !filepath.IsAbs(c.DB) || (c.OperatorSocket != "" && !filepath.IsAbs(c.OperatorSocket)) {
+		return errors.New("socket, operator_socket and db must be absolute paths")
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = vetapi.DefaultRetentionDays
@@ -244,6 +251,14 @@ func (c *Config) check() error {
 		}
 	}
 	return nil
+}
+
+// clientSocket is the socket the operator commands use.
+func (c *Config) clientSocket() string {
+	if c.OperatorSocket != "" {
+		return c.OperatorSocket
+	}
+	return c.Socket
 }
 
 // stripURL removes userinfo, query and fragment from a URL, for logs and snapshots.

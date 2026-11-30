@@ -137,7 +137,7 @@ func (s *Service) handleChatGPTFinish(w http.ResponseWriter, r *http.Request) {
 	// From here the attempt is spent, whatever happens.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), chatgptFinishBound)
 	defer cancel()
-	res, err := a.complete(ctx, s.cfg.OpenAI, v.client, cb, s.now)
+	res, err := a.complete(ctx, s.cfg.OpenAI, v.client, cb, s.now, v.chatgpt)
 	if err != nil {
 		s.log.Warn("ChatGPT sign-in from the broker failed", "err", err)
 		writeErr(w, http.StatusConflict, "sign_in_failed", err.Error())
@@ -167,7 +167,7 @@ func (s *Service) handleChatGPTSignOut(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), chatgptFinishBound)
 	defer cancel()
-	had, err := signOutChatGPT(ctx, s.cfg.OpenAI, v.client, s.now())
+	had, err := signOutChatGPT(ctx, s.cfg.OpenAI, v.client, s.now(), v.chatgpt)
 	out := vetapi.ChatGPTResult{}
 	switch {
 	case !had && err == nil:
