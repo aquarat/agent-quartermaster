@@ -1,0 +1,177 @@
+// A command bound into the certificate (kind "exec", docs/EXEC.md §5): its approval card, the
+// summary and choice on the decision sheet, and the confirmation block drawn from the signed
+// text. Rendering only: what is signed is checked in canonical.ts and flows.ts.
+
+import { EXEC_ONCE, type ExecFacts } from "./canonical";
+import { h, type Child } from "./dom";
+import { MAX_STDIN, flagSentence, isHigh } from "./execspec";
+import { stdinBytes } from "./flows";
+import { duration, isPlainName, visibleText as vt } from "./format";
+import type { PendingItem } from "./types";
+
+/** One box per word, each value isolated; an empty word shows as ''. */
+export function commandWords(argv: readonly string[], small = false): HTMLElement {
+  return h(
+    "p",
+    { class: `exec-cmd${small ? " small" : ""}`, "aria-label": "Command, word by word" },
+    argv.map((w) => h("bdi", { class: `exec-word${w === "" ? " empty" : ""}` }, w === "" ? "''" : vt(w))),
+  );
+}
+
+/** What stdin shows: text when it is printable UTF-8 (newlines and tabs allowed), otherwise
+ * its size and digest. */
+export function stdinView(b64: string | null | undefined, sha: string): HTMLElement | null {
+  let bytes: Uint8Array;
+  try {
+    bytes = stdinBytes(b64 ?? "");
+  } catch {
+    return h("p", { class: "warn" }, "The stdin bytes are not readable: this page will not sign this.");
+  }
+  if (!bytes.length) return h("p", { class: "muted exec-stdin none" }, "Reads nothing on stdin.");
+  let text: string | null = null;
+  try {
+    const s = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (/^[\p{L}\p{M}\p{N}\p{P}\p{S} \n\t]*$/u.test(s)) text = s;
+  } catch {
+    text = null;
+  }
+  const head = h("p", { class: "exec-stdin-head" }, `Reads ${bytes.length} byte${bytes.length === 1 ? "" : "s"} on stdin`, bytes.length > MAX_STDIN ? " (over the limit)" : "", ", SHA-256 ", h("span", { class: "mono" }, vt(sha)), ":");
+  if (text === null) return h("div", { class: "exec-stdin binary" }, head, h("p", { class: "warn" }, "Binary data: it cannot be shown as text. Approve only if you know these exact bytes."));
+  return h("div", { class: "exec-stdin" }, head, h("pre", { class: "exec-stdin-text" }, vt(text)));
+}
+
+/** The risk flags in this page's own words, never colour alone. */
+export function flagLines(flags: readonly string[]): HTMLElement | null {
+  if (!flags.length) return null;
+  return h("ul", { class: "exec-flags" }, flags.map((f) => h("li", { class: `exec-flag ${f === "indirect" ? "note" : "warn"}` }, vt(flagSentence(f)))));
+}
+
+/** Template line on the card: which template matched, or why it did not decide. */
+function templateLine(p: PendingItem): HTMLElement | null {
+  const x = p.exec;
+  if (!x?.template) return null;
+  const name = x.template_name || x.template;
+  return h("p", { class: "exec-template" }, "Matches the command template ", h("bdi", { class: "mono" }, vt(name)), x.template_note ? [" — ", h("span", { class: "muted" }, vt(x.template_note))] : ".");
+}
+
+export interface ExecCardHooks {
+  approve(p: PendingItem): void;
+  deny(p: PendingItem): void;
+  agentSays(p: PendingItem): HTMLElement;
+  until(iso: string): HTMLElement;
+  since(iso: string): HTMLElement;
+  ref(id: string): string;
+  heading(p: PendingItem): Child;
+}
+
+/** A pending command: red when it is in the high tier. */
+export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
+  const x = p.exec;
+  const flags = x?.exec_flags ?? [];
+  const high = p.risk === "high" || x?.tier === "high" || isHigh(flags);
+  const odd = !isPlainName(p.requesting_host) || (x && (!isPlainName(x.login_user) || !isPlainName(x.target_host)));
+  return h(
+    "article",
+    { class: `card request exec${high ? " high" : ""}`, "data-id": p.id, "data-tier": high ? "high" : "ordinary", "aria-label": `Command request from ${vt(p.requesting_host)}` },
+    k.heading(p),
+    h("div", { class: "card-top" }, h("span", { class: "kind" }, "Command"), high ? h("span", { class: "risk" }, "High risk") : null, h("span", { class: "expires" }, "Expires in ", k.until(p.expires_at))),
+    h("h3", { class: "target" }, "On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))),
+    commandWords(x?.argv ?? []),
+    x?.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(x.cwd))) : null,
+    (x?.env ?? []).length ? h("ul", { class: "exec-env" }, (x?.env ?? []).map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
+    x ? stdinView(x.stdin, x.stdin_sha256) : null,
+    flagLines(flags),
+    high ? h("p", { class: "warn" }, "High risk: needs this tap every time. No template, window, batch or standing rule can approve it.") : null,
+    templateLine(p),
+    odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+    h("p", { class: "muted" }, "Output goes to ", h("bdi", { class: "host-name" }, vt(p.requesting_host)), `. ${EXEC_ONCE}`),
+    h(
+      "dl",
+      { class: "facts" },
+      h("dt", null, "From"),
+      h("dd", null, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
+      x ? [h("dt", null, "Address"), h("dd", null, h("bdi", null, vt(x.target_address)), ` · port ${x.target_port}`)] : null,
+      x ? [h("dt", null, "Principal"), h("dd", null, h("bdi", null, vt(x.principal)))] : null,
+      x ? [h("dt", null, "Key"), h("dd", null, h("span", { class: "mono" }, vt(x.key_fingerprint)))] : null,
+      p.similar_recent > 0 ? [h("dt", null, "Similar"), h("dd", null, p.similar_recent === 1 ? "this command once before (7 days)" : `this command ${p.similar_recent} times before (7 days)`)] : null,
+      h("dt", null, "Asked"),
+      h("dd", null, k.since(p.created_at)),
+      h("dt", null, "Ref"),
+      h("dd", null, h("span", { class: "mono" }, vt(k.ref(p.id)))),
+    ),
+    k.agentSays(p),
+    h(
+      "div",
+      { class: "actions" },
+      h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
+      h("button", { class: "btn approve", type: "button", disabled: !x, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
+    ),
+  );
+}
+
+/** The decision sheet's summary of a pending command. */
+export function execSummary(p: PendingItem): HTMLElement {
+  const x = p.exec;
+  return h(
+    "div",
+    { class: "summary" },
+    h("p", { class: "target" }, "On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))),
+    commandWords(x?.argv ?? []),
+    flagLines(x?.exec_flags ?? []),
+    h("p", null, "Command requested by ", h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
+  );
+}
+
+/** "Don't ask again for exactly this command": standing_seconds choices within the binding's
+ * limits (scoped facts), for the ordinary tier only. Empty when none can be offered. */
+export function standingChoices(p: PendingItem): number[] {
+  const f = p.scoped_facts;
+  const x = p.exec;
+  if (!f || !x || !f["offers_standing"] || isHigh(x.exec_flags ?? []) || x.tier === "high" || p.risk === "high") return [];
+  const cap = Number(f["max_standing_hours"] ?? 0) * 3600;
+  const out = [0, 3600, 4 * 3600, 8 * 3600].filter((s) => s <= cap);
+  const def = Number(f["standing_default"] ?? 0);
+  if (def > 0 && def <= cap && !out.includes(def)) out.push(def);
+  return out.sort((a, b) => a - b);
+}
+
+/** The sheet's choice for a pending command: approve (the certificate lives one minute), and
+ * for the ordinary tier whether to stop asking for exactly this command. */
+export function execChoice(p: PendingItem, onContinue: () => void): { title: HTMLElement; body: Child[]; go: HTMLButtonElement; read(): { standing_seconds: number } } {
+  const choices = standingChoices(p);
+  const set = choices.length > 1
+    ? h(
+        "fieldset",
+        { class: "chips" },
+        h("legend", null, "Don't ask again for exactly this command (", h("bdi", null, vt(p.requesting_host)), ", same address)"),
+        choices.map((s) => h("label", { class: "chip" }, h("input", { type: "radio", name: "standing", value: String(s), checked: s === 0 }), h("span", null, s === 0 ? "No" : `for ${duration(s)}`))),
+      )
+    : null;
+  const go = h("button", { class: "btn approve", type: "button", "data-autofocus": "" }, "Continue");
+  go.addEventListener("click", onContinue);
+  const high = p.risk === "high" || p.exec?.tier === "high" || isHigh(p.exec?.exec_flags ?? []);
+  return {
+    title: h("h2", { id: "sheet-title" }, high ? "Approve a high-risk command" : "Approve this command"),
+    body: [
+      execSummary(p),
+      p.exec ? stdinView(p.exec.stdin, p.exec.stdin_sha256) : null,
+      h("p", { class: "muted" }, EXEC_ONCE),
+      set,
+      high ? h("p", { class: "warn" }, "High risk: there is no “don't ask again” for it.") : null,
+    ],
+    go,
+    read: () => ({ standing_seconds: Number(set?.querySelector<HTMLInputElement>("input:checked")?.value ?? 0) }),
+  };
+}
+
+/** The confirmation's command block, drawn from the SIGNED text only. */
+export function execConfirmBlock(f: ExecFacts, stdinB64: string | undefined): HTMLElement {
+  return h(
+    "div",
+    { class: `exec-block${f.high ? " high" : ""}`, role: "group", "aria-label": "The command" },
+    commandWords(f.argv),
+    f.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(f.cwd))) : null,
+    f.env.length ? h("ul", { class: "exec-env" }, f.env.map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
+    f.object === "request" ? stdinView(stdinB64 ?? "", f.stdinSHA256) : null,
+  );
+}

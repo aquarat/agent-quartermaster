@@ -89,9 +89,36 @@ Kinds:
 | `signer` | a private key that never leaves aqmas | `aqmas sign` |
 | `ssh-key` | an SSH key pair; `aqmas ls` shows its public `authorized_keys` line | `aqmas ssh-agent` (the key stays in aqmas); `aqmas ssh-key` only where the owner allows hand-out |
 | `cloudflare-proxy`, `cloudflare-mint` | Cloudflare API access by scope | `aqmas cf ...` |
-| SSH target | a machine this host may log in to | `aqmas ssh`, `aqmas mosh`, `aqmas cert` |
+| SSH target | a machine this host may log in to | `aqmas exec`, `aqmas ssh`, `aqmas mosh`, `aqmas cert` |
 
 ## Commands
+
+### Run one command on another machine (preferred)
+
+```sh
+aqmas exec alice@web-1 --why "check why nginx fails to reload" -- systemctl status --no-pager nginx.service
+aqmas exec web-1 --user deploy --cwd /srv/app --why "show the deployed commit" -- git log -1 --oneline
+aqmas exec web-1 --why "install the backup schedule" --stdin backup.cron -- crontab -
+aqmas exec web-1 --check -- journalctl -u nginx.service --since=-2h     # what would be asked
+```
+
+`aqmas exec` asks for exactly one command: the owner's card shows the words, and the
+certificate can run nothing else, lives one minute and is used once. On the target, its own
+aqmas runs the words directly, **without a shell**: no pipes, redirections, globs or
+`$VARIABLES`. If you really need a shell, ask for `-- sh -c '...'`; the owner sees that as
+high risk. stdin is empty unless you pass `--stdin FILE` (or `-`, up to 64 KiB), which the
+owner sees on the card; never put a secret in it or in `--env`. The exit status is the
+command's; 127 means the program is not on the target, 126 that the target's aqmas refused or
+could not run it (the message says which).
+
+Routine commands can need no tap: the owner may define **command templates** (for example
+`systemctl status --no-pager {unit}`). `aqmas targets` shows them when listing is on; ask in
+exactly that form (`--lines=50`, not `--lines 50`) and the command runs at once. Commands as
+root, on high-risk targets, or that involve a shell, an interpreter, an editor or pager,
+`sudo`, or a program that runs another one (`env`, `nice`, `xargs`, `git`, `docker`, `find
+-exec`, ...) as the command or as a command it runs, or that set environment variables, always wait for the owner, and
+so do commands that write stdin somewhere (`tee`, `crontab -`). A target without the exec
+helper refuses `aqmas exec`; use `aqmas ssh` there.
 
 ### SSH to another machine
 
@@ -336,10 +363,11 @@ or, for any client that reads an `mcpServers` map:
 ```
 
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
-`aqmas_list_targets`, `aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_ssh_exec`,
+`aqmas_list_targets`, `aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_exec` (one
+command on an SSH target, as `aqmas exec` above; MCP clients get no login certificates),
 `aqmas_store_env` (an `aqmas set import` of a file, as above).
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
-`aqmas_ssh_exec`, `aqmas_store_env`) **block until the owner decides** or
+`aqmas_exec`, `aqmas_store_env`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

@@ -57,12 +57,14 @@ const (
 	pkSign        = "sign"
 	pkSSHKey      = "ssh-key"
 	pkSSHHandout  = "ssh-handout"
+	pkExec        = "exec" // a command-bound exec request (docs/EXEC.md)
 )
 
 var pendingWords = map[string]string{
 	pkSSH: "SSH access", pkCloudflare: "Cloudflare access", pkBastion: "bastion logs (inspect)", pkBastionRoot: "ROOT on the bastion",
 	pkSetup: "a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store env values",
 	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
+	pkExec: "to run a command",
 }
 
 func kindWords(k string) string {

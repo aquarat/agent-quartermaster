@@ -1,0 +1,162 @@
+// Commands in happy-dom against the mock: the card shows the command word by word, stdin and
+// the risk in words; the high tier is red, has no don't-ask-again and is never batch-selectable;
+// the confirmation comes from the signed text; the template editor builds the signed plan.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { createApi } from "../src/api";
+import { startMock } from "../mock/server";
+import type { Catalogue } from "../src/catalogue";
+import type { ActionChoice, ActionTarget } from "../src/flows";
+import { fakeAuth, jarFetch } from "./helpers";
+
+const win = new Window({ url: "http://localhost/" });
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+const GLOBALS = ["window", "document", "location", "CSS", "HTMLElement", "HTMLDialogElement", "Node"];
+
+async function until(cond: () => boolean, ms = 5000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("commands in a DOM", () => {
+  const m = startMock({ port: 0, distDir: null, seed: false, exec: true });
+  m.store.exec.seed();
+  const f = jarFetch();
+  const api = createApi({ base: m.url, fetch: f });
+  const auth = fakeAuth(m.url);
+  let root: HTMLElement;
+  let doc: Document;
+  const ORD = "01MOCKEXEC0ORDINARY000001", STDIN = "01MOCKEXEC0STDIN000000002", HIGH = "01MOCKEXEC0HIGH000000003";
+  const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+  const bodies = (suffix: string) => f.log.filter((x) => x.url.endsWith(suffix)).map((x) => x.body as Record<string, unknown>);
+
+  beforeAll(async () => {
+    for (const k of GLOBALS) {
+      saved[k] = G[k];
+      G[k] = k === "window" ? win : (win as unknown as Record<string, unknown>)[k];
+    }
+    if (!(G["CSS"] as { escape?: unknown } | undefined)?.escape) G["CSS"] = { escape: (s: string) => s.replace(/[^A-Za-z0-9_-]/g, (c) => "\\" + c) };
+    doc = win.document as unknown as Document;
+    win.happyDOM.setURL(m.url + "/");
+    doc.body.innerHTML = '<div id="app"></div>'; // test fixture only
+    root = doc.getElementById("app")!;
+    const { App } = await import("../src/app");
+    new App(root, api, auth).start();
+    await until(() => !!root.querySelector("button.primary") && f.log.some((x) => x.url.endsWith("/api/ui/login/begin")));
+    await new Promise((r) => setTimeout(r, 50));
+    root.querySelector<HTMLButtonElement>("button.primary")!.click();
+    await until(() => !!root.querySelector(`[data-id="${ORD}"]`));
+  });
+
+  afterAll(async () => {
+    await win.happyDOM.abort();
+    win.close();
+    m.stop();
+    for (const k of GLOBALS) G[k] = saved[k];
+  });
+
+  test("the card shows the command word by word, the target, user and what happens to output", () => {
+    const c = card(ORD);
+    expect(c.classList.contains("exec")).toBe(true);
+    expect(c.classList.contains("high")).toBe(false);
+    expect([...c.querySelectorAll(".exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
+    expect(c.querySelector(".target")!.textContent).toBe("On web-1 as alice");
+    expect(c.textContent).toContain("Output goes to build-1.");
+    expect(c.textContent).toContain("Reads nothing on stdin.");
+  });
+
+  test("stdin is shown as text with its size and digest", () => {
+    const c = card(STDIN);
+    expect(c.querySelector(".exec-stdin-text")!.textContent).toBe("17 3 * * * /usr/local/bin/backup --quiet\n");
+    expect(c.querySelector(".exec-stdin-head")!.textContent).toContain("Reads 41 bytes on stdin");
+  });
+
+  test("the high tier is red and says why in words", () => {
+    const c = card(HIGH);
+    expect(c.classList.contains("high")).toBe(true);
+    expect(c.querySelector(".risk")!.textContent).toBe("High risk");
+    expect([...c.querySelectorAll(".exec-flag")].map((x) => x.textContent)).toEqual(["High-risk target.", "Uses sudo or another privilege tool."]);
+    expect(c.textContent).toContain("needs this tap every time");
+    expect(c.querySelector("button.approve")!.textContent).toBe("Approve high-risk command…");
+  });
+
+  test("only ordinary commands without stdin are offered to the batch panel", async () => {
+    const { multiPanel } = await import("../src/approvals");
+    const items = (await api.state()).pending!.filter((p) => p.kind === "exec");
+    const panel = multiPanel(api, auth, {} as never, { id: () => "" } as never, items, () => {});
+    const labels = [...panel.querySelectorAll("label")].map((l) => l.textContent ?? "").filter((t) => t.includes("Ref"));
+    expect(labels.length).toBe(1);
+    expect(labels[0]).toContain("systemctl status");
+  });
+
+  test("approve with don't-ask-again: the confirmation is drawn from the signed text", async () => {
+    card(ORD).querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = doc.querySelector("dialog")!;
+    await until(() => !!dlg.querySelector('input[name="standing"]'));
+    const radios = [...dlg.querySelectorAll<HTMLInputElement>('input[name="standing"]')];
+    expect(radios.map((r) => Number(r.value))).toEqual([0, 3600, 14400, 28800]);
+    radios[1]!.checked = true;
+    button(dlg, "Continue").click();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    expect(bodies(`/requests/${ORD}/challenge`).at(-1)).toEqual({ action: "approve", ttl_seconds: 60, standing_seconds: 3600 });
+    expect([...dlg.querySelectorAll(".exec-block .exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
+    expect(dlg.textContent).toContain("Don't ask again for exactly this command");
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => !!dlg.querySelector("h2.ok"));
+    expect(dlg.textContent).toContain("valid for one minute");
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "exec", standing_seconds: 3600, ttl_seconds: 60 });
+    dlg.close();
+  });
+
+  test("the high tier offers no don't-ask-again", async () => {
+    await until(() => !!card(HIGH));
+    card(HIGH).querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = doc.querySelector("dialog")!;
+    await until(() => !!button(dlg, "Continue"));
+    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
+    expect(dlg.textContent).toContain("there is no “don't ask again” for it");
+    dlg.close();
+  });
+
+  test("the template editor proposes exactly the plan the broker expects", async () => {
+    const { execTemplatesForm } = await import("../src/execTemplates");
+    const fleet = m.store.exec.fleetService();
+    const cat: Catalogue = { owner_id: "f".repeat(32), organisations: [{ id: "a".repeat(32), slug: "personal", title: "Personal", revision: 4, services: [fleet as never], hosts: [], auto_access: [], policy: {} as never, rules: [] }] };
+    const signed: Array<[ActionTarget, ActionChoice]> = [];
+    const form = execTemplatesForm(cat, cat.organisations[0]!, [{ org_id: "a".repeat(32), revision: 2, templates: [], uses_24h: {} }], (t, c) => signed.push([t, c]));
+    doc.body.append(form);
+    expect(form.querySelector("summary")!.textContent).toBe("Command templates (0)");
+    button(form, "Add template…").click();
+    const set = (name: string, v: string) => {
+      const el = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
+      el.value = v;
+    };
+    set("tpl-name", "unit-status");
+    set("tpl-users", "alice");
+    set("tpl-argv", "systemctl\nstatus\n{unit}");
+    form.querySelector<HTMLInputElement>(`input[name="tpl-target"][value="${fleet.sets[0]!.id}"]`)!.checked = true;
+    form.querySelector<HTMLInputElement>('input[name="tpl-approval"][value="auto"]')!.checked = true;
+    // Without the parameter the editor refuses, in the broker's words.
+    button(form, "Review the change…").click();
+    expect(form.querySelector(".error")!.textContent).toContain("no parameter");
+    button(form, "Add parameter").click();
+    set("param-name", "unit");
+    set("param-values", "nginx.service\npostgresql.service");
+    button(form, "Review the change…").click();
+    expect(signed.length).toBe(1);
+    const [target, choice] = signed[0]!;
+    expect(target.object).toBe("exec_templates");
+    expect(choice).toEqual({ action: "replace" });
+    const plan = JSON.parse(target.facts.plan!);
+    expect(plan.organisation).toEqual({ id: "a".repeat(32), slug: "personal", title: "Personal", revision: 2 });
+    expect(plan.result_revision).toBe(3);
+    expect(plan.new_templates[0]).toMatchObject({ name: "unit-status", users: ["alice"], argv: ["systemctl", "status", "{unit}"], approval: "auto", max_per_hour: 60, targets: [fleet.sets[0]!.id] });
+    expect(Object.keys(plan.new_templates[0].params[0])).toEqual(["name", "type", "values"]);
+    form.remove();
+  });
+});

@@ -108,6 +108,7 @@ type AccessRequest struct {
 	Indefinite bool               `json:"indefinite,omitempty"`
 	Kind       string             `json:"kind"`
 	SSH        *SSHRequest        `json:"ssh,omitempty"`
+	Exec       *ExecRequest       `json:"exec,omitempty"`       // kind "exec" (exec.go)
 	Cloudflare *CloudflareRequest `json:"cloudflare,omitempty"` // kind "cloudflare" (milestone 2)
 	Reason     string             `json:"reason"`               // untrusted, display only, max 500 chars
 	TTLSeconds int                `json:"ttl_seconds"`
@@ -133,12 +134,13 @@ type SSHGrant struct {
 }
 
 type Grant struct {
-	Indefinite bool      `json:"indefinite,omitempty"`
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	NotBefore  time.Time `json:"not_before"`
-	NotAfter   time.Time `json:"not_after"`
-	SSH        *SSHGrant `json:"ssh,omitempty"`
+	Indefinite bool       `json:"indefinite,omitempty"`
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	NotBefore  time.Time  `json:"not_before"`
+	NotAfter   time.Time  `json:"not_after"`
+	SSH        *SSHGrant  `json:"ssh,omitempty"`
+	Exec       *ExecGrant `json:"exec,omitempty"` // kind "exec"
 	// Cloudflare is set for kind "cloudflare" (milestone 2).
 	Cloudflare *CloudflareGrant `json:"cloudflare,omitempty"`
 }
@@ -149,7 +151,9 @@ type RequestStatus struct {
 	Status       string     `json:"status"`
 	DecidedAt    *time.Time `json:"decided_at,omitempty"`
 	DecisionNote string     `json:"decision_note,omitempty"`
-	Grant        *Grant     `json:"grant,omitempty"`
+	// DecidedBy (kind "exec"): owner, template:<name>, standing.
+	DecidedBy string `json:"decided_by,omitempty"`
+	Grant     *Grant `json:"grant,omitempty"`
 }
 
 type GrantSummary struct {
@@ -219,6 +223,7 @@ type PendingItem struct {
 	Requester         Requester          `json:"requester"`
 	Reason            string             `json:"reason"`
 	SSH               *PendingSSH        `json:"ssh,omitempty"`
+	Exec              *PendingExec       `json:"exec,omitempty"` // kind "exec"
 	TTLRequested      int                `json:"ttl_requested"`
 	TTLMax            int                `json:"ttl_max"`
 	Risk              string             `json:"risk"` // normal, high

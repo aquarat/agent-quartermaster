@@ -91,7 +91,10 @@ type vetExec struct {
 	Reason      string
 	Requester   json.RawMessage
 	Status      string
-	CreatedAt   time.Time
+	// DecidedBy is how an approved exec request was decided ("owner", "standing",
+	// "template:NAME"; "" while pending), for facts.decision_path.
+	DecidedBy string
+	CreatedAt time.Time
 }
 
 func newVetFeed(s *Server, socket string) *vetFeed {
@@ -372,7 +375,7 @@ func (v *vetFeed) catchUp(ctx context.Context) {
 		}, args...)
 	}
 	same := func(k string) string {
-		if slices.Contains([]string{vetapi.KindSSH, vetapi.KindCloudflare, vetapi.KindBastion}, k) {
+		if slices.Contains([]string{vetapi.KindSSH, vetapi.KindCloudflare, vetapi.KindBastion, vetapi.KindExec}, k) {
 			return k
 		}
 		return ""
@@ -673,6 +676,13 @@ func (v *vetFeed) buildExec(ctx context.Context, e vetEvent, p *vetParts) error 
 	p.facts["login_is_root"] = x.LoginUser == "root"
 	p.facts["ttl_seconds"] = x.TTLSeconds
 	p.facts["decision_path"] = vetapi.PathOwner
+	switch {
+	case x.DecidedBy == "standing":
+		p.facts["decision_path"] = vetapi.ByStandingRule
+	case strings.HasPrefix(x.DecidedBy, "template:"):
+		// An auto command template: an owner-signed policy that approves without a card.
+		p.facts["decision_path"] = vetapi.ByPolicyAuto
+	}
 	p.facts["grant"] = fmt.Sprintf("run the command in action.command once as %s on %s; its output returns to the requesting host", x.LoginUser, x.Target)
 	p.action = map[string]any{"command": p.text("command", x.Command, 4096), "bound": true}
 	if len(x.Parsed) > 0 && json.Valid(x.Parsed) {
@@ -1115,6 +1125,9 @@ func (v *vetFeed) decidedBy(ctx context.Context, o store.VetObject, st vetStatus
 	case st.standing != "":
 		return vetapi.ByStandingRule
 	case strings.HasPrefix(st.note, "auto-approved"):
+		return vetapi.ByPolicyAuto
+	case o.Kind == vetapi.KindExec && strings.HasPrefix(st.note, "approved by template:"):
+		// An auto command template (exec.go): an owner-signed policy, no card.
 		return vetapi.ByPolicyAuto
 	}
 	if o.Kind == vetapi.KindSSH || o.Kind == vetapi.KindCloudflare || o.Kind == vetapi.KindExec {

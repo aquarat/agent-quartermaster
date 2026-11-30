@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -109,15 +108,17 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpWithSSHKey},
-		{Name: "aqmas_ssh_exec", Description: "Run one command on an SSH target with a short-lived certificate (like `aqmas ssh USER@HOST --why ... -- COMMAND`). The command line is run by the remote login shell. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). A cached certificate that is still valid is reused without asking; otherwise this" + strings.ToLower(blocks[:2]) + blocks[2:],
+		{Name: "aqmas_exec", Description: "Run exactly one command on an SSH target, once (like `aqmas exec USER@HOST --why ... -- COMMAND ARGS...`). The owner approves the command itself, or a command template the owner made approves it without a tap; the certificate can run nothing else and lives one minute, and the target's own aqmas runs the words directly, without a shell (so no pipes, globs or $VARIABLES: ask for [\"sh\",\"-c\",\"...\"] if you need a shell, which the owner sees as high risk). The target must have the exec helper (aqmas_list_targets shows exec: true and any templates; use a template's exact form to avoid a tap). Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). Exit 127: the program is not on the target; 126: the target's aqmas refused." + blocks,
 			InputSchema: schema([]string{"target", "why", "command"}, map[string]any{
 				"target":                   prop("string", "[USER@]HOST: a target name from aqmas_list_targets and one of its allowed users."),
 				"why":                      propWhy,
-				"command":                  prop("string", "The remote command line."),
-				"ttl_seconds":              prop("integer", "Certificate lifetime to ask for (default 1800)."),
+				"command":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The command and its arguments, word by word, for example [\"systemctl\",\"status\",\"--no-pager\",\"nginx.service\"]."},
+				"cwd":                      prop("string", "Absolute directory on the target to run in (default: the login user's home)."),
+				"env":                      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "NAME=value pairs to set; values are shown to the owner and logged, never secrets."},
+				"stdin":                    prop("string", "Text the command reads on stdin (at most 64 KiB; the owner sees it). Without it the command reads nothing."),
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
-			}), call: mcpSSH},
+			}), call: mcpExec},
 	}
 }
 
@@ -533,7 +534,7 @@ func mcpList(targets bool) func(context.Context, *Env, json.RawMessage) (string,
 			return DiscoveryOff, nil
 		}
 		if targets {
-			return resultJSON(map[string]any{"discovery": true, "targets": cat.Targets, "note": "Use a target's name and one of its users: aqmas_ssh_exec, or aqmas ssh USER@NAME --why \"...\"."})
+			return resultJSON(map[string]any{"discovery": true, "targets": cat.Targets, "note": "Use a target's name and one of its users with aqmas_exec (targets with exec: true); its exec_templates are commands the owner approves without a tap when asked in exactly that form."})
 		}
 		return resultJSON(map[string]any{"discovery": true, "credentials": cat.Credentials, "note": "Names only; values are never listed. Only organisations whose owner turned listing on appear."})
 	}
@@ -670,52 +671,4 @@ func mcpStoreEnv(ctx context.Context, e *Env, raw json.RawMessage) (string, erro
 	}
 	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
-}
-
-func mcpSSH(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
-	var a struct {
-		Target, Why, Command string
-		TTL                  int `json:"ttl_seconds"`
-		Timeout              int `json:"timeout_seconds"`
-		Approval             int `json:"approval_timeout_seconds"`
-	}
-	if err := mcpArgs(raw, &a); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(a.Command) == "" || strings.TrimSpace(a.Why) == "" {
-		return "", &UsageError{Msg: "target, why and command are required"}
-	}
-	t, err := ParseTarget(a.Target, e.User)
-	if err != nil {
-		return "", err
-	}
-	var p *Prepared
-	err = approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) (err error) {
-		p, err = e.EnsureSSHCert(actx, SSHOptions{Target: t, TTL: time.Duration(max(a.TTL, 0)) * time.Second, Why: a.Why})
-		return err
-	})
-	if err != nil {
-		if NotATarget(err) {
-			return "", fmt.Errorf("%w (not an SSH target this host may use; the bastion itself is reached with the CLI: aqmas ssh BASTION --why ... -- INSPECT-COMMAND)", err)
-		}
-		return "", err
-	}
-	argv, err := BuildSSHArgv(p, []string{a.Command})
-	if err != nil {
-		return "", err
-	}
-	// Never a prompt: there is nobody at this server's terminal.
-	argv = append([]string{argv[0], "-o", "BatchMode=yes"}, argv[1:]...)
-	exe, err := exec.LookPath(argv[0])
-	if err != nil {
-		return "", err
-	}
-	res, err := runCaptured(ctx, seconds(a.Timeout, 300, 3600), exe, argv, os.Environ(), "")
-	if err != nil {
-		return "", err
-	}
-	if res.ExitCode == 255 {
-		res.Note = "Exit code 255 is ssh's own: the connection or login failed (see stderr)."
-	}
-	return resultJSON(res)
 }

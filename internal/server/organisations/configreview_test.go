@@ -180,6 +180,48 @@ func TestDiffSourceAddress(t *testing.T) {
 	}
 }
 
+// The exec keys (ws/exec-kind) are omitempty too: unset, they leave the pin as it
+// was; set, the review names them by TOML key (exec_helper_user_owned only when
+// true), the change rebuilds the loaded fingerprint, and unsetting them shows
+// the keys going unset.
+func TestDiffExecKeys(t *testing.T) {
+	old := publicOf(t, reviewCfg())
+	if pin, _ := old.Fingerprint(); pin != diff(t, old, publicOf(t, reviewCfg()), true).Config {
+		t.Fatal("unset exec keys moved the pin")
+	}
+	cfg := reviewCfg()
+	cfg.Targets[0].ExecHelper = ".local/bin/aqmas"
+	cfg.Targets[0].ExecHelperUserOwned = true
+	cfg.Targets[2].ExecHelper = "/usr/local/bin/aqmas"
+	cfg.Targets[2].ExecCAFile = "/etc/ssh/aqmas_user_ca.pub"
+	withExec := publicOf(t, cfg)
+	r := diff(t, old, withExec, true)
+	got := map[string][]string{}
+	for _, c := range r.Targets {
+		for _, f := range c.Fields {
+			got[c.Name] = append(got[c.Name], f.Key+":"+f.Old+">"+f.New)
+		}
+	}
+	if !slices.Equal(got["a"], []string{`exec_helper:>".local/bin/aqmas"`, "exec_helper_user_owned:>true"}) ||
+		!slices.Equal(got["c"], []string{`exec_helper:>"/usr/local/bin/aqmas"`, `exec_ca_file:>"/etc/ssh/aqmas_user_ca.pub"`}) || len(got) != 2 {
+		t.Fatalf("fields %v", got)
+	}
+	if !r.Complete || !slices.Equal(r.Held.Targets, []string{"a", "c"}) {
+		t.Fatalf("held %+v complete %t", r.Held, r.Complete)
+	}
+	r = diff(t, withExec, publicOf(t, reviewCfg()), true)
+	if pin, _ := old.Fingerprint(); len(r.Targets) != 2 || !r.Complete || r.Config != pin {
+		t.Fatalf("back: %+v", r)
+	}
+	for _, c := range r.Targets {
+		for _, f := range c.Fields {
+			if f.New != "" {
+				t.Fatalf("%s: %s should go unset: %+v", c.Name, f.Key, f)
+			}
+		}
+	}
+}
+
 // A changed [ttl] holds no target: the broker keeps the pinned [ttl]; every
 // set is revised by the re-pin.
 func TestDiffTTL(t *testing.T) {

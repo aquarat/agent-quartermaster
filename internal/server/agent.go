@@ -359,10 +359,10 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.writeErr(w, r, err)
 		return
 	}
-	if in.Kind != api.KindCloudflare && (in.Kind != api.KindSSH || in.SSH == nil || in.Cloudflare != nil) {
+	if in.Kind != api.KindCloudflare && in.Kind != api.KindExec && (in.Kind != api.KindSSH || in.SSH == nil || in.Cloudflare != nil || in.Exec != nil) {
 		// Kind "bastion" has its own endpoint and never enters this path, where standing
 		// rules and policy auto-approval live.
-		s.writeErr(w, r, errBad(`kind must be "ssh" with an ssh object, or "cloudflare" with a cloudflare object`))
+		s.writeErr(w, r, errBad(`kind must be "ssh" with an ssh object, "exec" with an exec object, or "cloudflare" with a cloudflare object`))
 		return
 	}
 	if len(in.Reason) > MaxReasonLen || !utf8.ValidString(in.Reason) || hasControl(in.Reason, true) {
@@ -374,7 +374,15 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		return
 	}
 	if in.Kind == api.KindCloudflare {
+		if in.Exec != nil {
+			s.writeErr(w, r, errBad("a cloudflare request takes no exec object"))
+			return
+		}
 		s.handleCreateCloudflare(w, r, h, &in)
+		return
+	}
+	if in.Kind == api.KindExec {
+		s.handleCreateExec(w, r, h, &in)
 		return
 	}
 	if in.Indefinite {
@@ -574,6 +582,10 @@ func (s *Server) handleRequestStatus(w http.ResponseWriter, r *http.Request, h *
 		req, err := q.PersonalStatus(ctx, id, h.ID, s.now())
 		if err != nil {
 			return mapNotFound(err)
+		}
+		if req.Kind == api.KindExec {
+			out, err = s.execStatus(ctx, q, req, peerIP(r))
+			return err
 		}
 		out, err = s.requestStatus(ctx, q, req)
 		return err

@@ -57,7 +57,7 @@ trap cleanup EXIT
 trap 'echo "interop: failed at line $LINENO; logs in $T (KEEP=1 keeps them)" >&2; KEEP=1' ERR
 
 free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
-PA=$(free_port) PW=$(free_port) PS=$(free_port)
+PA=$(free_port) PW=$(free_port) PS=$(free_port) PS2=$(free_port)
 PF=$(free_port) PG=$(free_port)
 ME=$(id -un)
 ORIGIN=https://aqmas.interop.test
@@ -66,7 +66,7 @@ chmod 700 "$T"/data "$T"/client/config "$T"/client/cache
 
 # --- test sshd: host key, principals file (CA key is added once aqmasd made it) ---
 ssh-keygen -q -t ed25519 -N '' -C interop-host -f "$T/sshd/hostkey"
-echo "$ME@testhost" >"$T/sshd/principals/$ME"
+printf '%s\n' "$ME@testhost" "$ME@vm-missing" >"$T/sshd/principals/$ME"
 
 cat >"$T/config.toml" <<EOF
 listen_agent    = "127.0.0.1:$PA"
@@ -96,6 +96,28 @@ address  = "127.0.0.1"
 port     = $PS
 users    = ["$ME"]
 host_key = "$(cut -d' ' -f1-2 "$T/sshd/hostkey.pub")"
+# exec (test/interop/exec.sh): this tree's CLI is the target's exec helper
+exec_helper    = "$AQMAS"
+exec_ca_file   = "$T/sshd/ca.pub"
+exec_state_dir = "$T/exec-state"
+exec_helper_user_owned = true   # the test runs unprivileged: the helper is this user's file
+
+# exec is refused for a target without a helper ...
+[[targets]]
+name     = "vm-plain"
+address  = "127.0.0.1"
+port     = $PS2
+users    = ["$ME"]
+host_key = "$(cut -d' ' -f1-2 "$T/sshd/hostkey.pub")"
+
+# ... and fails on one whose helper is not installed where the configuration says
+[[targets]]
+name        = "vm-missing"
+address     = "127.0.0.1"
+port        = $PS2
+users       = ["$ME"]
+host_key    = "$(cut -d' ' -f1-2 "$T/sshd/hostkey.pub")"
+exec_helper = "$T/not-installed/aqmas"
 EOF
 
 # --- LLM vetting service (shadow votes) with fake providers, before the broker that feeds it ---
@@ -117,6 +139,7 @@ PIN=$("$AQMASD" -config "$T/config.toml" tls-fingerprint)
 
 cat >"$T/sshd/sshd_config" <<EOF
 Port $PS
+Port $PS2
 ListenAddress 127.0.0.1
 HostKey $T/sshd/hostkey
 PidFile $T/sshd/sshd.pid
@@ -286,7 +309,7 @@ ok 'old CLI verified the release (bastion with one source, then two) against Git
 }
 
 # --- ssh: first request, approved for 10 min ---
-"$AQMAS" ssh 127.0.0.1 --ttl 15m --why "interop first login" -- echo ok </dev/null >"$T/ssh1.out" 2>"$T/ssh1.err" &
+"$AQMAS" ssh "127.0.0.1:$PS" --ttl 15m --why "interop first login" -- echo ok </dev/null >"$T/ssh1.out" 2>"$T/ssh1.err" &
 SPID=$!
 RID=$(owner wait ssh interop-host 20)
 owner approve "$RID" 600 >/dev/null 2>"$T/owner-ssh1.err"
@@ -441,6 +464,7 @@ source "$ROOT/test/interop/vault.sh"
 source "$ROOT/test/interop/agentiface.sh"
 source "$ROOT/test/interop/sshkeys.sh"
 source "$ROOT/test/interop/proposals.sh"
+source "$ROOT/test/interop/exec.sh"
 source "$ROOT/test/interop/envsets.sh"
 env_scenario
 vet_check

@@ -140,6 +140,16 @@ func TestTargetSourceAddress(t *testing.T) {
 	if _, err := Parse([]byte(forgejo(`source_address = "no"`))); err == nil {
 		t.Fatal("non-boolean source_address accepted")
 	}
+	// Exec certificates are always bound: an unbound target cannot offer exec.
+	db1 := func(extra string) string {
+		return strings.Replace(example, `users = ["alice"]`, "users = [\"alice\"]\n"+extra, 1)
+	}
+	if db, _ := mustParse(t, db1(`exec_helper = "/usr/local/bin/aqmas"`)).Target("db-1"); !func() bool { _, ok := db.Exec(); return ok }() {
+		t.Fatal("bound target with exec_helper offers no exec")
+	}
+	if _, err := Parse([]byte(db1("source_address = false\nexec_helper = \"/usr/local/bin/aqmas\""))); err == nil || !strings.Contains(err.Error(), "source_address = false") {
+		t.Fatalf("exec_helper on an unbound target accepted: %v", err)
+	}
 	// The bastion is not a target and has no such key: its certificates are always bound.
 	bastion := "\n[bastion]\nname = \"bastion\"\naddress = \"192.0.2.60\"\nadmin_user = \"alice\"\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGilJAtWZP1K8q90h5+KBdPRC0+wBFVVtHkOZQLmI9jB\"\n"
 	mustParse(t, example+bastion)

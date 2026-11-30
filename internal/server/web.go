@@ -15,6 +15,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/aaguid"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfaccess"
@@ -51,6 +52,9 @@ func (s *Server) WebHandler() http.Handler {
 		api.Handle("POST "+base+"challenge", s.requireSession(s.challengeHandler(object)))
 		api.Handle("POST "+base+"decide", s.requireSession(s.decideHandler(object)))
 	}
+	api.Handle("GET /api/ui/exec-templates", s.requireSession(s.handleExecTemplates))
+	api.Handle("POST /api/ui/catalogue/"+canon.ObjectExecTemplates+"/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectExecTemplates)))
+	api.Handle("POST /api/ui/catalogue/"+canon.ObjectExecTemplates+"/{id}/decide", s.requireSession(s.decideHandler(canon.ObjectExecTemplates)))
 	api.Handle("GET /api/ui/requests/{id}", s.requireSession(s.handleRequestItem))
 	api.Handle("GET /api/ui/enrollments/{id}", s.requireSession(s.handleEnrollmentItem))
 	for _, o := range []struct{ path, object, verb string }{
@@ -706,6 +710,9 @@ func (s *Server) requestItem(ctx context.Context, rq *store.Request) (*api.Pendi
 		return nil, err
 	}
 	maxHours := s.cfg.TTL.ForHost(h.Class).MaxStandingHours
+	if rq.Kind == api.KindExec {
+		return s.execItem(ctx, rq, a, maxHours)
+	}
 	if rq.Kind == api.KindCloudflare {
 		it, err := s.cfRequestItem(ctx, rq)
 		if err == nil {
@@ -847,6 +854,17 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 		if a.Kind == api.KindCloudflare {
 			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, ttl %ds, standing %dh", a.Action, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost, a.TTLSeconds, a.StandingHours)
 		}
+		if a.Kind == api.KindExec {
+			argv, _ := execspec.DecodeList(a.Argv)
+			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s: %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, execShort(argv))
+			if a.StandingSeconds > 0 {
+				text += fmt.Sprintf(" (don't ask again for %ds)", a.StandingSeconds)
+			}
+		}
+	case canon.ObjectExecTemplates:
+		var c api.ExecTemplatesChange
+		_ = json.Unmarshal([]byte(a.Plan), &c)
+		text = fmt.Sprintf("aqmas: %s: command templates replaced (revision %d, %d templates)", c.Org.Slug, c.ResultRevision, len(c.New))
 	case canon.ObjectEnrollment:
 		text = fmt.Sprintf("aqmas: %s enrollment of %s (%s, replaces existing: %t)", a.Action, a.RequestingHost, a.Class, a.Replaces)
 	case canon.ObjectHost:
@@ -908,6 +926,8 @@ func (s *Server) challengeHandler(object string) func(http.ResponseWriter, *http
 		var err error
 		if canon.CatalogueActions[object] != nil {
 			a, err = s.catalogueChallenge(ctx, sess, object, id, in)
+		} else if object == canon.ObjectExecTemplates {
+			a, err = s.execTemplatesChallenge(ctx, sess, id, in)
 		} else {
 			a, err = s.buildAction(ctx, object, id, in)
 		}
@@ -1026,6 +1046,17 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 				return
 			}
 			s.reconcileHolds(ctx) // a policy or admission change ends rules and releases: their holds go
+			s.bcast.notify()
+			s.notifyDecision(sg)
+			writeJSON(w, 200, api.OK{OK: true})
+			return
+		}
+		if object == canon.ObjectExecTemplates {
+			if err := s.execTemplatesApply(ctx, sess, pkID, sg); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.reconcileHolds(ctx) // the exec-templates hold names the old revision: it ends
 			s.bcast.notify()
 			s.notifyDecision(sg)
 			writeJSON(w, 200, api.OK{OK: true})

@@ -26,6 +26,7 @@ export class ApiError extends Error {
 /** Objects with a challenge endpoint, and the verb that applies the signed action. */
 export const OBJECT_PATHS = {
   organisation:{path:'catalogue/organisation',apply:'decide'},service:{path:'catalogue/service',apply:'decide'},credential_set:{path:'catalogue/credential_set',apply:'decide'},org_host:{path:'catalogue/org_host',apply:'decide'},org_policy:{path:'catalogue/org_policy',apply:'decide'},
+  exec_templates:{path:'catalogue/exec_templates',apply:'decide'},
   migration:{path:'migrations',apply:'activate'},
   host: {path:'hosts', apply:'revoke'},
   update: {path:'updates', apply:'decide'},
@@ -84,6 +85,8 @@ export interface Api {
   /** Settings → Configuration changed: the waiting review (null when none). */
   configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
+  /** Every organisation's command templates (docs/EXEC.md §7). */
+  execTemplates?(): Promise<import('./types').ExecTemplates[]>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
   hosts(): Promise<HostInfo[]>;
   updates(): Promise<import('./admin').UpdateView>;
@@ -175,6 +178,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     catalogue: () => call('GET','/api/ui/catalogue'),
     configReview: () => call('GET','/api/ui/config/review'),
     configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
+    execTemplates: () => call('GET','/api/ui/exec-templates'),
     help: () => call('GET','/api/ui/help'),
     state: () => call<UIState>("GET", "/api/ui/state"),
     request: (id) => call<PendingItem>("GET", `/api/ui/requests/${seg(id)}`),

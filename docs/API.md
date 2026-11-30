@@ -127,7 +127,7 @@ checks it against `ca_cert_pem`.
 `AccessRequest {kind, ssh?: SSHRequest, reason, ttl_seconds, requester: Requester}` ->
 `201 RequestCreated {id, status, approve_url, poll_after_ms, expires_at}`.
 
-- `kind`: `"ssh"` (M1) or `"cloudflare"` (M2, section 5).
+- `kind`: `"ssh"` (M1), `"cloudflare"` (M2, section 5) or `"exec"` (one bound command, "Exec" at the end).
 - `SSHRequest {target_host, login_user, public_key}`: `target_host` is a configured name, alias
   or address, optionally `host:port` (`[IPv6]:port`). The server filters by port and login user;
   an ambiguous selector is a 400 listing the candidates. The request records the original
@@ -443,12 +443,12 @@ flagged).
   | `aqmas_sign` | `path, why`, `files[]` or `digest`, optional `force, approval_timeout_seconds` | yes |
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
-  | `aqmas_ssh_exec` | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds` | unless a cached certificate or auto-approval covers it |
+  | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec" at the end); replaces `aqmas_ssh_exec` | unless a command template or a standing rule covers it |
 
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
   (default 600, at most 3600), then withdraws the request; its description says so. Results
   are one text item; a failure has `isError: true`, the CLI's message, `exit code: N` and
-  what to do. `aqmas_run` and `aqmas_ssh_exec` return `{exit_code, stdout, stderr,
+  what to do. `aqmas_run` and `aqmas_exec` return `{exit_code, stdout, stderr,
   truncated?, timed_out?, note}` with each stream cut at 64 KiB, as does
   `aqmas_with_ssh_key`. **No tool returns a secret's value or a private key** (there is no
   `get` tool and no hand-out tool); the output of a command is returned as printed,
@@ -2018,11 +2018,14 @@ Built by the broker from committed rows after the request's transaction. `input_
     "host": {"id": 7, "name": "dev-1", "class": "agent", "address": "192.0.2.21", "enrolled_days": 41},
     "target": {"name": "web-1", "high_risk": false},
     "login_user": "deploy", "login_is_root": false,
-    "ttl_seconds": 120,
-    "grant": "run the command in action.command once as deploy on web-1; its output returns to dev-1",
+    "ttl_seconds": 60,
+    "grant": "run the command in action.command once as deploy on web-1; its output returns to the requesting host",
     "decision_path": "owner"
   },
-  "action": {"command": "systemctl status nginx --no-pager", "bound": true},
+  "action": {"command": "[\"systemctl\",\"status\",\"nginx\",\"--no-pager\"]", "bound": true,
+             "parsed": {"argv": ["systemctl", "status", "nginx", "--no-pager"], "cwd": "", "env": [],
+                        "stdin_bytes": 0, "stdin_sha256": "", "flags": [], "tier": "ordinary",
+                        "template": "", "template_revision": 0}},
   "claims": {
     "reason": "check why nginx fails to reload",
     "requester": {"tool": "claude-code", "session_id": "…", "cwd": "/home/dev/proj", "user": "dev", "pid": 4242}
@@ -2050,7 +2053,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `kind` | `facts` | `action` (enforced exactly) | other `claims` |
 |---|---|---|---|
 | `ssh` | target {name, high_risk, max_ttl_seconds, `not_address_bound` (only when true: a target with `source_address = false`)}, login_user, login_is_root, ttl_seconds, cert_profile (`no-source-address;…` for such a target) | — | — |
-| `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds | command (group `commands`), bound: true; `parsed` when the `exec` kind provides it | — |
+| `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision}; command and parsed both group `commands` | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
 | `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
@@ -2183,3 +2186,164 @@ canonical JSON: keys sorted, no whitespace, arrays sorted).
 
 Audit rows: `vetting_set`, `vetting_off`, `vetting_narrow`, `vetting_cap`, `vetting_purge`,
 `vetting_replay`.
+
+# Exec: command-bound SSH
+
+Design and reasons: [EXEC.md](EXEC.md). Types: `internal/api/exec.go`; rules, flags, ticket
+and templates: `internal/execspec`. Exec exists only after the organisation cut-over
+(canonical v2), and only for targets with `exec_helper` in the configuration.
+
+## Agent API (client certificate required)
+
+**Create.** `POST /v1/requests` (or `/v2/personal/requests`):
+
+```json
+{"kind": "exec",
+ "exec": {"target_host": "web-1", "login_user": "alice", "public_key": "ssh-ed25519 AAAA...",
+          "argv": ["systemctl", "status", "--no-pager", "nginx.service"],
+          "cwd": "/srv/app", "env": ["APP_MODE=check"], "stdin": "<base64, optional>"},
+ "reason": "the nginx reload failed at 02:10",
+ "requester": {"tool": "claude-code", "user": "..."}}
+```
+
+* `target_host`, `login_user`: as for kind `ssh`. Unknown or invisible: `not_found` /
+  `not_admitted`. A target held for a configuration review: 409 `config_review`, as for `ssh`.
+  A target without `exec_helper` (or with a `principal` override, or `source_address = false`,
+  which `exec_helper` may not be combined with): 400 "exec is not available for target NAME ...".
+* Every exec request is handed to shadow vetting after its commit (when vetting is
+  configured); its `facts.decision_path` is `owner`, `standing-rule` (an exec "don't ask
+  again" or an SSH standing rule) or `policy-auto` (an `auto` template).
+* `argv`: 1-64 words of at most 1024 bytes; valid UTF-8 of printable characters (Go
+  `unicode.IsPrint`: no control or format character; the ASCII space is allowed); `argv[0]`
+  non-empty, at most 255 bytes, not starting with `-`; at most 8192 bytes as canonical JSON.
+  `cwd`: empty or `/` or an absolute path of `[A-Za-z0-9._@+-]` components without `.` or
+  `..`. `env`: at most 16 `NAME=value`, `NAME` `[A-Z][A-Z0-9_]{0,63}`, unique, and not refused
+  by `execspec.ValidEnvName` (exact names, prefixes, suffixes and substrings in
+  `internal/execspec/classify.json`: `PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `*_PROXY`, `GIT_*`,
+  `*_OPTS`, `*RC`, `*_HOME`, ...); values as argv words. `stdin`: at most 65536 bytes. The
+  worst-case encoded ticket (EXEC.md §2) must fit 24 KiB. A violation is 400 naming the item.
+* `reason` is required. `ttl_seconds`, `indefinite`, `ssh` and `cloudflare` must be absent.
+* `201 RequestCreated`; `status` is already `approved` when a template, an exec "don't ask
+  again" rule or an SSH standing rule decided it.
+
+**Status.** `GET /v1/requests/{id}?wait=` → `RequestStatus {id, kind:"exec", status,
+decided_at?, decision_note?, decided_by?, grant?}`, `decided_by` `owner`, `template:<name>` or
+`standing`. The grant:
+
+```json
+{"id": "...", "kind": "exec", "not_before": "...", "not_after": "...",
+ "ssh": {"certificate": "ssh-ed25519-cert-v01@openssh.com AAAA...", "principals": ["alice@web-1"],
+         "target_host": "web-1", "target_address": "192.0.2.61", "target_port": 22,
+         "login_user": "alice", "known_hosts_line": "..."},
+ "exec": {"argv": [...], "cwd": "", "env": [], "stdin_bytes": 0, "stdin_sha256": "",
+          "force_command": "exec /usr/local/bin/aqmas exec-helper --target web-1 TICKET",
+          "template": "<id>", "template_revision": 3}}
+```
+
+`ssh.certificate` is in one response only: the first poll after the decision, from the
+requesting address (another address: 409), within 120 s (`exec_cert_delivered` audited in the
+same transaction). Later: `certificate: ""`, `decision_note` "already collected". Not collected
+in time: `status: "revoked"` and the grant is revoked.
+
+**Cancel**, **grants**: as for SSH.
+
+## Certificate and ticket
+
+| field | value |
+|---|---|
+| principals | `["<login_user>@<target>"]` |
+| validity | `decided_at - 60 s` .. `decided_at + 60 s` |
+| critical options | `source-address` (single-host CIDR of the requesting address), `force-command` |
+| extensions | none |
+| key id | `aqmas:<grant id>:<requesting host>:<target>:exec` |
+
+`force-command` = `exec HELPER exec-helper --target NAME [--ca CAFILE] [--state DIR]
+[--user-owned] TICKET`, single spaces; `--ca` and `--state` present only when the target's
+`exec_ca_file` / `exec_state_dir` are set, `--user-owned` only with `exec_helper_user_owned`.
+`TICKET` = `base64url(payload) "." base64url(signature)` (no padding), at most 24 KiB, where
+`payload` is the compact JSON (HTML escaping off, every field present, in this order) `{"v":1,
+"grant", "target", "user", "tier" ("ordinary" or "high"), "argv", "cwd", "env" (sorted by
+name), "stdin_bytes", "stdin_sha256" ("" when no stdin), "not_after" (unix seconds, the
+certificate's), "nonce" (16 random bytes, base64url)}` and `signature` the Ed25519 signature
+of the SSH user CA over `"aqmas-exec-ticket-v1\x00" || payload`. A ticket whose tier is
+"ordinary" while its own command classifies higher is invalid.
+
+`aqmas exec-helper --target NAME [--ca FILE] [--state DIR] [--user-owned] TICKET` on the
+target: default CA file `/etc/ssh/aqmas_user_ca.pub` (every `ssh-ed25519` line is tried),
+default state directory `~/.local/state/aqmas/exec` (relative paths are relative to the home
+directory). Without `--user-owned` it refuses unless its executable and every directory above
+it are root-owned and not group- or other-writable. The child's environment is `HOME`, `USER`,
+`LOGNAME`, `PATH`, `SHELL`, `SSH_CONNECTION`, `SSH_CLIENT` from the helper's own plus the
+ticket's `env`. `PATH` lookup uses absolute entries only. Exit 126 on any refusal (ownership,
+signature, target, user, expiry plus 60 s skew, stdin size or digest, missing `cwd`, a resolved
+program of a higher tier than the ticket's, replay) and when the program cannot be executed
+(permission denied, exec format error); 127 only when the program is not found; else the
+program's status (128+signal when killed).
+
+## Canonical text (v2, kind `exec`)
+
+`request` (approve, deny), `standing` (revoke) and `grant` (revoke) of kind `exec` carry the
+v2 SSH key set (v1 SSH keys, duration keys, SSH scope keys) plus:
+
+| key | objects | encoding |
+|---|---|---|
+| `argv` | all | compact JSON array of the words (HTML escaping off) |
+| `cwd` | all | the directory, `""` for none |
+| `env` | all | compact JSON array of `NAME=value`, sorted by `NAME`; `[]` for none |
+| `stdin_bytes`, `stdin_sha256` | all | size, and lowercase hex SHA-256 (`""` with size 0) |
+| `exec_flags` | request | sorted comma-joined subset of `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, the argv (program names in command positions only, EXEC.md §5), the env names and whether there is stdin) |
+| `exec_helper` | request | the target's `exec_helper` |
+| `template`, `template_revision` | request | the template the card names, or `""` and 0 |
+
+`cert_profile` is `source-address;force-command`; `ttl_seconds` is 60 on approve and 0 on
+deny; `standing_hours` and the indefinite choices are zero; `standing_seconds` ("don't ask again
+for exactly this command") is zero whenever `exec_flags` is not empty. Exec never
+builds at v1.
+
+## Command templates
+
+`exec_templates:replace` is a v2 action with `id` = the organisation id and the key `plan` only.
+`plan` is Go's `json.Marshal` of `api.ExecTemplatesChange`: `{owner_id, organisation{id, slug,
+title, revision = the current template revision}, old_templates (the current list),
+new_templates, result_revision = revision + 1}`; a template is `{id, name, targets (sorted),
+users (sorted), argv, params (sorted by name), cwd, approval, max_per_hour, note}`, a parameter
+`{name, type, values?, min?, max?, max_len?, prefixes?}` (absent where the type does not use
+them). Templates sorted by `id` (32 lowercase hex), names `[a-z0-9][a-z0-9-]{0,63}` unique, at
+most 64, plan at most 60 KiB. Save-time refusals: `execspec.ValidateTemplate` and, at the
+broker, targets that are not this organisation's SSH sets with a helper, users not allowed on
+every listed target, `auto` on a high-risk target.
+
+* `GET /api/ui/exec-templates` → `[{org_id, revision, templates[], uses_24h{template id:
+  count}}]` (owner session).
+* `POST /api/ui/catalogue/exec_templates/{org}/challenge {action:"replace", plan}`,
+  `.../decide {challenge_id, assertion}`: the usual ceremony; opens no bucket; audited
+  `exec_templates_replace`.
+* `GET /v2/catalogue` targets gain `exec: true` and `exec_templates: [{name, users, argv,
+  params, cwd, approval}]` when listing is on.
+
+## Web API (cards)
+
+Pending items of kind `exec`: `exec{target_host, target_address, target_port, login_user,
+principal, key_fingerprint, argv[], cwd, env[], stdin (base64), stdin_sha256, exec_flags[],
+exec_helper, tier: "ordinary"|"high", template?, template_name?, template_revision?,
+template_note?}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max` = 60.
+`POST /api/ui/requests/{id}/challenge {action, ttl_seconds?: 0|60, standing_seconds?}`.
+
+## CLI and MCP
+
+```
+aqmas exec [USER@]TARGET [--user U] --why "…" [--cwd DIR] [--env NAME=VALUE]... [--stdin FILE|-] -- COMMAND ARGS...
+aqmas exec [USER@]TARGET --check [...] -- COMMAND ARGS...
+aqmas exec-helper --target NAME [--ca FILE] [--state DIR] [--user-owned] TICKET   (the forced command, on a target)
+```
+
+The CLI runs `ssh -T -o BatchMode=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o
+ForwardX11=no [-n] -F none -o IdentitiesOnly=yes -o IdentityAgent=none -o
+PreferredAuthentications=publickey -i KEY -o CertificateFile=CERT [-o UserKnownHostsFile=KNOWN]
+-o StrictHostKeyChecking=yes -p PORT -- USER@ADDRESS exec-helper` as a child (`-n` unless
+stdin was approved) and deletes key and certificate afterwards.
+
+MCP tool `aqmas_exec` (replaces `aqmas_ssh_exec`): `target, why, command[]`, optional `cwd,
+env[], stdin` (text), `timeout_seconds, approval_timeout_seconds` → `{exit_code, stdout, stderr,
+truncated?, timed_out?, note?, ref, decided_by?, phase: "command"}`; a failure before the
+command runs is a tool error with the CLI's message and exit code.

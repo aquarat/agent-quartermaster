@@ -81,6 +81,11 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   with a red card each time.
 - **Delete.** An env set, secret, signing key or SSH key is deleted with one tap: unusable
   at once, restorable from Vault → Deleted for seven days, then destroyed.
+- **One bound command.** `aqmas exec web-1 --why "..." -- systemctl status nginx.service`
+  asks for exactly that command: the owner's card shows the words, the certificate can run
+  nothing else and lives a minute, and the target's own aqmas checks a CA-signed ticket and
+  runs it once, without a shell. Owner-signed command templates approve routine commands
+  without a tap; root, high-risk targets, shells and `sudo` always need one.
 
 ## Documentation
 
@@ -95,6 +100,7 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   still contains): [docs/SSH-KEYS.md](docs/SSH-KEYS.md)
 - Alerts for waiting requests (Web Push to the owner's browsers, ntfy): [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)
 - Host and Forgejo trust: [docs/HOSTS.md](docs/HOSTS.md)
+- Command-bound SSH (`aqmas exec`, the exec helper, command templates): [docs/EXEC.md](docs/EXEC.md)
 - Cloudflare (milestone 2): [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)
 - Setup from the approval page (organisations cutover, sealing, self-update, upgrades) and the root maintenance runner: [docs/SETUP.md](docs/SETUP.md)
 - Reproducible releases, `aqmas upgrade` and passkey-approved bastion updates: [docs/UPDATES.md](docs/UPDATES.md)

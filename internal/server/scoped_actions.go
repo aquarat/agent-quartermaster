@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"golang.org/x/crypto/ssh"
@@ -49,8 +50,9 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 		return a, err
 	}
 	// A configuration change waiting for review: nothing new for what it holds
-	// back. Denying and revoking SSH stay possible (against the pinned target).
-	if r.Kind == api.KindSSH && a.Object == canon.ObjectRequest && a.Action == canon.ActionApprove {
+	// back. Denying and revoking SSH stay possible (against the pinned target). Exec runs on an
+	// SSH target, so the same hold applies to it.
+	if (r.Kind == api.KindSSH || r.Kind == api.KindExec) && a.Object == canon.ObjectRequest && a.Action == canon.ActionApprove {
 		if err := s.heldErr(r.TargetHost); err != nil {
 			return a, err
 		}
@@ -87,7 +89,7 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 		return a, errBad("standing choice exceeds current policy")
 	}
 	switch r.Kind {
-	case api.KindSSH:
+	case api.KindSSH, api.KindExec:
 		t, ok := s.knownTarget(r.TargetHost)
 		if !ok || b.Kind != "ssh-ca" {
 			return a, errConflict("SSH authority changed")
@@ -105,6 +107,10 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 				return a, err
 			}
 			a.HostKey = ssh.FingerprintSHA256(pk)
+		}
+		if r.Kind == api.KindExec {
+			a.CertProfile = execspec.CertProfile
+			return s.bindExec(ctx, q, a, r)
 		}
 	case api.KindCloudflare:
 		if b.Kind != "cloudflare-proxy" || s.cf.cat == nil {

@@ -102,8 +102,13 @@ func (s *Store) migrate(ctx context.Context) error {
 			if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS relaxed_proxy_scopes(set_id TEXT NOT NULL REFERENCES credential_sets(id),scope TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(set_id,scope,revision)) STRICT`); err != nil {
 				return err
 			}
-			_, err := s.db.ExecContext(ctx, orgFlagsDDL)
-			return err
+			if _, err := s.db.ExecContext(ctx, orgFlagsDDL); err != nil {
+				return err
+			}
+			if _, err := s.db.ExecContext(ctx, execDDL); err != nil {
+				return err
+			}
+			return upgradeRequestsView(ctx, s.db)
 		}
 		return fmt.Errorf("store: database schema version %d is newer than this binary (%d)", ver, len(migrations))
 	}

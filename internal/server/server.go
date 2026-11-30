@@ -270,6 +270,8 @@ func New(o Options) (*Server, error) {
 				return nil, err
 			}
 			s.vet = newVetFeed(s, cfg.Vetting.Socket)
+			// The exec kind's view of its requests for the feeder (exec.go).
+			s.vet.execLookup = s.vetExecLookup
 		}
 	}
 	if cfg.Cloudflare.Enabled && !s.maintenance && !o.SealSetup && !o.Recovery {

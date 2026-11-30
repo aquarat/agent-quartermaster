@@ -8,6 +8,7 @@ import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
 import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
 import { visibleText } from "./format";
+import { isHigh, splitFlags } from "./execspec";
 export interface Settings {
   enabled: boolean;
   max_seconds: number;
@@ -127,6 +128,10 @@ function checkOrdinary(text: string, s: Selection) {
     c.beyond_soft_cap ||
     c.standing_beyond_soft_cap ||
     (c.kind === "ssh" && (c.login_user === "root" || s.item.risk === "high" || sshUnbound(c))) ||
+    // A command in the high tier (root, high-risk target, interpreter, privilege) is never
+    // batched or confirmed under a window: each needs its own tap.
+    // Stdin is shown and its digest recomputed only on an individual card.
+    (c.kind === "exec" && (c.login_user === "root" || s.item.risk === "high" || s.item.exec?.tier === "high" || isHigh(splitFlags(String(c.exec_flags ?? ""))) || c.stdin_bytes !== 0)) ||
     (c.kind === "cloudflare" &&
       (c.mode !== "proxy" ||
         !["cf.read", "cf.cache.purge"].includes(c.scope ?? ""))) ||
@@ -303,7 +308,7 @@ export class TabWindow {
         (r) =>
           r.set === a.set_id &&
           r.scope === (a.scope ?? "") &&
-          r.kind === (a.kind === "ssh" ? "ssh-ca" : "cloudflare-proxy") &&
+          r.kind === (a.kind === "ssh" || a.kind === "exec" ? "ssh-ca" : "cloudflare-proxy") &&
           Number(a.ttl_seconds) <= r.grant_max_seconds,
       )
     )
@@ -417,6 +422,7 @@ export function multiPanel(
       item.kind === "setup" ||
       item.ssh?.login_user === "root" ||
       item.risk === "high" ||
+      (item.kind === "exec" && (!item.exec || item.exec.tier !== "ordinary" || item.exec.login_user === "root" || isHigh(item.exec.exec_flags ?? []) || !!item.exec.stdin)) ||
       item.ttl_requested! <= 0
     )
       continue;
@@ -440,7 +446,7 @@ export function multiPanel(
           "label",
           null,
           on,
-          ` Ref ${item.id.slice(-6)} · ${item.requesting_host} · ${item.ssh?.target_host ?? item.cloudflare?.scope}`,
+          ` Ref ${item.id.slice(-6)} · ${item.requesting_host} · ${item.exec ? `${item.exec.target_host}: ${item.exec.argv.join(" ")}` : (item.ssh?.target_host ?? item.cloudflare?.scope)}`,
         ),
         h("label", null, " seconds ", ttl),
         h("label", null, deny, " Deny"),

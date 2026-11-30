@@ -89,6 +89,10 @@ const KNOWN: Record<string, EventInfo> = {
   env_collect_get: { kind: "warning", label: "Secret value handed out (get)", groups: ["requests"] },
   env_auto_approve: { kind: "auto", label: "Env release auto-approved", groups: ["decisions", "requests"] },
   env_standing_revoke: { kind: "revoke", label: "Don't-ask-again off", groups: ["decisions"] },
+  // Commands (docs/EXEC.md).
+  exec_auto_approve: { kind: "auto", label: "Command auto-approved", groups: ["decisions", "requests"] },
+  exec_cert_delivered: { kind: "token", label: "Command certificate collected", groups: ["requests"] },
+  exec_templates_replace: { kind: "system", label: "Command templates changed", groups: ["decisions"] },
   // Cloudflare (API.md 5.7): writes and token events have their own colours, refusals warn.
   cf_auto_approve: { kind: "auto", label: "Cloudflare auto-approved", groups: ["decisions", "requests", "cloudflare"], cloudflare: true },
   cf_write: { kind: "cfwrite", label: "Cloudflare write", groups: ["cloudflare"], cloudflare: true },

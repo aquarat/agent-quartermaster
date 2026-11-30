@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/sshtarget"
 )
 
@@ -165,6 +166,28 @@ type Target struct {
 	// Validate keeps only false (true becomes unset), and the JSON form omits an unset value:
 	// the organisations catalogue fingerprints that form, and a bound target's must not change.
 	SourceAddress *bool `toml:"source_address" json:",omitempty"`
+	// Exec (docs/EXEC.md): the target's aqmas binary that runs exec certificates' forced
+	// command (relative to the login user's home unless absolute), and optionally the SSH CA
+	// file it trusts and its replay-cache directory. Empty: the target offers no exec. Omitted
+	// from the configuration fingerprint while unset, so existing pins stay valid.
+	ExecHelper   string `toml:"exec_helper" json:",omitempty"`
+	ExecCAFile   string `toml:"exec_ca_file" json:",omitempty"`
+	ExecStateDir string `toml:"exec_state_dir" json:",omitempty"`
+	// ExecHelperUserOwned accepts a helper the login account can replace (a path in its home,
+	// or a binary it owns). Without it the helper must be an absolute path, and the helper
+	// refuses to run unless it and its directories are root-owned and not group- or
+	// other-writable (docs/EXEC.md §6, §9).
+	ExecHelperUserOwned bool `toml:"exec_helper_user_owned" json:",omitempty"`
+}
+
+// Exec returns how the target starts its exec helper; ok is false when it offers no exec.
+// Exec certificates are always bound to the requesting address (docs/EXEC.md §2), so a target
+// with source_address = false offers no exec either.
+func (t Target) Exec() (execspec.Helper, bool) {
+	if t.ExecHelper == "" || t.PrincipalOverride != "" || t.ForgejoUser != "" || t.Unbound() {
+		return execspec.Helper{}, false
+	}
+	return execspec.Helper{Path: t.ExecHelper, CAFile: t.ExecCAFile, StateDir: t.ExecStateDir, UserOwned: t.ExecHelperUserOwned}, true
 }
 
 // UnboundMaxTTLSeconds is the longest certificate a target with source_address = false gets.
@@ -387,6 +410,21 @@ func (c *Config) Validate() error {
 		if tg.HostKey != "" {
 			if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tg.HostKey)); err != nil {
 				return fmt.Errorf("config: target %q host_key: %v", tg.Name, err)
+			}
+		}
+		if tg.ExecHelper != "" && !strings.HasPrefix(tg.ExecHelper, "/") && !tg.ExecHelperUserOwned {
+			return fmt.Errorf("config: target %q: exec_helper %q is inside the login user's home, where the account itself (and so an approved command) can replace it; install aqmas root-owned (e.g. /usr/local/bin/aqmas) or set exec_helper_user_owned = true to accept that", tg.Name, tg.ExecHelper)
+		}
+		if tg.ExecHelper != "" || tg.ExecCAFile != "" || tg.ExecStateDir != "" || tg.ExecHelperUserOwned {
+			if tg.ExecHelper == "" || !execspec.ValidConfigPath(tg.ExecHelper) || tg.ExecCAFile != "" && (!execspec.ValidConfigPath(tg.ExecCAFile) || !strings.HasPrefix(tg.ExecCAFile, "/")) ||
+				tg.ExecStateDir != "" && !execspec.ValidConfigPath(tg.ExecStateDir) {
+				return fmt.Errorf("config: target %q: exec_helper (required for exec_ca_file and exec_state_dir) and exec_state_dir are paths of [A-Za-z0-9._/+-]; exec_ca_file is absolute", tg.Name)
+			}
+			if p != "" {
+				return fmt.Errorf("config: target %q: exec needs an OpenSSH server; a target with a principal override (Forgejo) cannot have exec_helper", tg.Name)
+			}
+			if tg.Unbound() {
+				return fmt.Errorf("config: target %q: exec certificates are always bound to the requesting address; a target with source_address = false cannot have exec_helper", tg.Name)
 			}
 		}
 	}

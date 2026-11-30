@@ -6,7 +6,10 @@
 
 import { ApiError, createApi, type Api } from "./api";
 import { FILTERS, actor, classify, detailUntrusted, groupByDay, matches, objectRef, rowKey, type Filter } from "./audit";
-import { shortId, sshUnbound, SSH_UNBOUND_WARNING, type Part } from "./canonical";
+import { execFacts, shortId, sshUnbound, SSH_UNBOUND_WARNING, type Part } from "./canonical";
+import { execCard, execChoice, execConfirmBlock, execSummary } from "./exec";
+import { execTemplatesForm } from "./execTemplates";
+import type { ExecTemplates } from "./types";
 import { $, h, own, replace, type Child } from "./dom";
 import {
   FlowError,
@@ -148,6 +151,8 @@ export class App {
   private catalogue?: Catalogue|null;
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
   private configView?: ConfigView | null;
+  /** Settings: every organisation's command templates (null = this broker has none). */
+  private execTemplates?: ExecTemplates[]|null;
   private migration?:{id:string;plan:string;recovery_sha256:string}|null;
   private help?: HelpConfig;
   private rendered = new Map<string, string>();
@@ -227,6 +232,7 @@ export class App {
       if(requested==='settings') this.configView=s.catalogue_enabled&&this.api.configReview?await this.api.configReview().catch(()=>null):null;
       if(requested==='settings') this.setupView=this.api.setupGet?await this.api.setupGet<SetupView>('').catch(()=>null):null;
       if(requested==='vault'||requested==='hosts'||requested==='settings')this.catalogue=s.catalogue_enabled?await this.api.catalogue?.():null;
+      if(requested==='settings')this.execTemplates=s.catalogue_enabled&&this.api.execTemplates?await this.api.execTemplates().catch(()=>null):null;
       if(requested==='help') this.help=await this.api.help();
       if(requested!==route().page) return;
       this.state = normalise(s);
@@ -684,7 +690,7 @@ export class App {
         this.section('config',[this.configView,seal?.epoch],()=>{const v=this.configView;return v?[configPinSummary(v),v.review&&configReviewCard(v.review,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()})]:[];},!this.configView,!!this.root.querySelector('#sec-config button:disabled'),0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
-        this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm'),this.catalogue?.organisations.length??0);
+        this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch,this.execTemplates],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm, #sec-orgs .exec-editor'),this.catalogue?.organisations.length??0);
         this.section('vetting',!!this.api.vettingGet,()=>[h('article',{class:'card'},h('p',null,'What three LLM vetters say about each request, recorded for study only: the votes never decide anything and are never shown on approval cards.'),h('p',{class:'muted'},'Status, agreement with your decisions, cases, replays, and which organisations take part. Stopping all vetting needs no passkey.'),h('div',{class:'actions'},(()=>{const a=nav('Open Shadow votes','#/vetting','Shadow votes');a.className='btn';return a;})()))],false,false,0);
         break;
       case "help":
@@ -759,6 +765,7 @@ export class App {
           h("p", { class: "muted" }, h("span", { class: "mono" }, vt(o.slug)), ` · ${o.services.length} service${o.services.length === 1 ? "" : "s"} · ${sets} item${sets === 1 ? "" : "s"} · ${o.hosts.filter((x) => x.active).length} admitted host${o.hosts.filter((x) => x.active).length === 1 ? "" : "s"}`),
           forms && vo ? forms.policyLine(vo) : null,
           policyForm(cat, o, (t, c) => this.sheet.openCatalogue(t, c)),
+          this.execTemplates !== undefined ? execTemplatesForm(cat, o, this.execTemplates, (t, c) => this.sheet.openCatalogue(t, c)) : null,
         );
       }),
     ];
@@ -1117,6 +1124,7 @@ export class App {
     if (p.kind === "cloudflare") return this.cfRequestCard(p);
     if (p.kind === "bastion") return bastionCard(p, { approve: (x) => this.sheet.openApprove(x), deny: (x) => this.sheet.openDeny(x), agentSays, until, since, ref: refCode });
     if (p.kind === "setup") return queuedTaskCard(this.api, this.auth, p, { agentSays, until, ref: refCode, changed: () => this.changed() });
+    if (p.kind === "exec") return execCard(p, { approve: (x) => this.sheet.openApprove(x), deny: (x) => this.sheet.openDeny(x), agentSays, until, since, ref: refCode, heading: (x) => scopeHeading(x.scoped_facts) });
     const ssh = p.ssh;
     const high = p.risk === "high";
     const odd = !isPlainName(p.requesting_host) || (ssh && (!isPlainName(ssh.login_user) || !isPlainName(ssh.target_host)));
@@ -1669,6 +1677,7 @@ class Sheet {
       );
     }
     if (p.kind === "bastion") return bastionSummary(p);
+    if (p.kind === "exec") return execSummary(p);
     if (p.kind === "cloudflare") {
       const cf = p.cloudflare;
       const v = cfView(cf?.scope, cf?.scope_params, cf?.mode);
@@ -1700,6 +1709,14 @@ class Sheet {
     }
     if (p.kind === "bastion") {
       this.chooseBastion(seq, p, again);
+      return;
+    }
+    if (p.kind === "exec") {
+      const form = execChoice(p, () => {
+        const { standing_seconds } = form.read();
+        void this.prepare(seq, target, { action: "approve", ttl_seconds: 60, standing_seconds }, again);
+      });
+      this.render(form.title, ...form.body, h("div", { class: "actions" }, this.cancelButton(), form.go));
       return;
     }
     const cf = p.kind === "cloudflare" ? p.cloudflare : undefined;
@@ -2007,6 +2024,7 @@ class Sheet {
       rootBlock,
       d.risk ? h("p", { class: "card-top" }, h("span", { class: "kind" }, "Cloudflare"), riskBadge(d.risk)) : null,
       h("p", { class: `headline ${negative ? "neg" : "pos"}${loud || rootFacts ? " loud" : ""}` }, renderParts(d.headlineParts)),
+      p.canonical.kind === "exec" ? execConfirmBlock(execFacts(p.canonical), p.target.stdin) : null,
       d.details?.length ? h("ul", { class: "cf-details" }, d.details.map((line) => h("li", null, renderParts(line)))) : null,
       d.standingParts ? h("p", { class: "warn" }, renderParts(d.standingParts)) : null,
       warnings.map((w, i) => h("p", { class: loud && i === 0 ? "breakglass" : "warn" }, vt(w))),
@@ -2118,7 +2136,7 @@ class Sheet {
       this.admitNext(this.admitAfter);
       return;
     }
-    const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted" };
+    const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced" };
     const lines: Child[] = [];
     if (c.object === "grant" && c.kind === "cloudflare")
       lines.push(
@@ -2145,6 +2163,9 @@ class Sheet {
       if (c.mode === "token") lines.push("The API token is handed to the host once, on its next poll.");
     }
     else if (c.object === "request" && c.action === "approve" && c.kind === "bastion") lines.push(...decisionLines(c, r as Record<string, unknown>));
+    else if (c.object === "request" && c.action === "approve" && c.kind === "exec")
+      lines.push(h("span", null, "The certificate goes to ", h("bdi", null, vt(c.requesting_host ?? "the host")), " once, on its next poll. It is valid for one minute, and the target's aqmas runs the command once."));
+    else if (c.object === "exec_templates") lines.push("The new templates apply to the next matching command.");
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {
@@ -2172,7 +2193,7 @@ class Sheet {
       );
     }
     this.render(
-      h("h2", { id: "sheet-title", class: c.action === "approve" || c.action === "rename" || c.action === "admit" ? "ok" : "neg" }, words[c.action] ?? "Done"),
+      h("h2", { id: "sheet-title", class: c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace" ? "ok" : "neg" }, words[c.action] ?? "Done"),
       h("p", { class: "headline" }, renderParts(p.description.headlineParts)),
       lines.map((l) => (l instanceof HTMLElement && l.tagName === "P" ? l : h("p", null, l))),
       h("div", { class: "actions" }, done),

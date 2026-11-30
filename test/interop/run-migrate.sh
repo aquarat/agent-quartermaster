@@ -371,7 +371,8 @@ grep -q '^aliases  = \["testhost-alias"\]$' "$L/etc/config.toml" || fail "could 
 restart; owner login >/dev/null
 owner config-review >"$T/review.json"
 bun -e 'const r=await Bun.file(process.argv[1]).json(); const t=r.targets; if(t.length!==1||t[0].name!=="testhost"||t[0].change!=="changed"||t[0].fields[0].key!=="aliases"||!r.held.targets.includes("testhost")||r.held.cloudflare)process.exit(1)' "$T/review.json" || fail "review: $(cat "$T/review.json")"
-set +e; "$A" ssh testhost --fresh --why "while the configuration change waits" -- true </dev/null >/dev/null 2>"$T/held.err"; rc=$?; set -e
+# (|| keeps the expected failure from firing the ERR trap, which would mark the run failed)
+rc=0; "$A" ssh testhost --fresh --why "while the configuration change waits" -- true </dev/null >/dev/null 2>"$T/held.err" || rc=$?
 [[ $rc == 3 ]] && grep -q 'config_review' "$T/held.err" || fail "held target: exit $rc: $(cat "$T/held.err")"
 owner config-repin >"$T/repin.json" 2>/dev/null || fail "config re-pin"
 [[ $(owner config-review) == null ]] || fail "review still waiting after the re-pin"

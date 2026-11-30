@@ -616,9 +616,9 @@ func (q *Q) SetHistory(ctx context.Context, set, path string, n int) ([]api.Audi
 
 // HostSet is one row of the host's own catalogue (GET /v2/catalogue).
 type HostSet struct {
-	OrgSlug, OrgTitle, ServiceSlug, ServiceTitle, Provider string
-	SetID, SetSlug, SetTitle, Kind                         string
-	Revision                                               int
+	OrgID, OrgSlug, OrgTitle, ServiceSlug, ServiceTitle, Provider string
+	SetID, SetSlug, SetTitle, Kind                                string
+	Revision                                                      int
 }
 
 // HostSets lists the sets of every organisation that admits the host AND lets
@@ -627,9 +627,9 @@ type HostSet struct {
 // as if the host were not admitted to it.
 func (q *Q) HostSets(ctx context.Context, host int64, now time.Time) ([]HostSet, error) {
 	out := []HostSet{}
-	err := q.rows(ctx, `SELECT o.slug,o.title,v.slug,v.title,v.provider,s.id,s.slug,s.title,s.kind,s.revision FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN organisations o ON o.id=a.org_id JOIN org_flags f ON f.org_id=o.id AND f.revision=o.revision AND f.discovery=1 JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id WHERE h.id=? AND a.active=1 AND o.archived=0 AND v.archived=0 AND s.archived=0 AND h.revoked_at IS NULL AND h.not_after>? ORDER BY o.slug,v.slug,s.slug`, func(rs *sql.Rows) error {
+	err := q.rows(ctx, `SELECT o.id,o.slug,o.title,v.slug,v.title,v.provider,s.id,s.slug,s.title,s.kind,s.revision FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN organisations o ON o.id=a.org_id JOIN org_flags f ON f.org_id=o.id AND f.revision=o.revision AND f.discovery=1 JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id WHERE h.id=? AND a.active=1 AND o.archived=0 AND v.archived=0 AND s.archived=0 AND h.revoked_at IS NULL AND h.not_after>? ORDER BY o.slug,v.slug,s.slug`, func(rs *sql.Rows) error {
 		var x HostSet
-		err := rs.Scan(&x.OrgSlug, &x.OrgTitle, &x.ServiceSlug, &x.ServiceTitle, &x.Provider, &x.SetID, &x.SetSlug, &x.SetTitle, &x.Kind, &x.Revision)
+		err := rs.Scan(&x.OrgID, &x.OrgSlug, &x.OrgTitle, &x.ServiceSlug, &x.ServiceTitle, &x.Provider, &x.SetID, &x.SetSlug, &x.SetTitle, &x.Kind, &x.Revision)
 		out = append(out, x)
 		return err
 	}, host, ms(now))

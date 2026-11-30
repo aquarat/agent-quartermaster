@@ -1,0 +1,583 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
+	"github.com/aquarat/agent-quartermaster/internal/vetapi"
+)
+
+type execEnv struct {
+	*env
+	agent *http.Client
+}
+
+func newExecEnv(t *testing.T) *execEnv {
+	t.Helper()
+	return newExecEnvWith(t, nil)
+}
+
+// newExecEnvWith is newExecEnv with a change to the configuration before the start.
+func newExecEnvWith(t *testing.T, mod func(*config.Config)) *execEnv {
+	t.Helper()
+	cfg := testConfig(t.TempDir())
+	if mod != nil {
+		mod(cfg)
+	}
+	cfg.Targets[0].ExecHelper, cfg.Targets[0].ExecHelperUserOwned = ".local/bin/aqmas", true
+	cfg.Targets = append(cfg.Targets,
+		config.Target{Name: "web-1", Address: "192.0.2.62", Port: 22, Users: []string{"alice", "root"}, ExecHelper: "/usr/local/bin/aqmas", ExecCAFile: "/etc/ssh/aqmas_user_ca.pub"},
+		config.Target{Name: "vault-1", Address: "192.0.2.63", Port: 22, Users: []string{"alice"}, HighRisk: true, ExecHelper: "/usr/local/bin/aqmas"},
+		config.Target{Name: "plain-1", Address: "192.0.2.64", Port: 22, Users: []string{"alice"}})
+	requireNoError(t, cfg.Validate())
+	e := newEnvWith(t, cfg, nil)
+	e.setupOwner()
+	cert := e.enrollHost("workload")
+	organise(t, e)
+	return &execEnv{env: e, agent: e.agentClient(&cert)}
+}
+
+func (x *execEnv) ask(target, user string, argv []string, mod func(*api.ExecRequest)) (api.RequestCreated, ssh.PublicKey, int) {
+	x.t.Helper()
+	pub, line := newSSHKey(x.t)
+	er := &api.ExecRequest{TargetHost: target, LoginUser: user, PublicKey: line, Argv: argv}
+	if mod != nil {
+		mod(er)
+	}
+	var rc api.RequestCreated
+	st, err := agentDo(x.t, x.agent, "POST", x.env.agent.URL+"/v1/requests", api.AccessRequest{Kind: api.KindExec, Exec: er, Reason: "test", Requester: api.Requester{Tool: "other", User: "alice"}}, &rc)
+	requireNoError(x.t, err)
+	return rc, pub, st
+}
+
+// scopedChallenge is e.challenge for canonical v2 (uiCheck is the v1 page's check).
+func (x *execEnv) scopedChallenge(path string, req api.ChallengeRequest) (challengeResp, canon.Signed, int) {
+	x.t.Helper()
+	var cr challengeResp
+	st := x.webDo("POST", path+"/challenge", req, &cr)
+	if st != 200 {
+		return cr, canon.Signed{}, st
+	}
+	sg, err := canon.Parse(cr.Canonical)
+	requireNoError(x.t, err)
+	return cr, sg, st
+}
+
+func (x *execEnv) decideExec(id string, req api.ChallengeRequest) (canon.Signed, int) {
+	x.t.Helper()
+	cr, sg, st := x.scopedChallenge("/api/ui/requests/"+id, req)
+	if st != 200 {
+		return sg, st
+	}
+	return sg, x.decide("/api/ui/requests/"+id, "decide", cr, nil)
+}
+
+func (x *execEnv) certOf(rs api.RequestStatus) *ssh.Certificate {
+	x.t.Helper()
+	if rs.Grant == nil || rs.Grant.SSH == nil || rs.Grant.SSH.Certificate == "" {
+		x.t.Fatalf("no certificate in %+v", rs)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(rs.Grant.SSH.Certificate))
+	requireNoError(x.t, err)
+	return k.(*ssh.Certificate)
+}
+
+func (x *execEnv) audited(action string) int {
+	var n int
+	requireNoError(x.t, x.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action=?`, action).Scan(&n))
+	return n
+}
+
+func TestExecApproveOnceAndCertificate(t *testing.T) {
+	x := newExecEnv(t)
+	argv := []string{"systemctl", "status", "--no-pager", "nginx.service"}
+	rc, pub, st := x.ask("db-1", "alice", argv, func(r *api.ExecRequest) { r.Stdin = []byte("hello\n"); r.Env = []string{"NO_COLOR=1", "COLUMNS=80 x"} })
+	mustStatus(t, "create", st, 201)
+	if rc.Status != api.StatusPending {
+		t.Fatalf("status %s", rc.Status)
+	}
+	var item api.PendingItem
+	mustStatus(t, "card", x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item), 200)
+	if item.Kind != api.KindExec || item.Exec == nil || !slices.Equal(item.Exec.Argv, argv) || item.Exec.Tier != "ordinary" || string(item.Exec.Stdin) != "hello\n" ||
+		item.Exec.Env[0] != "COLUMNS=80 x" || item.Exec.Helper != ".local/bin/aqmas" || item.TTLMax != 60 {
+		t.Fatalf("card %+v", item.Exec)
+	}
+	sg, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
+	mustStatus(t, "approve", st, 200)
+	if sg.Kind != api.KindExec || sg.Argv != execspec.EncodeArgv(argv) || sg.Env != `["COLUMNS=80 x","NO_COLOR=1"]` || sg.StdinBytes != 6 || sg.CertProfile != execspec.CertProfile || sg.TTLSeconds != 60 {
+		t.Fatalf("signed %+v", sg.Action)
+	}
+	rs, st := x.status(x.agent, rc.ID, "")
+	mustStatus(t, "status", st, 200)
+	cert := x.certOf(rs)
+	if rs.DecidedBy != "owner" || len(cert.Extensions) != 0 || len(cert.CriticalOptions) != 2 || cert.CriticalOptions["source-address"] == "" || cert.ValidPrincipals[0] != "alice@db-1" ||
+		cert.ValidBefore-cert.ValidAfter != 120 || string(cert.Key.Marshal()) != string(pub.Marshal()) {
+		t.Fatalf("certificate %+v", cert.Permissions)
+	}
+	h, target, tok, err := execspec.ParseForceCommand(cert.CriticalOptions["force-command"])
+	requireNoError(t, err)
+	tk, err := execspec.ParseTicket(tok, x.s.pki.SSHPublic)
+	requireNoError(t, err)
+	if h.Path != ".local/bin/aqmas" || !h.UserOwned || target != "db-1" || tk.Tier != "ordinary" || !slices.Equal(tk.Argv, argv) || tk.User != "alice" || tk.Target != "db-1" || tk.Grant != rs.Grant.ID || tk.StdinSHA256 != execspec.StdinSHA256([]byte("hello\n")) ||
+		rs.Grant.Exec.ForceCommand != cert.CriticalOptions["force-command"] {
+		t.Fatalf("ticket %+v", tk)
+	}
+	again, _ := x.status(x.agent, rc.ID, "")
+	if again.Status != api.StatusApproved || again.Grant.SSH.Certificate != "" || !strings.Contains(again.DecisionNote, "once") {
+		t.Fatalf("second collection %+v", again)
+	}
+	if x.audited("exec_cert_delivered") != 1 {
+		t.Fatal("delivery not audited once")
+	}
+}
+
+// Exec and shadow vetting (docs/LLM-VETTING.md): every exec request is enqueued once, after its
+// commit, whether it waits for the owner or a template approved it; the feeder builds the input
+// through the exec kind's lookup: the exact command as signed, target, login user, reason,
+// requester and the kind's own analysis, never the stdin bytes. Labels follow the decision.
+func TestExecVetting(t *testing.T) {
+	x := newExecEnvWith(t, func(c *config.Config) { c.Vetting.Socket = filepath.Join(c.DataDir, "vet.sock") })
+	if x.s.vet == nil || x.s.vet.execLookup == nil {
+		t.Fatal("the exec lookup is not installed on the vetting feeder")
+	}
+	f := &fakeVet{}
+	x.s.vet.client, x.s.vet.api = f, nil
+	drain(x.env)
+	queued := func() []string {
+		var out []string
+		for {
+			select {
+			case ev := <-x.s.vet.ch:
+				out = append(out, ev.kind+":"+ev.id)
+				x.s.vet.handle(t.Context(), ev)
+			default:
+				return out
+			}
+		}
+	}
+
+	argv := []string{"systemctl", "status", "--no-pager", "nginx.service"}
+	rc, _, st := x.ask("db-1", "alice", argv, func(r *api.ExecRequest) { r.Stdin = []byte("secret-ish stdin\n"); r.Env = []string{"NO_COLOR=1"} })
+	mustStatus(t, "create", st, 201)
+	if got := queued(); !slices.Equal(got, []string{"exec:" + rc.ID}) {
+		t.Fatalf("queued %v", got)
+	}
+	in := lastInput(t, f, vetapi.KindExec)
+	if in.ObjectID != rc.ID || in.InputID != vetapi.InputID("exec", "created", rc.ID) || in.Scope.ID == vetapi.Installation {
+		t.Fatalf("envelope %+v", in)
+	}
+	facts := obj(t, in.Facts)
+	if tg, _ := facts["target"].(map[string]any); tg["name"] != "db-1" || facts["login_user"] != "alice" || facts["decision_path"] != vetapi.PathOwner || facts["ttl_seconds"] != float64(execspec.CertSeconds) {
+		t.Fatalf("facts %v", facts)
+	}
+	if h, _ := facts["host"].(map[string]any); h["name"] != "workload" {
+		t.Fatalf("host %v", facts["host"])
+	}
+	act := obj(t, in.Action)
+	parsed, _ := act["parsed"].(map[string]any)
+	if act["command"] != execspec.EncodeArgv(argv) || act["bound"] != true || parsed == nil || parsed["stdin_bytes"] != float64(17) ||
+		parsed["stdin_sha256"] != execspec.StdinSHA256([]byte("secret-ish stdin\n")) || parsed["tier"] != "ordinary" || fmt.Sprint(parsed["env"]) != "[NO_COLOR=1]" {
+		t.Fatalf("action %v", act)
+	}
+	if strings.Contains(string(in.Action)+string(in.Facts)+string(in.Context), "secret-ish") {
+		t.Fatal("stdin bytes in the vetting input")
+	}
+	if cl := obj(t, in.Claims); cl["reason"] != "test" {
+		t.Fatalf("claims %v", cl)
+	}
+
+	// An auto template approves without a card: decision path policy-auto, label policy-auto.
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("3", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	auto, _, st := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if st != 201 || auto.Status != api.StatusApproved {
+		t.Fatalf("templated: %d %+v", st, auto)
+	}
+	if got := queued(); !slices.Equal(got, []string{"exec:" + auto.ID}) {
+		t.Fatalf("queued %v", got)
+	}
+	if dp := obj(t, lastInput(t, f, vetapi.KindExec).Facts)["decision_path"]; dp != vetapi.ByPolicyAuto {
+		t.Fatalf("templated decision path %v", dp)
+	}
+	// The owner approves the first: its label says owner-tap; the templated one policy-auto.
+	_, st = x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
+	mustStatus(t, "approve", st, 200)
+	x.s.vet.labels(t.Context())
+	byObj := map[string]vetapi.Label{}
+	f.mu.Lock()
+	for _, l := range f.labels {
+		byObj[l.ObjectID] = l
+	}
+	f.mu.Unlock()
+	if l := byObj[rc.ID]; l.Outcome != vetapi.OutcomeApproved || l.DecidedBy != vetapi.ByOwnerTap {
+		t.Fatalf("owner label %+v", l)
+	}
+	if l := byObj[auto.ID]; l.Outcome != vetapi.OutcomeApproved || l.DecidedBy != vetapi.ByPolicyAuto {
+		t.Fatalf("template label %+v", l)
+	}
+	// A catch-up after delivery failures rebuilds exec inputs too.
+	f.mu.Lock()
+	f.inputs = nil
+	f.mu.Unlock()
+	x.s.vet.catchUp(t.Context())
+	drain(x.env)
+	rebuilt := map[string]bool{}
+	f.mu.Lock()
+	for _, in := range f.inputs {
+		if in.Kind == vetapi.KindExec {
+			rebuilt[in.ObjectID] = true
+		}
+	}
+	f.mu.Unlock()
+	if !rebuilt[rc.ID] || !rebuilt[auto.ID] {
+		t.Fatalf("catch-up rebuilt %v", rebuilt)
+	}
+}
+
+// Exec on a cut-over broker is held with its SSH target while a configuration change waits for
+// review (ws/config-review): no request, and a pending one cannot be approved.
+func TestExecHeldForConfigReview(t *testing.T) {
+	x := newExecEnv(t)
+	pending, _, st := x.ask("web-1", "alice", []string{"uptime"}, nil)
+	mustStatus(t, "create", st, 201)
+	for i := range x.cfg.Targets {
+		if x.cfg.Targets[i].Name == "web-1" {
+			x.cfg.Targets[i].Address = "192.0.2.72" // web-1 changed
+		}
+	}
+	requireNoError(t, x.cfg.Validate())
+	x.restart(&syncBuffer{})
+	_, line := newSSHKey(t)
+	st, e := agentErr(t, x.agent, "POST", x.env.agent.URL+"/v1/requests", api.AccessRequest{Kind: api.KindExec, Exec: &api.ExecRequest{TargetHost: "web-1", LoginUser: "alice", PublicKey: line, Argv: []string{"uptime"}}, Reason: "test", Requester: api.Requester{Tool: "other"}})
+	if st != 409 || e.Code != api.ErrConfigReview {
+		t.Fatalf("exec on a held target: %d %+v", st, e)
+	}
+	if _, _, st := x.scopedChallenge("/api/ui/requests/"+pending.ID, api.ChallengeRequest{Action: "approve"}); st != 409 {
+		t.Fatalf("approve exec on a held target: %d", st)
+	}
+	rc, _, st := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if st != 201 || rc.Status != api.StatusPending {
+		t.Fatalf("an unchanged target: %d %+v", st, rc)
+	}
+}
+
+func TestExecNotCollectedInTime(t *testing.T) {
+	x := newExecEnv(t)
+	rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	_, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
+	mustStatus(t, "approve", st, 200)
+	x.clock.Advance(3 * time.Minute)
+	rs, _ := x.status(x.agent, rc.ID, "")
+	if rs.Status != api.StatusRevoked || rs.Grant != nil {
+		t.Fatalf("late collection %+v", rs)
+	}
+}
+
+func TestExecRefusals(t *testing.T) {
+	x := newExecEnv(t)
+	cases := []struct {
+		name, target, user string
+		argv               []string
+		mod                func(*api.ExecRequest)
+		want               int
+	}{
+		{"no helper", "plain-1", "alice", []string{"id"}, nil, 400},
+		{"forgejo", "forgejo", "git", []string{"id"}, nil, 400},
+		{"unknown target", "nowhere", "alice", []string{"id"}, nil, 404},
+		{"newline", "db-1", "alice", []string{"echo", "a\nb"}, nil, 400},
+		{"dash program", "db-1", "alice", []string{"-x"}, nil, 400},
+		{"PATH", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"PATH=/tmp"} }, 400},
+		{"relative cwd", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Cwd = "tmp" }, 400},
+		{"stdin size", "db-1", "alice", []string{"cat"}, func(r *api.ExecRequest) { r.Stdin = make([]byte, execspec.MaxStdin+1) }, 400},
+		{"ticket too large", "db-1", "alice", []string{"printf", strings.Repeat("x", 1000), strings.Repeat("y", 1000), strings.Repeat("z", 1000)}, func(r *api.ExecRequest) {
+			for i := range execspec.MaxEnv {
+				r.Env = append(r.Env, fmt.Sprintf("APP_V%02d=%s", i, strings.Repeat("v", 1000)))
+			}
+		}, 400},
+		{"lowercase env", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"app=1"} }, 400},
+		{"LESSOPEN", "db-1", "alice", []string{"id"}, func(r *api.ExecRequest) { r.Env = []string{"LESSOPEN=|id"} }, 400},
+	}
+	for _, c := range cases {
+		_, _, st := x.ask(c.target, c.user, c.argv, c.mod)
+		if st != c.want {
+			t.Errorf("%s: %d, want %d", c.name, st, c.want)
+		}
+	}
+	_, line := newSSHKey(t)
+	for name, req := range map[string]api.AccessRequest{
+		"ttl":       {Kind: api.KindExec, Reason: "x", TTLSeconds: 600, Exec: &api.ExecRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line, Argv: []string{"id"}}},
+		"no reason": {Kind: api.KindExec, Exec: &api.ExecRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line, Argv: []string{"id"}}},
+		"ssh too":   {Kind: api.KindExec, Reason: "x", SSH: &api.SSHRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line}, Exec: &api.ExecRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line, Argv: []string{"id"}}},
+	} {
+		if st, _ := agentDo(t, x.agent, "POST", x.env.agent.URL+"/v1/requests", req, nil); st != 400 {
+			t.Errorf("%s: %d", name, st)
+		}
+	}
+}
+
+func TestExecHighTier(t *testing.T) {
+	x := newExecEnv(t)
+	for _, c := range []struct {
+		target, user string
+		argv         []string
+		flag         string
+	}{
+		{"web-1", "root", []string{"id"}, "root"},
+		{"vault-1", "alice", []string{"id"}, "high-risk-target"},
+		{"db-1", "alice", []string{"bash", "-c", "id"}, "interpreter"},
+		{"db-1", "alice", []string{"/usr/bin/sudo", "id"}, "privilege"},
+		{"db-1", "alice", []string{"nice", "-n", "5", "id"}, "indirect"},
+		{"db-1", "alice", []string{"/usr/local/bin/frob", "--to-command=/bin/BASH"}, "interpreter"},
+		{"db-1", "alice", []string{"id"}, "env"},
+	} {
+		var mod func(*api.ExecRequest)
+		if c.flag == "env" {
+			mod = func(r *api.ExecRequest) { r.Env = []string{"APP_MODE=x"} }
+		}
+		rc, _, st := x.ask(c.target, c.user, c.argv, mod)
+		mustStatus(t, c.flag, st, 201)
+		var item api.PendingItem
+		x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item)
+		if item.Risk != "high" || item.Exec.Tier != "high" || !slices.Contains(item.Exec.Flags, c.flag) {
+			t.Fatalf("%s: card %+v", c.flag, item.Exec)
+		}
+		if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600}); st/100 == 2 {
+			t.Fatalf("%s: standing offered on the high tier", c.flag)
+		}
+		// Batches and approval windows decide through ordinary(): it refuses the high tier.
+		sess := ids.Hash(x.sess)
+		pk, err := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
+		requireNoError(t, err)
+		if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err == nil {
+			t.Fatalf("%s: a batch or window could approve a high-tier command", c.flag)
+		}
+		sg, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
+		mustStatus(t, c.flag+" approve", st, 200)
+		if !strings.Contains(sg.ExecFlags, c.flag) || ordinaryRisk(sg.Action, &store.Request{TTLRequested: 60}, false) {
+			t.Fatalf("%s: signed flags %q or batch-eligible", c.flag, sg.ExecFlags)
+		}
+	}
+	// The control: an ordinary command is batch- and window-eligible, also when an argument
+	// equals a program name (not a command position).
+	rc, _, _ := x.ask("db-1", "alice", []string{"journalctl", "-u", "time", "info", "bash"}, nil)
+	sess := ids.Hash(x.sess)
+	pk, _ := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
+	if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err != nil {
+		t.Fatalf("ordinary exec refused by ordinary(): %v", err)
+	}
+}
+
+func TestExecStandingRules(t *testing.T) {
+	x := newExecEnv(t)
+	argv := []string{"df", "-h"}
+	rc, _, _ := x.ask("db-1", "alice", argv, nil)
+	_, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600})
+	mustStatus(t, "approve with don't ask again", st, 200)
+	again, _, st := x.ask("db-1", "alice", argv, nil)
+	mustStatus(t, "again", st, 201)
+	if again.Status != api.StatusApproved {
+		t.Fatal("exact command was not approved by its rule")
+	}
+	if rs, _ := x.status(x.agent, again.ID, ""); rs.DecidedBy != "standing" || rs.Grant.SSH.Certificate == "" {
+		t.Fatalf("standing status %+v", rs)
+	}
+	other, _, _ := x.ask("db-1", "alice", []string{"df", "-i"}, nil)
+	if other.Status != api.StatusPending {
+		t.Fatal("a different command used the rule")
+	}
+	// An SSH standing rule ("approve similar requests") covers ordinary exec on that target.
+	ssh1, _, st := x.request(x.agent, "web-1", "alice", 600)
+	mustStatus(t, "ssh request", st, 201)
+	_, st = x.decideExec(ssh1.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600})
+	mustStatus(t, "ssh approve", st, 200)
+	covered, _, _ := x.ask("web-1", "alice", []string{"uptime"}, nil)
+	if covered.Status != api.StatusApproved {
+		t.Fatal("SSH standing rule did not cover an ordinary exec")
+	}
+	shell, _, _ := x.ask("web-1", "alice", []string{"sh", "-c", "uptime"}, nil)
+	if shell.Status != api.StatusPending {
+		t.Fatal("SSH standing rule approved a high-tier exec")
+	}
+}
+
+func (x *execEnv) catalogue() api.Catalogue {
+	x.t.Helper()
+	var c api.Catalogue
+	mustStatus(x.t, "catalogue", x.webDo("GET", "/api/ui/catalogue", nil, &c), 200)
+	return c
+}
+
+func (x *execEnv) setID(c api.Catalogue, slug string) string {
+	for _, o := range c.Orgs {
+		for _, v := range o.Services {
+			for _, s := range v.Sets {
+				if s.Slug == slug && s.Kind == "ssh-ca" {
+					return s.ID
+				}
+			}
+		}
+	}
+	x.t.Fatalf("no set %s", slug)
+	return ""
+}
+
+// replaceTemplates signs exec_templates:replace for the first organisation.
+func (x *execEnv) replaceTemplates(l []api.ExecTemplate) int {
+	x.t.Helper()
+	c := x.catalogue()
+	o := c.Orgs[0]
+	var cur []api.ExecTemplates
+	mustStatus(x.t, "templates", x.webDo("GET", "/api/ui/exec-templates", nil, &cur), 200)
+	change := api.ExecTemplatesChange{Owner: c.OwnerID, Org: api.CatalogueNode{ID: o.ID, Slug: o.Slug, Title: o.Title, Revision: cur[0].Revision}, Old: cur[0].Templates, New: l, ResultRevision: cur[0].Revision + 1}
+	plan, _ := json.Marshal(change)
+	path := "/api/ui/catalogue/exec_templates/" + o.ID
+	cr, sg, st := x.scopedChallenge(path, api.ChallengeRequest{Action: "replace", Plan: string(plan)})
+	if st != 200 {
+		return st
+	}
+	if sg.Object != canon.ObjectExecTemplates || sg.Plan != string(plan) {
+		x.t.Fatal("signed plan differs")
+	}
+	return x.decide(path, "decide", cr, nil)
+}
+
+func i64p(n int64) *int64 { return &n }
+
+// On a sealed store an auto template decides only while the SSH CA is open: an exec approval
+// re-arms it (until Close all), an SSH approval does not.
+func TestExecTemplatesSealedRearm(t *testing.T) {
+	logs := &syncBuffer{}
+	cfg := testConfig(t.TempDir())
+	cfg.Targets[0].ExecHelper = "/usr/local/bin/aqmas"
+	requireNoError(t, cfg.Validate())
+	e := newEnvWith(t, cfg, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(logs, nil)) })
+	e.setupOwner()
+	cert := e.enrollHost("workload")
+	organise(t, e)
+	fix := sealBuckets(t, e, logs)
+	v := &vaultEnv{env: e, logs: logs, agent: e.agentClient(&cert), fix: fix}
+	x := &execEnv{env: e, agent: v.agent}
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("2", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	sshCA := func() []string {
+		var holds []string
+		if b, ok := openBuckets(t, e.s)["ssh-ca:installation"]; ok {
+			for _, h := range b.Holds {
+				holds = append(holds, h.Kind)
+			}
+		}
+		return holds
+	}
+	first, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	var item api.PendingItem
+	x.webDo("GET", "/api/ui/requests/"+first.ID, nil, &item)
+	if first.Status != api.StatusPending || !strings.Contains(item.Exec.TemplateNote, "closed") {
+		t.Fatalf("closed CA: %s %+v", first.Status, item.Exec)
+	}
+	mustStatus(t, "approve exec", v.decideTap(v.auth, "/api/ui/requests/"+first.ID, api.ChallengeRequest{Action: "approve"}), 200)
+	if !slices.Contains(sshCA(), "auto") {
+		t.Fatalf("exec approval did not re-arm templates: %v", sshCA())
+	}
+	again, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if again.Status != api.StatusApproved {
+		t.Fatal("template did not decide with the CA held open")
+	}
+	e.s.closeAll()
+	closed, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if closed.Status != api.StatusPending {
+		t.Fatal("template decided after Close all")
+	}
+	// An SSH approval opens the CA for its instant only: it does not re-arm templates.
+	rc, _, st := e.request(v.agent, "db-1", "alice", 300)
+	mustStatus(t, "ssh request", st, 201)
+	mustStatus(t, "approve ssh", v.decideTap(v.auth, "/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 300}), 200)
+	if slices.Contains(sshCA(), "auto") {
+		t.Fatal("an SSH approval re-armed exec templates")
+	}
+	after, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if after.Status != api.StatusPending {
+		t.Fatal("template decided after an unrelated SSH approval")
+	}
+}
+
+func TestExecTemplates(t *testing.T) {
+	x := newExecEnv(t)
+	c := x.catalogue()
+	db1, vault1 := x.setID(c, "db-1"), x.setID(c, "vault-1")
+	tp := api.ExecTemplate{ID: strings.Repeat("1", 32), Name: "unit-status", Targets: []string{db1}, Users: []string{"alice"},
+		Argv:   []string{"systemctl", "status", "--no-pager", "--lines={n}", "{unit}"},
+		Params: []api.ExecParam{{Name: "n", Type: "int", Min: i64p(1), Max: i64p(500)}, {Name: "unit", Type: "enum", Values: []string{"nginx.service"}}}, Approval: "auto", MaxPerHour: 2}
+	bad := tp
+	bad.Targets = []string{vault1}
+	if st := x.replaceTemplates([]api.ExecTemplate{bad}); st != 400 {
+		t.Fatalf("auto template on a high-risk target: %d", st)
+	}
+	shell := tp
+	shell.Argv, shell.Params = []string{"bash", "-c", "uptime"}, []api.ExecParam{}
+	if st := x.replaceTemplates([]api.ExecTemplate{shell}); st != 400 {
+		t.Fatalf("auto shell template: %d", st)
+	}
+	mustStatus(t, "replace", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	if x.audited("exec_templates_replace") != 1 {
+		t.Fatal("not audited")
+	}
+	match := []string{"systemctl", "status", "--no-pager", "--lines=50", "nginx.service"}
+	for i := range 2 {
+		rc, _, st := x.ask("db-1", "alice", match, nil)
+		mustStatus(t, "templated", st, 201)
+		if rc.Status != api.StatusApproved {
+			t.Fatalf("use %d not approved by the template", i)
+		}
+		rs, _ := x.status(x.agent, rc.ID, "")
+		if rs.DecidedBy != "template:unit-status" || rs.Grant.Exec.Template != tp.ID {
+			t.Fatalf("status %+v", rs)
+		}
+		x.certOf(rs)
+	}
+	over, _, _ := x.ask("db-1", "alice", match, nil)
+	if over.Status != api.StatusPending {
+		t.Fatal("hourly cap not applied")
+	}
+	var item api.PendingItem
+	x.webDo("GET", "/api/ui/requests/"+over.ID, nil, &item)
+	if item.Exec.Template != tp.ID || !strings.Contains(item.Exec.TemplateNote, "limit") || item.Exec.TemplateName != "unit-status" {
+		t.Fatalf("card %+v", item.Exec)
+	}
+	if _, sg, st := x.scopedChallenge("/api/ui/requests/"+over.ID, api.ChallengeRequest{Action: "approve"}); st != 200 || sg.Template != tp.ID || sg.TemplateRevision != 1 {
+		t.Fatalf("tap template not signed: %d %+v", st, sg.Action)
+	}
+	notMatch, _, _ := x.ask("db-1", "alice", []string{"systemctl", "status", "--no-pager", "--lines 50", "nginx.service"}, nil)
+	if notMatch.Status != api.StatusPending {
+		t.Fatal("non-canonical form matched")
+	}
+	withEnv, _, _ := x.ask("db-1", "alice", match, func(r *api.ExecRequest) { r.Env = []string{"NO_COLOR=1"} })
+	if withEnv.Status != api.StatusPending {
+		t.Fatal("a request with env matched a template")
+	}
+	// Discovery is off: hosts are not shown templates. The catalogue lists none.
+	var hc api.HostCatalogue
+	st, _ := agentDo(t, x.agent, "GET", x.env.agent.URL+"/v2/catalogue", nil, &hc)
+	mustStatus(t, "host catalogue", st, 200)
+	if len(hc.Targets) != 0 {
+		t.Fatal("listing off, targets listed")
+	}
+}
