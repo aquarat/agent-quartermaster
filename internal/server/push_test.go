@@ -496,6 +496,46 @@ func TestPushForEnvRelease(t *testing.T) {
 	}
 }
 
+// A GitHub grant request (ws/github) waits in gh_requests: it is announced and counted in the
+// snapshot with kind "github", and the push names no repository.
+func TestPushForGitHub(t *testing.T) {
+	f := newFakePush(t)
+	v := newVault(t)
+	v.usePush(f)
+	mustStatus(t, "subscribe", v.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/gh"), nil), 200)
+	up := httptest.NewServer(&ghUpstream{})
+	defer up.Close()
+	v.s.gh.base = up.URL
+	v.ghCreate("dddddddddddddddddddddddddddddddd", "gh", ghMainToken, "")
+	req, st := v.ghAsk(v.agent, "client-a/paas/gh", []string{"acme/web"}, "read", nil, 0)
+	mustStatus(t, "github request", st, 200)
+	m := f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != req.ID || m.Items[0].Kind != "github" || m.Items[0].Host != "workload" || m.Body != "workload: GitHub access · Ref "+ref(req.ID) {
+		t.Fatalf("%+v", m)
+	}
+	if strings.Contains(m.raw, "acme") {
+		t.Fatalf("payload says too much: %s", m.raw)
+	}
+}
+
+// A pending exec request (ws/exec-kind) is announced with kind "exec"; the push names neither
+// the target nor the command.
+func TestPushForExec(t *testing.T) {
+	f := newFakePush(t)
+	x := newExecEnv(t)
+	x.usePush(f)
+	mustStatus(t, "subscribe", x.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/exec"), nil), 200)
+	rc, _, st := x.ask("db-1", "alice", []string{"systemctl", "status", "nginx.service"}, nil)
+	mustStatus(t, "exec request", st, 201)
+	m := f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != rc.ID || m.Items[0].Kind != "exec" || m.Items[0].Host != "workload" {
+		t.Fatalf("%+v", m)
+	}
+	if strings.Contains(m.raw, "nginx") || strings.Contains(m.raw, "db-1") {
+		t.Fatalf("payload says too much: %s", m.raw)
+	}
+}
+
 func TestPushCoalesces(t *testing.T) {
 	f := newFakePush(t)
 	e := newEnv(t)

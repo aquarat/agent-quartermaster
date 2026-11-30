@@ -124,10 +124,27 @@ EOF
 source "$ROOT/test/interop/vetting.sh"
 vet_start
 
+# --- the fake GitHub (test/interop/fakegh), which aqmasd reaches through the interop build's
+# AQMASD_GITHUB_TEST_BASE (docs/GITHUB.md §6) ---
+(cd "$ROOT" && go build -o "$T/fakegh" ./test/interop/fakegh) || fail 'building fakegh'
+GH_GIT=$T/gh-git GH_MAIN_FILE=$T/gh-main GH_WF_FILE=$T/gh-workflow
+mkdir -p "$GH_GIT"
+printf 'ghp_interopmain%s' "$(openssl rand -hex 12)" >"$GH_MAIN_FILE"
+printf 'ghp_interopwf%s' "$(openssl rand -hex 12)" >"$GH_WF_FILE"
+chmod 600 "$GH_MAIN_FILE" "$GH_WF_FILE"
+bun -e 'const [m,w]=[await Bun.file(process.argv[1]).text(),await Bun.file(process.argv[2]).text()]; console.log(JSON.stringify([{token:m,label:"main",login:"Octo-Owner",user_id:583231,scopes:["repo","read:org"]},{token:w,label:"workflow",login:"Octo-Owner",user_id:583231,scopes:["repo","read:org","workflow"]}]))' "$GH_MAIN_FILE" "$GH_WF_FILE" >"$T/gh-tokens.json"
+"$T/fakegh" -listen 127.0.0.1:0 -git-root "$GH_GIT" -tokens "$T/gh-tokens.json" -repo acme/web=101 -repo acme/docs=102 \
+	-label acme/web=bug:LA_bug -milestone acme/web=v1:MI_v1 -ref acme/web=refs/heads/fix-42:REF_fix42 >"$T/fakegh.log" 2>&1 &
+GH_PID=$!
+PIDS+=("$GH_PID")
+for _ in $(seq 100); do grep -q '^fakegh: listening on ' "$T/fakegh.log" && break; sleep 0.1; done
+export AQMASD_GITHUB_TEST_BASE=$(sed -n 's/^fakegh: listening on //p' "$T/fakegh.log")
+[[ -n $AQMASD_GITHUB_TEST_BASE ]] || { cat "$T/fakegh.log"; fail 'fakegh did not start'; }
+
 # --- aqmasd ---
 "$AQMASD" -config "$T/config.toml" serve >"$T/aqmasd.log" 2>&1 &
 PIDS+=($!)
-BROKER_PID=$! # the vetting service and its fake providers started first: not PIDS[0]
+BROKER_PID=$! # the vetting service, its fake providers and fakegh started first: not PIDS[0]
 for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$PW/api/ui/session" >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS "http://127.0.0.1:$PW/api/ui/session" >/dev/null || { cat "$T/aqmasd.log"; fail "aqmasd did not start"; }
 curl -fsS "http://127.0.0.1:$PW/" | grep -q '<script' || fail "web UI index not served"
@@ -465,6 +482,7 @@ source "$ROOT/test/interop/agentiface.sh"
 source "$ROOT/test/interop/sshkeys.sh"
 source "$ROOT/test/interop/proposals.sh"
 source "$ROOT/test/interop/exec.sh"
+source "$ROOT/test/interop/github.sh"
 source "$ROOT/test/interop/envsets.sh"
 env_scenario
 vet_check

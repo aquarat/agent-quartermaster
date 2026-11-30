@@ -697,7 +697,11 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 			return 0, err
 		}
 		p, err := q.EnvProposalsPending(ctx, host, now)
-		return n + e + g + p, err
+		if err != nil {
+			return 0, err
+		}
+		gh, err := q.GHPending(ctx, host, now)
+		return n + e + g + p + gh, err
 	}
 	return n, err
 }

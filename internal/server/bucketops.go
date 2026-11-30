@@ -738,6 +738,8 @@ func (s *Server) holdLive(ctx context.Context, q *store.Q, h bucketHold) (bool, 
 			return !gone(err), nil
 		}
 		return r.Status == "approved" && r.Until > now.UnixMilli(), nil
+	case "gh", "ghstanding":
+		return s.ghHoldLive(ctx, q, kind, id), nil
 	case "window":
 		p := &s.seal.windows
 		p.Lock()
@@ -802,6 +804,11 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 				out = append(out, signHold(r.ID, time.UnixMilli(r.Until)))
 			}
 		}
+		gh, err := s.ghLiveHolds(ctx, q, row.Ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, gh...)
 	}
 	return out, nil
 }

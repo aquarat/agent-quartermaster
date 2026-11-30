@@ -66,6 +66,7 @@ const KINDS: Record<string, string> = {
   "ssh-key": "SSH logins with a key",
   "ssh-handout": "a PRIVATE SSH key hand-out",
   exec: "to run a command",
+  github: "GitHub access",
 };
 
 export function kindWords(kind: string): string {

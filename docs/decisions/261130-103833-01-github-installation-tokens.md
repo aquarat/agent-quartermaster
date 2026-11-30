@@ -1,3 +1,5 @@
+Superseded by 261130-120027-01-github-pat-proxy.md (deferred: may return for the owner's own repositories)
+
 # GitHub access through GitHub App installation tokens
 
 - Date: 2026-11-30

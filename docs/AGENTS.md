@@ -89,6 +89,7 @@ Kinds:
 | `signer` | a private key that never leaves aqmas | `aqmas sign` |
 | `ssh-key` | an SSH key pair; `aqmas ls` shows its public `authorized_keys` line | `aqmas ssh-agent` (the key stays in aqmas); `aqmas ssh-key` only where the owner allows hand-out |
 | `cloudflare-proxy`, `cloudflare-mint` | Cloudflare API access by scope | `aqmas cf ...` |
+| `github` | the owner's GitHub account, through aqmas's proxy (the token stays in aqmas) | `aqmas gh` |
 | SSH target | a machine this host may log in to | `aqmas exec`, `aqmas ssh`, `aqmas mosh`, `aqmas cert` |
 
 ## Commands
@@ -308,6 +309,48 @@ aqmas cf env --request cf.workers.deploy script=api --why "deploy the api worker
 The Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard
 rails. `aqmas cf help` has the rest.
 
+### GitHub
+
+```sh
+aqmas gh --why "read the open issues for the triage report" -- gh issue list            # repos from this directory's remotes, read
+aqmas gh --access write --why "push the fix for issue 42 and open the PR" -- sh -c 'git push -u origin fix-42 && gh pr create --fill'
+aqmas gh --repo acme/web --repo acme/lib --why "compare the two READMEs" -- git clone https://github.com/acme/lib.git
+aqmas gh --show                                     # the item, the account it acts as, what may be asked for
+aqmas gh --end                                      # end this host's GitHub grants
+```
+
+The owner's GitHub token stays in aqmas. `aqmas gh ... -- COMMAND` runs COMMAND with a
+private local proxy in its environment (`HTTPS_PROXY`, a CA file, git settings scoped to
+github.com, `GH_TOKEN` set to a placeholder): `git` over https, `gh` and `curl` work
+unchanged, and existing `git@github.com:` remotes are used over https. aqmas checks every
+call against one grant the owner approved and adds the token on the bastion.
+
+- **Everything acts as the owner**: pushes, pull requests, comments and reviews show the
+  owner's GitHub account, not a bot. Do only what the task needs and say it in `--why`.
+- **What to ask for.** Repositories: `--repo OWNER/NAME` (repeat it); without it the
+  github.com remotes of the current directory are used and printed. `--access read` (the
+  default) or `write` (push, branches, issues, pull requests, comments, merging, releases;
+  a push starts the repository's workflows). `--cap NAME` adds a capability: `account`
+  (account-wide reads, search across GitHub), `gists`, `forks`, and the **high-risk** ones
+  `approve` (approve pull requests as the owner), `actions`, `workflows` (files under
+  `.github/workflows`), `secrets`, `admin`, `delete`, `create`, `org`, `user`. A high-risk
+  capability is a red card for the owner and lasts at most an hour: ask for one only when
+  the task cannot be done without it.
+- One approval is a grant (`--ttl`, default an hour). Later `aqmas gh` calls on this host
+  that ask for no more (the same or fewer repositories, a level not above, no new
+  capability) reuse it without a tap and without `--why`.
+- A call the grant does not cover fails as GitHub would (HTTP 403), and aqmas prints why on
+  stderr with the flags that would allow it (`a grant with --repo acme/lib would allow
+  it`). If that is really needed, run the command again with those flags and an honest
+  `--why`; do not try to reach GitHub another way. A request outside what the owner allows
+  for the item at all is refused at once (exit 3): tell the owner.
+- A warning that the token lacks a scope means the owner's token cannot do that: tell the
+  owner, do not retry.
+- `aqmas gh` uses the host's only GitHub item; `--item ORG/SERVICE/NAME` names one when
+  there are several.
+- On macOS `gh` itself does not work through aqmas yet; use `git`, `curl` or the API there.
+- Never set `GH_TOKEN` or a GitHub token of your own; tokens do not belong on this host.
+
 ### The bastion itself
 
 ```sh
@@ -365,9 +408,10 @@ or, for any client that reads an `mcpServers` map:
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
 `aqmas_list_targets`, `aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_exec` (one
 command on an SSH target, as `aqmas exec` above; MCP clients get no login certificates),
-`aqmas_store_env` (an `aqmas set import` of a file, as above).
+`aqmas_store_env` (an `aqmas set import` of a file, as above), `aqmas_with_github` (a
+command run as `aqmas gh` runs it; refusals and the grant are in the result).
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
-`aqmas_exec`, `aqmas_store_env`) **block until the owner decides** or
+`aqmas_exec`, `aqmas_store_env`, `aqmas_with_github`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

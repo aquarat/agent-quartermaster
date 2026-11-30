@@ -18,6 +18,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
@@ -52,6 +53,7 @@ type vaultPending struct {
 	commit    string
 	scheme    string
 	priv, pub []byte
+	gh        *api.GHCheck // purpose "github-pat": what GitHub said about the pasted tokens
 }
 type vaultPool struct {
 	mu  sync.Mutex
@@ -140,6 +142,20 @@ func (p *vaultPool) bind(now time.Time, sess, id, purpose, target, commit, schem
 	c := *v
 	return &c, nil
 }
+
+// setGH records the token check of a bound github-pat packet.
+func (p *vaultPool) setGH(now time.Time, sess, id string, c *api.GHCheck) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(now)
+	v := p.m[id]
+	if v == nil || v.session != sess || v.purpose != "github-pat" {
+		return false
+	}
+	v.gh = c
+	return true
+}
+
 func (p *vaultPool) logout(sess string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -165,6 +181,7 @@ func (s *Server) vaultUploadAAD(attempt, set string) ([]byte, error) {
 
 func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/vault/attempt", s.vaultAttempt)
+	s.githubWebRoutes(m)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
 		s.sealedEndpoint(m, path, fn)
 	}
@@ -187,6 +204,8 @@ type vaultSetView struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// An SSH key's public line ("ssh-ed25519 AAAA... comment").
 	AuthorizedKey string `json:"authorized_key,omitempty"`
+	// A GitHub item's login, token records and bounds (flattened; absent otherwise).
+	*ghItemView
 }
 
 // setView adds the public key forms the Vault shows: hex, PEM and a SHA-256
@@ -208,14 +227,16 @@ func setView(t store.VaultTarget) vaultSetView {
 
 func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (any, error) {
 	out := struct {
-		Schemes  []signer.Scheme     `json:"schemes"`
-		SSHTypes []signer.SSHKeyType `json:"ssh_key_types"`
-		Orgs     []store.VaultOrg    `json:"organisations"`
-		Sets     []vaultSetView      `json:"sets"`
-		Deleted  []deletedView       `json:"deleted"`
-		Bin      int                 `json:"bin_seconds"`
-		Requests []signer.Request    `json:"requests"`
-	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second)}
+		Schemes  []signer.Scheme       `json:"schemes"`
+		SSHTypes []signer.SSHKeyType   `json:"ssh_key_types"`
+		Orgs     []store.VaultOrg      `json:"organisations"`
+		Sets     []vaultSetView        `json:"sets"`
+		Deleted  []deletedView         `json:"deleted"`
+		Bin      int                   `json:"bin_seconds"`
+		Requests []signer.Request      `json:"requests"`
+		GitHub   []api.GHOwnerRequest  `json:"github"`
+		Caps     []ghaccess.Capability `json:"capabilities"`
+	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -236,8 +257,20 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		if err != nil {
 			return err
 		}
+		items, err := q.GitHubItems(ctx)
+		if err != nil {
+			return err
+		}
 		for _, t := range sets {
-			out.Sets = append(out.Sets, setView(t))
+			v := setView(t)
+			if g, ok := items[t.SetID]; ok && t.Kind == api.KindGitHub {
+				v.StandingCap = g.Bounds.StandingCap
+				v.ghItemView = &ghItemView{Login: g.Login, UserID: g.UserID, Main: g.Main, Workflow: g.Workflow, Bounds: g.Bounds, CheckedAt: g.Checked}
+			}
+			out.Sets = append(out.Sets, v)
+		}
+		if out.GitHub, err = s.ghOwnerList(ctx, q); err != nil {
+			return err
 		}
 		binned, err := q.DeletedSets(ctx)
 		if err != nil {
@@ -278,9 +311,9 @@ func (s *Server) vaultHistory(ctx context.Context, r *http.Request, sess string)
 		}
 		for _, e := range rows {
 			switch {
-			case out.LastChanged == 0 && (e.Action == "vault_commit" || e.Action == "vault_signer_create" || e.Action == "vault_ssh_key_create" || e.Action == "vault_secret_create" || e.Action == "vault_restore" || e.Action == "env_commit" || e.Action == "env_proposal_commit"):
+			case out.LastChanged == 0 && (e.Action == "vault_commit" || e.Action == "vault_signer_create" || e.Action == "vault_ssh_key_create" || e.Action == "vault_secret_create" || e.Action == "vault_restore" || e.Action == "env_commit" || e.Action == "env_proposal_commit" || e.Action == "vault_github_create" || e.Action == "vault_github_replace" || e.Action == "vault_github_bounds"):
 				out.LastChanged = e.At.UnixMilli()
-			case out.LastUsed == 0 && (e.Action == "sign" || e.Action == "ssh_key_collect" || strings.HasPrefix(e.Action, "env_collect_")):
+			case out.LastUsed == 0 && (e.Action == "sign" || e.Action == "ssh_key_collect" || e.Action == "github_write" || strings.HasPrefix(e.Action, "env_collect_")):
 				out.LastUsed = e.At.UnixMilli()
 			}
 		}
@@ -339,6 +372,13 @@ type vaultChoice struct {
 	Handout *bool  `json:"handout,omitempty"`
 	// delete: the revision the owner was shown
 	Revision *int `json:"revision,omitempty"`
+	// github-create, github-bounds: the bounds; github-approve: the approved access and
+	// "don't ask again" (ttl_seconds above is the grant's TTL)
+	Bounds          *ghaccess.Bounds `json:"bounds,omitempty"`
+	Repositories    []string         `json:"repositories,omitempty"`
+	Level           string           `json:"level,omitempty"`
+	Caps            []string         `json:"caps,omitempty"`
+	StandingSeconds int              `json:"standing_seconds,omitempty"`
 }
 
 func targetFields(t store.VaultTarget) map[string]any {
@@ -721,6 +761,10 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if d.PathTaken {
 			return "", nil, errConflict("an item named " + d.Path() + " exists now: delete or rename that one first, then restore")
 		}
+	case "github-create", "github-replace", "github-bounds", "github-approve", "github-deny", "github-revoke", "github-standing-revoke":
+		if m, err = s.reviewGitHub(ctx, q, sess, owner, &c, begin); err != nil {
+			return "", nil, err
+		}
 	case "sign-approve", "sign-deny", "sign-revoke":
 		v, host, err := q.SignRequest(ctx, c.ID, false)
 		if err != nil {
@@ -889,6 +933,8 @@ func (s *Server) vaultNeeds(ctx context.Context, q *store.Q, c vaultChoice) ([]b
 			until = s.now().Add(secs(c.TTL))
 		}
 		return []bucketNeed{s.need(row, signHold(c.ID, until))}, nil
+	case "github-approve":
+		return s.ghNeeds(ctx, q, c)
 	}
 	return nil, nil
 }
@@ -954,7 +1000,15 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 		err = errBad("invalid vault decision")
 		return nil, err
 	}
+	var gf vaultFinishFields
+	if json.Unmarshal([]byte(m.Metadata), &gf) != nil {
+		err = errBad("invalid vault decision")
+		return nil, err
+	}
 	choice := vaultChoice{Action: m.Action, ID: m.ID, Attempt: f.Attempt}
+	if strings.HasPrefix(m.Action, "github-") {
+		choice = ghChoice(m.Action, m.ID, gf)
+	}
 	switch m.Action {
 	case "policy":
 		choice.AllowReveal = f.AllowReveal
@@ -1220,6 +1274,10 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s handout=%t was=%t fingerprint=%s", t.Path(), *f.Handout, t.Handout, setFingerprint(t)), fmt.Sprintf("Hand-out of SSH key %s set to %t", t.Path(), *f.Handout)
 		case "delete":
 			if out, auditObject, detail, note, evict, err = s.applyDelete(ctx, q, pk, m.ID, now); err != nil {
+				return err
+			}
+		case "github-create", "github-replace", "github-bounds", "github-approve", "github-deny", "github-revoke", "github-standing-revoke":
+			if out, auditObject, detail, note, err = s.applyGitHub(ctx, q, sess, m.Action, m.ID, gf, now); err != nil {
 				return err
 			}
 		case "restore":

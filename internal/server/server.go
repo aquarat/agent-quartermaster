@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -67,6 +68,11 @@ type Options struct {
 
 	// newCFProxy replaces cfproxy.New (tests in this package inject a fake proxy).
 	newCFProxy func(cfproxy.Options) (cfProxy, error)
+
+	// GitHubBase (tests) replaces https://{host} of the GitHub proxy by GitHubBase+"/"+host;
+	// GitHubClient (tests) is its HTTP client. Production code sets neither.
+	GitHubBase   string
+	GitHubClient *http.Client
 }
 
 // Server is a running aqmasd instance.
@@ -100,6 +106,7 @@ type Server struct {
 	access           *cfaccess.Verifier
 	bcast            broadcaster
 	cf               cfState // milestone 2; zero when cloudflare.enabled is false
+	gh               ghState // the GitHub proxy (docs/GITHUB.md)
 	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
 	// unset or in any mode but normal serving.
 	vet *vetFeed
@@ -216,6 +223,7 @@ func New(o Options) (*Server, error) {
 		cfg: cfg, log: o.Logger, now: o.Now, store: st, pki: p, wa: wa, rpID: rpID, ownerID: ownerID, maintenance: o.Maintenance,
 		notify: &notify.Notifier{TopicURL: cfg.Ntfy.TopicURL, Client: o.HTTPClient, Log: o.Logger},
 	}
+	s.setupGitHub(o)
 	for _, t := range cfg.Targets {
 		if t.HostKey == "" {
 			o.Logger.Warn("target has no host_key: grants carry no known_hosts line", "target", t.Name)
@@ -358,6 +366,9 @@ func (s *Server) Run(ctx context.Context) error {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+		// HTTP/1.1 only: the CLI never needs HTTP/2, and one framing keeps what the proxies
+		// see of a request (its body, its length) simple (decision 261130-173000-01).
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
 	webSrv := &http.Server{
 		Handler:           s.WebHandler(),

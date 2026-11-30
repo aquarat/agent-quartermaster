@@ -60,6 +60,8 @@ export interface Api {
   /** One set's recent audit rows and when it last changed and was last used (display only). */
   vaultHistory?(set: string): Promise<import('./vault').SetHistory>;
   vaultPost?<T>(path: 'attempt' | 'challenge' | 'finish', body: unknown): Promise<T>;
+  /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are. */
+  githubPost?<T>(path: 'check', body: unknown): Promise<T>;
   envPost?<T>(path:'ticket'|'challenge'|'finish',body:unknown):Promise<T>;
   sealStatus?(): Promise<import("./sealPanel").SealView>;
   /** POST /api/ui/seal/{path}: control, passkeys, recovery, stage, batch, windows, drill (docs/BUCKETS.md). */
@@ -158,6 +160,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     vaultState: () => call('GET', '/api/ui/seal/vault/state'),
     vaultHistory: (set) => call('GET', `/api/ui/seal/vault/history?set=${encodeURIComponent(set)}`),
     vaultPost: (path, body) => call('POST', `/api/ui/seal/vault/${path}`, body),
+    githubPost: (path, body) => call('POST', `/api/ui/github/${path}`, body),
     envState:()=>call('GET','/api/ui/seal/env/state'),envPost:(path,body)=>call('POST',`/api/ui/seal/env/${path}`,body),
     sealStatus: () => call('GET','/api/ui/seal/status'),
     sealPost: (path,body) => call('POST',`/api/ui/seal/${path}`,body),

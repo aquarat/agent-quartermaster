@@ -447,6 +447,16 @@ export class VaultForms {
     for (const f of this.forget.splice(0)) f();
   }
 
+  /** Registers what a form outside this class must drop with the others (pasted tokens). */
+  remember(f: () => void): void {
+    this.forget.push(f);
+  }
+
+  /** The bound SealView (forms built elsewhere sign against the same epoch). */
+  sealView(): SealView | undefined {
+    return this.seal;
+  }
+
   bind(state: VaultState, seal: SealView): void {
     this.state = state;
     this.seal = seal;

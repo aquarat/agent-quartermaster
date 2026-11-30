@@ -68,6 +68,7 @@ import { opensList } from './approvals';
 import {TabWindow,multiPanel,windowAdmin} from './approvals';
 import {envPanel,type EnvState} from './envsets';
 import { signCards } from './vaultPage';
+import { githubCards } from './githubPage';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
 import type { VaultState } from './vault';
 import { VaultView, type VaultViewHost } from './vaultView';
@@ -555,7 +556,7 @@ export class App {
         main = h(
           "main",
           { class: "sections" },
-          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("env", "Env releases, proposals and staged edits"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
+          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
           h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
         );
         break;
@@ -628,7 +629,7 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length;
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length;
   }
 
   /** One line for the tray and the Vault's empty pane when some passkey opens too little. */
@@ -800,6 +801,10 @@ export class App {
       const v = this.vaultState, reqs = v?.requests ?? [];
       const busy = !!this.root.querySelector("#sec-signing .vault-confirm");
       this.section("signing", [reqs, this.seal?.epoch], () => (v && this.seal ? signCards(this.vaultHost(), this.seal, v) : []), reqs.length === 0, touching || busy, reqs.filter((r) => r.status === "pending").length);
+      // GitHub requests, live grants and rules (docs/GITHUB.md §2.4): never in a batch or window.
+      const gh = v?.github ?? [];
+      const ghBusy = !!this.root.querySelector("#sec-github .vault-confirm");
+      this.section("github", [gh, v?.sets.filter((x) => x.kind === "github"), v?.capabilities, this.seal?.epoch], () => (v && this.seal ? githubCards(this.vaultHost(), this.seal, v) : []), gh.length === 0, touching || ghBusy, gh.filter((r) => r.status === "pending").length);
     }
     {
       // Env releases hosts asked for, values hosts ask to store (proposals) and edits staged

@@ -94,6 +94,13 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					c.Use = "aqmas ssh-agent " + path + " --why \"...\" -- COMMAND (git, ssh, scp, rsync)"
 				case "secret":
 					c.Env, c.Note, c.URL, c.Use = d.Names[0], d.Note, d.URL, "aqmas run "+path+" --why \"...\" -- COMMAND"
+				case api.KindGitHub:
+					g, err := q.GitHubItem(ctx, x.SetID)
+					if err != nil {
+						continue
+					}
+					c.Approval, c.Login, c.GitHubBounds = "owner-or-standing", g.Login, &g.Bounds
+					c.Use = "aqmas gh --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" -- COMMAND (git, gh, curl)"
 				default:
 					c.Names, c.Use = d.Names, "aqmas run "+path+" --why \"...\" -- COMMAND"
 				}
