@@ -33,6 +33,7 @@ describe("Cloudflare cards", () => {
 
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const dialog = () => doc.querySelector("dialog")!;
+  const notice = () => root.querySelector<HTMLElement>("#notice")!;
   async function openApprove(id: string) {
     dialog()?.close();
     card(id).querySelector<HTMLButtonElement>("button.approve")!.click();
@@ -133,7 +134,8 @@ describe("Cloudflare cards", () => {
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(before + 1);
     expect(f.log.length).toBe(fetches);
-    await until(() => !!dlg.querySelector("h2.ok"));
+    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    expect(notice().textContent).toContain("agenthost has the Cloudflare grant cf.admin");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ scope: "cf.admin", ttl_seconds: 3600, standing_hours: 0 });
   });
 
@@ -169,8 +171,8 @@ describe("Cloudflare cards", () => {
     await until(() => !!dlg.querySelector("button.confirm"));
     expect(dlg.querySelector(".headline")!.textContent).toBe("Revoke agenthost's Cloudflare access: read the Cloudflare configuration (allow-listed reads only).");
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !!dlg.querySelector("h2.neg") && dlg.querySelector("h2")!.textContent === "Revoked");
-    expect(dlg.textContent).toContain("The aqmas proxy refuses it from the next call.");
+    await until(() => !dlg.open && notice().querySelector(".notice-word.neg")?.textContent === "Revoked:");
+    expect(notice().textContent).toContain("The aqmas proxy refuses it from the next call.");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ object: "grant", kind: "cloudflare", scope: "cf.read" });
   });
 

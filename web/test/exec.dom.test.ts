@@ -107,10 +107,9 @@ describe("commands in a DOM", () => {
     expect([...dlg.querySelectorAll(".exec-block .exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
     expect(dlg.textContent).toContain("Don't ask again for exactly this command");
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !!dlg.querySelector("h2.ok"));
-    expect(dlg.textContent).toContain("valid for one minute");
+    await until(() => !dlg.open && !!root.querySelector("#notice .notice-word.ok"));
+    expect(root.querySelector("#notice")!.textContent).toContain("valid for one minute");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "exec", standing_seconds: 3600, ttl_seconds: 60 });
-    dlg.close();
   });
 
   test("the high tier offers no don't-ask-again", async () => {

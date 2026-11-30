@@ -92,6 +92,72 @@ const POLL_MS = 5000;
 const LOGIN_REFRESH_MS = 45_000;
 /** Lists don't re-render for this long after a touch, so cards don't move under a finger. */
 const TOUCH_SETTLE_MS = 1500;
+/** How long an ordinary result stays in the notice before it goes by itself (not while the
+ * pointer is on it or focus is in it). Mutable for the tests only. */
+export const noticeTiming = { ms: 8000 };
+/** A list redrawn this soon after the owner's own decision keeps focus near the decided card,
+ * whatever kind of focus it was (the refresh after a decision can wait for the next poll). */
+const DECISION_FOCUS_MS = 3 * POLL_MS;
+
+/** What had focus, remembered so focus can land somewhere sensible when that element is
+ * redrawn or removed (a decided card leaves its list). `index` is the card's place among the
+ * section's cards. */
+type FocusMark = { el: HTMLElement; card?: string; index?: number; label: string; section?: string };
+
+/** The cards of a section, in order (a card's own inner [data-id] elements are not cards). */
+function cardsIn(sec: ParentNode): HTMLElement[] {
+  return [...sec.querySelectorAll<HTMLElement>("[data-id]")].filter((x) => !x.parentElement?.closest("[data-id]"));
+}
+
+function focusMark(el: Element | null): FocusMark | null {
+  if (!el || !(el instanceof HTMLElement) || el === document.body) return null;
+  const card = el.closest<HTMLElement>("[data-id]");
+  const sec = el.closest<HTMLElement>("section.section");
+  const index = card && sec ? cardsIn(sec).indexOf(card) : -1;
+  return { el, card: card?.dataset["id"], index: index >= 0 ? index : undefined, label: el.textContent ?? "", section: sec?.id || undefined };
+}
+
+/** Focus the owner moved with the keyboard (where the browser can tell). */
+function keyboardFocus(el: Element | null): boolean {
+  try {
+    return !!el && el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
+function usable(el: HTMLElement | null | undefined): el is HTMLElement {
+  return !!el && el.isConnected && !el.closest("dialog:not([open]), [hidden]") && !(el as HTMLButtonElement).disabled;
+}
+
+/** Focus without scrolling: a redraw must never move the page under the owner. */
+function focusOn(el: HTMLElement): void {
+  if (!el.matches("button, a[href], input, select, textarea, [tabindex]")) el.setAttribute("tabindex", "-1");
+  el.focus({ preventScroll: true });
+}
+
+/** Focus after a redraw or a closed sheet, never <body>: the same element if it is still
+ * there; else, for a control on a card, the same button on that card redrawn or, when the
+ * card is gone (decided), on the card that took its place, so a keyboard user works down the
+ * queue; else the same button in the section; else the section's heading; else main. */
+function refocus(root: ParentNode, m: FocusMark): void {
+  if (usable(m.el)) return focusOn(m.el);
+  const sec = m.section ? root.querySelector<HTMLElement>(`#${CSS.escape(m.section)}`) : null;
+  const sameIn = (box: ParentNode) => (m.label ? [...box.querySelectorAll<HTMLElement>("button, a[href]")].find((c) => c.textContent === m.label && usable(c)) : undefined);
+  if (m.card) {
+    const card = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(m.card)}"]`);
+    const cards = sec ? cardsIn(sec).filter((c) => usable(c)) : [];
+    const next = usable(card) ? card : m.index !== undefined && cards.length ? cards[Math.min(m.index, cards.length - 1)] : undefined;
+    if (next) return focusOn(sameIn(next) ?? next);
+  } else if (sec) {
+    // Not on a card (e.g. "Add a passkey" under the list).
+    const same = sameIn(sec);
+    if (same) return focusOn(same);
+  }
+  const heading = sec?.querySelector<HTMLElement>("h2");
+  const to = usable(heading) ? heading : root.querySelector<HTMLElement>("main");
+  if (to) focusOn(to);
+}
 
 /** Short reference shown on cards; the CLI prints the same so the owner can match them. */
 export function refCode(id: string): string {
@@ -164,6 +230,20 @@ export class App {
   private login: PreparedLogin | null = null;
   private loginTimer: number | undefined;
   private sheet: Sheet;
+  /** Results of confirmed actions (docs/decisions/261130-233338-01-no-confirm-modal.md and
+   * 261130-235146-01-notice-review-fixes.md). Two regions, both always in the page so what is put
+   * in them is announced, each announcing once: ordinary results (polite, one at a time, go
+   * by themselves) and warnings (assertive, each kept until dismissed; an ordinary result
+   * never replaces one). */
+  private okNotice = h("div", { id: "notice", class: "notice-slot", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  private warnNotice = h("div", { id: "notice-warn", class: "notice-slot", "aria-live": "assertive", "aria-atomic": "false", "aria-relevant": "additions" });
+  private notices = h("div", { class: "notices" }, this.warnNotice, this.okNotice);
+  private okTimer: number | undefined;
+  /** Bumped for every ordinary result: an older result's timer never clears a newer one. */
+  private okSeq = 0;
+  private okHeld = { hover: false, focus: false };
+  /** When the owner's last decision went through (focus follows the decided card). */
+  private decidedAt = 0;
   private focusId: string | null = null;
   private pointerDown = false;
   private lastTouch = 0;
@@ -186,6 +266,18 @@ export class App {
     browserPath.release = (body) => this.api.sealPost!('browser/release', body);
     this.sheet = new Sheet(this);
     this.focusId = route().focus ?? null;
+    // An ordinary result does not go while the owner is reading it (pointer on it, focus in it).
+    const hold = (k: "hover" | "focus", on: boolean) => {
+      this.okHeld[k] = on;
+      if (on) window.clearTimeout(this.okTimer);
+      else if (!this.okHeld.hover && !this.okHeld.focus && this.okNotice.firstChild) this.armOk(this.okSeq);
+    };
+    this.okNotice.addEventListener("mouseenter", () => hold("hover", true));
+    this.okNotice.addEventListener("mouseleave", () => hold("hover", false));
+    this.okNotice.addEventListener("focusin", () => hold("focus", true));
+    this.okNotice.addEventListener("focusout", (e) => {
+      if (!this.okNotice.contains(e.relatedTarget as Node | null)) hold("focus", false);
+    });
   }
 
   start(): void {
@@ -300,6 +392,54 @@ export class App {
     void this.refresh();
   }
 
+  /** Says what a confirmed action did, without asking for a click. An ordinary result replaces
+   * the previous ordinary result and goes by itself after a few seconds (the lists show it
+   * too). A warning is added next to the others and stays until its Dismiss; nothing waits on
+   * it. */
+  notify(content: Child[], tone: "ok" | "warn" = "ok"): void {
+    const body = h("div", { class: `notice-body notice-${tone === "warn" ? "warning" : "ok"}`, "data-tone": tone }, content);
+    // The region announces it once: nothing inside is a live region of its own.
+    for (const el of body.querySelectorAll("[role=alert], [role=status], [aria-live]")) {
+      el.removeAttribute("role");
+      el.removeAttribute("aria-live");
+    }
+    if (tone === "warn") {
+      body.append(h("button", { class: "btn small", type: "button", on: { click: () => this.dismiss(body) } }, "Dismiss"));
+      this.warnNotice.append(body);
+      return;
+    }
+    replace(this.okNotice, body);
+    this.armOk(++this.okSeq);
+  }
+
+  private armOk(seq: number): void {
+    window.clearTimeout(this.okTimer);
+    if (this.okHeld.hover || this.okHeld.focus) return;
+    this.okTimer = window.setTimeout(() => {
+      if (seq === this.okSeq) replace(this.okNotice);
+    }, noticeTiming.ms);
+  }
+
+  /** A warning goes only when the owner dismisses it; focus then goes to the page's main
+   * region (not <body>). */
+  private dismiss(body: HTMLElement): void {
+    const had = body.contains(document.activeElement);
+    body.remove();
+    const main = this.root.querySelector<HTMLElement>("main");
+    if (had && main) focusOn(main);
+  }
+
+  /** Focus for the sheet once it has closed, when what opened it is gone. */
+  refocus(m: FocusMark): void {
+    if (this.view === "main") refocus(this.root, m);
+  }
+
+  /** The owner's own decision went through: the next redraw of the list it was on keeps focus
+   * near the decided card even if that focus was not keyboard focus. */
+  decided(): void {
+    this.decidedAt = Date.now();
+  }
+
   /** Is this object still live on the server, as of the last poll? undefined = can't tell. */
   stillLive(t: ActionTarget): boolean | undefined {
     const s = this.state;
@@ -404,6 +544,9 @@ export class App {
   }
 
   private showSignin(message?: string, note?: string): void {
+    // An ordinary result is not carried over a sign-in; warnings are (shown again after it).
+    window.clearTimeout(this.okTimer);
+    replace(this.okNotice);
     this.tab.end();
     this.setupPage?.stop();
     this.setupPage = undefined;
@@ -584,6 +727,7 @@ export class App {
       this.root,
       h("header", { class: "topbar" }, h("h1", { class: "brand" }, nav('aqmas','#/','Approvals')), navBar(), h("div", { class: "top-tools" }, this.search.button, this.tray.el, this.signOutButton(), h("p", { class: "status", id: "status" }))),
       main,
+      this.notices,
     );
     if(this.sealOnTop())this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));
     if(this.page!=='vault')this.vaultView?.clearSecrets();
@@ -1091,7 +1235,17 @@ export class App {
     sec.hidden = hidden;
     this.rendered.set(name, key);
     const list = $(".list", sec);
+    // Focus in a list that is redrawn would fall to <body>. Kept near where it was (without
+    // scrolling) when it was keyboard focus, or when the redraw follows the owner's own
+    // decision (the decided card leaves: focus goes to the card that took its place).
+    const at = document.activeElement;
+    const mine = Date.now() - this.decidedAt < DECISION_FOCUS_MS;
+    const had = at && list.contains(at) && (mine || keyboardFocus(at)) ? focusMark(at) : null;
     replace(list, build());
+    if (had && !list.contains(document.activeElement)) {
+      if (mine) this.decidedAt = 0;
+      refocus(this.root, had);
+    }
     const countEl = sec.querySelector(".count");
     const n = count ?? (Array.isArray(data) ? data.length : 0);
     if (countEl) countEl.textContent = n > 0 ? String(n) : "";
@@ -1583,6 +1737,17 @@ type Step = "choose" | "working" | "confirm" | "signing" | "create" | "done" | "
  * the card showed) and which organisation. */
 type AdmitAfter = { enrollment: string; host: string; org: { id: string; title: string } };
 
+/** The server accepted the signature but reports a request or enrolment in another state than
+ * the one signed. */
+function statusMismatch(p: PreparedAction, res: unknown): { status: string; want: string } | null {
+  const c = p.canonical;
+  const expected: Record<string, string> = { approve: "approved", deny: "denied" };
+  const want = c.object === "request" || c.object === "enrollment" ? own(expected, String(c.action)) : undefined;
+  const r = (res && typeof res === "object" ? res : {}) as { status?: unknown };
+  const status = typeof r.status === "string" ? r.status : undefined;
+  return want && status && status !== want ? { status, want } : null;
+}
+
 class Sheet {
   private dlg: HTMLDialogElement;
   private body: HTMLElement;
@@ -1600,6 +1765,8 @@ class Sheet {
   /** Bumped whenever a flow starts or the sheet closes; async results for an older flow are
    * dropped so they can never draw over (or act in) a different flow. */
   private seq = 0;
+  /** What had focus when the sheet opened: focus goes back there (or near it) on close. */
+  private from: FocusMark | null = null;
 
   constructor(private app: App) {
     this.body = h("div", { class: "sheet-body" });
@@ -1615,6 +1782,12 @@ class Sheet {
       this.target = null;
       this.retry = null;
       this.admitAfter = this.chain = null;
+      // The browser returns focus to the opener; when that button was redrawn or its card
+      // decided meanwhile, focus would fall to <body>.
+      const from = this.from;
+      this.from = null;
+      const at = document.activeElement;
+      if (from && (!at || at === document.body || this.dlg.contains(at))) this.app.refocus(from);
     });
     document.body.appendChild(this.dlg);
   }
@@ -1638,6 +1811,7 @@ class Sheet {
     this.admitAfter = null;
     if (!chained) this.chain = null;
     if (!this.dlg.open) {
+      this.from = focusMark(document.activeElement);
       this.render();
       this.dlg.showModal();
     }
@@ -2081,6 +2255,10 @@ class Sheet {
       h("p", { class: `headline ${isNegative(p.choice.action) ? "neg" : "pos"}` }, renderParts(p.description.headlineParts)),
       h("p", { class: "spinner", role: "status" }, "Confirm on your device. This closes by itself."),
     );
+    // What this flow knew when it was signed: a page change can close the sheet (and reset it)
+    // while the passkey is still out, and the result is still reported.
+    const chain = this.chain;
+    const admitAfter = this.admitAfter;
     run.then(
       (res) => {
         if (this.step === "signing") this.step = "done";
@@ -2091,14 +2269,23 @@ class Sheet {
           return;
         }
         this.app.changed();
-        if (!this.current(seq)) return;
+        this.app.decided();
+        if (!this.current(seq)) {
+          // The sheet was closed under the signing (another page was opened): say what happened.
+          if (isAdd) this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Not added:"), " the page changed before the new passkey was created. Start “Add a passkey” again.")]);
+          else this.report(p, res, chain);
+          return;
+        }
         if (isAdd) this.showCreatePasskey(seq, res as PreparedRegistration);
-        else this.showDone(p, res);
+        else this.showDone(p, res, chain, admitAfter);
       },
       (e) => {
         this.app.changed();
         if (this.step === "signing") this.step = "error";
-        if (!this.current(seq)) return;
+        if (!this.current(seq)) {
+          this.reportError(p, e);
+          return;
+        }
         this.showError(e);
       },
     );
@@ -2114,20 +2301,21 @@ class Sheet {
       completeRegistration(this.app.api, this.app.auth, reg).then(
         (res) => {
           this.app.changed();
-          if (!this.current(seq)) return;
-          this.step = "done";
+          this.app.decided();
           const pk = (res && typeof res === "object" ? (res as RegisterResult).passkey : undefined) ?? undefined;
-          this.render(
-            h("h2", { id: "sheet-title", class: "ok" }, "Passkey added"),
-            pk && typeof pk.nickname === "string"
-              ? h("p", null, "It's called ", h("bdi", { class: "val" }, vt(pk.nickname)), " (", vt(pk.authenticator || "Unknown authenticator"), "). You can rename it in the Passkeys list.")
-              : null,
-            h("p", null, "You can now sign in and approve with it."),
-            h("div", { class: "actions" }, h("button", { class: "btn", type: "button", "data-autofocus": "", on: { click: () => this.close() } }, "Done")),
-          );
+          // No "Done" to tap: the sheet closes, the Passkeys list shows the new one, and the
+          // notice says so (also when the sheet was closed meanwhile).
+          if (this.current(seq)) {
+            this.step = "done";
+            this.close();
+          }
+          this.app.notify([
+            h("p", null, h("strong", { class: "notice-word ok" }, "Passkey added."), " ", pk && typeof pk.nickname === "string" ? ["It's called ", h("bdi", { class: "val" }, vt(pk.nickname)), " (", vt(pk.authenticator || "Unknown authenticator"), "). "] : null, "You can now sign in and approve with it."),
+          ]);
         },
         (e) => {
           if (this.current(seq)) this.showError(e);
+          else this.reportError(null, e);
         },
       );
     });
@@ -2138,25 +2326,30 @@ class Sheet {
     );
   }
 
-  private showDone(p: PreparedAction, res: unknown): void {
+  /** The action went through: the sheet closes by itself and the page-level notice says what
+   * happened (the lists update too). No acknowledgement to tap (decision
+   * 261130-233338-01-no-confirm-modal). Only the admission that follows an enrolment approval
+   * stays in the sheet, because it is a second confirmation, not a result. */
+  private showDone(p: PreparedAction, res: unknown, chain: AdmitAfter | null, admitAfter: AdmitAfter | null): void {
     this.step = "done";
     const c = p.canonical;
-    const r = (res && typeof res === "object" ? res : {}) as { status?: unknown; grant?: { not_after?: unknown } };
-    const expected: Record<string, string> = { approve: "approved", deny: "denied" };
-    const want = c.object === "request" || c.object === "enrollment" ? expected[c.action] : undefined;
-    const status = typeof r.status === "string" ? r.status : undefined;
-    const done = h("button", { class: "btn big", type: "button", "data-autofocus": "", on: { click: () => this.close() } }, "Done");
-
-    if (want && status && status !== want) {
-      this.render(
-        h("h2", { id: "sheet-title", class: "neg" }, "Check this"),
-        h("p", null, `aqmas accepted your passkey but reports the ${c.object} as "${vt(status)}", not "${want}".`),
-        h("div", { class: "actions" }, done),
-      );
+    if (c.object === "enrollment" && c.action === "approve" && admitAfter && !statusMismatch(p, res)) {
+      this.admitNext(admitAfter);
       return;
     }
-    if (c.object === "enrollment" && c.action === "approve" && this.admitAfter) {
-      this.admitNext(this.admitAfter);
+    this.close();
+    this.report(p, res, chain);
+  }
+
+  /** The notice for a signed action that went through (the sheet may be closed already). */
+  private report(p: PreparedAction, res: unknown, chain: AdmitAfter | null): void {
+    const c = p.canonical;
+    const r = (res && typeof res === "object" ? res : {}) as { status?: unknown; grant?: { not_after?: unknown } };
+    const headline = h("span", { class: "notice-headline" }, renderParts(p.description.headlineParts));
+    const odd = statusMismatch(p, res);
+    if (odd) {
+      // Unexpected: kept on screen until dismissed.
+      this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Check this:"), " ", `aqmas accepted your passkey but reports the ${c.object} as "${vt(odd.status)}", not "${odd.want}".`), h("p", null, headline)], "warn");
       return;
     }
     const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced" };
@@ -2192,14 +2385,14 @@ class Sheet {
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {
+      // Something is still missing: this one stays until dismissed, with the way to Hosts.
       const hosts = nav("Open Hosts", "#/hosts", "Hosts");
-      hosts.className = "btn approve";
-      hosts.addEventListener("click", () => this.close());
-      lines.push(h("p", { class: "warn not-admitted-note" }, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined but is not admitted to an organisation, so it can ask for nothing yet. Admit it under Hosts, where it is marked “Not admitted”."), h("p", null, hosts));
+      hosts.className = "btn small";
+      lines.push(h("p", { class: "warn not-admitted-note" }, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined but is not admitted to an organisation, so it can ask for nothing yet. Admit it under Hosts, where it is marked “Not admitted”. ", hosts));
     }
     else if (c.object === "enrollment" && c.action === "approve") lines.push(h("span", null, h("bdi", null, vt(c.requesting_host ?? "The host")), " can now ask for access."));
-    else if (c.object === "org_host" && c.action === "admit" && this.chain)
-      lines.push(h("span", null, h("bdi", null, vt(this.chain.host)), " has joined and is admitted to ", h("bdi", null, vt(this.chain.org.title)), ": it can now ask for that organisation's credentials."));
+    else if (c.object === "org_host" && c.action === "admit" && chain)
+      lines.push(h("span", null, h("bdi", null, vt(chain.host)), " has joined and is admitted to ", h("bdi", null, vt(chain.org.title)), ": it can now ask for that organisation's credentials."));
     else if (c.object === "request" && c.action === "approve") {
       const notAfter = typeof r.grant?.not_after === "string" ? new Date(r.grant.not_after) : null;
       lines.push(
@@ -2215,11 +2408,30 @@ class Sheet {
         ),
       );
     }
-    this.render(
-      h("h2", { id: "sheet-title", class: c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace" ? "ok" : "neg" }, words[c.action] ?? "Done"),
-      h("p", { class: "headline" }, renderParts(p.description.headlineParts)),
-      lines.map((l) => (l instanceof HTMLElement && l.tagName === "P" ? l : h("p", null, l))),
-      h("div", { class: "actions" }, done),
+    const positive = c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace";
+    // A result that carries a warning (buckets left open, an alert not delivered, a host that
+    // joined but is not admitted) stays until dismissed instead of going by itself.
+    const tone = lines.some((l) => l instanceof HTMLElement && (l.matches(".warn, .breakglass") || !!l.querySelector(".warn, .breakglass"))) ? "warn" : "ok";
+    this.app.notify(
+      [
+        h("p", null, h("strong", { class: `notice-word ${positive ? "ok" : "neg"}` }, `${words[c.action] ?? "Done"}:`), " ", headline),
+        lines.map((l) => (l instanceof HTMLElement && l.tagName === "P" ? l : h("p", null, l))),
+      ],
+      tone,
+    );
+  }
+
+  /** A failure after the sheet was closed under it: the sheet can no longer show it, so the
+   * notice does. "Nothing was changed" is ordinary; anything else stays until dismissed. */
+  private reportError(p: PreparedAction | null, e: unknown): void {
+    const none = nothingChanged(e);
+    this.app.notify(
+      [
+        h("p", null, h("strong", { class: "notice-word neg" }, e instanceof FlowError ? "Not signed:" : "That didn't work:"), " ", vt(explainError(e))),
+        p ? h("p", null, h("span", { class: "notice-headline" }, renderParts(p.description.headlineParts))) : null,
+        h("p", null, none ? "Nothing was changed." : "It may or may not have gone through. Check the list, which updates by itself."),
+      ],
+      none ? "ok" : "warn",
     );
   }
 
