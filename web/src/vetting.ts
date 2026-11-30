@@ -11,6 +11,7 @@ import { decode, encode } from "./b64url";
 import {
   CLOUD_VETTERS,
   VETTERS,
+  VET_ATTEMPT,
   VET_GROUPS,
   VET_MAX_MONTH_USD,
   VET_MAX_RETENTION_DAYS,
@@ -67,6 +68,42 @@ export interface Health {
   spend: Record<string, Spend> | null;
   inputs: number;
   calls: number;
+  /** 0.12.1+: how each running cloud vetter authenticates ("key" or "chatgpt"). */
+  auth?: Record<string, string>;
+  /** 0.12.1+: configured vetters that are not called because a credential is missing, and why. */
+  unavailable?: Record<string, string>;
+  /** 0.12.1+: vetters the configuration switches off on purpose. */
+  disabled?: string[];
+  /** 0.12.1+: the OpenAI vetter's ChatGPT sign-in, when it uses one. */
+  chatgpt?: ChatGPTSignIn;
+}
+
+export interface ChatGPTSignIn {
+  signed_in: boolean;
+  /** The signed-in account's email. */
+  account?: string;
+  signed_in_at?: string;
+  expires_at?: string;
+  refreshed_at?: string;
+  error?: string;
+}
+
+/** POST /api/ui/vetting/chatgpt/start: the address to open (the attempt's secrets stay in the
+ * vetting service). */
+export interface ChatGPTStart {
+  attempt: string;
+  authorize_url: string;
+  expires_at: string;
+}
+
+/** The answer of a sign-in's finish or a sign-out (no token). */
+export interface ChatGPTResult {
+  signed_in: boolean;
+  account?: string;
+  test?: string;
+  test_ok: boolean;
+  revoked: boolean;
+  note?: string;
 }
 
 /** GET /api/ui/vetting (and the answer of off, narrow, cap and decide). */
@@ -84,6 +121,8 @@ export interface VettingView {
   error?: string;
   /** decide of a purge: the rows deleted. */
   purged?: { inputs: number; calls: number; labels: number };
+  /** decide of a ChatGPT sign-in or sign-out. */
+  sign_in?: ChatGPTResult;
 }
 
 export interface SummaryRow {
@@ -483,10 +522,12 @@ export function replayRequest(f: {
 
 /** A signed vetting action: what is asked for and its parameters in canonical form. */
 export interface VettingAction {
-  action: "set" | "cap" | "purge";
+  action: "set" | "cap" | "purge" | "sign-in" | "sign-out";
   id: string;
   /** Canonical JSON text of the parameters: the canonical text must carry exactly this. */
   params: string;
+  /** sign-in: the pasted address, sent beside the signature (its SHA-256 is in params). */
+  callback?: string;
 }
 
 function act(action: VettingAction["action"], id: string, p: unknown): VettingAction {
@@ -512,6 +553,58 @@ export function capAction(provider: string, monthUSD: number): VettingAction {
 
 export function purgeAction(id: string, before: string, label: string): VettingAction {
   return act("purge", id, { before, label });
+}
+
+/** What is wrong with the pasted address the browser landed on ("" = nothing): it must be one
+ * line, a loopback callback with a code (or an error) and a state. */
+export function callbackProblem(text: string): string {
+  const s = text.trim();
+  if (!s) return "Paste the address your browser shows after you allowed access.";
+  if (s.length > 16384 || /\s/.test(s)) return "Paste only the one address, without spaces or line breaks.";
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return "That is not an address. Copy the whole address from the browser's address bar.";
+  }
+  if (!/^(127\.0\.0\.1|localhost)$/.test(u.hostname) || !u.searchParams.has("state") || !(u.searchParams.has("code") || u.searchParams.has("error"))) {
+    return "That is not the address the sign-in sends the browser to (http://127.0.0.1:…/auth/callback?code=…&state=…).";
+  }
+  return "";
+}
+
+/** Finish a ChatGPT sign-in: binds the attempt and the SHA-256 of the pasted address. */
+export async function signInAction(attempt: string, pasted: string): Promise<VettingAction> {
+  const callback = pasted.trim();
+  const problem = callbackProblem(callback);
+  if (problem) throw new FlowError(problem);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(callback)));
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return { ...act("sign-in", "chatgpt", { attempt, callback_sha256: hex }), callback };
+}
+
+export function signOutAction(): VettingAction {
+  return act("sign-out", "chatgpt", {});
+}
+
+/** Start a ChatGPT sign-in (session only; finishing it is signed). */
+export async function startChatGPT(api: Api): Promise<ChatGPTStart> {
+  if (!api.vettingPost) throw new FlowError("This page cannot reach the vetting routes.");
+  const r = await api.vettingPost<ChatGPTStart>("/chatgpt/start", {});
+  if (!r || typeof r.attempt !== "string" || !VET_ATTEMPT.test(r.attempt) || typeof r.authorize_url !== "string") throw new FlowError("The vetting service sent no sign-in address.");
+  let u: URL;
+  try {
+    u = new URL(r.authorize_url);
+  } catch {
+    throw new FlowError("The vetting service sent an address that is not one.");
+  }
+  if (!chatgptAuthorizeURL(u)) throw new FlowError("The sign-in address is not OpenAI's sign-in page: not opening it.");
+  return r;
+}
+
+/** OpenAI's authorization page and nothing else: https://auth.openai.com/api/accounts/authorize. */
+export function chatgptAuthorizeURL(u: URL): boolean {
+  return u.protocol === "https:" && u.origin === "https://auth.openai.com" && u.username === "" && u.password === "" && u.pathname === "/api/accounts/authorize" && u.hash === "";
 }
 
 export interface PreparedVetting {
@@ -584,7 +677,7 @@ export async function prepareVetting(api: Api, a: VettingAction, now = Date.now(
  * other await (Safari's user gesture). Resolves to the new view. */
 export async function completeVetting(api: Api, auth: Authenticator, p: PreparedVetting): Promise<VettingView> {
   const cred = await auth.get(p.options);
-  return api.vettingPost!<VettingView>("/decide", { challenge_id: p.challengeId, assertion: encodeAssertion(cred) });
+  return api.vettingPost!<VettingView>("/decide", { challenge_id: p.challengeId, assertion: encodeAssertion(cred), ...(p.act.callback ? { callback: p.act.callback } : {}) });
 }
 
 /** Prepare and sign in one go (tools and tests; the page shows the description in between). */

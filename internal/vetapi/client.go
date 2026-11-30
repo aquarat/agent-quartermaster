@@ -45,6 +45,15 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
+// APIError is an answer of the vetting service that is not a success: it was reached.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string { return "vetting service: " + e.Message }
+
 func (c *Client) do(ctx context.Context, method, path string, timeout time.Duration, in, out any) error {
 	if c.Timeout > 0 {
 		timeout = c.Timeout
@@ -84,7 +93,7 @@ func (c *Client) do(ctx context.Context, method, path string, timeout time.Durat
 		if e.Message == "" {
 			e.Message = http.StatusText(resp.StatusCode)
 		}
-		return fmt.Errorf("vetting service: %s", e.Message)
+		return &APIError{Status: resp.StatusCode, Code: e.Error, Message: e.Message}
 	}
 	if out != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, out)
@@ -191,6 +200,32 @@ func (c *Client) Export(ctx context.Context, q url.Values, w io.Writer, start fu
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
+}
+
+// chatgptWait bounds a sign-in's finish or sign-out: code exchange, ID-token keys, revocation
+// and one test call. It stays under the broker's web write timeout.
+const chatgptWait = 55 * time.Second
+
+// ChatGPTStart starts a ChatGPT sign-in (POST /v1/chatgpt/start).
+func (c *Client) ChatGPTStart(ctx context.Context) (ChatGPTStart, error) {
+	var out ChatGPTStart
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/start", slow, struct{}{}, &out)
+	return out, err
+}
+
+// ChatGPTFinish finishes a sign-in with the address the browser was sent to
+// (POST /v1/chatgpt/finish).
+func (c *Client) ChatGPTFinish(ctx context.Context, f ChatGPTFinish) (ChatGPTResult, error) {
+	var out ChatGPTResult
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/finish", chatgptWait, f, &out)
+	return out, err
+}
+
+// ChatGPTSignOut removes and revokes the sign-in (POST /v1/chatgpt/signout).
+func (c *Client) ChatGPTSignOut(ctx context.Context) (ChatGPTResult, error) {
+	var out ChatGPTResult
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/signout", chatgptWait, struct{}{}, &out)
+	return out, err
 }
 
 // Purge deletes shadow data (POST /v1/purge).

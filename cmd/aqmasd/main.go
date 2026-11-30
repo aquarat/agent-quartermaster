@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -76,6 +77,13 @@ func main() {
 		os.Exit(inspectCommand(os.Args[2:], os.Getenv("SSH_ORIGINAL_COMMAND"), os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "vet" {
+		// First, before anything is read: the operator commands run as the vetting service's
+		// user but outside its sandbox (the runner starts them with runuser), so the service
+		// must not be able to ptrace them or read their memory; the service itself keeps no core.
+		if err := restrictDumps(); err != nil && runtime.GOOS == "linux" {
+			fmt.Fprintln(os.Stderr, "aqmasd vet:", err)
+			os.Exit(1)
+		}
 		os.Exit(vet.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "maint-run" || os.Args[1] == "maint-init") {

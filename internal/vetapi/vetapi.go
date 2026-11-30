@@ -279,7 +279,60 @@ type Health struct {
 	Spend         map[string]Spend  `json:"spend"`
 	Inputs        int               `json:"inputs"`
 	Calls         int               `json:"calls"`
+	// Auth says how each running cloud vetter authenticates: "key" or "chatgpt" (0.12.1+).
+	Auth map[string]string `json:"auth,omitempty"`
+	// Unavailable lists the vetters in the configuration that are not called because their
+	// credential is missing (no key file, not signed in to ChatGPT), and why (0.12.1+).
+	Unavailable map[string]string `json:"unavailable,omitempty"`
+	// Disabled lists the vetters the configuration switches off on purpose (0.12.1+).
+	Disabled []string `json:"disabled,omitempty"`
+	// ChatGPT is the OpenAI vetter's ChatGPT sign-in, when it uses one (0.12.1+). No token.
+	ChatGPT *ChatGPTSignIn `json:"chatgpt,omitempty"`
 }
+
+// ChatGPTSignIn describes the ChatGPT sign-in without any token. Times are RFC 3339.
+// SignedIn is false when there is none or OpenAI refused it (expired, revoked); Error then says
+// why. With SignedIn true, Error is the last renewal problem, if any.
+type ChatGPTSignIn struct {
+	SignedIn    bool   `json:"signed_in"`
+	Account     string `json:"account,omitempty"` // the signed-in account's email
+	SignedInAt  string `json:"signed_in_at,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"` // the current access token's
+	RefreshedAt string `json:"refreshed_at,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// ChatGPTStart is POST /v1/chatgpt/start: a sign-in the owner completes in a browser. The
+// attempt's PKCE verifier, state and nonce stay in the vetting service.
+type ChatGPTStart struct {
+	Attempt      string `json:"attempt"`
+	AuthorizeURL string `json:"authorize_url"`
+	ExpiresAt    string `json:"expires_at"`
+}
+
+// ChatGPTFinish is the body of POST /v1/chatgpt/finish: the address the browser was sent to.
+type ChatGPTFinish struct {
+	Attempt  string `json:"attempt"`
+	Callback string `json:"callback"`
+}
+
+// ChatGPTResult answers a finished sign-in or a sign-out. No token.
+type ChatGPTResult struct {
+	SignedIn bool   `json:"signed_in"`
+	Account  string `json:"account,omitempty"`
+	// Test is the test call's outcome ("" when none was made); TestOK says whether it worked.
+	Test   string `json:"test,omitempty"`
+	TestOK bool   `json:"test_ok"`
+	// Revoked: the sign-in this one replaced (or, for a sign-out, the one removed) was revoked
+	// at OpenAI. Note explains anything else the owner should know.
+	Revoked bool   `json:"revoked"`
+	Note    string `json:"note,omitempty"`
+	// NoSignIn (sign-out): there was nothing to sign out, neither in the file nor held in memory.
+	NoSignIn bool `json:"no_sign_in,omitempty"`
+}
+
+// ChatGPTAttemptPattern is the form of an attempt ID.
+const ChatGPTAttemptPattern = `^[A-Za-z0-9_-]{24}$`
 
 // SummaryRow is one (kind, vetter, prompt) line of the Shadow tab.
 type SummaryRow struct {

@@ -41,28 +41,52 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
 | On the local model's inference host | The same if agents can work there; and the broker would ship metadata off the bastion for every vote. **No** for the service; that host only answers the local vetter's model calls. |
 | **On the bastion, its own user** | The bastion runs almost nothing and agents do not work there. The cost is one more small service with egress. A compromise of the `aqmas-vet` user (not of the broker) can read the metadata it sends to providers anyway, spend the keys and forge or suppress votes; in Phase 1 that distorts data and nothing else. For a later fast path the vetter is inside the broker's trust boundary already (root on the bastion is game over), so its placement need not change. **Built.** |
 
-* The socket `/run/aqmas-vet/vet.sock` is created by the service, mode 0660, with the service's
-  own group `aqmas-vet`; the broker's unit gets `SupplementaryGroups=aqmas-vet` (a drop-in), so the
-  broker can connect while `aqmas-vet` stays in no group that can read `/var/lib/aqmas`,
-  `/etc/aqmas` or the CA material. On top of the file mode, every connection's peer credentials
-  (`SO_PEERCRED`) must be the broker's user or the service's own (for the operator commands);
-  anything else is closed. The service refuses to run as root.
-* **Check the socket group live when enabling vetting.** `aqmasd.service` runs with
-  `PrivateUsers=yes`. systemd.exec(5) says that under it only root and the unit's own user and
-  group map to themselves, and that resources of any other group "appear owned by the nobody
-  user and group" inside the unit; it does not say whether a `SupplementaryGroups=` group such
-  as `aqmas-vet` still grants access to such a file, so this could not be settled from the
-  documentation (freedesktop.org systemd.exec man page, `PrivateUsers=` and
-  `SupplementaryGroups=`, read 2026-11-30). After adding the drop-in and restarting aqmasd,
-  confirm it: Settings → Shadow votes must show the service as reachable, and `journalctl -u
-  aqmasd` must show no "vetting: input not delivered". If the broker cannot connect, use the
-  broker's own group instead, which `PrivateUsers=yes` maps to itself: set `socket_group =
-  "aqmas"` in `/etc/aqmas-vet/config.toml`, give `aqmas-vet.service` (which has no
-  `PrivateUsers=`) `SupplementaryGroups=aqmas`, drop the broker's drop-in, and restart both.
-  That puts `aqmas-vet` in the `aqmas` group: check that nothing under `/var/lib/aqmas`,
-  `/etc/aqmas` or the CA files is group-readable before doing so. Keep `aqmas-vet.service`
-  without `PrivateUsers=`: inside one, the broker's uid would appear as `nobody` to
-  `SO_PEERCRED` and every connection would be refused.
+* **The sockets come from systemd** (socket activation; decision
+  [`261130-225906-01`](decisions/261130-225906-01-vetting-socket-activation-and-security-review.md)).
+  `aqmas-vet.socket` makes `/run/aqmas-vet/vet.sock` owned by root with the **broker**
+  account's primary group (`aqmas`, looked up), mode 0660; `aqmas-vet-operator.socket` makes
+  `/run/aqmas-vet/operator.sock`, the service's user only, for the `aqmasd vet` operator commands.
+  `aqmas-vet.service` takes both over from systemd (`Sockets=`, `LISTEN_FDS`). `aqmasd.service`
+  runs with `PrivateUsers=yes`; on systemd 259 (Fedora 44) it was verified (decision
+  [`261130-231949-01`](decisions/261130-231949-01-vetting-re-review-fixes.md)) that such a service
+  whose primary group owns a root:group 0660 socket-activated socket connects to it, that a
+  service outside the group is refused, that a supplementary group would also have worked under
+  `PrivateUsers=yes` (the group shows as 65534 inside, access is granted), and that
+  `RemoveOnStop=yes` removes the socket but leaves its directory. Socket activation is kept
+  because systemd (root) creates the socket: neither account joins the other's group, the broker
+  gets no drop-in, and `aqmas-vet` cannot change the socket's owner or mode. An earlier,
+  unreleased design put `aqmas-vet` in the broker's group as a fallback; that exposed the
+  broker's group-readable secrets and its maintenance spool to an internet-facing service and was
+  dropped before any release. Anyone who installed it by hand from those commits should run "Set
+  up LLM vetting" again (it takes the account out of the group) and rotate what is root:aqmas
+  0440 under `/etc/aqmas` (release-reading tokens, deploy key). On top of the mode, every connection's peer credentials (`SO_PEERCRED`) must be the
+  broker's user or the service's own (for the operator commands); anything else is closed. The
+  service refuses to run as root. Keep `aqmas-vet.service` without `PrivateUsers=`: inside one,
+  the broker's uid would appear as `nobody` to `SO_PEERCRED` and every connection would be
+  refused.
+* **Set up from the page.** Settings → Shadow votes → **Set up LLM vetting** is a Setup task of the
+  maintenance runner ([SETUP.md](SETUP.md); decision
+  [`261130-222608-02`](decisions/261130-222608-02-vetting-setup-from-the-web-ui.md)): it creates
+  the account (in no group but its own), writes `/etc/aqmas-vet` (configuration generated from the
+  settings you sign, keys sealed to the runner in your browser), installs the service and its two
+  socket units, sets `[vetting] socket`, restarts the broker, and **checks that the broker really
+  reaches the socket**, from the broker's own record (a first failed try is tolerated; the broker
+  tries again every minute). If it does not, the task fails and says what the broker recorded; it
+  changes nothing in response. An installation of the earlier design (a broker drop-in,
+  `aqmas-vet` in the broker's group) is converged. **Remove LLM vetting** undoes it, and run again
+  finishes an interrupted removal or deletes votes kept earlier. Running the setup again changes
+  the settings; it owns the configuration file and the units.
+* **By hand** (the fallback when the page cannot be used): create the `aqmas-vet` system account
+  (`useradd --system --user-group`, no other group), `/etc/aqmas-vet` root:aqmas-vet 0750 with
+  `config.toml` 0640 (API.md, "Vetting service configuration"; `socket_users = ["aqmas"]`,
+  `operator_socket = "/run/aqmas-vet/operator.sock"`) and the key files root 0600; install
+  [`deploy/bastion/aqmas-vet.service`](../deploy/bastion/aqmas-vet.service) with one
+  `LoadCredential=` line per key in use, and the socket units
+  [`aqmas-vet.socket`](../deploy/bastion/aqmas-vet.socket) and
+  [`aqmas-vet-operator.socket`](../deploy/bastion/aqmas-vet-operator.socket); set `[vetting]
+  socket = "/run/aqmas-vet/vet.sock"` in `/etc/aqmas/config.toml`; `systemctl daemon-reload`,
+  `enable --now aqmas-vet.socket aqmas-vet-operator.socket aqmas-vet.service`, `restart aqmasd`;
+  then check that Settings → Shadow votes shows the service as reachable.
 * **Egress**: only the two provider API hosts and the local inference host. Cloud calls go through
   the configured `egress_proxy` (or directly); the service never takes a proxy from its
   environment, so a stray `HTTPS_PROXY` cannot redirect provider traffic.
@@ -74,13 +98,63 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
 
 The vetting service, and nobody else: an Anthropic API key and an OpenAI API key that the owner
 creates for the vetter (API keys, not subscription clients), and the local server's API key, each
-a file delivered with systemd `LoadCredential=` from `/etc/aqmas-vet/` (root-owned, 0600). They
+a file delivered with systemd `LoadCredential=` from `/etc/aqmas-vet/` (root-owned, 0600). The
+owner pastes them into the setup form; the browser seals them to the maintenance runner's key
+(HPKE), so the broker, its logs and the tunnel only ever see ciphertext, and the runner writes
+them. They
 are not sealed in buckets, the same accepted exception as the restart-alert ntfy credential
 ([SEALED.md](SEALED.md)): a sealed key would need a tap after every restart just to collect shadow
 data. None of them can approve, release or read anything in aqmas. Request bodies are logged,
 headers never, so the keys are never in the log. A dedicated provider project or workspace for
 the vetter, with its own spending limit, is a sensible backstop (optional: the owner said cost is
 not a concern).
+
+**Or the OpenAI vetter on the owner's ChatGPT plan** (`[openai] auth = "chatgpt"`; decision
+[`261130-213846-01`](decisions/261130-213846-01-openai-vetter-on-chatgpt-plan.md)): instead of an
+API key, an access token from "Sign in with ChatGPT" (token sharing), used against the same
+Responses API and counted against the plan's usage limits rather than API credit (calls are
+logged at cost 0, with `auth: chatgpt` in their parameters). The owner chooses "My ChatGPT plan"
+in the setup form, and then signs in on the Shadow votes page (decision
+[`261130-222608-03`](decisions/261130-222608-03-chatgpt-sign-in-from-the-browser.md)): **Sign in
+with ChatGPT…** opens OpenAI's sign-in in a new tab; after allowing access (including token
+sharing) the browser lands on an `http://127.0.0.1:…/auth/callback?...` address that does not
+load; the owner pastes that address into the page and confirms with a passkey (finishing a sign-in
+adds a destination for request metadata, so it is a signed action, as is signing out). The
+vetting service holds the attempt's PKCE verifier, state and nonce, exchanges the code, verifies
+the ID token, stores the sign-in and makes one test call; the page shows the account and the test
+call's result. From a terminal on the bastion the same works as a fallback:
+
+```sh
+sudo -u aqmas-vet /usr/local/bin/aqmasd vet chatgpt-login     # prints an address; paste back where the browser lands
+sudo -u aqmas-vet /usr/local/bin/aqmasd vet chatgpt-status
+sudo -u aqmas-vet /usr/local/bin/aqmasd vet chatgpt-logout    # revokes the sign-in at OpenAI and removes it
+```
+
+The sign-in is aqmas's own (a client registered on the owner's account; refresh tokens rotate, so
+no two programs can share one), kept in `/var/lib/aqmas-vet/chatgpt.json` (0600, the service's
+state directory: the service rewrites it on every refresh, so it cannot be a root-owned
+`LoadCredential=` file). With `auth = "chatgpt"` the `[openai]` section has no `key` and the unit
+loads no `openai.key` (the setup task writes both that way), and `base_url` must be
+`https://api.openai.com`. A new sign-in is saved first and then revokes the one it replaces (a
+sign-in that fails after OpenAI issued tokens revokes those instead, and the working one stays);
+a sign-out keeps only the client and host IDs, so the next sign-in reuses the same client. Either
+also revokes a renewal the service holds only in memory (the terminal commands go through the
+running service for that, and work on the file alone only when it is not running). The sign-in
+address the page opens must be `https://auth.openai.com/api/accounts/authorize`; the broker and
+the page refuse any other. Switching the OpenAI vetter to an API key, or removing vetting, signs
+it out and deletes the sign-in file. The service renews the access token itself (before a call's
+deadline starts, never cut by it); a renewed sign-in that cannot be saved is kept in memory, saved
+at the next call, and saved (or, failing that, revoked) when the service stops. When OpenAI
+refuses a renewal (the sign-in expired or was revoked), the first calls are recorded with that
+error, the health and the page say "expired or was revoked (OpenAI refused to renew it): sign
+out, then sign in again", and the vetter is not called (no rows) until then; a vetter that is not
+signed in at all is never called. A new sign-in takes effect at once, without a restart, and does
+not revoke a sign-in OpenAI already refused. **Sign out, then sign in** is the way back in every
+case: should OpenAI revoke per client rather than per grant, revoking a replaced sign-in would also
+end the new one (the test call right after a sign-in would probably not show it: the new access
+token works until its first renewal), and a sign-in after a sign-out has nothing to revoke. Egress
+then also needs `auth.openai.com`. Requests made this way may follow the ChatGPT account's data
+controls rather than the API's; the owner checks the training setting there.
 
 **For a later fast path** the threat is not the key but the *answer*: whoever can answer for a
 provider (the provider, a hostile network path the bastion trusts, a compromised local inference

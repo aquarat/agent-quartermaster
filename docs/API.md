@@ -1932,9 +1932,13 @@ socket = "/run/aqmas-vet/vet.sock"   # unset or "": vetting is not installed; no
 
 ```toml
 enabled = true                        # root's kill switch, re-read (by mtime) before every call
-socket = "/run/aqmas-vet/vet.sock"
-socket_group = ""                     # the socket is 0660 with this group; "" = the service's own
-                                      # (the broker's unit then gets SupplementaryGroups=aqmas-vet)
+socket = "/run/aqmas-vet/vet.sock"   # the broker's socket; under systemd socket activation
+                                      # (aqmas-vet.socket: root:aqmas 0660) systemd creates it
+operator_socket = "/run/aqmas-vet/operator.sock"   # the operator commands' socket
+                                      # (aqmas-vet-operator.socket: the service's user only);
+                                      # "" = the socket above
+# socket_group = ""                   # only when the service creates its sockets itself (no
+                                      # socket activation: tests, a start by hand)
 socket_users = ["aqmas"]              # peers (SO_PEERCRED) allowed besides the service's own user;
                                       # required for the broker (without it only the service's own
                                       # uid may connect); socket_uids = [...] takes numeric uids;
@@ -1961,6 +1965,12 @@ model = "gpt-6.2-astra"
 reasoning_effort = "low"              # "" = not sent
 max_output_tokens = 4096
 key = "openai.key"
+# auth = "key"                        # or "chatgpt": the owner's ChatGPT plan instead of an API
+                                      # key (no `key` then, no price needed, base_url must be
+                                      # https://api.openai.com); sign in on the Shadow votes page
+                                      # or with `aqmasd vet chatgpt-login` (LLM-VETTING.md §1)
+# token_file = "/var/lib/aqmas-vet/chatgpt.json"   # auth = "chatgpt": the sign-in, rewritten on
+                                      # every refresh; its directory must not be writable by others
 timeout_seconds = 30
 concurrency = 2
 
@@ -1990,6 +2000,9 @@ cache_read = 0.40
 cache_write = 10.0
 ```
 
+"Set up LLM vetting" (SETUP.md) writes this file from the settings the owner signs (a header says
+so; running the task again rewrites it) and sets `[vetting] socket` in the broker's.
+
 A cloud vetter whose model has no price is not called (`skipped: price`) rather than logging a
 cost of 0; the local vetter costs 0. A vetter with `enabled = false` or no key is not called. A
 `base_url` must be `https://` unless the section sets `allow_insecure_base_url = true`, which is
@@ -1999,9 +2012,12 @@ key and no credentials of `egress_proxy`.
 ## Socket (`/run/aqmas-vet/vet.sock`)
 
 HTTP/1.1 over a Unix stream socket, JSON bodies, errors `{"error","message"}`. The socket's
-permissions are the authentication; the broker is the only client (the `aqmasd vet` operator
-commands also use it). The broker's calls for inputs and labels have a 1 s deadline and are
-dropped on failure, never retried on a request's path.
+permissions are the authentication; the broker is the only client of this socket (root:aqmas
+0660, made by systemd's `aqmas-vet.socket`); the `aqmasd vet` operator commands use the same API
+on `operator_socket` (made by `aqmas-vet-operator.socket`, the service's user only). Every
+connection's peer uid (`SO_PEERCRED`) must be the broker's (`socket_users`) or the service's own.
+The broker's calls for inputs and labels have a 1 s deadline and are dropped on failure, never
+retried on a request's path.
 
 | Call | Body → answer |
 |---|---|
@@ -2018,6 +2034,9 @@ dropped on failure, never retried on a request's path.
 | `GET /v1/runs/{id}/compare?with=ID` | → `Compare` |
 | `GET /v1/export?from&to&scope` | → `application/x-ndjson`, one `Record` per line |
 | `POST /v1/purge` | `PurgeRequest` → `PurgeResult` |
+| `POST /v1/chatgpt/start` | `{}` → `ChatGPTStart {attempt, authorize_url, expires_at}`: a ChatGPT sign-in of the OpenAI vetter (only when it runs with `auth = "chatgpt"`; else 409). Its PKCE verifier, state and nonce stay in the service; an attempt lives 15 minutes, at most four are open |
+| `POST /v1/chatgpt/finish` | `{attempt, callback}` (the address the browser was sent to) → `ChatGPTResult {signed_in, account, test, test_ok, revoked, note}`. `400 bad_callback` when the address is not this attempt's (the attempt stays open); `404 no_attempt` when it is unknown, used or expired; `409 sign_in_failed` with the reason otherwise (the attempt is spent; tokens OpenAI issued before the failure are revoked, the working sign-in stays). On success the token file is written under its lock, then the sign-in it replaced (and a renewal held only in memory) is revoked, and one test call made (not recorded) |
+| `POST /v1/chatgpt/signout` | `{}` → `ChatGPTResult` (`revoked`, or a `note` saying what failed): the tokens are removed (the client and host IDs kept) and revoked at OpenAI |
 
 **Agreement** (used by summary, cases and compare). A verdict *passes* when its risk is `low`.
 The owner *passes* a request whose label outcome is `approved` or `committed` (with no later
@@ -2179,11 +2198,37 @@ aqmasd vet replay [-config …] --inputs FILE.jsonl --vetter V …     # synthet
 aqmasd vet compare [-config …] RUN_A RUN_B
 aqmasd vet export [-config …] [--from D] [--to D] [--scope ID] > shadow.jsonl
 aqmasd vet purge [-config …] (--scope ID | --before YYYY-MM-DD | --all)
+aqmasd vet health [-config …]                       # the running service's Health (JSON); exit 1 if it does not answer
+aqmasd vet chatgpt-login [-config …] [--no-test]    # auth = "chatgpt": sign in (interactive; the page does it too)
+aqmasd vet chatgpt-status [-config …]
+aqmasd vet chatgpt-logout [-config …] [--forget]    # revoke at OpenAI, remove the tokens (whatever
+                                                    # [openai] auth says); --forget deletes the file
 ```
 
-They talk to the running service through its socket. A replay sends stored input bytes
+They talk to the running service through its operator socket. A replay sends stored input bytes
 unchanged, obeys the current settings (an input whose scope is off, or a vetter its scope does
-not allow, is skipped and counted) and stops at `--max-cost` (and at a configured cap).
+not allow, is skipped and counted) and stops at `--max-cost` (and at a configured cap). On the
+ChatGPT plan calls cost 0, so a replay there is limited to 500 calls instead (inputs × prompts ×
+repeat; a larger one is refused before anything is stored) and its snapshot says `auth: chatgpt`.
+
+`chatgpt-login` and `chatgpt-logout` go through the running service over the operator socket
+(`/v1/chatgpt/start|finish|signout`, as the Shadow votes page does), which also covers a renewal
+the service holds only in memory. `chatgpt-login` then prints the authorization address and
+sends each pasted address to the service until one is this attempt's. Only when nothing listens on
+the operator socket (the service is not running) do they work on the sign-in file
+(`[openai] token_file`) alone, talking to OpenAI through the configured egress: `chatgpt-login`
+then also listens on its loopback port, verifies the ID token, writes the file under its lock and
+makes one test call (`--no-test` skips it). `chatgpt-logout` removes the tokens (keeping the
+client and host IDs, so that the next sign-in reuses the issued client) and revokes them; it
+prints "Signed out: the sign-in is revoked at OpenAI …" only when everything live was revoked and
+"Not signed in." when there was nothing, and fails when the service is there but does not answer.
+`chatgpt-status` reads the file. The `aqmasd vet` commands make themselves non-dumpable first.
+`chatgpt-login` and `chatgpt-logout` refuse to run as root. `Health` (0.12.1+) also carries `auth` (per running cloud
+vetter: `key` or `chatgpt`), `unavailable` (configured vetters not called because a credential is
+missing — no key file, or not signed in to ChatGPT — and why), `disabled` (vetters switched off
+in the configuration) and `chatgpt` (`signed_in` — false also when OpenAI refused the sign-in —,
+`account`, `signed_in_at`, `expires_at`, `refreshed_at`, `error`; never a token). A plan vetter
+that is not signed in is not called at all: no call is queued and no row is written.
 
 ## Web API (owner session)
 
@@ -2202,8 +2247,17 @@ not allow, is skipped and counted) and stops at `--max-cost` (and at a configure
 * `POST /api/ui/vetting/cap` `{provider, month_usd}` → the view: sets a cap where there was none
   or lowers one (no tap); raising or removing a cap needs a passkey.
 * `POST /api/ui/vetting/challenge` `{action, id, params}` → `ChallengeResponse` and
-  `POST /api/ui/vetting/decide` `{challenge_id, assertion}` → the view (and `purged` for a
-  purge): the signed actions below.
+  `POST /api/ui/vetting/decide` `{challenge_id, assertion, callback?}` → the view (and `purged`
+  for a purge, `sign_in` (`ChatGPTResult`) for a sign-in or sign-out): the signed actions below.
+  `callback` is the pasted address of a `sign-in` (only there); its SHA-256 must be the signed
+  `callback_sha256`, else 400 and nothing reaches the vetting service.
+* `POST /api/ui/vetting/chatgpt/start` `{}` → `ChatGPTStart` (no tap: it changes nothing). The
+  broker answers 409 unless `authorize_url` is `https://auth.openai.com/api/accounts/authorize?…`
+  (the page checks the same before opening it), and 409 without a connection to the vetting
+  service (so do the sign-in and sign-out decides).
+* Installing, changing and removing the vetting service are the Setup tasks `vetting-setup` and
+  `vetting-remove` ([SETUP.md](SETUP.md)), shown on this page; `GET /api/ui/setup` carries the
+  installed configuration (`vetting`). While `configured` is false the page shows only those.
 
 Canonical text, `object:"vetting"`, v1, keys: the common keys and `params` (the parameters as
 canonical JSON: keys sorted, no whitespace, arrays sorted).
@@ -2214,9 +2268,12 @@ canonical JSON: keys sorted, no whitespace, arrays sorted).
 | `set` | `installation` or an organisation ID | `{"label","mode","retention_days","vetters","withheld"}`: the complete new setting |
 | `cap` | `anthropic` or `openai` | `{"month_usd":N}` (0 = no cap) |
 | `purge` | `all`, `installation` or an organisation ID | `{"before":"YYYY-MM-DD" or "","label"}` (`label` the scope's label, `""` for `all`) |
+| `sign-in` | `chatgpt` | `{"attempt","callback_sha256"}`: finish the OpenAI vetter's ChatGPT sign-in with the address whose SHA-256 (hex, of the exact text sent as `callback`) this is |
+| `sign-out` | `chatgpt` | `{}`: remove and revoke the sign-in |
 
 Audit rows: `vetting_set`, `vetting_off`, `vetting_narrow`, `vetting_cap`, `vetting_purge`,
-`vetting_replay`.
+`vetting_replay`, `vetting_chatgpt_start`, `vetting_chatgpt_sign_in` (with the account),
+`vetting_chatgpt_sign_out`.
 
 # Exec: command-bound SSH
 

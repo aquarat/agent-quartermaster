@@ -238,6 +238,18 @@ type Facts struct {
 		ID        []byte `json:"id"`
 		PublicKey []byte `json:"publicKey"`
 	} `json:"passkeys"`
+	// Vetting is whether the serving broker reached the vetting service's socket, as the broker
+	// process itself last recorded it (its first try after a start, and every change).
+	Vetting *VetSocketFact `json:"vetting_socket,omitempty"`
+}
+
+// VetSocketFact is the broker's own record of reaching the vetting socket. State is "ok" (the
+// service answered), "permission" (the socket refused the broker: its groups do not open it),
+// "unavailable" (no socket, nothing listening) or "error".
+type VetSocketFact struct {
+	State  string `json:"state"`
+	At     string `json:"at"` // RFC 3339
+	Detail string `json:"detail,omitempty"`
 }
 
 var cleanEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/nonexistent"}

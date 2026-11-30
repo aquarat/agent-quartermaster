@@ -3129,6 +3129,75 @@ dialog.search-dialog::backdrop {
   padding: 0 4px;
   overflow-wrap: anywhere;
 }
+/* Setting vetting up from the page: the setup tasks' form and the ChatGPT sign-in. */
+.vet-setup > summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.vet-setup[open] > summary {
+  margin-bottom: 8px;
+}
+.vet-setup-tasks,
+.vet-setup-body,
+.vet-chatgpt,
+.vet-chatgpt-flow,
+.vet-openai-key {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.vet-setup-vetter {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px;
+  margin: 0 0 10px;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+.vet-setup-vetter > legend {
+  font-weight: 700;
+  padding: 0 4px;
+}
+.vet-setup-body[hidden],
+.vet-openai-key[hidden],
+.vet-openai-plan[hidden],
+.vet-chatgpt[hidden] {
+  display: none;
+}
+.vet-prices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 10px;
+}
+.vet-prices > .hint {
+  grid-column: 1 / -1;
+}
+.vet-setup-tasks select.text {
+  font: 500 1rem/1.3 var(--font);
+  min-height: 44px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  width: 100%;
+}
+.vet-chatgpt-state.pos {
+  color: var(--approve);
+  font-weight: 600;
+}
+.vet-chatgpt-state.warn {
+  font-weight: 600;
+}
+.vet-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.vet-steps .btn {
+  margin-top: 6px;
+}
 .vet-checks {
   display: flex;
   flex-wrap: wrap;

@@ -10,11 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -70,6 +73,9 @@ type vetFeed struct {
 	execLookup func(ctx context.Context, id string) (*vetExec, error)
 	keyOnce    sync.Once
 	key        []byte
+	// reachSeen/reachState: what noteReach last recorded in this process.
+	reachSeen  atomic.Bool
+	reachState atomic.Value
 }
 
 type vetEvent struct {
@@ -295,12 +301,49 @@ func (v *vetFeed) push(ctx context.Context) bool {
 		v.s.log.Warn("vetting: settings unavailable", "error", err)
 		return false
 	}
-	if err := v.client.PutSettings(ctx, st); err != nil {
+	err = v.client.PutSettings(ctx, st)
+	v.noteReach(ctx, err)
+	if err != nil {
 		v.needCatchUp.Store(true)
 		v.s.log.Debug("vetting: settings push failed", "error", err)
 		return false
 	}
 	return true
+}
+
+// vetStateSocket is where the broker records whether it reaches the vetting socket.
+const vetStateSocket = "socket"
+
+// noteReach records, for the root runner's "Set up LLM vetting" check (through setup-facts),
+// whether this broker process reached the socket: after its first push, and whenever that
+// changes. Only this process, inside its own sandbox (PrivateUsers=yes), can tell.
+func (v *vetFeed) noteReach(ctx context.Context, err error) {
+	state, detail := "ok", ""
+	var op *net.OpError
+	if errors.As(err, &op) {
+		switch {
+		case errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM):
+			state = "permission"
+		case errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED):
+			state = "unavailable"
+		default:
+			state = "error"
+		}
+		detail = op.Error()
+	} else if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)) {
+		// Connected, then closed without an answer: the service refused this peer.
+		state, detail = "error", err.Error()
+	}
+	if v.reachSeen.Load() && v.reachState.Load() == state {
+		return
+	}
+	b, _ := json.Marshal(maint.VetSocketFact{State: state, At: v.s.now().UTC().Format(time.RFC3339Nano), Detail: detail})
+	if werr := v.s.store.Q().SetVetState(ctx, vetStateSocket, string(b)); werr != nil {
+		v.s.log.Warn("vetting: could not record whether the socket is reachable", "error", werr)
+		return
+	}
+	v.reachSeen.Store(true)
+	v.reachState.Store(state)
 }
 
 // ---- events ----

@@ -1,0 +1,21 @@
+# The operator commands' way to the LLM vetting service (`aqmasd vet health|replay|export|...`,
+# run as the service's user; docs/API.md "LLM vetting"). Only the service's own user may open it.
+#
+# Installed by the maintenance runner ("Set up LLM vetting"); running that task again
+# rewrites it.
+[Unit]
+Description=agent-quartermaster LLM vetting: the operator socket
+Documentation=https://github.com/aquarat/agent-quartermaster
+
+[Socket]
+ListenStream=/run/aqmas-vet/operator.sock
+FileDescriptorName=operator
+SocketUser=aqmas-vet
+SocketGroup=aqmas-vet
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+Service=aqmas-vet.service
+
+[Install]
+WantedBy=sockets.target

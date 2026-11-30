@@ -32,6 +32,17 @@ rules:
 An enrolled host may **queue** one of the last six for you (`aqmas bastion task …`): it appears
 as a pending card with the host's reason, and nothing runs until you tap.
 
+**Settings → Shadow votes** carries the two tasks of LLM vetting ([LLM-VETTING.md](LLM-VETTING.md)
+§1), with their forms; the Setup page links there:
+
+| Task | What it does | Your part | Reversible |
+|---|---|---|---|
+| **Set up LLM vetting** | Creates the `aqmas-vet` account (in no other group), writes `/etc/aqmas-vet` (configuration from your settings, keys root-only), installs `aqmas-vet.service` with its socket units (systemd makes the broker's socket root:aqmas 0660), sets `[vetting] socket`, restarts the broker and checks it reaches the socket; signs the OpenAI vetter out of ChatGPT when it switches to an API key | Choose the vetters, models, efforts and prices; paste the API keys (stored keys are kept when left empty); tap **Run** | Run it again with other settings, or remove it. The broker's previous configuration is restored if it is unhealthy afterwards. |
+| **Remove LLM vetting** | Drops `[vetting] socket`, restarts the broker, signs the plan vetter out of ChatGPT and deletes the sign-in, removes the units, the configuration and the keys; deletes the recorded votes and the account unless you keep them. Offered while anything is left: run again it finishes an interrupted removal or deletes votes kept earlier | Keep the votes or not; tap **Run** | Set it up again (keys are entered again). |
+
+Both restart the broker. The OpenAI vetter's ChatGPT sign-in is not a Setup task: it is made on
+the same page, in the vetting service (one passkey tap to finish, one to sign out).
+
 A task refuses to start when its prerequisite is missing (sealing needs organisations; an
 upgrade needs self-update; the move to buckets needs a format-1 store) or when another task is
 running. While a format-1 store waits for the move, upgrades are refused. Every task can be
@@ -82,13 +93,10 @@ parts come back as they were, and there is nothing to approve. A change of the C
 If the file is edited again before you approve, the approval is refused: restart aqmasd and
 review the new difference. Details: [ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes).
 
-**Enabling LLM vetting** (`[vetting] socket`, off by default) is not a Setup task: install
-`deploy/bastion/aqmas-vet.service`, its configuration and the broker's
-`SupplementaryGroups=aqmas-vet` drop-in by hand ([LLM-VETTING.md](LLM-VETTING.md)). The broker
-runs with `PrivateUsers=yes`, and whether the supplementary group still opens the socket
-under it is not documented by systemd: check it live after restarting (Settings → Shadow votes
-shows the service as reachable), and use the fallback LLM-VETTING.md §1 describes if not.
-`[vetting]` is not part of the configuration fingerprint, so setting it needs no review.
+**Enabling LLM vetting** (`[vetting] socket`, off by default) is the task "Set up LLM vetting"
+on Settings → Shadow votes (above); it writes `[vetting]` itself. `[vetting]` is not part of the
+configuration fingerprint, so setting it needs no review. Doing it by hand instead is described
+in [LLM-VETTING.md](LLM-VETTING.md) §1.
 
 ## Install the runner (once, as root)
 
@@ -175,6 +183,19 @@ sources pinned at the machine do not both publish. So the root boundary holds ag
 stolen database; against a broker you have reason to distrust, the defence is not to tap.
 Rebuild it instead.
 
+For LLM vetting the runner creates and deletes the `aqmas-vet` account, writes and deletes
+`/etc/aqmas-vet` (a configuration generated from the signed settings and proved by loading it
+with the vetting service's own loader; the keys root 0600), installs and removes
+`aqmas-vet.service` and its socket units `aqmas-vet.socket` (root:aqmas 0660, made by systemd)
+and `aqmas-vet-operator.socket`, runs `aqmasd vet health` and `aqmasd vet chatgpt-logout
+--forget` as `aqmas-vet` (fixed arguments; the logout goes through the running service, so a
+renewal it holds only in memory is revoked too), and edits `[vetting]` in `config.toml`. It never
+puts an account in another account's group; it takes `aqmas-vet` out of the broker's group,
+removes the broker drop-in (before restarting the broker) and a `/run/aqmas-vet` that is not
+root's that an earlier, unreleased version left. It deletes `aqmas-vet` only if it is a system
+account. It learns whether the broker reaches the socket
+only from the broker's own record (setup-facts), and only to verify.
+
 For the bastion and routine tasks the runner additionally creates and deletes the
 `aqmas-inspect` account, runs the embedded host-trust installer against this machine's sshd,
 writes root's bastion allowlist and the admin account's principals file, runs `dnf upgrade`
@@ -251,7 +272,13 @@ deleted and `format1_backups` says so.
 All under a signed-in session. `GET` works in every mode, with every bucket closed.
 
 * `GET /api/ui/setup` →
-  `{mode, runner_installed, runner_version, secrets_key, deploy_key, passkeys[], current?, refused?, tasks[], update_sources}`.
+  `{mode, runner_installed, runner_version, secrets_key, deploy_key, passkeys[], current?, refused?, tasks[], update_sources, vetting?}`.
+  `vetting` is the installed LLM vetting configuration as the runner last read it, without keys:
+  `{installed, params (the task's parameters, key flags false), keys:{anthropic, openai, local:
+  stored or not}, leftovers (not installed, but files of an earlier installation remain), problem?}`.
+  Tasks carry `group`:
+  `""` the Setup queue, `bastion` and `routine` Settings → Bastion access, `vetting` Settings →
+  Shadow votes.
   `mode` is `serve`, `cutover`, `seal-setup` or `bucket-migrate`. Each task is its fixed description (`id`,
   `title`, `summary`, `steps[]`, `reversible`, `secrets[]`) plus `state` (`available`,
   `blocked`, `idle`, `running`, `waiting`, `done`, `failed`), `blocked_by`, `rerunnable` and
@@ -306,6 +333,8 @@ extra whitespace; `secrets_sha256` is the SHA-256 of the raw secrets packet, or 
 | `bastion-access-remove`, `reboot`, `restart-cloudflared`, `restart-broker`, `disk-usage` | `{}` | none |
 | `os-update` | `{"kernel"}` | none |
 | `journal-vacuum` | `{"keep_days"}` | none |
+| `vetting-setup` | `{"anthropic":{"enabled","model","effort","price":{"input","output","cache_read","cache_write"}},"openai":{"enabled","auth","model","effort","price":{…}},"local":{"enabled","base_url","model","tls_pin_sha256","model_sha256"},"egress_proxy","retention_days","anthropic_key","openai_key","local_key"}`: the complete configuration; prices are decimal text without trailing zeros (`""` = none), `auth` is `key` or `chatgpt` (no price then) | `anthropic_key`, `local_key`, `openai_key` as flagged (absent: the stored key is kept) |
+| `vetting-remove` | `{"keep_data"}` | none |
 
 A packet is `base64url(enc ‖ ciphertext)` of HPKE base mode with an empty AAD. The drill
 packet uses the same construction with the import process's `drill_key` and info

@@ -76,6 +76,10 @@ const (
 	// {"mode":"follow","version":"X.Y.Z"} (the bastion's verified release when signed).
 	ObjectFleet = "fleet"
 	FleetID     = "cli"
+	// ActionSignIn and ActionSignOut (id "chatgpt") finish and end the OpenAI vetter's ChatGPT
+	// sign-in: they add or remove a destination for request metadata.
+	ActionSignIn  = "sign-in"
+	ActionSignOut = "sign-out"
 )
 
 var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
@@ -153,7 +157,7 @@ func keysFor(object, kind string) ([]string, bool) {
 var objectActions = map[string][]string{
 	"update":         {ActionApprove},
 	ObjectSetup:      {ActionRun},
-	ObjectVetting:    {ActionSet, ActionCap, ActionPurge},
+	ObjectVetting:    {ActionSet, ActionCap, ActionPurge, ActionSignIn, ActionSignOut},
 	ObjectFleet:      {ActionSet},
 	ObjectHost:       {ActionRevoke},
 	ObjectRequest:    {ActionApprove, ActionDeny},

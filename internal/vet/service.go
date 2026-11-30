@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -59,6 +60,11 @@ type Service struct {
 	replayQ map[string]chan *job // replay and synthetic calls, served when no live call waits
 	peers   map[int]bool         // uids allowed on the socket
 	shadow  string               // this start's shadow run
+	// unavailable: configured vetters that are not called because their credential is missing,
+	// and why (fixed at start; a plan vetter's sign-in is checked live instead).
+	unavailable map[string]string
+	// disabled: vetters the configuration switches off on purpose.
+	disabled []string
 
 	mu        sync.Mutex
 	settings  *vetapi.Settings // nil until the broker's first push
@@ -66,6 +72,8 @@ type Service struct {
 	lastError map[string]string
 	runs      map[string]*runState
 	dropped   int
+
+	signIns signIns // ChatGPT sign-ins started from the Shadow votes page
 
 	workers sync.WaitGroup
 	feeders sync.WaitGroup
@@ -125,20 +133,34 @@ func New(cfgPath string, opt Options) (*Service, error) {
 		kill:    &killSwitch{path: cfgPath, log: opt.Logger},
 		vetters: map[string]*vetter{}, queues: map[string]chan *job{}, replayQ: map[string]chan *job{},
 		lastOK: map[string]string{}, lastError: map[string]string{}, runs: map[string]*runState{},
-		stop: make(chan struct{})}
+		stop: make(chan struct{}), unavailable: map[string]string{}}
 	for _, vs := range cfg.vetters() {
 		if !vs.enabled {
 			s.log.Info("vetter disabled in the configuration", "vetter", vs.name)
+			s.disabled = append(s.disabled, vs.name)
 			continue
 		}
-		key, err := readKey(vs.keyRef)
-		if err != nil || key == "" {
-			s.log.Warn("vetter has no key: not called", "vetter", vs.name, "err", err)
-			continue
+		var key string
+		if vs.tokenFile != "" {
+			// The ChatGPT plan: registered whether or not it is signed in. It is not called (and
+			// leaves no rows) while it is not; a sign-in is picked up from the file at once.
+			if _, _, err := readTokenFile(vs.tokenFile); err != nil {
+				s.log.Info("vetter is not signed in to ChatGPT yet: not called until it is", "vetter", vs.name, "err", err)
+			}
+		} else {
+			key, err = readKey(vs.keyRef)
+			if err != nil || key == "" {
+				s.log.Warn("vetter has no key: not called", "vetter", vs.name, "err", err)
+				s.unavailable[vs.name] = "no API key: the key file is missing or empty"
+				continue
+			}
 		}
 		v, err := newVetter(vs, key, cfg.EgressProxy)
 		if err != nil {
 			return nil, err
+		}
+		if vs.tokenFile != "" {
+			v.chatgpt = &chatgptAuth{path: vs.tokenFile, issuer: vs.authURL, client: v.client, now: opt.Now, log: opt.Logger}
 		}
 		s.vetters[vs.name] = v
 		s.queues[vs.name] = make(chan *job, queueSize)
@@ -200,14 +222,31 @@ func Serve(ctx context.Context, cfgPath string, opt Options) error {
 	return s.Run(ctx)
 }
 
-// Run listens on the socket and serves until ctx ends, then closes the service.
+// Run serves until ctx ends, then closes the service. Under systemd socket activation it takes
+// over the sockets systemd made (the broker's root:aqmas socket and the operator socket);
+// otherwise it creates its own (tests, a start by hand).
 func (s *Service) Run(ctx context.Context) error {
 	defer s.close()
-	sock, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup)
+	lns, err := activationListeners()
 	if err != nil {
 		return err
 	}
-	ln := &peerListener{Listener: sock, allowed: s.peers, log: s.log}
+	activated := len(lns) > 0
+	if !activated {
+		sock, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup, 0o660)
+		if err != nil {
+			return err
+		}
+		lns = append(lns, sock)
+		if op := s.cfg.OperatorSocket; op != "" && op != s.cfg.Socket {
+			opl, err := listenSocket(op, "", 0o600)
+			if err != nil {
+				sock.Close()
+				return err
+			}
+			lns = append(lns, opl)
+		}
+	}
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
 	for name, v := range s.vetters {
 		for range v.concurrency {
@@ -217,9 +256,12 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.workers.Add(1)
 	go s.housekeeping()
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
-	s.log.Info("vetting service listening", "socket", s.cfg.Socket, "vetters", len(s.vetters), "run", s.shadow)
+	errc := make(chan error, len(lns))
+	for _, l := range lns {
+		ln := &peerListener{Listener: l, allowed: s.peers, log: s.log}
+		go func() { errc <- srv.Serve(ln) }()
+	}
+	s.log.Info("vetting service listening", "socket", s.cfg.Socket, "socket_activation", activated, "listeners", len(lns), "vetters", len(s.vetters), "run", s.shadow)
 	if s.opt.Ready != nil {
 		s.opt.Ready()
 	}
@@ -230,7 +272,12 @@ func (s *Service) Run(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = srv.Shutdown(sctx)
 	cancel()
-	_ = os.Remove(s.cfg.Socket)
+	if !activated {
+		_ = os.Remove(s.cfg.Socket)
+		if s.cfg.OperatorSocket != "" {
+			_ = os.Remove(s.cfg.OperatorSocket)
+		}
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
@@ -241,13 +288,19 @@ func (s *Service) close() {
 	close(s.stop)
 	s.feeders.Wait()
 	s.workers.Wait()
+	if v, ok := s.planVetter(); ok {
+		// A renewed sign-in held only in memory must not die with the process unrevoked.
+		ctx, cancel := context.WithTimeout(context.Background(), chatgptRevokeBound+time.Second)
+		v.chatgpt.flush(ctx)
+		cancel()
+	}
 	_, _ = s.db.Exec(`UPDATE runs SET state = CASE kind WHEN 'shadow' THEN 'done' ELSE 'stopped' END WHERE state = 'running'`)
 	s.db.Close()
 	s.log.Info("vetting service stopped")
 }
 
-// listenSocket removes a stale socket file, listens, and sets mode 0660 and the group.
-func listenSocket(path, group string) (net.Listener, error) {
+// listenSocket removes a stale socket file, listens, and sets the mode and the group.
+func listenSocket(path, group string, mode os.FileMode) (net.Listener, error) {
 	if st, err := os.Lstat(path); err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("%s exists and is not a socket", path)
@@ -261,7 +314,7 @@ func listenSocket(path, group string) (net.Listener, error) {
 		return nil, err
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(true)
-	if err := os.Chmod(path, 0o660); err != nil {
+	if err := os.Chmod(path, mode); err != nil {
 		ln.Close()
 		return nil, err
 	}
@@ -330,7 +383,7 @@ func (s *Service) enqueueLive(inputID, scope string, raw []byte, fields map[stri
 	now := s.now()
 	for _, name := range vetapi.Vetters {
 		v := s.vetters[name]
-		if v == nil || !slices.Contains(sc.Vetters, name) {
+		if v == nil || !slices.Contains(sc.Vetters, name) || !v.callable() {
 			continue
 		}
 		for _, p := range promptsFor(fields, &sc, nil) {
@@ -407,6 +460,10 @@ func (s *Service) worker(name string) {
 func (s *Service) execute(j *job) {
 	v := s.vetters[j.vetter]
 	now := s.now()
+	if !v.callable() {
+		// Signed out of ChatGPT since the call was queued: like a vetter that is not there.
+		return
+	}
 	skip := func(reason string) { s.record(j, &callRow{Outcome: "skipped", SkipReason: reason}, now) }
 	fields, err := inputFields(j.input)
 	if err != nil {
@@ -426,7 +483,10 @@ func (s *Service) execute(j *job) {
 		return
 	}
 	var price Price
-	if v.cloud() {
+	if v.chatgpt != nil {
+		// On the plan a call costs nothing in money; it counts against the plan's limits.
+		price = Price{Version: "chatgpt-plan"}
+	} else if v.cloud() {
 		p, ok := s.cfg.Prices[j.vetter+"/"+j.model]
 		if !ok {
 			skip("price")
@@ -468,15 +528,23 @@ func (s *Service) execute(j *job) {
 		startedAt, start := s.now(), time.Now()
 		x := v.do(context.Background(), http.MethodPost, v.endpoint(), body)
 		res := s.attempt(j, v, price, body, x, start, startedAt)
-		if attempt == 1 && retryable(x) {
+		// A refused plan token (expired early, or revoked and re-signed) is refreshed once; the
+		// request was not processed, so a second attempt cannot double it. A 401 that says the
+		// account or the request is not eligible is final: refreshing cannot change it.
+		reauth := v.chatgpt != nil && x.err == nil && x.status == http.StatusUnauthorized && !planRefusal(x.body)
+		if reauth {
+			v.chatgpt.invalidate(x.bearer)
+		}
+		if attempt == 1 && (v.retryable(x) || reauth) {
 			select {
 			case <-time.After(s.opt.RetryDelay):
 			case <-s.stop:
 				return
 			}
-			// The settings, the budget and the run may have changed meanwhile.
+			// The settings, the budget and the run may have changed meanwhile. The plan has no
+			// money budget (its calls cost 0), so an OpenAI cap never stops its retry.
 			if !s.permitted(s.currentSettings(), j.scope, j.vetter, fields) || (j.rs != nil && j.rs.stopped.Load()) ||
-				(v.cloud() && s.overBudget(j.vetter, s.now())) {
+				(v.cloud() && v.chatgpt == nil && s.overBudget(j.vetter, s.now())) {
 				return
 			}
 			continue
@@ -499,6 +567,9 @@ func (s *Service) attempt(j *job, v *vetter, price Price, body []byte, x exchang
 	switch {
 	case x.timedOut:
 		res.outcome, res.errText = "timeout", "timeout"
+	case x.signIn:
+		// Nothing was sent: the row keeps the body that would have been, for a replay.
+		res.outcome, res.errText = "http", x.err.Error()
 	case x.err != nil:
 		res.outcome, res.errText = "http", "request failed"
 	case x.status != http.StatusOK:
@@ -654,6 +725,33 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 	for name, v := range s.vetters {
 		h.Queue[name] = len(s.queues[name]) + len(s.replayQ[name])
 		h.Models[name] = v.model
+		if v.cloud() {
+			if h.Auth == nil {
+				h.Auth = map[string]string{}
+			}
+			h.Auth[name] = AuthKey
+			if v.chatgpt != nil {
+				h.Auth[name] = AuthChatGPT
+			}
+		}
+	}
+	if len(s.unavailable) > 0 {
+		h.Unavailable = maps.Clone(s.unavailable)
+	}
+	if len(s.disabled) > 0 {
+		h.Disabled = slices.Clone(s.disabled)
+	}
+	if v := s.vetters[vetapi.VetterOpenAI]; v != nil && v.chatgpt != nil {
+		h.ChatGPT = v.chatgpt.status()
+		if !h.ChatGPT.SignedIn {
+			if h.Unavailable == nil {
+				h.Unavailable = map[string]string{}
+			}
+			h.Unavailable[vetapi.VetterOpenAI] = "not signed in to ChatGPT"
+			if h.ChatGPT.Error != "" && h.ChatGPT.Error != "not signed in" {
+				h.Unavailable[vetapi.VetterOpenAI] = "ChatGPT sign-in: " + h.ChatGPT.Error
+			}
+		}
 	}
 	now := s.now()
 	for _, p := range []string{vetapi.VetterAnthropic, vetapi.VetterOpenAI} {

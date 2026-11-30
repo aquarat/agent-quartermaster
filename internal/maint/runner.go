@@ -118,6 +118,7 @@ func (r *Runner) refreshInfo() {
 	}
 	r.st.Runner.DeployKey = readDeployKey(r.l)
 	r.st.Runner.Sources = r.l.readSources()
+	r.st.Runner.Vetting = r.l.readVetting()
 }
 
 // consume opens the request without following links, unlinks it, then reads the open file:
@@ -310,6 +311,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		done, err = r.diskUsage(ctx)
 	case JournalVacuumParams:
 		done, err = r.journalVacuum(ctx, p)
+	case VettingParams:
+		done, err = r.vettingSetup(ctx, p, secrets)
+	case VettingRemoveParams:
+		done, err = r.vettingRemove(ctx, p)
 	default:
 		if v.Task != TaskUpgrade {
 			// Verify accepted a task this switch does not know: never fall through to an upgrade.

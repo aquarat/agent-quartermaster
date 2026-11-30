@@ -109,7 +109,7 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
   grant: ["revoke"],
   passkey: ["add", "rename", "remove"],
   setup: ["run"],
-  vetting: ["set", "cap", "purge"],
+  vetting: ["set", "cap", "purge", "sign-in", "sign-out"],
   fleet: ["set"],
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
@@ -325,6 +325,8 @@ export const VET_GROUPS = ["paths", "key-names", "reason", "requester", "command
 export const VET_MAX_RETENTION_DAYS = 3650;
 export const VET_MAX_MONTH_USD = 100000;
 const VET_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A ChatGPT sign-in attempt ID (vetapi.ChatGPTAttemptPattern). */
+export const VET_ATTEMPT = /^[A-Za-z0-9_-]{24}$/;
 const DAY_RE = /^(\d{4})-(\d\d)-(\d\d)$/;
 
 /** The complete setting of one scope, as a signed `set` carries it. */
@@ -403,6 +405,20 @@ export function vettingParams(action: string, id: string, p: unknown): string {
       if (r["before"] !== "" && !isDay(r["before"])) throw new CanonicalError("before must be empty or a date YYYY-MM-DD");
       if (typeof r["label"] !== "string") throw new CanonicalError("the scope's label is not a string");
       return `{"before":${vetString(r["before"] as string)},"label":${vetString(r["label"])}}`;
+    }
+    case "sign-in": {
+      // Finishing the OpenAI vetter's ChatGPT sign-in: the attempt and the SHA-256 of the
+      // address the owner pasted (the address itself is sent beside the signature).
+      if (id !== "chatgpt") throw new CanonicalError(`no sign-in for ${JSON.stringify(id)}`);
+      const r = vetKeys(p, ["attempt", "callback_sha256"], "sign-in");
+      if (typeof r["attempt"] !== "string" || !VET_ATTEMPT.test(r["attempt"])) throw new CanonicalError("the sign-in attempt is not an attempt ID");
+      if (typeof r["callback_sha256"] !== "string" || !/^[0-9a-f]{64}$/.test(r["callback_sha256"])) throw new CanonicalError("callback_sha256 is not a SHA-256");
+      return `{"attempt":${vetString(r["attempt"])},"callback_sha256":${vetString(r["callback_sha256"])}}`;
+    }
+    case "sign-out": {
+      if (id !== "chatgpt") throw new CanonicalError(`no sign-out for ${JSON.stringify(id)}`);
+      vetKeys(p, [], "sign-out");
+      return "{}";
     }
     default:
       throw new CanonicalError(`unknown vetting action ${JSON.stringify(action)}`);
@@ -1140,10 +1156,19 @@ function describeVetting(c: Canonical): Description {
       if (c.id !== "all" && unusual(label)) warnings.push("The scope's name has characters outside plain ASCII, which can look like other letters: go by its ID.");
       break;
     }
+    case "sign-in":
+      headline = ["Sign the OpenAI vetter in to your ChatGPT plan with the address you pasted."];
+      warnings.push("From the next request on, request metadata of every scope that allows openai is sent to OpenAI under the ChatGPT account you signed in with, and the votes count against that plan's usage limits.");
+      warnings.push("Make sure the address comes from the sign-in you just started, in a browser signed in to your own ChatGPT account.");
+      break;
+    case "sign-out":
+      headline = ["Sign the OpenAI vetter out of ChatGPT."];
+      warnings.push("The sign-in is removed from the vetting service and revoked at OpenAI; the OpenAI vetter is not called until you sign in again.");
+      break;
     default:
       headline = [`${c.action} vetting ${c.id}.`];
   }
-  const fields = fieldList(c).map(([k, v]): [string, string] => (k === FIELD_LABELS["params"] ? ["Parameters", v] : k === FIELD_LABELS["id"] ? [c.action === "cap" ? "Provider" : "Scope", v] : [k, v]));
+  const fields = fieldList(c).map(([k, v]): [string, string] => (k === FIELD_LABELS["params"] ? ["Parameters", v] : k === FIELD_LABELS["id"] ? [c.action === "cap" ? "Provider" : c.action === "sign-in" || c.action === "sign-out" ? "Sign-in" : "Scope", v] : [k, v]));
   return { headline: partsText(headline), headlineParts: headline, warnings, fields };
 }
 

@@ -252,6 +252,8 @@ type setup struct {
 	maxQueueAge int
 	retention   int
 	enabled     bool
+	chatgpt     string        // the OpenAI vetter signs in to a plan at this issuer (auth = "chatgpt")
+	token       *chatgptToken // the sign-in file written before the start (nil: not signed in)
 }
 
 // harness is a running vetting service with fake providers.
@@ -292,6 +294,16 @@ func start(t *testing.T, su setup) *harness {
 		}
 		if err := os.WriteFile(filepath.Join(h.dir, name+".key"), []byte("  "+key+"\n"), 0o600); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if su.chatgpt != "" {
+		if err := os.Mkdir(filepath.Dir(h.tokenFile()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if su.token != nil {
+			if err := writeTokenFile(h.tokenFile(), su.token); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	h.writeConfig(true)
@@ -377,8 +389,13 @@ func (h *harness) writeConfig(enabled bool) {
 		enabled, h.socket, filepath.Join(h.dir, "vet.db"), ret, age)
 	fmt.Fprintf(&b, "[anthropic]\nenabled = %v\nbase_url = %q\nmodel = %q\neffort = \"low\"\nmax_tokens = 1024\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
 		has("anthropic"), h.fakes["anthropic"].srv.URL, modelAnthropic, filepath.Join(h.dir, "anthropic.key"), timeout, conc)
-	fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
-		has("openai"), h.fakes["openai"].srv.URL, modelOpenAI, filepath.Join(h.dir, "openai.key"), timeout, conc)
+	if su.chatgpt != "" {
+		fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nauth = \"chatgpt\"\ntoken_file = %q\nauth_url = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
+			has("openai"), h.fakes["openai"].srv.URL, modelOpenAI, h.tokenFile(), su.chatgpt, timeout, conc)
+	} else {
+		fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
+			has("openai"), h.fakes["openai"].srv.URL, modelOpenAI, filepath.Join(h.dir, "openai.key"), timeout, conc)
+	}
 	fmt.Fprintf(&b, "[local]\nenabled = %v\nbase_url = %q\nmodel = %q\nmodel_sha256 = \"d1g3st\"\ntls_pin_sha256 = %q\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nmax_tokens = 512\n\n",
 		has("local"), h.fakes["local"].srv.URL, modelLocal, pin, filepath.Join(h.dir, "local.key"), timeout, conc)
 	if su.noPrice != "anthropic" {
@@ -391,6 +408,8 @@ func (h *harness) writeConfig(enabled bool) {
 		h.t.Fatal(err)
 	}
 }
+
+func (h *harness) tokenFile() string { return filepath.Join(h.dir, "state", "chatgpt.json") }
 
 // setEnabled rewrites root's switch and moves the file's mtime so that the change is seen.
 func (h *harness) setEnabled(on bool) {

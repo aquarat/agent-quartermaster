@@ -25,8 +25,15 @@ const DefaultConfigPath = "/etc/aqmas-vet/config.toml"
 // Config is the vetting service's configuration (docs/API.md, "Vetting service configuration").
 // It names key files but never holds a key.
 type Config struct {
-	Enabled     *bool  `toml:"enabled" json:"enabled"`
-	Socket      string `toml:"socket" json:"socket"`
+	Enabled *bool  `toml:"enabled" json:"enabled"`
+	Socket  string `toml:"socket" json:"socket"`
+	// OperatorSocket is where the `aqmasd vet` operator commands talk to the service ("" = the
+	// socket above). Under socket activation systemd creates both (aqmas-vet.socket for the
+	// broker, root:aqmas 0660; aqmas-vet-operator.socket, the service's user only) and the
+	// service only takes them over.
+	OperatorSocket string `toml:"operator_socket" json:"operator_socket"`
+	// SocketGroup is the group of a socket the service creates itself (no socket activation:
+	// tests, a by-hand start). Ignored under socket activation.
 	SocketGroup string `toml:"socket_group" json:"socket_group"`
 	// SocketUsers and SocketUIDs are the peers (SO_PEERCRED) allowed on the socket, besides
 	// the service's own uid (the operator commands). Names are resolved at start.
@@ -66,9 +73,20 @@ type OpenAIConfig struct {
 	Key             string `toml:"key" json:"-"`
 	TimeoutSeconds  int    `toml:"timeout_seconds" json:"timeout_seconds"`
 	Concurrency     int    `toml:"concurrency" json:"concurrency"`
-	// AllowInsecureBaseURL permits an http:// base_url. Tests only.
+	// Auth is how the vetter authenticates: "key" (an API key file, the default) or "chatgpt"
+	// (the owner's ChatGPT plan through "Sign in with ChatGPT", see chatgpt.go).
+	Auth string `toml:"auth" json:"auth"`
+	// TokenFile is where `aqmasd vet chatgpt-login` stores the sign-in and the service keeps it
+	// refreshed (auth = "chatgpt"). It must be writable by the service's user.
+	TokenFile string `toml:"token_file" json:"token_file"`
+	// AuthURL is the ChatGPT sign-in issuer. Tests only; the default is OpenAI's.
+	AuthURL string `toml:"auth_url" json:"auth_url"`
+	// AllowInsecureBaseURL permits an http:// base_url (and auth_url). Tests only.
 	AllowInsecureBaseURL bool `toml:"allow_insecure_base_url" json:"allow_insecure_base_url"`
 }
+
+// chatgpt reports whether the OpenAI vetter uses the ChatGPT sign-in instead of an API key.
+func (o *OpenAIConfig) chatgpt() bool { return o != nil && o.Auth == AuthChatGPT }
 
 // LocalConfig is the [local] section (llama-server).
 type LocalConfig struct {
@@ -106,6 +124,8 @@ type vetterSettings struct {
 	params      map[string]string // the adapter parameters and their configured values
 	modelDigest string
 	tlsPin      []byte
+	tokenFile   string // auth = "chatgpt": the sign-in file
+	authURL     string // auth = "chatgpt": the issuer
 }
 
 func on(b *bool) bool { return b == nil || *b }
@@ -137,8 +157,8 @@ func (c *Config) check() error {
 	if c.DB == "" {
 		c.DB = "/var/lib/aqmas-vet/vet.db"
 	}
-	if !filepath.IsAbs(c.Socket) || !filepath.IsAbs(c.DB) {
-		return errors.New("socket and db must be absolute paths")
+	if !filepath.IsAbs(c.Socket) || !filepath.IsAbs(c.DB) || (c.OperatorSocket != "" && !filepath.IsAbs(c.OperatorSocket)) {
+		return errors.New("socket, operator_socket and db must be absolute paths")
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = vetapi.DefaultRetentionDays
@@ -175,6 +195,33 @@ func (c *Config) check() error {
 		if err := checkVetter("openai", on(o.Enabled), o.AllowInsecureBaseURL, o.BaseURL, o.Model, o.TimeoutSeconds, o.Concurrency, o.MaxOutputTokens); err != nil {
 			return err
 		}
+		switch o.Auth {
+		case "", AuthKey:
+			o.Auth = AuthKey
+			if o.TokenFile != "" || o.AuthURL != "" {
+				return errors.New(`openai.token_file and openai.auth_url go with auth = "chatgpt"`)
+			}
+		case AuthChatGPT:
+			if o.Key != "" {
+				return errors.New(`openai.key is not used with auth = "chatgpt": remove it (and its LoadCredential= line)`)
+			}
+			def(&o.TokenFile, DefaultTokenFile)
+			def(&o.AuthURL, chatgptIssuer)
+			if !o.AllowInsecureBaseURL && strings.TrimRight(o.BaseURL, "/") != OpenAIBaseURL {
+				return errors.New(`openai.base_url must be ` + OpenAIBaseURL + ` with auth = "chatgpt": the plan's token is sent nowhere else`)
+			}
+			if !filepath.IsAbs(o.TokenFile) {
+				return errors.New("openai.token_file must be an absolute path")
+			}
+			u, err := url.Parse(o.AuthURL)
+			if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.Path, "/") != "" ||
+				(u.Scheme != "https" && (u.Scheme != "http" || !o.AllowInsecureBaseURL)) {
+				return errors.New("openai.auth_url must be an https origin")
+			}
+			o.AuthURL = strings.TrimRight(o.AuthURL, "/")
+		default:
+			return fmt.Errorf(`openai.auth must be "key" or "chatgpt", not %q`, o.Auth)
+		}
 	}
 	if l := c.Local; l != nil {
 		defInt(&l.MaxTokens, 512)
@@ -204,6 +251,14 @@ func (c *Config) check() error {
 		}
 	}
 	return nil
+}
+
+// clientSocket is the socket the operator commands use.
+func (c *Config) clientSocket() string {
+	if c.OperatorSocket != "" {
+		return c.OperatorSocket
+	}
+	return c.Socket
 }
 
 // stripURL removes userinfo, query and fragment from a URL, for logs and snapshots.
@@ -326,8 +381,14 @@ func (c *Config) vetters() []vetterSettings {
 		if o.ReasoningEffort != "" {
 			p["reasoning_effort"] = o.ReasoningEffort
 		}
-		out = append(out, vetterSettings{name: vetapi.VetterOpenAI, enabled: on(o.Enabled), baseURL: strings.TrimRight(o.BaseURL, "/"),
-			model: o.Model, keyRef: o.Key, timeout: time.Duration(o.TimeoutSeconds) * time.Second, concurrency: o.Concurrency, params: p})
+		vs := vetterSettings{name: vetapi.VetterOpenAI, enabled: on(o.Enabled), baseURL: strings.TrimRight(o.BaseURL, "/"),
+			model: o.Model, keyRef: o.Key, timeout: time.Duration(o.TimeoutSeconds) * time.Second, concurrency: o.Concurrency, params: p}
+		if o.chatgpt() {
+			// Logged with every call (params_json), so the data says which calls ran on the plan.
+			p["auth"] = AuthChatGPT
+			vs.tokenFile, vs.authURL = o.TokenFile, o.AuthURL
+		}
+		out = append(out, vs)
 	}
 	if l := c.Local; l != nil {
 		p := map[string]string{"max_tokens": fmt.Sprint(l.MaxTokens), "temperature": "0", "seed": "1"}

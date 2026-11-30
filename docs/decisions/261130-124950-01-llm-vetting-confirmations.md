@@ -1,3 +1,5 @@
+Superseded in part (item 7, for the OpenAI vetter) by 261130-213846-01-openai-vetter-on-chatgpt-plan.md
+
 # LLM vetting Phase 1: the owner's confirmations
 
 - Date: 2026-11-30

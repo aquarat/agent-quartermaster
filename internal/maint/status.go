@@ -34,6 +34,8 @@ type RunnerInfo struct {
 	Pins       []string `json:"pins"`        // pinned credential IDs, base64url
 	DeployKey  string   `json:"deploy_key,omitempty"`
 	Sources    *Sources `json:"sources,omitempty"` // pinned on the machine; nil when not
+	// Vetting is the installed LLM vetting configuration, without keys (nil: not installed).
+	Vetting *VettingInfo `json:"vetting,omitempty"`
 }
 
 // TaskStatus is one run of one task.

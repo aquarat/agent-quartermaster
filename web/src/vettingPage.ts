@@ -59,12 +59,15 @@ import {
   type VettingAction,
   type VettingView,
 } from "./vetting";
+import { ChatGPTPanel, VettingSetupPanel, byHandNote, credentialWords, needsSetup, onPlan } from "./vettingSetup";
 import type { Authenticator } from "./webauthn";
 
 export interface VettingHooks {
   signedOut(): void;
   /** Status poll interval (tests shorten it). */
   pollMs?: number;
+  /** How often the setup tasks are re-read while nothing runs (default 15 s). */
+  setupIdleMs?: number;
 }
 
 /** Shown where the votes of an undecided request would be: they could sway the decision. */
@@ -157,15 +160,14 @@ export class VettingPage {
   private casesBox = h("div", { class: "vet-block", "data-vet": "cases" });
   private runsBox = h("div", { class: "vet-block", "data-vet": "runs" });
   private settingsBox = h("div", { class: "vet-block", "data-vet": "settings" });
-  private body = h(
-    "div",
-    { class: "vet-body" },
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-status-h" }, h("h3", { id: "vet-status-h" }, "Status"), this.statusBox),
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-summary-h" }, h("h3", { id: "vet-summary-h" }, "Summary"), this.summaryBox),
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-cases-h" }, h("h3", { id: "vet-cases-h" }, "Cases"), this.casesBox),
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-runs-h" }, h("h3", { id: "vet-runs-h" }, "Replays"), this.runsBox),
-    h("section", { class: "card vet-section", "aria-labelledby": "vet-settings-h" }, h("h3", { id: "vet-settings-h" }, "Settings"), this.settingsBox),
-  );
+  /** The setup tasks (install, change, remove) and the ChatGPT sign-in: built once, so that a
+   * status refresh never clears a form or a sign-in the owner is in the middle of. */
+  private setupPanel: VettingSetupPanel;
+  private chatgpt: ChatGPTPanel;
+  private setupBox: HTMLDetailsElement;
+  private byHand = byHandNote();
+  private setupNeeded = false;
+  private body: HTMLElement;
   private built = false;
 
   constructor(
@@ -174,6 +176,29 @@ export class VettingPage {
     private auth: Authenticator,
     private hooks: VettingHooks,
   ) {
+    this.setupPanel = new VettingSetupPanel(api, auth, { signedOut: () => this.signedOut(), changed: () => void this.load(true), pollMs: hooks.pollMs, idleMs: hooks.setupIdleMs });
+    this.chatgpt = new ChatGPTPanel(api, {
+      sign: (box, a, back, done, after) => this.signPanel(box, a, back, done, after),
+      failed: (e) => this.failed(e),
+    });
+    const toSetup = h("a", null, "Settings → Setup");
+    toSetup.href = "#/setup";
+    this.setupBox = h(
+      "details",
+      { class: "vet-setup", "data-vet": "setup" },
+      h("summary", null, "Set up or change LLM vetting"),
+      h("p", { class: "muted" }, "Which vetters are asked, with which models and keys. Each change is one passkey approval, carried out by the bastion's maintenance runner (like the tasks under ", toSetup, ")."),
+    );
+    this.body = h(
+      "div",
+      { class: "vet-body" },
+      h("section", { class: "card vet-section", "aria-labelledby": "vet-status-h" }, h("h3", { id: "vet-status-h" }, "Status"), this.statusBox, this.setupBox),
+      this.chatgpt.el,
+      h("section", { class: "card vet-section", "aria-labelledby": "vet-summary-h" }, h("h3", { id: "vet-summary-h" }, "Summary"), this.summaryBox),
+      h("section", { class: "card vet-section", "aria-labelledby": "vet-cases-h" }, h("h3", { id: "vet-cases-h" }, "Cases"), this.casesBox),
+      h("section", { class: "card vet-section", "aria-labelledby": "vet-runs-h" }, h("h3", { id: "vet-runs-h" }, "Replays"), this.runsBox),
+      h("section", { class: "card vet-section", "aria-labelledby": "vet-settings-h" }, h("h3", { id: "vet-settings-h" }, "Settings"), this.settingsBox),
+    );
     replace(root, this.banner);
   }
 
@@ -181,6 +206,7 @@ export class VettingPage {
     if (!this.stopped) return;
     this.stopped = false;
     this.ticker = setInterval(() => this.tick(), 1000);
+    this.setupPanel.start();
     void this.load(true);
   }
 
@@ -188,6 +214,12 @@ export class VettingPage {
     this.stopped = true;
     clearTimeout(this.timer);
     clearInterval(this.ticker);
+    this.setupPanel.stop();
+  }
+
+  private signedOut(): void {
+    this.stop();
+    this.hooks.signedOut();
   }
 
   private tick(): void {
@@ -231,12 +263,19 @@ export class VettingPage {
       this.built = false;
       this.banner.hidden = false;
       this.banner.textContent = "";
-      replace(this.root, h("p", { class: "muted", "data-vet": "not-configured" }, "Vetting is not installed: [vetting] socket is not set in the broker's configuration."));
+      replace(
+        this.root,
+        h("p", { class: "muted", "data-vet": "not-configured" }, "LLM vetting is not installed on this broker yet. Set it up here: choose the vetters and paste their keys, then approve with your passkey. The bastion's maintenance runner installs the vetting service and connects the broker to it."),
+        h("p", { class: "muted" }, "Three LLM vetters (anthropic, openai, local) then judge a description of every request. Their votes are only recorded here for study: they never decide anything and are never shown on approval cards."),
+        this.setupPanel.el,
+        this.byHand,
+      );
       return;
     }
     this.banner.hidden = true;
     if (!this.built) {
       this.built = true;
+      this.setupBox.append(this.setupPanel.el, this.byHand); // moved, never copied
       replace(
         this.root,
         h("p", { class: "muted" }, "Three LLM vetters (anthropic, openai, local) judge a description of every request. Their votes are only recorded here for study: they never decide anything and are never shown on approval cards."),
@@ -284,9 +323,10 @@ export class VettingPage {
       out.push(
         table(
           "Vetters",
-          ["Vetter", "Model", "Queue", "Last answer", "Last error"],
+          ["Vetter", "Credential", "Model", "Queue", "Last answer", "Last error"],
           names.map((n) => [
             vt(n),
+            h("bdi", { "data-vet-credential": n }, vt(credentialWords(hl, n))),
             h("span", { class: "mono" }, vt(hl.models?.[n] ?? "–")),
             String(hl.queue?.[n] ?? 0),
             when(hl.last_ok?.[n]),
@@ -299,6 +339,7 @@ export class VettingPage {
           "Spending (cloud vetters)",
           ["Provider", "This month", "Monthly cap", "Today", "Daily cap"],
           CLOUD_VETTERS.map((p) => {
+            if (onPlan(hl, p)) return [p, "ChatGPT plan (its usage limits, no API spend)", "–", "–", "–"];
             const s = hl.spend?.[p];
             const cap = v.caps[p] ?? s?.cap_usd ?? 0;
             return [p, s ? dollars(s.month_usd) : "–", cap > 0 ? dollars(cap) : "no cap", s ? dollars(s.day_usd) : "–", cap > 0 ? dollars(s?.day_cap_usd || cap / 10) : "no cap"];
@@ -309,6 +350,11 @@ export class VettingPage {
     const box = h("div", { class: "vet-run" });
     out.push(box);
     replace(this.statusBox, out);
+    // Open the setup when a key goes missing; otherwise leave it as the owner set it.
+    const need = needsSetup(hl);
+    if (need && !this.setupNeeded) this.setupBox.open = true;
+    this.setupNeeded = need;
+    this.chatgpt.update(hl);
     if (v.enabled) this.stopControl(box);
     else this.turnOnControl(box);
   }
@@ -357,7 +403,7 @@ export class VettingPage {
 
   /** Prepare → check → Confirm with passkey. The passkey prompt starts inside the tap on
    * Confirm (Safari only allows it in a user gesture). `back` restores the box. */
-  private signPanel(box: HTMLElement, a: VettingAction, back: () => void, done?: (v: VettingView) => string): void {
+  private signPanel(box: HTMLElement, a: VettingAction, back: () => void, done?: (v: VettingView) => string, after: () => void = back): void {
     const fail = (e: unknown, after: boolean) => {
       if (this.failed(e)) return;
       const again = h("button", { type: "button", class: "btn" }, "Back");
@@ -374,7 +420,8 @@ export class VettingPage {
     prepareVetting(this.api, a).then(
       (p) => {
         const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
-        const sign = h("button", { type: "button", class: `btn ${a.action === "purge" ? "deny" : "approve"} confirm`, "data-vet-action": "sign" }, "Confirm with passkey");
+        const neg = a.action === "purge" || a.action === "sign-out";
+        const sign = h("button", { type: "button", class: `btn ${neg ? "deny" : "approve"} confirm`, "data-vet-action": "sign" }, "Confirm with passkey");
         cancel.addEventListener("click", back);
         sign.addEventListener("click", () => {
           if (Date.now() > p.validUntil) {
@@ -388,7 +435,7 @@ export class VettingPage {
             (v) => {
               this.setView(v);
               this.say(done?.(v) ?? "Done.");
-              if (box.isConnected) back();
+              if (box.isConnected) after();
             },
             (e) => fail(e, true),
           );
@@ -397,7 +444,7 @@ export class VettingPage {
         replace(
           box,
           h("h4", null, "Check, then confirm"),
-          h("p", { class: `headline ${a.action === "purge" ? "neg" : "pos"}`, "data-vet-headline": "" }, parts(d.headlineParts)),
+          h("p", { class: `headline ${neg ? "neg" : "pos"}`, "data-vet-headline": "" }, parts(d.headlineParts)),
           d.warnings.map((w) => h("p", { class: "warn" }, vt(w))),
           h("details", { class: "signed" }, h("summary", null, "Exactly what your passkey signs"), h("pre", { class: "cmd" }, vt(p.canonicalText))),
           h("p", { class: "muted" }, "Valid for ", h("time", { "data-vet-until": String(p.validUntil) }, countdown(p.validUntil))),
