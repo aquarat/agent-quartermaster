@@ -29,6 +29,9 @@ export interface PushSubscribeBody {
   endpoint: string;
   keys: { p256dh: string; auth: string };
   label: string;
+  /** This browser's previous endpoint, when its subscription rotated: the broker keeps the
+   * entry and announces nothing. Only this browser knows it (the page never sees endpoints). */
+  replaces?: string;
 }
 
 /** What the panel needs of a browser subscription. */
@@ -51,12 +54,12 @@ export interface PushEnv {
   subscription(): Promise<PushSubLike | null>;
   subscribe(key: Uint8Array<ArrayBuffer>): Promise<PushSubLike>;
   label(): string;
-  /** The endpoint hash this browser enabled (per-browser memory; null = none). */
+  /** The endpoint URL this browser enabled (per-browser memory; null = none). */
   remembered(): string | null;
-  remember(hash: string | null): void;
+  remember(endpoint: string | null): void;
 }
 
-const STORE_KEY = "aqmas.push.endpoint";
+const STORE_KEY = "aqmas.push.endpoint-url";
 
 /** The real browser. Every call tolerates a missing API (it is "unsupported" then). */
 export function browserPushEnv(): PushEnv {
@@ -99,9 +102,11 @@ export async function endpointHash(endpoint: string): Promise<string> {
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function bodyOf(sub: PushSubLike, label: string): PushSubscribeBody {
+function bodyOf(sub: PushSubLike, label: string, replaces?: string): PushSubscribeBody {
   const j = sub.toJSON();
-  return { endpoint: j.endpoint ?? sub.endpoint, keys: { p256dh: j.keys?.["p256dh"] ?? "", auth: j.keys?.["auth"] ?? "" }, label };
+  const b: PushSubscribeBody = { endpoint: j.endpoint ?? sub.endpoint, keys: { p256dh: j.keys?.["p256dh"] ?? "", auth: j.keys?.["auth"] ?? "" }, label };
+  if (replaces) b.replaces = replaces;
+  return b;
 }
 
 /** Register the service worker (no prompt; it only handles pushes and clicks) and follow
@@ -126,9 +131,10 @@ export function openFromMessage(data: unknown): void {
   if (location.hash !== hash) location.hash = hash;
 }
 
-/** The Approvals page shows everything a waiting-request notification announced: close them. */
+/** The Approvals page shows everything a waiting-request notification announced: close them,
+ * but only when the owner is looking at it (visible and focused, not a background window). */
 export function closePendingNotifications(): void {
-  if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+  if (typeof document === "undefined" || document.visibilityState !== "visible" || !document.hasFocus()) return;
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   navigator.serviceWorker
     .getRegistration("/")
@@ -199,10 +205,11 @@ export class NotificationsPanel {
     const remembered = env.remembered();
     if (!remembered) return; // not enabled from this page: leave the browser's subscription alone
     const listed = v.push.subscriptions.some((s) => s.endpoint_sha256 === l.hash);
-    if (remembered !== l.hash) {
+    if (remembered !== l.sub.endpoint) {
+      // The browser rotated its endpoint: a re-registration, naming the old one.
       try {
-        await this.api.pushSubscribe!(bodyOf(l.sub, env.label()));
-        env.remember(l.hash);
+        await this.api.pushSubscribe!(bodyOf(l.sub, env.label(), remembered));
+        env.remember(l.sub.endpoint);
         this.view = await this.api.notifications!();
       } catch {
         /* shown as "not enabled" below; Enable tries again */
@@ -255,7 +262,7 @@ export class NotificationsPanel {
       const v = this.view!;
       const sub = await this.env.subscribe(fromB64url(v.push.vapid_public_key));
       await this.api.pushSubscribe!(bodyOf(sub, this.env.label()));
-      this.env.remember(await endpointHash(sub.endpoint));
+      this.env.remember(sub.endpoint);
       return "Notifications are on for this browser. Send a test to check.";
     });
   }

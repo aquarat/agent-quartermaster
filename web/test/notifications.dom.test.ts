@@ -160,7 +160,7 @@ describe("Settings → Notifications", () => {
     expect([...fake.keys[0]!]).toEqual([...fromB64url(n.vapid)]);
     expect(n.subs.length).toBe(1);
     expect(n.subs[0]!.label).toBe("Firefox on Linux");
-    expect(fake.remembered).toBe(await endpointHash(fake.sub!.endpoint));
+    expect(fake.remembered).toBe(fake.sub!.endpoint);
     expect(el.querySelector(".notify-status")!.textContent).toContain("Notifications are on for this browser");
     const row = el.querySelector<HTMLElement>(`.notify-sub[data-id="${n.subs[0]!.id}"]`)!;
     expect(row.classList.contains("current")).toBe(true);
@@ -205,13 +205,14 @@ describe("Settings → Notifications", () => {
   test("a rotated endpoint is registered again; one removed elsewhere is turned off here", async () => {
     const fake = fakeEnv({ permission: "granted" });
     fake.sub = fake.newSub("https://push.example.net/old");
-    fake.remembered = await endpointHash("https://push.example.net/old");
-    await api.pushSubscribe!({ endpoint: "https://push.example.net/old", keys: fake.sub.toJSON().keys as { p256dh: string; auth: string }, label: "Firefox on Linux" });
-    // The browser replaced the subscription while no page was open.
+    fake.remembered = "https://push.example.net/old";
+    const first = await api.pushSubscribe!({ endpoint: "https://push.example.net/old", keys: fake.sub.toJSON().keys as { p256dh: string; auth: string }, label: "Safari on iPad" });
+    // The browser replaced the subscription while no page was open: a re-registration that
+    // names the old endpoint, so the entry (id, label) stays and nothing new is announced.
     fake.sub = fake.newSub("https://push.example.net/new");
     let el = await panel(fake);
-    expect(n.subs.map((s) => s.endpoint).sort()).toEqual(["https://push.example.net/new", "https://push.example.net/old"]);
-    expect(fake.remembered).toBe(await endpointHash("https://push.example.net/new"));
+    expect(n.subs.map((s) => [s.id, s.endpoint, s.label])).toEqual([[(first as { id: string }).id, "https://push.example.net/new", "Safari on iPad"]]);
+    expect(fake.remembered).toBe("https://push.example.net/new");
     expect(el.querySelectorAll(".notify-sub.current").length).toBe(1);
     // Removed from another device: this browser stops too.
     await api.pushRemove!(n.subs.find((s) => s.endpoint.endsWith("/new"))!.id);

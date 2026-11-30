@@ -44,7 +44,7 @@ async function show(text: string | null): Promise<void> {
   const p = parsePayload(text);
   let spec: NoteSpec;
   if (!p) spec = fallbackNote();
-  else if (p.test) spec = noteFor(p);
+  else if (p.test || p.notice) spec = noteFor(p);
   else {
     const old = await sw.registration.getNotifications({ tag: PENDING_TAG }).catch(() => []);
     spec = noteFor(p, old.map((n) => n.data));
@@ -105,7 +105,9 @@ sw.addEventListener("pushsubscriptionchange", (ev) => {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-Aqmas": "1", Accept: "application/json" },
-        body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys, label: uaLabel(sw.navigator.userAgent) }),
+        // `replaces`: this browser's previous endpoint, so the broker keeps its entry (and its
+        // label) instead of announcing a new browser.
+        body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys, label: uaLabel(sw.navigator.userAgent), ...(old?.endpoint ? { replaces: old.endpoint } : {}) }),
       });
     })().catch(() => undefined),
   );

@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { ApiError, createApi } from "../src/api";
 import { endpointHash } from "../src/notifications";
-import { MAX_ITEMS, PENDING_TAG, TEST_TAG, clickUrl, cleanText, fallbackNote, fromB64url, kindWords, noteFor, parsePayload, safeHash, safeUrl, uaLabel, type PushPayload } from "../src/pushPayload";
+import { MAX_ITEMS, NOTICE_TAG, PENDING_TAG, TEST_TAG, clickUrl, cleanText, fallbackNote, fromB64url, kindWords, noteFor, parsePayload, safeHash, safeUrl, uaLabel, type PushPayload } from "../src/pushPayload";
 import { startMock } from "../mock/server";
 import { jarFetch } from "./helpers";
 
@@ -32,7 +32,13 @@ describe("addresses a notification may open", () => {
 describe("payloads", () => {
   test("a well-formed request push", () => {
     const p = parsed();
-    expect(p).toEqual({ title: "aqmas: 1 request waiting", body: "hosta: SSH access · Ref ABC123", url: "/#r=ID1", items: [{ id: "ID1", ref: "ABC123", host: "hosta", kind: "ssh" }], test: false });
+    expect(p).toEqual({ title: "aqmas: 1 request waiting", body: "hosta: SSH access · Ref ABC123", url: "/#r=ID1", items: [{ id: "ID1", ref: "ABC123", host: "hosta", kind: "ssh" }], test: false, notice: false });
+  });
+  test("a snapshot carries the count of everything waiting; a notice opens Settings", () => {
+    expect(parsed({ total: 3 }).total).toBe(3);
+    for (const bad of [-1, 1.5, "3", 1e9]) expect(parsed({ total: bad }).total).toBeUndefined();
+    const n = parsed({ notice: true, url: "/#r=ID1" });
+    expect([n.notice, n.url, n.items, n.total]).toEqual([true, "/#/settings", [], undefined]);
   });
   test("anything else is not one", () => {
     for (const bad of ["", "not json", "[]", "null", "1", JSON.stringify({ v: 2 }), JSON.stringify({ title: "x" }), "x".repeat(9000)]) expect(parsePayload(bad)).toBeNull();
@@ -42,7 +48,7 @@ describe("payloads", () => {
     const p = parsed({ title: "aqmas:‮ evil\nline", body: "a\u0000b​c" + "x".repeat(400), items: [{ id: "ID1", ref: "ABC123", host: "h⁦ost\r\n", kind: "ssh" }] });
     expect(p.title).toBe("aqmas: evil line");
     expect(p.body.startsWith("a b c")).toBe(true);
-    expect([...p.body].length).toBe(200);
+    expect([...p.body].length).toBe(300);
     expect(p.items[0]!.host).toBe("h ost");
     expect(cleanText(42, 10)).toBe("");
   });
@@ -64,7 +70,7 @@ describe("payloads", () => {
 });
 
 describe("notifications", () => {
-  const one = (id: string, host = "hosta", kind = "ssh"): PushPayload => ({ title: "aqmas: 1 request waiting", body: `${host}: ${kindWords(kind)} · Ref ${id}`, url: `/#r=${id}`, items: [{ id, ref: id, host, kind }], test: false });
+  const one = (id: string, host = "hosta", kind = "ssh"): PushPayload => ({ title: "aqmas: 1 request waiting", body: `${host}: ${kindWords(kind)} · Ref ${id}`, url: `/#r=${id}`, items: [{ id, ref: id, host, kind }], test: false, notice: false });
   test("a single request keeps the broker's words and opens its card", () => {
     const n = noteFor(one("ID1"));
     expect(n).toEqual({ title: "aqmas: 1 request waiting", body: "hosta: SSH access · Ref ID1", tag: PENDING_TAG, data: { url: "/#r=ID1", items: [{ id: "ID1", ref: "ID1", host: "hosta", kind: "ssh" }], test: false } });
@@ -94,10 +100,25 @@ describe("notifications", () => {
     expect(clickUrl(undefined)).toBe("/");
   });
   test("a test push stands alone and opens Settings", () => {
-    const n = noteFor({ title: "aqmas: test notification", body: "", url: "/#/settings", items: [], test: true });
+    const n = noteFor({ title: "aqmas: test notification", body: "", url: "/#/settings", items: [], test: true, notice: false });
     expect(n.tag).toBe(TEST_TAG);
     expect(n.body).toBe("Notifications work on this browser.");
     expect(clickUrl(n.data)).toBe("/#/settings");
+  });
+  test("a snapshot replaces what was shown: the count never falls behind", () => {
+    // Shown before: two items. The owner swiped one away, another arrived while offline: the
+    // broker's snapshot says 5 and names the newest four; nothing is added on top.
+    const old = noteFor(one("ID1")).data;
+    const items = ["N1", "N2", "N3", "N4"].map((id) => ({ id, ref: id, host: "h", kind: "sign" }));
+    const n = noteFor({ title: "aqmas: 5 requests waiting", body: "h: signatures; …", url: "/", items, test: false, notice: false, total: 5 }, [old]);
+    expect([n.title, n.body, n.tag, clickUrl(n.data)]).toEqual(["aqmas: 5 requests waiting", "h: signatures; …", PENDING_TAG, "/"]);
+    expect(n.data.items.map((i) => i.id)).toEqual(["N1", "N2", "N3", "N4"]);
+    const single = noteFor({ title: "x", body: "h: signatures · Ref N1", url: "/#r=N1", items: [items[0]!], test: false, notice: false, total: 1 }, [old]);
+    expect([single.title, clickUrl(single.data)]).toEqual(["aqmas: 1 request waiting", "/#r=N1"]);
+  });
+  test("a notice about the channels has its own tag and opens Settings", () => {
+    const n = noteFor({ title: "aqmas: notifications changed", body: "enabled on a new browser", url: "/#/settings", items: [], test: false, notice: true });
+    expect([n.tag, clickUrl(n.data)]).toEqual([NOTICE_TAG, "/#/settings"]);
   });
   test("an unreadable push still shows something generic", () => {
     expect(fallbackNote().title).toBe("aqmas: something is waiting");

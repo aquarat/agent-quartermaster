@@ -9,6 +9,8 @@
 /** Notification tags: waiting requests merge into one notification, tests stay apart. */
 export const PENDING_TAG = "aqmas-pending";
 export const TEST_TAG = "aqmas-test";
+/** Changes to the notification channels themselves (a browser added, removed or gone). */
+export const NOTICE_TAG = "aqmas-notice";
 /** At most this many items are remembered in a merged notification. */
 export const MAX_ITEMS = 20;
 /** The body of a merged notification lists this many items, then "…". */
@@ -27,6 +29,11 @@ export interface PushPayload {
   url: string;
   items: PushItem[];
   test: boolean;
+  /** A change to the channels (not a request); opens Settings. */
+  notice: boolean;
+  /** Everything waiting when the broker sent it (a snapshot: items are the newest few);
+   * absent in a payload that only names new items. */
+  total?: number;
 }
 
 /** What a shown notification keeps in its `data`, for merging and for the click. */
@@ -34,6 +41,8 @@ export interface NoteData {
   url: string;
   items: PushItem[];
   test: boolean;
+  /** The snapshot's count, when the notification shows one. */
+  total?: number;
 }
 
 export interface NoteSpec {
@@ -117,13 +126,19 @@ export function parsePayload(text: unknown): PushPayload | null {
     }
   }
   const test = r["test"] === true;
-  return {
+  const notice = !test && r["notice"] === true;
+  const t = r["total"];
+  const total = typeof t === "number" && Number.isInteger(t) && t >= 0 && t <= 10000 ? t : undefined;
+  const out: PushPayload = {
     title: cleanText(r["title"], 80) || "aqmas",
-    body: cleanText(r["body"], 200),
-    url: test ? "/#/settings" : safeUrl(r["url"]),
-    items: test ? [] : items,
+    body: cleanText(r["body"], 300),
+    url: test || notice ? "/#/settings" : safeUrl(r["url"]),
+    items: test || notice ? [] : items,
     test,
+    notice,
   };
+  if (total !== undefined && !test && !notice) out.total = total;
+  return out;
 }
 
 /** The generic notification for a push this page cannot read: browsers expect every push
@@ -141,13 +156,24 @@ export function noteData(d: unknown): NoteData | null {
   if (!d || typeof d !== "object" || Array.isArray(d)) return null;
   const o = d as Record<string, unknown>;
   const items = Array.isArray(o["items"]) ? o["items"].map(item).filter((x): x is PushItem => !!x) : [];
-  return { url: safeUrl(o["url"]), items, test: o["test"] === true };
+  const out: NoteData = { url: safeUrl(o["url"]), items, test: o["test"] === true };
+  const t = o["total"];
+  if (typeof t === "number" && Number.isInteger(t) && t >= 0) out.total = t;
+  return out;
 }
 
-/** The notification to show for payload p, merged with what the existing notification of
- * the same tag already says (its data). */
+/** The notification to show for payload p. A snapshot (with `total`) replaces what was shown:
+ * it already counts everything waiting, also what an earlier notification announced that was
+ * swiped away or never arrived. An older payload without a count is merged with the existing
+ * notification of the same tag (its data). */
 export function noteFor(p: PushPayload, existing: unknown[] = []): NoteSpec {
   if (p.test) return { title: p.title, body: p.body || "Notifications work on this browser.", tag: TEST_TAG, data: { url: "/#/settings", items: [], test: true } };
+  if (p.notice) return { title: p.title, body: p.body, tag: NOTICE_TAG, data: { url: "/#/settings", items: [], test: false } };
+  if (p.total !== undefined) {
+    const items = p.items.slice(0, MAX_ITEMS);
+    const url = p.total === 1 && items.length === 1 ? `/#r=${items[0]!.id}` : "/";
+    return { title: plural(p.total), body: p.body || (items[0] ? line(items[0]) : "Open aqmas to see what is waiting for you."), tag: PENDING_TAG, data: { url, items, test: false, total: p.total } };
+  }
   const items: PushItem[] = [];
   for (const d of existing) {
     const old = noteData(d);
@@ -175,6 +201,7 @@ export function clickUrl(data: unknown): string {
   const d = noteData(data);
   if (!d) return "/";
   if (d.test) return "/#/settings";
+  if (d.total !== undefined && d.total !== 1) return "/";
   if (d.items.length === 1) return `/#r=${d.items[0]!.id}`;
   return d.items.length > 1 ? "/" : d.url;
 }

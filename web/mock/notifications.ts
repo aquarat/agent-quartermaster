@@ -92,6 +92,12 @@ export class MockNotifications {
         Object.assign(old, { p256dh, auth, label: (label as string).trim() });
         return { id: old.id, created: false };
       }
+      // A rotated endpoint naming its predecessor: the same entry, label kept (as the broker).
+      const prev = typeof body["replaces"] === "string" ? this.subs.find((s) => s.endpoint === body["replaces"]) : undefined;
+      if (prev) {
+        Object.assign(prev, { endpoint, p256dh, auth, last_error: "" });
+        return { id: prev.id, created: false };
+      }
       if (this.subs.length >= this.max) fail(409, "conflict", `at most ${this.max} browsers can get notifications; remove one first`);
       const s: MockSub = { id: randomBytes(10).toString("hex"), endpoint: endpoint as string, p256dh: p256dh as string, auth: auth as string, label: (label as string).trim(), created_at: iso(), last_error: "" };
       this.subs.push(s);
