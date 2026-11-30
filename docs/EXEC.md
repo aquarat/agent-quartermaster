@@ -1,6 +1,6 @@
 # Command-bound SSH: `aqmas exec` and command templates
 
-**Built on `ws/exec-kind` (2026-11-30).** Wire contract: [API.md](API.md#exec-command-bound-ssh).
+**Since 0.12.0.** Wire contract: [API.md](API.md#exec-command-bound-ssh).
 Decision records: `docs/decisions/261130-124500-0[1-6]-exec-*.md` (the design) and
 `261130-125300-0[1-2]-exec-*.md` (the owner's answers, the helper).
 
@@ -17,8 +17,9 @@ runs the argv without a shell. Routine commands are matched against owner-define
 templates** (`systemctl status {unit}` with `unit` from a list) and need no tap: fewer taps
 for low risk, a red card every time for high risk.
 
-The card shows the real command, and a later model vetter (`docs/research/LLM-VETTING.md` on
-`ws/llm-vetting-study`) gets every fact it needs, with what runs being what was judged.
+The card shows the real command, and the shadow LLM vetters ([LLM-VETTING.md](LLM-VETTING.md),
+when configured) get the exact command as the owner signs it, with what runs being what was
+judged.
 
 ## 1. Use
 
@@ -50,8 +51,11 @@ aqmas exec web-1 --check -- systemctl status --no-pager nginx.service   # asks n
 
 MCP: **`aqmas_exec`** (`target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds,
 approval_timeout_seconds`) returns `{exit_code, stdout, stderr, truncated?, timed_out?, note,
-ref, decided_by, phase}`. It **replaces `aqmas_ssh_exec`**: MCP agents never receive a login
-certificate (owner, 2026-11-30). `aqmas ssh HOST -- CMD` on the CLI stays a login.
+ref, decided_by, phase}`. It is the successor of `aqmas_ssh_exec`, which 0.12.0 keeps,
+**deprecated**, for targets without the helper: it refuses a target that offers exec, so MCP
+agents get no login certificate wherever the helper exists, and it will be removed once the
+targets have the helper (owner, 2026-11-30, `decisions/261130-150000-01-mcp-ssh-exec-deprecated.md`).
+`aqmas ssh HOST -- CMD` on the CLI stays a login.
 
 Exec exists only on a broker cut over to organisations (canonical v2), and only for targets
 whose configuration names the helper (`exec_helper`, §6); others are refused with "exec is not
@@ -180,7 +184,7 @@ program name (`/var/log/time`) is the remaining false positive: it costs a tap, 
 | Tier | Requests | Decided by |
 |---|---|---|
 | auto | an `auto` template matches (§7); no flag; no env, no stdin | the broker, without a tap, while the SSH CA is open; audited `exec_auto_approve` |
-| ordinary | no flag | one tap; batches and approval windows; "don't ask again for exactly this command"; an SSH standing rule for the same host, address, target and user covers it |
+| ordinary | no flag | one tap; batches and approval windows (only without stdin: stdin is shown, and its digest checked, on an individual card only; the broker and the page refuse such a request in a batch or window); "don't ask again for exactly this command"; an SSH standing rule for the same host, address, target and user covers it |
 | high | any flag | a red card and an individual tap, every time: never by template, window, batch or rule (owner, 2026-11-30) |
 
 Environment names that change how programs, loaders, shells, pagers, editors, proxies or tools
@@ -231,6 +235,14 @@ page (Settings, "Command templates" on each organisation's card); every change i
 `exec_templates:replace` whose plan holds the whole old and new list. It opens no bucket and is
 never window- or batch-eligible. Not in the configuration file (`261130-124500-03`).
 
+**A configuration re-pin removes targets from templates.** When a reviewed configuration
+change archives or revises an SSH target's set (the target was removed, or any of its keys
+changed, or `[ttl]` changed), the re-pin removes that set from every template, as a new
+template revision; a template left without a target is deleted. The signed review says so.
+A template the owner signed for the old definition of a target therefore never approves on
+the new one, nor on a set restored later with the same ID; add the target back with a signed
+template change if it still applies (`decisions/261130-150000-02-release-review-fixes.md`).
+
 **Syntax** (JSON, field order fixed; the page has a form):
 
 ```json
@@ -277,7 +289,7 @@ instant only and does not re-arm templates.
 | "Don't ask again for exactly this command" | a standing rule of kind `exec` for the same host, address, target, user, argv, cwd, env and stdin; never on the high tier |
 | Exec approval → login | never |
 | Cached certificates | not used, not written |
-| Approval windows, batches | ordinary tier only |
+| Approval windows, batches | ordinary tier, without stdin, only |
 | Policy replace, admission removal, host revoke, set revision bump | end exec requests, grants and rules like SSH ones |
 | Bastion | not a target |
 

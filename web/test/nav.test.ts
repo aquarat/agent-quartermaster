@@ -150,6 +150,16 @@ describe("search", () => {
     expect(searchHits(index, "enable passkey")[0]).toMatchObject({ group: "Do", href: "#/security" });
     expect(searchHits(index, "zzz")).toEqual([]);
   });
+  test("finds an exec request by its target and command, and a GitHub request by repository", () => {
+    const more = buildIndex({
+      items: [], hosts: [], passkeys: [], signing: [], releases: [], canAdd: false, toEnable: 0,
+      pending: [{ id: "01EXECREQ1", kind: "exec", requesting_host: "build-1", exec: { target_host: "web-2", login_user: "deploy", argv: ["systemctl", "restart", "nginx.service"] } } as never],
+      github: [{ id: "01GHREQ001", ref: "GHREQ1", path: "personal/dev/gh", host: "build-1", repositories: ["acme/web"], level: "write", caps: [] }],
+    });
+    expect(searchHits(more, "nginx.service")[0]).toMatchObject({ group: "Waiting", href: "#r=01EXECREQ1" });
+    expect(searchHits(more, "web-2 deploy")[0]).toMatchObject({ href: "#r=01EXECREQ1" });
+    expect(searchHits(more, "acme/web")[0]).toMatchObject({ group: "Waiting", href: "#r=01GHREQ001", title: "GitHub request from build-1" });
+  });
   test("the enable action is offered only while a passkey opens too little", () => {
     const none = buildIndex({ items: [], hosts: [], passkeys: [], pending: [], signing: [], releases: [], canAdd: false, toEnable: 0 });
     expect(searchHits(none, "enable passkey").some((x) => x.title.startsWith("Enable passkeys"))).toBe(false);

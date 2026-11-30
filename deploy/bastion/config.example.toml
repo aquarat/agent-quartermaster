@@ -119,6 +119,14 @@ users    = ["alice"]
 name     = "dev-1"
 address  = "192.0.2.62"
 users    = ["alice"]
+# Command-bound exec (docs/EXEC.md): the target's own aqmas runs exactly the approved command,
+# once, from the certificate's forced command. Needs the organisations cut-over and an OpenSSH
+# server; not allowed with `principal` or `source_address = false`. On a cut-over broker,
+# adding these keys is a configuration change you review in Settings → Configuration.
+# exec_helper    = "/usr/local/bin/aqmas"         # absolute, root-owned (recommended)
+# exec_ca_file   = "/etc/ssh/aqmas_user_ca.pub"   # optional; this is the helper's default
+# exec_state_dir = ".local/state/aqmas/exec"      # optional; the replay cache, under the login's home
+# exec_helper_user_owned = true                   # only to accept a helper the account can replace
 
 # Forgejo's built-in SSH server maps a certificate principal to the user account that registered
 # it ("Manage SSH Certificate Principals"), so the principal is set explicitly. It must contain
@@ -137,3 +145,9 @@ users           = ["git"]
 principal       = "alice@forgejo"  # register this exact string in Forgejo
 max_ttl_seconds = 3600
 # source_address = false           # default true; see above before turning it off
+
+# LLM vetting, shadow votes for study only (docs/LLM-VETTING.md): the broker hands each request
+# to the separate vetting service (`aqmasd vet serve`, deploy/bastion/aqmas-vet.service) on this
+# socket. The votes never decide anything. Unset or "": nothing is built or sent.
+# [vetting]
+# socket = "/run/aqmas-vet/vet.sock"

@@ -187,7 +187,8 @@ func newFakeServer(t *testing.T) *fakeServer {
 		if name == f.targetAddress || name == "db-alias" {
 			name = "db-1"
 		}
-		writeJSON(w, 200, api.ResolvedTarget{Name: name, Address: f.targetAddress, Port: f.targetPort, MaxSeconds: 28800})
+		// "web-exec" runs bound commands (exec_helper): the deprecated aqmas_ssh_exec refuses it.
+		writeJSON(w, 200, api.ResolvedTarget{Name: name, Address: f.targetAddress, Port: f.targetPort, MaxSeconds: 28800, Exec: name == "web-exec"})
 	})
 	f.setupCF(mux)
 	f.setupBastion(mux)

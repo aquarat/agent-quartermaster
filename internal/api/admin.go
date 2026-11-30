@@ -45,4 +45,7 @@ type ResolvedTarget struct {
 	Address    string `json:"address"`
 	Port       int    `json:"port"`
 	MaxSeconds int    `json:"max_seconds"` // host-class policy, before per-target cap
+	// Exec: the target runs bound commands (exec_helper configured, organisations cut-over).
+	// The deprecated MCP tool aqmas_ssh_exec refuses such a target and points to aqmas_exec.
+	Exec bool `json:"exec,omitempty"`
 }

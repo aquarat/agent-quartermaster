@@ -1,3 +1,6 @@
+Superseded in part by `261130-150000-01-mcp-ssh-exec-deprecated.md` (the MCP tool list:
+`aqmas_ssh_exec` is kept, deprecated).
+
 # Release 0.12.0: the GitHub proxy next to exec, Web Push and shadow vetting
 
 - Date: 2026-11-30

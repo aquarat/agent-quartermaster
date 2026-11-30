@@ -26,7 +26,14 @@ type SSHOptions struct {
 	TTL           time.Duration // 0: config default
 	Why           string
 	Fresh         bool // ignore a cached certificate
+	// RefuseExec refuses a target that runs bound commands (exec configured): the deprecated MCP
+	// tool aqmas_ssh_exec must not hand out a login there; aqmas_exec is the way. It needs the
+	// broker's answer, so a cached certificate is not used when the broker cannot be asked.
+	RefuseExec bool
 }
+
+// ErrUseExec is the refusal of aqmas_ssh_exec for a target that offers exec.
+var ErrUseExec = &UsageError{Msg: "this target runs bound commands: use aqmas_exec (one command, approved as written) instead of aqmas_ssh_exec, which is deprecated"}
 
 // EnsureSSHCert returns a key + certificate for o.Target, reusing a cached one that is valid
 // for at least MinRemaining, or requesting a new grant and waiting for the owner's decision.
@@ -53,6 +60,14 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 	}
 	resolved, resolveErr := c.Resolve(ctx, o.Target)
 	canonical := o.Target
+	if o.RefuseExec {
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if resolved.Exec {
+			return nil, ErrUseExec
+		}
+	}
 	if resolveErr != nil {
 		var offline *UnreachableError
 		if !errors.As(resolveErr, &offline) || o.Fresh || !hostNameRE.MatchString(canonical.Host) {

@@ -190,6 +190,17 @@ func TestUnboundTarget(t *testing.T) {
 		t.Fatalf("unbound certificate refused from another address: %v", err)
 	}
 
+	// The page's active grants say which certificate is not address-bound (read from the
+	// certificate itself).
+	mustStatus(t, "state", e.webDo("GET", "/api/ui/state", nil, &state), 200)
+	marked := map[string]bool{}
+	for _, g := range state.Grants {
+		marked[g.TargetHost] = g.NotAddressBound
+	}
+	if !marked["forgejo"] || marked["db-1"] {
+		t.Fatalf("grants marked %v", marked)
+	}
+
 	// The audit trail says which kind was issued.
 	var n int
 	requireNoError(t, s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action='approve' AND detail LIKE '%NOT bound to the source address%'`).Scan(&n))
@@ -234,6 +245,9 @@ func TestUnboundTargetAfterRepin(t *testing.T) {
 	if r.one(`SELECT p.standing FROM set_policies p JOIN credential_sets s ON s.id=p.set_id WHERE s.slug='git-2' ORDER BY p.revision DESC LIMIT 1`) != 0 {
 		t.Fatal("an added unbound set offers standing approvals")
 	}
+	if r.one(`SELECT p.standing FROM set_policies p JOIN credential_sets s ON s.id=p.set_id WHERE s.slug='forgejo' AND s.kind='ssh-ca' ORDER BY p.revision DESC LIMIT 1`) != 0 {
+		t.Fatal("a revised target that became unbound keeps standing approvals in its policy")
+	}
 	for _, target := range []string{"forgejo", "git-2"} {
 		rc, _, st := r.request(r.client(), target, "git", 600)
 		if st != 201 || rc.Status != api.StatusPending {
@@ -254,6 +268,46 @@ func TestUnboundTargetAfterRepin(t *testing.T) {
 		mustStatus(t, target+" status", st, 200)
 		if c := parseCert(t, rs.Grant.SSH.Certificate); len(c.CriticalOptions) != 0 {
 			t.Fatalf("%s: certificate carries %v", target, c.CriticalOptions)
+		}
+	}
+}
+
+// A revised target's standing flag follows its risk, both ways, as an added set's does: high
+// risk (or unbound) turns it off, back to normal turns it on; the durations stay.
+func TestRepinRederivesStanding(t *testing.T) {
+	r := newReviewEnv(t)
+	standing := func() (int, int) {
+		t.Helper()
+		var st, def int
+		requireNoError(t, r.s.store.DB().QueryRow(`SELECT p.standing,p.default_seconds FROM set_policies p JOIN credential_sets s ON s.id=p.set_id WHERE s.slug='app-1' ORDER BY p.revision DESC LIMIT 1`).Scan(&st, &def))
+		return st, def
+	}
+	_, err := r.s.store.DB().Exec(`UPDATE set_policies SET default_seconds=900 WHERE set_id=(SELECT id FROM credential_sets WHERE slug='app-1')`)
+	requireNoError(t, err)
+	set := func(f func(*config.Target)) {
+		r.edit(func(cfg *config.Config) {
+			for i := range cfg.Targets {
+				if cfg.Targets[i].Name == "app-1" {
+					f(&cfg.Targets[i])
+				}
+			}
+		})
+		r.repin()
+	}
+	no := false
+	for _, step := range []struct {
+		name string
+		f    func(*config.Target)
+		want int
+	}{
+		{"high risk", func(t *config.Target) { t.HighRisk = true }, 0},
+		{"normal again", func(t *config.Target) { t.HighRisk = false }, 1},
+		{"unbound", func(t *config.Target) { t.SourceAddress = &no }, 0},
+		{"bound again", func(t *config.Target) { t.SourceAddress, t.MaxTTLSeconds = nil, 0 }, 1},
+	} {
+		set(step.f)
+		if st, def := standing(); st != step.want || def != 900 {
+			t.Fatalf("%s: standing %d default %d", step.name, st, def)
 		}
 	}
 }

@@ -407,11 +407,15 @@ or, for any client that reads an `mcpServers` map:
 
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
 `aqmas_list_targets`, `aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_exec` (one
-command on an SSH target, as `aqmas exec` above; MCP clients get no login certificates),
-`aqmas_store_env` (an `aqmas set import` of a file, as above), `aqmas_with_github` (a
-command run as `aqmas gh` runs it; refusals and the grant are in the result).
+command on an SSH target, as `aqmas exec` above), `aqmas_store_env` (an `aqmas set import`
+of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; refusals and
+the grant are in the result), and **`aqmas_ssh_exec`, deprecated**: a command line run by
+the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAND`. Use
+`aqmas_exec` wherever the target supports it (`aqmas_list_targets` shows `exec: true`);
+`aqmas_ssh_exec` refuses such a target, works only for targets without the exec helper, and
+will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
-`aqmas_exec`, `aqmas_store_env`, `aqmas_with_github`) **block until the owner decides** or
+`aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_with_github`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

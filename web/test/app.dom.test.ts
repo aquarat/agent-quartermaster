@@ -220,4 +220,13 @@ describe("App in a DOM", () => {
     expect(block).toContain("echo '"+'b'.repeat(64)+"  aqmas-linux-arm64' | sha256sum -c -");
     expect(root.querySelector('.install-check')!.getAttribute('data-check')).toBe('broker');
   });
+
+  test("with only an enrolment waiting, the empty request list does not say that nothing is waiting", async () => {
+    m.store.pending = m.store.pending.filter((p) => p.kind === "enrollment");
+    expect(m.store.pending.length).toBeGreaterThan(0);
+    win.location.hash = "#/";
+    win.dispatchEvent(new win.Event("hashchange"));
+    await until(() => !!root.querySelector("#sec-pending p.empty"), 10000);
+    expect(root.querySelector("#sec-pending p.empty")!.textContent).toContain("Other things are waiting for you further down this page");
+  });
 });

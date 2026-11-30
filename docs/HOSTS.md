@@ -86,6 +86,9 @@ account can replace (the Help page's `~/.local/bin/aqmas`, configured as `.local
 needs `exec_helper_user_owned = true`; read EXEC.md §9 before setting it. Keep `ForceCommand`
 out of `sshd_config` for the login user and options off the principals line; either would
 change or break the forced command. A target without `exec_helper` refuses exec.
+`exec_helper` is a start-up error on a target with a `principal` override (Forgejo: not an
+OpenSSH server) and on a target with `source_address = false` (exec certificates are always
+bound to the requesting address).
 
 ## Forgejo (built-in SSH server on :2222)
 
@@ -170,7 +173,15 @@ What changes for that target:
   `source-address;…`. aqmasd issues an unbound certificate only on a signature over that text.
 - Every certificate needs its own passkey tap: no standing approval, no batch, no approval
   window. `aqmas targets` shows "certificate not bound to this host's address".
-- The audit entry of each approval says the certificate is not bound to the source address.
+- The audit entry of each approval says the certificate is not bound to the source address;
+  the ntfy notice and the Web Push of the request say so ("SSH access NOT bound to its
+  address"), and the active grant on the Approvals page carries the same warning.
+- The certificate keeps `permit-pty` and `permit-port-forwarding`: such a target may be a
+  general SSH server, and the profile is the one a bound certificate has, minus the binding
+  (`decisions/261130-150000-02-release-review-fixes.md`).
+- The target offers no exec (`exec_helper` is refused with it).
+- On a re-pin that turns it on (or off) for an existing target, the target's policy row is
+  derived again: standing approvals off while unbound, back on when it is bound again.
 
 Limits:
 

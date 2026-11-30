@@ -2,8 +2,9 @@
 
 Credential broker for a single owner's fleet: AI agents and the owner request short-lived,
 passkey-approved access (SSH certificates, Cloudflare API grants, env credential sets and
-single-value secrets, signatures from keys that never leave the broker; GitHub, Forgejo and
-HTTP APIs later) instead of holding long-lived keys. The server (`aqmasd`) runs on a dedicated
+single-value secrets, signatures from keys that never leave the broker, single bound commands,
+GitHub through a proxy that keeps the token; Forgejo and other HTTP APIs later) instead of
+holding long-lived keys. The server (`aqmasd`) runs on a dedicated
 bastion host; hosts enroll with the `aqmas` CLI.
 
 ## Status: alpha, use at your own risk
@@ -58,9 +59,12 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   kinds, key names, SSH targets; never values). It is an owner switch per organisation,
   "Hosts may list what they can ask for" under Settings, off by default; while it is off a
   host has to be told each path.
-- **MCP.** `aqmas mcp` is an MCP server on stdin/stdout with the same abilities as tools
-  (guide, status, the two lists, run a command with a secret, sign, run a command with an
-  SSH key, run a command over SSH).
+- **MCP.** `aqmas mcp` is an MCP server on stdin/stdout with the same abilities as tools:
+  `aqmas_guide`, `aqmas_status`, `aqmas_list_credentials`, `aqmas_list_targets`, `aqmas_run`
+  (a command with a secret), `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_store_env`,
+  `aqmas_with_github`, `aqmas_exec` (one bound command on a target) and the deprecated
+  `aqmas_ssh_exec` (a command over an SSH login, only for targets without the exec helper; it
+  will be removed in a later release).
   Register it with `claude mcp add aqmas -- aqmas mcp`, or
   `{"mcpServers": {"aqmas": {"command": "aqmas", "args": ["mcp"]}}}`. Tools that need the
   owner block until the owner decides; no tool returns a secret's value or a private key.
@@ -101,6 +105,8 @@ programs. Point an agent's notes or knowledge base at that command instead of co
 - Alerts for waiting requests (Web Push to the owner's browsers, ntfy): [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)
 - Host and Forgejo trust: [docs/HOSTS.md](docs/HOSTS.md)
 - Command-bound SSH (`aqmas exec`, the exec helper, command templates): [docs/EXEC.md](docs/EXEC.md)
+- GitHub through the broker's proxy (`aqmas gh`, the owner's token stays sealed): [docs/GITHUB.md](docs/GITHUB.md)
+- LLM vetting, shadow votes for study only (off unless configured): [docs/LLM-VETTING.md](docs/LLM-VETTING.md)
 - Cloudflare (milestone 2): [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)
 - Setup from the approval page (organisations cutover, sealing, self-update, upgrades) and the root maintenance runner: [docs/SETUP.md](docs/SETUP.md)
 - Reproducible releases, `aqmas upgrade` and passkey-approved bastion updates: [docs/UPDATES.md](docs/UPDATES.md)

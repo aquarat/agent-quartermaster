@@ -243,6 +243,8 @@ export interface GrantSummary {
   scope?: string;
   scope_params?: string;
   mode?: string;
+  /** kind "ssh": the certificate carries no source-address (source_address = false). */
+  not_address_bound?: boolean;
 }
 
 export interface AuditEntry {

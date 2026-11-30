@@ -18,6 +18,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
 )
@@ -251,6 +252,100 @@ func TestExecVetting(t *testing.T) {
 	}
 }
 
+// A re-pin that archives or revises an SSH set removes it from the command templates (a new
+// template revision; a template left without targets is deleted), so a template signed for
+// the old definition does not approve anything on the new one. A: web-1's address changes.
+// B: db-1 is removed and added back (its set comes back with the same ID).
+func TestRepinDropsSetsFromCommandTemplates(t *testing.T) {
+	x := newExecEnv(t)
+	r := &reviewEnv{env: x.env, granted: map[string]string{}}
+	c := x.catalogue()
+	db1, web1 := x.setID(c, "db-1"), x.setID(c, "web-1")
+	both := api.ExecTemplate{ID: strings.Repeat("4", 32), Name: "uptime", Targets: slices.Sorted(slices.Values([]string{db1, web1})), Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	onlyWeb := api.ExecTemplate{ID: strings.Repeat("5", 32), Name: "web-date", Targets: []string{web1}, Users: []string{"alice"}, Argv: []string{"date"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{both, onlyWeb}), 200)
+	auto := func(target string, argv ...string) bool {
+		t.Helper()
+		rc, _, st := x.ask(target, "alice", argv, nil)
+		mustStatus(t, "ask "+target, st, 201)
+		return rc.Status == api.StatusApproved
+	}
+	if !auto("web-1", "uptime") || !auto("web-1", "date") {
+		t.Fatal("templates do not approve before the change")
+	}
+	templates := func() (int, []api.ExecTemplate) {
+		t.Helper()
+		var cur []api.ExecTemplates
+		mustStatus(t, "templates", x.webDo("GET", "/api/ui/exec-templates", nil, &cur), 200)
+		return cur[0].Revision, cur[0].Templates
+	}
+	rev, _ := templates()
+	setTarget := func(name string, f func(*config.Target)) func(*config.Config) {
+		return func(cfg *config.Config) {
+			for i := range cfg.Targets {
+				if cfg.Targets[i].Name == name {
+					f(&cfg.Targets[i])
+				}
+			}
+		}
+	}
+
+	// A: an address change revises web-1's set.
+	r.edit(setTarget("web-1", func(tg *config.Target) { tg.Address = "192.0.2.72" }))
+	if rv := r.review(); rv == nil || rv.CommandTemplates != organisations.TemplatesEffect {
+		t.Fatalf("the signed review does not say what happens to templates: %+v", rv)
+	}
+	r.repin()
+	newRev, l := templates()
+	if newRev != rev+1 || len(l) != 1 || l[0].Name != "uptime" || !slices.Equal(l[0].Targets, []string{db1}) {
+		t.Fatalf("templates after A: rev %d %+v", newRev, l)
+	}
+	if r.one(`SELECT count(*) FROM audit WHERE action='exec_templates_repin'`) != 1 {
+		t.Fatal("not audited")
+	}
+	if auto("web-1", "uptime") || auto("web-1", "date") {
+		t.Fatal("a template signed for web-1's old address approved on the new one")
+	}
+	if !auto("db-1", "uptime") {
+		t.Fatal("the unchanged target lost its template")
+	}
+
+	// B: db-1 removed, then added back with the same set ID: nothing of the old template returns.
+	saved := slices.Clone(r.cfg.Targets)
+	r.edit(func(cfg *config.Config) {
+		cfg.Targets = slices.DeleteFunc(slices.Clone(cfg.Targets), func(tg config.Target) bool { return tg.Name == "db-1" })
+	})
+	r.repin()
+	if _, l := templates(); len(l) != 0 {
+		t.Fatalf("templates after removing db-1: %+v", l)
+	}
+	r.edit(func(cfg *config.Config) { cfg.Targets = saved })
+	r.repin()
+	if x.setID(x.catalogue(), "db-1") != db1 {
+		t.Fatal("db-1 came back with another set ID")
+	}
+	if auto("db-1", "uptime") {
+		t.Fatal("a template approved on a restored set")
+	}
+}
+
+// The target resolution says whether a target runs bound commands, so that the deprecated MCP
+// tool aqmas_ssh_exec can refuse it (owner, 2026-11-30).
+func TestResolveTargetSaysExec(t *testing.T) {
+	x := newExecEnv(t)
+	for target, want := range map[string]bool{"web-1": true, "db-1": true, "plain-1": false} {
+		var rt api.ResolvedTarget
+		st, err := agentDo(t, x.agent, "GET", x.env.agent.URL+"/v1/ssh-target?target="+target+"&user=alice", nil, &rt)
+		requireNoError(t, err)
+		mustStatus(t, "resolve "+target, st, 200)
+		if rt.Exec != want {
+			t.Fatalf("%s: exec %t", target, rt.Exec)
+		}
+	}
+}
+
 // Exec on a cut-over broker is held with its SSH target while a configuration change waits for
 // review (ws/config-review): no request, and a pending one cannot be approved.
 func TestExecHeldForConfigReview(t *testing.T) {
@@ -381,6 +476,12 @@ func TestExecHighTier(t *testing.T) {
 	pk, _ := x.s.store.Q().SessionPasskeyID(t.Context(), sess)
 	if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{rc.ID, "approve", 60}); err != nil {
 		t.Fatalf("ordinary exec refused by ordinary(): %v", err)
+	}
+	// An ordinary command with stdin needs its own card (the bytes are shown there), as the
+	// page decides.
+	withStdin, _, _ := x.ask("db-1", "alice", []string{"wc", "-l"}, func(r *api.ExecRequest) { r.Stdin = []byte("a\nb\n") })
+	if _, err := x.s.ordinary(t.Context(), x.s.store.Q(), sess, pk, ordinaryChoice{withStdin.ID, "approve", 60}); err == nil {
+		t.Fatal("an exec request with stdin was accepted into a batch or window")
 	}
 }
 

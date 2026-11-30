@@ -241,9 +241,14 @@ func (s *Server) reviewGitHub(ctx context.Context, q *store.Q, sess string, owne
 			if v.Status != "pending" || v.Deadline <= nowMS {
 				return nil, errConflict("decision no longer available")
 			}
-			b, err := q.GitHubBinding(ctx, v.HostID, v.Binding.Path, now)
-			if err != nil || !ghBindingEqual(b, v.Binding) {
-				return nil, errConflict("the item, its bounds or the host's admission changed; the request must be made again")
+			// Only an approval needs the binding the request was made under; a denial stays
+			// possible when the item, its bounds or the host's admission changed meanwhile
+			// (it grants nothing, and it removes the card).
+			if c.Action == "github-approve" {
+				b, err := q.GitHubBinding(ctx, v.HostID, v.Binding.Path, now)
+				if err != nil || !ghBindingEqual(b, v.Binding) {
+					return nil, errConflict("the item, its bounds or the host's admission changed; the request must be made again")
+				}
 			}
 		case "github-revoke":
 			if v.Status != "approved" || v.Until <= nowMS && v.StandingUntil <= nowMS {

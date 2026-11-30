@@ -7,8 +7,10 @@ The reasoning, including what is deliberately *not* proposed (models approving o
 is the study [`research/LLM-VETTING.md`](research/LLM-VETTING.md). Wire contract and
 configuration: [API.md](API.md#llm-vetting-shadow-mode). Go types: `internal/vetapi`.
 
-Phase 1 in one paragraph: for every request a host makes, the broker hands a structured
-description of it to a separate vetting service on the bastion. That service asks three vetters
+Phase 1 in one paragraph: when the owner has set `[vetting] socket` (vetting is off without
+it), for every request a host makes (every kind in §3; GitHub requests and proxied GitHub calls
+are not wired yet, see `decisions/261130-143600-01-release-github-integration.md`), the broker
+hands a structured description of it to a separate vetting service on the bastion. That service asks three vetters
 (Anthropic, OpenAI, and a local model on the owner's LAN) for a risk verdict with two prompts
 each, and logs the exact input and every exact request and response. Later, the owner's own
 decision is attached as a label. The **Shadow votes** page shows how often the models agree with
@@ -45,6 +47,22 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
   `/etc/aqmas` or the CA material. On top of the file mode, every connection's peer credentials
   (`SO_PEERCRED`) must be the broker's user or the service's own (for the operator commands);
   anything else is closed. The service refuses to run as root.
+* **Check the socket group live when enabling vetting.** `aqmasd.service` runs with
+  `PrivateUsers=yes`. systemd.exec(5) says that under it only root and the unit's own user and
+  group map to themselves, and that resources of any other group "appear owned by the nobody
+  user and group" inside the unit; it does not say whether a `SupplementaryGroups=` group such
+  as `aqmas-vet` still grants access to such a file, so this could not be settled from the
+  documentation (freedesktop.org systemd.exec man page, `PrivateUsers=` and
+  `SupplementaryGroups=`, read 2026-11-30). After adding the drop-in and restarting aqmasd,
+  confirm it: Settings → Shadow votes must show the service as reachable, and `journalctl -u
+  aqmasd` must show no "vetting: input not delivered". If the broker cannot connect, use the
+  broker's own group instead, which `PrivateUsers=yes` maps to itself: set `socket_group =
+  "aqmas"` in `/etc/aqmas-vet/config.toml`, give `aqmas-vet.service` (which has no
+  `PrivateUsers=`) `SupplementaryGroups=aqmas`, drop the broker's drop-in, and restart both.
+  That puts `aqmas-vet` in the `aqmas` group: check that nothing under `/var/lib/aqmas`,
+  `/etc/aqmas` or the CA files is group-readable before doing so. Keep `aqmas-vet.service`
+  without `PrivateUsers=`: inside one, the broker's uid would appear as `nobody` to
+  `SO_PEERCRED` and every connection would be refused.
 * **Egress**: only the two provider API hosts and the local inference host. Cloud calls go through
   the configured `egress_proxy` (or directly); the service never takes a proxy from its
   environment, so a stray `HTTPS_PROXY` cannot redirect provider traffic.
@@ -107,7 +125,8 @@ One JSON document per event, `aqmas.vet.input/1`, built by the broker from **com
 
 Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (each write through the proxy, forwarded or
 refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `sign`, `ssh-key`,
-`enrollment` (and `github` once it exists). Per-kind fields: [API.md](API.md#vetting-input-aqmasvetinput1).
+`enrollment`. `github` is a known kind name (`vetapi.KindGitHub`) but nothing builds or sends
+it yet: its fields and a withholding group for repository names are a follow-up. Per-kind fields: [API.md](API.md#vetting-input-aqmasvetinput1).
 
 * **Never in an input**: env and secret values, private keys, CA material, tokens, certificates,
   the request's SSH public key, passkey or session data, signing payload bytes, Cloudflare
@@ -124,9 +143,11 @@ refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `si
   hold a shared secret. The fields are capped at 16 KiB when the write is queued.
 * Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
   named in `truncated`.
-* `exec` is designed on its own branch. The feeder builds its input through a lookup the `exec`
-  kind installs (`vetFeed.execLookup`: target, login user, exact command, optional parsed form,
-  reason, requester) and the `exec` handler calls `s.vetEnqueue("exec", id)` after its commit.
+* `exec`: the feeder builds its input through a lookup the `exec` kind installs
+  (`vetFeed.execLookup`, `Server.vetExecLookup` in exec.go: target, login user, the exact
+  command as the owner signs it, the kind's own analysis as `parsed`, reason, requester), and
+  `handleCreateExec` calls `s.vetEnqueue("exec", id)` after its commit, for every exec request
+  (`decisions/261130-143000-01-release-exec-integration.md`).
 
 ## 4. Hook points
 
@@ -147,7 +168,7 @@ SSH keys, proposals) enqueue from that hook (`s.vetAfter`).
 | `env-release` | `POST /v2/env/requests`, also releases a "don't ask again" rule approved |
 | `env-proposal` | `POST /v2/env/proposals` |
 | `sign`, `ssh-key` | `POST /v2/sign/requests` and the SSH key request |
-| `exec` | the `exec` handler (its branch) |
+| `exec` | `handleCreateExec` (exec.go), also when a template or a standing rule approved it at once |
 
 One goroutine (`vetFeed.run`) builds inputs, hands them over, pushes the settings every minute
 and after every change, and attaches labels. It keeps a small ledger (`vet_objects` in the

@@ -380,6 +380,15 @@ func TestGitHubProxy(t *testing.T) {
 	if got.Status != "pending" {
 		t.Fatalf("a stopped rule still approves: %+v", got)
 	}
+	// The item's service gets a new revision while it waits (no trigger ends GitHub requests
+	// for that; set, organisation and admission changes do): approving needs the binding the
+	// request was made under, denying does not.
+	_, err = v.s.store.DB().Exec(`UPDATE services SET revision=revision+1 WHERE id=(SELECT service_id FROM credential_sets WHERE id=?)`, id)
+	requireNoError(t, err)
+	if st := v.ghDecide("github-approve", third.ID, map[string]any{"repositories": []string{"acme/web"}, "level": "read", "ttl_seconds": 300}); st != 409 {
+		t.Fatalf("approved under a changed binding: %d", st)
+	}
+	mustStatus(t, "deny under a changed binding", v.ghDecide("github-deny", third.ID, nil), 200)
 
 	// Delete: the item answers not_found and its grants end.
 	mustStatus(t, "delete", v.ghDecide("delete", id, map[string]any{"revision": 2}), 200)

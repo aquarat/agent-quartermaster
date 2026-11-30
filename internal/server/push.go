@@ -47,6 +47,7 @@ const (
 // words).
 const (
 	pkSSH         = "ssh"
+	pkSSHUnbound  = "ssh-unbound" // an SSH target with source_address = false
 	pkCloudflare  = "cloudflare"
 	pkBastion     = "bastion-inspect"
 	pkBastionRoot = "bastion-root"
@@ -65,7 +66,7 @@ var pendingWords = map[string]string{
 	pkSSH: "SSH access", pkCloudflare: "Cloudflare access", pkBastion: "bastion logs (inspect)", pkBastionRoot: "ROOT on the bastion",
 	pkSetup: "a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store env values",
 	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
-	pkExec: "to run a command", pkGitHub: "GitHub access",
+	pkExec: "to run a command", pkGitHub: "GitHub access", pkSSHUnbound: "SSH access NOT bound to its address",
 }
 
 func kindWords(k string) string {
@@ -201,10 +202,33 @@ func (s *Server) flushPush() {
 		s.log.Warn("push: cannot list what is waiting")
 		return
 	}
+	snap = s.asListed(snap)
 	if len(snap) == 0 {
 		return // decided before the push went out
 	}
 	s.deliverAll(ctx, subs, snapshotPayload(snap), "")
+}
+
+// asListed makes the snapshot count what the Approvals page lists (handleState): a Cloudflare
+// request is left out while Cloudflare is held for a configuration review (the page cannot
+// show or decide it; it expires), a maintenance task only counts while the bastion feature
+// serves, and an SSH request for a target whose certificates are not bound to the requesting
+// address (source_address = false) is named as such.
+func (s *Server) asListed(snap []store.PendingNote) []store.PendingNote {
+	cfHeld := s.cfHeldErr() != nil
+	out := snap[:0]
+	for _, p := range snap {
+		switch {
+		case p.Kind == pkCloudflare && cfHeld, p.Kind == pkSetup && !s.bastionOn:
+			continue
+		case p.Kind == pkSSH:
+			if t, ok := s.knownTarget(p.Target); ok && t.Unbound() {
+				p.Kind = pkSSHUnbound
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func (s *Server) deliverAll(ctx context.Context, subs []*store.PushSubscription, payload []byte, except string) {

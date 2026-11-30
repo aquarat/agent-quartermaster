@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 )
 
@@ -89,7 +90,14 @@ type ConfigReview struct {
 	Sections []SectionChange `json:"sections"`
 	Effects  []SetEffect     `json:"effects"`
 	Held     Held            `json:"held"`
+	// CommandTemplates says, in the signed review, what the re-pin does to command
+	// templates (docs/EXEC.md §7) when it archives or revises an SSH set: those sets are
+	// removed from every template that names them. Empty when no SSH set is affected.
+	CommandTemplates string `json:"command_templates,omitempty"`
 }
+
+// TemplatesEffect is ConfigReview.CommandTemplates when SSH sets are archived or revised.
+const TemplatesEffect = "The SSH sets archived or revised here are removed from every command template that names them, and a template left without a target is deleted: their auto-approvals end with the others. Add them back with a signed template change if they still apply."
 
 // ErrNotReviewable is a change the review cannot approve: the CA pins or the
 // approval origin (passkeys are bound to it).
@@ -209,6 +217,9 @@ func Diff(handle []byte, pin string, old *PublicConfig, verified bool, cur *Publ
 		}
 		if e != "" {
 			r.Effects = append(r.Effects, SetEffect{p, e})
+			if o != nil && !o.isService && o.set.Kind == "ssh-ca" && (e == "archive" || e == "revise") {
+				r.CommandTemplates = TemplatesEffect
+			}
 		}
 	}
 	return r, nil
@@ -577,7 +588,7 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 		return err
 	}
 	oldS, curS := setPaths(old), setPaths(cur.Public())
-	var archived []string
+	var archived, sshAffected []string
 	for _, e := range review.Effects {
 		o := curS[e.Path]
 		if e.Effect == "archive" || e.Effect == "revise" {
@@ -668,6 +679,19 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 					return err
 				}
 			}
+		case e.Effect == "revise":
+			// A revised SSH target whose high-risk or unbound status changed: its standing
+			// flag is derived again, as for an added set, in both directions. The rest of
+			// the owner's policy row (durations) stays.
+			if c := curS[e.Path]; c != nil && c.set.Target != nil && standingOK(o.set.Target) != standingOK(c.set.Target) {
+				if err := exec(`INSERT OR REPLACE INTO set_policies SELECT set_id,?,scope,default_seconds,soft_cap,indefinite,auto,? FROM set_policies WHERE set_id=? AND scope='' AND revision=(SELECT max(revision) FROM set_policies WHERE set_id=? AND scope='' AND revision<=?)`,
+					orgRev, standingOK(c.set.Target), id, id, orgRev); err != nil {
+					return err
+				}
+			}
+		}
+		if o.set.Kind == "ssh-ca" && (e.Effect == "archive" || e.Effect == "revise") {
+			sshAffected = append(sshAffected, id)
 		}
 		// What was approved against the old definition ends, as when an
 		// organisation's policy is replaced.
@@ -683,6 +707,9 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 		}
 	}
 	if err := dropFromWindows(ctx, tx, archived); err != nil {
+		return err
+	}
+	if err := dropFromTemplates(ctx, tx, sshAffected, review.Config, now); err != nil {
 		return err
 	}
 	pinned, err := json.Marshal(cur.Public())
@@ -708,6 +735,78 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 		return err
 	}
 	return exec(`INSERT INTO config_repins(seq,at,old_sha256,new_sha256,pinned,signed,signer,assertion,ca_signature) VALUES(?,?,?,?,?,?,?,?,?)`, seq, now.UnixMilli(), review.Pinned, review.Config, string(pinned), signed, signer, assertion, sig)
+}
+
+// standingOK is the standing flag a target's set starts with (setPolicies).
+func standingOK(t *config.Target) bool { return !t.HighRisk && !t.Unbound() }
+
+// dropFromTemplates removes archived and revised SSH sets from every organisation's command
+// templates (docs/EXEC.md §7), as a new template revision; a template left with no target is
+// deleted. Like the auto-approvals that end with a re-pin, a template the owner signed for the
+// old definition of a target must not apply to the new one (or to a set restored later with
+// the same deterministic ID); the owner adds it back with a signed template change. The row's
+// plan_sha256 names the re-pin ("config-repin:" and the new fingerprint) instead of a plan.
+func dropFromTemplates(ctx context.Context, tx *sql.Tx, sets []string, fingerprint string, now time.Time) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='exec_templates'`).Scan(&n); err != nil || n == 0 || len(sets) == 0 {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT org_id,revision,templates FROM exec_templates t WHERE revision=(SELECT max(revision) FROM exec_templates WHERE org_id=t.org_id)`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		org  string
+		rev  int
+		text string
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.org, &r.rev, &r.text); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		var l []api.ExecTemplate
+		if err := json.Unmarshal([]byte(r.text), &l); err != nil {
+			return fmt.Errorf("corrupt command templates of %s: %w", r.org, err)
+		}
+		changed := false
+		kept := []api.ExecTemplate{}
+		for _, t := range l {
+			targets := slices.DeleteFunc(slices.Clone(t.Targets), func(id string) bool { return slices.Contains(sets, id) })
+			if len(targets) != len(t.Targets) {
+				changed = true
+			}
+			if len(targets) == 0 {
+				continue
+			}
+			t.Targets = targets
+			kept = append(kept, t)
+		}
+		if !changed {
+			continue
+		}
+		text, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exec_templates VALUES(?,?,?,?,?)`, r.org, r.rev+1, string(text), "config-repin:"+fingerprint, now.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit(at,actor,action,object,detail) VALUES(?,?,?,?,?)`, now.UnixMilli(), "owner", "exec_templates_repin", "organisation:"+r.org,
+			fmt.Sprintf("revision=%d->%d templates=%d->%d config=%s", r.rev, r.rev+1, len(l), len(kept), fingerprint)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dropFromWindows removes archived sets from saved approval-window policies.

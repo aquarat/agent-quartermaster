@@ -32,6 +32,24 @@ func sshProfile(t config.Target) string {
 	return canon.ProfileSSH
 }
 
+// certUnbound reports whether an SSH grant's issued certificate carries no source-address
+// option (a target with source_address = false), read from the certificate itself.
+func certUnbound(g *store.Grant) bool {
+	if g.Kind != api.KindSSH || g.Certificate == "" {
+		return false
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(g.Certificate))
+	if err != nil {
+		return false
+	}
+	c, ok := k.(*ssh.Certificate)
+	if !ok {
+		return false
+	}
+	_, bound := c.CriticalOptions["source-address"]
+	return !bound
+}
+
 // issueGrant signs the SSH certificate for an approved request inside the caller's transaction.
 // Validity starts at approval time (now), not request time. profile is the certificate profile
 // the approval stands on: the one the owner signed, or canon.ProfileSSH where nothing states

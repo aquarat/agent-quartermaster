@@ -55,8 +55,10 @@ func ordinaryRisk(a canon.Action, r *store.Request, high bool) bool {
 		return a.Mode == "proxy" && (a.Scope == "cf.read" || a.Scope == "cf.cache.purge")
 	case "exec":
 		// The high tier (root, high-risk target, interpreter, privilege) is never batched or
-		// confirmed under a window: each one is an individual tap.
-		return !high && a.LoginUser != "root" && !execspec.High(execspec.SplitFlags(a.ExecFlags))
+		// confirmed under a window: each one is an individual tap. Neither is a command with
+		// stdin: its bytes are shown, and their digest checked, only on an individual card
+		// (as the page's checkOrdinary).
+		return !high && a.LoginUser != "root" && !execspec.High(execspec.SplitFlags(a.ExecFlags)) && a.StdinBytes == 0
 	}
 	return false
 }

@@ -92,13 +92,16 @@ exec_scenario() {
   printf '%s\n' \
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"interop","version":"0"}}}' \
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"aqmas_exec\",\"arguments\":{\"target\":\"$ME@testhost\",\"why\":\"interop: MCP exec by template\",\"command\":[\"printf\",\"%s\",\"fine\"],\"approval_timeout_seconds\":20}}}" \
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"aqmas_ssh_exec\",\"arguments\":{\"target\":\"$ME@testhost\",\"why\":\"interop: deprecated tool on an exec target\",\"command\":\"true\",\"approval_timeout_seconds\":20}}}" \
     | timeout 40 "$AQMAS" mcp >"$w/mcp.out" 2>"$w/mcp.err" || fail "aqmas mcp: $(cat "$w/mcp.err")"
   bun -e 'for (const l of (await Bun.file(process.argv[1]).text()).trim().split("\n")) { const m=JSON.parse(l); if(m.id!==2)continue; if(m.error||m.result.isError)process.exit(1); const r=JSON.parse(m.result.content[0].text); if(r.exit_code!==0||r.stdout!=="fine"||r.decided_by!=="template:say"||r.phase!=="command")process.exit(2); process.exit(0) } process.exit(3)' "$w/mcp.out" || fail "MCP aqmas_exec: $(cat "$w/mcp.out")"
+  # The deprecated aqmas_ssh_exec refuses a target that runs bound commands and names aqmas_exec.
+  bun -e 'for (const l of (await Bun.file(process.argv[1]).text()).trim().split("\n")) { const m=JSON.parse(l); if(m.id!==3)continue; if(!m.result?.isError||!m.result.content[0].text.includes("use aqmas_exec"))process.exit(1); process.exit(0) } process.exit(3)' "$w/mcp.out" || fail "MCP aqmas_ssh_exec on an exec target: $(cat "$w/mcp.out")"
   owner state | bun -e 'const n=(await Bun.stdin.json()).recent.filter(e=>e.action==="exec_auto_approve"&&e.detail.includes("template=")).length; if(n<2)process.exit(1)' || fail 'template approvals not audited'
   # Not the template's exact form: the owner is asked (withdrawn here with Ctrl-C).
   "$AQMAS" exec testhost --why 'interop: not the template form' -- printf %s other </dev/null >"$w/notauto.out" 2>"$w/notauto.err" & pid=$!
   owner wait exec interop-host 20 >/dev/null || fail 'a non-matching command did not wait for the owner'
   kill -INT "$pid"; rc=0; wait "$pid" || rc=$?
   [[ $rc == 130 ]] || fail "withdrawing an exec request: exit $rc"
-  ok 'command templates: signed by the owner, listed to the host, an exact match runs without a tap (CLI and MCP), audited; anything else asks'
+  ok 'command templates: signed by the owner, listed to the host, an exact match runs without a tap (CLI and MCP), audited; anything else asks; the deprecated aqmas_ssh_exec refuses an exec target'
 }

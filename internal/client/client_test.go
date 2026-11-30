@@ -486,6 +486,33 @@ func TestUnreachableAndAPIErrors(t *testing.T) {
 	}
 }
 
+// The deprecated MCP tool aqmas_ssh_exec (RefuseExec) gets no login certificate for a target
+// that runs bound commands, and points to aqmas_exec; other targets work as before. Without the
+// broker's answer it refuses rather than use a cached certificate.
+func TestSSHRefuseExecTarget(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	o := sshOpts("x")
+	o.RefuseExec = true
+	o.Target.Host = "web-exec"
+	if _, err := e.EnsureSSHCert(context.Background(), o); !errors.Is(err, ErrUseExec) || ExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "aqmas_exec") {
+		t.Fatalf("exec target: %v", err)
+	}
+	if f.created != 0 {
+		t.Fatal("a request was made for an exec target")
+	}
+	o = sshOpts("x")
+	o.RefuseExec = true
+	if _, err := e.EnsureSSHCert(context.Background(), o); err != nil || f.created != 1 {
+		t.Fatalf("plain target: %v", err)
+	}
+	f.srv.Close()
+	if _, err := e.EnsureSSHCert(context.Background(), o); ExitCode(err) != ExitUnreachable {
+		t.Fatalf("cached certificate used without the broker: %v", err)
+	}
+}
+
 func TestNotEnrolled(t *testing.T) {
 	e := newTestEnv(t)
 	if _, err := e.EnsureSSHCert(context.Background(), sshOpts("x")); !errors.Is(err, ErrNotEnrolled) {

@@ -1,3 +1,6 @@
+Superseded in part by `261130-150000-02-release-review-fixes.md` (the "Open" question: a re-pin
+now drops archived and revised SSH sets from command templates).
+
 # Release 0.12.0: exec next to config review, unbound targets, Web Push and shadow vetting
 
 - Date: 2026-11-30

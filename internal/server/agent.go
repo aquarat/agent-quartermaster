@@ -343,7 +343,8 @@ func (s *Server) handleResolveTarget(w http.ResponseWriter, r *http.Request, h *
 		}
 		cap = l.Hard
 	}
-	writeJSON(w, http.StatusOK, api.ResolvedTarget{Name: t.Name, Address: t.Address, Port: t.Port, MaxSeconds: cap})
+	_, execOK := t.Exec()
+	writeJSON(w, http.StatusOK, api.ResolvedTarget{Name: t.Name, Address: t.Address, Port: t.Port, MaxSeconds: cap, Exec: execOK && s.store.Q().Scoped()})
 }
 
 func validRequester(rq api.Requester) error {
@@ -546,8 +547,11 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 	s.vetEnqueue(vetapi.KindSSH, req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	if req.Status == api.StatusPending {
-		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants ssh %s@%s", h.Name, req.LoginUser, req.TargetHost), URL: url,
-			ID: req.ID, Host: h.Name, Kind: pkSSH})
+		text, kind := fmt.Sprintf("aqmas: %s wants ssh %s@%s", h.Name, req.LoginUser, req.TargetHost), pkSSH
+		if tgt.Unbound() {
+			text, kind = text+" (certificate NOT bound to its address)", pkSSHUnbound
+		}
+		s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: kind})
 	}
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }

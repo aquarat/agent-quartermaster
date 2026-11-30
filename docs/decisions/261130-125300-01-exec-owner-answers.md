@@ -1,3 +1,6 @@
+Superseded in part by `261130-150000-01-mcp-ssh-exec-deprecated.md` (item 1: `aqmas_ssh_exec`
+stays in 0.12.0, deprecated, next to `aqmas_exec`).
+
 # Exec: the owner's answers to the design questions
 
 - Date: 2026-11-30

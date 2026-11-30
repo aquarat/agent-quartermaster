@@ -55,6 +55,7 @@ export interface NoteSpec {
 /** The kinds the broker sends (internal/server push.go), in the owner's words. */
 const KINDS: Record<string, string> = {
   ssh: "SSH access",
+  "ssh-unbound": "SSH access NOT bound to its address",
   cloudflare: "Cloudflare access",
   "bastion-inspect": "bastion logs (inspect)",
   "bastion-root": "ROOT on the bastion",

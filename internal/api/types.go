@@ -173,6 +173,10 @@ type GrantSummary struct {
 	Scope       string `json:"scope,omitempty"`
 	ScopeParams string `json:"scope_params,omitempty"`
 	Mode        string `json:"mode,omitempty"`
+	// NotAddressBound (web UI state, kind "ssh"): the issued certificate carries no
+	// source-address option (a target with source_address = false): a copy works from any
+	// address until it expires.
+	NotAddressBound bool `json:"not_address_bound,omitempty"`
 }
 
 // SSHCA is the body of GET /v1/ssh-ca: the SSH user CA that signs every grant certificate.

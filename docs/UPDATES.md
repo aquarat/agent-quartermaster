@@ -265,6 +265,32 @@ starts and serves:
   happens on the first sweep after 0.11.0 is back. Until then the item's bucket shows in
   Security → Buckets under a name that starts with `zz-deleted-`.
 
+**Rolling back from 0.12.0 to an earlier release.** The automatic rollback right after an
+install (an unhealthy restart restores `aqmasd.prev`) is unaffected: it happens before
+anything below can exist. A rollback chosen later, by hand, needs preparation, because
+0.12.0's tables are new but some of what they lead to is not invisible to 0.11.0:
+
+- **Configuration keys.** 0.11.0 refuses a configuration with keys it does not know:
+  `source_address`, `exec_helper`, `exec_ca_file`, `exec_state_dir`,
+  `exec_helper_user_owned` and the `[vetting]` table. Remove them first (and stop
+  `aqmas-vet` if it runs; 0.11.0 sends it nothing).
+- **A configuration re-pin** (Settings → Configuration) moves the pin. A sealed store's
+  activation names the pin it was activated with, and 0.11.0 accepts only that one: after any
+  re-pin, **0.11.0 refuses to start a sealed store** ("fail-closed", by design). An unsealed
+  store starts as long as the file matches the latest pin. Roll back a sealed broker only to
+  a backup taken before the first re-pin, or stay on 0.12.0.
+- **Exec rows.** 0.11.0 does not know request kind `exec`: while exec requests, grants or
+  "don't ask again for exactly this command" rules are live, its Approvals page fails to
+  load. Before downgrading: let pending exec requests be decided or expire (the pending
+  expiry, ten minutes by default), revoke every exec rule listed under Approvals → "don't ask
+  again" (they would otherwise live up to their end), and wait a minute for issued exec
+  certificates to expire. Command templates stay stored and unused.
+- **GitHub items** are signer rows of a scheme 0.11.0 does not know: its Vault lists them as
+  signing keys it cannot use, and `aqmas gh` gets 404 until 0.12.0 runs again. End GitHub
+  grants first if a host should not find them alive on return.
+- **Web Push** subscriptions and **vetting** tables are ignored by 0.11.0 (ntfy keeps
+  working); they are used again after returning to 0.12.0.
+
 ### Trust limits
 
 **Organisation inventory and rollback:** The read-only `organisations-plan` preview

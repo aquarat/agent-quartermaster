@@ -133,6 +133,7 @@ export class App {
     signing: (this.vaultState?.requests ?? []).filter((r) => r.status === "pending"),
     releases: (this.envState?.releases ?? []).filter((r) => r.status === "pending"),
     proposals: this.envState?.proposals ?? [],
+    github: (this.vaultState?.github ?? []).filter((r) => r.status === "pending"),
     canAdd: !!this.vaultState,
     toEnable: readiness(this.seal)?.fixable.length ?? 0,
   }), () => void this.loadDirectory());
@@ -788,7 +789,9 @@ export class App {
               h(
                 "p",
                 { class: "empty" },
-                this.waiting() > s.pending!.length
+                // Anything else waiting (enrolments, signing, GitHub, env releases and
+                // proposals) has its cards further down.
+                this.waiting() > requests.length
                   ? "No access requests. Other things are waiting for you further down this page."
                   : "Nothing is waiting. New requests show up here within a few seconds.",
               ),
@@ -1311,6 +1314,8 @@ export class App {
       "article",
       { class: "row", "data-id": g.id },
       targetLine(g.login_user ?? "?", g.target_host ?? "?", true),
+      // source_address = false: the certificate works from any address until it expires.
+      g.not_address_bound ? h("p", { class: "warn grant-unbound" }, "NOT bound to the requesting host's address: a copy of this certificate works from anywhere until it expires.") : null,
       h(
         "dl",
         { class: "facts" },

@@ -73,6 +73,14 @@ parts come back as they were, and there is nothing to approve. A change of the C
 If the file is edited again before you approve, the approval is refused: restart aqmasd and
 review the new difference. Details: [ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes).
 
+**Enabling LLM vetting** (`[vetting] socket`, off by default) is not a Setup task: install
+`deploy/bastion/aqmas-vet.service`, its configuration and the broker's
+`SupplementaryGroups=aqmas-vet` drop-in by hand ([LLM-VETTING.md](LLM-VETTING.md)). The broker
+runs with `PrivateUsers=yes`, and whether the supplementary group still opens the socket
+under it is not documented by systemd: check it live after restarting (Settings → Shadow votes
+shows the service as reachable), and use the fallback LLM-VETTING.md §1 describes if not.
+`[vetting]` is not part of the configuration fingerprint, so setting it needs no review.
+
 ## Install the runner (once, as root)
 
 ```sh

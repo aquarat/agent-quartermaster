@@ -26,6 +26,8 @@ export interface ConfigReview {
   sections: { section: string; fields: FieldChange[] }[];
   effects: { path: string; effect: "add" | "archive" | "revise" }[];
   held: { targets: string[]; all_targets: boolean; cloudflare: boolean; ttl: boolean };
+  /** What the re-pin does to command templates (signed; absent when no SSH set is affected). */
+  command_templates?: string;
 }
 /** GET /api/ui/config/review. */
 export interface ConfigView {
@@ -99,10 +101,19 @@ function targetWarnings(name: string, change: string, fields: FieldChange[]): st
   if (change === "added" ? !key || key.new === "" : !!key && key.new === "") {
     out.push("host_key is not set: the host key is not pinned, so the first key the server presents will be trusted.");
   }
+  if (unbinds(fields)) {
+    out.push("source_address = false: certificates for this target will work from any address, up to 1 h. Whoever obtains a copy of one can use it from anywhere until it expires. Every certificate needs its own tap.");
+  }
+  if (fields.some((f) => f.key === "exec_helper_user_owned" && f.new === "true")) {
+    out.push("exec_helper_user_owned = true: the exec helper is a file the login account can replace, so a command approved for this target (or anything else running as that account) could change what later exec certificates run.");
+  }
   return out;
 }
 
-function fieldTable(fields: FieldChange[], explicit: FieldChange[] = []): HTMLElement {
+/** The change turns source-address binding off for this target. */
+const unbinds = (fields: FieldChange[]) => fields.some((f) => f.key === "source_address" && f.new === "false");
+
+function fieldTable(fields: FieldChange[], explicit: FieldChange[] = [], note: (f: FieldChange) => string | null = () => null): HTMLElement {
   return h(
     "table",
     { class: "config-diff" },
@@ -110,7 +121,10 @@ function fieldTable(fields: FieldChange[], explicit: FieldChange[] = []): HTMLEl
     h(
       "tbody",
       null,
-      [...fields, ...explicit].map((f) => h("tr", { "data-key": f.key }, h("td", null, h("code", null, visibleText(f.key))), h("td", null, value(f.key, f.old)), h("td", null, value(f.key, f.new)))),
+      [...fields, ...explicit].map((f) => {
+        const n = note(f);
+        return h("tr", { "data-key": f.key }, h("td", null, h("code", null, visibleText(f.key))), h("td", null, value(f.key, f.old)), h("td", null, value(f.key, f.new), n && h("span", { class: "muted implied" }, " ", n)));
+      }),
     ),
   );
 }
@@ -186,7 +200,8 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
         { class: `config-target ${t.change}`, "data-target": t.name },
         h("h4", null, `${CHANGE_WORDS[t.change]} SSH target `, h("bdi", null, visibleText(t.name))),
         warnings.map((w) => h("p", { class: "warn" }, w)),
-        fieldTable(t.fields, explicit),
+        // The one-hour cap source_address = false implies when max_ttl_seconds is not set.
+        fieldTable(t.fields, explicit, (f) => (f.key === "max_ttl_seconds" && f.new === "3600" && unbinds(t.fields) ? "(implied by source_address = false unless set in the file)" : null)),
       );
     }),
     r.sections.map((s) => h("section", { class: "config-section", "data-section": s.section }, h("h4", null, SECTION_TITLES[s.section] ?? visibleText(s.section)), fieldTable(s.fields))),
@@ -195,8 +210,9 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
         "section",
         { class: "config-effects" },
         h("h4", null, "What approving does"),
-        h("p", { class: "muted" }, "Approvals, auto-approvals and grants made for these end; agents ask again."),
+        h("p", { class: "muted" }, "Approvals, auto-approvals (\"don't ask again\" rules and command templates) and grants made for these end; agents ask again."),
         h("ul", null, r.effects.map((e) => h("li", { "data-effect": e.effect }, h("code", null, visibleText(e.path)), ": ", EFFECT_WORDS[e.effect] ?? visibleText(e.effect)))),
+        r.command_templates && h("p", { class: "warn config-templates" }, visibleText(r.command_templates)),
       ),
     h(
       "p",

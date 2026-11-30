@@ -44,7 +44,7 @@ SSH `ProxyJump` through aqmasd to cut sessions at expiry; KRL-based revocation.
 See [Organisations, services and credential sets](ORGANISATIONS.md) for organisation-scoped approvals and CLI delivery of application secrets.
 See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, exact-action batches and optional per-organisation approval windows.
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
-See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: three LLM vetters judge every request for study and replay, and never decide anything.
+See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: when the owner configures the vetting service (`[vetting] socket`; off otherwise), three LLM vetters judge the requests hosts make (every kind but GitHub, which is not wired yet) for study and replay, and never decide anything.
 See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token.
 
 ## Key decisions
@@ -113,7 +113,8 @@ See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the own
   revokes the standing approval created with it and the one that issued it). A standing
   approval only matches requests from the address the approved request came from (a host's
   stolen client key used elsewhere gets no silent grants), and none is allowed for high-risk
-  requests (`high_risk` targets, root, TTL above 4 h). No other auto-approval in M1. Undecided
+  requests (`high_risk` targets, targets with `source_address = false` whose certificates are
+  not bound to the requesting address, root, TTL above 4 h). No other auto-approval in M1. Undecided
   requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests;
   enrollments are limited to 20 pending, 3 per address. Ctrl-C in `aqmas` cancels the pending
   request (`cancelled`).

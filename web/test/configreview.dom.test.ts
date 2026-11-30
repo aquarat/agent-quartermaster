@@ -181,10 +181,50 @@ describe("configuration review card, offline", () => {
     };
     const el = configReviewCard(r, { api: noApi, auth: fakeAuth(), refresh: () => {} });
     const warns = [...el.querySelectorAll('[data-target="db-1"] .warn')].map((w) => w.textContent);
-    expect(warns.length).toBe(3);
+    expect(warns.length).toBe(4);
     expect(warns[0]).toContain("new address");
     expect(warns[1]).toContain("new principal");
     expect(warns[2]).toContain("not pinned");
+    expect(warns[3]).toContain("will work from any address, up to 1 h");
     expect(cells(el.querySelector('tr[data-key="source_address"]'))).toEqual(["source_address", "(not set)", "false"]);
+  });
+
+  test("source_address = false and exec_helper_user_owned are explained; the implied cap is labelled; templates are named", () => {
+    const r: ConfigReview = {
+      ...review,
+      pinned_verified: true,
+      sections: [],
+      command_templates: "The SSH sets archived or revised here are removed from every command template that names them.",
+      targets: [
+        {
+          name: "forge",
+          change: "changed",
+          fields: [
+            { key: "max_ttl_seconds", old: "0", new: "3600" },
+            { key: "source_address", old: "", new: "false" },
+          ],
+        },
+        {
+          name: "web-1",
+          change: "changed",
+          fields: [
+            { key: "max_ttl_seconds", old: "0", new: "3600" },
+            { key: "exec_helper", old: "", new: '".local/bin/aqmas"' },
+            { key: "exec_helper_user_owned", old: "", new: "true" },
+          ],
+        },
+      ],
+    };
+    const el = configReviewCard(r, { api: noApi, auth: fakeAuth(), refresh: () => {} });
+    const forge = [...el.querySelectorAll('[data-target="forge"] .warn')].map((w) => w.textContent);
+    expect(forge).toEqual(["source_address = false: certificates for this target will work from any address, up to 1 h. Whoever obtains a copy of one can use it from anywhere until it expires. Every certificate needs its own tap."]);
+    expect(el.querySelector('[data-target="forge"] tr[data-key="max_ttl_seconds"] .implied')!.textContent).toContain("implied by source_address = false");
+    // Without source_address = false, a cap of 3600 is just a value.
+    expect(el.querySelector('[data-target="web-1"] tr[data-key="max_ttl_seconds"] .implied')).toBeNull();
+    const web = [...el.querySelectorAll('[data-target="web-1"] .warn')].map((w) => w.textContent);
+    expect(web.length).toBe(1);
+    expect(web[0]).toContain("exec_helper_user_owned = true");
+    expect(el.querySelector(".config-effects")!.textContent).toContain("command templates");
+    expect(el.querySelector(".config-templates")!.textContent).toContain("removed from every command template");
   });
 });

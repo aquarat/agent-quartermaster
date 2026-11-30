@@ -536,6 +536,34 @@ func TestPushForExec(t *testing.T) {
 	}
 }
 
+// The push counts what the Approvals page lists: an SSH request for a target whose
+// certificates are not address-bound is named as such (in ntfy too); a maintenance task queued
+// while the bastion feature is off is not counted (the page does not show it).
+func TestPushListsWhatThePageShows(t *testing.T) {
+	f := newFakePush(t)
+	var nt fakeNtfy
+	e := newEnvWith(t, unboundConfig(t), nil)
+	e.s.notify.TopicURL = nt.start(t)
+	e.setupOwner()
+	c := e.agentClient(ptr(e.enrollHost("hosta")))
+	organise(t, e)
+	e.usePush(f)
+	mustStatus(t, "subscribe", e.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/u"), nil), 200)
+	nt.waitFor(t, "a new browser")
+	// A pending task while the bastion feature does not serve (the page lists none then).
+	e.s.bastionOn = false
+	_, err := e.s.store.DB().Exec(`INSERT INTO setup_requests(id,host_id,host_name,peer_address,task,params,reason,requester_json,status,created_at,expires_at) SELECT '01SETUPOFF',id,name,'127.0.0.1','disk-usage','{}','x','{}','pending',?,? FROM hosts WHERE name='hosta'`,
+		e.clock.Now().UnixMilli(), e.clock.Now().Add(time.Hour).UnixMilli())
+	requireNoError(t, err)
+	rc, _, st := e.request(c, "forgejo", "git", 600)
+	mustStatus(t, "request", st, 201)
+	m := f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != rc.ID || m.Items[0].Kind != "ssh-unbound" || m.Body != "hosta: SSH access NOT bound to its address · Ref "+ref(rc.ID) {
+		t.Fatalf("%+v", m)
+	}
+	nt.waitFor(t, "certificate NOT bound to its address")
+}
+
 func TestPushCoalesces(t *testing.T) {
 	f := newFakePush(t)
 	e := newEnv(t)

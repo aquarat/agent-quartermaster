@@ -169,7 +169,9 @@ Requesting host only (others 404). Withdraws a pending request -> `RequestStatus
 ### GET /v1/ssh-target
 
 The mTLS `GET /v1/ssh-target?target=SELECTOR&user=USER` returns
-`{name,address,port,max_seconds}` for cache lookup; `max_seconds` is the host-class SSH maximum.
+`{name,address,port,max_seconds,exec?}` for cache lookup; `max_seconds` is the host-class SSH maximum.
+`exec: true` when the target runs bound commands (an `exec_helper` on a cut-over broker); the
+deprecated MCP tool `aqmas_ssh_exec` refuses such a target.
 
 ### GET /v1/ssh-ca
 
@@ -259,14 +261,20 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 `{publicKey: ...}`). `assertion` / `credential` are the browser's PublicKeyCredential JSON
 (binary fields unpadded base64url; `userHandle` omitted when absent).
 
-- `PendingItem {id, kind: ssh|enrollment, created_at, expires_at, requesting_host,
+- `PendingItem {id, kind: ssh|exec|cloudflare|bastion|setup|enrollment, created_at, expires_at, requesting_host,
   requesting_address, requester, reason, ssh?: {target_host, login_user, key_fingerprint},
   enrollment?: {csr_fingerprint, ssh_host_key_fingerprints[], replaces_existing}, ttl_requested,
   ttl_max, risk: normal|high, similar_recent, status?}`. For enrollments `requesting_host` is
   the proposed name, `reason` the enroll note, the TTL fields 0, and `risk` `high` when it
   replaces a host. `similar_recent` counts the host's requests for the same target and user in
-  the last 7 days.
-- `GrantSummary` in `UIState.grants` carries `requesting_host` (active grants, newest first).
+  the last 7 days. Kind `exec` carries `exec` ("Exec", Web API), `cloudflare` carries
+  `cloudflare` (below), `bastion` and `setup` their own objects (BASTION-ACCESS.md). Env
+  releases, signing and SSH key requests, env proposals and GitHub requests are not
+  `PendingItem`s: they come from the Vault and env views (`/api/ui/seal/vault`,
+  `/api/ui/seal/env`).
+- `GrantSummary` in `UIState.grants` carries `requesting_host` (active grants, newest first)
+  and, for an SSH certificate without the source-address option (a target with
+  `source_address = false`, read from the certificate), `not_address_bound: true`.
 - `PasskeyInfo {id, nickname, authenticator, icon, aaguid, transports[], backup_eligible,
   backup_state, sign_count, created_at, last_used_at?, current}`: `id` is the hex of the first
   16 bytes of SHA-256(credential ID); `authenticator`/`icon` come from the AAGUID via an
@@ -443,7 +451,8 @@ flagged).
   | `aqmas_sign` | `path, why`, `files[]` or `digest`, optional `force, approval_timeout_seconds` | yes |
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
-  | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec"); replaces `aqmas_ssh_exec` | unless a command template or a standing rule covers it |
+  | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |
+  | `aqmas_ssh_exec` (deprecated; removed in a later release) | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds`: a login certificate and the remote login shell. Refused (usage error, pointing to `aqmas_exec`) for a target whose `GET /v1/ssh-target` answer has `exec: true`, and when the broker cannot be asked | unless a cached certificate or auto-approval covers it |
   | `aqmas_with_github` | `why, command[]`, optional `item, repositories[], access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas gh` ("GitHub proxy"); the result adds `grant {ref, until, repositories, level, caps}` | unless an open grant covers it |
 
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
@@ -622,6 +631,16 @@ Creates the client key
 `print-ssh-ca` (for `TrustedUserCAKeys`), `print-client-ca` (internal CA PEM),
 `tls-fingerprint` (the `--ca-pin` value), `revoke-host NAME` (revoke a host's client
 certificate at once; also available on the Hosts tab), `version`.
+
+`notice-topic [--clear]` (sealed broker only) prompts for the ntfy topic URL of approval
+notices and stores it in the database's notice channel (an unsealed broker reads
+`[ntfy] topic_url` instead); `--clear` turns ntfy notices off. The old topic is told about the
+change first; a running broker picks it up within a sweep. See
+[NOTIFICATIONS.md](NOTIFICATIONS.md).
+
+`vet serve|replay|compare|export|purge` is the LLM vetting service and its operator commands,
+run as the vetting service's own user, not as `aqmas`
+([LLM vetting](#llm-vetting-shadow-mode), "Operator commands").
 
 
 `setup-facts` prints the schema version and the public passkey records as JSON for the
@@ -1148,8 +1167,10 @@ count,items` to the common keys. `items` is a canonical JSON array of strings.
 The tap opens the union of the members' buckets (at most two scopes). Finish
 accepts only the challenge ID, the UV assertion and `open`. Any stale member rolls
 back all changes (including serials/signatures); the outer assertion and each
-member and outcome are linked in audit. Only ordinary finite SSH and low-risk
-proxy requests qualify. Individual taps remain available.
+member and outcome are linked in audit. Only ordinary finite SSH requests (not root, not
+high risk, not a target with `source_address = false`), ordinary-tier exec requests without
+stdin, and low-risk proxy requests (`cf.read`, `cf.cache.purge`) qualify; the same rule
+(`ordinaryRisk`) decides what an approval window may confirm. Individual taps remain available.
 
 `/api/ui/seal/windows/policy/{challenge,finish}` signs a `window-policy/replace`
 profile with the org as id, `installation,epoch,old,new`; old is the complete
@@ -1157,8 +1178,8 @@ reviewed profile and new the settings JSON. Limits: 5–60 minutes absolute,
 15 seconds to the absolute duration idle. Defaults: personal enabled for known
 ordinary sets, 10 minutes / 2 minutes idle, other orgs disabled. An open
 window signs the explicit eligible set/scope list, path and per-action ceiling
-(at most 30 minutes). No standing, root, high-risk, indefinite, token, env or
-beyond-soft-cap decision. See [SEALED.md](SEALED.md#window-delegate-clicks-not-signatures).
+(at most 30 minutes). No standing, root, high-risk (unbound SSH targets included),
+high-tier or stdin-carrying exec, indefinite, token, env or beyond-soft-cap decision. See [SEALED.md](SEALED.md#window-delegate-clicks-not-signatures).
 
 Windows require verified Access. `windows/open/{challenge,finish}` uses
 `window/open`, `installation,epoch,terms` with a new public window ID. Only
@@ -1486,7 +1507,8 @@ Session required; the owner only. It works on sealed and unsealed cut-over broke
    "targets":[{"name":"db-1","change":"changed","fields":[{"key":"address","old":"\"192.0.2.61\"","new":"\"192.0.2.62\""}]}],
    "sections":[{"section":"ttl","fields":[{"key":"max_seconds","old":"28800","new":"3600"}]}],
    "effects":[{"path":"personal/fleet/db-1","effect":"revise"}],
-   "held":{"targets":["db-1"],"all_targets":false,"cloudflare":false,"ttl":true}}
+   "held":{"targets":["db-1"],"all_targets":false,"cloudflare":false,"ttl":true},
+   "command_templates":"The SSH sets archived or revised here are removed from every command template that names them, ..."}
   ```
 
   `change` is `added`, `removed` or `changed`. Fields cover the union of the JSON keys of both
@@ -1498,6 +1520,12 @@ Session required; the owner only. It works on sealed and unsealed cut-over broke
   `effects` are what the re-pin does to the personal catalogue: `add` (create, or restore the
   archived set of that name with the default policy), `archive`, `revise` (a new set
   revision); each ends the requests, grants and auto-approvals bound to the old revision.
+  `command_templates` (present only when an SSH set is archived or revised) is the fixed
+  sentence `organisations.TemplatesEffect`: those sets are removed from every command template
+  (a new template revision per organisation, `plan_sha256` `config-repin:<new fingerprint>`,
+  audited `exec_templates_repin`), and a template left without targets is deleted. A revised
+  target whose high-risk or `source_address = false` status changed gets its policy row's
+  standing flag derived again.
   `held.ttl`: the pinned `[ttl]` stays in use. `pinned_verified` is false when the pin's
   configuration could not be read back with its own fingerprint; `complete` is false when the
   pinned configuration plus exactly the shown changes does not give `config_sha256`. Either
@@ -2344,7 +2372,8 @@ PreferredAuthentications=publickey -i KEY -o CertificateFile=CERT [-o UserKnownH
 -o StrictHostKeyChecking=yes -p PORT -- USER@ADDRESS exec-helper` as a child (`-n` unless
 stdin was approved) and deletes key and certificate afterwards.
 
-MCP tool `aqmas_exec` (replaces `aqmas_ssh_exec`): `target, why, command[]`, optional `cwd,
+MCP tool `aqmas_exec` (the successor of `aqmas_ssh_exec`, which stays in 0.12.0 deprecated and
+refuses targets that offer exec): `target, why, command[]`, optional `cwd,
 env[], stdin` (text), `timeout_seconds, approval_timeout_seconds` → `{exit_code, stdout, stderr,
 truncated?, timed_out?, note?, ref, decided_by?, phase: "command"}`; a failure before the
 command runs is a tool error with the CLI's message and exit code.

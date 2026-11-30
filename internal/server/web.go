@@ -637,7 +637,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 		}
 		out.Grants = append(out.Grants, api.GrantSummary{Indefinite: g.NotAfter.Equal(untilRevoked), ScopedFacts: a.CardFacts(), ID: g.ID, Kind: g.Kind, Status: g.Status(now),
 			TargetHost: g.TargetHost, LoginUser: g.LoginUser, NotBefore: g.NotBefore, NotAfter: g.NotAfter, RequestingHost: g.HostName,
-			Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode})
+			Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode, NotAddressBound: certUnbound(g)})
 	}
 	if out.Recent, err = q.RecentAudit(ctx, 50); err != nil {
 		s.writeErr(w, r, err)

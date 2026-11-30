@@ -16,9 +16,19 @@ exception predates this: the alert for ROOT on the bastion must be accepted by n
 certificate is handed out; Web Push does not count for it. See BASTION-ACCESS.md.)
 
 Every new pending item of every kind on the Approvals page is announced: SSH and Cloudflare
-requests, env releases, env proposals (values a host wants to store), signature requests, SSH
-logins with a key and SSH key hand-outs, bastion inspect and root requests, maintenance tasks
-and hosts asking to enrol. Staged edits you make yourself from the Vault are not.
+requests, single commands (`aqmas exec`), GitHub grant requests, env releases, env proposals
+(values a host wants to store), signature requests, SSH logins with a key and SSH key
+hand-outs, bastion inspect and root requests, maintenance tasks and hosts asking to enrol.
+Staged edits you make yourself from the Vault are not.
+
+The kinds a push names (`kind` in the payload, `web/src/pushPayload.ts`): `ssh` ("SSH access"),
+`ssh-unbound` ("SSH access NOT bound to its address": a target with `source_address = false`;
+the ntfy text says so too), `exec` ("to run a command"), `cloudflare`, `github` ("GitHub
+access"), `bastion-inspect`, `bastion-root`, `setup`, `enrollment`, `env-release`,
+`env-proposal`, `sign`, `ssh-key` and `ssh-handout`. The count matches what the Approvals page
+lists: Cloudflare requests are left out while Cloudflare is held for a configuration review
+(the page cannot show or decide them then; they expire, and revoking the host ends them), and
+maintenance tasks only count while the bastion feature serves.
 
 ## Web Push
 

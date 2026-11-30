@@ -181,9 +181,11 @@ the admin account and is not ended; the card says so.
 ## 4. Requests and approvals
 
 A bastion session is its own request **kind** (`bastion`), not an SSH target. After the
-cutover to organisations the configuration fingerprint pins `[[targets]]`, so a target cannot
-be added without a fresh cutover; and a kind of its own can be kept out of every silent path
-explicitly. The generic request paths name the kinds they serve (`ssh`, `cloudflare`) and
+cutover to organisations the configuration fingerprint pins `[[targets]]`, so a target added
+later waits for a configuration review in Settings (SETUP.md, "Changing the configuration")
+instead of being served at once; and a kind of its own can be kept out of every silent path
+explicitly. The generic request paths name the kinds they serve (`ssh`, `cloudflare`, and
+`exec`, which runs on an SSH target) and
 refuse every other: the request-creation path with its standing rules and policy auto, the
 generic status and cancel endpoints, batches, windows and the standing-rule bookkeeping.
 Batches and windows additionally require an organisation binding, which a bastion request

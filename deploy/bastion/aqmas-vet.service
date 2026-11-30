@@ -13,6 +13,11 @@
 #   # and in /etc/aqmas-vet/config.toml:  socket_users = ["aqmas"]  (otherwise only this unit's
 #   # own user may connect: the socket checks every peer's uid)
 #   systemctl daemon-reload; systemctl enable --now aqmas-vet; systemctl restart aqmasd
+#   # aqmasd runs with PrivateUsers=yes, and systemd does not document whether the supplementary
+#   # group still opens the socket then: check that Settings -> Shadow votes says "reachable".
+#   # If not, use the fallback in docs/LLM-VETTING.md section 1 (socket_group = "aqmas").
+#   # Do not add PrivateUsers= to this unit: the broker's uid would then look like nobody to
+#   # the peer check.
 [Unit]
 Description=agent-quartermaster LLM vetting (shadow votes)
 Documentation=https://github.com/aquarat/agent-quartermaster

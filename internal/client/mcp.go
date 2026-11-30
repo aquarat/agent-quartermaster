@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 const (
 	mcpMaxMessage  = 4 << 20
 	mcpMaxOutput   = 64 << 10
-	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates, SSH keys, secrets and env sets (to use, and to propose new values for), signatures. " +
+	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates and bound commands, SSH keys, secrets and env sets (to use, and to propose new values for), signatures, GitHub access through a proxy. " +
 		"The host holds no long-lived credentials; ask through these tools. Tools that need the owner block until the owner approves with a passkey, denies, or the approval timeout passes; give a specific, honest `why`. " +
 		"Call aqmas_guide first."
 )
@@ -64,9 +65,9 @@ func mcpTools() []mcpTool {
 			call:        func(context.Context, *Env, json.RawMessage) (string, error) { return Guide(), nil }},
 		{Name: "aqmas_status", Description: "This host's enrolment (server, host name, client certificate), whether the owner admitted it, whether listing is allowed, cached SSH certificates and active grants. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpStatus},
-		{Name: "aqmas_list_credentials", Description: "Credential sets this host may ask for: path (organisation/service/set), kind (secret, env-set, signer, ssh-key, cloudflare-*), key names or variable name (never values), an SSH key's public authorized_keys line, and the command to use. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off; that does not mean nothing exists. Needs no approval.",
+		{Name: "aqmas_list_credentials", Description: "Credential sets this host may ask for: path (organisation/service/set), kind (secret, env-set, signer, ssh-key, cloudflare-*, github), key names or variable name (never values), an SSH key's public authorized_keys line, a GitHub item's account and bounds (use it with aqmas_with_github), and the command to use. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off; that does not mean nothing exists. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(false)},
-		{Name: "aqmas_list_targets", Description: "SSH targets this host may ask a certificate for: name, address, port, allowed login users. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off. Needs no approval.",
+		{Name: "aqmas_list_targets", Description: "SSH targets this host may ask a certificate for: name, address, port, allowed login users, whether it runs bound commands (exec: true, with any command templates) and whether its certificates are not bound to this host's address. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(true)},
 		{Name: "aqmas_run", Description: "Run a command on this host with a secret or env set injected into its environment (like `aqmas run PATH --why ... -- COMMAND`). The command is started directly, without a shell; for shell syntax pass [\"sh\",\"-c\",\"...\"]. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). The secret's value is never returned by aqmas itself, but the output is returned as the command printed it: if your command prints the secret, the output contains it, so do not print it." + blocks,
 			InputSchema: schema([]string{"path", "why", "command"}, map[string]any{
@@ -132,6 +133,17 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpExec},
+		// Deprecated (owner, 2026-11-30): kept in 0.12.0 for targets without the exec helper;
+		// refused for a target that offers exec; removed once targets have the helper.
+		{Name: "aqmas_ssh_exec", Description: "DEPRECATED: use aqmas_exec where the target supports it (aqmas_list_targets shows exec: true); this tool refuses such targets and will be removed in a later release. Run one command on an SSH target with a short-lived login certificate (like `aqmas ssh USER@HOST --why ... -- COMMAND`). The command line is run by the remote login shell. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). A cached certificate that is still valid is reused without asking; otherwise this" + strings.ToLower(blocks[:2]) + blocks[2:],
+			InputSchema: schema([]string{"target", "why", "command"}, map[string]any{
+				"target":                   prop("string", "[USER@]HOST: a target name from aqmas_list_targets and one of its allowed users."),
+				"why":                      propWhy,
+				"command":                  prop("string", "The remote command line."),
+				"ttl_seconds":              prop("integer", "Certificate lifetime to ask for (default 1800)."),
+				"timeout_seconds":          propTimeout,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpSSH},
 	}
 }
 
@@ -547,7 +559,7 @@ func mcpList(targets bool) func(context.Context, *Env, json.RawMessage) (string,
 			return DiscoveryOff, nil
 		}
 		if targets {
-			return resultJSON(map[string]any{"discovery": true, "targets": cat.Targets, "note": "Use a target's name and one of its users with aqmas_exec (targets with exec: true); its exec_templates are commands the owner approves without a tap when asked in exactly that form."})
+			return resultJSON(map[string]any{"discovery": true, "targets": cat.Targets, "note": "Use a target's name and one of its users with aqmas_exec (targets with exec: true); its exec_templates are commands the owner approves without a tap when asked in exactly that form. aqmas_ssh_exec (deprecated) is only for targets without exec."})
 		}
 		return resultJSON(map[string]any{"discovery": true, "credentials": cat.Credentials, "note": "Names only; values are never listed. Only organisations whose owner turned listing on appear."})
 	}
@@ -728,4 +740,55 @@ func mcpStoreEnv(ctx context.Context, e *Env, raw json.RawMessage) (string, erro
 	}
 	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
+}
+
+// mcpSSH is the deprecated aqmas_ssh_exec: a login certificate and the remote login shell. It
+// refuses a target that offers exec (SSHOptions.RefuseExec), so that where the helper exists an
+// MCP agent only gets bound commands.
+func mcpSSH(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
+	var a struct {
+		Target, Why, Command string
+		TTL                  int `json:"ttl_seconds"`
+		Timeout              int `json:"timeout_seconds"`
+		Approval             int `json:"approval_timeout_seconds"`
+	}
+	if err := mcpArgs(raw, &a); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(a.Command) == "" || strings.TrimSpace(a.Why) == "" {
+		return "", &UsageError{Msg: "target, why and command are required"}
+	}
+	t, err := ParseTarget(a.Target, e.User)
+	if err != nil {
+		return "", err
+	}
+	var p *Prepared
+	err = approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) (err error) {
+		p, err = e.EnsureSSHCert(actx, SSHOptions{Target: t, TTL: time.Duration(max(a.TTL, 0)) * time.Second, Why: a.Why, RefuseExec: true})
+		return err
+	})
+	if err != nil {
+		if NotATarget(err) {
+			return "", fmt.Errorf("%w (not an SSH target this host may use; the bastion itself is reached with the CLI: aqmas ssh BASTION --why ... -- INSPECT-COMMAND)", err)
+		}
+		return "", err
+	}
+	argv, err := BuildSSHArgv(p, []string{a.Command})
+	if err != nil {
+		return "", err
+	}
+	// Never a prompt: there is nobody at this server's terminal.
+	argv = append([]string{argv[0], "-o", "BatchMode=yes"}, argv[1:]...)
+	exe, err := exec.LookPath(argv[0])
+	if err != nil {
+		return "", err
+	}
+	res, err := runCaptured(ctx, seconds(a.Timeout, 300, 3600), exe, argv, os.Environ(), "")
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode == 255 {
+		res.Note = "Exit code 255 is ssh's own: the connection or login failed (see stderr)."
+	}
+	return resultJSON(res)
 }
