@@ -219,11 +219,11 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 	}
 	s.bcast.notify()
 	url := s.approveURL(req.ID)
-	text := fmt.Sprintf("aqmas: %s wants to read logs on the bastion (inspect)", h.Name)
+	text, kind := fmt.Sprintf("aqmas: %s wants to read logs on the bastion (inspect)", h.Name), pkBastion
 	if in.Level == api.LevelRoot {
-		text = fmt.Sprintf("aqmas: %s asks for ROOT ON THE BASTION", h.Name)
+		text, kind = fmt.Sprintf("aqmas: %s asks for ROOT ON THE BASTION", h.Name), pkBastionRoot
 	}
-	s.notify.Send("aqmas: "+h.Name, text, url)
+	s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: kind})
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }
 

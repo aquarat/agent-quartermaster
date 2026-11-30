@@ -70,6 +70,12 @@ export interface Api {
   bastion?(): Promise<import("./types").BastionView>;
   /** Drop a maintenance request an agent queued (unsigned: it only returns to "nothing queued"). */
   dismissSetupRequest?(id: string): Promise<unknown>;
+  /** Settings → Notifications (docs/NOTIFICATIONS.md): Web Push subscriptions and ntfy. */
+  notifications?(): Promise<import("./notifications").NotificationsView>;
+  pushSubscribe?(body: import("./notifications").PushSubscribeBody): Promise<{ id: string; created: boolean }>;
+  pushRemove?(id: string): Promise<unknown>;
+  pushTest?(id: string): Promise<{ ok: boolean; status?: number }>;
+  ntfyTest?(): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
   hosts(): Promise<HostInfo[]>;
@@ -149,6 +155,11 @@ export function createApi(opts: ApiOptions = {}): Api {
     setupPost: (path,body) => call('POST',`/api/ui/setup${path}`,body),
     bastion: () => call('GET','/api/ui/bastion'),
     dismissSetupRequest: (id) => call('POST',`/api/ui/setup-requests/${seg(id)}/dismiss`,{}),
+    notifications: () => call('GET','/api/ui/notifications'),
+    pushSubscribe: (body) => call('POST','/api/ui/notifications/push/subscribe',body),
+    pushRemove: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/remove`,{}),
+    pushTest: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/test`,{}),
+    ntfyTest: () => call('POST','/api/ui/notifications/ntfy/test',{}),
     hosts: () => call('GET','/api/ui/hosts'),
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),

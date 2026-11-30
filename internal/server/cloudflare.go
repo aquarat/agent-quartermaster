@@ -424,7 +424,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		if req.Scope == api.CFScopeAdmin {
 			text = "aqmas: BREAK-GLASS cf.admin for " + h.Name
 		}
-		s.notify.Send("aqmas: "+h.Name, text, url)
+		s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: pkCloudflare})
 	}
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }

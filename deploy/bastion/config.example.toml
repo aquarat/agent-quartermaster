@@ -26,7 +26,9 @@ owner_max_seconds         = 86400  # SSH only; target caps still apply
 owner_max_standing_hours  = 720    # only where standing approvals are allowed
 
 [ntfy]
-# Random topic name; leave empty to disable notifications.
+# Random topic name; leave empty to disable ntfy notices (docs/NOTIFICATIONS.md). Once the store
+# is sealed this must be empty: the sealed broker keeps the topic in its database, set with
+# `sudo -u aqmas aqmasd notice-topic` (the URL on stdin). Web Push needs no configuration.
 topic_url = ""   # e.g. "https://ntfy.sh/<random-topic>"
 
 [access]

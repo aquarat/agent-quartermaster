@@ -2990,3 +2990,24 @@ dialog.search-dialog::backdrop {
 .vault-deleted {
   gap: 12px;
 }
+
+/* ---- Settings → Notifications ---- */
+
+.notify-panel {
+  display: grid;
+  gap: 12px;
+}
+.notify-status:empty {
+  display: none;
+}
+.notify-list {
+  display: grid;
+  gap: 8px;
+}
+.notify-sub h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.notify-sub.current {
+  border-color: var(--ink);
+}

@@ -71,6 +71,7 @@ import { buildItems } from './vaultItems';
 import { PAGES, navBar, pageTitle, parseRoute, updateNav, type PageId } from './nav';
 import { readiness, readinessHeadline, readinessPanel } from './readiness';
 import { SearchBox } from './search';
+import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 
 const route = () => parseRoute(location.hash);
@@ -138,6 +139,8 @@ export class App {
   private setupPage?: SetupPage;
   /** Settings → Bastion access: polls and redraws by itself while Admin is open. */
   private bastionPanel?: BastionPanel;
+  /** Settings → Notifications: reloads and redraws by itself after each action. */
+  private notifyPanel?: NotificationsPanel;
   private catalogue?: Catalogue|null;
   private migration?:{id:string;plan:string;recovery_sha256:string}|null;
   private help?: HelpConfig;
@@ -195,6 +198,8 @@ export class App {
     this.root.addEventListener("touchstart", down, { passive: true });
     for (const ev of ["pointerup", "pointercancel", "touchend", "touchcancel"]) window.addEventListener(ev, up, { passive: true });
     window.setInterval(() => this.tick(), 1000);
+    // Web Push: the service worker only shows pushes and follows clicks; no prompt here.
+    startServiceWorker();
     void this.refresh();
   }
 
@@ -505,6 +510,7 @@ export class App {
     this.setupPage = undefined;
     this.bastionPanel?.stop();
     this.bastionPanel = undefined;
+    this.notifyPanel = undefined;
     const filters = h(
       "div",
       { class: "filters", role: "group", "aria-label": "Show activity" },
@@ -571,6 +577,11 @@ export class App {
       if(this.page==='setup')this.root.querySelector('main')?.append(this.bastionPanel.el);
       this.bastionPanel.start();
     }
+    if (this.page === "settings" && this.api.notifications) {
+      this.notifyPanel = new NotificationsPanel(this.api, undefined, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
+      this.notifyPanel.render();
+      void this.notifyPanel.load();
+    }
     this.renderSections();
     if (fromTab) this.root.querySelector<HTMLElement>('.tab[aria-current="page"]')?.focus();
     this.schedulePoll();
@@ -620,6 +631,8 @@ export class App {
     switch (page) {
       case "approvals":
         this.renderApprovals(s);
+        // What a waiting-request notification announced is on screen now.
+        closePendingNotifications();
         return;
       case "activity": {
         const shown = this.shownIds();
@@ -647,6 +660,7 @@ export class App {
       case "settings":
         // The reveal policy lines sign against the broker's current epoch.
         if (this.vaultState && seal) (this.vaultView ??= new VaultView(this.vaultHost())).forms.bind(this.vaultState, seal);
+        this.section('notifications',!!this.notifyPanel,()=>this.notifyPanel?[this.notifyPanel.el]:[h('p',{class:'empty'},'This server has no notification settings.')],false,false,0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
         this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm'),this.catalogue?.organisations.length??0);

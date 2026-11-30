@@ -218,8 +218,19 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	if err = q.NewEnvRelease(ctx, h.ID, out); err != nil {
 		return nil, err
 	}
-	if err = q.Audit(ctx, now, "host:"+h.Name, "env_request", "request:"+out.ID, b.Path+" mode="+out.Mode); err != nil || st == nil {
+	if err = q.Audit(ctx, now, "host:"+h.Name, "env_request", "request:"+out.ID, b.Path+" mode="+out.Mode); err != nil {
 		return out, err
+	}
+	if st == nil {
+		// Only after commit: the page refreshes and the owner is told.
+		if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
+			c.after = func() {
+				s.bcast.notify()
+				s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants the values of %s (%s) [ref %s]", h.Name, b.Path, out.Mode, ref(out.ID)), URL: s.cfg.PublicBaseURL + "/",
+					ID: out.ID, Host: h.Name, Kind: pkEnvRelease})
+			}
+		}
+		return out, nil
 	}
 	// Never longer than the owner signed: a longer request gets the signed TTL.
 	ttl = min(ttl, st.MaxTTL)

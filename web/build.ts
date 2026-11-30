@@ -1,5 +1,5 @@
 // bun run build: web/index.html + src -> web/dist (hashed assets, no inline scripts/styles).
-import { rm, readdir, readFile } from "node:fs/promises";
+import { copyFile, rm, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const root = import.meta.dir;
@@ -20,6 +20,18 @@ if (!result.success) {
   process.exit(1);
 }
 const recovery=await Bun.build({entrypoints:[join(root,'recovery/index.html')],outdir:join(outdir,'private'),minify:true,sourcemap:'none',target:'browser',publicPath:'/',naming:{entry:'[name].[ext]',chunk:'[name]-[hash].[ext]'}});if(!recovery.success)throw Error('Failed to build recovery-only entry');
+
+// The service worker (Web Push, docs/NOTIFICATIONS.md): one classic script at /sw.js, unhashed
+// so its address never changes (its scope is "/"), no chunks.
+const sw = await Bun.build({ entrypoints: [join(root, "src/sw.ts")], outdir, minify: true, sourcemap: "none", target: "browser", format: "iife", naming: { entry: "sw.js" } });
+if (!sw.success) {
+  for (const log of sw.logs) console.error(log);
+  process.exit(1);
+}
+// The web app manifest (needed to add the page to an iPhone's Home Screen, where Web Push
+// works) is bundled from index.html's <link rel="manifest"> under a hashed name; the icon it
+// names is not rewritten by the bundler, so it gets a fixed address.
+await copyFile(join(root, "src/icon.svg"), join(outdir, "icon.svg"));
 
 // The server sends CSP default-src 'self': fail the build if anything inline slipped in.
 const html = await readFile(join(outdir, "index.html"), "utf8");

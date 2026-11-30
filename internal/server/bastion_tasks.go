@@ -103,7 +103,8 @@ func (s *Server) handleSetupRequestCreate(w http.ResponseWriter, r *http.Request
 	}
 	s.bcast.notify()
 	url := s.approveURL(req.ID)
-	s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s asks to run “%s” on the bastion", h.Name, spec.Title), url)
+	s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s asks to run “%s” on the bastion", h.Name, spec.Title), URL: url,
+		ID: req.ID, Host: h.Name, Kind: pkSetup})
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }
 

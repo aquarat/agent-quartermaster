@@ -93,6 +93,7 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   remains for the cases where that is not possible.
 - SSH key pairs in the Vault, and deleting Vault items (the seven-day bin, what a backup
   still contains): [docs/SSH-KEYS.md](docs/SSH-KEYS.md)
+- Alerts for waiting requests (Web Push to the owner's browsers, ntfy): [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)
 - Host and Forgejo trust: [docs/HOSTS.md](docs/HOSTS.md)
 - Cloudflare (milestone 2): [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)
 - Setup from the approval page (organisations cutover, sealing, self-update, upgrades) and the root maintenance runner: [docs/SETUP.md](docs/SETUP.md)

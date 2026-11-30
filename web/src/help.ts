@@ -277,9 +277,10 @@ export function helpPage(c: HelpConfig) {
           ["Hosts", "Enrolled hosts, the organisations each may ask for (Admit, Remove) and Revoke. A host that has joined but is admitted nowhere is marked “Not admitted” and can ask for nothing; “Let it join…” on Approvals offers the admission in the same go."],
           ["Activity", "The audit log, with filters."],
           ["Security", "Whether your passkeys can open your credentials (and Enable for the ones that cannot), passkeys, the buckets open right now with Reopen, Rekey and Close all, approval windows, and the recovery key."],
-          ["Settings", "Setup and upgrades, and each organisation's policies."],
+          ["Settings", "Notifications, setup and upgrades, and each organisation's policies."],
         ].map(([k, v]) => [h("dt", null, k), h("dd", null, v)]),
       ),
+      p("Notifications: Settings → Notifications turns on a notification for every new request in this browser, even with the page minimised or closed while the browser runs (on iPhone and iPad only once aqmas is added to the Home Screen and opened from there). ntfy, if the bastion has a topic set up, is a second channel, for example for a phone; the same section sends a test to either."),
       p("The pill at the top right says how many buckets are decrypted right now; it opens a panel with what is open, what waits and Close all. Search (the magnifier, / or Ctrl+K) finds vault items by name, path or key name, hosts, passkeys, pages and actions."),
     ),
     card(
