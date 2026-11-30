@@ -565,7 +565,7 @@ export class App {
         main = h("main", { class: "subpage wide" }, section("recent", "Activity", "", filters));
         break;
       case "setup":
-        main = h("main",{class:'subpage'},h('p',{class:'crumb'},nav('‹ Settings','#/settings','Back to Settings')),h('h2',null,'Setup'),h('p',{class:'muted'},'Each step is one passkey approval. A small root program on this machine checks your signature itself and does the work.'),h('div',{id:'setup-root',class:'setup'}));
+        main = h("main",{class:'subpage'},h('p',{class:'crumb'},nav('‹ Settings','#/settings','Back to Settings')),h('h2',null,'Setup'),h('p',{class:'muted'},'Each step is one passkey approval. A small root program on this machine checks your signature itself and does the work.'),h('div',{id:'setup-root',class:'setup'}),this.api.vettingGet?h('p',{class:'muted','data-setup':'vetting-link'},'LLM vetting (shadow votes) is set up, changed and removed under ',nav('Settings → Shadow votes','#/vetting','Shadow votes'),', with the same runner and passkey approvals.'):null);
         break;
       case "vetting":
         main = h("main",{class:'subpage vet-page'},h('p',{class:'crumb'},nav('‹ Settings','#/settings','Back to Settings')),h('h2',null,'Shadow votes'),h('div',{id:'vetting-root',class:'vet'}));

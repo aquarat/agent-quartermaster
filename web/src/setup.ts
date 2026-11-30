@@ -81,6 +81,39 @@ export interface SetupView {
   refused?: { at: string; reason: string } | null;
   tasks: SetupTask[] | null;
   update_sources: UpdateSources | null;
+  /** The installed LLM vetting configuration as the runner reads it (no key; absent when none). */
+  vetting?: VettingInfo | null;
+}
+
+/** One cloud vetter's price, US dollars per million tokens, as decimal text ("" = none). */
+export interface VetPrice {
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+}
+
+/** The parameters of "Set up LLM vetting" (maint.VettingParams), key order as Go writes them. */
+export interface VettingParams {
+  anthropic: { enabled: boolean; model: string; effort: string; price: VetPrice };
+  openai: { enabled: boolean; auth: "key" | "chatgpt" | string; model: string; effort: string; price: VetPrice };
+  local: { enabled: boolean; base_url: string; model: string; tls_pin_sha256: string; model_sha256: string };
+  egress_proxy: string;
+  retention_days: number;
+  anthropic_key: boolean;
+  openai_key: boolean;
+  local_key: boolean;
+}
+
+/** maint.VettingInfo: what is installed, without keys. */
+export interface VettingInfo {
+  installed: boolean;
+  params?: VettingParams | null;
+  /** anthropic, openai, local: a key file is stored on the machine. */
+  keys: Record<string, boolean> | null;
+  /** "aqmas-vet-group" or "broker-group": how the broker reaches the socket. */
+  variant?: string;
+  problem?: string;
 }
 
 /** Where releases come from. The three addresses are fixed at the machine (its configuration
@@ -278,6 +311,11 @@ class Fields {
     if (!Array.isArray(v)) throw new Error(`${this.task}: ${k} must be a list`);
     return v;
   }
+  object(k: string): Record<string, unknown> {
+    const v = this.get(k);
+    if (v === null || typeof v !== "object" || Array.isArray(v)) throw new Error(`${this.task}: ${k} must be an object`);
+    return v as Record<string, unknown>;
+  }
   done(): void {
     const extra = Object.keys(this.o).filter((k) => !this.seen.has(k));
     if (extra.length) throw new Error(`${this.task}: unknown parameter ${extra.join(", ")}`);
@@ -355,6 +393,37 @@ export function canonicalParams(task: string, params: Record<string, unknown>): 
     case "disk-usage":
       out = "{}";
       break;
+    // LLM vetting (docs/LLM-VETTING.md §1): the complete configuration, nested in Go's field order.
+    case "vetting-setup": {
+      const sub = (k: string, keys: string[], from: Fields = f): [Fields, Record<string, unknown>] => {
+        const v = from.object(k);
+        const extra = Object.keys(v).filter((x) => !keys.includes(x));
+        if (extra.length) throw new Error(`vetting-setup: unknown ${k} field ${extra.join(", ")}`);
+        return [new Fields(`vetting-setup ${k}`, v), v];
+      };
+      const price = (g: Fields): string => {
+        const [pf] = sub("price", ["input", "output", "cache_read", "cache_write"], g);
+        const s = `{"input":${pf.str("input")},"output":${pf.str("output")},"cache_read":${pf.str("cache_read")},"cache_write":${pf.str("cache_write")}}`;
+        pf.done();
+        return s;
+      };
+      const [a] = sub("anthropic", ["enabled", "model", "effort", "price"]);
+      const anthropic = `{"enabled":${a.bool("enabled")},"model":${a.str("model")},"effort":${a.str("effort")},"price":${price(a)}}`;
+      a.done();
+      const [o] = sub("openai", ["enabled", "auth", "model", "effort", "price"]);
+      const openai = `{"enabled":${o.bool("enabled")},"auth":${o.str("auth")},"model":${o.str("model")},"effort":${o.str("effort")},"price":${price(o)}}`;
+      o.done();
+      const [l] = sub("local", ["enabled", "base_url", "model", "tls_pin_sha256", "model_sha256"]);
+      const local = `{"enabled":${l.bool("enabled")},"base_url":${l.str("base_url")},"model":${l.str("model")},"tls_pin_sha256":${l.str("tls_pin_sha256")},"model_sha256":${l.str("model_sha256")}}`;
+      l.done();
+      out =
+        `{"anthropic":${anthropic},"openai":${openai},"local":${local},"egress_proxy":${f.str("egress_proxy")},"retention_days":${f.int("retention_days", 1, 3650)},` +
+        `"anthropic_key":${f.bool("anthropic_key")},"openai_key":${f.bool("openai_key")},"local_key":${f.bool("local_key")}}`;
+      break;
+    }
+    case "vetting-remove":
+      out = `{"keep_data":${f.bool("keep_data")}}`;
+      break;
     default:
       throw new Error(`unknown setup task ${JSON.stringify(task)}`);
   }
@@ -399,6 +468,7 @@ export function paramLines(task: string, p: Record<string, unknown>): string[] {
 export function secretNames(task: string, params: Record<string, unknown>): string[] {
   if (task === "seal") return params["lock_alert"] === true ? ["ntfy_token", "ntfy_topic_url"] : [];
   if (task === "enable-updates") return [...(params["github_token"] === true ? ["github_token"] : []), ...(params["second_token"] === true ? ["second_token"] : [])];
+  if (task === "vetting-setup") return ["anthropic_key", "local_key", "openai_key"].filter((k) => params[k] === true);
   return [];
 }
 

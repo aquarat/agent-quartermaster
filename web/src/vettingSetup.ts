@@ -1,119 +1,547 @@
-// Settings → Shadow votes: how each vetter authenticates, and the owner's setup steps for the
-// vetters' credentials (docs/LLM-VETTING.md §1). The steps run on the bastion as root or as the
-// vetting service's user; nothing here handles a key or a token.
+// Settings → Shadow votes: setting LLM vetting up from this page (docs/LLM-VETTING.md §1). The
+// "Set up LLM vetting" and "Remove LLM vetting" Setup tasks run on the bastion's root runner
+// (each one passkey approval; API keys are sealed to the runner in this browser, so the broker
+// never sees them), and the OpenAI vetter's ChatGPT sign-in runs in the vetting service
+// (finishing and signing out are passkey-signed). Nothing here needs a terminal; the terminal
+// way stays documented as a fallback.
 
-import { h, type Child } from "./dom";
-import type { Health } from "./vetting";
+import { ApiError, type Api } from "./api";
+import { h, replace, type Child } from "./dom";
+import { explainError } from "./flows";
+import { countdown, visibleText as vt } from "./format";
+import type { SetupTask, SetupView, VetPrice, VettingInfo, VettingParams } from "./setup";
+import { Invalid, SetupPage, type Collected } from "./setupPage";
+import { callbackProblem, signInAction, signOutAction, startChatGPT, type ChatGPTStart, type Health, type VettingAction, type VettingView } from "./vetting";
+import type { Authenticator } from "./webauthn";
+
+// ---- the status words ----
 
 /** What the Vetters table says about a vetter's credential. */
 export function credentialWords(hl: Health | null, n: string): string {
-  const why = hl?.unavailable?.[n];
-  if (why) return `not called: ${why}`;
+  if (hl?.disabled?.includes(n)) return "switched off in the setup";
   const auth = hl?.auth?.[n];
-  if (auth === "chatgpt") {
+  if (auth === "chatgpt" || (n === "openai" && hl?.chatgpt)) {
     const si = hl?.chatgpt;
     if (!si) return "ChatGPT plan";
-    return si.signed_in ? "ChatGPT plan, signed in" : `ChatGPT plan: ${si.error || "not signed in"}`;
+    if (si.signed_in) return `ChatGPT plan, signed in${si.account ? ` as ${si.account}` : ""}${si.error ? ` (renewal problem: ${si.error})` : ""}`;
+    return `ChatGPT plan: ${si.error || "not signed in"}`;
   }
+  const why = hl?.unavailable?.[n];
+  if (why) return `not called: ${why}`;
   if (auth === "key") return "API key";
   if (n === "local") return hl?.models?.[n] ? "local server key" : "not configured";
   return hl?.models?.[n] ? "–" : "not configured";
 }
 
-/** Whether a vetter in the configuration lacks its credential (the guide then opens). */
+/** Whether a configured vetter lacks its key (the setup then opens). A vetter switched off on
+ * purpose is not missing anything, and a ChatGPT sign-in has its own panel. */
 export function needsSetup(hl: Health | null): boolean {
   if (!hl) return true;
-  if (Object.keys(hl.unavailable ?? {}).length > 0) return true;
-  return !!hl.chatgpt && !hl.chatgpt.signed_in;
+  return Object.keys(hl.unavailable ?? {}).some((n) => !(n === "openai" && hl.chatgpt));
 }
 
-function cmd(text: string): HTMLElement {
-  const pre = h("pre", { class: "cmd" });
-  pre.textContent = text;
-  return pre;
-}
-
-function step(...children: Child[]): HTMLElement {
-  return h("li", null, ...children);
-}
-
-/** The owner's setup steps, folded unless something is missing. */
-export function setupGuide(hl: Health | null, installed = true, open = !installed || needsSetup(hl)): HTMLElement {
-  const d = h(
-    "details",
-    { class: "vet-setup", "data-vet": "setup" },
-    h("summary", null, "Setting up the vetters (on the bastion)"),
-    installed
-      ? null
-      : h(
-          "p",
-          null,
-          "First install the vetting service: deploy/bastion/aqmas-vet.service, /etc/aqmas-vet/config.toml and [vetting] socket in the broker's configuration (docs/LLM-VETTING.md §1). The steps below then add the vetters' credentials.",
-        ),
-    h("p", { class: "muted" }, "Run these in a terminal on the bastion. Keys and sign-ins stay there: this page never sees them."),
-
-    h("h4", null, "Anthropic: an API key"),
-    h(
-      "ol",
-      null,
-      step("Create an API key in the Anthropic Console (console.anthropic.com → API keys). A workspace of its own with a spending limit is optional."),
-      step("Store it, readable by root only (paste the key, press Enter, then Ctrl-D; it is not echoed into your shell history):", cmd("sudo sh -c 'umask 077; cat > /etc/aqmas-vet/anthropic.key'")),
-      step(
-        "Check that /etc/aqmas-vet/config.toml has an [anthropic] section with key = \"anthropic.key\", and that aqmas-vet.service has the line ",
-        h("code", null, "LoadCredential=anthropic.key:/etc/aqmas-vet/anthropic.key"),
-        ".",
-      ),
-      step("Restart the service; the Vetters table then says “API key” for anthropic:", cmd("sudo systemctl restart aqmas-vet")),
-    ),
-
-    h("h4", null, "OpenAI: your ChatGPT plan (Sign in with ChatGPT)"),
-    h(
-      "ol",
-      null,
-      step("In /etc/aqmas-vet/config.toml, under [openai], set ", h("code", null, 'auth = "chatgpt"'), " and remove the key line."),
-      step(
-        "Remove the line ",
-        h("code", null, "LoadCredential=openai.key:/etc/aqmas-vet/openai.key"),
-        " from the unit (systemd will not start a service whose credential file is missing):",
-        cmd("sudo systemctl edit --full aqmas-vet"),
-      ),
-      step("Start or restart the service once, so that its state directory /var/lib/aqmas-vet exists:", cmd("sudo systemctl restart aqmas-vet")),
-      step(
-        "Sign in as the service's user:",
-        cmd("sudo -u aqmas-vet aqmasd vet chatgpt-login"),
-        "It prints an address. Open it in a browser signed in to your ChatGPT account and allow access, including token sharing. The browser then goes to an http://127.0.0.1:… address that will not load: copy that whole address from the address bar, paste it into the terminal and press Enter. The command checks the sign-in, saves it in /var/lib/aqmas-vet/chatgpt.json and makes one test call.",
-      ),
-      step("Restart the service (only needed when it started without a sign-in); the Vetters table then says “ChatGPT plan, signed in”:", cmd("sudo systemctl restart aqmas-vet")),
-    ),
-    h(
-      "ul",
-      { class: "muted" },
-      h("li", null, "Votes then count against your ChatGPT plan's usage limits instead of API credit, so their cost shows as $0. When the plan's limit is reached, the OpenAI votes are recorded as errors until it resets."),
-      h("li", null, "The service renews the sign-in by itself. If it expires or you revoke it, this page shows the error: run chatgpt-login again (no restart needed). "),
-      h("li", null, "Status: ", h("code", null, "sudo -u aqmas-vet aqmasd vet chatgpt-status"), ". Sign out (revokes it at OpenAI): ", h("code", null, "sudo -u aqmas-vet aqmasd vet chatgpt-logout"), "."),
-      h(
-        "li",
-        null,
-        "Requests sent this way may fall under your ChatGPT account's data controls rather than the API's: check “Improve the model for everyone” in ChatGPT → Settings → Data controls if you do not want them used for training.",
-      ),
-      h("li", null, "If the bastion's outbound traffic is restricted, it must also reach auth.openai.com (sign-in and renewal)."),
-    ),
-
-    h("h4", null, "OpenAI with an API key instead"),
-    h(
-      "p",
-      null,
-      "Leave auth unset (or \"key\"), store the key as for Anthropic in /etc/aqmas-vet/openai.key with the unit's LoadCredential=openai.key line, add a [prices.\"openai/<model>\"] table (calls without a price are skipped), and restart.",
-    ),
-
-    h("h4", null, "The local model"),
-    h("p", null, "Serve the model with llama-server as docs/LLM-VETTING.md §9 describes, put its key in /etc/aqmas-vet/local.key and its address and certificate pin in the [local] section, then restart."),
-  );
-  if (open) d.setAttribute("open", "");
-  return d;
+/** The OpenAI vetter runs on the ChatGPT plan and is not signed in (or the sign-in was refused). */
+export function needsSignIn(hl: Health | null): boolean {
+  return !!hl?.chatgpt && !hl.chatgpt.signed_in;
 }
 
 /** The spending cell for a cloud vetter on a plan rather than API billing. */
 export function onPlan(hl: Health | null, n: string): boolean {
-  return hl?.auth?.[n] === "chatgpt";
+  return hl?.auth?.[n] === "chatgpt" || (n === "openai" && !!hl?.chatgpt);
+}
+
+/** Where the same steps are described for a terminal. */
+export function byHandNote(): HTMLElement {
+  return h(
+    "p",
+    { class: "muted small", "data-vet": "by-hand" },
+    "Without this page: docs/LLM-VETTING.md §1 has the same steps by hand on the bastion, and ",
+    h("code", null, "sudo -u aqmas-vet /usr/local/bin/aqmasd vet chatgpt-login"),
+    " signs the OpenAI vetter in from a terminal.",
+  );
+}
+
+// ---- the setup form (the "vetting" Setup tasks) ----
+
+export const DEFAULT_VETTING: VettingParams = {
+  anthropic: { enabled: true, model: "", effort: "low", price: { input: "", output: "", cache_read: "", cache_write: "" } },
+  openai: { enabled: true, auth: "chatgpt", model: "", effort: "low", price: { input: "", output: "", cache_read: "", cache_write: "" } },
+  local: { enabled: false, base_url: "", model: "", tls_pin_sha256: "", model_sha256: "" },
+  egress_proxy: "",
+  retention_days: 365,
+  anthropic_key: false,
+  openai_key: false,
+  local_key: false,
+};
+
+// The runner's patterns (internal/maint/spec_vetting.go), for a message before the tap.
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+const EFFORT_RE = /^[a-z]{0,16}$/;
+const PRICE_RE = /^(0|[1-9][0-9]{0,4})(\.[0-9]{0,5}[1-9])?$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const HOST = String.raw`([A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?`;
+const LOCAL_RE = new RegExp(`^https://${HOST}(/[A-Za-z0-9._~-]+)*$`);
+const PROXY_RE = new RegExp(`^https?://${HOST}$`);
+const KEY_RE = /^[A-Za-z0-9_.~+/=:-]{8,512}$/;
+
+/** A price as the runner takes it: "2.50" → "2.5", "2.0" → "2", "" stays "". Throws Invalid. */
+export function normalPrice(s: string, what: string, blankZero = false): string {
+  const t = s.trim();
+  if (t === "") return "";
+  if (!/^\d{1,5}(\.\d{1,6})?$/.test(t)) throw new Invalid(`${what}: a price is a number of US dollars per million tokens, like 3 or 0.25.`);
+  let [whole, frac = ""] = t.split(".");
+  whole = String(Number(whole));
+  frac = frac.replace(/0+$/, "");
+  const out = frac ? `${whole}.${frac}` : whole;
+  if (blankZero && out === "0") return "";
+  if (!PRICE_RE.test(out)) throw new Invalid(`${what}: a price is a number of US dollars per million tokens, like 3 or 0.25.`);
+  return out;
+}
+
+/** The secrets of a setup, from the key fields (empty = keep the stored one). */
+export function keySecrets(keys: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [n, v] of Object.entries(keys)) {
+    const t = v.trim();
+    if (!t) continue;
+    if (!KEY_RE.test(t)) throw new Invalid(`The ${n} key has characters a key does not have (or is too short or long): paste exactly the key.`);
+    out[`${n}_key`] = t;
+  }
+  return out;
+}
+
+/** Checks of the complete parameters, in the runner's words where it would refuse. */
+export function vettingProblem(p: VettingParams, stored: Record<string, boolean>, newKeys: Record<string, boolean>): string {
+  const a = p.anthropic, o = p.openai, l = p.local;
+  if (!a.enabled && !o.enabled && !l.enabled) return "Turn on at least one vetter (or remove LLM vetting below).";
+  for (const [n, m, on] of [["Anthropic", a.model, a.enabled], ["OpenAI", o.model, o.enabled], ["Local", l.model, l.enabled]] as const) {
+    if ((on || m) && !MODEL_RE.test(m)) return `${n}: enter the model ID (letters, digits and . _ : / @ + -).`;
+  }
+  if (!EFFORT_RE.test(a.effort) || !EFFORT_RE.test(o.effort)) return "The effort is one lowercase word.";
+  const price = (n: string, pr: VetPrice, need: boolean) => (need && (!pr.input || !pr.output) ? `${n}: enter the input and output price, so that each call's cost is logged.` : "");
+  const pp = price("Anthropic", a.price, a.enabled) || (o.auth === "key" ? price("OpenAI", o.price, o.enabled) : "");
+  if (pp) return pp;
+  if (l.enabled || l.base_url) {
+    if (!LOCAL_RE.test(l.base_url)) return "Local: the address is https://host:port of the llama-server.";
+  }
+  if (l.tls_pin_sha256 && !HEX64_RE.test(l.tls_pin_sha256)) return "Local: the certificate pin is 64 hex digits (SHA-256 of the server's certificate).";
+  if (l.model_sha256 && !HEX64_RE.test(l.model_sha256)) return "Local: the model digest is 64 hex digits.";
+  if (p.egress_proxy && !PROXY_RE.test(p.egress_proxy)) return "The egress proxy is http://host:port, without a path or credentials.";
+  if (!Number.isSafeInteger(p.retention_days) || p.retention_days < 1 || p.retention_days > 3650) return "Keep the votes 1 to 3650 days.";
+  const need: [string, boolean][] = [["anthropic", a.enabled], ["openai", o.enabled && o.auth === "key"], ["local", l.enabled]];
+  for (const [n, on] of need) if (on && !stored[n] && !newKeys[n]) return `Paste the ${n === "openai" ? "OpenAI" : n === "anthropic" ? "Anthropic" : "local server's"} key: none is stored on the bastion yet.`;
+  return "";
+}
+
+let seq = 0;
+function input(type: "text" | "password" | "checkbox" | "radio", value = "", placeholder = ""): HTMLInputElement {
+  const el = h("input", { type, id: `vet-s${++seq}`, autocomplete: type === "password" ? "new-password" : "off", spellcheck: "false" });
+  if (type === "text" || type === "password") {
+    el.className = "text";
+    el.value = value;
+    if (placeholder) el.placeholder = placeholder;
+  }
+  return el;
+}
+function field(label: Child, el: HTMLElement, hint?: Child): HTMLElement {
+  return h("div", { class: "field" }, h("label", { for: el.id }, label), el, hint ? h("p", { class: "hint muted" }, hint) : null);
+}
+function tick(label: Child, checked: boolean): { el: HTMLInputElement; row: HTMLElement } {
+  const el = input("checkbox");
+  el.checked = checked;
+  return { el, row: h("label", { class: "setup-check", for: el.id }, el, h("span", null, label)) };
+}
+function choose(id: string, options: [string, string][], value: string): HTMLSelectElement {
+  const s = h("select", { class: "text", id: `vet-s${++seq}-${id}` }, options.map(([v, l]) => h("option", { value: v }, l)));
+  s.value = options.some(([v]) => v === value) ? value : options[0]![0];
+  return s;
+}
+function link(href: string, text: string): HTMLAnchorElement {
+  const a = h("a", null, text);
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
+}
+
+const ANTHROPIC_EFFORT: [string, string][] = [["low", "low"], ["medium", "medium"], ["high", "high"], ["", "not sent (the model's default)"]];
+const OPENAI_EFFORT: [string, string][] = [["low", "low"], ["minimal", "minimal"], ["medium", "medium"], ["high", "high"], ["", "not sent (the model's default)"]];
+
+/** The key field of one vetter: says whether a key is stored and where to make one. */
+function keyField(label: string, stored: boolean, where: Child): { el: HTMLInputElement; row: HTMLElement } {
+  const el = input("password", "", stored ? "stored on the bastion: leave empty to keep it" : "paste the key");
+  el.dataset["vetKey"] = label;
+  return {
+    el,
+    row: field(
+      stored ? `${label} (stored)` : label,
+      el,
+      [stored ? "A key is stored on the bastion. Leave this empty to keep it, or paste a new one to replace it. " : "", where, " It is sealed to the bastion's maintenance runner in this browser: the broker never sees it."],
+    ),
+  };
+}
+
+/** One vetter's price fields. */
+function priceFields(p: VetPrice, cacheWrite: boolean) {
+  const input_ = input("text", p.input, "e.g. 3");
+  const output = input("text", p.output, "e.g. 15");
+  const read = input("text", p.cache_read, "none");
+  const write = input("text", p.cache_write, "none");
+  for (const el of [input_, output, read, write]) el.inputMode = "decimal";
+  const row = h(
+    "div",
+    { class: "vet-prices" },
+    field("Input price", input_),
+    field("Output price", output),
+    field("Cached input price", read),
+    cacheWrite ? field("Cache write price", write) : null,
+    h("p", { class: "hint muted" }, "US dollars per million tokens, from the provider's pricing page. Each call's cost is logged with it; spending caps count it."),
+  );
+  const read_ = (who: string): VetPrice => ({
+    input: normalPrice(input_.value, `${who} input price`),
+    output: normalPrice(output.value, `${who} output price`),
+    cache_read: normalPrice(read.value, `${who} cached input price`, true),
+    cache_write: cacheWrite ? normalPrice(write.value, `${who} cache write price`, true) : "",
+  });
+  return { row, read: read_ };
+}
+
+/** The setup form: the complete configuration, prefilled from what is installed. */
+export function setupForm(v: SetupView, label: string, run: (label: string, collect: () => Collected) => HTMLElement): Child[] {
+  const info: VettingInfo | null | undefined = v.vetting;
+  const cur: VettingParams = info?.params ?? DEFAULT_VETTING;
+  const stored = info?.keys ?? {};
+
+  const aOn = tick("Ask Anthropic", cur.anthropic.enabled);
+  const aModel = input("text", cur.anthropic.model, "e.g. claude-sonnet-5-5");
+  const aEffort = choose("a-effort", ANTHROPIC_EFFORT, cur.anthropic.effort);
+  const aPrice = priceFields(cur.anthropic.price, true);
+  const aKey = keyField("Anthropic API key", !!stored["anthropic"], ["Create one in the Anthropic Console: ", link("https://console.anthropic.com/settings/keys", "console.anthropic.com → Settings → API keys"), ". A workspace of its own with a spending limit is a good idea."]);
+
+  const oOn = tick("Ask OpenAI", cur.openai.enabled);
+  const oPlan = input("radio");
+  const oKeyAuth = input("radio");
+  oPlan.name = oKeyAuth.name = `vet-auth-${seq}`;
+  oPlan.value = "chatgpt";
+  oKeyAuth.value = "key";
+  (cur.openai.auth === "key" ? oKeyAuth : oPlan).checked = true;
+  const oModel = input("text", cur.openai.model, "e.g. gpt-6.2-astra");
+  const oEffort = choose("o-effort", OPENAI_EFFORT, cur.openai.effort);
+  const oPrice = priceFields(cur.openai.price, false);
+  const oKey = keyField("OpenAI API key", !!stored["openai"], ["Create one on the OpenAI platform: ", link("https://platform.openai.com/api-keys", "platform.openai.com → API keys"), "."]);
+  const keyPart = h("div", { class: "vet-openai-key" }, oPrice.row, oKey.row);
+  const planPart = h(
+    "p",
+    { class: "hint muted vet-openai-plan" },
+    "Votes count against your ChatGPT plan's usage limits instead of API credit, and cost nothing in money. After this task has run, sign in with ChatGPT on this page (a passkey approval). Requests sent this way may fall under your ChatGPT account's data controls: check “Improve the model for everyone” under ChatGPT → Settings → Data controls.",
+  );
+  const authChanged = () => {
+    keyPart.hidden = !oKeyAuth.checked;
+    planPart.hidden = !oPlan.checked;
+  };
+  oPlan.addEventListener("change", authChanged);
+  oKeyAuth.addEventListener("change", authChanged);
+  authChanged();
+
+  const lOn = tick("Ask the local model (llama-server on your network)", cur.local.enabled);
+  const lURL = input("text", cur.local.base_url, "https://192.0.2.30:8443");
+  const lModel = input("text", cur.local.model, "the id GET /v1/models reports");
+  const lPin = input("text", cur.local.tls_pin_sha256, "64 hex digits, or empty");
+  const lDigest = input("text", cur.local.model_sha256, "64 hex digits, or empty");
+  const lKey = keyField("Local server key", !!stored["local"], ["The key llama-server was started with (", h("code", null, "--api-key"), "); docs/LLM-VETTING.md §9 shows how to serve the model."]);
+
+  const proxy = input("text", cur.egress_proxy, "http://proxy.example:3128, or empty for direct");
+  const days = input("text", String(cur.retention_days), "365");
+  days.inputMode = "numeric";
+
+  const section = (title: string, on: { row: HTMLElement; el: HTMLInputElement }, ...body: Child[]) => {
+    const inner = h("div", { class: "vet-setup-body" }, body);
+    const sync = () => (inner.hidden = !on.el.checked);
+    on.el.addEventListener("change", sync);
+    sync();
+    return h("fieldset", { class: "vet-setup-vetter" }, h("legend", null, title), on.row, inner);
+  };
+
+  const keys = [aKey.el, oKey.el, lKey.el];
+  const collect = (): Collected => {
+    const p: VettingParams = {
+      anthropic: { enabled: aOn.el.checked, model: aModel.value.trim(), effort: aEffort.value, price: aOn.el.checked || aModel.value.trim() ? aPrice.read("Anthropic") : { input: "", output: "", cache_read: "", cache_write: "" } },
+      openai: {
+        enabled: oOn.el.checked,
+        auth: oKeyAuth.checked ? "key" : "chatgpt",
+        model: oModel.value.trim(),
+        effort: oEffort.value,
+        price: oKeyAuth.checked && (oOn.el.checked || oModel.value.trim()) ? oPrice.read("OpenAI") : { input: "", output: "", cache_read: "", cache_write: "" },
+      },
+      local: {
+        enabled: lOn.el.checked,
+        base_url: lURL.value.trim(),
+        model: lModel.value.trim(),
+        tls_pin_sha256: lPin.value.trim().toLowerCase().replace(/^sha256:/, "").replace(/:/g, ""),
+        model_sha256: lDigest.value.trim().toLowerCase(),
+      },
+      egress_proxy: proxy.value.trim(),
+      retention_days: Number(days.value.trim()),
+      anthropic_key: false,
+      openai_key: false,
+      local_key: false,
+    };
+    if (String(p.retention_days) !== days.value.trim()) throw new Invalid("Keep the votes a whole number of days, 1 to 3650.");
+    // Keys only for vetters that are on and use one; a key typed for another is not sent.
+    const typed: Record<string, string> = {};
+    if (p.anthropic.enabled) typed["anthropic"] = aKey.el.value;
+    if (p.openai.enabled && p.openai.auth === "key") typed["openai"] = oKey.el.value;
+    if (p.local.enabled) typed["local"] = lKey.el.value;
+    const secrets = keySecrets(typed);
+    p.anthropic_key = "anthropic_key" in secrets;
+    p.openai_key = "openai_key" in secrets;
+    p.local_key = "local_key" in secrets;
+    const problem = vettingProblem(p, stored, { anthropic: p.anthropic_key, openai: p.openai_key, local: p.local_key });
+    if (problem) throw new Invalid(problem);
+    return {
+      params: p as unknown as Record<string, unknown>,
+      secrets: Object.keys(secrets).length ? secrets : undefined,
+      summary: setupSummary(p, info),
+      onPrepared: () => keys.forEach((k) => (k.value = "")),
+    };
+  };
+
+  const form: Child[] = [
+    section("Anthropic", aOn, field("Model", aModel), field("Effort", aEffort), aPrice.row, aKey.row),
+    section(
+      "OpenAI",
+      oOn,
+      h(
+        "div",
+        { class: "field", role: "radiogroup", "aria-label": "How OpenAI is paid" },
+        h("label", { class: "setup-check", for: oPlan.id }, oPlan, h("span", null, "My ChatGPT plan (Sign in with ChatGPT)")),
+        h("label", { class: "setup-check", for: oKeyAuth.id }, oKeyAuth, h("span", null, "An API key (billed per call)")),
+      ),
+      field("Model", oModel),
+      field("Reasoning effort", oEffort),
+      planPart,
+      keyPart,
+    ),
+    section("Local model", lOn, field("Address", lURL), field("Model ID", lModel), field("Certificate pin (SHA-256)", lPin, "Then only that certificate is accepted (llama-server's is usually self-signed)."), field("Model file digest (SHA-256)", lDigest, "Logged with every call, so that the data says which model answered."), lKey.row),
+    h(
+      "details",
+      { class: "setup-more", "data-keep": "vet-more" },
+      h("summary", null, "More: egress proxy, how long votes are kept"),
+      field("Egress proxy for the cloud providers", proxy, "Set it if the bastion reaches the internet only through a proxy."),
+      field("Keep votes (days)", days, "For requests whose organisation setting is not known yet; each organisation's own setting applies otherwise."),
+    ),
+    info?.problem ? h("p", { class: "warn" }, vt(info.problem)) : null,
+    run(label, collect),
+  ];
+  return form;
+}
+
+function setupSummary(p: VettingParams, info: VettingInfo | null | undefined): Child[] {
+  const lines: Child[] = [];
+  const keyNote = (now: boolean) => (now ? "a new key, sealed to the bastion's runner" : "the key stored on the bastion");
+  if (p.anthropic.enabled) lines.push(h("p", null, "Anthropic: model ", h("bdi", { class: "val" }, vt(p.anthropic.model)), `, effort ${p.anthropic.effort || "default"}, ${keyNote(p.anthropic_key)}.`));
+  if (p.openai.enabled)
+    lines.push(
+      h(
+        "p",
+        null,
+        "OpenAI: model ",
+        h("bdi", { class: "val" }, vt(p.openai.model)),
+        `, effort ${p.openai.effort || "default"}, `,
+        p.openai.auth === "chatgpt" ? "on your ChatGPT plan (sign in afterwards on this page)." : `${keyNote(p.openai_key)}.`,
+      ),
+    );
+  if (p.local.enabled) lines.push(h("p", null, "Local: ", h("bdi", { class: "val" }, vt(p.local.model)), " at ", h("bdi", { class: "val" }, vt(p.local.base_url)), p.local.tls_pin_sha256 ? ", certificate pinned" : "", `, ${keyNote(p.local_key)}.`));
+  const off = [p.anthropic.enabled ? null : "Anthropic", p.openai.enabled ? null : "OpenAI", p.local.enabled ? null : "local"].filter(Boolean);
+  if (off.length) lines.push(h("p", { class: "muted" }, `Not asked: ${off.join(", ")}.`));
+  return [
+    h("p", { class: "headline pos" }, info?.installed ? "Change the LLM vetting setup on the bastion." : "Install LLM vetting on the bastion."),
+    lines,
+    h("p", { class: "warn" }, "Request metadata of every organisation in shadow mode is then sent to the vetters it allows. The votes are only recorded; they never decide a request and are not shown on approval cards."),
+  ];
+}
+
+function removeForm(label: string, run: (label: string, collect: () => Collected) => HTMLElement): Child[] {
+  const keep = tick("Keep the recorded votes (and the aqmas-vet account)", true);
+  return [
+    keep.row,
+    run(label, () => ({
+      params: { keep_data: keep.el.checked },
+      summary: [
+        h("p", { class: "headline neg" }, "Remove LLM vetting from the bastion."),
+        h("p", null, "The broker stops sending anything; the service, its configuration and the API keys are deleted, and a ChatGPT sign-in is revoked."),
+        h("p", { class: keep.el.checked ? "" : "warn" }, keep.el.checked ? "The votes recorded so far stay in /var/lib/aqmas-vet." : "The votes recorded so far are deleted for good."),
+      ],
+    })),
+  ];
+}
+
+/** The two vetting tasks as cards (the Setup page's machinery: Run… → check → passkey). */
+export class VettingSetupPanel {
+  readonly el = h("div", { class: "setup vet-setup-tasks", "data-vet": "setup-tasks" });
+  private page: SetupPage;
+
+  constructor(api: Api, auth: Authenticator, hooks: { signedOut(): void; changed?(): void; pollMs?: number; idleMs?: number }) {
+    this.page = new SetupPage(this.el, api, auth, {
+      openMigration: () => {},
+      openUpdate: () => {},
+      signedOut: () => hooks.signedOut(),
+      changed: () => hooks.changed?.(),
+      pollMs: hooks.pollMs,
+      idleMs: hooks.idleMs ?? 15_000,
+      groups: ["vetting"],
+      formKey: (t, v) => (t.id === "vetting-setup" ? [v.vetting, v.secrets_key] : null),
+      form: (t: SetupTask, v: SetupView, can: boolean, label: string, run) => {
+        if (!can) return [];
+        if (t.id === "vetting-setup") {
+          const f = setupForm(v, label, run);
+          return t.state === "done" ? [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Change the setup"), f)] : f;
+        }
+        if (t.id === "vetting-remove") return [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Remove…"), removeForm("Remove…", run))];
+        return undefined;
+      },
+    });
+  }
+
+  start(): void {
+    this.page.start();
+  }
+  stop(): void {
+    this.page.stop();
+  }
+  refresh(): void {
+    void this.page.refresh();
+  }
+}
+
+// ---- the ChatGPT sign-in ----
+
+export interface SignHooks {
+  /** The page's Prepare → check → Confirm with passkey panel. `back` returns from a cancel or
+   * a failure, `after` follows a success, `done` words the result. */
+  sign(box: HTMLElement, a: VettingAction, back: () => void, done: (v: VettingView) => string, after: () => void): void;
+  /** true when the error was handled (signed out). */
+  failed(e: unknown): boolean;
+}
+
+/** The result of a sign-in or sign-out, in words. */
+export function signInWords(v: VettingView, signingIn: boolean): string {
+  const r = v.sign_in;
+  if (!r) return signingIn ? "Signed in." : "Signed out.";
+  if (!signingIn) return r.revoked ? "Signed out: the sign-in was revoked at OpenAI." : r.note ? `Signed out. ${r.note}` : "Signed out.";
+  const parts = [`Signed in to ChatGPT${r.account ? ` as ${r.account}` : ""}.`];
+  parts.push(r.test_ok ? r.test || "The test call worked." : `But the test call failed: ${r.test || "no answer"}. The plan may not accept the vetter's request; the OpenAI votes will show the errors.`);
+  if (r.note) parts.push(r.note);
+  return parts.join(" ");
+}
+
+/** Settings → Shadow votes: the OpenAI vetter's ChatGPT sign-in. Built once; a status refresh
+ * only changes the state line, never a sign-in the owner is in the middle of. */
+export class ChatGPTPanel {
+  readonly el = h("section", { class: "card vet-section vet-chatgpt", "data-vet": "chatgpt", "aria-labelledby": "vet-chatgpt-h" });
+  private state = h("p", { class: "vet-chatgpt-state", "data-vet": "chatgpt-state" });
+  private box = h("div", { class: "vet-chatgpt-flow" });
+  private busy = false;
+  private hl: Health | null = null;
+
+  constructor(
+    private api: Api,
+    private hooks: SignHooks,
+  ) {
+    this.el.hidden = true;
+    replace(this.el, h("h3", { id: "vet-chatgpt-h" }, "OpenAI on your ChatGPT plan"), this.state, this.box);
+    this.idle();
+  }
+
+  /** The vetting health changed. */
+  update(hl: Health | null): void {
+    this.hl = hl;
+    this.el.hidden = !hl?.chatgpt;
+    const si = hl?.chatgpt;
+    this.state.className = `vet-chatgpt-state ${si?.signed_in ? "pos" : "warn"}`;
+    this.state.textContent = !si ? "" : si.signed_in ? `Signed in${si.account ? ` as ${si.account}` : ""}.${si.error ? ` Renewal problem: ${si.error}` : ""}` : `Not signed in${si.error && si.error !== "not signed in" ? `: ${si.error}` : ""}. The OpenAI vetter is not called until you sign in.`;
+    if (!this.busy) this.idle();
+  }
+
+  private idle(): void {
+    this.busy = false;
+    const signedIn = !!this.hl?.chatgpt?.signed_in;
+    const start = h("button", { type: "button", class: `btn ${signedIn ? "" : "approve"}`, "data-vet-action": "chatgpt-start" }, signedIn ? "Sign in again…" : "Sign in with ChatGPT…");
+    start.addEventListener("click", () => void this.begin());
+    const out = h("button", { type: "button", class: "btn deny", "data-vet-action": "chatgpt-signout" }, "Sign out…");
+    out.addEventListener("click", () => {
+      this.busy = true;
+      this.hooks.sign(this.box, signOutAction(), () => this.idle(), (v) => signInWords(v, false), () => this.idle());
+    });
+    replace(this.box, h("div", { class: "actions" }, start, signedIn ? out : null));
+  }
+
+  private async begin(): Promise<void> {
+    this.busy = true;
+    replace(this.box, h("p", { class: "spinner", role: "status" }, "Starting the sign-in…"));
+    let st: ChatGPTStart;
+    try {
+      st = await startChatGPT(this.api);
+    } catch (e) {
+      if (this.hooks.failed(e)) return;
+      const back = h("button", { type: "button", class: "btn" }, "Back");
+      back.addEventListener("click", () => this.idle());
+      replace(this.box, h("p", { class: "error", role: "alert" }, vt(e instanceof ApiError ? e.message : explainError(e))), h("div", { class: "actions" }, back));
+      return;
+    }
+    this.paste(st, "");
+  }
+
+  /** Step 1 opens the address; step 2 takes the address the browser landed on. */
+  private paste(st: ChatGPTStart, message: string, value = ""): void {
+    const until = Date.parse(st.expires_at);
+    const open = link(st.authorize_url, "Open the ChatGPT sign-in");
+    open.className = "btn approve";
+    open.dataset["vet"] = "chatgpt-open";
+    const pasted = h("input", { type: "text", class: "text", id: `vet-s${++seq}`, autocomplete: "off", spellcheck: "false", placeholder: "http://127.0.0.1:…/auth/callback?code=…&state=…", "data-vet": "chatgpt-callback" });
+    pasted.value = value;
+    const err = h("p", { class: "error", role: "alert" }, message);
+    const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
+    cancel.addEventListener("click", () => this.idle());
+    const finish = h("button", { type: "button", class: "btn approve", "data-vet-action": "chatgpt-finish" }, "Finish sign-in…");
+    finish.addEventListener("click", async () => {
+      const problem = callbackProblem(pasted.value);
+      if (problem) {
+        err.textContent = problem;
+        return;
+      }
+      if (Number.isFinite(until) && Date.now() > until) {
+        err.textContent = "This sign-in has expired (15 minutes). Start again.";
+        return;
+      }
+      let a: VettingAction;
+      try {
+        a = await signInAction(st.attempt, pasted.value);
+      } catch (e) {
+        err.textContent = vt(explainError(e));
+        return;
+      }
+      // Back from a refusal returns to the paste step: an address that was not this sign-in's
+      // leaves the attempt open.
+      this.hooks.sign(this.box, a, () => this.paste(st, "", pasted.value), (v) => signInWords(v, true), () => this.idle());
+    });
+    replace(
+      this.box,
+      h(
+        "ol",
+        { class: "vet-steps" },
+        h("li", null, "Open the sign-in in a browser that is signed in to the ChatGPT account whose plan should pay for the votes, and allow access, including token sharing. ", open),
+        h(
+          "li",
+          null,
+          "The browser is then sent to an http://127.0.0.1:… address that does not load. Copy that whole address from the address bar and paste it here:",
+          h("div", { class: "field" }, h("label", { for: pasted.id }, "Address the browser landed on"), pasted),
+        ),
+        h("li", null, "Finish: your passkey approves adding OpenAI as a destination; the vetting service checks the sign-in, stores it on the bastion and makes one test call."),
+      ),
+      Number.isFinite(until) ? h("p", { class: "muted" }, "This sign-in expires in ", h("time", { "data-vet-until": String(until) }, countdown(until)), ".") : null,
+      err,
+      h("div", { class: "actions" }, cancel, finish),
+    );
+  }
 }

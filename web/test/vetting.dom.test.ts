@@ -1,19 +1,22 @@
-// Settings → Shadow votes in happy-dom against a fake broker: not installed, the status, a case
-// with a hostile note and unknown concern (text only, folded away), narrow vs. signed saves, and
-// the stop switch.
+// Settings → Shadow votes in happy-dom against a fake broker: not installed (the setup form and
+// its sealed keys), the status, a case with a hostile note and unknown concern (text only,
+// folded away), narrow vs. signed saves, the stop switch, and the ChatGPT sign-in.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import { createECDH, createHash } from "node:crypto";
 import type { Api } from "../src/api";
 import { encode } from "../src/b64url";
+import { secretsInfo, type SetupView } from "../src/setup";
 import type { Case, CaseSummary, VettingView } from "../src/vetting";
 import { NOTE_LABEL, VOTES_WITHHELD, VettingPage, renderCase } from "../src/vettingPage";
 import { canonicalJSON } from "../mock/server";
+import { openPacket } from "../mock/setup";
 import { fakeAuth } from "./helpers";
 
 const win = new Window({ url: "http://localhost/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
-const GLOBALS = ["window", "document", "HTMLElement", "Node"];
+const GLOBALS = ["window", "document", "HTMLElement", "Node", "location"];
 
 async function until(cond: () => boolean, ms = 3000): Promise<void> {
   const t0 = Date.now();
@@ -65,9 +68,44 @@ const oneCase: Case = {
   ],
 };
 
-function broker(initial: VettingView) {
+// The bastion's maintenance runner key that pasted secrets are sealed to.
+const runnerKey = (() => {
+  const e = createECDH("prime256v1");
+  e.generateKeys();
+  const priv = Buffer.alloc(32);
+  e.getPrivateKey().copy(priv, 32 - e.getPrivateKey().length);
+  return { priv, pub: Buffer.from(e.getPublicKey()).toString("base64url") };
+})();
+
+function setupView(over: Partial<SetupView> = {}): SetupView {
+  return {
+    mode: "serve",
+    runner_installed: true,
+    secrets_key: runnerKey.pub,
+    passkeys: [],
+    tasks: [
+      { id: "vetting-setup", title: "Set up LLM vetting", summary: "Installs the shadow vetting service.", steps: ["Check"], reversible: "Yes.", state: "available", group: "vetting", rerunnable: true },
+      { id: "vetting-remove", title: "Remove LLM vetting", summary: "Removes it.", steps: ["Remove"], reversible: "Set it up again.", state: "blocked", blocked_by: "LLM vetting is not installed.", group: "vetting" },
+      { id: "reboot", title: "Reboot the bastion", summary: "Restarts it.", steps: ["Reboot"], reversible: "No.", state: "available", group: "routine" },
+    ],
+    update_sources: null,
+    vetting: null,
+    ...over,
+  };
+}
+
+const ATTEMPT = "AbCdEfGhIjKlMnOpQrStUvWx";
+
+async function challengeFor(c: Record<string, unknown>) {
+  const canonical = canonicalJSON({ ...c, nonce: encode(new Uint8Array(32).fill(1)), issued_at: "2026-11-30T10:00:00Z", v: 1 });
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
+  return { challenge_id: "ch", canonical, public_key: { publicKey: { challenge: encode(digest), timeout: 60000, rpId: "localhost", userVerification: "required" } } };
+}
+
+function broker(initial: VettingView, setup: () => SetupView = setupView) {
   let current = initial;
   const log: { method: string; path: string; body?: unknown }[] = [];
+  let lastSetupParams = "";
   const api = {
     async vettingGet(path: string) {
       log.push({ method: "GET", path });
@@ -82,18 +120,39 @@ function broker(initial: VettingView) {
       log.push({ method: "POST", path, body });
       if (path === "/off") return (current = { ...current, enabled: false });
       if (path === "/narrow") return current;
+      if (path === "/chatgpt/start") return { attempt: ATTEMPT, authorize_url: "https://auth.openai.com/api/accounts/authorize?client_id=x", expires_at: new Date(Date.now() + 15 * 60_000).toISOString() };
       if (path === "/challenge") {
         const b = body as { action: string; id: string; params: Record<string, unknown> };
-        const c = { v: 1, action: b.action, object: "vetting", id: b.id, params: canonicalJSON(b.params), nonce: encode(new Uint8Array(32).fill(1)), issued_at: "2026-11-30T10:00:00Z" };
-        const canonical = canonicalJSON(c);
-        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
-        return { challenge_id: "ch", canonical, public_key: { publicKey: { challenge: encode(digest), timeout: 60000 } } };
+        return challengeFor({ action: b.action, object: "vetting", id: b.id, params: canonicalJSON(b.params) });
       }
-      if (path === "/decide") return current;
+      if (path === "/decide") {
+        const b = body as { callback?: string };
+        if (b.callback) {
+          current = { ...current, health: { ...current.health!, chatgpt: { signed_in: true, account: "owner@example.com" }, unavailable: {} } };
+          return { ...current, sign_in: { signed_in: true, account: "owner@example.com", test: "Test call: ok (model gpt-test, risk low).", test_ok: true, revoked: false } };
+        }
+        return current;
+      }
       throw new Error("unexpected " + path);
     },
+    async setupGet(path: string) {
+      log.push({ method: "GET", path: "setup" + path });
+      return setup();
+    },
+    async setupPost(path: string, body: unknown) {
+      log.push({ method: "POST", path: "setup" + path, body });
+      const m = /^\/([a-z-]+)\/(challenge|run)$/.exec(path);
+      if (!m) throw new Error("unexpected " + path);
+      if (m[2] === "challenge") {
+        const b = body as { params: Record<string, unknown>; secrets_sha256: string };
+        const { canonicalParams } = await import("../src/setup");
+        lastSetupParams = canonicalParams(m[1]!, b.params);
+        return challengeFor({ action: "run", object: "setup", id: m[1], params: lastSetupParams, secrets_sha256: b.secrets_sha256 });
+      }
+      return { ok: true };
+    },
   } as unknown as Api;
-  return { api, log };
+  return { api, log, setupParams: () => lastSetupParams };
 }
 
 describe("Shadow votes page", () => {
@@ -108,15 +167,23 @@ describe("Shadow votes page", () => {
   afterAll(() => {
     for (const k of GLOBALS) G[k] = saved[k];
   });
-  const mount = (v: VettingView) => {
+  const mount = (v: VettingView, setup?: () => SetupView) => {
     const root = doc.createElement("div");
     doc.body.append(root);
-    const b = broker(v);
-    const page = new VettingPage(root, b.api, fakeAuth(), { signedOut: () => {} });
+    const b = broker(v, setup);
+    const page = new VettingPage(root, b.api, fakeAuth(), { signedOut: () => {}, setupIdleMs: 60_000 });
     page.start();
     return { root, page, ...b };
   };
   const button = (el: ParentNode, sel: string) => el.querySelector<HTMLButtonElement>(`button[data-vet-action="${sel}"]`)!;
+  const labelled = (el: ParentNode, label: string): HTMLInputElement => {
+    const l = [...el.querySelectorAll("label")].find((x) => x.textContent === label);
+    if (!l) throw new Error("no field " + label);
+    return doc.getElementById(l.getAttribute("for")!) as unknown as HTMLInputElement;
+  };
+  const type = (el: HTMLInputElement, value: string) => {
+    el.value = value;
+  };
 
   test("an undecided case: its votes are withheld, with the reason", () => {
     const el = renderCase("ssh:created:01P", { input: oneCase.input, labels: [], calls: [] }, view());
@@ -124,45 +191,168 @@ describe("Shadow votes page", () => {
     expect(el.querySelector(".vet-call")).toBeNull();
   });
 
-  test("not installed: one explanation and nothing else", async () => {
-    const { root, page, log } = mount({ ...view(), configured: false, health: null, scopes: [] });
-    await until(() => !!root.querySelector('[data-vet="not-configured"]'));
-    expect(root.textContent).toContain("Vetting is not installed: [vetting] socket is not set");
+  test("not installed: the setup form, keys sealed to the runner, no terminal step", async () => {
+    const { root, page, log, setupParams } = mount({ ...view(), configured: false, health: null, scopes: [] });
+    await until(() => !!root.querySelector('[data-vet="not-configured"]') && !!root.querySelector('[data-task="vetting-setup"] .setup-go'));
+    expect(root.textContent).toContain("LLM vetting is not installed on this broker yet");
     expect(root.querySelector("section")).toBeNull();
-    expect(log.map((x) => x.path)).toEqual([""]);
-    // The setup steps are there, open: install first, then the credentials.
-    const guide = root.querySelector<HTMLDetailsElement>('[data-vet="setup"]')!;
-    expect(guide.hasAttribute("open")).toBe(true);
-    expect(guide.textContent).toContain("First install the vetting service");
-    expect(guide.textContent).toContain("/etc/aqmas-vet/anthropic.key");
-    expect(guide.textContent).toContain("sudo -u aqmas-vet aqmasd vet chatgpt-login");
+    expect(root.querySelector('[data-task="reboot"]')).toBeNull(); // only the vetting tasks
+    expect(root.querySelector('[data-vet="by-hand"]')!.textContent).toContain("docs/LLM-VETTING.md");
+    expect(log.filter((x) => !x.path.startsWith("setup")).map((x) => x.path)).toEqual([""]);
+    const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
+    const [anthropic, openai, local] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
+    // Where to create each key is said next to its field.
+    expect(anthropic!.textContent).toContain("console.anthropic.com");
+    expect(openai!.textContent).toContain("platform.openai.com");
+    type(labelled(anthropic!, "Model"), "claude-test-1");
+    type(labelled(anthropic!, "Input price"), "3");
+    type(labelled(anthropic!, "Output price"), "15.0");
+    type(labelled(anthropic!, "Cached input price"), "0.30");
+    type(labelled(anthropic!, "Anthropic API key"), "sk-ant-api03-TESTKEY_0123456789");
+    type(labelled(openai!, "Model"), "gpt-test-1");
+    expect(local!.querySelector<HTMLElement>(".vet-setup-body")!.hidden).toBe(true);
+    // A missing price is caught before anything is sent.
+    type(labelled(anthropic!, "Output price"), "");
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    expect(card.querySelector(".setup-run .error")!.textContent).toContain("input and output price");
+    type(labelled(anthropic!, "Output price"), "15.0");
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    await until(() => !!card.querySelector("button.confirm"));
+    expect(setupParams()).toBe(
+      `{"anthropic":{"enabled":true,"model":"claude-test-1","effort":"low","price":{"input":"3","output":"15","cache_read":"0.3","cache_write":""}},` +
+        `"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-test-1","effort":"low","price":{"input":"","output":"","cache_read":"","cache_write":""}},` +
+        `"local":{"enabled":false,"base_url":"","model":"","tls_pin_sha256":"","model_sha256":""},"egress_proxy":"","retention_days":365,"anthropic_key":true,"openai_key":false,"local_key":false}`,
+    );
+    expect(card.textContent).toContain("Install LLM vetting on the bastion.");
+    expect(labelled(anthropic!, "Anthropic API key").value).toBe(""); // dropped once sealed
+    card.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => log.some((x) => x.path === "setup/vetting-setup/run"));
+    // The key reached the broker only sealed: in the run's packet, which the runner opens.
+    expect(JSON.stringify(log)).not.toContain("TESTKEY");
+    const run = log.find((x) => x.path === "setup/vetting-setup/run")!.body as { secrets: string };
+    const challenge = log.find((x) => x.path === "setup/vetting-setup/challenge")!.body as { secrets_sha256: string };
+    expect(createHash("sha256").update(Buffer.from(run.secrets, "base64url")).digest("hex")).toBe(challenge.secrets_sha256);
+    const opened = new TextDecoder().decode(await openPacket(runnerKey, secretsInfo("vetting-setup"), run.secrets));
+    expect(JSON.parse(opened)).toEqual({ anthropic_key: "sk-ant-api03-TESTKEY_0123456789" });
     page.stop();
   });
 
-  test("credentials: a key, the ChatGPT plan, a missing one opens the setup steps", async () => {
+  test("the form starts from what is installed and says which keys are stored", async () => {
+    const installed = setupView({
+      tasks: [
+        { id: "vetting-setup", title: "Set up LLM vetting", summary: "s", steps: [], reversible: "r", state: "done", group: "vetting", rerunnable: true },
+        { id: "vetting-remove", title: "Remove LLM vetting", summary: "s", steps: [], reversible: "r", state: "available", group: "vetting", rerunnable: true },
+      ],
+      vetting: {
+        installed: true,
+        keys: { anthropic: true, openai: false, local: false },
+        variant: "aqmas-vet-group",
+        params: {
+          anthropic: { enabled: true, model: "claude-x", effort: "medium", price: { input: "2", output: "10", cache_read: "", cache_write: "" } },
+          openai: { enabled: true, auth: "key", model: "gpt-x", effort: "", price: { input: "8", output: "40", cache_read: "0.4", cache_write: "" } },
+          local: { enabled: false, base_url: "", model: "", tls_pin_sha256: "", model_sha256: "" },
+          egress_proxy: "",
+          retention_days: 90,
+          anthropic_key: false,
+          openai_key: false,
+          local_key: false,
+        },
+      },
+    });
+    const { root, page, setupParams } = mount(view(), () => installed);
+    await until(() => !!root.querySelector('[data-task="vetting-setup"] fieldset'));
+    const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
+    const [anthropic, openai] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
+    expect(labelled(anthropic!, "Model").value).toBe("claude-x");
+    expect(labelled(anthropic!, "Anthropic API key (stored)").placeholder).toContain("leave empty to keep it");
+    expect(labelled(openai!, "OpenAI API key").placeholder).toBe("paste the key");
+    expect(openai!.querySelector<HTMLElement>(".vet-openai-key")!.hidden).toBe(false);
+    // OpenAI on an API key needs one: none is stored.
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    expect(card.querySelector(".setup-run .error")!.textContent).toContain("Paste the OpenAI key");
+    // Switching to the plan needs none.
+    const plan = openai!.querySelector<HTMLInputElement>('input[type="radio"][value="chatgpt"]')!;
+    plan.checked = true;
+    plan.dispatchEvent(new win.Event("change") as unknown as Event);
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    await until(() => !!card.querySelector("button.confirm"));
+    expect(setupParams()).toContain(`"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-x","effort":"","price":{"input":"","output":"","cache_read":"","cache_write":""}}`);
+    expect(setupParams()).toContain(`"retention_days":90,"anthropic_key":false,"openai_key":false,"local_key":false}`);
+    page.stop();
+  });
+
+  test("credentials: a key, the ChatGPT plan, a missing one opens the setup, a switched-off one does not", async () => {
     const base = view();
-    const ok = view({ health: { ...base.health!, auth: { anthropic: "key", openai: "chatgpt" }, chatgpt: { signed_in: true, expires_at: "2026-11-30T11:00:00Z" } } });
+    const ok = view({ health: { ...base.health!, auth: { anthropic: "key", openai: "chatgpt" }, chatgpt: { signed_in: true, account: "owner@example.com", expires_at: "2026-11-30T11:00:00Z" } } });
     const { root, page } = mount(ok);
     await until(() => !!root.querySelector('[data-vet-credential="openai"]'));
     const cell = (n: string) => root.querySelector(`[data-vet-credential="${n}"]`)!.textContent;
     expect(cell("anthropic")).toBe("API key");
-    expect(cell("openai")).toBe("ChatGPT plan, signed in");
+    expect(cell("openai")).toBe("ChatGPT plan, signed in as owner@example.com");
     expect(root.textContent).toContain("ChatGPT plan (its usage limits, no API spend)");
-    const guide = root.querySelector<HTMLDetailsElement>('[data-vet="setup"]')!;
-    expect(guide.hasAttribute("open")).toBe(false);
+    expect(root.querySelector<HTMLDetailsElement>('[data-vet="setup"]')!.hasAttribute("open")).toBe(false);
     page.stop();
 
-    const missing = view({
-      health: { ...base.health!, auth: { openai: "chatgpt" }, unavailable: { anthropic: HOSTILE }, chatgpt: { signed_in: false, error: "not signed in" } },
-    });
+    // The Anthropic vetter is configured but its key is missing (so it is not running).
+    const { anthropic: _a, ...models } = base.health!.models!;
+    const missing = view({ health: { ...base.health!, models, auth: { openai: "chatgpt" }, unavailable: { anthropic: HOSTILE }, chatgpt: { signed_in: true } } });
     const m = mount(missing);
     await until(() => !!m.root.querySelector('[data-vet-credential="anthropic"]'));
     const c = m.root.querySelector('[data-vet-credential="anthropic"]')!;
     expect(c.textContent).toBe("not called: " + HOSTILE);
     expect(c.querySelector("img")).toBeNull();
-    expect(m.root.querySelector('[data-vet-credential="openai"]')!.textContent).toBe("ChatGPT plan: not signed in");
     expect(m.root.querySelector('[data-vet="setup"]')!.hasAttribute("open")).toBe(true);
     m.page.stop();
+
+    // Switched off on purpose: nothing to set up.
+    const off = view({ health: { ...base.health!, models: { openai: "gpt-test" }, auth: { openai: "key" }, disabled: ["anthropic", "local"] } });
+    const o = mount(off);
+    await until(() => !!o.root.querySelector('[data-vet-credential="anthropic"]'));
+    expect(o.root.querySelector('[data-vet-credential="anthropic"]')!.textContent).toBe("switched off in the setup");
+    expect(o.root.querySelector('[data-vet="setup"]')!.hasAttribute("open")).toBe(false);
+    expect(o.root.querySelector<HTMLElement>('[data-vet="chatgpt"]')!.hidden).toBe(true);
+    o.page.stop();
+  });
+
+  test("ChatGPT sign-in from the page: open, paste, passkey", async () => {
+    const base = view();
+    const v = view({ health: { ...base.health!, auth: { openai: "chatgpt" }, unavailable: { openai: "not signed in to ChatGPT" }, chatgpt: { signed_in: false, error: "not signed in" } } });
+    const { root, page, log } = mount(v);
+    await until(() => !!root.querySelector('[data-vet="chatgpt-state"]')?.textContent);
+    const panel = root.querySelector<HTMLElement>('[data-vet="chatgpt"]')!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.textContent).toContain("Not signed in. The OpenAI vetter is not called until you sign in.");
+    // A missing sign-in has its own panel; the setup stays folded.
+    expect(root.querySelector('[data-vet="setup"]')!.hasAttribute("open")).toBe(false);
+    button(panel, "chatgpt-start").click();
+    await until(() => !!panel.querySelector('[data-vet="chatgpt-callback"]'));
+    expect(panel.querySelector<HTMLAnchorElement>('[data-vet="chatgpt-open"]')!.href).toBe("https://auth.openai.com/api/accounts/authorize?client_id=x");
+    expect(panel.querySelector<HTMLAnchorElement>('[data-vet="chatgpt-open"]')!.rel).toBe("noopener noreferrer");
+    const pasted = panel.querySelector<HTMLInputElement>('[data-vet="chatgpt-callback"]')!;
+    pasted.value = "https://example.com/?code=1&state=2";
+    button(panel, "chatgpt-finish").click();
+    await until(() => !!panel.querySelector(".error")?.textContent);
+    expect(panel.querySelector(".error")!.textContent).toContain("not the address the sign-in sends the browser to");
+    const cb = "http://127.0.0.1:41234/auth/callback?code=c0de&state=st4te&client_id=oaiapp_x";
+    pasted.value = `  ${cb}\n`;
+    button(panel, "chatgpt-finish").click();
+    await until(() => !!panel.querySelector("[data-vet-headline]"));
+    expect(panel.querySelector("[data-vet-headline]")!.textContent).toBe("Sign the OpenAI vetter in to your ChatGPT plan with the address you pasted.");
+    const ch = log.find((x) => x.path === "/challenge")!.body as { action: string; id: string; params: Record<string, string> };
+    expect(ch).toEqual({ action: "sign-in", id: "chatgpt", params: { attempt: ATTEMPT, callback_sha256: createHash("sha256").update(cb).digest("hex") } });
+    button(panel, "sign").click();
+    await until(() => log.some((x) => x.path === "/decide"));
+    expect((log.find((x) => x.path === "/decide")!.body as { callback: string }).callback).toBe(cb);
+    await until(() => root.querySelector('[data-vet="notice"]')!.textContent!.startsWith("Signed in"));
+    expect(root.querySelector('[data-vet="notice"]')!.textContent).toBe("Signed in to ChatGPT as owner@example.com. Test call: ok (model gpt-test, risk low).");
+    await until(() => panel.textContent!.includes("Signed in as owner@example.com."));
+    expect(button(panel, "chatgpt-signout")).not.toBeNull();
+    // Signing out is signed as well.
+    button(panel, "chatgpt-signout").click();
+    await until(() => !!panel.querySelector("[data-vet-headline]"));
+    expect(panel.querySelector("[data-vet-headline]")!.textContent).toBe("Sign the OpenAI vetter out of ChatGPT.");
+    expect(log.filter((x) => x.path === "/challenge").at(-1)!.body).toEqual({ action: "sign-out", id: "chatgpt", params: {} });
+    page.stop();
   });
 
   test("status, a case with a hostile note, and the stop switch", async () => {
@@ -192,7 +382,7 @@ describe("Shadow votes page", () => {
     button(root, "stop").click();
     button(root, "stop-yes").click();
     await until(() => root.querySelector("[data-vet-enabled]")?.getAttribute("data-vet-enabled") === "false");
-    expect(log.filter((x) => x.method === "POST").map((x) => x.path)).toEqual(["/off"]);
+    expect(log.filter((x) => x.method === "POST" && !x.path.startsWith("setup")).map((x) => x.path)).toEqual(["/off"]);
     expect(button(root, "on")).not.toBeNull();
     page.stop();
   });
