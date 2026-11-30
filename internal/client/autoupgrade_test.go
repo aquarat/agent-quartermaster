@@ -509,8 +509,12 @@ func TestTimerInvokerAsRoot(t *testing.T) {
 	uid, _ := strconv.Atoi(os.Getenv("SUDO_UID"))
 	gid, _ := strconv.Atoi(os.Getenv("SUDO_GID"))
 	base := t.TempDir()
-	if err := os.Chmod(base, 0o755); err != nil {
-		t.Fatal(err)
+	// t.TempDir's parent is root's 0700: the dropped user must be able to reach the directory,
+	// as they reach their own home in real use.
+	for _, d := range []string{filepath.Dir(base), base} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	dir := filepath.Join(base, "aqmas")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -530,6 +534,12 @@ func TestTimerInvokerAsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failure below must not leave the test running as the user (the cleanup needs root).
+	defer func() {
+		if os.Geteuid() != 0 {
+			_ = elevate()
+		}
+	}()
 	if os.Geteuid() != uid {
 		t.Fatalf("euid %d", os.Geteuid())
 	}
