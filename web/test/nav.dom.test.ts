@@ -106,10 +106,11 @@ describe("navigation", () => {
       ["#/hosts", "Hosts", ["hosts"]],
       ["#/activity", "Activity", ["recent"]],
       ["#/security", "Security", ["readiness", "passkeys", "buckets", "recovery"]],
-      ["#/settings", "Settings", ["setup", "bastion", "orgs"]],
+      ["#/settings", "Settings", ["setup", "bastion", "orgs", "vetting"]],
       ["#/help", "Help", ["help"]],
-      ["#/admin", "Settings", ["setup", "bastion", "orgs"]], // an old bookmark
+      ["#/admin", "Settings", ["setup", "bastion", "orgs", "vetting"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
+      ["#/vetting", "Settings", []], // and so is Shadow votes
       ["#/", "Approvals", ["signing", "env", "pending", "enroll", "grants", "standing"]],
     ];
     for (const [hash, tab, want] of pages) {

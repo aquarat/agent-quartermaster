@@ -66,6 +66,10 @@ export interface Api {
   /** Settings → Setup (docs/SETUP.md); `path` is relative to /api/ui/setup. */
   setupGet?<T>(path: string): Promise<T>;
   setupPost?<T>(path: string, body: unknown): Promise<T>;
+  /** Settings → Shadow votes (docs/API.md "LLM vetting"); `path` is relative to /api/ui/vetting
+   * and carries its own query string. */
+  vettingGet?<T>(path: string): Promise<T>;
+  vettingPost?<T>(path: string, body: unknown): Promise<T>;
   /** Settings → Bastion access (docs/BASTION-ACCESS.md §10). */
   bastion?(): Promise<import("./types").BastionView>;
   /** Drop a maintenance request an agent queued (unsigned: it only returns to "nothing queued"). */
@@ -147,6 +151,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     sealPost: (path,body) => call('POST',`/api/ui/seal/${path}`,body),
     setupGet: (path) => call('GET',`/api/ui/setup${path}`),
     setupPost: (path,body) => call('POST',`/api/ui/setup${path}`,body),
+    vettingGet: (path) => call('GET',`/api/ui/vetting${path}`),
+    vettingPost: (path,body) => call('POST',`/api/ui/vetting${path}`,body),
     bastion: () => call('GET','/api/ui/bastion'),
     dismissSetupRequest: (id) => call('POST',`/api/ui/setup-requests/${seg(id)}/dismiss`,{}),
     hosts: () => call('GET','/api/ui/hosts'),

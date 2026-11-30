@@ -21,6 +21,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
+	"github.com/aquarat/agent-quartermaster/internal/vet"
 	"github.com/aquarat/agent-quartermaster/internal/webui"
 	"golang.org/x/crypto/ssh"
 )
@@ -48,6 +49,7 @@ commands:
   revoke-host NAME      revoke an enrolled host's identity (client certificate) at once
   setup-facts           print the schema version and public passkey records (JSON) for the runner
   version               print the version
+  vet serve|replay|compare|export|purge   the shadow-vote vetting service, as its own user (docs/LLM-VETTING.md)
 
 as root (docs/SETUP.md):
   maint-init [--repin] [--repo URL [--github-api URL] [--second-api URL | --github-only]]
@@ -66,6 +68,9 @@ func main() {
 	syscall.Umask(0o077)
 	if len(os.Args) > 1 && os.Args[1] == "inspect" {
 		os.Exit(inspectCommand(os.Args[2:], os.Getenv("SSH_ORIGINAL_COMMAND"), os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "vet" {
+		os.Exit(vet.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "maint-run" || os.Args[1] == "maint-init") {
 		if err := maintenance(os.Args[1], os.Args[2:]); err != nil {
@@ -187,6 +192,7 @@ func run(cmd, cfgPath string, out io.Writer, args ...string) error {
 			return fmt.Errorf("disable process dumps: %w", err)
 		}
 		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		server.SetVetVersion(version) // named in every LLM vetting input
 		srv, err := server.New(server.Options{Config: cfg, ConfigPath: cfgPath, Logger: log, Maintenance: cmd == "organisations-cutover", SealSetup: cmd == "seal-import", BucketMigrate: cmd == "bucket-migrate"})
 		if err != nil {
 			return err

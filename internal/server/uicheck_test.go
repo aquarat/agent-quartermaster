@@ -62,8 +62,9 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 		"standing":   append(slices.Clone(common), "requesting_host", "kind", "target", "login_user", "ttl_seconds", "standing_hours"),
 		"grant":      append(slices.Clone(common), "requesting_host", "kind", "target", "login_user", "ttl_seconds", "standing_hours"),
 		"passkey":    append(slices.Clone(common), "nickname", "new_nickname"),
+		"vetting":    append(slices.Clone(common), "params"),
 	}
-	actions := map[string][]string{"request": {"approve", "deny"}, "enrollment": {"approve", "deny"}, "standing": {"revoke"}, "grant": {"revoke"}, "passkey": {"add", "rename", "remove"}}
+	actions := map[string][]string{"request": {"approve", "deny"}, "enrollment": {"approve", "deny"}, "standing": {"revoke"}, "grant": {"revoke"}, "passkey": {"add", "rename", "remove"}, "vetting": {"set", "cap", "purge"}}
 	cfAllowed := map[string][]string{
 		"request":  append(slices.Clone(common), "requesting_host", "kind", "scope", "scope_params", "mode", "ip_condition", "ttl_seconds", "standing_hours"),
 		"standing": append(slices.Clone(common), "requesting_host", "kind", "scope", "scope_params", "mode", "ttl_seconds", "standing_hours"),

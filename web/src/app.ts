@@ -52,6 +52,7 @@ import { chevronIcon, cloudIcon, eventIcon, navIcon, passkeyIcon, syncIcon } fro
 import type { AuditEntry, GrantSummary, PasskeyChange, PasskeyInfo, PendingCloudflare, PendingItem, RegisterResult, StandingApproval, UIState } from "./types";
 import { hostCard, type HostInfo } from './admin';
 import { SetupPage, setupSummary } from './setupPage';
+import { VettingPage } from './vettingPage';
 import type { SetupView } from './setup';
 import { helpPage, type HelpConfig } from './help';
 import { admissionButton, admissionProposal, admitOffer, policyForm, type Catalogue } from './catalogue';
@@ -136,6 +137,8 @@ export class App {
   private setupView?: SetupView | null;
   /** The Setup page polls and redraws by itself while it is open. */
   private setupPage?: SetupPage;
+  /** Settings → Shadow votes: loads and polls by itself while it is open. */
+  private vettingPage?: VettingPage;
   /** Settings → Bastion access: polls and redraws by itself while Admin is open. */
   private bastionPanel?: BastionPanel;
   private catalogue?: Catalogue|null;
@@ -384,6 +387,8 @@ export class App {
     this.tab.end();
     this.setupPage?.stop();
     this.setupPage = undefined;
+    this.vettingPage?.stop();
+    this.vettingPage = undefined;
     this.bastionPanel?.stop();
     this.bastionPanel = undefined;
     this.view = "signin";
@@ -503,6 +508,8 @@ export class App {
     this.loginStatus = this.signBtn = this.loginDetails = null;
     this.setupPage?.stop();
     this.setupPage = undefined;
+    this.vettingPage?.stop();
+    this.vettingPage = undefined;
     this.bastionPanel?.stop();
     this.bastionPanel = undefined;
     const filters = h(
@@ -542,6 +549,9 @@ export class App {
       case "setup":
         main = h("main",{class:'subpage'},h('p',{class:'crumb'},nav('‹ Settings','#/settings','Back to Settings')),h('h2',null,'Setup'),h('p',{class:'muted'},'Each step is one passkey approval. A small root program on this machine checks your signature itself and does the work.'),h('div',{id:'setup-root',class:'setup'}));
         break;
+      case "vetting":
+        main = h("main",{class:'subpage vet-page'},h('p',{class:'crumb'},nav('‹ Settings','#/settings','Back to Settings')),h('h2',null,'Shadow votes'),h('div',{id:'vetting-root',class:'vet'}));
+        break;
       default:
         main = h("main", { class: `subpage${this.page === "vault" ? " wide vault-page" : ""}` }, this.page === "vault" || this.page === "help" ? null : h("h2", { class: "page-title" }, def.title), def.sections.map(([id, title]) => section(id, title)));
     }
@@ -560,6 +570,10 @@ export class App {
         changed:()=>this.changed(),
       });
       this.setupPage.start();
+    }
+    if(this.page==='vetting'){
+      this.vettingPage=new VettingPage($('#vetting-root',this.root),this.api,this.auth,{signedOut:()=>this.signedOut('Your session ended. Sign in again.')});
+      this.vettingPage.start();
     }
     if((this.page==='settings'||this.page==='setup')&&this.api.bastion&&this.api.setupGet){
       this.bastionPanel=new BastionPanel(this.api,this.auth,{
@@ -650,11 +664,13 @@ export class App {
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
         this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm'),this.catalogue?.organisations.length??0);
+        this.section('vetting',!!this.api.vettingGet,()=>[h('article',{class:'card'},h('p',null,'What three LLM vetters say about each request, recorded for study only: the votes never decide anything and are never shown on approval cards.'),h('p',{class:'muted'},'Status, agreement with your decisions, cases, replays, and which organisations take part. Stopping all vetting needs no passkey.'),h('div',{class:'actions'},(()=>{const a=nav('Open Shadow votes','#/vetting','Shadow votes');a.className='btn';return a;})()))],false,false,0);
         break;
       case "help":
         if(this.help) this.section('help',this.help,()=>[helpPage(this.help!)]);
         break;
       case "setup":
+      case "vetting":
         break;
     }
     this.updateStatus();

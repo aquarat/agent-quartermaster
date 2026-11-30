@@ -271,6 +271,7 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 			s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s wants to %s %s [ref %s]", h.Name, what, b.Path, ref(id)), s.cfg.PublicBaseURL+"/")
 		}
 	}
+	s.vetAfter(ctx, "env-proposal", id)
 	return x.P, nil
 }
 

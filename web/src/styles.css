@@ -2990,3 +2990,217 @@ dialog.search-dialog::backdrop {
 .vault-deleted {
   gap: 12px;
 }
+
+/* ---- Settings → Shadow votes (LLM vetting, study only) ---- */
+
+.subpage.vet-page {
+  max-width: 72rem;
+}
+.vet-section {
+  min-width: 0;
+}
+.vet,
+.vet-body,
+.vet-block,
+.vet-out,
+.vet-run,
+.vet-scope,
+.vet-cap,
+.vet-purge,
+.vet-case,
+.vet-case-detail,
+.vet-calls,
+.vet-call,
+.vet-compare {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.vet p,
+.vet h3,
+.vet h4,
+.vet h5 {
+  margin: 0;
+}
+.vet h4 {
+  font-size: 1rem;
+  margin-top: 4px;
+}
+.vet h5 {
+  font-size: 0.9375rem;
+}
+.vet-out:empty,
+.vet-run:empty,
+.vet-case:empty,
+.vet-notice:empty {
+  display: none;
+}
+.vet-banner {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px;
+  font-weight: 600;
+}
+.vet-banner[hidden] {
+  display: none;
+}
+.vet-notice {
+  font-weight: 600;
+  color: var(--approve);
+}
+.vet-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 10px;
+}
+.vet .text,
+.vet select,
+.vet input[type="date"],
+.vet input[type="number"] {
+  font: 500 1rem/1.3 var(--font);
+  letter-spacing: normal;
+  padding: 8px 10px;
+  min-height: 44px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  width: 100%;
+  min-width: 0;
+}
+.vet-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.vet-fieldset,
+.vet-scope {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px;
+  margin: 0;
+  min-width: 0;
+}
+.vet-scope > legend {
+  font-weight: 700;
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+.vet-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.vet-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+}
+.vet-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 500;
+  min-height: 32px;
+}
+.vet-check input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 1px 0 0;
+}
+.vet-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.vet-table {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  min-width: 100%;
+}
+.vet-table caption {
+  text-align: left;
+  font-weight: 700;
+  padding-bottom: 6px;
+}
+.vet-table th,
+.vet-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.vet-table th {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vet-cases {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.vet-case-row {
+  appearance: none;
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  padding: 8px 10px;
+  min-height: 44px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.vet-votes {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.vet-case-detail {
+  border-top: 2px solid var(--line);
+  padding-top: 12px;
+}
+.vet-json {
+  max-height: 24rem;
+  overflow: auto;
+}
+.vet-call {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px;
+}
+.vet-concerns,
+.vet-labels,
+.vet-different {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+.vet-risk-low {
+  color: var(--risk-low);
+  font-weight: 700;
+}
+.vet-risk-medium {
+  color: var(--risk-medium);
+  font-weight: 700;
+}
+.vet-risk-high {
+  color: var(--risk-high);
+  font-weight: 700;
+}
+.vet-note > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.vet-note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-style: italic;
+  margin-top: 6px;
+}

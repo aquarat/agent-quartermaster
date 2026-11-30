@@ -207,6 +207,7 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 			s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s wants %d signature(s) with %s [ref %s]", h.Name, len(out.Items), b.Path, ref(out.ID)), s.cfg.PublicBaseURL+"/")
 		}
 	}
+	s.vetAfter(ctx, "sign", out.ID)
 	return out, nil
 }
 func (s *Server) signEnd(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {

@@ -13,7 +13,9 @@
 # source-address, key id and validity; reuse of a cached certificate without a new request;
 # `aqmas list` / `list --json` / `status` / `status ID`; Ctrl-C cancels a pending request
 # (exit 130, status cancelled); a denied request exits 3; GET /v1/ssh-ca agrees with
-# `aqmasd print-ssh-ca`; enrollment status needs the poll token; a revoked grant is not reused.
+# `aqmasd print-ssh-ca`; enrollment status needs the poll token; a revoked grant is not reused;
+# LLM vetting in shadow mode (vetting.sh): every request vetted by three fake vetters, labels,
+# export and a replay.
 set -Eeuo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -85,6 +87,9 @@ api = "http://127.0.0.1:$PG"
 [ttl]
 pending_expiry_seconds = 120
 
+[vetting]
+socket = "$T/vet/vet.sock"
+
 [[targets]]
 name     = "testhost"
 address  = "127.0.0.1"
@@ -93,9 +98,14 @@ users    = ["$ME"]
 host_key = "$(cut -d' ' -f1-2 "$T/sshd/hostkey.pub")"
 EOF
 
+# --- LLM vetting service (shadow votes) with fake providers, before the broker that feeds it ---
+source "$ROOT/test/interop/vetting.sh"
+vet_start
+
 # --- aqmasd ---
 "$AQMASD" -config "$T/config.toml" serve >"$T/aqmasd.log" 2>&1 &
 PIDS+=($!)
+BROKER_PID=$! # the vetting service and its fake providers started first: not PIDS[0]
 for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$PW/api/ui/session" >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS "http://127.0.0.1:$PW/api/ui/session" >/dev/null || { cat "$T/aqmasd.log"; fail "aqmasd did not start"; }
 curl -fsS "http://127.0.0.1:$PW/" | grep -q '<script' || fail "web UI index not served"
@@ -381,7 +391,7 @@ if(p.source_schema!==5 || p.organisation.slug!=="personal" || a.length!==1 || a[
 ok "personal dry run identified live enrollment, target and outstanding SSH certificate"
 
 source "$ROOT/test/interop/cutover.sh"
-personal_cutover "${PIDS[0]}"
+personal_cutover "$BROKER_PID"
 "$AQMAS" ssh testhost --fresh --why "post-cutover" -- echo ok </dev/null >"$T/scoped.out" 2>"$T/scoped.err" &
 RPID=$!; RID=$(owner wait ssh interop-host 20); owner approve "$RID" 300 >/dev/null 2>"$T/scoped-owner.err"
 wait "$RPID"; grep -qx ok "$T/scoped.out" && grep -q '"org_slug":"personal"' "$T/scoped-owner.err" || fail 'scoped SSH approval'
@@ -433,4 +443,5 @@ source "$ROOT/test/interop/sshkeys.sh"
 source "$ROOT/test/interop/proposals.sh"
 source "$ROOT/test/interop/envsets.sh"
 env_scenario
+vet_check
 echo "interop: ALL OK"

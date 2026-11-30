@@ -102,6 +102,7 @@ func (s *Server) handleSetupRequestCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.bcast.notify()
+	s.vetEnqueue("setup", req.ID) // shadow vote: after commit, never blocks
 	url := s.approveURL(req.ID)
 	s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s asks to run “%s” on the bastion", h.Name, spec.Title), url)
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})

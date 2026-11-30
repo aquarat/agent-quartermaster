@@ -444,6 +444,8 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_write", "grant:"+gid, clip(detail, 2000)); err != nil {
 		p.log.Error("cf proxy: audit", "error", err)
 	}
+	p.onWrite(WriteEvent{HostID: c.HostID, HostName: c.HostName, PeerAddress: c.PeerAddress, GrantID: gid, Scope: cd.res.Scope.Name,
+		Method: call.Method, Path: call.Path, Query: call.Query, Body: vetBody(raw), Status: resp.StatusCode})
 	quiet := route.JWTPassthrough || readOnlyD1
 	if ok2xx && (!quiet || len(applied) > 0) {
 		text := fmt.Sprintf("aqmas: %s %s %s", c.HostName, call.Method, objName)

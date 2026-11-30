@@ -1741,52 +1741,132 @@ when it failed or the runner refused it, 3 when the owner dismissed it, 4 when i
 
 # LLM vetting (shadow mode)
 
-**Proposed contract, not built.** Design, placement and the reasons: [LLM-VETTING.md](LLM-VETTING.md).
-Nothing here is on the agent API: hosts cannot see, start or influence vetting. Two new
-surfaces: the local socket between `aqmasd` and `aqmas-vet` on the bastion, and owner web
-routes for the Shadow tab and the vetting settings.
+Design and reasons: [LLM-VETTING.md](LLM-VETTING.md). Go types: `internal/vetapi` (the source
+of truth; this section describes them). Nothing here is on the agent API: hosts cannot see,
+start or influence vetting, and no decision reads a vote. Two surfaces: the local socket
+between the broker (`aqmasd serve`) and the vetting service (`aqmasd vet serve`), and owner
+web routes for the Shadow votes page.
 
-## Broker → vetting service socket
+## Broker configuration
 
-`/run/aqmas-vet/vet.sock` (Unix stream, 0660, group `aqmas`; created by `aqmas-vet`). HTTP/1.1
-over the socket, JSON bodies, no authentication beyond the socket's permissions. The broker is
-the only client. Every call has a 1 s deadline on the broker side; a failure is counted and
-dropped, never retried on the request's path.
+```toml
+[vetting]
+socket = "/run/aqmas-vet/vet.sock"   # unset or "": vetting is not installed; nothing is built or sent
+```
 
-| Call | Body → answer | Use |
-|---|---|---|
-| `POST /v1/inputs` | `{"input": <aqmas.vet.input/1>}` → `202 {"input_id"}`; `200` if that input ID is already held; `409 {"error":"disabled"}` when vetting is off for its scope | a new input |
-| `POST /v1/labels` | `{"object_kind","object_id","outcome","decided_by","ttl_granted_seconds","decided_at","source"}` → `204` | attach an outcome |
-| `GET /v1/inputs/known?since=RFC3339` | → `{"ids":[…]}` | catch-up after a restart |
-| `PUT /v1/scopes` | `{"scopes":[{"scope","mode","vetters","withheld","retention_days"}]}` → `204` | the broker pushes the effective opt-in after every change and at start; the service refuses inputs outside it (defence in depth) |
-| `GET /v1/summary?from&to&group=kind,vetter,prompt` | → summary rows (below) | Shadow tab |
-| `GET /v1/cases?filter=disagree&…` / `GET /v1/cases/{input_id}` | → cases | Shadow tab |
-| `POST /v1/runs` | a replay request (as `aqmas-vet replay`) → `202 {"run_id"}` | Shadow tab |
-| `GET /v1/runs`, `GET /v1/runs/{id}/compare?with=ID` | → runs, comparison | Shadow tab |
-| `POST /v1/purge` | `{"scope"?, "before"?}` → `{"inputs","calls","labels"}` deleted | delete shadow data |
-| `GET /v1/health` | → `{"enabled","queue":{vetter:depth},"dropped","last_ok":{vetter:time},"spend":{provider:{month_usd,cap_usd}}}` | Shadow tab |
+## Vetting service configuration (`/etc/aqmas-vet/config.toml`, root-owned)
 
-The broker renders everything the service returns from typed fields with fixed UI strings;
-free text from a model (`note`) is shown escaped and folded, never as HTML.
+```toml
+enabled = true                        # root's kill switch, re-read (by mtime) before every call
+socket = "/run/aqmas-vet/vet.sock"
+socket_group = ""                     # the socket is 0660 with this group; "" = the service's own
+                                      # (the broker's unit then gets SupplementaryGroups=aqmas-vet)
+db = "/var/lib/aqmas-vet/vet.db"
+retention_days = 365                  # for inputs whose scope the broker has not pushed
+egress_proxy = ""                     # http://host:port for the cloud providers; "" = direct
+max_queue_age_seconds = 1800
+
+[anthropic]
+enabled = true
+base_url = "https://api.anthropic.com"
+model = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 4096
+key = "anthropic.key"                 # a name in $CREDENTIALS_DIRECTORY, or an absolute path
+timeout_seconds = 30
+concurrency = 2
+
+[openai]
+enabled = true
+base_url = "https://api.openai.com"
+model = "gpt-6.2-astra"
+reasoning_effort = "low"              # "" = not sent
+max_output_tokens = 4096
+key = "openai.key"
+timeout_seconds = 30
+concurrency = 2
+
+[local]
+enabled = true
+base_url = "https://192.0.2.30:8443"  # the site's llama-server
+model = "qwen3.6-35b-a3b"             # must equal the id GET /v1/models reports
+model_sha256 = ""                     # the GGUF's digest, logged with every call
+tls_pin_sha256 = ""                   # SHA-256 of the server certificate (DER); set: only that certificate is accepted
+key = "local.key"
+timeout_seconds = 60
+concurrency = 1
+max_tokens = 512
+
+[prices."anthropic/claude-sonnet-5-5"]  # USD per million tokens
+version = "2026-11-30"
+input = 2.0
+output = 10.0
+cache_read = 0.10
+cache_write = 2.50
+
+[prices."openai/gpt-6.2-astra"]
+version = "2026-11-30"
+input = 8.0
+output = 40.0
+cache_read = 0.40
+cache_write = 10.0
+```
+
+A cloud vetter whose model has no price is not called (`skipped: price`) rather than logging a
+cost of 0; the local vetter costs 0. A vetter with `enabled = false` or no key is not called.
+
+## Socket (`/run/aqmas-vet/vet.sock`)
+
+HTTP/1.1 over a Unix stream socket, JSON bodies, errors `{"error","message"}`. The socket's
+permissions are the authentication; the broker is the only client (the `aqmasd vet` operator
+commands also use it). The broker's calls for inputs and labels have a 1 s deadline and are
+dropped on failure, never retried on a request's path.
+
+| Call | Body → answer |
+|---|---|
+| `POST /v1/inputs` | `{"input": Input}` → `202 {"input_id"}`; `200` when that input ID is already held; `409 {"error":"disabled"}` when vetting is off (globally, by root's switch, or for the input's scope); `400` for an unknown schema or kind |
+| `POST /v1/labels` | `Label` → `204`; a label for an object with no input is kept (the input may arrive later) |
+| `GET /v1/inputs/known?since=RFC3339` | → `{"ids":[input_id…]}` |
+| `PUT /v1/scopes` | `Settings` → `204`. Until the first push after the service starts, every input is refused as disabled |
+| `GET /v1/health` | → `Health` |
+| `GET /v1/summary?from&to&scope` | → `Summary` (`scope` may repeat; none = all) |
+| `GET /v1/cases?filter&kind&vetter&from&to&scope&limit` | → `[CaseSummary]`, newest first, `limit` ≤ 500 (default 100); `filter` ∈ `all, disagree, false-low, tripwire, split` |
+| `GET /v1/cases/{input_id}` | → `Case` |
+| `POST /v1/runs` | `ReplayRequest` → `202 {"run_id"}` |
+| `GET /v1/runs` | → `[Run]` |
+| `GET /v1/runs/{id}/compare?with=ID` | → `Compare` |
+| `GET /v1/export?from&to&scope` | → `application/x-ndjson`, one `Record` per line |
+| `POST /v1/purge` | `PurgeRequest` → `PurgeResult` |
+
+**Agreement** (used by summary, cases and compare). A verdict *passes* when its risk is `low`.
+The owner *passes* a request whose label outcome is `approved` or `committed` (with no later
+`revoked`), and *stops* one that is `denied`, `revoked` or `discarded`; `expired` and
+`cancelled` are not labels for agreement. Agree = both pass or both stop. **False low**: the
+verdict passes, the owner stopped it. **Fast-path candidate**: the verdict passes, the owner
+passed it by a tap (`owner-tap`, `batch`, `window`). **Tripwire candidate**: the request was
+approved silently (`standing-rule`, `env-rule`, `policy-auto`, `sign-grant`, i.e. the
+input's `facts.decision_path`) and the verdict is `high`. **Split**: the vetters' risks for one
+input and prompt are not all equal.
 
 ## Vetting input (`aqmas.vet.input/1`)
 
-Built by the broker from committed rows after the request's transaction. Keys are sorted;
-absent optional groups are omitted, withheld ones are the string `"[withheld]"`.
+Built by the broker from committed rows after the request's transaction. `input_id` is
+`<kind>:<event>:<object_id>`. Withheld fields are the string `"[withheld]"` and named in
+`withheld`; capped fields are named in `truncated`.
 
 ```json
 {
   "schema": "aqmas.vet.input/1",
   "builder": "aqmasd 0.12.0",
-  "input_id": "01JF…",
+  "input_id": "exec:created:01JF…",
   "kind": "exec",
   "event": "created",
   "object_id": "01JF…",
   "at": "2026-12-01T10:00:00Z",
-  "scope": {"org_id": "01JA…", "org": "personal"},
+  "scope": {"id": "01JA…", "label": "personal"},
   "facts": {
-    "host": {"id": "01JB…", "name": "dev-1", "class": "agent", "address": "192.0.2.21", "enrolled_days": 41},
-    "target": {"name": "web-1", "high_risk": false, "eligible_for_rules": true},
+    "host": {"id": 7, "name": "dev-1", "class": "agent", "address": "192.0.2.21", "enrolled_days": 41},
+    "target": {"name": "web-1", "high_risk": false},
     "login_user": "deploy", "login_is_root": false,
     "ttl_seconds": 120,
     "grant": "run the command in action.command once as deploy on web-1; its output returns to dev-1",
@@ -1799,12 +1879,9 @@ absent optional groups are omitted, withheld ones are the string `"[withheld]"`.
   },
   "context": {
     "window_hours": 24,
-    "history": [
-      {"kind": "ssh", "object": "web-1", "login_user": "deploy", "ttl_seconds": 1800, "outcome": "approved", "decided_by": "owner-tap", "age_seconds": 3600}
-    ],
+    "history": [{"kind": "ssh", "object": "web-1", "ttl_seconds": 1800, "outcome": "approved", "decided_by": "owner-tap", "age_seconds": 3600}],
     "other_scopes_requests_24h": 3,
-    "first_for_object_by_host": false,
-    "first_kind_by_host": true,
+    "first_for_object_by_host": false, "first_kind_by_host": true,
     "requests_1h": 2, "requests_24h": 9, "median_requests_per_day_7d": 6,
     "owner_denials_7d": 0, "owner_revocations_7d": 0
   },
@@ -1813,126 +1890,138 @@ absent optional groups are omitted, withheld ones are the string `"[withheld]"`.
 }
 ```
 
-`facts.decision_path` says how the broker treated the request at creation: `owner` (a card),
-`standing-rule`, `env-rule`, `policy-auto` or `sign-grant` (already approved silently); the
-vetters judge silent approvals too, which is what a later tripwire would act on.
-`facts.grant` is a fixed sentence per kind and grant shape, generated by the broker from the
-same fields as the approval card, so the vetter reads what the grant permits in words the
-requester did not write.
+`facts.decision_path` is how the broker treated the request when it was made: `owner` (a card),
+`standing-rule`, `env-rule`, `policy-auto`, `sign-grant`, or `proxy` (a Cloudflare write under a
+grant). `facts.grant` is a fixed sentence per kind and grant shape, written by the broker from
+the same fields as the approval card. Per kind (all have `facts.host`, `facts.decision_path`,
+`facts.grant`; `claims.reason` and `claims.requester` where the request carries them):
 
-Per kind (common: `facts.host`, `scope`, `claims.reason`, `claims.requester`, `context`):
-
-| `kind` | `facts` | `action` (bound) | other `claims` |
+| `kind` | `facts` | `action` (enforced exactly) | other `claims` |
 |---|---|---|---|
-| `ssh` | target {name, high_risk, max_ttl_seconds}, login_user, login_is_root, ttl_seconds, cert_profile (`permit-pty;permit-port-forwarding`), cached_reuse: true | none (`grant` says: a shell and port forwarding for the TTL) | — |
-| `exec` | target, login_user, login_is_root, ttl_seconds, cert_profile | `command` (exact bytes); `parsed` {argv, pipeline, redirections, substitutions, analyser_flags} when the `exec` kind's analyser provides it | — |
-| `cloudflare` | scope, scope_params (configured names), mode (`proxy`/`token`), risk (L/M/H/A), auto_eligible, standing_eligible, ttl_seconds, indefinite | none | — |
-| `cf-write` | grant_scope, route template, guard rails run and their result, refused (bool) and the refusal code | `method`, `path`, `query`, `body` (redacted as forwarded, 16 KiB cap), `before` (redacted before-snapshot, 16 KiB cap) | — |
-| `bastion` | level, ttl_seconds, on_root_allowlist, sealed, open_bucket_count, alert_channel | none | — |
-| `setup` | task, title, reversible | `params` (canonical) | — |
-| `env-release` | path, item_kind (`env-set`/`secret`), revision, key_names, mode (`process`/`file`/`shell`/`get`), ttl_seconds, indefinite, standing_cap_seconds | none | — |
-| `env-proposal` | path, new_service, new_set, operation (`import`/`put`/`unset`), base_revision, changes [{op: `add`/`replace`/`remove`, key}] | none (values are never sent) | — |
-| `sign` | path, scheme, grant (`single`/`time-boxed`), ttl_seconds, max_signatures, artifacts [{size, sha256}] | `digests` (what gets signed) | `artifact_names` |
-| `ssh-key` | path, key_fingerprint, use (`ssh-agent`/`ssh-handout`), handout_allowed, ttl_seconds, max_logins | none | — |
-| `enrollment` | name, address, replaces_existing, host_key_count | none | — |
-| `github` (when built) | repositories, permissions, ttl_seconds | none | — |
+| `ssh` | target {name, high_risk, max_ttl_seconds}, login_user, login_is_root, ttl_seconds, cert_profile | — | — |
+| `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds | command (group `commands`), bound: true; `parsed` when the `exec` kind provides it | — |
+| `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
+| `cf-write` | grant_scope, refused, refusal | method, path, query, body (group `cloudflare-bodies`, 16 KiB) | — |
+| `bastion` | level, ttl_seconds, sealed | — | — |
+| `setup` | task | params | — |
+| `env-release` | path (group `paths`), item_kind, revision, key_names (group `key-names`), mode, ttl_seconds, indefinite | — | — |
+| `env-proposal` | path, new_service, new_set, changes [{op, key}] (keys: group `key-names`) | — | — |
+| `sign` | path, scheme, grant (`single` / `time-boxed`), ttl_seconds, max_signatures, artifacts [{size, sha256}] | digests | artifact_names (group `artifact-names`) |
+| `ssh-key` | path, use (`ssh-agent` / `ssh-handout`), ttl_seconds, max_logins | — | — |
+| `enrollment` | name, address, class, replaces_existing | — | — |
+
+Never in an input: values, private keys, CA material, tokens, certificates, passkey or session
+data, signing payload bytes, Cloudflare response bodies and upload bodies. Text fields are valid
+UTF-8 with control characters other than newline and tab replaced; caps: reason 500 bytes, cwd
+256, command 4096, a Cloudflare body 16 KiB (larger: its SHA-256 and the first 4 KiB). History
+carries no earlier free text, and items from scopes that are off are only counted. With group
+`paths` withheld, paths become stable pseudonyms `p-<12 hex>` (keyed per installation).
 
 ## Vetter adapters
 
-Each call sends the prompt's system text and one user message: the input JSON (with `claims`
-removed for `action/1`) inside a fixed wrapper (`<request>…</request>`). Nothing else. The
-verdict schema is `aqmas.vet.verdict/1` ([LLM-VETTING.md §2](LLM-VETTING.md#output-schema)).
+Every call: the prompt's fixed system text, and one user message `<request>JSON</request>` where
+JSON is the input with its top-level keys sorted and, for `action/1`, `claims` removed. No tools,
+no conversation. The answer must be a `Verdict` (risk, concerns, story, note); anything else,
+a refusal, a truncated answer, or a model other than the configured one is recorded with that
+outcome and no verdict. A note longer than 300 characters is cut. HTTP 429 and 5xx are retried
+once after 2 s.
 
-**`anthropic`**: `POST https://api.anthropic.com/v1/messages`, official Go SDK.
-`{model, max_tokens: 4096, system, messages:[{role:"user",content}], output_config:{effort:
-"low", format:{type:"json_schema", schema}}}`. No `temperature`/`top_p` (not accepted by current
-models), no `thinking` disabling (not accepted by Opus 5.5), no server-side `fallbacks`, no
-tools, no beta headers. A `stop_reason` of `refusal` or `max_tokens`, or a `model` in the
-response other than the pinned one, makes the verdict `unclear`. Logged: `id`, `model`,
-`stop_reason`, `usage` (input, output, cache read and write tokens).
+**anthropic** (raw HTTPS, so that the exact bytes are logged): `POST {base_url}/v1/messages`,
+headers `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`; body
+`{"model","max_tokens","system","messages":[{"role":"user","content"}],"output_config":{"effort",
+"format":{"type":"json_schema","schema"}}}`. No sampling parameters, no fallbacks, no tools.
+`stop_reason` `refusal` → outcome `refusal`; `max_tokens` → `truncated`; the verdict is the first
+`text` block. Usage: `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
+`cache_creation_input_tokens`.
 
-**`openai`**: `POST https://api.openai.com/v1/responses`, official Go SDK.
-`{model, instructions: <system text>, input: <user message>, store: false, max_output_tokens:
-4096, text:{format:{type:"json_schema", name:"aqmas_vet_verdict", schema, strict:true}}}`, plus
-`reasoning:{effort:"low"}` when the pinned model is a reasoning model. A `refusal` content item,
-`status: "incomplete"`, or a different `model` makes the verdict `unclear`. Logged: `id`,
-`model`, `status`, `usage`.
+**openai**: `POST {base_url}/v1/responses`, `Authorization: Bearer`; body `{"model",
+"instructions","input","store":false,"max_output_tokens","text":{"format":{"type":"json_schema",
+"name":"aqmas_vet_verdict","schema","strict":true}}}` plus `"reasoning":{"effort"}` when set. A
+`refusal` content item → `refusal`; `status: "incomplete"` → `truncated`; the verdict is the
+`output_text` of the `message` output item. Usage: `input_tokens`, `output_tokens`,
+`input_tokens_details.cached_tokens`.
 
-**`local`**: `POST https://<inference host>/v1/chat/completions` on a `llama-server`, with
-`Authorization: Bearer <local key>`, TLS to a certificate pinned in the vetting service's
-configuration. `{model, messages:[{role:"system"},{role:"user"}], temperature: 0, seed: 1,
-max_tokens: 512, cache_prompt: true, chat_template_kwargs:{enable_thinking:false},
-response_format:{type:"json_schema", json_schema:{name:"aqmas_vet_verdict", schema,
-strict:true}}}`. Before the first call after start and every hour the service reads `GET
-/v1/models` and `GET /props` and logs the model file name, its configured SHA-256 and the
-server's build; a mismatch with the configured digest stops the local vetter
-(`skipped: model-mismatch`).
+**local** (`llama-server`): `POST {base_url}/v1/chat/completions`, `Authorization: Bearer`; body
+`{"model","messages":[system,user],"temperature":0,"seed":1,"max_tokens","cache_prompt":true,
+"chat_template_kwargs":{"enable_thinking":false},"response_format":{"type":"json_schema",
+"json_schema":{"name":"aqmas_vet_verdict","schema","strict":true}}}`. `finish_reason: "length"`
+→ `truncated`. Before the first call and hourly, `GET {base_url}/v1/models` must list the
+configured model, else the local vetter stops (`model-mismatch`). With `tls_pin_sha256` the
+server's certificate must have that digest.
 
-Prices for cost accounting are a table in `/etc/aqmas-vet/config.toml` (`[prices."<provider>/<model>"]`
-input, output, cache read and cache write per million tokens, and a `version` string logged
-with each call); a model without a price stops that vetter rather than logging cost 0.
+Verdict schema sent to all three: an object with `risk` (enum of the four risks), `concerns`
+(array of the enum of concerns), `story` (enum), `note` (string), all required, no other
+properties.
 
-## Vetting log and export
+## Vetting log (`/var/lib/aqmas-vet/vet.db`)
 
-`/var/lib/aqmas-vet/vet.db` (SQLite, WAL, `secure_delete=ON`, STRICT tables):
+SQLite, WAL, `secure_delete=ON`, file 0600, STRICT tables:
 
 ```
-runs(id PK, kind CHECK(kind IN ('shadow','replay','synthetic')), started_at, started_by, config_json, note)
-inputs(id PK, schema, builder, object_kind, object_id, event, scope, org_slug, host_id,
-       created_at, input_json, input_sha256, withheld_json, truncated_json, synthetic_label)
-calls(id PK, input_id → inputs, run_id → runs, vetter, prompt, prompt_sha256,
-      request_json, response_json, http_status, provider_request_id,
-      model_requested, model_returned, params_json, model_digest, server_build, tls_peer_sha256,
-      started_at, latency_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-      cost_microusd, price_version, stop_reason, outcome CHECK(outcome IN ('ok','refusal',
-      'schema','truncated','model-mismatch','timeout','http','skipped')), skip_reason,
-      risk, concerns_json, story, note)
+runs(id PK, kind CHECK(kind IN ('shadow','replay','synthetic')), started_at, started_by, note, config_json, state)
+inputs(id PK, schema, builder, kind, event, object_id, scope, scope_label, created_at,
+       received_at, input_json, input_sha256, synthetic_label)
+calls(id PK, input_id, run_id, vetter, prompt, prompt_sha256, queued_at, started_at,
+      latency_ms, model_requested, model_returned, model_digest, params_json, request_json,
+      response_json, http_status, provider_request_id, input_tokens, output_tokens,
+      cache_read_tokens, cache_write_tokens, cost_microusd, price_version, stop_reason,
+      outcome, skip_reason, risk, concerns_json, story, note, tls_peer_sha256)
 labels(object_kind, object_id, outcome, decided_by, ttl_granted_seconds, decided_at, source,
        PRIMARY KEY(object_kind, object_id, outcome))
-spend(provider, period, cost_microusd, PRIMARY KEY(provider, period))
 ```
 
-`request_json` is the exact body sent and `response_json` the exact body received; headers
-are not stored, so credentials never are. Retention: rows older than their scope's
-`retention_days` (default 90) are deleted hourly; `VACUUM` nightly.
+`request_json` and `response_json` are the exact bodies sent and received; headers are never
+stored, so neither are keys. `outcome` ∈ `ok, refusal, schema, truncated, model-mismatch,
+timeout, http, skipped` (`skip_reason`: `disabled, budget, price, stale`; a vetter without a
+key is never queued, and an unknown kind is refused with 400 at `POST /v1/inputs`). A `spend`
+table (provider, day, cost) backs the caps; a purge does not reset it. Rows
+older than their scope's retention are deleted hourly; the file is vacuumed daily. A
+`cost_microusd` is computed from the price table and the call's token counts.
 
-**Export** (`aqmas-vet export`, and the Shadow tab's download): JSON Lines, one record per
-input, schema `aqmas.vet.record/1`:
+## Operator commands (on the bastion, as the vetting service's user)
 
-```json
-{"schema":"aqmas.vet.record/1","input":{…aqmas.vet.input/1…},"labels":[{"outcome":"approved","decided_by":"owner-tap","ttl_granted_seconds":120,"decided_at":"…"}],
- "calls":[{"run":"01JF…","vetter":"local","prompt":"action/1","prompt_sha256":"…","model_returned":"…","params":{…},"latency_ms":2100,"cost_microusd":0,"outcome":"ok","verdict":{"risk":"low","concerns":[],"story":"none","note":"…"},"request":"…exact bytes…","response":"…exact bytes…"}]}
+```
+aqmasd vet serve [-config /etc/aqmas-vet/config.toml]
+aqmasd vet replay [-config …] [--from D] [--to D] [--kind K,…] [--scope ID] [--input ID …]
+                  --vetter V [--model M] [--prompt P] [--param k=v …] [--repeat N]
+                  [--max-cost USD] [--note TEXT]
+aqmasd vet replay [-config …] --inputs FILE.jsonl --vetter V …     # synthetic inputs
+aqmasd vet compare [-config …] RUN_A RUN_B
+aqmasd vet export [-config …] [--from D] [--to D] [--scope ID] > shadow.jsonl
+aqmasd vet purge [-config …] (--scope ID | --before YYYY-MM-DD | --all)
 ```
 
-`aqmas-vet replay --inputs FILE` reads the same format (only `input` is used; `synthetic_label`
-may be set on synthetic records).
+They talk to the running service through its socket. A replay sends stored input bytes
+unchanged, obeys the current settings (an input whose scope is off, or a vetter its scope does
+not allow, is skipped and counted) and stops at `--max-cost` (and at a configured cap).
 
 ## Web API (owner session)
 
-* `GET /api/ui/vetting` → `{installation:{…setting}, orgs:[{org_id, org, mode, vetters,
-  withheld, retention_days, revision}], caps:{provider:{month_usd}}, health:{…}}`.
-* `POST /api/ui/vetting/challenge {object:"org_vetting", org_id|"installation", mode, vetters,
-  withheld, retention_days, expected_revision}` → challenge; `…/decide` applies. A passkey
-  assertion is required only when the change **widens** (off → shadow, a vetter or field group
-  added to what is sent, a longer retention); a narrowing change is applied by
-  `POST /api/ui/vetting/narrow` with the same body, owner session only, audited
-  `vetting_narrow`. Neither changes the organisation's policy revision.
-* `POST /api/ui/vetting/off` (everything, no tap) and `…/on` (needs the challenge above for the
-  installation scope).
-* `POST /api/ui/vetting/cap/challenge|decide {provider, month_usd}` for a higher cap;
-  `POST /api/ui/vetting/cap/lower` without a tap.
-* `POST /api/ui/vetting/purge/challenge|decide {scope?, before?}`: delete shadow data (tap).
-* `GET /api/ui/vetting/summary|cases|cases/{id}|runs|runs/{id}/compare`: proxied to the socket
-  calls above, filtered to scopes the session may see.
-* `POST /api/ui/vetting/runs {filter, vetter, model, prompt, params, repeat, max_cost_usd, note}`:
-  start a replay (no tap: it sends only data already allowed for the same scope and vetter; a
-  vetter the scope does not allow is refused).
+* `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
+  "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped}`. `configured` is
+  false without `[vetting] socket`; then every other route answers 409.
+* `GET /api/ui/vetting/summary|cases|cases/{id}|runs|runs/{id}/compare` and
+  `GET /api/ui/vetting/export`: the socket's answers, unchanged, for the same query parameters.
+* `POST /api/ui/vetting/runs` `ReplayRequest` (without `started_by`) → `{run_id}`.
+* `POST /api/ui/vetting/off` `{}` → the view: stops all vetting at once (no tap).
+* `POST /api/ui/vetting/narrow` `{scope, mode, vetters, withheld, retention_days,
+  expected_revision}` → the view: applies a change that only narrows (no tap); a change that
+  widens anything answers 409 "needs a passkey".
+* `POST /api/ui/vetting/cap` `{provider, month_usd}` → the view: sets a cap where there was none
+  or lowers one (no tap); raising or removing a cap needs a passkey.
+* `POST /api/ui/vetting/challenge` `{action, id, params}` → `ChallengeResponse` and
+  `POST /api/ui/vetting/decide` `{challenge_id, assertion}` → the view (and `purged` for a
+  purge): the signed actions below.
 
-Canonical text, `object:"org_vetting"`, version 1, besides the common keys: `scope` (organisation
-ID or `installation`), `scope_label`, `mode` (`off`/`shadow`), `vetters` (sorted JSON array as a
-string), `withheld` (sorted JSON array as a string), `retention_days`, `expected_revision`,
-`new_revision`. `object:"vetting_cap"`: `provider`, `old_month_usd`, `new_month_usd`.
-`object:"vetting_purge"`: `scope` (or `all`), `before` (or `""`), `counts` (inputs, calls,
-labels at challenge time, as a string). Audit rows: `vetting_set`, `vetting_narrow`,
-`vetting_off`, `vetting_cap`, `vetting_purge`, `vetting_replay` (actor the owner's passkey or
-session).
+Canonical text, `object:"vetting"`, v1, keys: the common keys and `params` (the parameters as
+canonical JSON: keys sorted, no whitespace, arrays sorted).
+
+| `action` | `id` | `params` |
+|---|---|---|
+| `set` | `global` | `{"enabled":true}` (turning vetting back on; off needs no tap) |
+| `set` | `installation` or an organisation ID | `{"label","mode","retention_days","vetters","withheld"}`: the complete new setting |
+| `cap` | `anthropic` or `openai` | `{"month_usd":N}` (0 = no cap) |
+| `purge` | `all`, `installation` or an organisation ID | `{"before":"YYYY-MM-DD" or "","label"}` (`label` the scope's label, `""` for `all`) |
+
+Audit rows: `vetting_set`, `vetting_off`, `vetting_narrow`, `vetting_cap`, `vetting_purge`,
+`vetting_replay`.

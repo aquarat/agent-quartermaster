@@ -65,6 +65,9 @@ const ALLOWED_KEYS: Record<string, string[]> = {
   passkey: [...COMMON_KEYS, "nickname", "new_nickname"],
   // A maintenance task for the root runner (docs/SETUP.md): id names the task.
   setup: [...COMMON_KEYS, "params", "secrets_sha256"],
+  // LLM vetting, shadow mode (docs/API.md "LLM vetting"): id names the scope, the provider,
+  // "global" or "all"; params is the complete new setting as canonical JSON text.
+  vetting: [...COMMON_KEYS, "params"],
 };
 // kind "cloudflare" (API.md 5.4): a different, exact key set for request/standing/grant.
 const CF_KEYS: Record<string, string[]> = {
@@ -91,6 +94,7 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
   grant: ["revoke"],
   passkey: ["add", "rename", "remove"],
   setup: ["run"],
+  vetting: ["set", "cap", "purge"],
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
 for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KEYS,'plan'];ALLOWED_ACTIONS[k]=v;}
@@ -213,6 +217,7 @@ export function parseCanonical(text: string): Canonical {
     if(c.to_commit!==c.id) throw new CanonicalError('update id differs from commit');
   }
   if (c.object === "setup") checkSetup(c);
+  if (c.object === "vetting") checkVetting(c);
   if (c.object==='request' && !cf && (typeof c.principal!=='string'||!c.principal||typeof c.address!=='string'||!c.address)) throw new CanonicalError('invalid SSH source or principal');
   if (c.object==='enrollment' && (typeof c.replaces_id!=='string'||Boolean(c.replaces_id)!==c.replaces||c.ttl_seconds!==0||c.standing_hours!==0)) throw new CanonicalError('inconsistent enrollment');
   if ((c.object==='host'||c.object==='enrollment') && (typeof c.address!=='string'||!c.address||!['owner-device','agent'].includes(c.class ?? ''))) throw new CanonicalError('invalid host address or class');
@@ -244,6 +249,115 @@ function checkSetup(c: Canonical): void {
     p = null;
   }
   if (p === null || typeof p !== "object" || Array.isArray(p)) throw new CanonicalError("setup parameters are not a JSON object");
+}
+
+// ---- object "vetting" (LLM vetting, shadow mode) ----
+
+/** The vetters, in display order (vetapi.Vetters). */
+export const VETTERS = ["anthropic", "openai", "local"] as const;
+/** The vetters that are paid cloud providers (the ones with a spending cap). */
+export const CLOUD_VETTERS = ["anthropic", "openai"] as const;
+/** The field groups a scope may withhold (vetapi.Groups). */
+export const VET_GROUPS = ["paths", "key-names", "reason", "requester", "commands", "cloudflare-bodies", "artifact-names"] as const;
+export const VET_MAX_RETENTION_DAYS = 3650;
+export const VET_MAX_MONTH_USD = 100000;
+const VET_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const DAY_RE = /^(\d{4})-(\d\d)-(\d\d)$/;
+
+/** The complete setting of one scope, as a signed `set` carries it. */
+export interface VettingScopeParams {
+  label: string;
+  mode: string;
+  retention_days: number;
+  vetters: readonly string[];
+  withheld: readonly string[];
+}
+
+/** True for a real calendar day written YYYY-MM-DD. */
+export function isDay(s: unknown): s is string {
+  const m = typeof s === "string" ? DAY_RE.exec(s) : null;
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
+
+function vetString(s: string): string {
+  return JSON.stringify(s).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+/** A set of names from a fixed list: distinct, known, sorted bytewise (all ASCII). */
+function vetList(v: unknown, allowed: readonly string[], what: string): string[] {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new CanonicalError(`${what} is not a list of names`);
+  const l = v as string[];
+  const unknown = l.filter((x) => !allowed.includes(x));
+  if (unknown.length) throw new CanonicalError(`unknown ${what} ${unknown.map((x) => JSON.stringify(x)).join(", ")}`);
+  if (new Set(l).size !== l.length) throw new CanonicalError(`${what} lists a name twice`);
+  return [...l].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function vetInt(v: unknown, min: number, max: number, what: string): number {
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) throw new CanonicalError(`${what} must be a whole number from ${min} to ${max}`);
+  return v;
+}
+
+function vetKeys(o: unknown, keys: string[], what: string): Record<string, unknown> {
+  if (o === null || typeof o !== "object" || Array.isArray(o)) throw new CanonicalError(`${what}: the parameters are not a JSON object`);
+  const r = o as Record<string, unknown>;
+  const have = Object.keys(r).sort().join(",");
+  if (have !== [...keys].sort().join(",")) throw new CanonicalError(`${what}: the parameters must be exactly ${keys.join(", ")}`);
+  return r;
+}
+
+/** The one accepted encoding of the parameters of a signed vetting action: keys sorted, no
+ * whitespace, lists sorted, no HTML escaping (the server's Go-escaped form of the same text is
+ * also accepted where it is compared). Throws CanonicalError for anything outside the action's
+ * schema (docs/API.md "LLM vetting (shadow mode)"). */
+export function vettingParams(action: string, id: string, p: unknown): string {
+  switch (action) {
+    case "set": {
+      if (id === "global") {
+        const r = vetKeys(p, ["enabled"], "turn on");
+        if (r["enabled"] !== true) throw new CanonicalError("a signed global setting can only turn vetting on");
+        return `{"enabled":true}`;
+      }
+      if (!VET_ID.test(id) || id === "all") throw new CanonicalError(`invalid vetting scope ${JSON.stringify(id)}`);
+      const r = vetKeys(p, ["label", "mode", "retention_days", "vetters", "withheld"], "scope setting");
+      if (typeof r["label"] !== "string") throw new CanonicalError("the scope's label is not a string");
+      if (r["mode"] !== "off" && r["mode"] !== "shadow") throw new CanonicalError(`unknown vetting mode ${JSON.stringify(r["mode"])}`);
+      const days = vetInt(r["retention_days"], 1, VET_MAX_RETENTION_DAYS, "retention_days");
+      const vetters = vetList(r["vetters"], VETTERS, "vetter");
+      const withheld = vetList(r["withheld"], VET_GROUPS, "field group");
+      return `{"label":${vetString(r["label"])},"mode":${vetString(r["mode"])},"retention_days":${days},"vetters":[${vetters.map(vetString).join(",")}],"withheld":[${withheld.map(vetString).join(",")}]}`;
+    }
+    case "cap": {
+      if (!(CLOUD_VETTERS as readonly string[]).includes(id)) throw new CanonicalError(`no spending cap for ${JSON.stringify(id)}`);
+      const r = vetKeys(p, ["month_usd"], "spending cap");
+      return `{"month_usd":${vetInt(r["month_usd"], 0, VET_MAX_MONTH_USD, "month_usd")}}`;
+    }
+    case "purge": {
+      if (id !== "all" && (!VET_ID.test(id) || id === "global")) throw new CanonicalError(`invalid vetting scope ${JSON.stringify(id)}`);
+      const r = vetKeys(p, ["before", "label"], "delete");
+      if (r["before"] !== "" && !isDay(r["before"])) throw new CanonicalError("before must be empty or a date YYYY-MM-DD");
+      if (typeof r["label"] !== "string") throw new CanonicalError("the scope's label is not a string");
+      return `{"before":${vetString(r["before"] as string)},"label":${vetString(r["label"])}}`;
+    }
+    default:
+      throw new CanonicalError(`unknown vetting action ${JSON.stringify(action)}`);
+  }
+}
+
+/** Object "vetting": v1, params a JSON object text in exactly its canonical form. */
+function checkVetting(c: Canonical): void {
+  if (c.v !== 1) throw new CanonicalError("vetting requires canonical v1");
+  if (typeof c.params !== "string" || c.params.length > 4096) throw new CanonicalError("invalid vetting parameters");
+  let p: unknown;
+  try {
+    p = JSON.parse(c.params);
+  } catch {
+    throw new CanonicalError("vetting parameters are not JSON");
+  }
+  const want = vettingParams(c.action, c.id, p);
+  if (c.params !== want && c.params !== goEscape(want)) throw new CanonicalError("vetting parameters are not in canonical form");
 }
 
 /** Kind "cloudflare": every key present, a scope this page can describe, well-formed
@@ -366,6 +480,13 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
   if (e.object === "setup" || c.object === "setup") {
     cmp("params", c.params, e.params ?? "");
     cmp("secrets_sha256", c.secrets_sha256, e.secrets_sha256 ?? "");
+  }
+  if (e.object === "vetting" || c.object === "vetting") {
+    // Exactly the parameters the page chose (the Go-escaped spelling of the same text is the
+    // same text); nothing is optional.
+    cmp("v", c.v, 1);
+    const want = e.params ?? "";
+    if (c.params !== want && c.params !== goEscape(want)) out.push(`params: expected ${JSON.stringify(want)}, server sent ${JSON.stringify(c.params ?? null)}`);
   }
   cmp("requesting_host", c.requesting_host, e.requesting_host);
   cmp("kind", c.kind, e.kind);
@@ -587,6 +708,7 @@ export function describe(c: Canonical): Description {
   if(c.v===2){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');d.headline=`${path}: ${d.headline}`;d.headlineParts=[{value:path},': ',...d.headlineParts];if(c.indefinite||c.standing_indefinite)d.warnings.push(`INDEFINITE ${c.indefinite?'grant':'standing approval'} — active until revoked.`);if(Number(c.standing_seconds)>0)d.warnings.push(`Also auto-approve matching requests for ${duration(Number(c.standing_seconds))}.`);if(c.beyond_soft_cap||c.standing_beyond_soft_cap)d.warnings.push('Beyond soft cap: check the duration before approving.');d.fields=fieldList(c);return d;}
   if (c.kind === "cloudflare" && CF_KEYS[c.object]) return describeCloudflare(c);
   if (c.kind === "bastion" && c.object === "request") return describeBastion(c);
+  if (c.object === "vetting") return describeVetting(c);
   const kind = kindLabel(c.kind ?? "ssh");
   const host = c.requesting_host ?? "?";
   let headline: Part[];
@@ -753,4 +875,65 @@ function describeCloudflare(c: Canonical): Description {
     risk: scope?.risk,
     breakGlass,
   };
+}
+
+function dayCount(n: number): string {
+  return n === 1 ? "1 day" : `${n} days`;
+}
+
+/** Plain words for a signed vetting action, from its signed parameters only (parseCanonical
+ * has checked them against the schema). */
+function describeVetting(c: Canonical): Description {
+  const p = JSON.parse(String(c.params)) as Record<string, unknown>;
+  const warnings: string[] = [];
+  let headline: Part[];
+  const label = typeof p["label"] === "string" ? p["label"] : "";
+  const unusual = (s: string) => s !== "" && !/^[\x20-\x7e]+$/.test(s);
+  switch (c.action) {
+    case "set": {
+      if (c.id === "global") {
+        headline = ["Turn LLM vetting back on."];
+        warnings.push("Every scope set to shadow sends request metadata to the vetters it allows again. The votes are only recorded; they never decide a request.");
+        break;
+      }
+      const vetters = p["vetters"] as string[];
+      const withheld = p["withheld"] as string[];
+      const n = p["retention_days"] as number;
+      const by = vetters.length ? vetters.join(", ") : "no vetter";
+      const held = withheld.length ? `withholding ${withheld.join(", ")}` : "nothing withheld";
+      headline =
+        p["mode"] === "shadow"
+          ? ["Vetting for ", { value: label }, `: shadow votes by ${by}; ${held}; kept ${dayCount(n)}.`]
+          : ["Vetting for ", { value: label }, `: off (nothing is sent); vetters allowed when on: ${by}; ${held}; kept ${dayCount(n)}.`];
+      const cloud = vetters.filter((v) => (CLOUD_VETTERS as readonly string[]).includes(v));
+      if (p["mode"] === "shadow" && cloud.length) warnings.push(`Request metadata of this scope will be sent to the providers named (${cloud.join(", ")}).`);
+      else if (p["mode"] === "shadow" && vetters.length) warnings.push("Request metadata of this scope is sent to the local vetter only.");
+      if (p["mode"] === "shadow") warnings.push("The votes are only recorded for study: they never decide a request and are not shown on approval cards.");
+      if (unusual(label)) warnings.push("The scope's name has characters outside plain ASCII, which can look like other letters: go by its ID.");
+      break;
+    }
+    case "cap": {
+      const usd = p["month_usd"] as number;
+      if (usd === 0) {
+        headline = [`Remove the ${c.id} spending cap.`];
+        warnings.push(`Calls to ${c.id} are no longer limited by what they cost.`);
+      } else {
+        headline = [`Raise the ${c.id} spending cap to USD ${usd} a month.`];
+        warnings.push(`The daily limit is a tenth of it: USD ${(usd / 10).toFixed(usd % 10 === 0 ? 0 : 1)}.`);
+      }
+      break;
+    }
+    case "purge": {
+      const before = p["before"] as string;
+      const who: Part[] = c.id === "all" ? ["every scope"] : [{ value: label || c.id }];
+      headline = before ? ["Delete shadow data of ", ...who, ` before ${before}.`] : ["Delete all shadow data of ", ...who, "."];
+      warnings.push("This cannot be undone: the stored inputs, votes and outcome labels are deleted from the vetting log.");
+      if (c.id !== "all" && unusual(label)) warnings.push("The scope's name has characters outside plain ASCII, which can look like other letters: go by its ID.");
+      break;
+    }
+    default:
+      headline = [`${c.action} vetting ${c.id}.`];
+  }
+  const fields = fieldList(c).map(([k, v]): [string, string] => (k === FIELD_LABELS["params"] ? ["Parameters", v] : k === FIELD_LABELS["id"] ? [c.action === "cap" ? "Provider" : "Scope", v] : [k, v]));
+  return { headline: partsText(headline), headlineParts: headline, warnings, fields };
 }

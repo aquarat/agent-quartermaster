@@ -79,6 +79,70 @@ type Options struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 	HTTPClient  *http.Client // upstream client (tests inject one)
+	// OnWrite, when set, is told about every write that was forwarded or refused with an audit
+	// row (LLM vetting, shadow mode: docs/LLM-VETTING.md). It is called after the audit row
+	// and must not block; nothing it does changes the answer.
+	OnWrite func(WriteEvent)
+}
+
+// WriteEvent describes one write for LLM vetting. Body is the JSON request body after the
+// proxy's response redaction rules (secret-named keys and non-plain Pages variables replaced),
+// or nil for a body that is not JSON (uploads, multipart).
+type WriteEvent struct {
+	HostID      int64
+	HostName    string
+	PeerAddress string
+	GrantID     string
+	Scope       string
+	Method      string
+	Path        string
+	Query       string
+	Body        []byte
+	Status      int // upstream status (0 when refused)
+	Refused     bool
+	Refusal     string // the refusal code and guard, when refused
+}
+
+// vetBody returns the redacted JSON body for a WriteEvent, or nil. Besides the response
+// redaction rules it blanks every string field but name and type of an object whose type
+// names a secret (Workers secret_text and secret_key bindings carry their value in "text").
+func vetBody(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	v, err := decodeJSON(raw)
+	if err != nil {
+		return nil
+	}
+	redactValue(v)
+	redactSecretTyped(v)
+	return encodeJSON(v)
+}
+
+func redactSecretTyped(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		if t, ok := x["type"].(string); ok && strings.Contains(strings.ToLower(t), "secret") {
+			for k, val := range x {
+				if _, isString := val.(string); isString && k != "name" && k != "type" {
+					x[k] = RedactedMarker
+				}
+			}
+		}
+		for _, val := range x {
+			redactSecretTyped(val)
+		}
+	case []any:
+		for _, val := range x {
+			redactSecretTyped(val)
+		}
+	}
+}
+
+func (p *Proxy) onWrite(e WriteEvent) {
+	if p.o.OnWrite != nil {
+		p.o.OnWrite(e)
+	}
 }
 
 // Proxy serves the proxy and snapshot endpoints.
@@ -276,6 +340,14 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 		}
 		if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_refused", obj, clip(detail, 1000)); err != nil {
 			p.log.Error("cf proxy: audit", "error", err)
+		}
+		if call.Method != http.MethodGet {
+			refusal := rf.code
+			if rf.guard != "" {
+				refusal += " guard=" + rf.guard
+			}
+			p.onWrite(WriteEvent{HostID: c.HostID, HostName: c.HostName, PeerAddress: c.PeerAddress, GrantID: grantID,
+				Method: call.Method, Path: call.Path, Query: call.Query, Refused: true, Refusal: refusal})
 		}
 	}
 	if push {

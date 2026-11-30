@@ -36,7 +36,8 @@ So:
 - **`--why` is for a person.** Say what you are about to do and for which task, in one
   honest, specific sentence: `--why "restart the nightly export job that failed at 02:10"`,
   not `--why "access"`. It is required whenever stdin is not a terminal. Never put a
-  secret in it; it is logged.
+  secret in it; it is logged, and the owner may have requests (with their `--why`) described
+  to LLM vetters for study. Those votes never approve or deny anything.
 - **Ask for what the task needs.** The shortest `--ttl` that covers the work; the one
   target; the one set.
 - Ctrl-C (or a cancelled tool call) withdraws a pending request.

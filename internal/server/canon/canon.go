@@ -64,6 +64,13 @@ const (
 	// HPKE packet only the runner can open ("" when the task takes no secrets).
 	ObjectSetup = "setup"
 	ActionRun   = "run"
+	// ObjectVetting changes the LLM vetting settings (docs/API.md, "LLM vetting"): params is
+	// the canonical JSON of the change. Actions: set (id "global", "installation" or an
+	// organisation ID), cap (id a provider), purge (id "all", "installation" or an organisation).
+	ObjectVetting = "vetting"
+	ActionSet     = "set"
+	ActionCap     = "cap"
+	ActionPurge   = "purge"
 )
 
 var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
@@ -71,6 +78,7 @@ var commonKeys = []string{"v", "action", "object", "id", "nonce", "issued_at"}
 // objectKeys are the keys each object carries besides the common ones.
 var objectKeys = map[string][]string{
 	ObjectSetup:      {"params", "secrets_sha256"},
+	ObjectVetting:    {"params"},
 	"update":         {"from_version", "from_commit", "to_version", "to_commit", "daemon_sha256", "linux_arm64_sha256", "linux_amd64_sha256", "darwin_arm64_sha256"},
 	ObjectRequest:    {"address", "principal", "requesting_host", "kind", "target", "target_address", "target_port", "login_user", "key_fingerprint", "ttl_seconds", "standing_hours"},
 	ObjectEnrollment: {"replaces_id", "class", "address", "requesting_host", "kind", "key_fingerprint", "replaces", "ttl_seconds", "standing_hours"},
@@ -122,6 +130,7 @@ func keysFor(object, kind string) ([]string, bool) {
 var objectActions = map[string][]string{
 	"update":         {ActionApprove},
 	ObjectSetup:      {ActionRun},
+	ObjectVetting:    {ActionSet, ActionCap, ActionPurge},
 	ObjectHost:       {ActionRevoke},
 	ObjectRequest:    {ActionApprove, ActionDeny},
 	ObjectEnrollment: {ActionApprove, ActionDeny},
@@ -253,6 +262,9 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	}
 	if a.Object == ObjectSetup && (len(a.Params) > 16<<10 || !json.Valid([]byte(a.Params)) || a.SecretsHash != "" && !release.ValidHash(a.SecretsHash)) {
 		return "", errors.New("invalid setup fields")
+	}
+	if a.Object == ObjectVetting && (len(a.Params) > 4<<10 || !json.Valid([]byte(a.Params)) || a.Params == "" || a.Params[0] != '{') {
+		return "", errors.New("invalid vetting fields")
 	}
 	if a.Action == "" || a.ID == "" {
 		return "", errors.New("canon: action and id are required")

@@ -294,6 +294,7 @@ func (s *Server) sshRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 			s.notify.Send("aqmas: "+h.Name, text, s.cfg.PublicBaseURL+"/")
 		}
 	}
+	s.vetAfter(ctx, "ssh-key", out.ID)
 	return out, nil
 }
 
