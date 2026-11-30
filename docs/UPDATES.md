@@ -373,7 +373,10 @@ followed its `server`, CA pin or `[github]` would let such a process point root 
 a "GitHub" of its own and have root install and then run any binary. So `sudo aqmas
 autoupgrade enable` writes into the root-owned unit everything the timer trusts: `aqmas
 autoupgrade run --uid N --gid G --config-dir DIR --server URL --ca-pin sha256:HEX`, the
-bastion address and CA pin taken from the enrolment at that moment. An enrolment with a
+bastion address and CA pin taken from the enrolment at that moment; it prints both and asks
+before installing (`--yes` for scripts). It also requires the executable itself to be a
+regular file owned by root and writable by nobody else (it is what root will run), not only
+its directory. An enrolment with a
 `[github]` table is refused for a root timer, which always checks the public GitHub API. Each
 run then takes the user's identity (no supplementary groups of root's), requires the
 enrolment directory to still belong to that uid, and uses from it only the client certificate
@@ -382,7 +385,14 @@ no longer names the same server and CA pin, or has gained a `[github]` table, th
 nothing and reports the mismatch to the pinned bastion (the Hosts page shows it). After
 re-enrolling with another bastion, run `sudo aqmas autoupgrade enable` again. If the enrolment
 is gone, the run fails; root's own enrolment is never used instead. It takes root back only to
-replace the executable, which still requires a root-controlled install directory. Enabling a
+replace the executable, which still requires a root-controlled install directory and a
+root-owned executable; to check GitHub's checksums (which reads nothing of the user's, so it
+uses root's environment and, on macOS, the system's certificate trust; no proxy from the
+environment); and to start `systemctl` or `launchctl`, which it finds only at their absolute
+system paths and never starts while it holds the user's identity (a child would inherit a real
+uid of root). A certificate failure (the bastion's certificate is not the pinned CA's, or the
+bastion refuses the host's) is a failure, logged once and shown by `status`, not a quiet
+outage. A run takes at most 10 minutes. Enabling a
 user install under sudo is refused, so root never writes into a user's directories, and `sudo
 aqmas autoupgrade disable` reads nobody's enrolment.
 
@@ -410,7 +420,12 @@ for each kind of timer:
   running one, that the bastion pinned in its unit names in its verified record, with the
   digest that the public GitHub release's `SHA256SUMS` lists for this platform. Neither the
   enrolling user nor anything running as that user can change the bastion, the CA or the GitHub
-  API it uses; they can only make it fail (by changing or breaking the enrolment).
+  API it uses; they can only make it fail (by changing or breaking the enrolment). The pin
+  itself is trust on first use: it is read from the user's configuration when `sudo aqmas
+  autoupgrade enable` runs, so it is only as good as that file was at that moment. `enable`
+  prints the server and CA pin and asks before installing; compare the pin with the one in the
+  enrolment command on the bastion's Help page (or the `server_ca_sha256` you enrolled with)
+  before you confirm. If the configuration may have been tampered with, re-enrol first.
 - **User timer (`~/.local/bin`):** the same checks, but with the bastion, CA and `[github]` of
   the user's own configuration, as `aqmas upgrade` uses them. Whoever can write that
   configuration can already replace the user's executable directly; the timer gives them no

@@ -31,6 +31,15 @@ var attachmentID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 type Source struct {
 	API       string `toml:"api"`
 	TokenFile string `toml:"token_file"`
+	// direct: connect without any proxy named in the environment (Direct).
+	direct bool
+}
+
+// Direct is s connecting directly, never through an HTTP(S)_PROXY from the environment: for
+// a check made as root, whose environment nobody vetted.
+func (s Source) Direct() Source {
+	s.direct = true
+	return s
 }
 
 // Host is the host name of the source's API, for naming it to the owner ("" when unset).
@@ -224,7 +233,11 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 	if limit > 1<<20 {
 		timeout = 10 * time.Minute
 	}
-	client := http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	var transport http.RoundTripper
+	if s.direct {
+		transport = &http.Transport{Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
+	}
+	client := http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > 5 || !SafeURL(req.URL.String()) || via[0].URL.Scheme != req.URL.Scheme {
 			return errors.New("invalid release redirect")
 		}

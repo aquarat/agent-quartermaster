@@ -73,7 +73,7 @@ describe("Help: install the aqmas CLI", () => {
     // After the enrolment it offers automatic upgrades (Enter is yes), on the terminal.
     expect(text.indexOf("enroll --server")).toBeLessThan(text.indexOf("autoupgrade enable"));
     expect(text).toContain("read -r up </dev/tty || up=n");
-    expect(text).toContain(`case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) "$HOME/.local/bin/aqmas" autoupgrade enable || echo`);
+    expect(text).toContain(`case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) "$HOME/.local/bin/aqmas" autoupgrade enable --yes || echo`);
     expect(card.textContent).toContain("sudo aqmas autoupgrade enable");
     // y, yes or Enter is yes; n or no is no; anything else asks again.
     expect(text).toContain(`case "$ok" in ""|[yY]|[yY][eE][sS]) break ;; [nN]|[nN][oO]) `);

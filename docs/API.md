@@ -2591,7 +2591,7 @@ canonical text names the CLI digests). There is no signed `off`.
 ## CLI
 
 ```
-aqmas autoupgrade enable [--print]   # install the timer (sudo for a system-wide install)
+aqmas autoupgrade enable [--print] [--yes]  # install the timer (sudo for a system-wide install)
 aqmas autoupgrade disable            # stop and remove it
 aqmas autoupgrade status             # install kind, timer, the owner's order
 aqmas autoupgrade run [--verbose]    # one check now (what the timer runs)
@@ -2612,10 +2612,14 @@ certificate and key; when that configuration's `server`, CA pin or `[github]` no
 it installs nothing and reports the mismatch to the pinned bastion. GitHub is always the
 public API for it. The flags are refused unless all are given and the process is root.
 
-Exit status: 0 nothing to do, upgraded, or the bastion unreachable or paused (connection, TLS,
-HTTP 502-504; logged once until it answers again, kept in the state file and shown by
-`status`); 1 the attempt failed, the check-in was refused, or the enrolment is unusable or no
-longer matches the pin; 2 usage.
+Exit status: 0 nothing to do, upgraded, or the bastion unreachable or paused (connection
+failure, HTTP 502-504; logged once until it answers again, kept in the state file and shown by
+`status`); 1 the attempt failed, the check-in was refused, a certificate failed in the TLS
+handshake (the bastion's is not the pinned CA's, or it refused the host's), the executable is
+not root's (a run as root), or the enrolment is unusable or no longer matches the pin (each
+standing problem is logged, and where possible reported, once, not on every run); 2 usage. A
+run takes at most 10 minutes. `enable [--yes]`: for a root timer of a user's enrolment it
+prints the server and CA pin and asks first; `--yes` confirms (scripts).
 
 ## Mixed versions
 

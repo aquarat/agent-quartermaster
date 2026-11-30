@@ -89,6 +89,10 @@ func sudoInvoker(getenv func(string) string, euid int) (*Invoker, error) {
 	if inv.GID, err = strconv.Atoi(getenv("SUDO_GID")); err != nil || inv.GID < 0 {
 		return nil, errors.New("started through sudo (SUDO_UID is set) without a usable SUDO_GID; refusing to guess the invoking user's group")
 	}
+	if inv.GID == 0 {
+		// Giving up root while keeping group root (gid 0) would leave root's group's files open.
+		return nil, errors.New("the user who ran sudo has group 0 (root) as their primary group; refusing to act for them with root's group")
+	}
 	name, home, err := lookupHome(uid)
 	if err == nil && home != "" {
 		inv.Name, inv.Home = name, home
@@ -140,8 +144,8 @@ func TimerInvoker(uid, gid int, configDir string, euid int) (*Invoker, error) {
 	if euid != 0 {
 		return nil, errors.New("--uid and --gid are for the system timer, which runs as root")
 	}
-	if uid <= 0 || gid < 0 || !filepath.IsAbs(configDir) || filepath.Clean(configDir) != configDir {
-		return nil, errors.New("the system timer needs --uid, --gid and an absolute, clean --config-dir")
+	if uid <= 0 || gid <= 0 || !filepath.IsAbs(configDir) || filepath.Clean(configDir) != configDir {
+		return nil, errors.New("the system timer needs --uid and --gid other than root's, and an absolute, clean --config-dir")
 	}
 	inv := &Invoker{UID: uid, GID: gid, Name: fmt.Sprintf("uid %d", uid), ConfigDir: configDir}
 	if name, home, err := lookupHome(uid); err == nil && home != "" {

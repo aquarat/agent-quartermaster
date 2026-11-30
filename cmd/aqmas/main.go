@@ -127,14 +127,15 @@ Usage:
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
       the enrolment of the user who ran sudo; only the replacement runs as root.
-  aqmas autoupgrade enable [--print] | disable | status | run [--verbose]
+  aqmas autoupgrade enable [--print] [--yes] | disable | status | run [--verbose]
       Opt this host in to fleet upgrades: enable installs a timer (systemd, or launchd
       on macOS) that every 5 minutes asks the bastion whether the owner has ordered
       fleet upgrades and, if so, upgrades this aqmas to the bastion's verified release
       exactly as "aqmas upgrade" does (GitHub cross-check, never a downgrade).
       --print shows the timer's files and changes nothing. A system-wide install:
       sudo aqmas autoupgrade enable (the timer runs as root with your enrolment's
-      certificate and trusts only the bastion and CA pin it was enabled with).
+      certificate and trusts only the bastion and CA pin it was enabled with); it shows
+      that pin and asks first (--yes: confirmed already, for scripts).
       status shows the install, the timer and the owner's order; run checks once now.
 
 Exit codes: 0 ok (or ssh's own), 1 error, 2 usage, 3 denied, 4 expired,
@@ -625,7 +626,10 @@ func fail(err error) int {
 		return 0
 	}
 	code := client.ExitCode(err)
+	var reported *client.ReportedError
 	switch {
+	case errors.As(err, &reported):
+		// Already logged by the command (once, not on every timer run).
 	case errors.Is(err, client.ErrCancelled), errors.Is(err, context.Canceled):
 		fmt.Fprintln(os.Stderr, "aqmas: cancelled")
 	default:

@@ -46,12 +46,12 @@ func dropTo(env *client.Env, inv *client.Invoker, announce bool) error {
 // runAutoUpgrade is `aqmas autoupgrade enable|disable|status|run` (docs/UPDATES.md
 // "Automatic fleet upgrades").
 func runAutoUpgrade(ctx context.Context, env *client.Env, rest []string) int {
-	usage := &client.UsageError{Msg: "usage: aqmas autoupgrade enable [--print] | disable | status | run [--verbose]"}
+	usage := &client.UsageError{Msg: "usage: aqmas autoupgrade enable [--print] [--yes] | disable | status | run [--verbose]"}
 	if len(rest) == 0 {
 		return fail(usage)
 	}
 	sub := rest[0]
-	f, err := parseFlags(rest[1:], map[string]bool{"print": false, "verbose": false, "uid": true, "gid": true, "config-dir": true, "server": true, "ca-pin": true})
+	f, err := parseFlags(rest[1:], map[string]bool{"print": false, "yes": false, "verbose": false, "uid": true, "gid": true, "config-dir": true, "server": true, "ca-pin": true})
 	if err != nil {
 		return fail(err)
 	}
@@ -60,7 +60,7 @@ func runAutoUpgrade(ctx context.Context, env *client.Env, rest []string) int {
 	}
 	given := func(k string) bool { _, ok := f.str[k]; return ok }
 	timer := given("uid") || given("gid") || given("server") || given("ca-pin")
-	if f.bool["print"] && sub != "enable" || f.bool["verbose"] && sub != "run" || (timer || given("config-dir")) && sub != "run" {
+	if (f.bool["print"] || f.bool["yes"]) && sub != "enable" || f.bool["verbose"] && sub != "run" || (timer || given("config-dir")) && sub != "run" {
 		return fail(usage)
 	}
 	switch sub {
@@ -80,7 +80,7 @@ func runAutoUpgrade(ctx context.Context, env *client.Env, rest []string) int {
 		return fail(usage)
 	}
 	if sub == "enable" {
-		return fail(env.AutoUpgradeEnable(ctx, f.bool["print"]))
+		return fail(env.AutoUpgradeEnable(ctx, f.bool["print"], f.bool["yes"]))
 	}
 	return fail(env.AutoUpgradeStatus(ctx))
 }

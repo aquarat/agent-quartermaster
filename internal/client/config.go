@@ -180,7 +180,8 @@ func checkPrivatePath(path string, wantDir bool) error {
 	if fi.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a symlink; refusing to use it", path)
 	}
-	if wantDir != fi.IsDir() {
+	if wantDir != fi.IsDir() || !wantDir && !fi.Mode().IsRegular() {
+		// A FIFO or device in place of a file would hang or feed the reader.
 		return fmt.Errorf("%s: unexpected file type", path)
 	}
 	if !ownedByMe(fi) {

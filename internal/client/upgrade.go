@@ -131,14 +131,27 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 	if e.goos != "" {
 		asset = "aqmas-" + e.goos + "-" + e.goarch
 	}
-	gh, err := source.Hashes(ctx, m.Version, true)
-	// A build listed in SHA256SUMS.extra (macOS x86-64) is checked against GitHub's copy of
-	// that file as well, the same way.
-	if err == nil && slices.Contains(release.ExtraAssets[:], asset) {
-		var extra release.Sums
-		if extra, err = source.ExtraHashes(ctx, m.Version, true); err == nil && !maps.Equal(extra, m.Extra) {
-			return "", errors.New("the bastion's verified release and GitHub's " + release.ExtraSums + " disagree (or the bastion has no record of " + asset + " for this release yet)")
+	var gh, extra release.Sums
+	extraOK := true
+	fetch := func() {
+		gh, err = source.Hashes(ctx, m.Version, true)
+		// A build listed in SHA256SUMS.extra (macOS x86-64) is checked against GitHub's copy of
+		// that file as well, the same way.
+		if err == nil && slices.Contains(release.ExtraAssets[:], asset) {
+			if extra, err = source.ExtraHashes(ctx, m.Version, true); err == nil && !maps.Equal(extra, m.Extra) {
+				extraOK = false
+			}
 		}
+	}
+	if source.TokenFile == "" {
+		// Reads nothing of the user's: under sudo it runs as root (root's HOME, so on macOS
+		// the system's certificate trust rather than the user's settings).
+		e.withRoot(fetch)
+	} else {
+		fetch() // the token file is read as the user
+	}
+	if !extraOK {
+		return "", errors.New("the bastion's verified release and GitHub's " + release.ExtraSums + " disagree (or the bastion has no record of " + asset + " for this release yet)")
 	}
 	switch {
 	case single && errors.Is(err, release.ErrOffline):
@@ -171,7 +184,12 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.http.Do(req)
+	// No 60-second overall limit for the download (a slow link): the caller's context bounds it.
+	hc := c.proxyHTTP
+	if hc == nil {
+		hc = c.http
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}

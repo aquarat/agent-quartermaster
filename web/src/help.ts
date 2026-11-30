@@ -171,7 +171,7 @@ export function setupCommand(o: SetupOptions) {
     // orders it (Hosts), through the same checks as aqmas upgrade.
     "printf 'Upgrade aqmas on this machine automatically when the owner orders fleet upgrades (a timer checks every 5 minutes)? [Y/n] '",
     "read -r up </dev/tty || up=n",
-    `case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) ${bin} autoupgrade enable || echo "aqmas: automatic upgrades were not enabled; run aqmas autoupgrade enable later." ;; esac)`,
+    `case "$up" in [nN]|[nN][oO]) echo "Not enabled. To enable later, run: aqmas autoupgrade enable" ;; *) ${bin} autoupgrade enable --yes || echo "aqmas: automatic upgrades were not enabled; run aqmas autoupgrade enable later." ;; esac)`,
   );
   return lines.join("\n");
 }

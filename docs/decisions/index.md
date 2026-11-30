@@ -25,3 +25,6 @@ those decisions in their "owner decisions" sections.
 - `261130-221734-02-fleet-review-fixes.md`: the installed version on the report, `disable`
   without an enrolment, `--config-dir` always, report coalescing, an unreachable bastion is
   exit 0, 503 while paused, unit details.
+- `261130-224004-01-fleet-root-timer-hardening.md`: a root-owned executable, children only by
+  absolute path and never while dropped, certificate failures are failures, the pin is shown
+  and confirmed, GitHub checked as root, regular files only.

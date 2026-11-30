@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -225,13 +226,13 @@ func TestAutoUpgradeEnableDisableLinux(t *testing.T) {
 		return "", nil
 	}
 	ctx := context.Background()
-	if err := e.AutoUpgradeEnable(ctx, true); err != nil || !strings.Contains(e.stdout.String(), "ExecStart="+e.exe+" autoupgrade run --config-dir "+e.Paths.ConfigDir+"\n") {
+	if err := e.AutoUpgradeEnable(ctx, true, false); err != nil || !strings.Contains(e.stdout.String(), "ExecStart="+e.exe+" autoupgrade run --config-dir "+e.Paths.ConfigDir+"\n") {
 		t.Fatalf("print: %v\n%s", err, e.stdout)
 	}
 	if _, err := os.Stat(e.autoDirs.user); !os.IsNotExist(err) || len(ran) != 0 {
 		t.Fatal("--print changed something")
 	}
-	if err := e.AutoUpgradeEnable(ctx, false); err != nil {
+	if err := e.AutoUpgradeEnable(ctx, false, false); err != nil {
 		t.Fatalf("enable: %v\n%s", err, e.stderr)
 	}
 	service, _ := os.ReadFile(filepath.Join(e.autoDirs.user, AutoLabel+".service"))
@@ -290,7 +291,7 @@ func TestAutoUpgradeEnableMac(t *testing.T) {
 		}
 		return "", nil
 	}
-	if err := e.AutoUpgradeEnable(context.Background(), false); err != nil {
+	if err := e.AutoUpgradeEnable(context.Background(), false, false); err != nil {
 		t.Fatalf("enable: %v\n%s", err, e.stderr)
 	}
 	plist := filepath.Join(e.autoDirs.user, AutoLabel+".plist")
@@ -420,14 +421,25 @@ func TestAutoUpgradePinned(t *testing.T) {
 	refused("[github] added", "[github] changed")
 
 	// The pin, not the user's CA file, decides whom the timer talks to: with a pin that is
-	// not the bastion's CA, nothing is reached (quietly, as an unreachable bastion) and
-	// nothing installed.
+	// not the bastion's CA, nothing is reached and nothing installed. That is a failure of
+	// trust (logged once, exit 1), never a quiet "unreachable".
 	zero := FormatPin(make([]byte, 32))
 	edit(func(c *Config) { c.ServerCASHA256 = zero; c.ServerCA = "" })
 	e.Pinned = &TimerPin{Server: good.Server, Pin: make([]byte, 32)}
 	n := len(f.fleet.checkins)
-	if err := e.AutoUpgradeRun(ctx, false); err != nil || read() != "old" || len(f.fleet.checkins) != n {
-		t.Fatalf("wrong pin: %v", err)
+	e.stderr.Reset()
+	for i := 0; i < 3; i++ {
+		err := e.AutoUpgradeRun(ctx, false)
+		var rep *ReportedError
+		if !errors.As(err, &rep) || !strings.Contains(err.Error(), "TLS handshake failed on a certificate") || !strings.Contains(err.Error(), "pinned CA") || read() != "old" || len(f.fleet.checkins) != n {
+			t.Fatalf("wrong pin, run %d: %v", i, err)
+		}
+	}
+	if c := strings.Count(e.stderr.String(), "TLS handshake failed on a certificate"); c != 1 {
+		t.Fatalf("logged %d times:\n%s", c, e.stderr)
+	}
+	if st, _ := e.readAutoState(); st.Problem == "" || st.Unreachable != "" {
+		t.Fatalf("state: %+v", st)
 	}
 	edit(func(*Config) {})
 	e.Pinned = &TimerPin{Server: good.Server, Pin: trust.Pin}
@@ -595,7 +607,7 @@ func TestAutoUpgradeRefusals(t *testing.T) {
 	_, e := fleetHost(t)
 	// A user install enabled with sudo would make root write into the user's directories.
 	e.Elevate = func() error { return nil }
-	if err := e.AutoUpgradeEnable(context.Background(), false); err == nil || !strings.Contains(err.Error(), "without sudo") {
+	if err := e.AutoUpgradeEnable(context.Background(), false, false); err == nil || !strings.Contains(err.Error(), "without sudo") {
 		t.Fatalf("user install under sudo: %v", err)
 	}
 	if _, err := os.Stat(e.autoDirs.user); !os.IsNotExist(err) {

@@ -122,6 +122,20 @@ func (t *Trust) Matched() *x509.Certificate {
 // name and the serverAuth EKU (so a fleet host's client certificate from the same internal
 // CA can never pass as the server).
 func (t *Trust) verify(serverName string, certs []*x509.Certificate, now time.Time) error {
+	if err := t.check(serverName, certs, now); err != nil {
+		return &TrustError{err}
+	}
+	return nil
+}
+
+// TrustError is a server certificate that the pinned CA does not vouch for: a problem of
+// trust, never an outage.
+type TrustError struct{ Err error }
+
+func (e *TrustError) Error() string { return e.Err.Error() }
+func (e *TrustError) Unwrap() error { return e.Err }
+
+func (t *Trust) check(serverName string, certs []*x509.Certificate, now time.Time) error {
 	if len(certs) == 0 {
 		return errors.New("server presented no certificate")
 	}

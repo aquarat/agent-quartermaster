@@ -1,11 +1,15 @@
 package client
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,23 +116,49 @@ func (d autoDirs) enabled() string {
 // condition `sudo aqmas upgrade` checks), the user's own, or anything else.
 func installKind(path string) string {
 	dir := filepath.Dir(path)
+	if systemInstall(dir) {
+		return api.InstallSystem
+	}
 	st, err := os.Stat(dir)
 	if err != nil {
 		return api.InstallOther
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	switch {
-	case !ok:
-		return api.InstallOther
-	case sys.Uid == 0:
-		if installCheck(dir) == nil {
-			return api.InstallSystem
-		}
-		return api.InstallOther
-	case int(sys.Uid) == os.Geteuid():
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Uid != 0 && int(sys.Uid) == os.Geteuid() {
 		return api.InstallUser
 	}
 	return api.InstallOther
+}
+
+// systemInstall: dir and every parent belong to root and nobody else can rename things in
+// them (a variable so that tests can stand in for root).
+var systemInstall = func(dir string) bool {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && sys.Uid == 0 && installCheck(dir) == nil
+}
+
+// rootExecutable is the condition on the executable itself that a root timer runs: a regular
+// file (not a link) owned by root that nobody else can write. A root-controlled directory
+// alone is not enough: a user-owned or group-writable /usr/local/bin/aqmas could be rewritten
+// by its owner and then be run as root by the timer.
+func rootExecutable(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file; a timer that runs it as root needs a root-owned executable", path)
+	case !ok || sys.Uid != 0:
+		return fmt.Errorf("%s is not owned by root: whoever owns it could change what the root timer runs. Fix it with: sudo chown root:root %s && sudo chmod 755 %s", path, path, path)
+	case fi.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("%s (mode %04o) is writable by its group or by everyone, who could change what the root timer runs. Fix it with: sudo chmod 755 %s", path, fi.Mode().Perm(), path)
+	}
+	return nil
 }
 
 func (e *Env) exePath() (string, error) {
@@ -177,12 +207,75 @@ var clientHeaderOnce = sync.OnceValue(func() string {
 // clientHeader is the api.ClientHeader value of this process (computed once).
 func clientHeader() string { return clientHeaderOnce() }
 
-func (e *Env) command(name string, args ...string) (string, error) {
-	if e.Command != nil {
-		return e.Command(name, args...)
+// systemBinaries are the only programs `autoupgrade` starts, by absolute path: never found
+// through PATH, which under sudo may be the user's.
+var systemBinaries = map[string][]string{
+	"systemctl": {"/usr/bin/systemctl", "/bin/systemctl"},
+	"loginctl":  {"/usr/bin/loginctl", "/bin/loginctl"},
+	"launchctl": {"/bin/launchctl"},
+}
+
+func systemBinary(name string) (string, error) {
+	for _, p := range systemBinaries[name] {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p, nil
+		}
 	}
-	out, err := exec.Command(name, args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	return "", fmt.Errorf("%s is not installed where aqmas looks for it (%s)", name, strings.Join(systemBinaries[name], ", "))
+}
+
+// dropAgain gives up root again after withRoot (a variable so that tests can stand in for
+// root).
+var dropAgain = func(inv *Invoker) (func() error, error) { return inv.Drop() }
+
+// dropped: root given up for the user who ran sudo (or a root timer's user), with the real
+// uid still root's. A child started now could take root back with setuid(0).
+func (e *Env) dropped() bool { return e.Invoker != nil && e.Elevate != nil }
+
+// withRoot runs f with root taken back when the process has dropped to a user, and drops
+// again afterwards: for children (which must not inherit a real uid of root under the user's
+// identity) and for work that reads nothing of the user's. Failing to drop again ends the
+// process rather than continuing as root.
+func (e *Env) withRoot(f func()) {
+	if !e.dropped() {
+		f()
+		return
+	}
+	if err := e.Elevate(); err != nil {
+		panic("aqmas: could not take root back: " + err.Error())
+	}
+	f()
+	elevate, err := dropAgain(e.Invoker)
+	if err != nil {
+		panic("aqmas: could not give up root again: " + err.Error())
+	}
+	e.Elevate = elevate
+}
+
+func (e *Env) command(name string, args ...string) (out string, err error) {
+	e.withRoot(func() {
+		if e.Command != nil {
+			out, err = e.Command(name, args...)
+			return
+		}
+		var path string
+		if path, err = systemBinary(name); err != nil {
+			return
+		}
+		cmd := exec.Command(path, args...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+		if os.Geteuid() != 0 {
+			// A user timer's own session bus and runtime directory.
+			for _, k := range []string{"HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+				if v := os.Getenv(k); v != "" {
+					cmd.Env = append(cmd.Env, k+"="+v)
+				}
+			}
+		}
+		b, cerr := cmd.CombinedOutput()
+		out, err = strings.TrimSpace(string(b)), cerr
+	})
+	return out, err
 }
 
 // ---- the timer's files ----
@@ -346,7 +439,11 @@ func (e *Env) asRoot() bool { return e.Elevate != nil || os.Geteuid() == 0 }
 
 // AutoUpgradeEnable installs and starts the timer for this install. printOnly prints the
 // files instead and changes nothing.
-func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
+//
+// For a root timer of a user's enrolment it shows the bastion and CA pin it will trust and
+// asks before installing (yes: already confirmed, for scripts): that pin comes from the
+// user's configuration as it is now, so it is only as good as that configuration.
+func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly, yes bool) error {
 	path, err := e.exePath()
 	if err != nil {
 		return err
@@ -364,6 +461,12 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 		return fmt.Errorf("%s is a user install (in a directory its user owns): enable automatic upgrades as that user, without sudo", path)
 	case system && !e.asRoot() && !printOnly:
 		return fmt.Errorf("%s is a system-wide install: run `sudo %s autoupgrade enable`. The timer then runs as root with your enrolment's client certificate, trusts only the bastion and CA pin it is enabled with, and takes root only for the replacement", path, path)
+	}
+	if system {
+		// The timer runs this very file as root.
+		if err := rootExecutable(path); err != nil {
+			return err
+		}
 	}
 	// The timer is no use without an enrolment it can read: load it now, as this user. A
 	// system timer pins what it trusts from it (runArgs).
@@ -391,8 +494,13 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 		return nil
 	}
 	if d.goos == "linux" && e.Command == nil {
-		if _, err := exec.LookPath("systemctl"); err != nil {
+		if _, err := systemBinary("systemctl"); err != nil {
 			return fmt.Errorf("this machine has no systemd (systemctl not found). Run `%s autoupgrade run` every 5 minutes from cron instead, for example: */5 * * * * %s autoupgrade run", path, path)
+		}
+	}
+	if system && e.Invoker != nil {
+		if err := e.confirmPin(cfg, args, yes); err != nil {
+			return err
 		}
 	}
 	if system && e.Elevate != nil {
@@ -424,6 +532,32 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 		}
 	}
 	e.reportOrder(ctx, c, path)
+	return nil
+}
+
+// confirmPin shows what a root timer will trust and asks for it to be confirmed.
+func (e *Env) confirmPin(cfg *Config, args []string, yes bool) error {
+	pin := ""
+	for i, a := range args {
+		if a == "--ca-pin" && i+1 < len(args) {
+			pin = args[i+1]
+		}
+	}
+	fmt.Fprintf(e.Stderr, "\nThe root timer will trust exactly this bastion and CA, read now from %s:\n\n    server:  %s\n    CA pin:  %s\n\n"+
+		"It is only as good as that file is now: compare the CA pin with the one on the bastion's Help page\n"+
+		"(the enrolment command shows it) before you confirm. Later changes to the file are refused, not followed.\n",
+		sanitize(e.Paths.ConfigFile()), sanitize(cfg.Server), pin)
+	if yes {
+		return nil
+	}
+	if !e.StdinIsTTY || e.agentSession() {
+		return &UsageError{Msg: "not confirming outside an interactive terminal: check the server and CA pin above, then run again with --yes"}
+	}
+	fmt.Fprint(e.Stderr, "Install the root timer with this pin? [y/N] ")
+	answer, _ := bufio.NewReader(e.Stdin).ReadString('\n')
+	if a := strings.TrimSpace(answer); !strings.EqualFold(a, "y") && !strings.EqualFold(a, "yes") {
+		return ErrCancelled
+	}
 	return nil
 }
 
@@ -577,6 +711,9 @@ func (e *Env) AutoUpgradeStatus(ctx context.Context) error {
 		if st.Unreachable != "" {
 			fmt.Fprintf(e.Stdout, "the timer could not reach the bastion since %s: %s\n", time.Unix(st.UnreachableSince, 0).Format(time.RFC3339), sanitize(st.Unreachable))
 		}
+		if st.Problem != "" {
+			fmt.Fprintf(e.Stdout, "the timer stopped on a problem: %s\n", sanitize(st.Problem))
+		}
 	}
 	_, c, err := e.authedClient()
 	if err != nil {
@@ -598,11 +735,40 @@ func (e *Env) AutoUpgradeStatus(ctx context.Context) error {
 const noFleetRoute = "the bastion runs a release before 0.13.0, which has no fleet upgrades"
 
 // unavailable: the bastion cannot be reached or is in maintenance (fleet upgrades paused).
+// A certificate the TLS handshake refused (ours or the bastion's) is not that, but a problem
+// of trust (certificateProblem).
 func unavailable(err error) bool {
+	if certificateProblem(err) {
+		return false
+	}
 	var ue *UnreachableError
 	var ae *APIError
 	return errors.As(err, &ue) || errors.As(err, &ae) && (ae.HTTPStatus == 502 || ae.HTTPStatus == 503 || ae.HTTPStatus == 504)
 }
+
+// certificateProblem: the handshake failed on a certificate, the bastion's (it is not the
+// pinned CA's) or ours (the bastion refused it). A failure to report, never a quiet outage.
+func certificateProblem(err error) bool {
+	var te *TrustError
+	var cve *tls.CertificateVerificationError
+	var ua x509.UnknownAuthorityError
+	var ci x509.CertificateInvalidError
+	var he x509.HostnameError
+	if errors.As(err, &te) || errors.As(err, &cve) || errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &he) {
+		return true
+	}
+	// A TLS alert from the bastion about our certificate ("bad certificate", "unknown
+	// certificate authority", "certificate required", "revoked", "expired").
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "remote error" && oe.Err != nil && strings.Contains(oe.Err.Error(), "certificate")
+}
+
+// ReportedError is an error the run has already logged (once, until it changes): the
+// command line exits 1 without printing it again every five minutes.
+type ReportedError struct{ Err error }
+
+func (e *ReportedError) Error() string { return e.Err.Error() }
+func (e *ReportedError) Unwrap() error { return e.Err }
 
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(s, "\n")
@@ -654,21 +820,40 @@ func (e *Env) checkinAs(ctx context.Context, c *APIClient, path, version string,
 // ---- run ----
 
 // autoState is the timer's local record: failed attempts, so that a release that cannot be
-// installed is not downloaded every five minutes, and an unreachable bastion, so that it is
-// logged once and not every five minutes (and the unit does not fail each time).
+// installed is not downloaded every five minutes; an unreachable bastion and a standing
+// problem (a configuration that no longer matches the pin, a certificate refused, an
+// executable root must not run), so that each is logged once and not every five minutes.
 type autoState struct {
 	Version          string `json:"version"`
 	Failures         int    `json:"failures"`
 	Next             int64  `json:"next"`
 	Unreachable      string `json:"unreachable,omitempty"`
 	UnreachableSince int64  `json:"unreachable_since,omitempty"`
+	Problem          string `json:"problem,omitempty"`
 }
+
+// autoRunTimeout bounds one run (launchd has no timeout of its own).
+const autoRunTimeout = 10 * time.Minute
 
 func (e *Env) autoStatePath() string { return filepath.Join(e.Paths.ConfigDir, "autoupgrade-state") }
 
+// openState opens the state file without following a link or blocking on a FIFO, and refuses
+// anything but a regular file.
+func (e *Env) openState(flag int) (*os.File, error) {
+	f, err := os.OpenFile(e.autoStatePath(), flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file; refusing to use it", e.autoStatePath())
+	}
+	return f, nil
+}
+
 func (e *Env) readAutoState() (autoState, bool) {
 	var st autoState
-	f, err := os.OpenFile(e.autoStatePath(), os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	f, err := e.openState(os.O_RDONLY)
 	if err != nil {
 		return st, false
 	}
@@ -709,29 +894,37 @@ func (e *Env) runClient() (src release.Source, c *APIClient, mismatch string, er
 	if err != nil {
 		return src, nil, "", err
 	}
-	if c, err = NewAPIClient(p.Server, &Trust{Pin: p.Pin}, &pair, e.now); err != nil {
-		return src, nil, "", err
-	}
 	var changed []string
 	if cfg.Server != p.Server {
 		changed = append(changed, "server")
 	}
+	// The trust anchor: the enrolment's CA certificate when it is exactly the pinned one,
+	// else only the pin (matched against the presented chain).
+	trust := &Trust{Pin: p.Pin}
 	if t, err := LoadTrust(cfg); err != nil || !equalBytes(t.Pin, p.Pin) {
 		changed = append(changed, "CA pin")
+	} else if t.CA != nil {
+		trust = &Trust{CA: t.CA, Pin: p.Pin}
 	}
 	if cfg.GitHub != (release.Source{}) {
 		changed = append(changed, "[github]")
 	}
+	if c, err = NewAPIClient(p.Server, trust, &pair, e.now); err != nil {
+		return src, nil, "", err
+	}
 	if len(changed) > 0 {
 		mismatch = fmt.Sprintf("the enrolment's configuration (%s) no longer matches what this root timer was enabled with (%s changed): nothing is installed. If the change is yours, run `sudo aqmas autoupgrade enable` again", e.Paths.ConfigDir, strings.Join(changed, ", "))
 	}
-	return e.timerGitHub, c, mismatch, nil
+	// The public GitHub API, directly: no proxy from an environment nobody vetted.
+	return e.timerGitHub.Direct(), c, mismatch, nil
 }
 
 // AutoUpgradeRun checks in once and, when the owner has ordered fleet upgrades and a newer
 // verified release is the target, upgrades this executable through the verified path.
 // verbose also says when there is nothing to do (the timer runs quietly).
 func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
+	ctx, cancel := context.WithTimeout(ctx, autoRunTimeout)
+	defer cancel()
 	say := func(format string, args ...any) {
 		if verbose {
 			e.logf(format, args...)
@@ -746,7 +939,7 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 		return err
 	}
 	// One run at a time: the lock is the state file itself, in the enrolment's directory.
-	f, err := os.OpenFile(e.autoStatePath(), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	f, err := e.openState(os.O_CREATE | os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -768,18 +961,37 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 			}
 		}
 	}()
-	if mismatch != "" {
-		// Told to the pinned bastion only, never to the one the changed configuration names.
-		if _, rerr := e.checkin(ctx, c, path, &api.FleetResult{Outcome: api.FleetFailed, From: Version, Error: reportText(mismatch)}); rerr != nil {
-			e.logf("could not report this to the bastion: %v", rerr)
+	// A standing problem is logged, and told to the bastion, when it first appears (or
+	// changes), not on every run.
+	problem := func(msg string, report bool) error {
+		if st.Problem != msg || verbose {
+			e.logf("%s", msg)
 		}
-		return errors.New(mismatch)
+		if report && st.Problem != msg {
+			// Only ever to the bastion this run trusts (the pinned one for a root timer).
+			if _, rerr := e.checkin(ctx, c, path, &api.FleetResult{Outcome: api.FleetFailed, From: Version, Error: reportText(msg)}); rerr != nil {
+				e.logf("could not report this to the bastion: %v", rerr)
+			}
+		}
+		st.Problem = msg
+		return &ReportedError{errors.New(msg)}
+	}
+	if mismatch != "" {
+		return problem(mismatch, true)
+	}
+	if e.asRoot() {
+		// What root would run from now on, and what it replaces: root's alone.
+		if err := rootExecutable(path); err != nil {
+			return problem(err.Error()+"; nothing is installed", true)
+		}
 	}
 	order, err := e.checkin(ctx, c, path, nil)
 	switch {
 	case plainNotFound(err):
 		say("%s", noFleetRoute)
 		return nil
+	case certificateProblem(err):
+		return problem("the bastion's TLS handshake failed on a certificate (the bastion's is not signed by the pinned CA, or it refused this host's): "+reportText(err.Error()), false)
 	case unavailable(err):
 		// Logged once, then quietly retried: an unreachable bastion is not this host's fault.
 		msg := reportText(err.Error())
@@ -797,6 +1009,10 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 	if st.Unreachable != "" {
 		e.logf("the bastion answers again")
 		st.Unreachable, st.UnreachableSince = "", 0
+	}
+	if st.Problem != "" {
+		e.logf("resolved: %s", st.Problem)
+		st.Problem = ""
 	}
 	switch {
 	case order.Mode != api.FleetFollow:
@@ -850,7 +1066,10 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 	if _, rerr := e.checkinAs(ctx, c, path, now, res); rerr != nil {
 		e.logf("could not report the outcome to the bastion: %v", rerr)
 	}
-	return err
+	if err != nil {
+		return &ReportedError{err}
+	}
+	return nil
 }
 
 // reportText is an error as one bounded line for the bastion.
