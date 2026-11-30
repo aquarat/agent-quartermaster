@@ -440,9 +440,22 @@ and `autoupgrade run` gets 404 and does nothing (no error). Upgrade the bastion 
 host once by hand (`aqmas upgrade`, or `sudo aqmas upgrade`), then run `aqmas autoupgrade enable`
 there; from then on the fleet follows.
 
-**Rolling back from 0.13.0 to an earlier release.** The two new tables (`fleet_clients`,
-`fleet_order`) are ignored by 0.12.0; enabled timers then get 404 and do nothing. Back on
-0.13.0 the order is as it was left.
+**Rolling back from 0.13.0 to an earlier release.** The automatic rollback right after an
+install is unaffected. By hand:
+
+- **Fleet upgrades:** the two new tables (`fleet_clients`, `fleet_order`) are ignored by 0.12.0;
+  enabled timers then get 404 and do nothing. Back on 0.13.0 the order is as it was left.
+- **GitHub:** the new table `github_expiry_notices` is ignored by 0.12.0 (it sends no expiry
+  notices); the item itself is unchanged, and "Check again" simply does not exist there.
+- **LLM vetting set up from the web UI:** 0.12.0's runner has no `vetting-setup` or
+  `vetting-remove` task and its `aqmasd vet` does not take a socket from systemd nor know the
+  `operator_socket` key, so after a rollback `aqmas-vet` fails to start (votes stop; nothing
+  else depends on them). Run **Remove LLM vetting** before rolling back, or afterwards stop and
+  disable `aqmas-vet.service`, `aqmas-vet.socket` and `aqmas-vet-operator.socket` by hand and
+  remove `[vetting] socket` from the broker's configuration ([LLM-VETTING.md](LLM-VETTING.md) §1).
+  A ChatGPT sign-in left in `/var/lib/aqmas-vet` stays valid at OpenAI until revoked: sign out
+  first if it should not outlive the rollback.
+
 **Vault tables (web form, reveal policy, signers):** additive tables and triggers created on a
 sealed start (`signer_keys`, `org_vault`, `sign_requests`), with no schema-version change. A
 previous binary ignores them. A signer set is stored as an application set at revision 0 with no

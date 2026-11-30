@@ -279,14 +279,14 @@ type Health struct {
 	Spend         map[string]Spend  `json:"spend"`
 	Inputs        int               `json:"inputs"`
 	Calls         int               `json:"calls"`
-	// Auth says how each running cloud vetter authenticates: "key" or "chatgpt" (0.12.1+).
+	// Auth says how each running cloud vetter authenticates: "key" or "chatgpt" (0.13.0+).
 	Auth map[string]string `json:"auth,omitempty"`
 	// Unavailable lists the vetters in the configuration that are not called because their
-	// credential is missing (no key file, not signed in to ChatGPT), and why (0.12.1+).
+	// credential is missing (no key file, not signed in to ChatGPT), and why (0.13.0+).
 	Unavailable map[string]string `json:"unavailable,omitempty"`
-	// Disabled lists the vetters the configuration switches off on purpose (0.12.1+).
+	// Disabled lists the vetters the configuration switches off on purpose (0.13.0+).
 	Disabled []string `json:"disabled,omitempty"`
-	// ChatGPT is the OpenAI vetter's ChatGPT sign-in, when it uses one (0.12.1+). No token.
+	// ChatGPT is the OpenAI vetter's ChatGPT sign-in, when it uses one (0.13.0+). No token.
 	ChatGPT *ChatGPTSignIn `json:"chatgpt,omitempty"`
 }
 

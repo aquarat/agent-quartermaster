@@ -2223,7 +2223,7 @@ client and host IDs, so that the next sign-in reuses the issued client) and revo
 prints "Signed out: the sign-in is revoked at OpenAI …" only when everything live was revoked and
 "Not signed in." when there was nothing, and fails when the service is there but does not answer.
 `chatgpt-status` reads the file. The `aqmasd vet` commands make themselves non-dumpable first.
-`chatgpt-login` and `chatgpt-logout` refuse to run as root. `Health` (0.12.1+) also carries `auth` (per running cloud
+`chatgpt-login` and `chatgpt-logout` refuse to run as root. `Health` (0.13.0+) also carries `auth` (per running cloud
 vetter: `key` or `chatgpt`), `unavailable` (configured vetters not called because a credential is
 missing — no key file, or not signed in to ChatGPT — and why), `disabled` (vetters switched off
 in the configuration) and `chatgpt` (`signed_in` — false also when OpenAI refused the sign-in —,

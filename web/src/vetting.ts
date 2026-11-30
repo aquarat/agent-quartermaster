@@ -68,13 +68,13 @@ export interface Health {
   spend: Record<string, Spend> | null;
   inputs: number;
   calls: number;
-  /** 0.12.1+: how each running cloud vetter authenticates ("key" or "chatgpt"). */
+  /** 0.13.0+: how each running cloud vetter authenticates ("key" or "chatgpt"). */
   auth?: Record<string, string>;
-  /** 0.12.1+: configured vetters that are not called because a credential is missing, and why. */
+  /** 0.13.0+: configured vetters that are not called because a credential is missing, and why. */
   unavailable?: Record<string, string>;
-  /** 0.12.1+: vetters the configuration switches off on purpose. */
+  /** 0.13.0+: vetters the configuration switches off on purpose. */
   disabled?: string[];
-  /** 0.12.1+: the OpenAI vetter's ChatGPT sign-in, when it uses one. */
+  /** 0.13.0+: the OpenAI vetter's ChatGPT sign-in, when it uses one. */
   chatgpt?: ChatGPTSignIn;
 }
 
