@@ -34,3 +34,7 @@ those decisions in their "owner decisions" sections.
 - `261130-233338-01-no-confirm-modal.md`: after a confirmed action the decision sheet closes
   by itself and the result is announced in a page notice (no "Done" to tap); warnings stay
   until dismissed, errors stay in the sheet with their retry; focus never falls to `<body>`.
+- `261130-235146-01-notice-review-fixes.md`: two regions (ordinary results polite and timed,
+  warnings assertive and kept until dismissed, also over a sign-in), above the phone tab bar,
+  focus restored without scrolling and only for keyboard focus or after a decision (to the
+  next card's same button), results reported even when a page change closed the sheet.

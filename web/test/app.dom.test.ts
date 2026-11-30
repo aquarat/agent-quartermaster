@@ -1,6 +1,9 @@
 // The UI itself, in happy-dom against the mock: untrusted text stays text, and the passkey
 // prompt starts synchronously inside the tap (Safari's user-gesture rule).
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+//
+// Each test brings the page to the state it needs (signed in, on its page, its own requests)
+// and puts back what it changes in the mock, so the tests do not depend on their order.
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { startMock } from "../mock/server";
@@ -19,6 +22,9 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type AppT = InstanceType<typeof import("../src/app").App>;
 
 describe("App in a DOM", () => {
   const m = startMock({ port: 0, distDir: null });
@@ -31,6 +37,46 @@ describe("App in a DOM", () => {
   const api = createApi({ base: m.url, fetch: f });
   const auth = fakeAuth(m.url);
   let root: HTMLElement;
+  let app: AppT;
+  let timing: { ms: number };
+  const doc = () => win.document as unknown as Document;
+  const sheet = () => doc().querySelector<HTMLDialogElement>("dialog.sheet")!;
+  const notice = () => root.querySelector<HTMLElement>("#notice")!;
+  const warnings = () => root.querySelector<HTMLElement>("#notice-warn")!;
+  const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+  const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`);
+  const go = (hash: string) => {
+    win.location.hash = hash;
+    win.dispatchEvent(new win.Event("hashchange"));
+  };
+  /** Ask the app to poll now (it does when the tab becomes visible). */
+  const poke = () => void doc().dispatchEvent(new win.Event("visibilitychange") as unknown as Event);
+  const signedIn = () => !!root.querySelector("button.signout");
+
+  /** Signed in, whatever the previous test left. */
+  async function signIn(): Promise<void> {
+    await until(() => signedIn() || !!root.querySelector("main.signin button.primary"));
+    // The options are fetched ahead of the tap; a tap before they arrive asks for another.
+    for (let i = 0; i < 100 && !signedIn(); i++) {
+      const btn = root.querySelector<HTMLButtonElement>("main.signin button.primary");
+      if (btn && !btn.disabled && f.log.some((x) => x.url.endsWith("/api/ui/login/begin"))) btn.click();
+      await sleep(50);
+    }
+    await until(signedIn);
+  }
+  /** Signed in, on Approvals, with the lists drawn. */
+  async function approvals(): Promise<void> {
+    await signIn();
+    go("#/");
+    await until(() => !!root.querySelector("#sec-pending") && !!root.querySelector('.tab[aria-current="page"]')?.textContent?.includes("Approvals"));
+  }
+  /** A request of this test's own, on the page. */
+  async function ownRequest(over: Parameters<typeof m.store.spawnRequest>[0] = {}) {
+    const item = m.store.spawnRequest(over);
+    // A poll already running drops the poke: poke until it shows.
+    await until(() => !!card(item.id) || (poke(), false));
+    return item;
+  }
 
   beforeAll(async () => {
     for (const k of GLOBALS) {
@@ -38,11 +84,16 @@ describe("App in a DOM", () => {
       G[k] = k === "window" ? win : (win as unknown as Record<string, unknown>)[k];
     }
     if (!(G["CSS"] as { escape?: unknown } | undefined)?.escape) G["CSS"] = { escape: (s: string) => s.replace(/[^A-Za-z0-9_-]/g, (c) => "\\" + c) };
-    const doc = win.document as unknown as Document;
-    doc.body.innerHTML = '<div id="app"></div>'; // test fixture only
-    root = doc.getElementById("app")!;
-    const { App } = await import("../src/app");
-    new App(root, api, auth).start();
+    doc().body.innerHTML = '<div id="app"></div>'; // test fixture only
+    root = doc().getElementById("app")!;
+    const mod = await import("../src/app");
+    timing = mod.noticeTiming;
+    app = new mod.App(root, api, auth);
+    app.start();
+  });
+
+  beforeEach(() => {
+    if (sheet()?.open) sheet().close();
   });
 
   afterAll(async () => {
@@ -53,11 +104,13 @@ describe("App in a DOM", () => {
   });
 
   test("sign-in: the tap calls navigator.credentials.get before any other await", async () => {
-    await until(() => !!root.querySelector("button.primary"));
-    // Wait for the prefetched login options.
-    await until(() => f.log.some((x) => x.url.endsWith("/api/ui/login/begin")));
-    await new Promise((r) => setTimeout(r, 50));
-    const btn = root.querySelector<HTMLButtonElement>("button.primary")!;
+    await approvals();
+    const begins = () => f.log.filter((x) => x.url.endsWith("/api/ui/login/begin")).length;
+    const n = begins();
+    root.querySelector<HTMLButtonElement>("button.signout")!.click();
+    await until(() => !!root.querySelector("main.signin button.primary") && begins() > n);
+    await sleep(100); // the prefetched login options arrive
+    const btn = root.querySelector<HTMLButtonElement>("main.signin button.primary")!;
     const before = auth.gets.length;
     const fetches = f.log.length;
     btn.click();
@@ -67,148 +120,272 @@ describe("App in a DOM", () => {
   });
 
   test("untrusted fields render as text, inside the fenced box", async () => {
-    const card = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0ROOT00000002"]')!;
-    expect(card).toBeTruthy();
-    expect(card.querySelectorAll("img, script, b, iframe, a").length).toBe(0);
-    const agent = card.querySelector(".agent")!;
+    await approvals();
+    await until(() => !!card("01JDEMO0SSH0ROOT00000002"));
+    const c = card("01JDEMO0SSH0ROOT00000002")!;
+    expect(c.querySelectorAll("img, script, b, iframe, a").length).toBe(0);
+    const agent = c.querySelector(".agent")!;
     expect(agent.textContent).toContain('<img src=x onerror="alert(1)">');
     expect(agent.textContent).toContain("<b>not-bold</b>");
     expect(agent.textContent).toContain("⟨U+202E⟩"); // bidi override made visible
     // The trusted facts are outside it.
-    expect(card.querySelector(".target")!.textContent).toBe("root@laptop-2");
-    expect(agent.contains(card.querySelector(".target"))).toBe(false);
+    expect(c.querySelector(".target")!.textContent).toBe("root@laptop-2");
+    expect(agent.contains(c.querySelector(".target"))).toBe(false);
   });
 
   test("a certificate that is not bound to the requesting host says so on its card, and only there", async () => {
-    const card = root.querySelector<HTMLElement>(`[data-id="${unbound.id}"]`)!;
-    expect(card.querySelector(".target")!.textContent).toBe("git@forgejo");
-    expect(card.querySelector("p.warn.unbound")!.textContent).toBe(SSH_UNBOUND_WARNING);
-    expect(card.querySelector(".risk")!.textContent).toBe("High risk");
+    await approvals();
+    await until(() => !!card(unbound.id));
+    const c = card(unbound.id)!;
+    expect(c.querySelector(".target")!.textContent).toBe("git@forgejo");
+    expect(c.querySelector("p.warn.unbound")!.textContent).toBe(SSH_UNBOUND_WARNING);
+    expect(c.querySelector(".risk")!.textContent).toBe("High risk");
     expect(root.querySelectorAll("p.warn.unbound").length).toBe(1);
   });
 
   test("approve: canonical shown, then the passkey prompt starts inside the tap, no Cancel while signing", async () => {
-    const doc = win.document as unknown as Document;
-    const card = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0DB1XXX0000001"]')!;
-    card.querySelector<HTMLButtonElement>("button.approve")!.click();
-    const dlg = doc.querySelector("dialog")!;
+    await approvals();
+    const item = await ownRequest({ requesting_host: "web-1", requesting_address: "192.0.2.10" });
+    card(item.id)!.querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = sheet();
     await until(() => !!dlg.querySelector("button.approve"));
     const ttl15 = [...dlg.querySelectorAll<HTMLInputElement>('input[name="ttl"]')].find((i) => i.value === "900")!;
     ttl15.checked = true;
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
+    button(dlg, "Continue")!.click();
     await until(() => !!dlg.querySelector("button.confirm"));
     expect(dlg.querySelector(".headline")!.textContent).toBe("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
     expect(dlg.querySelectorAll(".headline bdi").length).toBe(5); // kind, user, target, duration, host: each isolated
 
     const before = auth.gets.length;
     const fetches = f.log.length;
+    const old = notice().firstElementChild;
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(before + 1);
     expect(f.log.length).toBe(fetches);
-    expect([...dlg.querySelectorAll("button")].some((b) => b.textContent === "Cancel")).toBe(false);
+    expect(button(dlg, "Cancel")).toBeUndefined();
 
     // No acknowledgement to tap: the sheet closes by itself and the result is announced in the
-    // page's live region.
-    await until(() => !dlg.open);
-    const notice = root.querySelector<HTMLElement>("#notice")!;
-    expect(notice.getAttribute("role")).toBe("status");
-    expect(notice.getAttribute("aria-live")).toBe("polite");
-    expect(notice.querySelector(".notice-word.ok")!.textContent).toBe("Approved:");
-    expect(notice.textContent).toContain("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
-    expect(notice.textContent).toContain("web-1 can now use alice@db-1");
-    expect([...notice.querySelectorAll("button")].length).toBe(0); // nothing to click
-    expect([...dlg.querySelectorAll("button")].some((b) => b.textContent === "Done")).toBe(false);
-    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ ttl_seconds: 900, target: "db-1" });
+    // page's polite live region.
+    await until(() => !dlg.open && notice().firstElementChild !== old && notice().textContent!.includes("15 min, requested by web-1"));
+    expect(notice().getAttribute("role")).toBe("status");
+    expect(notice().getAttribute("aria-live")).toBe("polite");
+    expect(notice().querySelector(".notice-word.ok")!.textContent).toBe("Approved:");
+    expect(notice().textContent).toContain("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
+    expect(notice().textContent).toContain("web-1 can now use alice@db-1");
+    expect(notice().querySelector("button")).toBeNull(); // nothing to click
+    expect(button(dlg, "Done")).toBeUndefined();
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ id: item.id, ttl_seconds: 900, target: "db-1" });
   });
 
-  test("after a decision, focus stays near the decided card, not on <body>", async () => {
-    const doc = win.document as unknown as Document;
-    const card = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0ROOT00000002"]')!;
-    const deny = card.querySelector<HTMLButtonElement>("button.deny")!;
+  test("after a decision, focus moves to the same button on the next card (a keyboard user works down the queue)", async () => {
+    await approvals();
+    const next = await ownRequest();
+    const first = await ownRequest(); // newest first: above `next`
+    const deny = button(card(first.id)!, "Deny…")!;
     deny.focus(); // as a keyboard user who tabbed to it
     deny.click();
-    const dlg = doc.querySelector("dialog")!;
+    const dlg = sheet();
     await until(() => !!dlg.querySelector("button.confirm"));
+    const old = notice().firstElementChild;
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !dlg.open);
-    expect(root.querySelector("#notice .notice-word.neg")!.textContent).toBe("Denied:");
-    // The card leaves the list once the page has refreshed; focus goes to the list's heading.
-    await until(() => !root.querySelector('[data-id="01JDEMO0SSH0ROOT00000002"]'));
-    const at = doc.activeElement as HTMLElement | null;
-    expect(at).not.toBe(doc.body);
-    expect(at?.id).toBe("sec-pending-h");
+    await until(() => !dlg.open && notice().firstElementChild !== old && notice().querySelector(".notice-word.neg")?.textContent === "Denied:");
+    // The card leaves the list once the page has refreshed; focus goes to the card that took
+    // its place, on the same button, never to <body>.
+    await until(() => !card(first.id));
+    await until(() => doc().activeElement !== doc().body);
+    const at = doc().activeElement as HTMLElement;
+    expect(at.textContent).toBe("Deny…");
+    expect(at.closest("[data-id]")!.getAttribute("data-id")).toBe(next.id);
+  });
+
+  test("a page change that closes the sheet while the passkey is out still reports what was signed", async () => {
+    await approvals();
+    const item = await ownRequest();
+    button(card(item.id)!, "Deny…")!.click();
+    const dlg = sheet();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    const old = notice().firstElementChild;
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    go("#/help"); // closes the sheet under the signing
+    expect(dlg.open).toBe(false);
+    await until(() => !!notice() && notice().firstElementChild !== old && notice().querySelector(".notice-word.neg")?.textContent === "Denied:");
+    expect(m.store.applied.some((a) => a.canonical["id"] === item.id && a.canonical["action"] === "deny")).toBe(true);
+  });
+
+  test("Check this: a status other than the one signed stays as a warning until dismissed", async () => {
+    await approvals();
+    const item = await ownRequest();
+    const apply = api.apply;
+    api.apply = async (...a: Parameters<typeof apply>) => {
+      api.apply = apply;
+      return { ...((await apply(...a)) as object), status: "expired" };
+    };
+    try {
+      button(card(item.id)!, "Deny…")!.click();
+      const dlg = sheet();
+      await until(() => !!dlg.querySelector("button.confirm"));
+      const n = warnings().children.length;
+      dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+      await until(() => !dlg.open && warnings().children.length === n + 1);
+      const w = warnings().lastElementChild as HTMLElement;
+      expect(w.querySelector(".notice-word")!.textContent).toBe("Check this:");
+      expect(w.textContent).toContain('reports the request as "expired", not "denied"');
+      expect(w.getAttribute("data-tone")).toBe("warn");
+      // It does not go by itself.
+      const was = timing.ms;
+      timing.ms = 30;
+      try {
+        app.notify(["an ordinary result after it"]);
+        await sleep(120);
+      } finally {
+        timing.ms = was;
+      }
+      expect(w.isConnected).toBe(true);
+      button(w, "Dismiss")!.click();
+      expect(w.isConnected).toBe(false);
+    } finally {
+      api.apply = apply;
+    }
+  });
+
+  test("ordinary results go by themselves after 8 s, not while hovered, and an older timer never clears a newer one", async () => {
+    await approvals();
+    expect(timing.ms).toBe(8000);
+    const was = timing.ms;
+    timing.ms = 100;
+    try {
+      app.notify(["first"]);
+      expect(notice().textContent).toBe("first");
+      await sleep(60);
+      app.notify(["second"]); // the first one's timer would fire at 100 ms
+      await sleep(60);
+      expect(notice().textContent).toBe("second");
+      await sleep(100);
+      expect(notice().textContent).toBe("");
+      // The pointer on it holds it; leaving lets it go.
+      app.notify(["held"]);
+      notice().dispatchEvent(new win.Event("mouseenter") as unknown as Event);
+      await sleep(200);
+      expect(notice().textContent).toBe("held");
+      notice().dispatchEvent(new win.Event("mouseleave") as unknown as Event);
+      await until(() => notice().textContent === "", 1000);
+    } finally {
+      timing.ms = was;
+    }
+  });
+
+  test("a warning is not replaced by an ordinary result, survives a sign-in, and Dismiss puts focus on main", async () => {
+    await approvals();
+    app.notify(["kept warning"], "warn");
+    app.notify(["ordinary after it"]);
+    expect(warnings().textContent).toContain("kept warning");
+    expect(notice().textContent).toBe("ordinary after it");
+    expect(warnings().getAttribute("aria-live")).toBe("assertive");
+    // Out and back in: the warning is still there, the ordinary result is not.
+    root.querySelector<HTMLButtonElement>("button.signout")!.click();
+    await until(() => !!root.querySelector("main.signin"));
+    await signIn();
+    await until(() => !!warnings()?.isConnected);
+    expect(warnings().textContent).toContain("kept warning");
+    expect(notice().textContent).toBe("");
+    const w = [...warnings().children].find((x) => x.textContent!.includes("kept warning")) as HTMLElement;
+    const dismiss = button(w, "Dismiss")!;
+    dismiss.focus();
+    dismiss.click();
+    expect(w.isConnected).toBe(false);
+    expect(doc().activeElement).toBe(root.querySelector("main"));
   });
 
   test("no auto-approval choice for a high-risk request", async () => {
-    const doc = win.document as unknown as Document;
-    doc.querySelector("dialog")?.close();
-    const card = root.querySelector<HTMLElement>(`[data-id="${unbound.id}"]`)!;
-    card.querySelector<HTMLButtonElement>("button.approve")!.click();
-    const dlg = doc.querySelector("dialog")!;
+    await approvals();
+    await until(() => !!card(unbound.id));
+    card(unbound.id)!.querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = sheet();
     await until(() => !!dlg.querySelector('input[name="ttl"]'));
     expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
+    dlg.close();
   });
 
   test("passkeys: listed with authenticator, sync state and this-device; hostile nicknames stay text", async () => {
-    expect(root.querySelector('#sec-passkeys')).toBeNull();win.location.hash='#/security';win.dispatchEvent(new win.Event('hashchange'));
-    const evil = '<img src=x onerror="alert(3)">\u202Ekey';
-    m.store.passkeys[1]!.info.nickname = evil;
-    m.store.audit("owner", "passkey_rename", "passkey:" + m.store.passkeys[1]!.info.id, `to=${JSON.stringify(evil)}`);
-    await until(() => !!root.querySelector("#sec-passkeys article") && [...root.querySelectorAll("#sec-passkeys .pk-name")].some((n) => n.textContent!.includes("onerror")), 8000);
-    const tiles = [...root.querySelectorAll<HTMLElement>("#sec-passkeys article.pk")];
-    expect(tiles.length).toBe(3);
-    expect(root.querySelectorAll("img, script, iframe").length).toBe(0);
-    expect(tiles[1]!.querySelector(".pk-name")!.textContent).toBe('<img src=x onerror="alert(3)">⟨U+202E⟩key');
-    expect(tiles[0]!.textContent).toContain("This device");
-    expect(tiles[0]!.textContent).toContain("Synced");
-    expect(tiles[2]!.textContent).toContain("Device-bound");
-    expect(tiles[2]!.textContent).toContain("Security Key NFC by Yubico");
+    await approvals();
+    expect(root.querySelector("#sec-passkeys")).toBeNull();
+    const pk = m.store.passkeys[1]!;
+    const name = pk.info.nickname;
+    const evil = '<img src=x onerror="alert(3)">‮key';
+    pk.info.nickname = evil;
+    try {
+      go("#/security");
+      await until(() => !!root.querySelector("#sec-passkeys article") && [...root.querySelectorAll("#sec-passkeys .pk-name")].some((n) => n.textContent!.includes("onerror")), 8000);
+      const tiles = [...root.querySelectorAll<HTMLElement>("#sec-passkeys article.pk")];
+      expect(tiles.length).toBe(3);
+      expect(root.querySelectorAll("img, script, iframe").length).toBe(0);
+      expect(tiles[1]!.querySelector(".pk-name")!.textContent).toBe('<img src=x onerror="alert(3)">⟨U+202E⟩key');
+      expect(tiles[0]!.textContent).toContain("This device");
+      expect(tiles[0]!.textContent).toContain("Synced");
+      expect(tiles[2]!.textContent).toContain("Device-bound");
+      expect(tiles[2]!.textContent).toContain("Security Key NFC by Yubico");
+    } finally {
+      pk.info.nickname = name;
+    }
   });
 
   test("rename sheet: confirmation text comes from the canonical", async () => {
-    const doc = win.document as unknown as Document;
-    doc.querySelector("dialog")?.close();
-    const tile = [...root.querySelectorAll<HTMLElement>("#sec-passkeys article.pk")][2]!;
-    [...tile.querySelectorAll("button")].find((b) => b.textContent === "Rename…")!.click();
-    const dlg = doc.querySelector("dialog")!;
+    await signIn();
+    go("#/security");
+    await until(() => root.querySelectorAll("#sec-passkeys article.pk").length >= 3, 8000);
+    const tile = [...root.querySelectorAll<HTMLElement>("#sec-passkeys article.pk")].find((t) => t.textContent!.includes("YubiKey on keyring"))!;
+    button(tile, "Rename…")!.click();
+    const dlg = sheet();
     await until(() => !!dlg.querySelector("input#pk-rename"));
     const input = dlg.querySelector<HTMLInputElement>("input#pk-rename")!;
     expect(input.value).toBe("YubiKey on keyring");
     input.value = "Desk key";
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
+    button(dlg, "Continue")!.click();
     await until(() => !!dlg.querySelector("button.confirm"));
     expect(dlg.querySelector(".headline")!.textContent).toMatch(/^Rename the passkey YubiKey on keyring \(id [0-9A-F]{6}\) to Desk key\.$/);
     dlg.close();
   });
 
   test("adding a passkey: after the new passkey is created the sheet closes by itself", async () => {
-    const doc = win.document as unknown as Document;
-    const add = [...root.querySelectorAll<HTMLButtonElement>("#sec-passkeys button")].find((b) => b.textContent === "Add a passkey")!;
-    add.focus();
-    add.click();
-    const dlg = doc.querySelector("dialog")!;
-    await until(() => !!dlg.querySelector("input#pk-new-name"));
-    dlg.querySelector<HTMLInputElement>("input#pk-new-name")!.value = "Spare key";
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    // Creating the passkey is its own tap (the browser needs a gesture for it), not a notice.
-    await until(() => [...dlg.querySelectorAll("button")].some((b) => b.textContent === "Create the new passkey"));
-    const creates = auth.creates.length;
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Create the new passkey")!.click();
-    expect(auth.creates.length).toBe(creates + 1);
-    await until(() => !dlg.open);
-    const notice = root.querySelector<HTMLElement>("#notice")!;
-    expect(notice.querySelector(".notice-word.ok")!.textContent).toBe("Passkey added.");
-    expect(notice.textContent).toContain("Spare key");
-    expect(notice.querySelector("button")).toBeNull();
-    // Back where the owner started (the list was redrawn with the new passkey, so the button
-    // is a new one with the same label).
-    await until(() => (doc.activeElement as HTMLElement | null)?.textContent === "Add a passkey" && doc.activeElement!.isConnected);
+    await signIn();
+    go("#/security");
+    await until(() => !!root.querySelector("#sec-passkeys article") && !!button(root.querySelector("#sec-passkeys")!, "Add a passkey"), 8000);
+    const count = m.store.passkeys.length;
+    try {
+      const add = button(root.querySelector("#sec-passkeys")!, "Add a passkey")!;
+      add.focus();
+      add.click();
+      const dlg = sheet();
+      await until(() => !!dlg.querySelector("input#pk-new-name"));
+      dlg.querySelector<HTMLInputElement>("input#pk-new-name")!.value = "Spare key";
+      button(dlg, "Continue")!.click();
+      await until(() => !!dlg.querySelector("button.confirm"));
+      dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+      // Creating the passkey is its own tap (the browser needs a gesture for it), not a notice.
+      await until(() => !!button(dlg, "Create the new passkey"));
+      const creates = auth.creates.length;
+      const old = notice().firstElementChild;
+      button(dlg, "Create the new passkey")!.click();
+      expect(auth.creates.length).toBe(creates + 1);
+      await until(() => !dlg.open && notice().firstElementChild !== old && notice().textContent!.includes("Spare key"));
+      expect(notice().querySelector(".notice-word.ok")!.textContent).toBe("Passkey added.");
+      expect(notice().querySelector("button")).toBeNull();
+      // Back where the owner started (the list was redrawn with the new passkey, so the button
+      // is a new one with the same label).
+      await until(() => (doc().activeElement as HTMLElement | null)?.textContent === "Add a passkey" && doc().activeElement!.isConnected);
+    } finally {
+      m.store.passkeys.splice(count);
+    }
   });
 
   test("activity: day groups, kinds as text + icon, filters, untrusted detail as text", async () => {
-    expect(root.querySelector('#sec-recent')).toBeNull();win.location.hash='#/activity';win.dispatchEvent(new win.Event('hashchange'));await until(()=>!!root.querySelector('#sec-recent'));
+    await approvals();
+    expect(root.querySelector("#sec-recent")).toBeNull();
+    // The owner's own rename with markup in the nickname (an audit row of this test's own).
+    const evil = '<img src=x onerror="alert(3)">‮key';
+    m.store.audit("owner", "passkey_rename", "passkey:" + m.store.passkeys[1]!.info.id, `to=${JSON.stringify(evil)}`);
+    go("#/activity");
+    await until(() => !!root.querySelector("#sec-recent"));
     const sec = root.querySelector<HTMLElement>("#sec-recent")!;
     await until(() => !!sec.querySelector(".ev-day"));
     const days = [...sec.querySelectorAll(".ev-day-h")].map((x) => x.textContent);
@@ -247,11 +424,12 @@ describe("App in a DOM", () => {
   });
 
   test("activity rows link to their cards on Approvals", async () => {
-    const sec = root.querySelector<HTMLElement>("#sec-recent")!;
-    const jump = sec.querySelector<HTMLButtonElement>(".ev-jump");
-    expect(jump).toBeTruthy();
-    expect(jump!.getAttribute("aria-label")).toMatch(/^Show the .+ card$/);
-    jump!.click();
+    await signIn();
+    go("#/activity");
+    await until(() => !!root.querySelector("#sec-recent .ev-jump"));
+    const jump = root.querySelector<HTMLButtonElement>("#sec-recent .ev-jump")!;
+    expect(jump.getAttribute("aria-label")).toMatch(/^Show the .+ card$/);
+    jump.click();
     // The card is on another tab: the address becomes the same #r=ID the CLI prints.
     expect(win.location.hash).toMatch(/^#r=[A-Za-z0-9_-]+$/);
     win.dispatchEvent(new win.Event("hashchange"));
@@ -260,26 +438,33 @@ describe("App in a DOM", () => {
     expect(root.querySelector('.tab[aria-current="page"]')!.textContent).toContain("Approvals");
   });
 
-  test('Help uses live values and every displayed command has a copy button', async () => {
-    win.location.hash='#/help';win.dispatchEvent(new win.Event('hashchange'));
-    await until(()=>!!root.querySelector('[data-platform="aqmas-linux-arm64"] pre'));
-    expect(root.querySelector('#sec-passkeys')).toBeNull();
-    expect(root.textContent).toContain('https://agent.example.com:8443');
-    expect(root.textContent).toContain('sha256:'+'0'.repeat(64));
-    expect(root.querySelectorAll('pre').length).toBe(root.querySelectorAll('.command button').length);
+  test("Help uses live values and every displayed command has a copy button", async () => {
+    await signIn();
+    go("#/help");
+    await until(() => !!root.querySelector('[data-platform="aqmas-linux-arm64"] pre'));
+    expect(root.querySelector("#sec-passkeys")).toBeNull();
+    expect(root.textContent).toContain("https://agent.example.com:8443");
+    expect(root.textContent).toContain("sha256:" + "0".repeat(64));
+    expect(root.querySelectorAll("pre").length).toBe(root.querySelectorAll(".command button").length);
     // The install blocks carry the broker's own hashes for the release it runs.
-    const block=root.querySelector('[data-platform="aqmas-linux-arm64"] pre')!.textContent!;
+    const block = root.querySelector('[data-platform="aqmas-linux-arm64"] pre')!.textContent!;
     expect(block).toContain("'https://github.com/example/agent-quartermaster/releases/download/v1.2.3/aqmas-linux-arm64'");
-    expect(block).toContain("echo '"+'b'.repeat(64)+"  aqmas-linux-arm64' | sha256sum -c -");
-    expect(root.querySelector('.install-check')!.getAttribute('data-check')).toBe('broker');
+    expect(block).toContain("echo '" + "b".repeat(64) + "  aqmas-linux-arm64' | sha256sum -c -");
+    expect(root.querySelector(".install-check")!.getAttribute("data-check")).toBe("broker");
   });
 
   test("with only an enrolment waiting, the empty request list does not say that nothing is waiting", async () => {
-    m.store.pending = m.store.pending.filter((p) => p.kind === "enrollment");
-    expect(m.store.pending.length).toBeGreaterThan(0);
-    win.location.hash = "#/";
-    win.dispatchEvent(new win.Event("hashchange"));
-    await until(() => !!root.querySelector("#sec-pending p.empty"), 10000);
-    expect(root.querySelector("#sec-pending p.empty")!.textContent).toContain("Other things are waiting for you further down this page");
+    await approvals();
+    const all = m.store.pending;
+    m.store.pending = all.filter((p) => p.kind === "enrollment");
+    try {
+      expect(m.store.pending.length).toBeGreaterThan(0);
+      poke();
+      await until(() => !!root.querySelector("#sec-pending p.empty"), 10000);
+      expect(root.querySelector("#sec-pending p.empty")!.textContent).toContain("Other things are waiting for you further down this page");
+    } finally {
+      m.store.pending = [...m.store.pending.filter((p) => !all.includes(p)), ...all];
+      poke();
+    }
   });
 });

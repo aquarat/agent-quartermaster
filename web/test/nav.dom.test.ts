@@ -188,7 +188,7 @@ describe("navigation", () => {
     expect(dlg.querySelector(".headline")!.textContent).toBe("Client A: admit org host.");
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     await until(() => m.store.vault.catalogue().organisations.find((o) => o.slug === "client-a")!.hosts.find((x) => x.name === "web-1")!.active);
-    await until(() => !dlg.open && notice().querySelector(".notice-word")?.textContent === "Admitted:");
+    await until(() => !dlg.open && notice()?.querySelector(".notice-word")?.textContent === "Admitted:");
     expect(web.querySelector("button.deny")).toBeTruthy(); // Revoke host is still here
   });
 
@@ -196,6 +196,7 @@ describe("navigation", () => {
   const soon = (cond: () => boolean) => until(cond, 30_000);
   const sheet = () => doc.querySelector<HTMLDialogElement>("dialog.sheet")!;
   const notice = () => root.querySelector<HTMLElement>("#notice")!;
+  const warnings = () => root.querySelector<HTMLElement>("#notice-warn")!;
   const catHost = (org: string, name: string) => m.store.vault.catalogue().organisations.find((o) => o.slug === org)!.hosts.find((x) => x.name === name);
   const joinCard = async (name: string) => {
     go("#/");
@@ -252,7 +253,7 @@ describe("navigation", () => {
     await soon(() => dlg.querySelector(".headline")?.textContent === "Client A: admit org host." && !!dlg.querySelector("button.confirm"));
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     // Done: the sheet closes by itself and the notice says what happened.
-    await soon(() => !dlg.open && notice().querySelector(".notice-word")?.textContent === "Admitted:");
+    await soon(() => !dlg.open && notice()?.querySelector(".notice-word")?.textContent === "Admitted:");
     expect(catHost("client-a", "kiosk-3")!.active).toBe(true);
     expect(catHost("personal", "kiosk-3")!.active).toBe(false);
     expect(notice().textContent).toContain("kiosk-3 has joined and is admitted to Client A");
@@ -297,13 +298,13 @@ describe("navigation", () => {
       expect(dlg.querySelector(".chain-note")).toBeNull();
       dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
       // The sheet closes by itself; what is still missing stays in the notice until dismissed.
-      await soon(() => !dlg.open && notice().querySelector(".notice-word")?.textContent === "Approved:");
-      expect(notice().querySelector(".not-admitted-note")!.textContent).toContain("kiosk-4 has joined but is not admitted to an organisation, so it can ask for nothing yet");
-      expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn");
-      const open = [...notice().querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.textContent === "Open Hosts")!;
+      await soon(() => !dlg.open && warnings()?.querySelector(".notice-word")?.textContent === "Approved:");
+      expect(warnings().querySelector(".not-admitted-note")!.textContent).toContain("kiosk-4 has joined but is not admitted to an organisation, so it can ask for nothing yet");
+      expect(warnings().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn");
+      const open = [...warnings().querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.textContent === "Open Hosts")!;
       expect(open.getAttribute("href")).toBe("#/hosts");
-      button(notice(), /^Dismiss$/)!.click();
-      expect(notice().textContent).toBe("");
+      button(warnings(), /^Dismiss$/)!.click();
+      expect(warnings().textContent).toBe("");
     } finally {
       api.catalogue = real;
     }

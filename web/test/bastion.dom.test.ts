@@ -37,6 +37,7 @@ describe("bastion access in a DOM", () => {
   const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const notice = () => root.querySelector<HTMLElement>("#notice")!;
+  const warnings = () => root.querySelector<HTMLElement>("#notice-warn")!;
   /** Ask the app to poll now (it does when the tab becomes visible). */
   const poke = () => void doc.dispatchEvent(new win.Event("visibilitychange") as unknown as Event);
 
@@ -133,14 +134,16 @@ describe("bastion access in a DOM", () => {
     expect(auth.gets.length).toBe(gets + 1); // the prompt starts inside the tap
     // The sheet closes by itself; the result is in the page's notice and, since buckets were
     // left open, it stays until dismissed.
-    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    await until(() => !dlg.open && !!warnings().querySelector(".notice-word.ok"));
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", close_buckets: false, ttl_seconds: 1800 });
-    expect(notice().textContent).toContain("left open");
-    expect(notice().textContent).toContain("Alert sent.");
-    expect(notice().textContent).toContain("cannot be recalled");
-    expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn");
-    button(notice(), "Dismiss").click();
-    expect(notice().textContent).toBe("");
+    const w = warnings().lastElementChild as HTMLElement;
+    expect(w.textContent).toContain("left open");
+    expect(w.textContent).toContain("Alert sent.");
+    expect(w.textContent).toContain("cannot be recalled");
+    expect(w.getAttribute("data-tone")).toBe("warn");
+    expect(w.classList.contains("warn")).toBe(false); // not the global warning style
+    button(w, "Dismiss").click();
+    expect(warnings().textContent).toBe("");
   });
 
   test("while the root certificate is valid a red banner shows on every page", async () => {
@@ -163,11 +166,12 @@ describe("bastion access in a DOM", () => {
     button(dlg, "Continue").click();
     await until(() => !!dlg.querySelector("button.confirm"));
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
-    expect(notice().textContent).toContain("1 bucket closed");
-    expect(notice().querySelector(".breakglass")!.textContent).toContain("ALERT NOT DELIVERED");
-    expect(notice().querySelector(".breakglass")!.getAttribute("role")).toBe("alert");
-    expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("warn"); // stays
+    await until(() => !dlg.open && !!warnings().querySelector(".breakglass"));
+    expect(warnings().textContent).toContain("1 bucket closed");
+    expect(warnings().querySelector(".breakglass")!.textContent).toContain("ALERT NOT DELIVERED");
+    // Said once, by the assertive warnings region: no live region of its own inside it.
+    expect(warnings().getAttribute("aria-live")).toBe("assertive");
+    expect(warnings().querySelector("[role], [aria-live]")).toBeNull();
     m.store.bastion.alertOutcome = "sent";
   });
 
@@ -185,9 +189,13 @@ describe("bastion access in a DOM", () => {
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     await until(() => !dlg.open && notice().textContent!.includes("inspect certificate is on its way"));
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ level: "inspect", open_buckets: "[]", close_buckets: false });
-    // An ordinary result replaces the warning before it and goes by itself.
+    // An ordinary result goes in its own slot: the warning before it (alert not delivered)
+    // stays until dismissed.
     expect(notice().querySelector(".notice-body")!.getAttribute("data-tone")).toBe("ok");
     expect(notice().querySelector("button")).toBeNull();
+    expect(warnings().textContent).toContain("ALERT NOT DELIVERED");
+    button(warnings(), "Dismiss").click();
+    expect(warnings().textContent).toBe("");
   });
 
   test("a queued task: its card, approval through the setup flow naming the request, and dismiss", async () => {

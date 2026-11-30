@@ -923,18 +923,36 @@ input.text {
   }
 }
 
-/* ---- result notice ----
-   What a confirmed action did, after the sheet closed by itself: no click needed. The region
-   is always in the page (an empty live region takes no room) so it is announced. */
+/* ---- result notices ----
+   What a confirmed action did, after the sheet closed by itself: no click needed. Both regions
+   are always in the page (an empty live region takes no room) so they are announced. On a
+   phone they sit above the fixed tab bar (the same 84px .app keeps free), never over it; only
+   the notices themselves take clicks. */
 
-.notice {
+.notices {
   position: fixed;
   left: 50%;
-  bottom: calc(16px + env(safe-area-inset-bottom));
+  bottom: calc(84px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   width: min(36rem, calc(100% - 32px));
   z-index: 20;
+  display: grid;
+  gap: 8px;
   pointer-events: none;
+}
+@media (min-width: 60rem) {
+  .notices {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+}
+.notice-slot {
+  display: grid;
+  gap: 8px;
+}
+#notice-warn:not(:empty) {
+  max-height: 45vh;
+  overflow-y: auto;
+  pointer-events: auto;
 }
 .notice-body {
   display: grid;
@@ -949,9 +967,10 @@ input.text {
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
-.notice-body.warn {
+/* Not ".warn": the global warning style would recolour the whole notice. Same surface and ink
+   as an ordinary result (contrast as elsewhere on cards); the border marks it. */
+.notice-warning {
   border-left-color: var(--high);
-  font-weight: normal;
 }
 .notice-body p {
   margin: 0;
