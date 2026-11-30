@@ -1,6 +1,9 @@
 # Asking LLMs to vet requests: a design study
 
-**Study · 2026-11-30 · nothing here is built or decided.** The owner asked:
+**Study · 2026-11-30 · nothing here is built or decided.** The owner's answers to section 8 are
+recorded in [`../decisions/261130-123802-01-llm-vetting-phase-1.md`](../decisions/261130-123802-01-llm-vetting-phase-1.md),
+and the Phase 1 design that follows from them is [`../LLM-VETTING.md`](../LLM-VETTING.md). The
+owner asked:
 
 > Can aqmas be allowed to ask a consortium of API-connected LLMs to decide on certain kinds of
 > requests? For instance, aqmas could ask both Claude and ChatGPT to vet a command for safety and
