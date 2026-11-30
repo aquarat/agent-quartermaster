@@ -176,7 +176,8 @@ Before activation the page shows the manifest (scopes, buckets, CA pins); activa
 plain passkey signature over it, which the runner verifies against its pins. After
 activation the runner pins the manifest digest in the root configuration, blanks
 `ntfy.topic_url` (approval notices now use the copy in the database's unsealed
-`notice_channel`), deletes `ca/ssh_user_ca`, `ca/client_ca.key`, the Cloudflare parent token
+`notice_channel`; set or change it later with `aqmasd notice-topic`,
+[NOTIFICATIONS.md](NOTIFICATIONS.md)), deletes `ca/ssh_user_ca`, `ca/client_ca.key`, the Cloudflare parent token
 files and their `LoadCredential=` lines, keeps `manifest.json` (public) under
 `/var/lib/aqmas-backups/sealed-…/`, starts the broker with every bucket closed and, unless you
 untick it, deletes every older backup in `/var/lib/aqmas-backups` because those still hold the

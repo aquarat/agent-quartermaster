@@ -184,8 +184,9 @@ The CLI checks every new grant's certificate signature against it.
 Static UI: `web/dist` embedded in aqmasd and served at `/` (`index.html` `no-store`, hashed
 assets immutable; extension-less paths get `index.html`). CSP: `default-src 'self';
 script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self';
-object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` (no inline
-script or style).
+worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self';
+frame-ancestors 'none'` (no inline script or style). `/sw.js` (the service worker for Web Push,
+[NOTIFICATIONS.md](NOTIFICATIONS.md)) and `/icon.svg` are unhashed and served `no-cache`.
 
 **Guards on `/api/`:** every POST needs `X-Aqmas: 1` and `Content-Type: application/json`; a
 present `Origin` must equal `public_base_url`; a present `Sec-Fetch-Site` must be
@@ -273,6 +274,39 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
   page that showed something else is noticed on the phone.
+
+### Notifications (Settings → Notifications)
+
+Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`);
+the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
+
+| endpoint | body | response |
+|---|---|---|
+| `GET /api/ui/notifications` | | `{ntfy: {configured, host, source}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}}` |
+| `POST /api/ui/notifications/push/subscribe` | `{endpoint, keys: {p256dh, auth}, label}` (a `PushSubscription.toJSON()` plus a label; other fields are ignored) | `{id, created}`; the same endpoint again updates its keys and label (`created` false) |
+| `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown |
+| `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last test of that browser |
+| `POST /api/ui/notifications/ntfy/test` | `{}` | `OK`; 409 `conflict` without a topic, 502 `push_failed` when the ntfy server refused, 429 within 5 s |
+
+- `ntfy.host` is the host of the topic URL only (the URL is a capability and is never sent);
+  `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
+  `""`.
+- `push.available` is false while the broker runs without Web Push (seal staging, personal
+  cutover, recovery); the POSTs then answer 404.
+- `PushSubscription {id, label, service, endpoint_sha256, created_at, last_success_at?,
+  last_failure_at?, last_error}`: `service` is the push service's host name; the endpoint URL
+  itself is not returned (a page recognises its own browser by the lowercase hex SHA-256 of its
+  endpoint). `last_error` is short (`HTTP 403`, `timeout`, `connection failed`).
+- Subscribe checks: `endpoint` is an `https` URL on port 443 without user information or
+  fragment, at most 2048 bytes, whose host is a public DNS name or a public IP address
+  (loopback, private, link-local, shared, documentation and NAT64 ranges refused); every
+  delivery checks the resolved address again at connect time and follows no redirect.
+  `p256dh` is an uncompressed P-256 point (65 bytes), `auth` 16 bytes (base64url, padding
+  allowed). `label` is 1-64 printable characters. At most 10 subscriptions (409 `conflict`).
+- Audit: `push_subscribe`, `push_resubscribe`, `push_remove`, `push_test`, `push_expired`
+  (system, after a 404/410), `ntfy_test`, `notice_topic_set`, `notice_topic_clear` (object
+  `push:<id>` or `ntfy`; the detail has the label and the service or ntfy host, never a URL).
+  A new or removed subscription is also announced on ntfy.
 
 ### Approval challenge (the security boundary)
 

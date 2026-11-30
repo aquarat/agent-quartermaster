@@ -390,6 +390,7 @@ config; then scope wraps (create, test), drill and activation as above.
 | Item | Why it cannot be in a bucket |
 |---|---|
 | Approval-notice ntfy topic URL (`notice_channel`) | Notices tell the owner a request is waiting, which is exactly when everything is closed. Theft lets someone read or send notices |
+| Web Push VAPID key (`meta` row `webpush_vapid_p256`) and browser subscriptions (`push_subscriptions`) | The same: Web Push notices go out while everything is closed. Theft lets someone send notifications to the owner's browsers, whose service worker only shows text and opens fixed same-origin addresses (NOTIFICATIONS.md) |
 | Agent TLS leaf `server.key` (0600) | Agents connect while everything is closed (format-1 exception) |
 | Lock-alert credential, updater read tokens, tunnel connector, OS keys | Unchanged, separate operational trust |
 | Public material: public keys, salts, wraps, records, env value **names** | Ciphertext or public by design |
@@ -426,13 +427,14 @@ config; then scope wraps (create, test), drill and activation as above.
     set_standing(set_id PK, cap_seconds 0..86400)                             -- 0.10.0: a set's longest "don't ask again" (no row: 3600)
     env_releases.delivery ('get' | NULL), env_releases.standing (rule ID | NULL)   -- 0.10.0, added columns
     seal_active(manifest = format-2 manifest, inventory = '{}', canonical, assertion)   -- root-pinned activation
-    notice_channel(singleton, topic_url)
+    notice_channel(singleton, topic_url)                                      -- set at sealing, or later with `aqmasd notice-topic`
+    push_subscriptions(id PK, endpoint UNIQUE, p256dh BLOB65, auth BLOB16, label, created, last_success, last_failure, last_error)   -- Web Push; no ciphertext
 
 `browser_keys`, `browser_wraps`, `scope_openers` and `passkey_prf` came after schema 9 shipped. They are
 created empty at every boot (`CREATE … IF NOT EXISTS`, as the guard trigger is), so an
 existing store starts unchanged with nothing enabled and the schema version stays 9; an
 older build of schema 9 ignores them. The 0.10.0 tables and columns are added the same
-way. A secret needs no new format: its value is an ordinary env entry record in its set's
+way, and so is `push_subscriptions` (the VAPID key is a `meta` row). A secret needs no new format: its value is an ordinary env entry record in its set's
 bucket, so recovery, rekey and the drills cover it without change. An older build sees a
 secret as a one-key env set, ignores the rules (it asks for a tap every time) and writes
 `process` releases only.

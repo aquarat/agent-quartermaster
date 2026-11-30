@@ -120,7 +120,9 @@ See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessi
 - **Notifications:** ntfy (publish to a configured topic URL with a random topic name): "aqmas:
   <host> wants ssh <user>@<target>" plus the link for new requests and enrollments, and after
   every decision what was applied, with the Ref. Configurable; failure to notify never blocks a
-  request.
+  request. Also **Web Push** to the browsers the owner enabled in Settings →
+  Notifications (RFC 8030/8291/8292, standard library only), for every new pending item of
+  every kind: [NOTIFICATIONS.md](NOTIFICATIONS.md).
 - **Storage:** SQLite (pure Go driver `modernc.org/sqlite`), WAL, at `/var/lib/aqmas/aqmas.db`;
   CA keys under `/var/lib/aqmas/ca/` (mode 600, user `aqmas`). Audit log table, append-only.
 - **Runtime on the bastion:** system user `aqmas`, systemd unit with hardening
@@ -185,4 +187,5 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
 - **`aqmas git-ssh`**: a `GIT_SSH_COMMAND` helper mapping `git@<forgejo host>:2222` to the
   `forgejo` target.
 - **cloudflared runs as root** (packaged default) with systemd hardening; a dedicated user is
-  possible later. aqmasd has no outbound IP filter (it needs ntfy and the Access certs).
+  possible later. aqmasd has no outbound IP filter (it needs ntfy, the Access certs and the
+  browsers' push services); its Web Push client refuses non-public addresses itself.

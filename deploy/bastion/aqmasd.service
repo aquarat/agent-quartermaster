@@ -35,7 +35,9 @@ UMask=0077
 #LoadCredential=cf-proxy-token:/etc/aqmas/cf-proxy-token
 #LoadCredential=cf-minter-token:/etc/aqmas/cf-minter-token
 
-# Hardening. Outbound HTTPS (ntfy; api.cloudflare.com when [cloudflare] is enabled) needs
+# Hardening. Outbound HTTPS (ntfy; the browsers' Web Push services such as fcm.googleapis.com,
+# updates.push.services.mozilla.com and web.push.apple.com; api.cloudflare.com when
+# [cloudflare] is enabled) needs
 # AF_INET/AF_INET6 and DNS: do not add IPAddressDeny= or drop those address families.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
