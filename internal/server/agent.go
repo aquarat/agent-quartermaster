@@ -40,6 +40,7 @@ func (s *Server) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.envAgentRoutes(mux)
 	s.signAgentRoutes(mux)
+	s.githubAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))
 	mux.Handle("GET /v1/releases/{version}/{asset}", s.requireHost(s.releaseAsset))
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
@@ -70,6 +71,10 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		if isCFProxyPath(r) {
 			proxy.ServeHTTP(w, r) // any method; the proxy validates path and method itself
+			return
+		}
+		if isGHProxyPath(r) {
+			s.handleGHProxy(w, r) // any method; ghscope validates path and method
 			return
 		}
 		mux.ServeHTTP(w, r)

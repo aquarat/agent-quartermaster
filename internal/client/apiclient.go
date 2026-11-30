@@ -118,8 +118,9 @@ func ExitCode(err error) int {
 	var uerr *UsageError
 	var cfr *CFRefusalError
 	var cfs *CFStatusError
+	var ghr *GHRefusedError
 	switch {
-	case errors.As(err, &cfr):
+	case errors.As(err, &cfr), errors.As(err, &ghr):
 		return ExitDenied
 	case errors.As(err, &cfs):
 		if cfs.Status == http.StatusBadGateway || cfs.Status == http.StatusServiceUnavailable || cfs.Status == http.StatusGatewayTimeout {

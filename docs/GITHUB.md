@@ -203,7 +203,7 @@ The child's environment is the CLI's own plus:
 | `NO_PROXY`, `no_proxy` | the inherited value without GitHub hosts | |
 | `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` | a bundle: the system's roots plus the per-run CA | Go (Linux), OpenSSL, curl, Python |
 | `NODE_EXTRA_CA_CERTS` | the per-run CA | Node |
-| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`/`_VALUE_n` (appended) | `http.https://github.com/.proxy` = the proxy URL; `http.https://github.com/.sslCAInfo` = the bundle; `credential.https://github.com.helper` = `` (no stored token is sent); `url.https://github.com/.insteadOf` = `git@github.com:` and `ssh://git@github.com/` | git, scoped to github.com |
+| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`/`_VALUE_n` (appended) | `http.https://github.com/.proxy` = the proxy URL; `http.https://github.com/.sslCAInfo` = the bundle; `credential.https://github.com.helper` = `` (no stored token is sent); `credential.http://127.0.0.1:<port>.helper` = `` (git would otherwise hand the proxy's bearer to the user's credential store); `url.https://github.com/.insteadOf` = `git@github.com:` and `ssh://git@github.com/` | git, scoped to github.com |
 | `GIT_TERMINAL_PROMPT` | `0` | git |
 | `GH_TOKEN`, `GITHUB_TOKEN` | the bearer (gh needs a token to start; the proxy drops it) | gh |
 | `GH_HOST` | `github.com` | gh |
@@ -256,7 +256,9 @@ level and capabilities; a call that maps to nothing is refused.
   `interaction-limits`, `autolinks`, `topics`, `properties` → `admin`; `DELETE /repos/{o}/{r}`,
   `transfer`, renames → `delete`; secrets and variables of Actions, Dependabot, Codespaces and
   environments (reads and writes) → `secrets`; workflow dispatch, re-runs, cancels, approvals of
-  runs, deleting runs, logs, artifacts and caches → `actions`; `PUT|DELETE contents/.github/workflows/...`
+  runs, deleting runs, logs, artifacts and caches, any other write under `actions/`, repository
+  dispatches and deployment writes (deployments start workflows with secrets) → `actions`;
+  `PUT|DELETE contents/.github/workflows/...`
   → `workflows`; a review or review event with `APPROVE` → `approve`; `POST forks` → `forks`;
   `POST generate` (from a template) → `create` with the new name.
 * **Other REST**: `GET /user`, `/rate_limit`, `/meta`, `/octocat`, `/zen`, `/emojis`, `/versions`,
@@ -277,17 +279,26 @@ level and capabilities; a call that maps to nothing is refused.
   organisations, bots, teams); `viewer` identity fields need nothing more, other `viewer` fields
   need `account`; `search` follows the REST rule; `organization`, `user`, `repositoryOwner` identity
   fields need nothing, more needs `account`; `rateLimit`, `meta`, `licenses`, `codeOfConduct(s)`
-  free. A field reached by traversal that returns another `Repository` (or a connection of them)
-  may select identity fields only (`id`, `name`, `nameWithOwner`, `owner { login }`, `url`,
-  `isFork`, `isPrivate`, `isArchived`, `defaultBranchRef { name }`), unless the query has
-  `account`. **Mutations**: a table maps each known mutation to a level and capabilities
+  free; `resource(url:)` is refused; any other top-level field needs `account`. A field reached by
+  traversal that returns another `Repository` (or a connection or edge of them), or a fragment
+  narrowing to `Repository`, may select identity fields only (`id`, `name`, `nameWithOwner`,
+  `owner { login }`, `url`, `isFork`, `isPrivate`, `isArchived`, `databaseId`, `visibility`,
+  `defaultBranchRef { name }`); selecting more makes the call need `account`. The same holds for
+  owners (users, organisations, bots, teams) reached anywhere: identity fields (`id`, `login`,
+  `name`, `databaseId`, `url`, `avatarUrl`, `slug`) or `account`. Content of other repositories
+  reachable through objects that are not repositories (a cross-reference in a granted
+  repository's timeline) is read as part of the granted repository. **Mutations**: a table maps
+  each known mutation to a level and capabilities
   (`addPullRequestReview`/`submitPullRequestReview` with `APPROVE` → `approve`; `createRepository`,
   `cloneTemplateRepository` → `create`; `archiveRepository`, `updateRepository`, branch
   protection and rulesets → `admin`; `createCommitOnBranch` touching
-  `.github/workflows/` → `workflows`; gist and user mutations → `gists`, `user`; organisation
-  mutations → `org`; the rest of repository content → `write`); every `ID` argument (inside
-  `input` too) is resolved and must belong to a granted repository, or be a user, bot, team or
-  organisation; a mutation not in the table is refused. ID resolution is one `nodes(ids:)` query
+  `.github/workflows/` → `workflows`; deployments and re-requested check suites → `actions`;
+  ProjectV2 mutations, stars and follows → `account`; `changeUserStatus` → `user`; organisation
+  settings mutations → `org`; the rest of repository content → `write`); every `ID` argument
+  (inside `input` too) is resolved and must belong to a repository (which the call then touches),
+  or be a user, bot, team, organisation, mannequin or enterprise, or a ProjectV2 node (`account`);
+  ID arguments inside a `node(...)` selection are refused; a mutation not in the table is refused.
+  ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with `ghscope.ParseNodes`)
   with the main token, cached for 10 minutes. A field or mutation the embedded schema does not
   know is refused (owner: acceptable); the schema is refreshed with releases.
 

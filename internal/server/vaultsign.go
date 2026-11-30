@@ -53,6 +53,9 @@ func (s *Server) signRoute(m *http.ServeMux, pattern string, f func(context.Cont
 			return err
 		})
 		if err != nil {
+			if call.onErr != nil { // e.g. the audit row of a refusal, after the rollback
+				call.onErr()
+			}
 			s.writeErr(w, r, s.hostNotFound(ctx, h, err))
 			return
 		}
@@ -90,6 +93,7 @@ type signCallKey struct{}
 type signCall struct {
 	body  []byte
 	after func()
+	onErr func()
 }
 
 func signInput(ctx context.Context, v any) error {

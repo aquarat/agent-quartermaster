@@ -1,0 +1,481 @@
+package ghscope
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/vektah/gqlparser/v2"
+)
+
+var gqlparserLoad = gqlparser.LoadQuery
+
+type fakeRes struct {
+	nodes map[string]Node
+	repos map[int64]string
+	calls int
+}
+
+func (f *fakeRes) Nodes(_ context.Context, ids []string) (map[string]Node, error) {
+	f.calls++
+	out := map[string]Node{}
+	for _, id := range ids {
+		if n, ok := f.nodes[id]; ok {
+			out[id] = n
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRes) RepoByID(_ context.Context, id int64) (string, error) {
+	if r, ok := f.repos[id]; ok {
+		return r, nil
+	}
+	return "", errors.New("no such repository")
+}
+
+func newRes() *fakeRes {
+	return &fakeRes{
+		nodes: map[string]Node{
+			"R_web":    {Type: "Repository", Repository: "acme/web"},
+			"R_other":  {Type: "Repository", Repository: "evil/other"},
+			"PR_1":     {Type: "PullRequest", Repository: "acme/web"},
+			"I_1":      {Type: "Issue", Repository: "acme/web"},
+			"I_other":  {Type: "Issue", Repository: "evil/other"},
+			"L_1":      {Type: "Label", Repository: "acme/web"},
+			"U_alice":  {Type: "User", Login: "alice"},
+			"O_acme":   {Type: "Organization", Login: "acme"},
+			"PVT_1":    {Type: "ProjectV2"},
+			"G_gist":   {Type: "Gist"},
+			"PRR_1":    {Type: "PullRequestReview", Repository: "acme/web"},
+			"REF_main": {Type: "Ref", Repository: "acme/web"},
+		},
+		repos: map[int64]string{42: "Acme/Web"},
+	}
+}
+
+type want struct {
+	repos  []string
+	owners []string
+	level  string
+	caps   []string
+	write  bool
+	status int // a refusal's status (0: allowed)
+}
+
+func check(t *testing.T, name string, r Request, w want) {
+	t.Helper()
+	if r.Header == nil {
+		r.Header = http.Header{}
+	}
+	if r.Login == "" {
+		r.Login = "owner"
+	}
+	if r.Body != nil && Peek(r.Host, r.Method, r.Path, r.RawQuery) > 0 {
+		r.Complete = true
+	}
+	n, err := Classify(context.Background(), r, newRes())
+	if w.status != 0 {
+		var rf *Refusal
+		if !errors.As(err, &rf) || rf.Status != w.status {
+			t.Errorf("%s: want refusal %d, got %+v %v", name, w.status, n, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return
+	}
+	if w.level == "" {
+		w.level = ghaccess.LevelRead
+	}
+	if w.repos == nil {
+		w.repos = []string{}
+	}
+	if w.caps == nil {
+		w.caps = []string{}
+	}
+	if !slices.Equal(n.Repositories, w.repos) || n.Level != w.level || !slices.Equal(n.Caps, ghaccess.SortedSet(w.caps)) || n.Write != w.write || !slices.Equal(n.Owners, w.owners) {
+		t.Errorf("%s: got repos=%v owners=%v level=%s caps=%v write=%t, want %+v", name, n.Repositories, n.Owners, n.Level, n.Caps, n.Write, w)
+	}
+	if n.Route == "" {
+		t.Errorf("%s: no route", name)
+	}
+}
+
+func api(m, path string) Request { return Request{Host: HostAPI, Method: m, Path: path} }
+
+func apiQ(m, path, q string) Request {
+	return Request{Host: HostAPI, Method: m, Path: path, RawQuery: q}
+}
+
+func apiBody(m, path string, body any) Request {
+	b, _ := json.Marshal(body)
+	return Request{Host: HostAPI, Method: m, Path: path, Body: b}
+}
+
+var web = []string{"acme/web"}
+
+func TestREST(t *testing.T) {
+	W := ghaccess.LevelWrite
+	cases := []struct {
+		name string
+		r    Request
+		w    want
+	}{
+		{"repo read", api("GET", "/repos/acme/web"), want{repos: web}},
+		{"repo case", api("GET", "/repos/ACME/Web"), want{repos: web}},
+		{"repo .git", api("GET", "/repos/acme/web.git/issues"), want{repos: web}},
+		{"issues create", api("POST", "/repos/acme/web/issues"), want{repos: web, level: W, write: true}},
+		{"pr merge", api("PUT", "/repos/acme/web/pulls/1/merge"), want{repos: web, level: W, write: true}},
+		{"settings", apiBody("PATCH", "/repos/acme/web", map[string]any{"private": true}), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"rename", apiBody("PATCH", "/repos/acme/web", map[string]any{"name": "web2"}), want{repos: web, level: W, caps: []string{"admin", "delete"}, write: true}},
+		{"same name", apiBody("PATCH", "/repos/acme/web", map[string]any{"name": "Web"}), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"delete repo", api("DELETE", "/repos/acme/web"), want{repos: web, level: W, caps: []string{"delete"}, write: true}},
+		{"transfer", api("POST", "/repos/acme/web/transfer"), want{repos: web, level: W, caps: []string{"delete"}, write: true}},
+		{"hooks read", api("GET", "/repos/acme/web/hooks"), want{repos: web}},
+		{"hooks write", api("POST", "/repos/acme/web/hooks"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"deploy key", api("POST", "/repos/acme/web/keys"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"collaborator", api("PUT", "/repos/acme/web/collaborators/bob"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"protection", api("PUT", "/repos/acme/web/branches/main/protection"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"protection read", api("GET", "/repos/acme/web/branches/main/protection"), want{repos: web}},
+		{"rulesets", api("POST", "/repos/acme/web/rulesets"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"runner token", api("POST", "/repos/acme/web/actions/runners/registration-token"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"secrets read", api("GET", "/repos/acme/web/actions/secrets"), want{repos: web, caps: []string{"secrets"}}},
+		{"secret put", api("PUT", "/repos/acme/web/actions/secrets/X"), want{repos: web, level: W, caps: []string{"secrets"}, write: true}},
+		{"variables", api("POST", "/repos/acme/web/actions/variables"), want{repos: web, level: W, caps: []string{"secrets"}, write: true}},
+		{"dependabot secret", api("GET", "/repos/acme/web/dependabot/secrets"), want{repos: web, caps: []string{"secrets"}}},
+		{"env secret", api("PUT", "/repos/acme/web/environments/prod/secrets/X"), want{repos: web, level: W, caps: []string{"secrets"}, write: true}},
+		{"env config", api("PUT", "/repos/acme/web/environments/prod"), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"dispatch", api("POST", "/repos/acme/web/actions/workflows/ci.yml/dispatches"), want{repos: web, level: W, caps: []string{"actions"}, write: true}},
+		{"rerun", api("POST", "/repos/acme/web/actions/runs/5/rerun"), want{repos: web, level: W, caps: []string{"actions"}, write: true}},
+		{"delete logs", api("DELETE", "/repos/acme/web/actions/runs/5/logs"), want{repos: web, level: W, caps: []string{"actions"}, write: true}},
+		{"runs read", api("GET", "/repos/acme/web/actions/runs"), want{repos: web}},
+		{"repo dispatch", api("POST", "/repos/acme/web/dispatches"), want{repos: web, level: W, caps: []string{"actions"}, write: true}},
+		{"workflow file", api("PUT", "/repos/acme/web/contents/.github/workflows/ci.yml"), want{repos: web, level: W, caps: []string{"workflows"}, write: true}},
+		{"workflow file case", api("DELETE", "/repos/acme/web/contents/.GitHub/Workflows/ci.yml"), want{repos: web, level: W, caps: []string{"workflows"}, write: true}},
+		{"other file", api("PUT", "/repos/acme/web/contents/src/main.go"), want{repos: web, level: W, write: true}},
+		{"approve", apiBody("POST", "/repos/acme/web/pulls/3/reviews", map[string]any{"event": "approve"}), want{repos: web, level: W, caps: []string{"approve"}, write: true}},
+		{"approve event", apiBody("POST", "/repos/acme/web/pulls/3/reviews/9/events", map[string]any{"event": "APPROVE"}), want{repos: web, level: W, caps: []string{"approve"}, write: true}},
+		{"comment review", apiBody("POST", "/repos/acme/web/pulls/3/reviews", map[string]any{"event": "COMMENT", "body": "x"}), want{repos: web, level: W, write: true}},
+		{"review body incomplete", Request{Host: HostAPI, Method: "POST", Path: "/repos/acme/web/pulls/3/reviews"}, want{status: 413}},
+		{"fork", api("POST", "/repos/acme/web/forks"), want{repos: web, caps: []string{"forks"}, write: true}},
+		{"generate", apiBody("POST", "/repos/acme/tmpl/generate", map[string]any{"owner": "acme", "name": "new"}), want{repos: []string{"acme/new", "acme/tmpl"}, level: W, caps: []string{"create"}, write: true}},
+		{"by id", api("GET", "/repositories/42/issues"), want{repos: web}},
+		{"by id unknown", api("GET", "/repositories/43"), want{status: 403}},
+		{"user", api("GET", "/user"), want{}},
+		{"user patch", api("PATCH", "/user"), want{level: W, caps: []string{"user"}, write: true}},
+		{"user keys", api("GET", "/user/keys"), want{caps: []string{"user"}}},
+		{"user emails add", api("POST", "/user/emails"), want{level: W, caps: []string{"user"}, write: true}},
+		{"user repos", api("GET", "/user/repos"), want{caps: []string{"account"}}},
+		{"create repo", apiBody("POST", "/user/repos", map[string]any{"name": "Fresh"}), want{repos: []string{"owner/fresh"}, level: W, caps: []string{"create"}, write: true}},
+		{"create org repo", apiBody("POST", "/orgs/acme/repos", map[string]any{"name": "fresh"}), want{repos: []string{"acme/fresh"}, level: W, caps: []string{"create"}, write: true}},
+		{"star", api("PUT", "/user/starred/acme/web"), want{level: W, caps: []string{"account"}, write: true}},
+		{"users", api("GET", "/users/alice"), want{}},
+		{"users repos", api("GET", "/users/alice/repos"), want{caps: []string{"account"}}},
+		{"org", api("GET", "/orgs/acme"), want{}},
+		{"org members", api("GET", "/orgs/acme/members"), want{caps: []string{"account"}}},
+		{"org secrets", api("GET", "/orgs/acme/actions/secrets"), want{caps: []string{"org"}, owners: []string{"acme"}}},
+		{"org write", api("PUT", "/orgs/acme/memberships/bob"), want{level: W, caps: []string{"org"}, owners: []string{"acme"}, write: true}},
+		{"gists", api("GET", "/gists"), want{caps: []string{"gists"}}},
+		{"gist create", api("POST", "/gists"), want{level: W, caps: []string{"gists"}, write: true}},
+		{"notifications", api("GET", "/notifications"), want{caps: []string{"account"}}},
+		{"rate limit", api("GET", "/rate_limit"), want{}},
+		{"root", api("GET", "/"), want{}},
+		{"search repo", apiQ("GET", "/search/issues", "q=repo%3Aacme%2Fweb+is%3Aopen"), want{repos: web}},
+		{"search raw slash", apiQ("GET", "/search/issues", "q=repo:acme/web+bug"), want{repos: web}},
+		{"search two", apiQ("GET", "/search/issues", "q=repo:acme/web+repo:acme/api"), want{repos: []string{"acme/api", "acme/web"}}},
+		{"search wide", apiQ("GET", "/search/issues", "q=bug"), want{caps: []string{"account"}}},
+		{"search org", apiQ("GET", "/search/issues", "q=repo:acme/web+org:evil"), want{caps: []string{"account"}}},
+		{"search negated", apiQ("GET", "/search/issues", "q=-repo:acme/web"), want{caps: []string{"account"}}},
+		{"teams", api("GET", "/teams/1"), want{status: 403}},
+		{"authorizations", api("GET", "/authorizations"), want{status: 403}},
+		{"app", api("GET", "/app"), want{status: 403}},
+		{"dot", api("GET", "/repos/acme/../evil/x"), want{status: 400}},
+		{"encoded dot", api("GET", "/repos/acme/%2e%2e/x"), want{status: 400}},
+		{"encoded slash", api("GET", "/repos/acme%2Fweb/x/y"), want{status: 400}},
+		{"double slash", api("GET", "/repos//acme/web"), want{status: 400}},
+		{"trailing", api("GET", "/repos/acme/web/"), want{status: 400}},
+		{"semicolon", api("GET", "/repos/acme/web;x"), want{status: 400}},
+		{"backslash", api("GET", `/repos/acme/web\x`), want{status: 400}},
+		{"bad percent", api("GET", "/repos/acme/w%zz"), want{status: 400}},
+		{"bad query", apiQ("GET", "/repos/acme/web", "a=<b>"), want{status: 400}},
+		{"method", api("OPTIONS", "/repos/acme/web"), want{status: 405}},
+		{"override", Request{Host: HostAPI, Method: "POST", Path: "/repos/acme/web/issues", Header: http.Header{"X-Http-Method-Override": {"DELETE"}}}, want{status: 400}},
+		{"bad host", Request{Host: "evil.example", Method: "GET", Path: "/"}, want{status: 400}},
+		{"uploads", Request{Host: HostUploads, Method: "POST", Path: "/repos/acme/web/releases/7/assets", RawQuery: "name=a.zip"}, want{repos: web, level: W, write: true}},
+		{"uploads other", Request{Host: HostUploads, Method: "GET", Path: "/repos/acme/web"}, want{status: 403}},
+		{"network events", api("GET", "/networks/acme/web/events"), want{repos: web}},
+	}
+	for _, c := range cases {
+		check(t, c.name, c.r, c.w)
+	}
+}
+
+func gitReq(m, path, q string, body []byte) Request {
+	return Request{Host: HostGit, Method: m, Path: path, RawQuery: q, Body: body}
+}
+
+func pkt(s string) string { return strings.ToLower(hex4(len(s)+4)) + s }
+
+func hex4(n int) string {
+	const h = "0123456789abcdef"
+	return string([]byte{h[n>>12&15], h[n>>8&15], h[n>>4&15], h[n&15]})
+}
+
+func TestGit(t *testing.T) {
+	W := ghaccess.LevelWrite
+	cases := []struct {
+		name string
+		r    Request
+		w    want
+	}{
+		{"refs upload", gitReq("GET", "/acme/web.git/info/refs", "service=git-upload-pack", nil), want{repos: web}},
+		{"refs dumb", gitReq("GET", "/Acme/Web/info/refs", "", nil), want{repos: web}},
+		{"refs receive", gitReq("GET", "/acme/web.git/info/refs", "service=git-receive-pack", nil), want{repos: web, level: W}},
+		{"upload pack", gitReq("POST", "/acme/web.git/git-upload-pack", "", nil), want{repos: web}},
+		{"receive pack", gitReq("POST", "/acme/web.git/git-receive-pack", "", []byte(pkt("0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/x\x00report-status\n")+"0000PACK")), want{repos: web, level: W, write: true}},
+		{"lfs download", Request{Host: HostGit, Method: "POST", Path: "/acme/web.git/info/lfs/objects/batch", Body: []byte(`{"operation":"download","objects":[]}`)}, want{repos: web}},
+		{"lfs upload", Request{Host: HostGit, Method: "POST", Path: "/acme/web.git/info/lfs/objects/batch", Body: []byte(`{"operation":"upload","objects":[]}`)}, want{repos: web, level: W, write: true}},
+		{"lfs locks", gitReq("POST", "/acme/web.git/info/lfs/locks", "", nil), want{repos: web, level: W, write: true}},
+		{"archive", gitReq("GET", "/acme/web/archive/refs/heads/main.tar.gz", "", nil), want{repos: web}},
+		{"website", gitReq("GET", "/acme/web/settings", "", nil), want{status: 403}},
+		{"login", gitReq("GET", "/login", "", nil), want{status: 403}},
+		{"unknown service", gitReq("GET", "/acme/web.git/info/refs", "service=x", nil), want{status: 400}},
+	}
+	for _, c := range cases {
+		check(t, c.name, c.r, c.w)
+	}
+}
+
+func TestPushDetail(t *testing.T) {
+	body := pkt("0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/new\x00report-status\n") +
+		pkt("2222222222222222222222222222222222222222 3333333333333333333333333333333333333333 refs/heads/main\n") +
+		pkt("4444444444444444444444444444444444444444 0000000000000000000000000000000000000000 refs/tags/old\n") + "0000PACK..."
+	got := PushDetail([]byte(body))
+	want := "refs/heads/new new 1111111 refs/heads/main 2222222..3333333 refs/tags/old deleted"
+	if got != want {
+		t.Fatalf("got %q", got)
+	}
+	if PushDetail([]byte("zzzz")) != "" || PushDetail(nil) != "" || PushDetail([]byte(body[:30])) != "" {
+		t.Fatal("garbage must give nothing")
+	}
+}
+
+func TestPeek(t *testing.T) {
+	for _, c := range []struct {
+		host, m, p string
+		want       int
+	}{
+		{HostAPI, "POST", "/graphql", PeekBytes},
+		{HostAPI, "GET", "/graphql", 0},
+		{HostAPI, "POST", "/user/repos", PeekBytes},
+		{HostAPI, "POST", "/orgs/acme/repos", PeekBytes},
+		{HostAPI, "POST", "/repos/acme/web/generate", PeekBytes},
+		{HostAPI, "PATCH", "/repos/acme/web", PeekBytes},
+		{HostAPI, "POST", "/repos/acme/web/pulls/1/reviews", PeekBytes},
+		{HostAPI, "POST", "/repos/acme/web/pulls/1/reviews/2/events", PeekBytes},
+		{HostAPI, "POST", "/repos/acme/web/issues", 0},
+		{HostGit, "POST", "/acme/web.git/git-receive-pack", PeekBytes},
+		{HostGit, "POST", "/acme/web.git/info/lfs/objects/batch", PeekBytes},
+		{HostGit, "POST", "/acme/web.git/git-upload-pack", 0},
+	} {
+		if got := Peek(c.host, c.m, c.p, ""); got != c.want {
+			t.Errorf("Peek(%s %s %s) = %d", c.host, c.m, c.p, got)
+		}
+	}
+}
+
+func gql(query string, vars map[string]any, op string) Request {
+	b, _ := json.Marshal(map[string]any{"query": query, "variables": vars, "operationName": op})
+	return Request{Host: HostAPI, Method: "POST", Path: "/graphql", Body: b}
+}
+
+// Queries in the shape gh sends them (gh pr view, pr list, repo view, issue list, pr create).
+const (
+	ghPRView = `query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr_number) {
+      id number title state body url isDraft
+      author { login ... on User { id name } }
+      headRefName baseRefName
+      headRepositoryOwner { id login ... on User { name } }
+      headRepository { id name }
+      isCrossRepository
+      assignees(first: 100) { nodes { id login name } totalCount }
+      labels(first: 100) { nodes { id name color description } totalCount }
+      reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug name } } } }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+    }
+  }
+}`
+	ghPRList = `query PullRequestList($owner: String!, $repo: String!, $limit: Int!, $endCursor: String, $baseBranch: String, $state: [PullRequestState!] = OPEN) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: $state, baseRefName: $baseBranch, first: $limit, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      nodes { number title state url headRefName isCrossRepository isDraft createdAt author { login } headRepositoryOwner { login } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`
+	ghRepoView = `query RepositoryInfo($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    id name nameWithOwner description url isPrivate isFork
+    owner { id login }
+    parent { id name owner { login } }
+    defaultBranchRef { name }
+    stargazerCount forkCount
+    repositoryTopics(first: 100) { nodes { topic { name } } }
+    viewerPermission
+  }
+}`
+	ghIssueList = `query IssueList($owner: String!, $repo: String!, $limit: Int, $states: [IssueState!] = OPEN) {
+  repository(owner: $owner, name: $repo) {
+    hasIssuesEnabled
+    issues(first: $limit, states: $states, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      nodes { number title url state updatedAt labels(first: 20) { nodes { name color } } author { login } }
+    }
+  }
+}`
+	ghPRCreate = `mutation PullRequestCreate($input: CreatePullRequestInput!) {
+  createPullRequest(input: $input) { pullRequest { id url number } }
+}`
+	ghViewer = `query UserCurrent { viewer { login } }`
+)
+
+func TestGraphQL(t *testing.T) {
+	W := ghaccess.LevelWrite
+	rv := map[string]any{"owner": "acme", "repo": "Web", "pr_number": 3, "limit": 30, "name": "web"}
+	cases := []struct {
+		name string
+		r    Request
+		w    want
+	}{
+		{"gh pr view", gql(ghPRView, rv, ""), want{repos: web}},
+		{"gh pr list", gql(ghPRList, rv, ""), want{repos: web}},
+		{"gh repo view", gql(ghRepoView, rv, ""), want{repos: web}},
+		{"gh issue list", gql(ghIssueList, rv, ""), want{repos: web}},
+		{"gh viewer", gql(ghViewer, nil, ""), want{}},
+		{"viewer more", gql(`{ viewer { login repositories(first: 5) { nodes { name } } } }`, nil, ""), want{caps: []string{"account"}}},
+		{"viewer email", gql(`{ viewer { email } }`, nil, ""), want{caps: []string{"account"}}},
+		{"rate limit", gql(`{ rateLimit { remaining } }`, nil, ""), want{}},
+		{"gh pr create", gql(ghPRCreate, map[string]any{"input": map[string]any{"repositoryId": "R_web", "baseRefName": "main", "headRefName": "x", "title": "t"}}, ""), want{repos: web, level: W, write: true}},
+		{"traversal identity", gql(`{ repository(owner:"acme", name:"web") { parent { nameWithOwner owner { login } } forks(first:3) { totalCount nodes { name } } } }`, nil, ""), want{repos: web}},
+		{"traversal content", gql(`{ repository(owner:"acme", name:"web") { parent { issues(first:5) { nodes { body } } } } }`, nil, ""), want{repos: web, caps: []string{"account"}}},
+		{"forks edges", gql(`{ repository(owner:"acme", name:"web") { forks(first:3) { edges { cursor node { nameWithOwner } } } } }`, nil, ""), want{repos: web}},
+		{"forks content", gql(`{ repository(owner:"acme", name:"web") { forks(first:3) { edges { node { issues(first:1) { totalCount } } } } } }`, nil, ""), want{repos: web, caps: []string{"account"}}},
+		{"owner repos", gql(`{ repository(owner:"acme", name:"web") { owner { repositories(first:5) { nodes { name } } } } }`, nil, ""), want{repos: web, caps: []string{"account"}}},
+		{"head repo content", gql(`{ repository(owner:"acme", name:"web") { pullRequest(number:1) { headRepository { object(expression:"HEAD:secret.txt") { id } } } } }`, nil, ""), want{repos: web, caps: []string{"account"}}},
+		{"fragment narrows", gql(`{ search(query:"repo:acme/web", type:REPOSITORY, first:5) { nodes { ... on Repository { name } } } }`, nil, ""), want{repos: web}},
+		{"fragment content", gql(`{ search(query:"repo:acme/web", type:REPOSITORY, first:5) { nodes { ... on Repository { issues(first:1) { totalCount } } } } }`, nil, ""), want{repos: web, caps: []string{"account"}}},
+		{"named fragment", gql(`query Q { repository(owner:"acme", name:"web") { ...R } } fragment R on Repository { name issues(first:1) { totalCount } }`, nil, ""), want{repos: web}},
+		{"alias two repos", gql(`{ a: repository(owner:"acme", name:"web") { name } b: repository(owner:"evil", name:"other") { name } }`, nil, ""), want{repos: []string{"acme/web", "evil/other"}}},
+		{"search wide", gql(`{ search(query:"bug", type:ISSUE, first:5) { issueCount } }`, nil, ""), want{caps: []string{"account"}}},
+		{"node repo", gql(`query($id: ID!) { node(id: $id) { ... on Repository { issues(first:1) { totalCount } } } }`, map[string]any{"id": "R_web"}, ""), want{repos: web}},
+		{"node pr", gql(`{ node(id: "PR_1") { ... on PullRequest { title body } } }`, nil, ""), want{repos: web}},
+		{"nodes mixed", gql(`{ nodes(ids: ["PR_1","I_other"]) { id } }`, nil, ""), want{repos: []string{"acme/web", "evil/other"}}},
+		{"node user", gql(`{ node(id: "U_alice") { ... on User { login } } }`, nil, ""), want{}},
+		{"node user more", gql(`{ node(id: "U_alice") { ... on User { repositories(first:1) { totalCount } } } }`, nil, ""), want{caps: []string{"account"}}},
+		{"node unknown", gql(`{ node(id: "X_9") { id } }`, nil, ""), want{status: 403}},
+		{"node gist", gql(`{ node(id: "G_gist") { id } }`, nil, ""), want{status: 403}},
+		{"other top", gql(`{ topic(name:"go") { name } }`, nil, ""), want{caps: []string{"account"}}},
+		{"resource", gql(`{ resource(url:"https://github.com/acme/web") { url } }`, nil, ""), want{status: 403}},
+		{"introspection", gql(`{ __schema { types { name } } }`, nil, ""), want{status: 403}},
+		{"typename", gql(`{ __typename }`, nil, ""), want{}},
+		{"unknown field", gql(`{ repository(owner:"acme", name:"web") { secretThing } }`, nil, ""), want{status: 400}},
+		{"syntax", gql(`{ repository(`, nil, ""), want{status: 400}},
+		{"two ops no name", gql(`query A { viewer { login } } query B { viewer { login } }`, nil, ""), want{status: 400}},
+		{"two ops named", gql(`query A { viewer { login } } query B { repository(owner:"acme",name:"web"){name} }`, nil, "B"), want{repos: web}},
+		{"persisted", Request{Host: HostAPI, Method: "POST", Path: "/graphql", Body: []byte(`{"extensions":{"persistedQuery":{}}}`)}, want{status: 400}},
+		{"too big", Request{Host: HostAPI, Method: "POST", Path: "/graphql", Body: []byte(`{"query":"{viewer{login}}"}`), Complete: false}, want{}},
+		{"approve review", gql(`mutation($pr: ID!) { addPullRequestReview(input: {pullRequestId: $pr, event: APPROVE}) { clientMutationId } }`, map[string]any{"pr": "PR_1"}, ""), want{repos: web, level: W, caps: []string{"approve"}, write: true}},
+		{"comment review", gql(`mutation { addPullRequestReview(input: {pullRequestId: "PR_1", event: COMMENT, body: "x"}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, write: true}},
+		{"submit approve", gql(`mutation { submitPullRequestReview(input: {pullRequestReviewId: "PRR_1", event: APPROVE}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, caps: []string{"approve"}, write: true}},
+		{"labels", gql(`mutation { addLabelsToLabelable(input: {labelableId: "I_1", labelIds: ["L_1"]}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, write: true}},
+		{"assignees user", gql(`mutation { addAssigneesToAssignable(input: {assignableId: "I_1", assigneeIds: ["U_alice"]}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, write: true}},
+		{"transfer issue", gql(`mutation { transferIssue(input: {issueId: "I_1", repositoryId: "R_other"}) { clientMutationId } }`, nil, ""), want{repos: []string{"acme/web", "evil/other"}, level: W, write: true}},
+		{"cross repo label", gql(`mutation { addLabelsToLabelable(input: {labelableId: "I_other", labelIds: ["L_1"]}) { clientMutationId } }`, nil, ""), want{repos: []string{"acme/web", "evil/other"}, level: W, write: true}},
+		{"commit on branch", gql(`mutation($in: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $in) { commit { oid } } }`, map[string]any{"in": map[string]any{"branch": map[string]any{"repositoryNameWithOwner": "Acme/Web", "branchName": "main"}, "expectedHeadOid": "1111111111111111111111111111111111111111", "message": map[string]any{"headline": "x"}, "fileChanges": map[string]any{"additions": []any{map[string]any{"path": "README.md", "contents": "eA=="}}}}}, ""), want{repos: web, level: W, write: true}},
+		{"commit workflow", gql(`mutation($in: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $in) { commit { oid } } }`, map[string]any{"in": map[string]any{"branch": map[string]any{"id": "REF_main"}, "expectedHeadOid": "1111111111111111111111111111111111111111", "message": map[string]any{"headline": "x"}, "fileChanges": map[string]any{"deletions": []any{map[string]any{"path": ".github/workflows/ci.yml"}}}}}, ""), want{repos: web, level: W, caps: []string{"workflows"}, write: true}},
+		{"create repo", gql(`mutation { createRepository(input: {name: "Fresh", visibility: PRIVATE}) { repository { id } } }`, nil, ""), want{repos: []string{"owner/fresh"}, level: W, caps: []string{"create"}, write: true}},
+		{"create org repo", gql(`mutation { createRepository(input: {name: "fresh", ownerId: "O_acme", visibility: PRIVATE}) { repository { id } } }`, nil, ""), want{repos: []string{"acme/fresh"}, level: W, caps: []string{"create"}, write: true}},
+		{"clone template", gql(`mutation { cloneTemplateRepository(input: {repositoryId: "R_web", name: "fresh", ownerId: "U_alice", visibility: PRIVATE}) { repository { id } } }`, nil, ""), want{repos: []string{"acme/web", "alice/fresh"}, level: W, caps: []string{"create"}, write: true}},
+		{"update repo", gql(`mutation { updateRepository(input: {repositoryId: "R_web", hasWikiEnabled: false}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, caps: []string{"admin"}, write: true}},
+		{"project", gql(`mutation { addProjectV2ItemById(input: {projectId: "PVT_1", contentId: "I_1"}) { clientMutationId } }`, nil, ""), want{repos: web, level: W, caps: []string{"account"}, write: true}},
+		{"user status", gql(`mutation { changeUserStatus(input: {message: "x"}) { clientMutationId } }`, nil, ""), want{level: W, caps: []string{"user"}, write: true}},
+		{"unknown mutation", gql(`mutation { deleteIssue(input: {issueId: "I_1"}) { clientMutationId } updateEnterpriseProfile(input: {enterpriseId: "E", name: "x"}) { clientMutationId } }`, nil, ""), want{status: 403}},
+		{"payload traversal", gql(`mutation { closeIssue(input: {issueId: "I_1"}) { issue { repository { owner { repositories(first: 3) { nodes { name } } } } } } }`, nil, ""), want{repos: web, level: W, caps: []string{"account"}, write: true}},
+		{"unattributed mutation id", gql(`mutation { addComment(input: {subjectId: "X_9", body: "x"}) { clientMutationId } }`, nil, ""), want{status: 403}},
+		{"bad variable", gql(`query($id: ID!) { node(id: $id) { id } }`, nil, ""), want{status: 400}},
+	}
+	for _, c := range cases {
+		r := c.r
+		if c.name == "too big" {
+			// Complete stays false: the body was cut at the peek limit.
+			n, err := Classify(context.Background(), Request{Host: HostAPI, Method: "POST", Path: "/graphql", Body: r.Body, Header: http.Header{}}, newRes())
+			var rf *Refusal
+			if !errors.As(err, &rf) || rf.Status != 413 {
+				t.Errorf("too big: %+v %v", n, err)
+			}
+			continue
+		}
+		check(t, c.name, r, c.w)
+	}
+}
+
+func TestGraphQLDepth(t *testing.T) {
+	q := `{ repository(owner:"acme", name:"web") { issue(number: 1) { ` + strings.Repeat(`comments(first:1) { nodes { issue { `, 8) + `id` + strings.Repeat(` } } }`, 8) + ` } } }`
+	check(t, "deep", gql(q, nil, ""), want{status: 403})
+}
+
+func TestMutationTableInSchema(t *testing.T) {
+	s, err := Schema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range MutationNames() {
+		if s.Mutation.Fields.ForName(name) == nil {
+			t.Errorf("mutation %s is not in the embedded schema", name)
+		}
+	}
+}
+
+func TestNodesQuery(t *testing.T) {
+	s, err := Schema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, errs := gqlparserLoad(s, NodesQuery); len(errs) > 0 {
+		t.Fatalf("NodesQuery does not validate: %v", errs)
+	}
+	m, err := ParseNodes([]byte(`{"data":{"nodes":[{"__typename":"Repository","id":"R","nameWithOwner":"Acme/Web"},{"__typename":"Issue","id":"I","repository":{"nameWithOwner":"acme/web"}},{"__typename":"User","id":"U","login":"Alice"},null,{"__typename":"Team","id":"T","organization":{"login":"Acme"}}]}}`))
+	if err != nil || m["R"].Repository != "acme/web" || m["I"].Repository != "acme/web" || m["U"].Login != "alice" || m["T"].Login != "acme" || len(m) != 4 {
+		t.Fatalf("%v %v", m, err)
+	}
+}
+
+func TestResolverCalledOnce(t *testing.T) {
+	r := newRes()
+	_, err := Classify(context.Background(), Request{Host: HostAPI, Method: "POST", Path: "/graphql", Header: http.Header{}, Complete: true,
+		Body: []byte(`{"query":"mutation { addLabelsToLabelable(input: {labelableId: \"I_1\", labelIds: [\"L_1\"]}) { clientMutationId } }"}`)}, r)
+	if err != nil || r.calls != 1 {
+		t.Fatalf("calls=%d err=%v", r.calls, err)
+	}
+}
+
+func TestAllowsWithNeeds(t *testing.T) {
+	g := ghaccess.Access{Repositories: []string{"acme/web"}, Level: ghaccess.LevelWrite, Caps: []string{}}
+	n, err := Classify(context.Background(), Request{Host: HostAPI, Method: "PUT", Path: "/repos/acme/web/contents/.github/workflows/x.yml", Header: http.Header{}}, newRes())
+	if err != nil || g.Allows(n) {
+		t.Fatalf("workflow write allowed without the capability: %v", err)
+	}
+	if ghaccess.Missing(g, n) != "--cap workflows" {
+		t.Fatalf("missing %q", ghaccess.Missing(g, n))
+	}
+}

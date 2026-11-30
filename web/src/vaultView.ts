@@ -17,6 +17,7 @@ import { kindWords, type SealView } from "./sealPanel";
 import { newSetId, type SetHistory, type VaultState } from "./vault";
 import { INSTALLATION, NO_FILTER, TYPE_WORDS, buildItems, filterItems, folders, requesters, typeCounts, type Filter, type ItemType, type VaultItem } from "./vaultItems";
 import { SLUG_RE, TITLE_RE, VaultForms, btn, copyButton, signCards, slugify, type VaultHost } from "./vaultPage";
+import { githubCards, githubView, newGitHub } from "./githubPage";
 
 export interface VaultViewHost extends VaultHost {
   /** Start the passkey flow that creates an organisation's scope key (capabilities.ts). */
@@ -28,7 +29,7 @@ export interface VaultViewHost extends VaultHost {
 const HISTORY_MAX_AGE_MS = 30_000;
 const NEW = "new";
 const DELETED = "deleted";
-const DELETABLE = ["env-set", "secret", "signer", "ssh-key"];
+const DELETABLE = ["env-set", "secret", "signer", "ssh-key", "github"];
 const SLUG_HELP = "Name: letters, digits, spaces, dot, dash, underscore. Slug: lower-case letters, digits and dashes.";
 
 interface NewNode {
@@ -257,13 +258,14 @@ export class VaultView {
     if (mk !== this.keys.main) {
       this.keys.main = mk;
       this.forms.clearSecrets();
-      replace(this.main, it.set ? (it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
+      replace(this.main, it.set ? (it.set.kind === "github" ? githubView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
     }
     this.loadHistory(it);
     const mine = it.set ? this.state!.requests.filter((r) => r.set === it.id) : [];
+    const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
     const who = requesters(it, this.catalogue);
     // The set itself is part of the key: "More" holds forms built from its revision and limit.
-    const ek = JSON.stringify([it.id, it.set, who, mine, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue]);
+    const ek = JSON.stringify([it.id, it.set, who, mine, gh, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue]);
     // A signing card waiting for its tap stays as it is.
     // (the selection has not changed here: a new selection emptied the pane above). A CLI
     // ticket on show stays too, and "More" stays open across a redraw.
@@ -305,6 +307,7 @@ export class VaultView {
       secret: "A secret this page cannot edit (this server does not list it).",
       signer: "A signing key this page cannot describe (this server does not list it).",
       "ssh-key": "An SSH key this page cannot describe (this server does not list it).",
+      github: "A GitHub item this page cannot describe (this server does not list it).",
     };
     const link = (text: string, href: string) => {
       const a = h("a", null, text);
@@ -334,6 +337,8 @@ export class VaultView {
     const hosts = h("a", null, "Hosts");
     hosts.href = "#/hosts";
     if (mine.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, it.type === "ssh-key" ? "Requests and grants for this SSH key" : "Signing requests and grants for this key"), signCards(this.host, this.seal!, { ...this.state!, requests: mine })));
+    const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
+    if (gh.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, "Requests and grants for this GitHub item"), githubCards(this.host, this.seal!, { ...this.state!, github: gh })));
     if (it.set?.kind === "env-set" || it.set?.kind === "secret") {
       const cmd = `aqmas run ${it.path} --why "…" -- COMMAND`;
       const get = `aqmas get ${it.path} --why "…"`;
@@ -370,7 +375,7 @@ export class VaultView {
           "article",
           { class: "card vault-history" },
           h("h4", null, "Activity"),
-          h("dl", { class: "facts" }, h("dt", null, "Last changed"), h("dd", null, when(hist.last_changed_at)), h("dt", null, it.type === "signer" ? "Last signature" : it.type === "ssh-key" ? "Last used" : "Last delivered"), h("dd", null, when(hist.last_used_at))),
+          h("dl", { class: "facts" }, h("dt", null, "Last changed"), h("dd", null, when(hist.last_changed_at)), h("dt", null, it.type === "signer" ? "Last signature" : it.type === "ssh-key" || it.type === "github" ? "Last used" : "Last delivered"), h("dd", null, when(hist.last_used_at))),
           hist.entries.length
             ? h(
                 "ol",
@@ -392,7 +397,7 @@ export class VaultView {
     const org = this.state!.organisations.find((o) => o.id === it.orgId);
     if (it.set && org) {
       const more: Child[] = [this.forms.policyLine(org)];
-      const keyed = it.set.kind === "signer" || it.set.kind === "ssh-key";
+      const keyed = it.set.kind === "signer" || it.set.kind === "ssh-key" || it.set.kind === "github";
       if (!keyed) more.push(this.forms.standingLine(it.set), this.forms.convertLine(it.set));
       // One-use tickets for `aqmas set import|put|unset` from an owner device (docs/API.md).
       const o = this.catalogue?.organisations.find((x) => x.id === it.orgId);
@@ -443,7 +448,7 @@ export class VaultView {
  * when the broker reports the new row. */
 class AddForm {
   readonly el = h("article", { class: "card vault-add-form" });
-  private type: "env-set" | "secret" | "signer" | "ssh-key" = "env-set";
+  private type: "env-set" | "secret" | "signer" | "ssh-key" | "github" = "env-set";
   private org = h("select", { class: "text", id: "add-org" });
   private service = h("select", { class: "text", id: "add-service" });
   private newOrg = this.node("add-org-new", "Client A");
@@ -459,7 +464,7 @@ class AddForm {
 
   constructor(private view: VaultView) {
     const { catalogue, filter } = view.ctx();
-    const radio = (value: "env-set" | "secret" | "signer" | "ssh-key", title: string, text: string) => {
+    const radio = (value: "env-set" | "secret" | "signer" | "ssh-key" | "github", title: string, text: string) => {
       const el = h("input", { type: "radio", name: "add-type", id: "add-type-" + value });
       el.checked = this.type === value;
       el.addEventListener("change", () => {
@@ -488,6 +493,7 @@ class AddForm {
         radio("env-set", "Env set", "Several values a command gets as environment variables. Type them or import a .env file."),
         radio("signer", "Signing key", "A private key that never leaves the broker: hosts send digests and get signatures back."),
         radio("ssh-key", "SSH key", "A key pair for a forge or a server you add its public line to: hosts log in through aqmas, which keeps the private half."),
+        radio("github", "GitHub", "Your GitHub personal access token: hosts run git and gh through aqmas, which adds the token to each call a grant you approved allows. It never reaches a host."),
       ),
       h("p", { class: "hint muted" }, "SSH targets (machines reached with a short-lived certificate) and Cloudflare scopes are not added here: they come from the bastion's configuration (Settings → Setup)."),
       h("h4", null, "2. Where does it belong?"),
@@ -579,7 +585,7 @@ class AddForm {
     if (!org) stages.push({ id: "org", label: ["Create the organisation ", h("bdi", null, vt(orgTitle || "…"))], done: false });
     if (needKey) stages.push({ id: "key", label: ["Create its encryption key (three taps: create, enrol this passkey, test)"], done: false });
     if (!service) stages.push({ id: "service", label: ["Create the service ", h("bdi", null, vt(serviceTitle || "…"))], done: false });
-    stages.push({ id: "set", label: this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
+    stages.push({ id: "set", label: this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "github" ? "Check the token and create the GitHub item" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
     const stage = stages[0]!.id;
     const key = JSON.stringify([stage, this.type, org?.id, service?.id, stages.length, seal.epoch]);
     replace(this.steps, stages.length > 1 ? stages.map((s, i) => h("li", { class: i === 0 ? "now" : "" }, s.label)) : null);
@@ -643,6 +649,7 @@ class AddForm {
       case "set":
         if (this.type === "signer") return replace(this.action, forms.newSigner({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
         if (this.type === "ssh-key") return replace(this.action, forms.newSshKey({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
+        if (this.type === "github") return replace(this.action, newGitHub(host, seal, { org: org!, service: service! }, (f) => forms.remember(f), (id) => (location.hash = vaultHash(id)), this.el));
         if (this.type === "secret") return replace(this.action, forms.newSecret({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
         return replace(this.action, h("div", { class: "actions start" }, btn("Create env set…", "approve", () => propose("credential_set", this.set, "Item"))));
     }

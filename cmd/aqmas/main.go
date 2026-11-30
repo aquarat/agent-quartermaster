@@ -102,6 +102,19 @@ Usage:
       Hand the private key out as a file (0600, plus FILE.pub). Only for a key the owner
       marked "may be handed out", after a red approval card: the key has then left aqmas
       and cannot be recalled. Prefer ssh-agent.
+  aqmas gh|github [--item PATH] [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...]
+         [--why "..."] [--ttl 1h] -- COMMAND...
+      Run COMMAND (git, gh, curl ...) with GitHub access through aqmas: the owner's token
+      stays on the bastion; a local proxy sends the command's GitHub calls to aqmasd,
+      which checks them against one approved grant and acts as the owner. Without --repo
+      the github.com remotes of this directory are used; without --item the host's only
+      GitHub item. --access read (default) or write (pushing starts workflows); --cap adds
+      account, gists, forks, or high-risk approve, actions, workflows, secrets, admin,
+      delete, create, org, user (red card, at most 1h). A covering open grant is reused
+      without asking; refused calls are printed with the flags that would allow them.
+      On macOS gh itself is not supported yet (git and curl are).
+  aqmas gh|github [--item PATH] --show   the item, the account it acts as and its bounds
+  aqmas gh|github [--item PATH] --end    end this host's grants for the item
   aqmas version | help
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
@@ -485,6 +498,8 @@ func run(args []string) int {
 		return fail(env.List(ctx, f.bool["json"]))
 	case "cf":
 		return runCF(ctx, env, rest)
+	case "gh", "github":
+		return runGH(ctx, env, cmd, rest)
 	case "ssh-config":
 		self, err := os.Executable()
 		if err != nil {
@@ -692,14 +707,52 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 type flags struct {
 	str  map[string]string
 	bool map[string]bool
-	pos  []string
-	cmd  []string // after "--"; nil if no "--"
+	// multi holds every value of a repeated value flag, in order (str holds the last).
+	multi map[string][]string
+	pos   []string
+	cmd   []string // after "--"; nil if no "--"
+}
+
+// runGH is `aqmas gh` (docs/GITHUB.md §2.1).
+func runGH(ctx context.Context, env *client.Env, cmd string, rest []string) int {
+	f, err := parseFlags(rest, map[string]bool{"item": true, "repo": true, "access": true, "cap": true, "why": true, "ttl": true, "show": false, "end": false})
+	if err != nil {
+		return fail(err)
+	}
+	if len(f.pos) > 0 {
+		return fail(&client.UsageError{Msg: "aqmas " + cmd + " takes flags, then -- COMMAND (put the command after --)"})
+	}
+	if f.bool["show"] || f.bool["end"] {
+		for _, k := range []string{"repo", "access", "cap", "why", "ttl"} {
+			if _, given := f.str[k]; given {
+				return fail(&client.UsageError{Msg: "--show and --end take only --item"})
+			}
+		}
+		if f.cmd != nil || f.bool["show"] && f.bool["end"] {
+			return fail(&client.UsageError{Msg: "--show and --end take only --item, and not both"})
+		}
+		if f.bool["show"] {
+			return fail(env.GitHubShow(ctx, f.str["item"]))
+		}
+		return fail(env.GitHubEnd(ctx, f.str["item"]))
+	}
+	o := client.GHOptions{Item: f.str["item"], Repos: f.multi["repo"], Access: f.str["access"], Caps: f.multi["cap"], Why: f.str["why"], Command: f.cmd}
+	if s := f.str["ttl"]; s != "" {
+		if o.TTL, err = client.GHParseTTL(s); err != nil {
+			return fail(err)
+		}
+	}
+	code, err := env.GitHub(ctx, o)
+	if err != nil {
+		return fail(err)
+	}
+	return code
 }
 
 // parseFlags accepts --name VALUE, --name=VALUE and boolean --flag anywhere before "--";
 // spec maps flag name to whether it takes a value.
 func parseFlags(args []string, spec map[string]bool) (*flags, error) {
-	f := &flags{str: map[string]string{}, bool: map[string]bool{}}
+	f := &flags{str: map[string]string{}, bool: map[string]bool{}, multi: map[string][]string{}}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -730,6 +783,7 @@ func parseFlags(args []string, spec map[string]bool) (*flags, error) {
 			val = args[i]
 		}
 		f.str[name] = val
+		f.multi[name] = append(f.multi[name], val)
 	}
 	return f, nil
 }

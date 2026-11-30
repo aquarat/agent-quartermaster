@@ -27,11 +27,13 @@ type Request struct {
 	Login string
 }
 
-// Node is a GraphQL node's type and the repository it belongs to ("" for users,
-// organisations, bots, teams and other nodes outside a repository), lower case.
+// Node is a GraphQL node's type (`__typename`), the repository it belongs to ("" for users,
+// organisations, bots, teams and other nodes outside a repository) and, for a user,
+// organisation, bot or mannequin, its login; names and logins lower case.
 type Node struct {
 	Type       string
 	Repository string
+	Login      string
 }
 
 // Resolver looks up what the proxy cannot see in the call itself, with the owner's token.

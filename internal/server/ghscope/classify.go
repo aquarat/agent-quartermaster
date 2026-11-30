@@ -1,0 +1,270 @@
+package ghscope
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+)
+
+// Hosts the proxy serves.
+const (
+	HostGit     = "github.com"
+	HostAPI     = "api.github.com"
+	HostUploads = "uploads.github.com"
+)
+
+// PeekBytes is how much of a body the rules that read one need.
+const PeekBytes = 64 << 10
+
+const (
+	maxPathLen  = 4096
+	maxQueryLen = 2048
+)
+
+var methodOverrideHeaders = []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
+
+func refuse(status int, code, msg string) *Refusal {
+	return &Refusal{Status: status, Code: code, Message: msg}
+}
+
+func refused(msg string) *Refusal { return refuse(http.StatusForbidden, "refused", msg) }
+func badPath(msg string) *Refusal { return refuse(http.StatusBadRequest, "bad_path", msg) }
+func badReq(msg string) *Refusal  { return refuse(http.StatusBadRequest, "bad_request", msg) }
+
+// Peek says how many body bytes Classify needs for this call (0: none). The proxy reads at
+// most that many before classifying and forwards them followed by the rest of the body.
+func Peek(host, method, path, rawQuery string) int {
+	segs, err := splitPath(path)
+	if err != nil {
+		return 0
+	}
+	low := lowered(segs)
+	switch host {
+	case HostAPI:
+		if method == http.MethodPost && len(low) == 1 && low[0] == "graphql" {
+			return PeekBytes
+		}
+		if method == http.MethodPost && (eq(low, "user", "repos") || len(low) == 3 && low[0] == "orgs" && low[2] == "repos") {
+			return PeekBytes
+		}
+		if len(low) >= 3 && low[0] == "repos" {
+			rest := low[3:]
+			switch {
+			case method == http.MethodPost && len(rest) == 1 && rest[0] == "generate":
+				return PeekBytes
+			case method == http.MethodPatch && len(rest) == 0:
+				return PeekBytes
+			case method == http.MethodPost && len(rest) == 3 && rest[0] == "pulls" && rest[2] == "reviews":
+				return PeekBytes
+			case method == http.MethodPost && len(rest) == 5 && rest[0] == "pulls" && rest[2] == "reviews" && rest[4] == "events":
+				return PeekBytes
+			}
+		}
+	case HostGit:
+		if method == http.MethodPost && len(low) >= 3 {
+			tail := strings.Join(low[2:], "/")
+			if tail == "git-receive-pack" || tail == "info/lfs/objects/batch" {
+				return PeekBytes
+			}
+		}
+	}
+	return 0
+}
+
+// Classify decides what one call needs. It reports what the call touches; whether a grant
+// allows it is ghaccess.Access.Allows.
+func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return Need{}, refuse(http.StatusMethodNotAllowed, "bad_request", "method not allowed")
+	}
+	for _, h := range methodOverrideHeaders {
+		if _, ok := r.Header[http.CanonicalHeaderKey(h)]; ok {
+			return Need{}, badReq("method-override headers are refused")
+		}
+	}
+	segs, err := splitPath(r.Path)
+	if err != nil {
+		return Need{}, err
+	}
+	if msg := checkQuery(r.RawQuery); msg != "" {
+		return Need{}, badPath(msg)
+	}
+	c := &call{ctx: ctx, r: r, res: res, segs: segs, low: lowered(segs), login: strings.ToLower(r.Login)}
+	var n Need
+	switch r.Host {
+	case HostAPI:
+		n, err = c.api()
+	case HostUploads:
+		n, err = c.uploads()
+	case HostGit:
+		n, err = c.git()
+	default:
+		return Need{}, badPath("not a GitHub host the proxy serves")
+	}
+	if err != nil {
+		return Need{}, err
+	}
+	n.Caps = ghaccess.SortedSet(n.Caps)
+	n.Repositories = ghaccess.SortedSet(n.Repositories)
+	if len(n.Owners) > 0 {
+		n.Owners = ghaccess.SortedSet(n.Owners)
+	}
+	if n.Level == "" {
+		n.Level = ghaccess.LevelRead
+	}
+	for _, x := range n.Repositories {
+		if !ghaccess.ValidName(x) {
+			return Need{}, badPath("not a repository name: " + x)
+		}
+	}
+	return n, nil
+}
+
+type call struct {
+	ctx   context.Context
+	r     Request
+	res   Resolver
+	segs  []string // decoded segments
+	low   []string // decoded, lower case
+	login string
+}
+
+func (c *call) read() bool { return c.r.Method == http.MethodGet || c.r.Method == http.MethodHead }
+
+func (c *call) level() string {
+	if c.read() {
+		return ghaccess.LevelRead
+	}
+	return ghaccess.LevelWrite
+}
+
+// need builds a Need with the call's own level and write flag.
+func (c *call) need(route string, repos []string, caps ...string) Need {
+	return Need{Repositories: repos, Level: c.level(), Caps: caps, Write: !c.read(), Route: c.r.Method + " " + c.r.Host + route}
+}
+
+// splitPath checks the escaped path (the Cloudflare proxy's rules, docs/CLOUDFLARE.md §3.1)
+// and returns its decoded segments.
+func splitPath(path string) ([]string, error) {
+	if len(path) < 1 || path[0] != '/' {
+		return nil, badPath("empty path")
+	}
+	if len(path) > maxPathLen {
+		return nil, badPath("path too long")
+	}
+	if path == "/" {
+		return []string{}, nil
+	}
+	for i := 0; i < len(path); i++ {
+		if !pathByteOK(path[i]) {
+			return nil, badPath("character not allowed in path")
+		}
+	}
+	if !validPercent(path) {
+		return nil, badPath("invalid percent-encoding")
+	}
+	raw := strings.Split(path[1:], "/")
+	out := make([]string, len(raw))
+	for i, s := range raw {
+		switch s {
+		case "":
+			return nil, badPath("empty path segment (// or trailing /)")
+		case ".", "..":
+			return nil, badPath("dot segment in path")
+		}
+		d, err := url.PathUnescape(s)
+		if err != nil || d == "" || d == "." || d == ".." || strings.ContainsAny(d, "/\\\x00") {
+			return nil, badPath("percent-encoded segment decodes to a forbidden value")
+		}
+		out[i] = d
+	}
+	return out, nil
+}
+
+func lowered(segs []string) []string {
+	out := make([]string, len(segs))
+	for i, s := range segs {
+		out[i] = strings.ToLower(s)
+	}
+	return out
+}
+
+func pathByteOK(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("._~-!$&'()*+,=:@/%", c) >= 0
+}
+
+func queryByteOK(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("._~-%=&+,:*/@!$'()", c) >= 0
+}
+
+func isHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func validPercent(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+func checkQuery(q string) string {
+	if len(q) > maxQueryLen {
+		return "query too long"
+	}
+	for i := 0; i < len(q); i++ {
+		if !queryByteOK(q[i]) {
+			return "character not allowed in query"
+		}
+	}
+	if !validPercent(q) {
+		return "invalid percent-encoding in query"
+	}
+	return ""
+}
+
+// eq reports whether segs is exactly want.
+func eq(segs []string, want ...string) bool { return slices.Equal(segs, want) }
+
+// repoName is the lower-case owner/name of two path segments, ".git" stripped.
+func repoName(owner, name string) (string, error) {
+	n := ghaccess.Normalise(owner + "/" + name)
+	if !ghaccess.ValidName(n) {
+		return "", badPath("not a repository name: " + owner + "/" + name)
+	}
+	return n, nil
+}
+
+// jsonBody decodes the peeked body, which must be complete.
+func (c *call) jsonBody(v any) error {
+	if !c.r.Complete {
+		return refuse(http.StatusRequestEntityTooLarge, "bad_request", "body too large for the proxy to check")
+	}
+	if len(c.r.Body) == 0 {
+		return badReq("JSON body required")
+	}
+	if err := json.Unmarshal(c.r.Body, v); err != nil {
+		return badReq("invalid JSON body")
+	}
+	return nil
+}

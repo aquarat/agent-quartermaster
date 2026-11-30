@@ -332,7 +332,7 @@ func (b Bounds) Validate(workflows bool) error {
 			return fmt.Errorf("%q is not a pattern (owner/name, owner/*, */*)", r)
 		}
 	}
-	if len(b.Levels) == 0 || !slices.Equal(b.Levels, Levels[:len(b.Levels)]) {
+	if len(b.Levels) == 0 || len(b.Levels) > len(Levels) || !slices.Equal(b.Levels, Levels[:len(b.Levels)]) {
 		return errors.New("levels are read, or read and write")
 	}
 	if !slices.Equal(b.Caps, SortedSet(b.Caps)) {

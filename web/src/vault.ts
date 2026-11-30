@@ -37,8 +37,9 @@ export interface VaultSet {
   set_id: string;
   set_slug: string;
   set_title: string;
-  /** A secret is one value: `names` holds its one environment variable name. */
-  kind: "env-set" | "signer" | "secret" | "ssh-key";
+  /** A secret is one value: `names` holds its one environment variable name. A `github` item
+   * holds the owner's GitHub token(s) behind the proxy (docs/GITHUB.md §1). */
+  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github";
   revision: number;
   names: string[];
   allow_reveal: boolean;
@@ -60,6 +61,13 @@ export interface VaultSet {
   authorized_key?: string;
   comment?: string;
   handout?: boolean;
+  /** A GitHub item: the account its tokens act as, the tokens' public records, its bounds. */
+  login?: string;
+  user_id?: number;
+  main?: import("./github").GHTokenRecord;
+  workflow?: import("./github").GHTokenRecord;
+  bounds?: import("./ghaccess").Bounds;
+  checked_at?: number;
 }
 export interface SshKeyType {
   id: string;
@@ -141,6 +149,10 @@ export interface VaultState {
   ssh_key_types?: SshKeyType[];
   deleted?: DeletedSet[];
   bin_seconds?: number;
+  /** GitHub requests waiting, live grants and live "don't ask again" rules (absent before the proxy). */
+  github?: import("./github").GHOwnerRequest[];
+  /** The broker's capability catalogue (compared with the page's own in github.ts). */
+  capabilities?: import("./ghaccess").Capability[];
 }
 export const BIN_SECONDS = 604800;
 /** GET /api/ui/seal/vault/history: the item view's "recent activity" (0 = not in the rows read). */
@@ -410,7 +422,7 @@ export function publicPem(rawKey: Uint8Array): string {
 
 // ---- ceremonies ----
 
-function targetFields(s: VaultSet) {
+export function targetFields(s: VaultSet) {
   return { org_id: s.org_id, org_slug: s.org_slug, org_title: s.org_title, service_id: s.service_id, service_slug: s.service_slug, service_title: s.service_title, set_id: s.set_id, set_slug: s.set_slug, set_title: s.set_title, kind: s.kind, revision: s.revision };
 }
 const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string }) => `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
@@ -418,12 +430,14 @@ const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string })
 function sealBinding(v: SealView) {
   return { install: raw(v.installation, 32), epoch: raw(v.epoch, 32) };
 }
-async function review(api: Api, v: SealView, action: string, id: string, body: Record<string, unknown>, metadata: (facts: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>, rp: string) {
+/** Ask for a vault challenge and check its canonical against the metadata this page built. */
+export async function review(api: Api, v: SealView, action: string, id: string, body: Record<string, unknown>, metadata: (facts: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>, rp: string) {
   const b = await api.vaultPost!<VaultReview>("challenge", { action, id, ...body });
   const facts = b.facts && typeof b.facts === "object" ? b.facts : {};
   const meta = canonicalJSON(await metadata(facts));
-  // Reveal and sign-approve open the set's bucket (format 2); every other vault action opens nothing.
-  const tap = await checkTap(b, { v: 3, object: "vault", action, id, installation: v.installation, epoch: v.epoch, metadata: meta }, rp, { allowOpen: action === "reveal" || action === "sign-approve" });
+  // Reveal, sign-approve and github-approve open the set's bucket (format 2); every other
+  // vault action opens nothing.
+  const tap = await checkTap(b, { v: 3, object: "vault", action, id, installation: v.installation, epoch: v.epoch, metadata: meta }, rp, { allowOpen: action === "reveal" || action === "sign-approve" || action === "github-approve" });
   let used = false;
   return {
     canonical: b.canonical,
@@ -437,7 +451,7 @@ async function review(api: Api, v: SealView, action: string, id: string, body: R
 }
 
 /** Seal one upload to a fresh broker recipient. The plaintext buffer is zeroed. */
-async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import", setId: string, plain: Uint8Array) {
+export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat", setId: string, plain: Uint8Array) {
   try {
     const { install, epoch } = sealBinding(v);
     const a = await api.vaultPost!<{ attempt_id: string; recipient: string }>("attempt", {});
@@ -521,6 +535,7 @@ export const standingCap = (s: { standing_cap_seconds?: number }) => s.standing_
 /** The set's "longest don't-ask-again": how long one approval may cover later requests. */
 export async function vaultStandingCap(api: Api, v: SealView, set: VaultSet, seconds: number, rp: string) {
   if (set.kind === "signer" || set.kind === "ssh-key") throw Error("A key has grants instead");
+  if (set.kind === "github") throw Error("A GitHub item's limit is part of its bounds");
   if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400 || seconds % 60 !== 0) throw Error("Choose off, or up to 24 hours");
   if (seconds === standingCap(set)) throw Error("The limit already has that value");
   const r = await review(api, v, "standing-cap", set.set_id, { standing_cap_seconds: seconds }, () => ({ ...targetFields(set), old_standing_cap_seconds: standingCap(set), standing_cap_seconds: seconds }), rp);
@@ -783,7 +798,7 @@ export interface DeleteResult {
   purge_at: number;
   ended: { grants: number; standing: number; releases: number; pending: number };
 }
-const DELETABLE = ["env-set", "secret", "signer", "ssh-key"];
+const DELETABLE = ["env-set", "secret", "signer", "ssh-key", "github"];
 
 /** Move an item to the bin: unusable from the tap, restorable for seven days. The canonical
  * names the path, kind and the revision this page showed. */

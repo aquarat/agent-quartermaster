@@ -10,6 +10,8 @@ import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
 import type { EnvProposal } from "../src/envsets";
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
+import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
+import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const hex = (b: Uint8Array | Buffer) => Buffer.from(b).toString("hex");
@@ -117,7 +119,9 @@ interface Attempt {
   session: string | undefined;
   priv: Buffer;
   expires: number;
-  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate";
+  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate" | "github-pat";
+  /** github-pat: what "GitHub" said about the sealed tokens (POST /api/ui/github/check). */
+  check?: GHCheck;
   target?: string;
   enc?: Buffer;
   ct?: Buffer;
@@ -297,6 +301,108 @@ export class MockVault {
     this.sets.push(s);
     return s;
   }
+  // ---- GitHub items (docs/GITHUB.md, docs/API.md "GitHub proxy") ----
+
+  /** GitHub requests, live grants and rules (every status; `state` lists the live ones). */
+  github: GHOwnerRequest[] = [];
+
+  /** The mock's GitHub `GET /user`: a token is `gh?_` and eight or more word characters.
+   * "other" in a token makes it another user's, "wf" gives the main token the workflow scope,
+   * "exp" makes it expire in five days. Nothing of the token is kept but its digest. */
+  ghUser(token: string, slot: "main" | "workflow"): { login: string; user_id: number; rec: GHTokenRecord } {
+    if (!/^gh[pousr]_[A-Za-z0-9_]{8,}$/.test(token)) return this.deps.fail(400, "bad_request", `GitHub refused the ${slot} token (401 Bad credentials)`);
+    const scopes = ["admin:gpg_key", "admin:org", "admin:public_key", "admin:repo_hook", "admin:ssh_signing_key", "codespace", "delete_repo", "gist", "notifications", "project", "read:org", "read:packages", "repo", "user"];
+    if (slot === "workflow" || token.includes("wf")) scopes.push("workflow");
+    const expires = token.includes("exp") ? new Date(Date.now() + 5 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z") : "";
+    const other = token.includes("other");
+    return { login: other ? "someone-else" : "octo-owner", user_id: other ? 700001 : 583231, rec: { digest: hex(sha256(token).subarray(0, 8)), expires_at: expires, scopes: sortedSet(scopes) } };
+  }
+  private ghCheck(packet: { main?: unknown; workflow?: unknown }): GHCheck {
+    const fail = this.deps.fail;
+    if (typeof packet.main !== "string" || typeof packet.workflow !== "string") return fail(400, "bad_request", "invalid token packet");
+    const m = this.ghUser(packet.main, "main");
+    const w = packet.workflow ? this.ghUser(packet.workflow, "workflow") : undefined;
+    if (w && w.user_id !== m.user_id) fail(400, "bad_request", "the two tokens belong to different GitHub users");
+    const warnings = m.rec.scopes.includes("workflow") ? ["the main token has the workflow scope: GitHub no longer keeps workflow files behind the workflows capability"] : [];
+    return { login: m.login, user_id: m.user_id, main: m.rec, workflow: w?.rec ?? { ...NO_TOKEN, scopes: [] }, warnings };
+  }
+  /** A GitHub item as the broker lists it (the mock keeps no token). */
+  addGithubItem(path: string, title: string, opts: { workflow?: boolean; bounds?: Partial<Bounds>; login?: string } = {}): VaultSet {
+    const [o, v, slug] = path.split("/") as [string, string, string];
+    const org = this.orgs.find((x) => x.slug === o)!;
+    let svc = this.services.find((x) => x.org_id === org.id && x.slug === v);
+    if (!svc) this.services.push((svc = { id: id32(o + "/" + v), org_id: org.id, slug: v, title: v === "github" ? "GitHub" : v }));
+    const word = slug.replace(/[^A-Za-z0-9]/g, "_");
+    const main = this.ghUser("ghp_mockmaintoken" + word, "main").rec;
+    const workflow = opts.workflow ? this.ghUser("ghp_mockworkflow" + word, "workflow").rec : { ...NO_TOKEN, scopes: [] };
+    const bounds: Bounds = { repositories: ["*/*"], levels: ["read", "write"], caps: sortedSet(CAPABILITIES.map((c) => c.name).filter((c) => c !== "workflows" || opts.workflow)), wildcards: false, max_repositories: 10, default_ttl_seconds: 3600, max_ttl_seconds: 3600, standing_cap_seconds: 0, ...opts.bounds };
+    const s: VaultSet = { org_id: org.id, org_slug: org.slug, org_title: org.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: id32("github:" + path), set_slug: slug, set_title: title, kind: "github", revision: 0, names: [], allow_reveal: org.allow_reveal, signatures: 0, login: opts.login ?? "octo-owner", user_id: 583231, main, workflow, bounds, checked_at: Date.now() };
+    this.sets.push(s);
+    return s;
+  }
+  /** A host asks for GitHub access (as `aqmas gh --repo ... --access ... --cap ...` would). */
+  addGithubRequest(path: string, access: { repositories: string[]; level: string; caps?: string[] }, opts: { host?: string; ttl?: number; reason?: string } = {}): string {
+    const s = this.sets.find((x) => `${x.org_slug}/${x.service_slug}/${x.set_slug}` === path && x.kind === "github");
+    if (!s) throw new Error("no GitHub item " + path);
+    const hst = this.hosts.find((x) => x.name === (opts.host ?? "build-1"))!;
+    const id = "01MOCKGHREQ" + String(this.github.length + 1).padStart(5, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const caps = sortedSet(access.caps ?? []);
+    this.github.push({
+      id, ref: id.slice(-6).toUpperCase(), kind: "github", status: "pending", path, set_id: s.set_id, host: hst.name, address: hst.address, reason: opts.reason ?? "push the fix for issue 42 and open the pull request",
+      created_at: Date.now(), expires_at: Date.now() + 600_000, repositories: sortedSet(access.repositories), level: access.level, caps, ttl_seconds: opts.ttl ?? 3600,
+      high_risk: accessHighRisk({ caps }), soft_cap_seconds: 86400, standing_cap_seconds: s.bounds!.standing_cap_seconds, enrollment: hst.enrollment, class: hst.class,
+      admission_generation: hst.orgs.get(s.org_id)?.generation ?? 1, policy_revision: this.policies.get(s.org_id)?.revision ?? 1, service_revision: 1,
+      calls: 0, writes: 0, main_has_workflow_scope: s.main!.scopes.includes("workflow"),
+    });
+    return id;
+  }
+  /** What the broker rebuilds for a GitHub decision (docs/API.md "Request record"). */
+  private ghRecord(c: Record<string, unknown>): Record<string, unknown> {
+    const fail = this.deps.fail;
+    const r = this.github.find((x) => x.id === c.id) ?? fail(404, "not_found", "not found");
+    const s = this.sets.find((x) => x.set_id === r.set_id && x.kind === "github") ?? fail(409, "conflict", "the item changed; reload");
+    const pending = r.status === "pending" && r.expires_at > Date.now();
+    let repositories: string[], level: string, caps: string[], ttl: number, standing: number;
+    if (c.action === "github-approve") {
+      if (!pending) fail(409, "conflict", "decision no longer available");
+      repositories = c.repositories as string[];
+      level = c.level as string;
+      caps = c.caps as string[];
+      ttl = c.ttl_seconds as number;
+      standing = c.standing_seconds as number;
+      const a = { repositories, level, caps };
+      if (!Array.isArray(repositories) || !Array.isArray(caps) || accessProblem(a, true)) fail(400, "bad_request", "invalid access");
+      if (!repositories.every((x) => r.repositories.includes(x)) || !caps.every((x) => r.caps.includes(x)) || levelRank(level) > levelRank(r.level)) fail(400, "bad_request", "an approval can only narrow the request");
+      const high = accessHighRisk(a);
+      if (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl < 60 || ttl > r.ttl_seconds || (high && ttl > 3600)) fail(400, "bad_request", "duration exceeds the request");
+      if (typeof standing !== "number" || !Number.isSafeInteger(standing) || standing < 0 || (standing > 0 && (high || standing < 60 || standing % 60 !== 0 || standing > s.bounds!.standing_cap_seconds))) fail(400, "bad_request", "don't-ask-again is off for this item, or longer than its limit");
+    } else if (c.action === "github-deny") {
+      if (!pending) fail(409, "conflict", "decision no longer available");
+      [repositories, level, caps, ttl, standing] = [[], "", [], 0, 0];
+    } else {
+      if (r.status !== "approved" || (r.until ?? 0) <= Date.now()) fail(409, "conflict", "this grant has ended; reload");
+      if (c.action === "github-standing-revoke" && !((r.standing_until ?? 0) > Date.now())) fail(409, "conflict", "this rule has ended; reload");
+      // A revocation signs the granted values, with standing_seconds 0.
+      [repositories, level, caps, ttl, standing] = [r.grant_repositories!, r.grant_level!, r.grant_caps!, r.grant_ttl_seconds!, 0];
+    }
+    const rec: Record<string, unknown> = {
+      ...this.target(s), request_id: r.id, host: r.host, enrollment: r.enrollment, address: r.address, class: r.class, admission_generation: r.admission_generation, policy_revision: r.policy_revision, service_revision: r.service_revision,
+      login: s.login, requested_repositories: r.repositories, repositories, requested_level: r.level, level, requested_caps: r.caps, caps, high_risk: accessHighRisk({ caps }),
+      requested_ttl_seconds: r.ttl_seconds, ttl_seconds: ttl, soft_cap_seconds: r.soft_cap_seconds, beyond_soft_cap: ttl > r.soft_cap_seconds, standing_seconds: standing,
+    };
+    if (c.action === "github-standing-revoke") rec.standing_until = r.standing_until;
+    return rec;
+  }
+  /** A revision bump ends the item's grants, rules and waiting requests (as the broker's triggers). */
+  private ghEnd(set: string): void {
+    for (const r of this.github) if (r.set_id === set && (r.status === "pending" || r.status === "approved")) r.status = r.status === "pending" ? "expired" : "revoked";
+  }
+  private async ghSealed(session: string | undefined, attempt: unknown, target: string): Promise<{ a: Attempt; check: GHCheck }> {
+    const a = this.live(session, attempt);
+    if (a.purpose !== "github-pat" || a.target !== target || !a.check) return this.deps.fail(409, "conflict", "the token check expired or was for another item; check again");
+    return { a, check: a.check };
+  }
+
   private binnedView(d: Binned): DeletedSet {
     const { set: _set, ...rest } = d;
     return { ...rest, path_taken: this.sets.some((s) => s.service_id === d.service_id && s.set_slug === d.set_slug) };
@@ -532,9 +638,11 @@ export class MockVault {
       ssh_key_types: SSH_TYPES,
       bin_seconds: BIN_SECONDS,
       organisations: this.orgs,
-      sets: this.sets.map((s) => ({ ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : this.cap(s.set_id) })),
+      sets: this.sets.map((s) => ({ ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : this.cap(s.set_id) })),
       deleted: this.deleted.map((d) => this.binnedView(d)),
       requests: this.requests.filter((r) => r.status === "pending" || r.status === "approved"),
+      github: this.github.filter((r) => (r.status === "pending" && r.expires_at > Date.now()) || (r.status === "approved" && (r.until ?? 0) > Date.now())),
+      capabilities: CAPABILITIES,
     };
   }
   private target(s: VaultSet) {
@@ -554,7 +662,7 @@ export class MockVault {
     if (!a || a.session !== session || a.expires < Date.now()) return this.deps.fail(409, "conflict", "upload attempt expired or already used; start again");
     return a;
   }
-  private submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import", target: string): Attempt {
+  private submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat", target: string): Attempt {
     const a = this.live(session, c.attempt_id);
     if (a.purpose) this.deps.fail(409, "conflict", "upload attempt already used; start again");
     if (typeof c.enc !== "string" || typeof c.ciphertext !== "string") this.deps.fail(400, "bad_request", "invalid sealed packet");
@@ -765,13 +873,47 @@ export class MockVault {
           facts,
         };
       }
+      case "github-create": {
+        const svc = this.services.find((v) => v.id === c.service_id) ?? fail(404, "not_found", "not found");
+        const po = this.orgs.find((o) => o.id === svc.org_id)!;
+        if (typeof c.id !== "string" || !/^[0-9a-f]{32}$/.test(c.id) || typeof c.set_slug !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(c.set_slug) || typeof c.set_title !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$/.test(c.set_title)) return fail(400, "bad_request", "invalid GitHub item");
+        if (this.sets.some((s) => s.set_id === c.id || (s.service_id === svc.id && s.set_slug === c.set_slug))) fail(409, "conflict", "a set with that name or ID exists; reload");
+        const { a, check } = await this.ghSealed(session, c.attempt_id, c.id);
+        const b = boundsRecord(c.bounds as Bounds);
+        const p = boundsProblem(b, workflowCapable(check.main, check.workflow));
+        if (p) fail(400, "bad_request", "bounds: " + p);
+        return { meta: { org_id: po.id, org_slug: po.slug, org_title: po.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: c.id, set_slug: c.set_slug, set_title: c.set_title, kind: "github", revision: 0, attempt_id: c.attempt_id, recipient: a.recipient ?? "", login: check.login, user_id: check.user_id, main: check.main, workflow: check.workflow, bounds: b, result_revision: 0 }, facts };
+      }
+      case "github-replace": {
+        const s = setOf(c.id);
+        if (s.kind !== "github") fail(400, "bad_request", "not a GitHub item");
+        const { a, check } = await this.ghSealed(session, c.attempt_id, s.set_id);
+        if (check.user_id !== s.user_id) fail(409, "conflict", "these tokens belong to another GitHub user");
+        if (s.bounds!.caps.includes("workflows") && !workflowCapable(check.main, check.workflow)) fail(409, "conflict", "the bounds offer workflows: keep a token with the workflow scope");
+        return { meta: { ...this.target(s), attempt_id: c.attempt_id, recipient: a.recipient ?? "", login: check.login, user_id: check.user_id, old_main_digest: s.main!.digest, old_workflow_digest: s.workflow!.digest, main: check.main, workflow: check.workflow, result_revision: s.revision + 1 }, facts };
+      }
+      case "github-bounds": {
+        const s = setOf(c.id);
+        if (s.kind !== "github") fail(400, "bad_request", "not a GitHub item");
+        if (!c.bounds || typeof c.bounds !== "object") return fail(400, "bad_request", "invalid bounds");
+        const b = boundsRecord(c.bounds as Bounds);
+        const p = boundsProblem(b, workflowCapable(s.main, s.workflow));
+        if (p) fail(400, "bad_request", "bounds: " + p);
+        if (canonicalJSON(b) === canonicalJSON(boundsRecord(s.bounds!))) fail(409, "conflict", "the bounds already have these values; reload");
+        return { meta: { ...this.target(s), login: s.login, old_bounds: boundsRecord(s.bounds!), bounds: b, result_revision: s.revision + 1 }, facts };
+      }
+      case "github-approve":
+      case "github-deny":
+      case "github-revoke":
+      case "github-standing-revoke":
+        return { meta: this.ghRecord(c), facts };
     }
     return fail(400, "bad_request", "unknown vault action");
   }
 
   /** The bucket a reveal or a signing approval opens (format 2). */
   private bucketFor(c: Record<string, unknown>): string | undefined {
-    const set = c.action === "reveal" ? this.sets.find((s) => s.set_id === c.id) : c.action === "sign-approve" ? this.sets.find((s) => s.set_id === this.requests.find((r) => r.id === c.id)?.set) : undefined;
+    const set = c.action === "reveal" ? this.sets.find((s) => s.set_id === c.id) : c.action === "sign-approve" ? this.sets.find((s) => s.set_id === this.requests.find((r) => r.id === c.id)?.set) : c.action === "github-approve" ? this.sets.find((s) => s.set_id === this.github.find((r) => r.id === c.id)?.set_id) : undefined;
     if (!set) return undefined;
     return this.buckets?.buckets.find((b) => b.label === `${set.org_slug}/${set.service_slug}/${set.set_slug}`)?.id;
   }
@@ -808,6 +950,15 @@ export class MockVault {
       const at = (re: RegExp) => Date.parse(entries.find((e) => re.test(e.action))?.at ?? "") || 0;
       return { entries: entries.slice(0, 20), last_changed_at: at(/^(vault_commit|vault_signer_create|vault_secret_create|env_commit)$/), last_used_at: at(/^(sign|env_collect_.*)$/) };
     }
+    if (p === "/api/ui/github/check" && post) {
+      const set = typeof body.set_id === "string" && /^[0-9a-f]{32}$/.test(body.set_id) ? body.set_id : fail(400, "bad_request", "invalid set ID");
+      const known = this.sets.find((s) => s.set_id === set);
+      if (known && known.kind !== "github") fail(409, "conflict", "that item is not a GitHub item");
+      const a = this.submit(session, body, "github-pat", set);
+      const packet = JSON.parse((await this.open(a, "github-pat", body.attempt_id as string, set)).toString("utf8")) as { main?: unknown; workflow?: unknown };
+      a.check = this.ghCheck(packet);
+      return a.check;
+    }
     if (!p.startsWith("/api/ui/seal/vault/")) return undefined;
     const verb = p.slice("/api/ui/seal/vault/".length);
     if (verb === "state" && !post) return this.state();
@@ -828,7 +979,7 @@ export class MockVault {
       const bucket = this.bucketFor(body);
       if (bucket && this.buckets?.enabled) {
         const ttl = Number(body.ttl_seconds ?? 0);
-        const hold = body.action === "sign-approve" ? { hold: "sign", until: new Date(Date.now() + (ttl > 0 ? ttl : 600) * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : { hold: "instant", until: "" };
+        const hold = body.action === "github-approve" ? { hold: "grant", until: new Date(Date.now() + ttl * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : body.action === "sign-approve" ? { hold: "sign", until: new Date(Date.now() + (ttl > 0 ? ttl : 600) * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : { hold: "instant", until: "" };
         return { ...(await this.buckets.bucketOffer(req, text, { ...canonical, text }, session, { buckets: [{ id: bucket, ...hold }] })), facts };
       }
       const ch = this.deps.issue(text, { ...canonical, text }, session);
@@ -838,7 +989,7 @@ export class MockVault {
       const c = this.buckets?.enabled ? (await this.buckets.finish(body, session)).canonical : this.deps.redeem(body.challenge_id, body.assertion, session);
       if (c.object !== "vault") fail(409, "conflict", "wrong ceremony");
       const signed = JSON.parse(c.metadata as string) as Record<string, unknown>;
-      const choice: Record<string, unknown> = { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision };
+      const choice: Record<string, unknown> = { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
       let reviewed: Awaited<ReturnType<MockVault["review"]>>;
       try {
         reviewed = await this.review(session, choice, false);
@@ -948,6 +1099,43 @@ export class MockVault {
         }
         case "purge": {
           this.destroy(this.deleted.find((x) => x.set_id === c.id)!);
+          return { ok: true };
+        }
+        case "github-create": {
+          const m = reviewed.meta as Record<string, unknown>;
+          const s: VaultSet = { org_id: m.org_id as string, org_slug: m.org_slug as string, org_title: m.org_title as string, service_id: m.service_id as string, service_slug: m.service_slug as string, service_title: m.service_title as string, set_id: m.set_id as string, set_slug: m.set_slug as string, set_title: m.set_title as string, kind: "github", revision: 0, names: [], allow_reveal: true, signatures: 0, login: m.login as string, user_id: m.user_id as number, main: m.main as GHTokenRecord, workflow: m.workflow as GHTokenRecord, bounds: m.bounds as Bounds, checked_at: Date.now() };
+          this.sets.push(s);
+          const path = `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
+          this.note(s.set_id, "vault_github_create", `${path} login=${s.login} main=${s.main!.digest} workflow=${s.workflow!.digest || "none"}`);
+          return { set_id: s.set_id, path };
+        }
+        case "github-replace": {
+          const s = this.sets.find((x) => x.set_id === c.id)!;
+          Object.assign(s, { main: signed.main, workflow: signed.workflow, checked_at: Date.now(), revision: s.revision + 1 });
+          this.ghEnd(s.set_id);
+          this.note(s.set_id, "vault_github_replace", `${s.org_slug}/${s.service_slug}/${s.set_slug} main=${s.main!.digest}`);
+          return { ok: true };
+        }
+        case "github-bounds": {
+          const s = this.sets.find((x) => x.set_id === c.id)!;
+          Object.assign(s, { bounds: signed.bounds, revision: s.revision + 1 });
+          this.ghEnd(s.set_id);
+          for (const r of this.github) if (r.set_id === s.set_id) r.standing_cap_seconds = s.bounds!.standing_cap_seconds;
+          this.note(s.set_id, "vault_github_bounds", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=${s.revision}`);
+          return { ok: true };
+        }
+        case "github-approve":
+        case "github-deny":
+        case "github-revoke":
+        case "github-standing-revoke": {
+          const r = this.github.find((x) => x.id === c.id)!;
+          if (c.action === "github-approve") {
+            const ttl = signed.ttl_seconds as number, st = signed.standing_seconds as number;
+            Object.assign(r, { status: "approved", grant_repositories: signed.repositories, grant_level: signed.level, grant_caps: signed.caps, grant_ttl_seconds: ttl, standing_seconds: st, until: Date.now() + ttl * 1000, ...(st > 0 ? { standing_until: Date.now() + st * 1000 } : {}) });
+          } else if (c.action === "github-deny") r.status = "denied";
+          else if (c.action === "github-revoke") Object.assign(r, { status: "revoked", standing_until: 0 });
+          else r.standing_until = 0;
+          this.deps.audit("vault_" + String(c.action).replaceAll("-", "_"), "request:" + r.id, `${r.path} host=${r.host}`);
           return { ok: true };
         }
         case "signer-create": {

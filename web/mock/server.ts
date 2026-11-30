@@ -978,7 +978,7 @@ export function startMock(opts: MockOptions = {}) {
       const out = await store.buckets.handle(req, url, body, session);
       if (out !== undefined) return json(out);
     }
-    if (/^\/api\/ui\/(seal|catalogue)(\/|$)/.test(p)) {
+    if (/^\/api\/ui\/(seal|catalogue|github)(\/|$)/.test(p)) {
       needSession();
       const out = await store.vault.handle(req, url, body, session);
       if (out !== undefined) return json(out);

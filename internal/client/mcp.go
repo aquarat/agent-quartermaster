@@ -109,6 +109,19 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpWithSSHKey},
+		{Name: "aqmas_with_github", Description: "Run a command on this host with GitHub access through aqmas (like `aqmas gh --repo OWNER/NAME --access read|write --why ... -- COMMAND`): git clone/fetch/push over https, gh (Linux), curl to the GitHub API. The owner's GitHub token stays on the bastion: the command's GitHub traffic goes through a local proxy that aqmas checks against one approved grant (repositories, a level, capabilities), and everything it does acts as the owner's own account. Without repositories, the github.com remotes of cwd are used; without item, the host's only GitHub item. A grant that is still open and covers the ask is reused without asking. Calls outside the grant are refused and the refusal, with the flags that would allow it, appears in the result's note. The command is started directly, without a shell; for shell syntax pass [\"sh\",\"-c\",\"...\"]. Returns the exit code, the captured stdout and stderr (each truncated to 64 KiB) and the grant." + blocks,
+			InputSchema: schema([]string{"why", "command"}, map[string]any{
+				"why":                      propWhy,
+				"command":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The command and its arguments, for example [\"git\",\"push\",\"origin\",\"fix-42\"]."},
+				"item":                     prop("string", "organisation/service/name of the GitHub item (default: the host's only one)."),
+				"repositories":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "owner/name of each repository the command needs (default: the github.com remotes of cwd)."},
+				"access":                   prop("string", "read (default) or write. write includes pushing, which starts the repository's workflows."),
+				"caps":                     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Capabilities beyond the level: account, gists, forks (normal); approve, actions, workflows, secrets, admin, delete, create, org, user (high risk: a red card, at most one hour). Ask only for what the task needs."},
+				"cwd":                      prop("string", "Working directory for the command and for reading git remotes (default: the MCP server's)."),
+				"ttl_seconds":              prop("integer", "How long the grant lasts (60 to 28800; default: the item's, usually 3600). Ask for what the task needs."),
+				"timeout_seconds":          propTimeout,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpWithGitHub},
 		{Name: "aqmas_ssh_exec", Description: "Run one command on an SSH target with a short-lived certificate (like `aqmas ssh USER@HOST --why ... -- COMMAND`). The command line is run by the remote login shell. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). A cached certificate that is still valid is reused without asking; otherwise this" + strings.ToLower(blocks[:2]) + blocks[2:],
 			InputSchema: schema([]string{"target", "why", "command"}, map[string]any{
 				"target":                   prop("string", "[USER@]HOST: a target name from aqmas_list_targets and one of its allowed users."),
@@ -602,6 +615,50 @@ func mcpWithSSHKey(ctx context.Context, e *Env, raw json.RawMessage) (string, er
 	})
 	if err != nil {
 		return "", err
+	}
+	if notes := strings.TrimSpace(e.Stderr.(*progressWriter).String()); notes != "" {
+		res.Note = notes
+	}
+	return resultJSON(res)
+}
+
+func mcpWithGitHub(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
+	var a struct {
+		Item, Why, Access, Cwd string
+		Repositories, Caps     []string
+		Command                []string
+		TTL                    int `json:"ttl_seconds"`
+		Timeout                int `json:"timeout_seconds"`
+		Approval               int `json:"approval_timeout_seconds"`
+	}
+	if err := mcpArgs(raw, &a); err != nil {
+		return "", err
+	}
+	if len(a.Command) == 0 || strings.TrimSpace(a.Why) == "" {
+		return "", &UsageError{Msg: "why and command are required"}
+	}
+	if a.TTL != 0 && (a.TTL < 60 || a.TTL > 28800) {
+		return "", &UsageError{Msg: "ttl_seconds is 60 to 28800"}
+	}
+	var res struct {
+		runResult
+		Grant *GHGrantInfo `json:"grant,omitempty"`
+	}
+	info := &GHGrantInfo{}
+	err := approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) error {
+		_, err := e.GitHub(actx, GHOptions{Item: a.Item, Repos: a.Repositories, Access: a.Access, Caps: a.Caps, Why: a.Why, TTL: a.TTL, Command: a.Command, Dir: a.Cwd, Granted: info,
+			// The command runs under the call's own context, not the approval deadline.
+			Run: func(exe string, argv, env []string) (code int, err error) {
+				res.runResult, err = runCaptured(ctx, seconds(a.Timeout, 300, 3600), exe, argv, env, a.Cwd)
+				return res.ExitCode, err
+			}})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if info.Ref != "" {
+		res.Grant = info
 	}
 	if notes := strings.TrimSpace(e.Stderr.(*progressWriter).String()); notes != "" {
 		res.Note = notes

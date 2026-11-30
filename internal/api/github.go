@@ -111,6 +111,12 @@ type GHOwnerRequest struct {
 	SetID                string   `json:"set_id"`
 	Host                 string   `json:"host"`
 	Address              string   `json:"address"`
+	Enrollment           string   `json:"enrollment"`
+	Class                string   `json:"class"`
+	AdmissionGeneration  int      `json:"admission_generation"`
+	PolicyRevision       int      `json:"policy_revision"`
+	ServiceRevision      int      `json:"service_revision"`
+	Login                string   `json:"login"`
 	Reason               string   `json:"reason"`
 	CreatedAt            int64    `json:"created_at"`
 	ExpiresAt            int64    `json:"expires_at"`

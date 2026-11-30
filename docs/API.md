@@ -368,6 +368,7 @@ flagged).
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
   | `aqmas_ssh_exec` | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds` | unless a cached certificate or auto-approval covers it |
+  | `aqmas_with_github` | `why, command[]`, optional `item, repositories[], access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas gh` ("GitHub proxy"); the result adds `grant {ref, until, repositories, level, caps}` | unless an open grant covers it |
 
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
   (default 600, at most 3600), then withdraws the request; its description says so. Results
@@ -1835,7 +1836,11 @@ requested, `level` not above, `caps` ⊆ requested, at least one repository or c
 (at most 3600 when high risk); `standing_seconds` 0, or 60 to the item's `standing_cap_seconds`
 in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level` `""`, `caps`
 `[]`, `high_risk` false, `ttl_seconds` 0, `standing_seconds` 0, `beyond_soft_cap` false. Revoke
-and standing revoke sign the approved values. The reason is never signed.
+and standing revoke sign the approved values (`repositories`, `level`, `caps` as granted,
+`ttl_seconds` the granted TTL, `high_risk` of the granted access, `beyond_soft_cap` from that
+TTL) with `standing_seconds` 0; standing revoke adds `standing_until` (ms). Revoke ends the grant,
+its rule and the grants the rule approved; standing revoke ends the rule and the grants it
+approved, not the grant it came with. The reason is never signed.
 
 Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):
 

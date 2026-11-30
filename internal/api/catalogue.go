@@ -1,5 +1,7 @@
 package api
 
+import "github.com/aquarat/agent-quartermaster/internal/ghaccess"
+
 // DurationPolicy is the public, complete policy for an org. Scope exceptions
 // are explicit set IDs; the organisation switches alone never relax a built-in
 // Cloudflare ceiling. Standing defaults are durations, not opt-in to standing.
@@ -118,6 +120,9 @@ type HostCredential struct {
 	// `aqmas ssh-key` to deliver the private key.
 	PublicKey string `json:"public_key,omitempty"`
 	Handout   bool   `json:"handout,omitempty"`
+	// A GitHub item: the login the calls act as and the item's bounds.
+	Login        string           `json:"login,omitempty"`
+	GitHubBounds *ghaccess.Bounds `json:"github_bounds,omitempty"`
 	// Approval: "owner" (a passkey tap for every request) or "per-scope"
 	// (Cloudflare: some scopes are approved by policy, see `aqmas cf scopes`).
 	Approval string `json:"approval"`
