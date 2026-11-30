@@ -79,10 +79,18 @@ Details and the source reading behind them: `deploy/hosts/forgejo-ca.md`. In sho
   `principal = "alice@forgejo"`, so Forgejo needs
   `SSH_AUTHORIZED_PRINCIPALS_ALLOW = anything` (neither `username` nor `email` would accept
   that string; `anything` only affects what can be registered, not who can log in).
-- The built-in server **probably does not enforce `source-address`** (inferred from the source,
-  untested): a Forgejo certificate copied to another host works there until it expires. The
-  Forgejo target therefore has `max_ttl_seconds = 3600`; test the behaviour before relying on
-  anything else.
+- **Stock Forgejo refuses every aqmas certificate that carries `source-address`**, which is
+  every certificate of a target left at its default. The built-in server checks a certificate
+  with `golang.org/x/crypto/ssh`'s `CertChecker.CheckCert` and declares no supported critical
+  options, and `CheckCert` rejects a certificate with any critical option it was not told
+  about. The login fails; nothing is silently ignored. Two ways out:
+  1. **Patch the server to accept and enforce `source-address`** (declare it in
+     `SupportedCriticalOptions` and refuse a connection whose remote address is outside it,
+     as an x/crypto server does after `CertChecker.Authenticate`). The target stays at its default and a copied
+     certificate is useless elsewhere. Prefer this wherever you can change the server.
+  2. **Set `source_address = false` on the target** (next section), for a server you cannot
+     patch. aqmasd then leaves the option out, and **a copy of the certificate works from any
+     address until it expires**.
 - Fleet hosts accept only `alice@<host>` and Forgejo only the registered `alice@forgejo`,
   so a host certificate does not open Forgejo and a Forgejo certificate does not open a host.
   aqmasd's config validation refuses two targets that would issue the same principal.
@@ -107,12 +115,45 @@ address = "192.0.2.50"
 port = 2222
 users = ["git"]
 principal = "alice@forgejo"        # registered on the Forgejo account; must contain "@"
-max_ttl_seconds = 3600             # source-address probably not enforced by Forgejo
+max_ttl_seconds = 3600
 host_key = "ssh-ed25519 AAAA..."   # the built-in server's key (ssh-keyscan -p 2222)
+# source_address = false           # only for a server that refuses source-address; see below
 ```
 
 Other per-target keys: `high_risk = true` marks the card `high`. `forgejo_user` is a
 deprecated alias of `principal` and is subject to the same `@` rule.
+
+### `source_address = false`: certificates not bound to the requesting host
+
+`source_address` (boolean, default `true`) says whether this target's certificates carry the
+`source-address` critical option. Leave it alone for OpenSSH and for any server that enforces
+the option. Set it to `false` only for an SSH server that refuses a certificate carrying it
+and that you cannot change: a Go server that calls x/crypto's `CheckCert` without
+`SupportedCriticalOptions`, such as stock Forgejo.
+
+What changes for that target:
+
+- The certificate has no `source-address`. Whoever obtains a copy of the certificate and its
+  private key can use it from any address until it expires; nothing else limits it.
+- `max_ttl_seconds` may be at most 3600 (a start-up error otherwise) and is 3600 when unset.
+- The approval card carries a warning and "High risk", and the text the passkey signs has
+  `cert_profile` = `no-source-address;permit-pty;permit-port-forwarding` instead of
+  `source-address;…`. aqmasd issues an unbound certificate only on a signature over that text.
+- Every certificate needs its own passkey tap: no standing approval, no batch, no approval
+  window. `aqmas targets` shows "certificate not bound to this host's address".
+- The audit entry of each approval says the certificate is not bound to the source address.
+
+Limits:
+
+- It needs the organisations catalogue. Before the cutover the signed text has no certificate
+  profile, so requests for such a target are refused (409).
+- The cutover pins `[[targets]]` in the configuration fingerprint, and `source_address = false`
+  is part of it: the plan you sign at the cutover lists `SourceAddress: false` for the target.
+  On a broker that is already cut over, adding the key to a target changes the fingerprint and
+  aqmasd refuses to start ("signed personal catalogue differs from configuration"), exactly as
+  for any other change to a target. `source_address = true` is the default and changes nothing.
+- The bastion's own sessions ([BASTION-ACCESS.md](BASTION-ACCESS.md)) are not a target and have
+  no such key: their certificates always carry `source-address`.
 
 `aqmas ssh alice@192.0.2.61` and `aqmas mosh alice@db.example.com` share the
 `alice@db-1` cache. For services sharing an address, use `user@address:port` or the

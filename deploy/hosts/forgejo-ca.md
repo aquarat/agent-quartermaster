@@ -82,13 +82,38 @@ Read in the Forgejo 17.0.2 source (2026-11-20):
 - The setup assumed here uses the built-in server (`GITEA__server__START_SSH_SERVER=true`,
   port 2222).
 
-**Inferred from the source, not tested:** the `source-address` critical option is probably
-**not enforced** by Forgejo's built-in server. `x/crypto/ssh`'s `CheckCert` deliberately skips
-`source-address` and leaves it to the server, which enforces it from the `Permissions` returned
-by the auth callback; Forgejo's handler never copies the certificate's critical options into
-those permissions. So a Forgejo certificate copied to another LAN host would work there until
-it expires. Keep Forgejo grants short, or test this (a cert with `source-address` set to an
-address you are not connecting from) before relying on it.
+**`source-address`: stock Forgejo refuses the certificate.** `CertChecker.CheckCert` in
+`golang.org/x/crypto/ssh` (`ssh/certs.go`) rejects a certificate that carries a critical
+option not listed in the checker's `SupportedCriticalOptions`:
+
+```go
+for opt := range cert.CriticalOptions {
+	if !slices.Contains(c.SupportedCriticalOptions, opt) {
+		return fmt.Errorf("ssh: unsupported critical option %q in certificate", opt)
+	}
+}
+```
+
+Only `CertChecker.Authenticate` adds `source-address` to that list by itself (an x/crypto
+server then enforces it from the permissions `Authenticate` returns). Forgejo's handler calls `CheckCert` directly, on a checker with no supported
+options, so step 5 fails for every certificate that carries `source-address`: by default,
+every aqmas certificate. It is a refusal, not a server that ignores the option. aqmas's tests
+pin both halves against x/crypto (`internal/server/sshcert`,
+`TestUnboundForServersWithoutCriticalOptions`).
+
+Two ways to make the login work:
+
+1. **Patch Forgejo to accept and enforce the option**: list `source-address` in the checker's
+   `SupportedCriticalOptions` and refuse the login unless the connection's remote address is
+   inside the certificate's `source-address` list (what an x/crypto server does after
+   `Authenticate`). The aqmasd target
+   stays at its default and a certificate copied off the requesting host is useless.
+2. **Set `source_address = false` on the aqmasd target** when the server cannot be patched
+   (docs/HOSTS.md). aqmasd leaves the option out, caps the target at one hour, asks for a
+   passkey tap per certificate and says on the card and in the signed text that the
+   certificate is not bound to the requesting host. A copy of such a certificate works from
+   any address until it expires.
 
 **Not verified here:** nothing in this document was run against a live Forgejo: the end-to-end
-certificate login, the principals UI and the `source-address` behaviour are untested.
+certificate login and the principals UI are untested. The `source-address` refusal is
+x/crypto's behaviour, tested against x/crypto itself and not against a Forgejo build.

@@ -75,7 +75,10 @@ the route answers `not_found`.
      "targets": [
        {"name": "web-1", "path": "personal/fleet/web-1", "aliases": [], "address": "192.0.2.61",
         "port": 22, "users": ["alice"], "max_seconds": 0, "approval": "owner-or-standing",
-        "use": "aqmas ssh alice@web-1 --why \"...\""}]}
+        "use": "aqmas ssh alice@web-1 --why \"...\""},
+       {"name": "forge", "path": "personal/fleet/forge", "aliases": [], "address": "192.0.2.50",
+        "port": 2222, "users": ["git"], "max_seconds": 3600, "not_address_bound": true,
+        "approval": "owner", "use": "aqmas ssh git@forge --why \"...\""}]}
 
 `discovery` is false, and both lists empty, when no organisation that admits the host
 allows listing. Names only: an env set's key names, a secret's variable name, a signer's
@@ -86,8 +89,10 @@ bin is not listed and its path answers `not_found`, exactly like a path that nev
 lists when listing is on but there is nothing to list. `approval` is `owner` (a passkey tap for
 every request, unless a "don't ask again" rule the owner made covers it), `owner-or-standing`
 (SSH: a tap unless an auto-approval the owner made covers this host, target and user;
-high-risk targets are `owner`) or `per-scope` (Cloudflare: see `aqmas cf scopes`). The
-listing is not audited; what a host then asks for is.
+high-risk targets are `owner`) or `per-scope` (Cloudflare: see `aqmas cf scopes`). A target
+with `not_address_bound: true` (config `source_address = false`) gets certificates without
+`source-address`; it is always `owner`, and `aqmas targets` says so in its APPROVAL column.
+The listing is not audited; what a host then asks for is.
 
 ### POST /v1/enroll  (no client cert)
 `EnrollRequest {hostname, class?, csr_pem, ssh_host_key_fingerprints[]?, note?, poll_token}` ->
@@ -131,7 +136,9 @@ checks it against `ca_cert_pem`.
   bytes, `cwd` 1024 (`api.Max*Bytes`; the CLI truncates on a UTF-8 boundary).
 - `reason`: at most 500 **bytes** of UTF-8, no control characters; **untrusted, display only**.
 - `ttl_seconds`: clamped to `[ttl.min_seconds, min(ttl.max_seconds, target max_ttl_seconds)]`
-  (defaults 60 s .. 8 h; 0 means `ttl.default_seconds`, 30 min). The clamped value is the
+  (defaults 60 s .. 8 h; 0 means `ttl.default_seconds`, 30 min). A target with
+  `source_address = false` has a `max_ttl_seconds` of at most 3600 (3600 when unset); before
+  the organisations cutover a request for such a target is refused with 409. The clamped value is the
   card's `ttl_max`: the owner may shorten, never lengthen.
 - `status` is already `approved` when a standing approval matched (same host **connecting from
   the same address** as the request the owner approved, same target and login user, TTL within
@@ -174,10 +181,35 @@ The CLI checks every new grant's certificate signature against it.
 | type | user certificate for the request's ephemeral Ed25519 key |
 | principals | `["<login_user>@<target>"]`, or the target's `principal` (Forgejo) |
 | validity | `approved_at - 1 min` .. `approved_at + ttl` |
-| critical options | `source-address` = the requesting host's address as seen on the mTLS connection, as a single-host CIDR (`192.0.2.50/32`) |
+| critical options | `source-address` = the requesting host's address as seen on the mTLS connection, as a single-host CIDR (`192.0.2.50/32`); **none** for a target with `source_address = false` |
 | extensions | `permit-pty`, `permit-port-forwarding` (no agent or X11 forwarding, no user rc) |
 | key id | `aqmas:<grant id>:<requesting host>:<target>` |
 | serial | the grant's row id |
+
+**Certificate profile.** The two forms have names, which the owner signs as `cert_profile`
+(section 2, canonical v2):
+
+| `cert_profile` | target | certificate |
+|---|---|---|
+| `source-address;permit-pty;permit-port-forwarding` | default (`source_address` unset or `true`) | as in the table above; usable only from the requesting host's address |
+| `no-source-address;permit-pty;permit-port-forwarding` | `source_address = false` ([HOSTS.md](HOSTS.md)) | no critical option: a copy works from any address until it expires |
+
+The per-target config key `source_address` (boolean, default `true`) exists for SSH servers
+that refuse a certificate carrying `source-address` (x/crypto `CertChecker.CheckCert` without
+`SupportedCriticalOptions`, e.g. stock Forgejo). With `false`:
+
+- `max_ttl_seconds` above 3600 is a start-up error; unset means 3600. A signed `ttl_seconds`
+  above 3600 is refused by both parsers.
+- The request is `risk: high`: no standing approval (`offers_standing` is false and a
+  standing choice is 400), no batch, no approval window.
+- aqmasd issues the certificate only when the signed `cert_profile` is the profile of the
+  target as configured at that moment (409 otherwise), and never on a v1 canonical, which has
+  no `cert_profile`. The approval's audit entry ends its grant details with
+  `certificate NOT bound to the source address`.
+- The page shows a warning on the card and in the confirmation, both drawn from
+  `cert_profile` (the card's from `scoped_facts`, the confirmation's from the signed text).
+- Bastion sessions (section on bastion access) have their own profiles and always carry
+  `source-address`; `[bastion]` has no such key.
 
 ## 2. Web API for the approval UI (`http://127.0.0.1:8080`, behind cloudflared + Access)
 
@@ -269,7 +301,8 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   target and login user, from the same address, up to its TTL, until it expires or is
   revoked; revoking a grant also revokes the standing approval created with it and the one
   that auto-approved it. Standing approvals are refused (400) for high-risk requests: a
-  `high_risk` target, login user `root`, or a TTL above 4 h (the UI does not offer them there).
+  `high_risk` target, a target with `source_address = false`, login user `root`, or a TTL
+  above 4 h (the UI does not offer them there).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
   page that showed something else is noticed on the phone.
@@ -396,7 +429,10 @@ service_slug,service_title,set_id,set_slug,set_title,set_revision,service_revisi
 admission_generation,host_id,class,address,profile_revision,max_standing_hours`. `host_id` is
 the immutable enrollment ID; `profile_revision` the SHA-256 of the reviewed public catalogue.
 SSH also always signs `ssh_ca,host_key,cert_profile,principal,target_address,target_port,key_fingerprint`
-(no pin: `host_key="unpinned"`). CF also signs `account_id,resource_ids,ip_condition` (`resource_ids`
+(no pin: `host_key="unpinned"`). `cert_profile` is one of the two profiles in "The SSH
+certificate" (section 1); any other value is refused, and so is the unbound profile with
+`ttl_seconds` above 3600, `offers_standing` or a standing choice. Shared vectors:
+`web/test/fixtures/ssh-profile-vectors.json`. CF also signs `account_id,resource_ids,ip_condition` (`resource_ids`
 uses sorted `db|tunnel|zone=id` pairs joined by `;`, empty for no named resources; mode proxy only).
 Duplicate keys where sets overlap appear exactly once. All v2 nonces are 32 bytes encoded as
 unpadded base64url. Source and destination are separate; a scoped page must refuse v1 and a v1

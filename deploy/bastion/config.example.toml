@@ -120,8 +120,13 @@ users    = ["alice"]
 
 # Forgejo's built-in SSH server maps a certificate principal to the user account that registered
 # it ("Manage SSH Certificate Principals"), so the principal is set explicitly. It must contain
-# "@" so it can never double as a Unix login name on a host that trusts the CA. It probably does
-# not enforce source-address, so keep Forgejo grants short.
+# "@" so it can never double as a Unix login name on a host that trusts the CA.
+#
+# Stock Forgejo refuses a certificate that carries the source-address option, which every aqmas
+# certificate does by default (docs/HOSTS.md, "Forgejo"). Either patch the server to accept and
+# enforce it, or, for a server you cannot change, add `source_address = false` here: the
+# certificate is then NOT bound to the requesting host (a copy works from any address until it
+# expires), max_ttl_seconds may be at most 3600 and every certificate needs its own passkey tap.
 [[targets]]
 name            = "forgejo"
 address         = "192.0.2.50"
@@ -129,3 +134,4 @@ port            = 2222
 users           = ["git"]
 principal       = "alice@forgejo"  # register this exact string in Forgejo
 max_ttl_seconds = 3600
+# source_address = false           # default true; see above before turning it off
