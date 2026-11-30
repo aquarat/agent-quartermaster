@@ -1397,34 +1397,43 @@ A cut-over broker whose configuration file differs from the pinned fingerprint h
 changed ([ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes)) and offers this review.
 Session required; the owner only. It works on sealed and unsealed cut-over brokers.
 
-* `GET /api/ui/config/review` → the review, or `null` when the file matches the pin.
-  `GET /api/ui/state` carries `config_changed: true` while one waits.
+* `GET /api/ui/config/review` → `{pinned_sha256, repins, last_repin_at, restart_required,
+  review}` (`null` on a broker that has not cut over); `review` is `null` when the file matches
+  the pin; `restart_required` after a re-pinned `[ttl]` or Cloudflare change until aqmasd
+  restarts. `GET /api/ui/state` carries `config_changed: true` while a review waits. The
+  review:
 
   ```json
-  {"pinned_sha256":"<64 hex>","config_sha256":"<64 hex>","pinned_verified":true,
+  {"pinned_sha256":"<64 hex>","config_sha256":"<64 hex>","pinned_verified":true,"complete":true,
    "targets":[{"name":"db-1","change":"changed","fields":[{"key":"address","old":"\"192.0.2.61\"","new":"\"192.0.2.62\""}]}],
    "sections":[{"section":"ttl","fields":[{"key":"max_seconds","old":"28800","new":"3600"}]}],
    "effects":[{"path":"personal/fleet/db-1","effect":"revise"}],
-   "held":{"targets":["db-1"],"all_targets":true,"cloudflare":true}}
+   "held":{"targets":["db-1"],"all_targets":false,"cloudflare":false,"ttl":true}}
   ```
 
-  `change` is `added`, `removed` or `changed`. Each field is keyed by its TOML key; `old` and
-  `new` are the value's JSON text in the fingerprinted form, `""` when the key is not set on
-  that side (an added or removed target lists only the keys that are set). `sections` are
-  `ttl`, `cloudflare` (absent while disabled) and `cloudflare_scopes` (the effective scopes,
-  keyed by scope name). `effects` are what the re-pin does to the personal catalogue:
-  `add` (create, or restore the archived set of that name), `archive`, `revise` (a new set
+  `change` is `added`, `removed` or `changed`. Fields cover the union of the JSON keys of both
+  sides, named by TOML key where the key is a configuration field; `old` and `new` are the
+  value's JSON text in the fingerprinted form, `""` when the key is not set on that side. An
+  added or removed target lists every key with a value (`false` and `0` included; `null` and
+  `""` left out). `sections` are `ttl`, `cloudflare` (absent while disabled) and
+  `cloudflare_scopes` (the effective scopes, keyed by scope name, derived from `[cloudflare]`).
+  `effects` are what the re-pin does to the personal catalogue: `add` (create, or restore the
+  archived set of that name with the default policy), `archive`, `revise` (a new set
   revision); each ends the requests, grants and auto-approvals bound to the old revision.
-  `pinned_verified` is false when the pin's configuration could not be read back with its own
-  fingerprint: everything is held and every set revised.
+  `held.ttl`: the pinned `[ttl]` stays in use. `pinned_verified` is false when the pin's
+  configuration could not be read back with its own fingerprint; `complete` is false when the
+  pinned configuration plus exactly the shown changes does not give `config_sha256`. Either
+  holds everything; an incomplete review cannot be approved.
 * `POST /api/ui/config/review/challenge` `{"pinned_sha256","config_sha256"}` (the review
-  the page shows) → `{canonical, challenge_id, public_key}`; 409 when no review waits, the
-  fingerprints differ from the current review, or the configuration file on disk changed
-  again since the start.
-* `POST /api/ui/config/review/finish` `{challenge_id, assertion}` (no `open`: this tap opens
-  nothing) → `{ok, pinned_sha256, restart_required}`; `restart_required` is true when a held
-  Cloudflare change was pinned (Cloudflare is set up at the next start). 409 when the pin, the
-  loaded configuration or the file changed since the review (another tab, a restart).
+  the page shows) → `{canonical, challenge_id, public_key, open?}`; on a sealed broker the tap
+  opens the SSH CA bucket for an instant ([Open descriptor](#open-descriptor-and-bound-challenge)).
+  409 when no review waits, the review is incomplete, the fingerprints differ from the current
+  review, or the configuration file on disk changed again since the start.
+* `POST /api/ui/config/review/finish` `{challenge_id, assertion, open?}` →
+  `{ok, pinned_sha256, restart_required}`; `restart_required` is true when a `[ttl]` or a held
+  Cloudflare change was pinned (applied at the next start). 409 when the pin, the loaded
+  configuration, the catalogue or the file changed since the review (another tab, a restart);
+  500 for anything else.
 
 The canonical is a v3 review:
 
@@ -1438,8 +1447,12 @@ SHA-256(canonical). At finish the broker derives the difference again, inside th
 transaction, from the pin in its store and the loaded configuration, and requires the signed
 `review` byte for byte. It is never a pending item: no approval window, batch or
 auto-approval can sign it. The re-pin is audited (`config_repin`, with signer, nonce and the
-signed review), pushed, and appended to the store's `config_repins` history; on start the
-broker refuses a history that does not lead from the cut-over's fingerprint to the pin. A
+signed review), pushed, and appended to the store's `config_repins` history with the owner's
+full assertion and an SSH CA signature over the framed tuple `("aqmas-config-repin-v1", seq
+as uint64, old fingerprint, new fingerprint, SHA-256 hex of the pinned configuration text)`,
+each field length-prefixed (uint32 big-endian). On start the broker refuses a history that
+does not lead from the cut-over's fingerprint to the pin, a row whose signature does not verify
+against its SSH CA public key, and a row whose pinned text does not hash to its fingerprint. A
 start with a held change audits `config_changed` and pushes a notice.
 
 ## Transport encryption

@@ -1,3 +1,6 @@
+Superseded in part by `261130-140000-01-config-review-hardening.md` (the history is signed by
+the SSH CA; completeness; restored sets).
+
 # Configuration change review: the signed review and what the re-pin does
 
 - Date: 2026-11-30

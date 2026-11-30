@@ -62,9 +62,11 @@ only by a signed activation.
    a bucket show as paused with **Reopen**. Take an encrypted post-activation online backup.
 
 The manifest's `public_config_digest` is the configuration pin at activation. Later SSH target,
-`[ttl]` or `[cloudflare]` edits are reviewed in **Settings → Configuration changed**
+`[ttl]` or `[cloudflare]` edits are reviewed in **Settings → Configuration**
 ([SETUP.md](SETUP.md#changing-the-configuration)); each approved re-pin is appended to the
-store's history, and `serve` accepts the manifest when its digest is any pin of that history.
+store's history, signed by the SSH CA (the re-pin tap opens it for an instant), and `serve`
+accepts the manifest when its digest is any pin of that history and every history row verifies
+against the SSH CA the manifest names; a row that does not stops the broker from starting.
 `manifest_sha256` does not change. A binary from before configuration reviews refuses to
 start a store that was re-pinned (fail-closed): upgrade, do not roll back past it.
 

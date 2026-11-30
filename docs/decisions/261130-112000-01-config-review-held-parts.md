@@ -1,3 +1,5 @@
+Superseded in part by `261130-140000-01-config-review-hardening.md` (a changed `[ttl]`).
+
 # Configuration change review: what a changed configuration holds back
 
 - Date: 2026-11-30

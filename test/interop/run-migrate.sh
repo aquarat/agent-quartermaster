@@ -378,6 +378,7 @@ owner config-repin >"$T/repin.json" 2>/dev/null || fail "config re-pin"
 grant "the configuration review"
 restart; owner login >/dev/null
 [[ $(owner config-review) == null ]] || fail "the re-pinned configuration differs after a restart"
+owner config-view | bun -e 'const v=await Bun.stdin.json(); if(v.repins!==1||!v.last_repin_at||v.restart_required)process.exit(1)' || fail "re-pin history: $(owner config-view)"
 grant "a restart after the re-pin"
 ok "configuration change: held with a config_review answer (Cloudflare not held), re-pinned with one tap, sealed store starts on the re-pinned configuration"
 

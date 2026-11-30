@@ -58,11 +58,14 @@ an SSH target (or `[ttl]`, or `[cloudflare]`):
 2. Restart aqmasd: `systemctl restart aqmasd`, or **Settings → Setup → Restart aqmasd**. It
    starts and holds back what changed; everything else is served as before. You get a
    notice "configuration changed", and the Settings tab is marked.
-3. Open **Settings → Configuration changed**. Check every difference (each key with its
+3. Open **Settings → Configuration**. Check every difference (each key with its
    pinned value and its value in the file), what is held, and what approving does. Tap
-   **Approve this configuration…** and your passkey. The new configuration is pinned and
+   **Approve this configuration…** and your passkey (on a sealed broker the tap also opens
+   the SSH CA for an instant: it signs the re-pin). The new configuration is pinned and
    served at once; approvals, auto-approvals and grants made for the changed targets end,
-   and agents ask again. A reviewed Cloudflare change is served after the next restart.
+   and agents ask again. A changed `[ttl]` or `[cloudflare]` takes effect at the next
+   restart: restart aqmasd once more (the card and Settings say so). Settings shows how
+   often the configuration was re-pinned and when.
 
 To **discard** the change instead, restore the previous file and restart aqmasd: the held
 parts come back as they were, and there is nothing to approve. A change of the CA or of
