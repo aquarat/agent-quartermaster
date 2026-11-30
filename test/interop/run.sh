@@ -453,8 +453,7 @@ source "$ROOT/test/interop/vault.sh"
 source "$ROOT/test/interop/agentiface.sh"
 source "$ROOT/test/interop/sshkeys.sh"
 source "$ROOT/test/interop/proposals.sh"
+source "$ROOT/test/interop/exec.sh"
 source "$ROOT/test/interop/envsets.sh"
 env_scenario
-source "$ROOT/test/interop/exec.sh"
-exec_scenario
 echo "interop: ALL OK"

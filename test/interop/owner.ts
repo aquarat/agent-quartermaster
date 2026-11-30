@@ -40,6 +40,8 @@
 //   browser-key                   print this "browser profile"'s key fingerprint ("" when it has none)
 //   window SECONDS COUNT MARKER   open a personal approval window, approve COUNT SSH requests
 //                                 under it, keep it open while MARKER exists, then close it
+//   exec-templates ORG TARGET USER  sign a command template list for TARGET (an auto template
+//                                 "say" and a tap template "listing"), print the new list
 //
 // Every signed action prints its canonical text on stderr ("owner: signing ...").
 
@@ -376,6 +378,27 @@ try {
       break;
     }
     case 'catalogue':{const {exerciseCatalogue}=await import('./catalogue');await exerciseCatalogue(api,auth,args[0]??'create');break;}
+    case 'exec-templates': { // ORG TARGET USER: sign a template list (docs/EXEC.md §7) through the page's plan builder
+      const [orgSlug, target, user] = args;
+      const {templatesPlan} = await import(`${web}/src/execplan.ts`);
+      const cat = await api.catalogue!(); const org = cat!.organisations.find((o: any) => o.slug === orgSlug);
+      if (!org) throw Error(`no organisation ${orgSlug}`);
+      const set = org.services.flatMap((v: any) => v.sets).find((s: any) => s.slug === target && s.kind === 'ssh-ca');
+      if (!set) throw Error(`no SSH target ${target}`);
+      const cur = (await api.execTemplates!()).find((e: any) => e.org_id === org.id)!;
+      const next = [
+        {id: 'a'.repeat(32), name: 'say', targets: [set.id], users: [user], argv: ['printf', '%s', '{word}'],
+          params: [{name: 'word', type: 'enum', values: ['ok-auto', 'fine']}], cwd: '', approval: 'auto', max_per_hour: 60, note: 'interop: harmless output'},
+        {id: 'b'.repeat(32), name: 'listing', targets: [set.id], users: [user], argv: ['ls', '{dir}'],
+          params: [{name: 'dir', type: 'path', max_len: 200, prefixes: ['/tmp/']}], cwd: '', approval: 'tap', max_per_hour: 10, note: 'a tap template <&>'},
+      ];
+      const plan = templatesPlan(cat!.owner_id, {id: org.id, slug: org.slug, title: org.title, revision: cur.revision}, cur.templates ?? [], next);
+      const p = await flows.prepareAction(api, {object: 'exec_templates', id: org.id, facts: {plan}}, {action: 'replace'});
+      console.error('owner: signing ' + p.canonicalText);
+      await flows.completeAction(api, auth, p);
+      console.log(JSON.stringify((await api.execTemplates!()).find((e: any) => e.org_id === org.id)));
+      break;
+    }
     case 'activate-personal': {
       const m=await api.migration!(); if(!m)throw Error('no fenced cutover'); const p=await flows.prepareAction(api,{object:'migration',id:m.id,facts:{plan:m.plan,recovery_sha256:m.recovery_sha256}},{action:'activate'});
       await flows.completeAction(api,auth,p);await persist();break;

@@ -1,5 +1,5 @@
-# Sourced by run.sh; called at the end, on the sealed (format 2) broker after the personal
-# cutover (docs/EXEC.md). The target "testhost" is this machine's test sshd, and its exec
+# Sourced by run.sh; called from env_scenario on the sealed (format 2) broker after the
+# personal cutover (docs/EXEC.md), before the recovery checks end the host's enrolment. The target "testhost" is this machine's test sshd, and its exec
 # helper is this tree's CLI. Checks, with the real binaries and the real sshd:
 #   - `aqmas exec` approved by the owner through the page code: words reach the program
 #     literally (no shell), --env and --cwd apply, SSH_ORIGINAL_COMMAND is gone;
@@ -53,12 +53,13 @@ exec_scenario() {
   grep -q 'force-command exec .*exec-helper' "$w/cert.txt" && grep -q 'source-address 127.0.0.1/32' "$w/cert.txt" && ! grep -q 'permit-' "$w/cert.txt" || fail "exec certificate: $(cat "$w/cert.txt")"
   local -a sshx=(ssh -F none -o IdentitiesOnly=yes -o IdentityAgent=none -o PreferredAuthentications=publickey -o BatchMode=yes -i "$w/key"
     -o CertificateFile="$w/key-cert.pub" -o UserKnownHostsFile="$w/known" -o StrictHostKeyChecking=yes -p "$PS" -- "$ME@127.0.0.1")
-  rc=0; "${sshx[@]:0:${#sshx[@]}-2}" -o ExitOnForwardFailure=yes -R 0:127.0.0.1:9 -p "$PS" -- "$ME@127.0.0.1" true </dev/null >"$w/fwd.out" 2>"$w/fwd.err" || rc=$?
-  [[ $rc == 255 ]] && grep -qi 'forwarding' "$w/fwd.err" || fail "remote forwarding with an exec certificate: exit $rc: $(cat "$w/fwd.err")"
   rc=0; printf 'sneaked in' | "${sshx[@]}" 'echo pwned' >"$w/hand1.out" 2>"$w/hand1.err" || rc=$?
   [[ $rc == 0 && ! -s $w/hand1.out ]] || fail "forced command: exit $rc, out '$(cat "$w/hand1.out")': $(cat "$w/hand1.err")"
   rc=0; "${sshx[@]}" cat </dev/null >"$w/hand2.out" 2>"$w/hand2.err" || rc=$?
   [[ $rc == 126 ]] && grep -q 'already used' "$w/hand2.err" || fail "replay: exit $rc: $(cat "$w/hand2.err")"
+  # sshd refuses port forwarding (the certificate has no permit-port-forwarding).
+  rc=0; "${sshx[@]:0:${#sshx[@]}-2}" -o ExitOnForwardFailure=yes -R 0:127.0.0.1:9 -p "$PS" -- "$ME@127.0.0.1" true </dev/null >"$w/fwd.out" 2>"$w/fwd.err" || rc=$?
+  [[ $rc == 255 ]] && grep -qi 'forwarding' "$w/fwd.err" || fail "remote forwarding with an exec certificate: exit $rc: $(cat "$w/fwd.err")"
   ok 'exec certificate by hand: handed out once, forced helper command whatever the client asks, no forwarding, stdin ignored, replay refused (126)'
 
   # 4. Targets without a usable helper.
