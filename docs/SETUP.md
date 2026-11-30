@@ -47,6 +47,29 @@ sources that differ from the running ones). A task that is running or waiting fo
 always in the queue. The folded cards stay complete, with the last run and "Run again" where
 allowed. The API marks them with `"settled": true` in `GET /api/ui/setup`.
 
+## Changing the configuration
+
+After the switch to organisations the broker pins a fingerprint of its configuration (the SSH
+targets, `[ttl]`, `[cloudflare]`, the CA pins and `public_base_url`). To add, remove or change
+an SSH target (or `[ttl]`, or `[cloudflare]`):
+
+1. Edit `/etc/aqmas/config.toml` on the bastion (as root; keep a copy of the version you
+   are replacing).
+2. Restart aqmasd: `systemctl restart aqmasd`, or **Settings → Setup → Restart aqmasd**. It
+   starts and holds back what changed; everything else is served as before. You get a
+   notice "configuration changed", and the Settings tab is marked.
+3. Open **Settings → Configuration changed**. Check every difference (each key with its
+   pinned value and its value in the file), what is held, and what approving does. Tap
+   **Approve this configuration…** and your passkey. The new configuration is pinned and
+   served at once; approvals, auto-approvals and grants made for the changed targets end,
+   and agents ask again. A reviewed Cloudflare change is served after the next restart.
+
+To **discard** the change instead, restore the previous file and restart aqmasd: the held
+parts come back as they were, and there is nothing to approve. A change of the CA or of
+`public_base_url` cannot be approved: aqmasd refuses to start until the file is restored.
+If the file is edited again before you approve, the approval is refused: restart aqmasd and
+review the new difference. Details: [ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes).
+
 ## Install the runner (once, as root)
 
 ```sh

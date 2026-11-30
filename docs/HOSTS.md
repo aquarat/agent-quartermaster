@@ -114,6 +114,10 @@ host_key = "ssh-ed25519 AAAA..."   # the built-in server's key (ssh-keyscan -p 2
 Other per-target keys: `high_risk = true` marks the card `high`. `forgejo_user` is a
 deprecated alias of `principal` and is subject to the same `@` rule.
 
+On a broker that has switched to organisations, an added, removed or changed target is held
+back after the restart until you approve the change in **Settings → Configuration changed**
+([SETUP.md](SETUP.md#changing-the-configuration)).
+
 `aqmas ssh alice@192.0.2.61` and `aqmas mosh alice@db.example.com` share the
 `alice@db-1` cache. For services sharing an address, use `user@address:port` or the
 canonical target name. Names and aliases are matched case-insensitively without DNS lookups.

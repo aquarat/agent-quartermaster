@@ -14,6 +14,7 @@
 #      window (fake Cloudflare Access), restart (nothing open, paused grant, Reopen), Close all,
 #      a new organisation's scope key, the browser recovery drill and the offline seal-drill of a
 #      backup copy; after each single-bucket action status.buckets shows only that bucket open;
+#      a configuration change review (edit the target, restart: held, one tap re-pins, restart);
 #      finally a sentinel scan of the database, WAL, logs and outputs.
 #
 #   test/interop/run-migrate.sh        # builds this tree and v0.4.1 first (needs Go + Bun + git)
@@ -360,6 +361,25 @@ cp "$L/data/aqmas.db" "$T/backup.db"
 if "$D" -config "$L/etc/config.toml" seal-drill "$T/backup.db" "$RECIPIENT" <"$T/other.identity" >/dev/null 2>&1; then fail "offline drill accepted another key"; fi
 rm "$T/backup.db"
 ok "browser drill ($(cat "$T/drill.json")) and offline drill: $(head -1 "$T/offline-drill.out")"
+
+# Configuration change review: the owner edits the configuration and restarts; the changed
+# target is held (the agent is told to ask the owner, exit 3), the rest is served; one tap in
+# Settings re-pins, the target works again, and the sealed store still starts afterwards.
+[[ $(owner config-review) == null ]] || fail "a review without a configuration change"
+sed -i '/^host_key = /a aliases  = ["testhost-alias"]' "$L/etc/config.toml" # into the [[targets]] entry (the runner appended [seal] after it)
+grep -q '^aliases  = \["testhost-alias"\]$' "$L/etc/config.toml" || fail "could not edit the target"
+restart; owner login >/dev/null
+owner config-review >"$T/review.json"
+bun -e 'const r=await Bun.file(process.argv[1]).json(); const t=r.targets; if(t.length!==1||t[0].name!=="testhost"||t[0].change!=="changed"||t[0].fields[0].key!=="aliases"||!r.held.targets.includes("testhost")||r.held.cloudflare)process.exit(1)' "$T/review.json" || fail "review: $(cat "$T/review.json")"
+set +e; "$A" ssh testhost --fresh --why "while the configuration change waits" -- true </dev/null >/dev/null 2>"$T/held.err"; rc=$?; set -e
+[[ $rc == 3 ]] && grep -q 'config_review' "$T/held.err" || fail "held target: exit $rc: $(cat "$T/held.err")"
+owner config-repin >"$T/repin.json" 2>/dev/null || fail "config re-pin"
+[[ $(owner config-review) == null ]] || fail "review still waiting after the re-pin"
+grant "the configuration review"
+restart; owner login >/dev/null
+[[ $(owner config-review) == null ]] || fail "the re-pinned configuration differs after a restart"
+grant "a restart after the re-pin"
+ok "configuration change: held with a config_review answer (Cloudflare not held), re-pinned with one tap, sealed store starts on the re-pinned configuration"
 
 # Sentinels: values, the signer seed, the proxy parent and the recovery identity appear nowhere
 # but where the test keeps its own inputs (work/, the identity files, the fake Cloudflare tokens).

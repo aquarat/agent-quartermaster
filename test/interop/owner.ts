@@ -41,6 +41,10 @@
 //   window SECONDS COUNT MARKER   open a personal approval window, approve COUNT SSH requests
 //                                 under it, keep it open while MARKER exists, then close it
 //
+// Configuration change review (docs/ORGANISATIONS.md "Configuration changes"):
+//   config-review                 print the waiting review as JSON ("null" when none)
+//   config-repin                  approve it as the Settings card does (one tap)
+//
 // Every signed action prints its canonical text on stderr ("owner: signing ...").
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -373,6 +377,29 @@ try {
         // Held open until the caller removes the marker (it checks the buckets meanwhile).
         for(let n=0;existsSync(marker!)&&n<600;n++)await sleep(200);
       }finally{tab.end();await sleep(500);}
+      break;
+    }
+    case "config-review": {
+      // Settings → Configuration changed: the waiting review ("null" when none).
+      console.log(JSON.stringify(await api.configReview!()));
+      break;
+    }
+    case "config-repin": {
+      // The card's own approval (web/src/configReview.ts): the canonical must be exactly the
+      // reviewed difference before the passkey is asked; one tap re-pins.
+      const cr = await import(`${web}/src/configReview.ts`);
+      const rv = await import(`${web}/src/review.ts`);
+      const wa = await import(`${web}/src/webauthn.ts`);
+      const r = await api.configReview!();
+      if (!r) throw new Error("no configuration change waits for review");
+      const st = await api.state();
+      const seal = st.seal_enabled ? await api.sealStatus!() : null;
+      const b = await api.configPost!<any>("challenge", { pinned_sha256: r.pinned_sha256, config_sha256: r.config_sha256 });
+      console.error("owner: signing " + b.canonical);
+      const opts = await rv.checkReview(b, cr.expectedRepin(r, seal ? { installation: seal.installation, epoch: seal.epoch } : null), new URL(origin).hostname);
+      const out = await api.configPost!("finish", { challenge_id: b.challenge_id, assertion: wa.encodeAssertion(await auth.get(opts)) });
+      await persist();
+      console.log(JSON.stringify(out));
       break;
     }
     case 'catalogue':{const {exerciseCatalogue}=await import('./catalogue');await exerciseCatalogue(api,auth,args[0]??'create');break;}
