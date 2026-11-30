@@ -193,6 +193,32 @@ func (c *Client) Export(ctx context.Context, q url.Values, w io.Writer, start fu
 	return err
 }
 
+// chatgptWait bounds a sign-in's finish or sign-out: code exchange, ID-token keys, revocation
+// and one test call. It stays under the broker's web write timeout.
+const chatgptWait = 55 * time.Second
+
+// ChatGPTStart starts a ChatGPT sign-in (POST /v1/chatgpt/start).
+func (c *Client) ChatGPTStart(ctx context.Context) (ChatGPTStart, error) {
+	var out ChatGPTStart
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/start", slow, struct{}{}, &out)
+	return out, err
+}
+
+// ChatGPTFinish finishes a sign-in with the address the browser was sent to
+// (POST /v1/chatgpt/finish).
+func (c *Client) ChatGPTFinish(ctx context.Context, f ChatGPTFinish) (ChatGPTResult, error) {
+	var out ChatGPTResult
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/finish", chatgptWait, f, &out)
+	return out, err
+}
+
+// ChatGPTSignOut removes and revokes the sign-in (POST /v1/chatgpt/signout).
+func (c *Client) ChatGPTSignOut(ctx context.Context) (ChatGPTResult, error) {
+	var out ChatGPTResult
+	err := c.do(ctx, http.MethodPost, "/v1/chatgpt/signout", chatgptWait, struct{}{}, &out)
+	return out, err
+}
+
 // Purge deletes shadow data (POST /v1/purge).
 func (c *Client) Purge(ctx context.Context, p PurgeRequest) (PurgeResult, error) {
 	var out PurgeResult

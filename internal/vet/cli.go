@@ -32,7 +32,9 @@ const cliUsage = `usage: aqmasd vet <command> [-config PATH] ...
   compare  [-config PATH] RUN_A RUN_B                              ("shadow" = the live votes)
   export   [-config PATH] [--from D] [--to D] [--scope ID] > shadow.jsonl
   purge    [-config PATH] (--scope ID | --before YYYY-MM-DD | --all)
+  health   [-config PATH]                     the running service's health (JSON)
   chatgpt-login  [-config PATH] [--no-test]   sign the OpenAI vetter in to a ChatGPT plan
+                                              (the Shadow votes page does this too)
   chatgpt-status [-config PATH]
   chatgpt-logout [-config PATH]               revoke the sign-in and remove it
 
@@ -219,6 +221,22 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		fmt.Fprintf(stdout, "deleted %d inputs, %d calls, %d labels\n", res.Inputs, res.Calls, res.Labels)
+		return 0
+	case "health":
+		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+			return usageErr("")
+		}
+		cfg, err := LoadConfig(*cfgPath)
+		if err != nil {
+			return fail(err)
+		}
+		h, err := vetapi.NewClient(cfg.Socket).Health(context.Background())
+		if err != nil {
+			return fail(err)
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(h)
 		return 0
 	case "chatgpt-login", "chatgpt-status", "chatgpt-logout":
 		noTest := false

@@ -200,6 +200,9 @@ func (c *Config) check() error {
 			}
 			def(&o.TokenFile, DefaultTokenFile)
 			def(&o.AuthURL, chatgptIssuer)
+			if !o.AllowInsecureBaseURL && strings.TrimRight(o.BaseURL, "/") != OpenAIBaseURL {
+				return errors.New(`openai.base_url must be ` + OpenAIBaseURL + ` with auth = "chatgpt": the plan's token is sent nowhere else`)
+			}
 			if !filepath.IsAbs(o.TokenFile) {
 				return errors.New("openai.token_file must be an absolute path")
 			}

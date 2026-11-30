@@ -1,3 +1,5 @@
+Superseded in part by `261130-222608-03-chatgpt-sign-in-from-the-browser.md` (the sign-in runs on the Shadow votes page; a vetter not signed in at start needs no restart) and amended by `261130-222608-01-chatgpt-vetter-review-fixes.md` (refresh, revocation, sign-out)
+
 # The OpenAI vetter may run on the owner's ChatGPT plan ("Sign in with ChatGPT")
 
 - Date: 2026-11-30

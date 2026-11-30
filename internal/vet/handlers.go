@@ -42,6 +42,9 @@ func (s *Service) handler() http.Handler {
 	mux.HandleFunc("GET /v1/runs/{id}/compare", s.handleCompare)
 	mux.HandleFunc("GET /v1/export", s.handleExport)
 	mux.HandleFunc("POST /v1/purge", s.handlePurge)
+	mux.HandleFunc("POST /v1/chatgpt/start", s.handleChatGPTStart)
+	mux.HandleFunc("POST /v1/chatgpt/finish", s.handleChatGPTFinish)
+	mux.HandleFunc("POST /v1/chatgpt/signout", s.handleChatGPTSignOut)
 	return mux
 }
 

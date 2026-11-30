@@ -70,6 +70,8 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 		return "", bad("unknown vetter %q", req.Vetter)
 	case v == nil:
 		return "", bad("vetter %s is not configured (disabled or no key)", req.Vetter)
+	case !v.callable():
+		return "", &clientError{http.StatusConflict, "not_signed_in", "vetter " + req.Vetter + " is not signed in to ChatGPT"}
 	}
 	for _, p := range req.Prompts {
 		if _, _, ok := PromptText(p); !ok {
@@ -95,6 +97,21 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	}
 	if set := s.currentSettings(); set == nil || !set.Enabled || !s.kill.Enabled() {
 		return "", &clientError{http.StatusConflict, "disabled", "vetting is off"}
+	}
+	prompts := req.Prompts
+	if len(prompts) == 0 {
+		prompts = slices.Clone(vetapi.Prompts)
+	}
+	planLimit := func(inputs int) error {
+		if v.chatgpt == nil || inputs*len(prompts)*req.Repeat <= maxPlanReplayCalls {
+			return nil
+		}
+		// On the plan a call costs nothing in money, so max_cost_usd cannot stop a replay; the
+		// plan's usage limits are the owner's own, shared with everything else they do.
+		return bad("a replay on the ChatGPT plan is limited to %d calls (this one would make up to %d): narrow the period, kinds or prompts", maxPlanReplayCalls, inputs*len(prompts)*req.Repeat)
+	}
+	if err := planLimit(len(req.Inputs)); err != nil {
+		return "", err
 	}
 	kind := vetapi.RunReplay
 	now := s.now()
@@ -130,9 +147,8 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	if len(ids) == 0 {
 		return "", bad("no stored input matches")
 	}
-	prompts := req.Prompts
-	if len(prompts) == 0 {
-		prompts = slices.Clone(vetapi.Prompts)
+	if err := planLimit(len(ids)); err != nil {
+		return "", err
 	}
 	type promptRef struct {
 		Name   string `json:"name"`
@@ -145,7 +161,9 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	}
 	snap := map[string]any{"vetter": req.Vetter, "model": model, "base_url": stripURL(v.baseURL), "params": params, "prompts": refs,
 		"repeat": req.Repeat, "max_cost_usd": req.MaxCostUSD, "filter": req.Filter, "inputs": len(ids)}
-	if p, ok := s.cfg.Prices[req.Vetter+"/"+model]; ok {
+	if v.chatgpt != nil {
+		snap["auth"] = AuthChatGPT // on the plan: no price applies
+	} else if p, ok := s.cfg.Prices[req.Vetter+"/"+model]; ok {
 		snap["price"] = p
 	}
 	if v.modelDigest != "" {
@@ -165,6 +183,9 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	go s.feed(rs, ids, req.Vetter, model, params, prompts, req.Repeat)
 	return runID, nil
 }
+
+// maxPlanReplayCalls bounds a replay on the ChatGPT plan (inputs × prompts × repeat).
+const maxPlanReplayCalls = 500
 
 // syntheticPrefix starts the input and object IDs of synthetic inputs ("synthetic:<run>:").
 const syntheticPrefix = "synthetic:"

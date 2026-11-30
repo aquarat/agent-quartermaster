@@ -95,6 +95,10 @@ func newVetter(s vetterSettings, key, proxy string) (*vetter, error) {
 
 func (v *vetter) cloud() bool { return v.name != vetapi.VetterLocal }
 
+// callable: a plan vetter only while it is signed in and its sign-in was not refused; every
+// other registered vetter always.
+func (v *vetter) callable() bool { return v.chatgpt == nil || v.chatgpt.ready() }
+
 // mergeParams returns the call's parameters: the configured ones with a replay's overrides.
 func (v *vetter) mergeParams(over map[string]string) (map[string]string, error) {
 	p := make(map[string]string, len(v.params)+len(over))
@@ -224,21 +228,25 @@ func (v *vetter) endpoint() string {
 	return v.baseURL + "/v1/chat/completions"
 }
 
-func (v *vetter) authorize(ctx context.Context, req *http.Request) error {
+// credential returns the header values of the call's credential. For the ChatGPT plan that may
+// mean a token refresh, so it runs before the call's own deadline starts.
+func (v *vetter) credential(ctx context.Context) (http.Header, string, error) {
+	hd := http.Header{}
 	switch {
 	case v.chatgpt != nil:
 		tok, err := v.chatgpt.access(ctx)
 		if err != nil {
-			return err
+			return nil, "", err
 		}
-		req.Header.Set("Authorization", "Bearer "+tok)
+		hd.Set("Authorization", "Bearer "+tok)
+		return hd, tok, nil
 	case v.name == vetapi.VetterAnthropic:
-		req.Header.Set("x-api-key", v.key)
-		req.Header.Set("anthropic-version", "2023-06-01")
+		hd.Set("x-api-key", v.key)
+		hd.Set("anthropic-version", "2023-06-01")
 	default:
-		req.Header.Set("Authorization", "Bearer "+v.key)
+		hd.Set("Authorization", "Bearer "+v.key)
 	}
-	return nil
+	return hd, "", nil
 }
 
 // exchange is one HTTP exchange's result.
@@ -251,10 +259,19 @@ type exchange struct {
 	connected  bool // a connection was obtained: the request may have reached the provider
 	retryAfter bool // the answer carried Retry-After
 	signIn     bool // no credential to send (the ChatGPT sign-in is missing or failed): nothing was sent
+	// bearer is the plan's access token the call carried (never logged): a 401 invalidates it
+	// only while it is still the current one.
+	bearer string
 }
 
 // do sends one request (no retry). The body is at most maxResponse bytes.
 func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange {
+	// The credential first: a ChatGPT token refresh must neither eat the call's time nor be cut
+	// by its deadline half-way through a rotation.
+	hd, bearer, err := v.credential(ctx)
+	if err != nil {
+		return exchange{err: err, signIn: true}
+	}
 	ctx, cancel := context.WithTimeout(ctx, v.timeout)
 	defer cancel()
 	var connected atomic.Bool
@@ -267,8 +284,8 @@ func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange
 	if err != nil {
 		return exchange{err: err}
 	}
-	if err := v.authorize(ctx, req); err != nil {
-		return exchange{err: err, signIn: true}
+	for k, vs := range hd {
+		req.Header[k] = vs
 	}
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
@@ -276,10 +293,10 @@ func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange
 	req.Header.Set("accept", "application/json")
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return exchange{err: err, timedOut: ctx.Err() != nil || isTimeout(err), connected: connected.Load()}
+		return exchange{err: err, timedOut: ctx.Err() != nil || isTimeout(err), connected: connected.Load(), bearer: bearer}
 	}
 	defer resp.Body.Close()
-	x := exchange{status: resp.StatusCode, connected: true, retryAfter: resp.Header.Get("Retry-After") != ""}
+	x := exchange{status: resp.StatusCode, connected: true, retryAfter: resp.Header.Get("Retry-After") != "", bearer: bearer}
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
 		h := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
 		x.tlsPeer = hex.EncodeToString(h[:])
@@ -308,6 +325,15 @@ func retryable(x exchange) bool {
 		return !x.connected
 	}
 	return x.status == http.StatusTooManyRequests || (x.status == http.StatusServiceUnavailable && x.retryAfter)
+}
+
+// retryable is retryable() for this vetter: on the ChatGPT plan a 429 that says the plan's limit
+// is reached (or the account or request is not eligible) is final, as OpenCode treats it.
+func (v *vetter) retryable(x exchange) bool {
+	if v.chatgpt != nil && x.err == nil && planRefusal(x.body) {
+		return false
+	}
+	return retryable(x)
 }
 
 // result is what a call produced, before it is a row.

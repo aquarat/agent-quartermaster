@@ -60,8 +60,11 @@ type Service struct {
 	replayQ map[string]chan *job // replay and synthetic calls, served when no live call waits
 	peers   map[int]bool         // uids allowed on the socket
 	shadow  string               // this start's shadow run
-	// unavailable: configured vetters that are not called, and why (fixed at start).
+	// unavailable: configured vetters that are not called because their credential is missing,
+	// and why (fixed at start; a plan vetter's sign-in is checked live instead).
 	unavailable map[string]string
+	// disabled: vetters the configuration switches off on purpose.
+	disabled []string
 
 	mu        sync.Mutex
 	settings  *vetapi.Settings // nil until the broker's first push
@@ -69,6 +72,8 @@ type Service struct {
 	lastError map[string]string
 	runs      map[string]*runState
 	dropped   int
+
+	signIns signIns // ChatGPT sign-ins started from the Shadow votes page
 
 	workers sync.WaitGroup
 	feeders sync.WaitGroup
@@ -132,18 +137,15 @@ func New(cfgPath string, opt Options) (*Service, error) {
 	for _, vs := range cfg.vetters() {
 		if !vs.enabled {
 			s.log.Info("vetter disabled in the configuration", "vetter", vs.name)
-			s.unavailable[vs.name] = "disabled in the configuration"
+			s.disabled = append(s.disabled, vs.name)
 			continue
 		}
 		var key string
 		if vs.tokenFile != "" {
-			// The ChatGPT plan: the sign-in must exist at start; later re-sign-ins are picked
-			// up from the file without a restart.
+			// The ChatGPT plan: registered whether or not it is signed in. It is not called (and
+			// leaves no rows) while it is not; a sign-in is picked up from the file at once.
 			if _, _, err := readTokenFile(vs.tokenFile); err != nil {
-				s.log.Warn("vetter is not signed in to ChatGPT: not called (run `aqmasd vet chatgpt-login`, then restart)",
-					"vetter", vs.name, "err", err)
-				s.unavailable[vs.name] = "not signed in to ChatGPT when the service started: sign in, then restart aqmas-vet"
-				continue
+				s.log.Info("vetter is not signed in to ChatGPT yet: not called until it is", "vetter", vs.name, "err", err)
 			}
 		} else {
 			key, err = readKey(vs.keyRef)
@@ -158,7 +160,7 @@ func New(cfgPath string, opt Options) (*Service, error) {
 			return nil, err
 		}
 		if vs.tokenFile != "" {
-			v.chatgpt = &chatgptAuth{path: vs.tokenFile, issuer: vs.authURL, client: v.client, now: opt.Now}
+			v.chatgpt = &chatgptAuth{path: vs.tokenFile, issuer: vs.authURL, client: v.client, now: opt.Now, log: opt.Logger}
 		}
 		s.vetters[vs.name] = v
 		s.queues[vs.name] = make(chan *job, queueSize)
@@ -350,7 +352,7 @@ func (s *Service) enqueueLive(inputID, scope string, raw []byte, fields map[stri
 	now := s.now()
 	for _, name := range vetapi.Vetters {
 		v := s.vetters[name]
-		if v == nil || !slices.Contains(sc.Vetters, name) {
+		if v == nil || !slices.Contains(sc.Vetters, name) || !v.callable() {
 			continue
 		}
 		for _, p := range promptsFor(fields, &sc, nil) {
@@ -427,6 +429,10 @@ func (s *Service) worker(name string) {
 func (s *Service) execute(j *job) {
 	v := s.vetters[j.vetter]
 	now := s.now()
+	if !v.callable() {
+		// Signed out of ChatGPT since the call was queued: like a vetter that is not there.
+		return
+	}
 	skip := func(reason string) { s.record(j, &callRow{Outcome: "skipped", SkipReason: reason}, now) }
 	fields, err := inputFields(j.input)
 	if err != nil {
@@ -492,20 +498,22 @@ func (s *Service) execute(j *job) {
 		x := v.do(context.Background(), http.MethodPost, v.endpoint(), body)
 		res := s.attempt(j, v, price, body, x, start, startedAt)
 		// A refused plan token (expired early, or revoked and re-signed) is refreshed once; the
-		// request was not processed, so a second attempt cannot double it.
-		reauth := v.chatgpt != nil && x.err == nil && x.status == http.StatusUnauthorized
+		// request was not processed, so a second attempt cannot double it. A 401 that says the
+		// account or the request is not eligible is final: refreshing cannot change it.
+		reauth := v.chatgpt != nil && x.err == nil && x.status == http.StatusUnauthorized && !planRefusal(x.body)
 		if reauth {
-			v.chatgpt.invalidate()
+			v.chatgpt.invalidate(x.bearer)
 		}
-		if attempt == 1 && (retryable(x) || reauth) {
+		if attempt == 1 && (v.retryable(x) || reauth) {
 			select {
 			case <-time.After(s.opt.RetryDelay):
 			case <-s.stop:
 				return
 			}
-			// The settings, the budget and the run may have changed meanwhile.
+			// The settings, the budget and the run may have changed meanwhile. The plan has no
+			// money budget (its calls cost 0), so an OpenAI cap never stops its retry.
 			if !s.permitted(s.currentSettings(), j.scope, j.vetter, fields) || (j.rs != nil && j.rs.stopped.Load()) ||
-				(v.cloud() && s.overBudget(j.vetter, s.now())) {
+				(v.cloud() && v.chatgpt == nil && s.overBudget(j.vetter, s.now())) {
 				return
 			}
 			continue
@@ -699,21 +707,20 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 	if len(s.unavailable) > 0 {
 		h.Unavailable = maps.Clone(s.unavailable)
 	}
-	if s.cfg.OpenAI.chatgpt() {
-		si := &vetapi.ChatGPTSignIn{}
-		t, _, err := readTokenFile(s.cfg.OpenAI.TokenFile)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			si.Error = "not signed in"
-		case err != nil:
-			si.Error = err.Error()
-		default:
-			si.SignedIn, si.SignedInAt, si.ExpiresAt = true, ts(t.SignedInAt), ts(t.ExpiresAt)
-			if !t.RefreshedAt.IsZero() {
-				si.RefreshedAt = ts(t.RefreshedAt)
+	if len(s.disabled) > 0 {
+		h.Disabled = slices.Clone(s.disabled)
+	}
+	if v := s.vetters[vetapi.VetterOpenAI]; v != nil && v.chatgpt != nil {
+		h.ChatGPT = v.chatgpt.status()
+		if !h.ChatGPT.SignedIn {
+			if h.Unavailable == nil {
+				h.Unavailable = map[string]string{}
+			}
+			h.Unavailable[vetapi.VetterOpenAI] = "not signed in to ChatGPT"
+			if h.ChatGPT.Error != "" && h.ChatGPT.Error != "not signed in" {
+				h.Unavailable[vetapi.VetterOpenAI] = "ChatGPT sign-in: " + h.ChatGPT.Error
 			}
 		}
-		h.ChatGPT = si
 	}
 	now := s.now()
 	for _, p := range []string{vetapi.VetterAnthropic, vetapi.VetterOpenAI} {
