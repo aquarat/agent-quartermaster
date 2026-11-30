@@ -20,8 +20,28 @@ CREATE TABLE IF NOT EXISTS vet_caps(provider TEXT PRIMARY KEY,month_usd INTEGER 
 CREATE TABLE IF NOT EXISTS vet_state(key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS vet_objects(kind TEXT NOT NULL,object_id TEXT NOT NULL,host_id INTEGER NOT NULL,scope TEXT NOT NULL,object TEXT NOT NULL,ttl INTEGER NOT NULL,created_at INTEGER NOT NULL,final INTEGER NOT NULL DEFAULT 0,outcome TEXT NOT NULL DEFAULT '',decided_by TEXT NOT NULL DEFAULT '',watch_until INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,object_id)) STRICT;
 CREATE INDEX IF NOT EXISTS vet_objects_host ON vet_objects(host_id,created_at);
-CREATE INDEX IF NOT EXISTS vet_objects_open ON vet_objects(final,created_at);`)
+CREATE INDEX IF NOT EXISTS vet_objects_open ON vet_objects(final,created_at);
+CREATE INDEX IF NOT EXISTS audit_object_action ON audit(object,action);`)
 	return err
+}
+
+// VetOwnerRevoked reports whether the owner revoked the object (an audit row by the owner whose
+// action ends in "revoke"), through the audit_object_action index.
+func (q *Q) VetOwnerRevoked(ctx context.Context, object string) (bool, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM audit INDEXED BY audit_object_action WHERE object=? AND action LIKE '%revoke' AND actor='owner'`, object).Scan(&n)
+	return n > 0, err
+}
+
+// VetAuditDetail returns the detail of the newest audit row with this object and action
+// ("" when there is none). It uses the audit_object_action index; it never scans the log.
+func (q *Q) VetAuditDetail(ctx context.Context, object, action, actor string) (string, bool, error) {
+	var d string
+	err := q.q.QueryRowContext(ctx, `SELECT detail FROM audit INDEXED BY audit_object_action WHERE object=? AND action=? AND (?='' OR actor=?) ORDER BY id DESC LIMIT 1`, object, action, actor, actor).Scan(&d)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return d, err == nil, err
 }
 
 // VetSetting is one stored scope setting (vetters and withheld are JSON arrays).

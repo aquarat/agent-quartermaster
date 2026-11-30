@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/maint"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/signer"
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
 )
@@ -26,9 +30,17 @@ type fakeVet struct {
 	labels   []vetapi.Label
 	settings []vetapi.Settings
 	block    chan struct{} // when set, PostInput waits on it
+	hangAll  chan struct{} // when set, settings pushes and catch-up queries wait on it too
+	refuse   bool          // PostInput answers "disabled" (a service that lost its settings)
 }
 
 func (f *fakeVet) PostInput(ctx context.Context, in vetapi.Input) error {
+	f.mu.Lock()
+	refuse := f.refuse
+	f.mu.Unlock()
+	if refuse {
+		return vetapi.ErrDisabled
+	}
 	if f.block != nil {
 		select {
 		case <-f.block:
@@ -47,12 +59,33 @@ func (f *fakeVet) PostLabel(_ context.Context, l vetapi.Label) error {
 	f.labels = append(f.labels, l)
 	return nil
 }
-func (f *fakeVet) KnownSince(context.Context, time.Time) ([]string, error) { return nil, nil }
-func (f *fakeVet) PutSettings(_ context.Context, s vetapi.Settings) error {
+func (f *fakeVet) KnownSince(ctx context.Context, _ time.Time) ([]string, error) {
+	if err := f.hang(ctx); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+func (f *fakeVet) PutSettings(ctx context.Context, s vetapi.Settings) error {
+	if err := f.hang(ctx); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settings = append(f.settings, s)
 	return nil
+}
+
+// hang waits on hangAll when it is set (a vetting service that never answers anything).
+func (f *fakeVet) hang(ctx context.Context) error {
+	if f.hangAll == nil {
+		return nil
+	}
+	select {
+	case <-f.hangAll:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func newVetEnv(t *testing.T) (*env, *fakeVet) {
@@ -165,6 +198,13 @@ func TestVettingSSHInputAndLabels(t *testing.T) {
 	if strings.Contains(string(in2.Context), "test") {
 		t.Fatal("history carries an earlier reason")
 	}
+	// Each history item names its scope and that scope's vetters, for the service's per-vetter
+	// filter (the service strips both before sending).
+	var cxs vetapi.Context
+	requireNoError(t, json.Unmarshal(in2.Context, &cxs))
+	if h := cxs.History[0]; h.Scope != vetapi.Installation || !slices.Equal(h.Vetters, []string{"anthropic", "local", "openai"}) {
+		t.Fatalf("history item %+v", h)
+	}
 
 	e.s.vet.labels(context.Background())
 	byObj := map[string]vetapi.Label{}
@@ -195,13 +235,35 @@ func TestVettingSSHInputAndLabels(t *testing.T) {
 	}
 }
 
-// Vetting must not delay, change or fail anything: a vetting service that never answers and
-// a full queue change nothing about requests and decisions.
+// Vetting must not delay, change or fail anything: with the feeder goroutine running against a
+// vetting service that never answers anything, a full queue and the feeder's own database work
+// (a large ledger, labels and catch-up passes) going on, requests and decisions are what they
+// would be without vetting, and as fast.
 func TestVettingNeverBlocks(t *testing.T) {
 	e, f := newVetEnv(t)
-	f.block = make(chan struct{}) // never closed: PostInput hangs until its context ends
 	e.setupOwner()
 	c := e.agentClient(ptr(e.enrollHost("hosta")))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// A large open ledger: every labeling pass has work to do.
+	q := e.s.store.Q()
+	h, err := q.ActiveHostByName(ctx, "hosta")
+	requireNoError(t, err)
+	for i := 0; i < 3000; i++ {
+		requireNoError(t, q.AddVetObject(ctx, store.VetObject{Kind: vetapi.KindSSH, ObjectID: fmt.Sprintf("old-%d", i), HostID: h.ID, Scope: vetapi.Installation, Object: "db-1", TTL: 60, CreatedAt: e.clock.Now()}))
+	}
+	// The service hangs on everything; the feeder runs for real.
+	f.block, f.hangAll = make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	go func() { e.s.vet.run(ctx); close(done) }()
+	// Database contention from the feeder's side, concurrently with the requests below.
+	go func() {
+		for ctx.Err() == nil {
+			e.s.vet.labels(ctx)
+			_ = q.AddVetObject(ctx, store.VetObject{Kind: vetapi.KindSSH, ObjectID: "busy-" + fmt.Sprint(time.Now().UnixNano()), HostID: h.ID, Scope: vetapi.Installation, Object: "db-1", TTL: 60, CreatedAt: e.clock.Now()})
+		}
+	}()
 	// Fill the queue to the brim; further events are dropped and counted.
 	for i := 0; i < vetQueueSize+10; i++ {
 		e.s.vetEnqueue(vetapi.KindSSH, "x")
@@ -210,15 +272,143 @@ func TestVettingNeverBlocks(t *testing.T) {
 		t.Fatalf("dropped %d", e.s.vet.dropped.Load())
 	}
 	start := time.Now()
-	rc, _, st := e.request(c, "db-1", "alice", 600)
-	mustStatus(t, "request", st, 201)
-	mustStatus(t, "approve", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 300}), 200)
-	rs, _ := e.status(c, rc.ID, "")
-	if rs.Status != "approved" || rs.Grant == nil || rs.Grant.SSH == nil || rs.Grant.SSH.Certificate == "" {
-		t.Fatalf("decision changed: %+v", rs)
+	for i := 0; i < 3; i++ {
+		rc, _, st := e.request(c, "db-1", "alice", 600)
+		mustStatus(t, "request", st, 201)
+		mustStatus(t, "approve", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 300}), 200)
+		rs, _ := e.status(c, rc.ID, "")
+		if rs.Status != "approved" || rs.Grant == nil || rs.Grant.SSH == nil || rs.Grant.SSH.Certificate == "" {
+			t.Fatalf("decision changed: %+v", rs)
+		}
 	}
-	if time.Since(start) > 10*time.Second {
-		t.Fatal("requests were slowed down")
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("requests were slowed down: %v", d)
+	}
+	f.mu.Lock()
+	n := len(f.inputs)
+	f.mu.Unlock()
+	if n != 0 {
+		t.Fatal("a hung service accepted inputs")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the feeder did not stop with its context")
+	}
+}
+
+// An input refused as "disabled" while vetting is on (the service restarted and has no settings
+// yet) is not counted as delivered: the next successful push brings it over.
+func TestVettingCatchUpAfterRefusal(t *testing.T) {
+	e, f := newVetEnv(t)
+	e.setupOwner()
+	f.refuse = true
+	e.enrollHost("hosta")
+	drain(e)
+	if !e.s.vet.needCatchUp.Load() || e.s.vet.failed.Load() == 0 {
+		t.Fatal("a refused input counted as delivered")
+	}
+	f.mu.Lock()
+	f.refuse = false
+	f.mu.Unlock()
+	e.s.vet.pushAndCatchUp(context.Background())
+	lastInput(t, f, vetapi.KindEnrollment)
+	if e.s.vet.needCatchUp.Load() {
+		t.Fatal("catch-up still pending after it ran")
+	}
+}
+
+// An archived organisation stays in the pushed settings (its data keeps its retention and can
+// be purged), marked archived.
+func TestVettingArchivedOrganisation(t *testing.T) {
+	v := newVault(t)
+	requireNoError(t, v.s.store.InitVetting(t.Context()))
+	f := &fakeVet{}
+	v.s.vet = newVetFeed(v.s, filepath.Join(v.cfg.DataDir, "vet.sock"))
+	v.s.vet.client, v.s.vet.api = f, nil
+	_, err := v.s.store.DB().Exec(`UPDATE organisations SET archived=1 WHERE id=?`, vOrg)
+	requireNoError(t, err)
+	st, _, err := v.s.vetSettings(t.Context())
+	requireNoError(t, err)
+	sc, ok := scopeOf(st, vOrg)
+	if !ok || !sc.Archived || sc.Label != "client-a" {
+		t.Fatalf("archived organisation not pushed: %+v", st.Scopes)
+	}
+	var cr challengeResp
+	mustStatus(t, "purge challenge", v.webDo("POST", "/api/ui/vetting/challenge", map[string]any{"action": "purge", "id": vOrg, "params": map[string]any{"before": ""}}, &cr), 200)
+	if !strings.Contains(cr.Canonical, `\"label\":\"client-a\"`) {
+		t.Fatalf("purge canonical %s", cr.Canonical)
+	}
+}
+
+// A panic while handling an event is logged and the feeder goes on.
+func TestVettingRecoversFromPanic(t *testing.T) {
+	e, f := newVetEnv(t)
+	e.setupOwner()
+	e.s.vet.execLookup = func(context.Context, string) (*vetExec, error) { panic("boom") }
+	e.s.vetEnqueue(vetapi.KindExec, "01PANIC")
+	e.enrollHost("hosta")
+	drain(e) // must not panic
+	lastInput(t, f, vetapi.KindEnrollment)
+}
+
+// Every handler hands its kind to vetting after its commit: SSH, enrollment, bastion, setup and
+// Cloudflare here; env, signing, SSH keys and proposals in TestVettingVaultKinds.
+func TestVettingHandlersEnqueue(t *testing.T) {
+	queued := func(e *env) []string {
+		var out []string
+		for {
+			select {
+			case ev := <-e.s.vet.ch:
+				out = append(out, ev.kind+":"+ev.id)
+			default:
+				return out
+			}
+		}
+	}
+	b := newBastion(t, func(c *config.Config) { c.Vetting.Socket = filepath.Join(c.DataDir, "vet.sock") })
+	b.s.vet.client, b.s.vet.api = &fakeVet{}, nil
+	queued(b.env)
+	rc, _, st := b.ask(b.host, "inspect", 0)
+	mustStatus(t, "bastion", st, 201)
+	if got := queued(b.env); !slices.Equal(got, []string{"bastion:" + rc.ID}) {
+		t.Fatalf("bastion: %v", got)
+	}
+	b.installRunner()
+	var sr api.RequestCreated
+	st, err := agentDo(t, b.host, "POST", b.agent.URL+"/v1/setup-requests", map[string]any{"task": maint.TaskDiskUsage, "reason": "disk", "requester": map[string]any{"tool": "other", "user": "a"}}, &sr)
+	requireNoError(t, err)
+	mustStatus(t, "setup", st, 201)
+	if got := queued(b.env); !slices.Equal(got, []string{"setup:" + sr.ID}) {
+		t.Fatalf("setup: %v", got)
+	}
+	r2, _, _ := b.request(b.host, "db-1", "alice", 600)
+	if got := queued(b.env); !slices.Equal(got, []string{"ssh:" + r2.ID}) {
+		t.Fatalf("ssh: %v", got)
+	}
+
+	cfg := cfConfig(t, false)
+	cfg.Vetting.Socket = filepath.Join(cfg.DataDir, "vet.sock")
+	ce := newCFEnv(t, cfg)
+	if ce.proxy.opts.OnWrite == nil {
+		t.Fatal("the proxy's write hook is not installed with vetting configured")
+	}
+	ce.s.vet.client, ce.s.vet.api = &fakeVet{}, nil
+	ce.setupOwner()
+	cc := ce.agentClient(ptr(ce.enrollHost("hosta")))
+	if got := queued(ce.env); len(got) != 1 || !strings.HasPrefix(got[0], "enrollment:") {
+		t.Fatalf("enrollment: %v", got)
+	}
+	crc, st := ce.cfRequest(cc, "cf.read", nil, "", 0)
+	mustStatus(t, "cf.read", st, 201)
+	if got := queued(ce.env); !slices.Equal(got, []string{"cloudflare:" + crc.ID}) {
+		t.Fatalf("cloudflare: %v", got)
+	}
+	// Without vetting the proxy gets no hook at all.
+	plain := newCFEnv(t, cfConfig(t, false))
+	if plain.proxy.opts.OnWrite != nil {
+		t.Fatal("write hook installed without vetting")
 	}
 }
 
@@ -382,6 +572,24 @@ func TestVettingVaultKinds(t *testing.T) {
 	}
 	if v.s.vet.pseudonym(t.Context(), "client-a/paas/staging") != f2["path"] {
 		t.Fatal("pseudonym not stable")
+	}
+
+	// The owner approves the second release and revokes it: approved, then revoked.
+	v.envApprove(rel2)
+	v.s.vet.labels(t.Context())
+	_, st = v.envDecide(map[string]any{"id": rel2.ID, "action": "revoke"})
+	mustStatus(t, "env revoke", st, 200)
+	v.s.vet.labels(t.Context())
+	f.mu.Lock()
+	var outcomes []string
+	for _, l := range f.labels {
+		if l.ObjectID == rel2.ID {
+			outcomes = append(outcomes, l.Outcome)
+		}
+	}
+	f.mu.Unlock()
+	if !slices.Equal(outcomes, []string{vetapi.OutcomeApproved, vetapi.OutcomeRevoked}) {
+		t.Fatalf("env release labels %v", outcomes)
 	}
 }
 

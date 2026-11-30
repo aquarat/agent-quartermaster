@@ -123,7 +123,7 @@ func (s *Server) setupCloudflare(o Options) error {
 		Log:         s.log,
 		Now:         s.now,
 		HTTPClient:  o.HTTPClient,
-		OnWrite:     s.vetCFWrite,
+		OnWrite:     s.vetOnWrite(),
 	})
 	if err != nil {
 		return fmt.Errorf("cloudflare proxy: %w", err)

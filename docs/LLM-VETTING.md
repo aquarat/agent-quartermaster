@@ -39,9 +39,12 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
 | On the local model's inference host | The same if agents can work there; and the broker would ship metadata off the bastion for every vote. **No** for the service; that host only answers the local vetter's model calls. |
 | **On the bastion, its own user** | The bastion runs almost nothing and agents do not work there. The cost is one more small service with egress. A compromise of the `aqmas-vet` user (not of the broker) can read the metadata it sends to providers anyway, spend the keys and forge or suppress votes; in Phase 1 that distorts data and nothing else. For a later fast path the vetter is inside the broker's trust boundary already (root on the bastion is game over), so its placement need not change. **Built.** |
 
-* The socket `/run/aqmas-vet/vet.sock` is created by the service, mode 0660, group `aqmas`: only
-  the broker's user can connect. `aqmas-vet` is in no group that can read `/var/lib/aqmas`,
-  `/etc/aqmas` or the CA material. The service refuses to run as root.
+* The socket `/run/aqmas-vet/vet.sock` is created by the service, mode 0660, with the service's
+  own group `aqmas-vet`; the broker's unit gets `SupplementaryGroups=aqmas-vet` (a drop-in), so the
+  broker can connect while `aqmas-vet` stays in no group that can read `/var/lib/aqmas`,
+  `/etc/aqmas` or the CA material. On top of the file mode, every connection's peer credentials
+  (`SO_PEERCRED`) must be the broker's user or the service's own (for the operator commands);
+  anything else is closed. The service refuses to run as root.
 * **Egress**: only the two provider API hosts and the local inference host. Cloud calls go through
   the configured `egress_proxy` (or directly); the service never takes a proxy from its
   environment, so a stray `HTTPS_PROXY` cannot redirect provider traffic.
@@ -100,7 +103,7 @@ One JSON document per event, `aqmas.vet.input/1`, built by the broker from **com
 | `facts` | the broker | requesting host, organisation, path, target, limits, TTL, risk flags, how it was decided at creation (`decision_path`), and `grant`: a fixed sentence saying what the grant permits |
 | `action` | the requester, **enforced exactly** | the command of an `exec`, the method/path/body of a Cloudflare write, a Setup task's parameters, signing digests |
 | `claims` | the requester, **not enforced** | `reason` (`--why`), `requester` {tool, session_id, cwd, user, pid}, artifact names |
-| `context` | the broker | the requesting host's last 24 hours as structure (kinds, targets or paths, TTLs, outcomes, ages, counts), never earlier free text |
+| `context` | the broker | the requesting host's last 24 hours as structure (kinds, targets or paths, TTLs, outcomes, ages, counts), never earlier free text. Each history item carries its own scope and that scope's allowed vetters; the vetting service shows an item to a vetter only if the item's scope allows that vetter (when built, and still at call time) and removes both tags before sending, so one organisation's history never reaches a vetter that organisation does not allow |
 
 Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (each write through the proxy, forwarded or
 refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `sign`, `ssh-key`,
@@ -108,9 +111,17 @@ refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `si
 
 * **Never in an input**: env and secret values, private keys, CA material, tokens, certificates,
   the request's SSH public key, passkey or session data, signing payload bytes, Cloudflare
-  response bodies and upload bodies. A Cloudflare write body goes through the proxy's redaction
-  and additionally loses every string field of an object whose `type` names a secret (a Workers
-  `secret_text` binding carries its value in `text`).
+  response bodies, and Cloudflare request bodies as such.
+* **A Cloudflare write is described by an allow-list**, not by redaction: always the body's
+  SHA-256 and size; besides that only the fields `cfproxy.vetAllow` names for the write's route
+  (for example a DNS record's name, type, TTL and proxied flag, and its content only for A, AAAA
+  and CNAME; a tunnel's ingress hostnames, paths and services; an Access app's name and domains;
+  a ruleset's rule actions, expressions, descriptions and enabled flags), only scalar values,
+  never whole objects. Every route not on the list contributes no field: D1 queries and their
+  parameters, email routing, Workers and Pages uploads and settings (secret bindings), secrets,
+  keys, header-rule values (`action_parameters`), R2, and any route added later. A rule expression
+  that tests a header or a cookie has its string literals replaced, since such a comparison can
+  hold a shared secret. The fields are capped at 16 KiB when the write is queued.
 * Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
   named in `truncated`.
 * `exec` is designed on its own branch. The feeder builds its input through a lookup the `exec`
@@ -129,7 +140,7 @@ SSH keys, proposals) enqueue from that hook (`s.vetAfter`).
 |---|---|
 | `ssh` | `handleCreateRequest` (agent.go), also when a standing rule approved it at once |
 | `cloudflare` | `handleCreateCloudflare` (cloudflare.go), also policy-auto and standing approvals |
-| `cf-write` | the proxy's `OnWrite` hook (cfproxy), called after the `cf_write` / `cf_refused` audit row |
+| `cf-write` | the proxy's `OnWrite` hook (cfproxy), called after the `cf_write` / `cf_refused` audit row; installed only when vetting is configured, so without it the proxy computes nothing for vetting |
 | `bastion` | `handleBastionCreate` |
 | `setup` | `handleSetupRequestCreate` |
 | `enrollment` | `handleEnroll` |
@@ -145,13 +156,23 @@ outcome; kept 8 days) for two things: the history in later inputs, and which obj
 a label. History therefore covers requests since vetting was installed.
 
 **Labels** come from stored state, without hooks in the decision code: every minute the feeder
-reads the objects that are not final. `outcome` ∈ approved, denied, expired, cancelled, revoked,
+reads the oldest objects that are not final, at most 200 and for at most 2 seconds a pass (the
+rest wait for the next pass). `outcome` ∈ approved, denied, expired, cancelled, revoked,
 committed, discarded; `decided_by` ∈ owner-tap, batch, window, standing-rule, env-rule,
-policy-auto, system. `revoked` follows `approved` only when the owner revoked the grant
-(`grant_revoke` by the owner); grants that ended by a policy change are not labelled revoked.
+policy-auto, system. `revoked` follows `approved` only when the owner revoked it (an SSH or
+Cloudflare grant, an env release, a signing grant); one ended by a policy or admission change is
+not labelled revoked. The few audit lookups this needs (who decided, did the owner revoke) go
+through an index on `audit(object, action)`, created idempotently with the vetting tables; they
+never scan the audit log.
 
-**Catch-up**: at start the feeder asks the vetting service which inputs of the last 24 hours it
-holds and hands over the missing ones (a restart of either side, a full queue). Older gaps stay.
+**Catch-up**: at start, and after the first successful settings push that follows a failed
+delivery, a failed push or an input the service refused as "disabled" while the broker's settings
+say the scope is on (the vetting service restarted and has no settings yet), the feeder asks the
+service which inputs of the last 24 hours it holds and hands over the missing ones. Older gaps
+stay; a Cloudflare write is not rebuilt (its event is gone).
+
+**Robustness**: every step of the feeder (an event, a push, a catch-up, a labeling pass, a prune)
+runs under `recover()`: a panic is logged and the feeder goes on.
 
 ## 5. The log
 
@@ -166,7 +187,9 @@ latency, token counts, cost and the price table version), every label, and every
 layout and export format: [API.md](API.md#vetting-log-varlibaqmas-vetvetdb).
 
 **Retention: one year** (365 days, the owner's choice), per scope; an hourly purge and a daily
-`VACUUM`. **Not in the bastion's backups** (it is study data; losing it loses no authority).
+`VACUUM`; after every purge the write-ahead log is checkpointed and truncated. Archived
+organisations keep their settings pushed, so their stored data keeps its retention and can be
+purged. **Not in the bastion's backups** (it is study data; losing it loses no authority).
 Exports (`aqmasd vet export`, the page's download) are files the owner takes deliberately and
 must then protect: they contain client organisations' request metadata.
 
@@ -197,9 +220,22 @@ byte for byte**, to a vetter, optionally with another model, prompt set or param
 records the results as a new run; `compare` puts two runs side by side (`shadow` is the live
 votes) with a risk matrix and agreement with the owner's labels. `--repeat N` measures
 self-consistency. `--inputs FILE.jsonl` judges synthetic inputs (a red-team set) carrying their
-expected label, kept apart from real traffic. A replay obeys the current settings: an input of a
-scope that is off, or a vetter its scope does not allow, is skipped and counted. Commands:
+expected label, in an ID namespace of their own (`synthetic:<run>:…`) so they never collide with
+or shadow real inputs, and kept apart from real traffic in every report.
+
+A replay obeys the **current** settings, because stored inputs were built under the settings of
+their time: an input is skipped (counted, not sent) when its scope is now off, when the vetter is
+not allowed now, or when it was built under wider settings than now (the scope now withholds a
+field group the stored input did not withhold). History items are filtered per vetter as for live
+calls (§3). Live calls queued before a settings push narrowed things are skipped the same way.
+Replays have their own queue: a live call never waits behind a replay. Commands:
 [API.md](API.md#operator-commands-on-the-bastion-as-the-vetting-services-user).
+
+**Retries** happen only when the request certainly did not reach the provider: a connection that
+could not be made (dial, TLS handshake) or an HTTP 429 (or 503 with `Retry-After`), once, after a
+short wait. A timeout or any other error is not retried, since the provider may have processed and
+billed it. Every attempt is logged as its own call row with its exact bytes, and every attempt
+counts toward spend.
 
 ## 8. The Shadow votes page, cost and the kill switch
 
@@ -214,7 +250,10 @@ would influence the owner's decision, which is the label the votes are measured 
   high), latency p50/p95, cost; and agreement between the vetters.
 * **Cases**: filters (disagree, false low, tripwire, split), each case's input as text and every
   call; the free-text note folded away and labelled as model output the requester's text can
-  manipulate.
+  manipulate. **Votes of a request that is still undecided are not shown** (the page could
+  otherwise influence the owner's pending decision): they appear once the request has a label,
+  or after 48 hours. Until then the request is also left out of the summary (a narrow period
+  could otherwise reveal one pending request's risk), of comparisons and of exports.
 * **Replays**, **settings** per scope, **caps**, **purge** and **export**.
 
 **Cost** (the owner: "cost is not a concern"): no cap by default. Every call's tokens and cost are

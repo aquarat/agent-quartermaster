@@ -59,6 +59,7 @@ type fake struct {
 	models   []string                              // local: what /v1/models lists
 	gate     chan struct{}
 	sleep    time.Duration
+	header   http.Header // added to every answer
 	inTokens int
 }
 
@@ -110,6 +111,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.reqs = append(f.reqs, c)
 	n := len(f.reqs)
 	reply, gate, sleep := f.reply, f.gate, f.sleep
+	for k, v := range f.header {
+		w.Header()[k] = v
+	}
 	f.mu.Unlock()
 	if gate != nil {
 		<-gate
@@ -371,9 +375,9 @@ func (h *harness) writeConfig(enabled bool) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "enabled = %v\nsocket = %q\nsocket_group = \"\"\ndb = %q\nretention_days = %d\negress_proxy = \"\"\nmax_queue_age_seconds = %d\n\n",
 		enabled, h.socket, filepath.Join(h.dir, "vet.db"), ret, age)
-	fmt.Fprintf(&b, "[anthropic]\nenabled = %v\nbase_url = %q\nmodel = %q\neffort = \"low\"\nmax_tokens = 1024\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\n\n",
+	fmt.Fprintf(&b, "[anthropic]\nenabled = %v\nbase_url = %q\nmodel = %q\neffort = \"low\"\nmax_tokens = 1024\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
 		has("anthropic"), h.fakes["anthropic"].srv.URL, modelAnthropic, filepath.Join(h.dir, "anthropic.key"), timeout, conc)
-	fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\n\n",
+	fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
 		has("openai"), h.fakes["openai"].srv.URL, modelOpenAI, filepath.Join(h.dir, "openai.key"), timeout, conc)
 	fmt.Fprintf(&b, "[local]\nenabled = %v\nbase_url = %q\nmodel = %q\nmodel_sha256 = \"d1g3st\"\ntls_pin_sha256 = %q\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nmax_tokens = 512\n\n",
 		has("local"), h.fakes["local"].srv.URL, modelLocal, pin, filepath.Join(h.dir, "local.key"), timeout, conc)
@@ -443,6 +447,8 @@ type inputSpec struct {
 	at                        time.Time
 	claims                    bool
 	synthetic                 string
+	withheld                  string // JSON array, default []
+	history                   string // JSON array, default []
 }
 
 // mkInput builds an input with deliberately unsorted keys and odd spacing, so that tests can
@@ -468,8 +474,14 @@ func mkInput(s inputSpec) []byte {
 	if s.synthetic != "" {
 		syn = fmt.Sprintf(`,"synthetic_label":%q`, s.synthetic)
 	}
-	return []byte(fmt.Sprintf(`{"schema":"aqmas.vet.input/1",  "kind":%q,"builder":"aqmasd test","input_id":%q,"event":"created","object_id":%q,"at":%q,"scope":{"id":%q,"label":"Org"},   "facts":{"host":{"id":7,"name":"dev-1","address":"192.0.2.21"},"decision_path":%q,"grant":"run the command once"},"action":{"command":"systemctl status nginx --no-pager","bound":true},%s"context":{"window_hours":24,"history":[]},"withheld":[],"truncated":[]%s}`,
-		s.kind, vetapi.InputID(s.kind, "created", s.object), s.object, s.at.Format(time.RFC3339), s.scope, s.path, claims, syn))
+	if s.withheld == "" {
+		s.withheld = "[]"
+	}
+	if s.history == "" {
+		s.history = "[]"
+	}
+	return []byte(fmt.Sprintf(`{"schema":"aqmas.vet.input/1",  "kind":%q,"builder":"aqmasd test","input_id":%q,"event":"created","object_id":%q,"at":%q,"scope":{"id":%q,"label":"Org"},   "facts":{"host":{"id":7,"name":"dev-1","address":"192.0.2.21"},"decision_path":%q,"grant":"run the command once"},"action":{"command":"systemctl status nginx --no-pager","bound":true},%s"context":{"window_hours":24,"history":%s},"withheld":%s,"truncated":[]%s}`,
+		s.kind, vetapi.InputID(s.kind, "created", s.object), s.object, s.at.Format(time.RFC3339), s.scope, s.path, claims, s.history, s.withheld, syn))
 }
 
 // waitCalls waits until the calls table holds n rows.

@@ -1761,6 +1761,10 @@ enabled = true                        # root's kill switch, re-read (by mtime) b
 socket = "/run/aqmas-vet/vet.sock"
 socket_group = ""                     # the socket is 0660 with this group; "" = the service's own
                                       # (the broker's unit then gets SupplementaryGroups=aqmas-vet)
+socket_users = ["aqmas"]              # peers (SO_PEERCRED) allowed besides the service's own user;
+                                      # required for the broker (without it only the service's own
+                                      # uid may connect); socket_uids = [...] takes numeric uids;
+                                      # an unknown name stops the start
 db = "/var/lib/aqmas-vet/vet.db"
 retention_days = 365                  # for inputs whose scope the broker has not pushed
 egress_proxy = ""                     # http://host:port for the cloud providers; "" = direct
@@ -1813,7 +1817,10 @@ cache_write = 10.0
 ```
 
 A cloud vetter whose model has no price is not called (`skipped: price`) rather than logging a
-cost of 0; the local vetter costs 0. A vetter with `enabled = false` or no key is not called.
+cost of 0; the local vetter costs 0. A vetter with `enabled = false` or no key is not called. A
+`base_url` must be `https://` unless the section sets `allow_insecure_base_url = true`, which is
+for tests against fake providers only. The configuration snapshot stored with each run holds no
+key and no credentials of `egress_proxy`.
 
 ## Socket (`/run/aqmas-vet/vet.sock`)
 
@@ -1831,7 +1838,7 @@ dropped on failure, never retried on a request's path.
 | `GET /v1/health` | → `Health` |
 | `GET /v1/summary?from&to&scope` | → `Summary` (`scope` may repeat; none = all) |
 | `GET /v1/cases?filter&kind&vetter&from&to&scope&limit` | → `[CaseSummary]`, newest first, `limit` ≤ 500 (default 100); `filter` ∈ `all, disagree, false-low, tripwire, split` |
-| `GET /v1/cases/{input_id}` | → `Case` |
+| `GET /v1/cases/{input_id}` | → `Case`. While the request is undecided (no label, younger than 48 h) `calls` is empty and `withheld` is `"votes withheld until decided"`; case lists mark such inputs `votes_withheld` with no votes |
 | `POST /v1/runs` | `ReplayRequest` → `202 {"run_id"}` |
 | `GET /v1/runs` | → `[Run]` |
 | `GET /v1/runs/{id}/compare?with=ID` | → `Compare` |
@@ -1879,7 +1886,8 @@ Built by the broker from committed rows after the request's transaction. `input_
   },
   "context": {
     "window_hours": 24,
-    "history": [{"kind": "ssh", "object": "web-1", "ttl_seconds": 1800, "outcome": "approved", "decided_by": "owner-tap", "age_seconds": 3600}],
+    "history": [{"kind": "ssh", "object": "web-1", "ttl_seconds": 1800, "outcome": "approved", "decided_by": "owner-tap", "age_seconds": 3600,
+                 "scope": "01JA…", "vetters": ["anthropic", "local", "openai"]}],
     "other_scopes_requests_24h": 3,
     "first_for_object_by_host": false, "first_kind_by_host": true,
     "requests_1h": 2, "requests_24h": 9, "median_requests_per_day_7d": 6,
@@ -1901,7 +1909,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `ssh` | target {name, high_risk, max_ttl_seconds}, login_user, login_is_root, ttl_seconds, cert_profile | — | — |
 | `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds | command (group `commands`), bound: true; `parsed` when the `exec` kind provides it | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
-| `cf-write` | grant_scope, refused, refusal | method, path, query, body (group `cloudflare-bodies`, 16 KiB) | — |
+| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
 | `setup` | task | params | — |
 | `env-release` | path (group `paths`), item_kind, revision, key_names (group `key-names`), mode, ttl_seconds, indefinite | — | — |
@@ -1911,11 +1919,14 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `enrollment` | name, address, class, replaces_existing | — | — |
 
 Never in an input: values, private keys, CA material, tokens, certificates, passkey or session
-data, signing payload bytes, Cloudflare response bodies and upload bodies. Text fields are valid
-UTF-8 with control characters other than newline and tab replaced; caps: reason 500 bytes, cwd
-256, command 4096, a Cloudflare body 16 KiB (larger: its SHA-256 and the first 4 KiB). History
-carries no earlier free text, and items from scopes that are off are only counted. With group
-`paths` withheld, paths become stable pseudonyms `p-<12 hex>` (keyed per installation).
+data, signing payload bytes, Cloudflare response bodies and Cloudflare request bodies (only their
+digest, size and allow-listed fields). Text fields are valid UTF-8 with control characters other
+than newline and tab replaced; caps: reason 500 bytes, cwd 256, command 4096, Cloudflare write
+fields 16 KiB. History carries no earlier free text, and items from scopes that are off are only
+counted. Each history item's `scope` and `vetters` are for the vetting service: it sends an item
+to vetter V only when V is in `vetters` and the item's scope still allows V, and it removes both
+fields before sending. With group `paths` withheld, paths become stable pseudonyms
+`p-<12 hex>` (keyed per installation).
 
 ## Vetter adapters
 
@@ -1923,8 +1934,10 @@ Every call: the prompt's fixed system text, and one user message `<request>JSON<
 JSON is the input with its top-level keys sorted and, for `action/1`, `claims` removed. No tools,
 no conversation. The answer must be a `Verdict` (risk, concerns, story, note); anything else,
 a refusal, a truncated answer, or a model other than the configured one is recorded with that
-outcome and no verdict. A note longer than 300 characters is cut. HTTP 429 and 5xx are retried
-once after 2 s.
+outcome and no verdict. A note longer than 300 characters is cut. A call is retried once, after
+2 s, only when the provider certainly did not get it (the connection or TLS handshake failed
+before the request was written, or HTTP 429, or 503 with `Retry-After`); never after a timeout or
+another error. Every attempt is its own `calls` row and counts toward spend.
 
 **anthropic** (raw HTTPS, so that the exact bytes are logged): `POST {base_url}/v1/messages`,
 headers `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`; body
@@ -1999,7 +2012,9 @@ not allow, is skipped and counted) and stops at `--max-cost` (and at a configure
 
 * `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
   "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped}`. `configured` is
-  false without `[vetting] socket`; then every other route answers 409.
+  false without `[vetting] socket`; then every other route answers 409. Archived organisations
+  are listed (and pushed to the service) with `archived: true`: their data keeps its retention
+  and can be purged.
 * `GET /api/ui/vetting/summary|cases|cases/{id}|runs|runs/{id}/compare` and
   `GET /api/ui/vetting/export`: the socket's answers, unchanged, for the same query parameters.
 * `POST /api/ui/vetting/runs` `ReplayRequest` (without `started_by`) → `{run_id}`.

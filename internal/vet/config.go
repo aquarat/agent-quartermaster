@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +25,13 @@ const DefaultConfigPath = "/etc/aqmas-vet/config.toml"
 // Config is the vetting service's configuration (docs/API.md, "Vetting service configuration").
 // It names key files but never holds a key.
 type Config struct {
-	Enabled            *bool            `toml:"enabled" json:"enabled"`
-	Socket             string           `toml:"socket" json:"socket"`
-	SocketGroup        string           `toml:"socket_group" json:"socket_group"`
+	Enabled     *bool  `toml:"enabled" json:"enabled"`
+	Socket      string `toml:"socket" json:"socket"`
+	SocketGroup string `toml:"socket_group" json:"socket_group"`
+	// SocketUsers and SocketUIDs are the peers (SO_PEERCRED) allowed on the socket, besides
+	// the service's own uid (the operator commands). Names are resolved at start.
+	SocketUsers        []string         `toml:"socket_users" json:"socket_users"`
+	SocketUIDs         []int            `toml:"socket_uids" json:"socket_uids"`
 	DB                 string           `toml:"db" json:"db"`
 	RetentionDays      int              `toml:"retention_days" json:"retention_days"`
 	EgressProxy        string           `toml:"egress_proxy" json:"egress_proxy"`
@@ -46,6 +52,8 @@ type AnthropicConfig struct {
 	Key            string `toml:"key" json:"-"`
 	TimeoutSeconds int    `toml:"timeout_seconds" json:"timeout_seconds"`
 	Concurrency    int    `toml:"concurrency" json:"concurrency"`
+	// AllowInsecureBaseURL permits an http:// base_url. Tests only.
+	AllowInsecureBaseURL bool `toml:"allow_insecure_base_url" json:"allow_insecure_base_url"`
 }
 
 // OpenAIConfig is the [openai] section.
@@ -58,6 +66,8 @@ type OpenAIConfig struct {
 	Key             string `toml:"key" json:"-"`
 	TimeoutSeconds  int    `toml:"timeout_seconds" json:"timeout_seconds"`
 	Concurrency     int    `toml:"concurrency" json:"concurrency"`
+	// AllowInsecureBaseURL permits an http:// base_url. Tests only.
+	AllowInsecureBaseURL bool `toml:"allow_insecure_base_url" json:"allow_insecure_base_url"`
 }
 
 // LocalConfig is the [local] section (llama-server).
@@ -71,6 +81,8 @@ type LocalConfig struct {
 	TimeoutSeconds int    `toml:"timeout_seconds" json:"timeout_seconds"`
 	Concurrency    int    `toml:"concurrency" json:"concurrency"`
 	MaxTokens      int    `toml:"max_tokens" json:"max_tokens"`
+	// AllowInsecureBaseURL permits an http:// base_url. Tests only.
+	AllowInsecureBaseURL bool `toml:"allow_insecure_base_url" json:"allow_insecure_base_url"`
 }
 
 // Price is one [prices."<vetter>/<model>"] table, USD per million tokens.
@@ -151,7 +163,7 @@ func (c *Config) check() error {
 		defInt(&a.MaxTokens, 4096)
 		defInt(&a.TimeoutSeconds, 30)
 		defInt(&a.Concurrency, 2)
-		if err := checkVetter("anthropic", on(a.Enabled), a.BaseURL, a.Model, a.TimeoutSeconds, a.Concurrency, a.MaxTokens); err != nil {
+		if err := checkVetter("anthropic", on(a.Enabled), a.AllowInsecureBaseURL, a.BaseURL, a.Model, a.TimeoutSeconds, a.Concurrency, a.MaxTokens); err != nil {
 			return err
 		}
 	}
@@ -160,7 +172,7 @@ func (c *Config) check() error {
 		defInt(&o.MaxOutputTokens, 4096)
 		defInt(&o.TimeoutSeconds, 30)
 		defInt(&o.Concurrency, 2)
-		if err := checkVetter("openai", on(o.Enabled), o.BaseURL, o.Model, o.TimeoutSeconds, o.Concurrency, o.MaxOutputTokens); err != nil {
+		if err := checkVetter("openai", on(o.Enabled), o.AllowInsecureBaseURL, o.BaseURL, o.Model, o.TimeoutSeconds, o.Concurrency, o.MaxOutputTokens); err != nil {
 			return err
 		}
 	}
@@ -168,13 +180,18 @@ func (c *Config) check() error {
 		defInt(&l.MaxTokens, 512)
 		defInt(&l.TimeoutSeconds, 60)
 		defInt(&l.Concurrency, 1)
-		if err := checkVetter("local", on(l.Enabled), l.BaseURL, l.Model, l.TimeoutSeconds, l.Concurrency, l.MaxTokens); err != nil {
+		if err := checkVetter("local", on(l.Enabled), l.AllowInsecureBaseURL, l.BaseURL, l.Model, l.TimeoutSeconds, l.Concurrency, l.MaxTokens); err != nil {
 			return err
 		}
 		if l.TLSPinSHA256 != "" {
 			if _, err := parsePin(l.TLSPinSHA256); err != nil {
 				return err
 			}
+		}
+	}
+	for _, uid := range c.SocketUIDs {
+		if uid < 0 {
+			return errors.New("socket_uids must not be negative")
 		}
 	}
 	for k, p := range c.Prices {
@@ -189,6 +206,63 @@ func (c *Config) check() error {
 	return nil
 }
 
+// stripURL removes userinfo, query and fragment from a URL, for logs and snapshots.
+func stripURL(s string) string {
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "[unparsable]"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+// redacted is the configuration as recorded in a run's config_json: no keys (Config never
+// holds one; key references are omitted) and no proxy credentials.
+func (c *Config) redacted() Config {
+	r := *c
+	r.EgressProxy = stripURL(c.EgressProxy)
+	if c.Anthropic != nil {
+		a := *c.Anthropic
+		a.BaseURL = stripURL(a.BaseURL)
+		r.Anthropic = &a
+	}
+	if c.OpenAI != nil {
+		o := *c.OpenAI
+		o.BaseURL = stripURL(o.BaseURL)
+		r.OpenAI = &o
+	}
+	if c.Local != nil {
+		l := *c.Local
+		l.BaseURL = stripURL(l.BaseURL)
+		r.Local = &l
+	}
+	return r
+}
+
+// peerUIDs resolves the uids allowed to connect to the socket: socket_users, socket_uids and
+// the service's own uid.
+func (c *Config) peerUIDs() (map[int]bool, error) {
+	ids := map[int]bool{os.Getuid(): true}
+	for _, uid := range c.SocketUIDs {
+		ids[uid] = true
+	}
+	for _, name := range c.SocketUsers {
+		u, err := user.Lookup(name)
+		if err != nil {
+			return nil, fmt.Errorf("socket_users: %w", err)
+		}
+		uid, err := strconv.Atoi(u.Uid)
+		if err != nil {
+			return nil, fmt.Errorf("socket_users: %s has uid %q", name, u.Uid)
+		}
+		ids[uid] = true
+	}
+	return ids, nil
+}
+
 func def(s *string, v string) {
 	if *s == "" {
 		*s = v
@@ -201,13 +275,16 @@ func defInt(i *int, v int) {
 	}
 }
 
-func checkVetter(name string, enabled bool, base, model string, timeout, conc, maxTok int) error {
+func checkVetter(name string, enabled, insecure bool, base, model string, timeout, conc, maxTok int) error {
 	if !enabled {
 		return nil
 	}
 	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" {
-		return fmt.Errorf("%s.base_url must be an http(s) URL", name)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("%s.base_url must be an https URL without credentials or query", name)
+	}
+	if u.Scheme == "http" && !insecure {
+		return fmt.Errorf("%s.base_url must be https (allow_insecure_base_url is for tests only)", name)
 	}
 	if model == "" {
 		return fmt.Errorf("%s.model is required", name)

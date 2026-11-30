@@ -67,7 +67,9 @@ export interface VettingHooks {
   pollMs?: number;
 }
 
-export const NOTE_LABEL = "Model note (written by a model that read the requester's text; it can be manipulated)";
+/** Shown where the votes of an undecided request would be: they could sway the decision. */
+export const VOTES_WITHHELD = "Votes are shown once you have decided this request (or after 48 hours), so that they cannot influence your decision.";
+export const NOTE_LABEL ="Model note (written by a model that read the requester's text; it can be manipulated)";
 const POLL_MS = 30_000;
 
 function explain(e: unknown): string {
@@ -710,7 +712,7 @@ export class VettingPage {
     return h(
       "fieldset",
       { class: "vet-scope", "data-vet-scope": s.scope },
-      h("legend", null, h("bdi", null, vt(s.label || s.scope)), " ", h("span", { class: "muted small mono" }, vt(s.scope)), s.default ? h("span", { class: "muted small" }, " · default") : null),
+      h("legend", null, h("bdi", null, vt(s.label || s.scope)), " ", h("span", { class: "muted small mono" }, vt(s.scope)), s.default ? h("span", { class: "muted small" }, " · default") : null, s.archived ? h("span", { class: "muted small" }, " · archived") : null),
       h("div", { class: "vet-checks", role: "radiogroup", "aria-label": "Mode" }, modes.map((m) => m[0])),
       h("fieldset", { class: "vet-fieldset" }, h("legend", null, "Vetters allowed"), h("div", { class: "vet-checks" }, vs.map((x) => x[0]))),
       h("fieldset", { class: "vet-fieldset" }, h("legend", null, "Withhold from the vetters"), h("div", { class: "vet-checks vet-groups" }, gs.map((x) => x[0]))),
@@ -843,7 +845,9 @@ export function renderCase(id: string, c: Case, v: VettingView | null): HTMLElem
         )
       : h("p", { class: "muted" }, "No decision recorded."),
     h("h5", null, "Votes"),
-    (c.calls ?? []).length ? h("div", { class: "vet-calls" }, (c.calls ?? []).map(renderCall)) : h("p", { class: "muted" }, "No calls."),
+    (c.calls ?? []).length
+      ? h("div", { class: "vet-calls" }, (c.calls ?? []).map(renderCall))
+      : h("p", { class: "muted" }, (c.labels ?? []).length ? "No calls." : VOTES_WITHHELD),
   );
 }
 

@@ -168,13 +168,20 @@ type Context struct {
 }
 
 // HistoryItem is one earlier request of the same host.
+//
+// Scope and Vetters are for the vetting service only and are never sent to a vetter: an item is
+// shown to vetter V only if V is in Vetters (the item's scope allowed V when the input was
+// built) and, at call time, the item's scope is still in shadow mode and still allows V. The
+// service removes both fields from every item it sends.
 type HistoryItem struct {
-	Kind       string `json:"kind"`
-	Object     string `json:"object"`
-	TTLSeconds int    `json:"ttl_seconds"`
-	Outcome    string `json:"outcome"`
-	DecidedBy  string `json:"decided_by"`
-	AgeSeconds int64  `json:"age_seconds"`
+	Kind       string   `json:"kind"`
+	Object     string   `json:"object"`
+	TTLSeconds int      `json:"ttl_seconds"`
+	Outcome    string   `json:"outcome"`
+	DecidedBy  string   `json:"decided_by"`
+	AgeSeconds int64    `json:"age_seconds"`
+	Scope      string   `json:"scope,omitempty"`
+	Vetters    []string `json:"vetters,omitempty"`
 }
 
 // Label attaches the outcome of a request to its input(s).
@@ -218,6 +225,9 @@ type ScopeSetting struct {
 	Withheld      []string `json:"withheld"`
 	RetentionDays int      `json:"retention_days"`
 	Revision      int      `json:"revision"`
+	// Archived: the organisation is archived. Its setting is still pushed, so its stored data
+	// keeps its retention and can be purged; it makes no new requests.
+	Archived bool `json:"archived,omitempty"`
 }
 
 // Modes.
@@ -327,7 +337,17 @@ type CaseSummary struct {
 	At       string `json:"at"`
 	Label    *Label `json:"label,omitempty"`
 	Votes    []Vote `json:"votes"`
+	// VotesWithheld is set while the request is undecided (no label, younger than
+	// VotesHiddenFor): Votes is empty, so that no vote can inform the owner's decision.
+	VotesWithheld bool `json:"votes_withheld,omitempty"`
 }
+
+// VotesHiddenFor is how long the votes of an input without a label stay hidden; after it the
+// request counts as expired.
+const VotesHiddenFor = 48 * time.Hour
+
+// VotesWithheldText is Case.Withheld for an undecided request.
+const VotesWithheldText = "votes withheld until decided"
 
 // Case filters for GET /v1/cases.
 const (
@@ -358,6 +378,8 @@ type Case struct {
 	Input  json.RawMessage `json:"input"`
 	Labels []Label         `json:"labels"`
 	Calls  []CallDetail    `json:"calls"`
+	// Withheld is VotesWithheldText (and Calls is empty) while the request is undecided.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 // Filter selects stored inputs for a replay or an export.
@@ -457,6 +479,18 @@ type RecordCall struct {
 	Verdict       *Verdict          `json:"verdict,omitempty"`
 	Request       string            `json:"request"`
 	Response      string            `json:"response"`
+	// Every other logged column of the call, so that an export is a complete record.
+	ID                string `json:"id"`
+	QueuedAt          string `json:"queued_at"`
+	ModelRequested    string `json:"model_requested"`
+	HTTPStatus        int    `json:"http_status"`
+	ProviderRequestID string `json:"provider_request_id"`
+	CacheReadTokens   int    `json:"cache_read_tokens"`
+	CacheWriteTokens  int    `json:"cache_write_tokens"`
+	PriceVersion      string `json:"price_version"`
+	StopReason        string `json:"stop_reason"`
+	SkipReason        string `json:"skip_reason,omitempty"`
+	TLSPeerSHA256     string `json:"tls_peer_sha256"`
 }
 
 // Known is GET /v1/inputs/known: the input IDs held for inputs created since a time.

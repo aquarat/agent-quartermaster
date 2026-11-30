@@ -12,10 +12,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
@@ -232,17 +234,21 @@ func (v *vetter) authorize(req *http.Request) {
 
 // exchange is one HTTP exchange's result.
 type exchange struct {
-	status   int
-	body     []byte
-	tlsPeer  string
-	err      error
-	timedOut bool
+	status     int
+	body       []byte
+	tlsPeer    string
+	err        error
+	timedOut   bool
+	connected  bool // a connection was obtained: the request may have reached the provider
+	retryAfter bool // the answer carried Retry-After
 }
 
 // do sends one request (no retry). The body is at most maxResponse bytes.
 func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange {
 	ctx, cancel := context.WithTimeout(ctx, v.timeout)
 	defer cancel()
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -258,10 +264,10 @@ func (v *vetter) do(ctx context.Context, method, u string, body []byte) exchange
 	req.Header.Set("accept", "application/json")
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return exchange{err: err, timedOut: ctx.Err() != nil || isTimeout(err)}
+		return exchange{err: err, timedOut: ctx.Err() != nil || isTimeout(err), connected: connected.Load()}
 	}
 	defer resp.Body.Close()
-	x := exchange{status: resp.StatusCode}
+	x := exchange{status: resp.StatusCode, connected: true, retryAfter: resp.Header.Get("Retry-After") != ""}
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
 		h := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
 		x.tlsPeer = hex.EncodeToString(h[:])
@@ -278,11 +284,18 @@ func isTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
 
+// retryable reports whether an attempt certainly did not reach the provider (or was refused
+// before any work), so that a second attempt cannot double a call: a connection that could
+// not be made (dial, proxy, TLS handshake), HTTP 429, or 503 with Retry-After. Never a
+// timeout, another 5xx, or an error once a connection carried the request.
 func retryable(x exchange) bool {
-	if x.timedOut {
+	switch {
+	case x.timedOut:
 		return false
+	case x.err != nil:
+		return !x.connected
 	}
-	return x.err != nil || x.status == http.StatusTooManyRequests || x.status >= 500
+	return x.status == http.StatusTooManyRequests || (x.status == http.StatusServiceUnavailable && x.retryAfter)
 }
 
 // result is what a call produced, before it is a row.

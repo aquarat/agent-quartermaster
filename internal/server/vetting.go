@@ -63,6 +63,9 @@ type vetFeed struct {
 	dropped atomic.Int64
 	sent    atomic.Int64
 	failed  atomic.Int64
+	// needCatchUp: an input was not delivered (or the service may have restarted); the next
+	// successful settings push runs a catch-up.
+	needCatchUp atomic.Bool
 	// execLookup reads a command-bound exec request (the exec kind installs it).
 	execLookup func(ctx context.Context, id string) (*vetExec, error)
 	keyOnce    sync.Once
@@ -72,6 +75,7 @@ type vetFeed struct {
 type vetEvent struct {
 	kind, id, event string
 	write           *cfproxy.WriteEvent
+	cut             bool // the write's fields or path were cut at enqueue
 	at              time.Time
 }
 
@@ -134,9 +138,29 @@ func (s *Server) vetAfter(ctx context.Context, kind, id string) {
 	}
 }
 
-// vetCFWrite is the Cloudflare proxy's write hook.
+// vetOnWrite is the proxy's write hook: nil (no hook, nothing computed) unless vetting is
+// configured.
+func (s *Server) vetOnWrite() func(cfproxy.WriteEvent) {
+	if s.vet == nil {
+		return nil
+	}
+	return s.vetCFWrite
+}
+
+// vetMaxWriteFields bounds what one Cloudflare write keeps in the queue.
+const vetMaxWriteFields = 16 << 10
+
+// vetCFWrite is the Cloudflare proxy's write hook (installed only when vetting is configured).
+// The allow-listed fields are capped here, before the event is queued.
 func (s *Server) vetCFWrite(e cfproxy.WriteEvent) {
-	s.vetEnqueueEvent(vetEvent{kind: vetapi.KindCFWrite, id: ids.New(), event: vetapi.EventWrite, write: &e})
+	cut := false
+	if len(e.Fields) > vetMaxWriteFields {
+		e.Fields, cut = nil, true
+	}
+	if len(e.Path) > 2048 || len(e.Query) > 2048 {
+		e.Path, e.Query, cut = e.Path[:min(len(e.Path), 2048)], e.Query[:min(len(e.Query), 2048)], true
+	}
+	s.vetEnqueueEvent(vetEvent{kind: vetapi.KindCFWrite, id: ids.New(), event: vetapi.EventWrite, write: &e, cut: cut})
 }
 
 // pushSettings asks the feeder to push the settings now.
@@ -148,8 +172,8 @@ func (v *vetFeed) pushSoon() {
 }
 
 func (v *vetFeed) run(ctx context.Context) {
-	v.push(ctx)
-	v.catchUp(ctx)
+	v.needCatchUp.Store(true)
+	v.pushAndCatchUp(ctx)
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -159,12 +183,35 @@ func (v *vetFeed) run(ctx context.Context) {
 		case e := <-v.ch:
 			v.handle(ctx, e)
 		case <-v.kick:
-			v.push(ctx)
+			v.pushAndCatchUp(ctx)
 		case <-t.C:
-			v.push(ctx)
+			v.pushAndCatchUp(ctx)
 			v.labels(ctx)
-			_ = v.s.store.Q().PruneVetObjects(ctx, v.s.now().Add(-8*24*time.Hour))
+			v.prune(ctx)
 		}
+	}
+}
+
+// recovered keeps the feeder alive through a panic in one of its steps (logged; the step is
+// skipped). Vetting is never worth losing the broker's goroutine, let alone the broker.
+func (v *vetFeed) recovered(where string) {
+	if r := recover(); r != nil {
+		v.s.log.Error("vetting: recovered from a panic", "where", where, "panic", fmt.Sprint(r))
+	}
+}
+
+func (v *vetFeed) prune(ctx context.Context) {
+	defer v.recovered("prune")
+	_ = v.s.store.Q().PruneVetObjects(ctx, v.s.now().Add(-8*24*time.Hour))
+}
+
+// pushAndCatchUp pushes the settings and, after the first successful push that follows a
+// delivery failure or a refused input (the vetting service restarted or was down), hands over
+// what it missed.
+func (v *vetFeed) pushAndCatchUp(ctx context.Context) {
+	defer v.recovered("push")
+	if v.push(ctx) && v.needCatchUp.Swap(false) {
+		v.catchUp(ctx)
 	}
 }
 
@@ -187,28 +234,35 @@ func (s *Server) vetSettings(ctx context.Context) (vetapi.Settings, map[string]b
 		return out, nil, err
 	}
 	defaults := map[string]bool{}
-	add := func(scope, label string) {
+	add := func(scope, label string, archived bool) {
 		if st, ok := stored[scope]; ok {
-			out.Scopes = append(out.Scopes, vetapi.ScopeSetting{Scope: scope, Label: label, Mode: st.Mode, Vetters: st.Vetters, Withheld: st.Withheld, RetentionDays: st.RetentionDays, Revision: st.Revision})
+			out.Scopes = append(out.Scopes, vetapi.ScopeSetting{Scope: scope, Label: label, Mode: st.Mode, Vetters: st.Vetters, Withheld: st.Withheld, RetentionDays: st.RetentionDays, Revision: st.Revision, Archived: archived})
 			return
 		}
 		defaults[scope] = true
-		out.Scopes = append(out.Scopes, vetapi.DefaultSetting(scope, label))
+		d := vetapi.DefaultSetting(scope, label)
+		d.Archived = archived
+		out.Scopes = append(out.Scopes, d)
 	}
-	add(vetapi.Installation, vetapi.Installation)
+	add(vetapi.Installation, vetapi.Installation, false)
 	if q.HasTable(ctx, "organisations") {
-		type org struct{ id, slug string }
+		// Archived organisations too: their stored votes keep their retention and allowed
+		// vetters and can be purged, although they make no new requests.
+		type org struct {
+			id, slug string
+			archived bool
+		}
 		var orgs []org
-		if err := q.VetRows(ctx, `SELECT id,slug FROM organisations WHERE archived=0 ORDER BY slug`, func(rs *sql.Rows) error {
+		if err := q.VetRows(ctx, `SELECT id,slug,archived FROM organisations ORDER BY archived,slug`, func(rs *sql.Rows) error {
 			var o org
-			err := rs.Scan(&o.id, &o.slug)
+			err := rs.Scan(&o.id, &o.slug, &o.archived)
 			orgs = append(orgs, o)
 			return err
 		}); err != nil {
 			return out, nil, err
 		}
 		for _, o := range orgs {
-			add(o.id, o.slug)
+			add(o.id, o.slug, o.archived)
 		}
 	}
 	caps, err := q.VetCaps(ctx)
@@ -230,28 +284,41 @@ func scopeOf(st vetapi.Settings, scope string) (vetapi.ScopeSetting, bool) {
 	return vetapi.ScopeSetting{}, false
 }
 
-func (v *vetFeed) push(ctx context.Context) {
+// push sends the settings; false when the vetting service did not take them (then a catch-up
+// follows the next successful push).
+func (v *vetFeed) push(ctx context.Context) bool {
 	st, _, err := v.s.vetSettings(ctx)
 	if err != nil {
 		v.s.log.Warn("vetting: settings unavailable", "error", err)
-		return
+		return false
 	}
 	if err := v.client.PutSettings(ctx, st); err != nil {
+		v.needCatchUp.Store(true)
 		v.s.log.Debug("vetting: settings push failed", "error", err)
+		return false
 	}
+	return true
 }
 
 // ---- events ----
 
 func (v *vetFeed) handle(ctx context.Context, e vetEvent) {
+	_ = v.deliver(ctx, e)
+}
+
+// deliver builds and hands over one event. A refusal as "disabled" while the broker's settings
+// say the scope is in shadow mode means the vetting service lost its settings (it restarted):
+// the event counts as not delivered and a catch-up follows the next push.
+func (v *vetFeed) deliver(ctx context.Context, e vetEvent) (err error) {
+	defer v.recovered("handle")
 	st, _, err := v.s.vetSettings(ctx)
 	if err != nil || !st.Enabled {
-		return
+		return err
 	}
 	in, obj, err := v.build(ctx, e, st)
 	if err != nil {
 		v.s.log.Debug("vetting: input not built", "kind", e.kind, "error", err)
-		return
+		return nil
 	}
 	q := v.s.store.Q()
 	if obj != nil {
@@ -261,19 +328,24 @@ func (v *vetFeed) handle(ctx context.Context, e vetEvent) {
 	}
 	sc, ok := scopeOf(st, in.Scope.ID)
 	if !ok || sc.Mode != vetapi.ModeShadow {
-		return
+		return nil
 	}
-	if err := v.client.PostInput(ctx, *in); err != nil && !errors.Is(err, vetapi.ErrDisabled) {
+	if err = v.client.PostInput(ctx, *in); err != nil {
 		v.failed.Add(1)
+		if e.kind != vetapi.KindCFWrite { // a write cannot be rebuilt: catch-up cannot bring it back
+			v.needCatchUp.Store(true)
+		}
 		v.s.log.Debug("vetting: input not delivered", "kind", in.Kind, "error", err)
-		return
+		return err
 	}
 	v.sent.Add(1)
+	return nil
 }
 
 // catchUp hands over requests of the last 24 hours the vetting service does not hold (a
 // restart of either side, or a full queue).
 func (v *vetFeed) catchUp(ctx context.Context) {
+	defer v.recovered("catch-up")
 	now := v.s.now()
 	since := now.Add(-24 * time.Hour)
 	known, err := v.client.KnownSince(ctx, since)
@@ -330,7 +402,9 @@ func (v *vetFeed) catchUp(ctx context.Context) {
 			return
 		}
 		if !have[vetapi.InputID(c.kind, vetapi.EventCreated, c.id)] {
-			v.handle(ctx, vetEvent{kind: c.kind, id: c.id, event: vetapi.EventCreated, at: now})
+			if err := v.deliver(ctx, vetEvent{kind: c.kind, id: c.id, event: vetapi.EventCreated, at: now}); err != nil {
+				return // still refused or unreachable: the next successful push tries again
+			}
 		}
 	}
 }
@@ -798,15 +872,17 @@ func (v *vetFeed) buildCFWrite(ctx context.Context, e vetEvent, p *vetParts) err
 		p.facts["upstream_status"] = w.Status
 		p.facts["grant"] = fmt.Sprintf("a Cloudflare API write forwarded by the broker's proxy under an approved %s grant", w.Scope)
 	}
-	p.action = map[string]any{"method": w.Method, "path": p.text("path", w.Path, 2048), "query": p.text("query", w.Query, 2048)}
-	switch {
-	case w.Body == nil:
-	case len(w.Body) <= 16<<10:
-		p.action["body"] = json.RawMessage(w.Body)
-	default:
-		sum := sha256.Sum256(w.Body)
-		p.action["body"] = map[string]any{"sha256": hex.EncodeToString(sum[:]), "head": p.text("body", string(w.Body[:4<<10]), 4<<10), "size": len(w.Body)}
-		p.truncated = append(p.truncated, "body")
+	p.action = map[string]any{"method": w.Method, "path": p.text("path", w.Path, 2048), "query": p.text("query", w.Query, 2048), "route": w.Route}
+	if w.BodySize > 0 {
+		// Never the body itself: its digest and size, and the fields the proxy's allow-list
+		// names for this route (cfproxy.vetAllow).
+		p.action["body_sha256"], p.action["body_size"] = w.BodySHA256, w.BodySize
+	}
+	if len(w.Fields) > 0 {
+		p.action["fields"] = json.RawMessage(w.Fields)
+	}
+	if e.cut {
+		p.truncated = append(p.truncated, "fields")
 	}
 	return nil
 }
@@ -920,7 +996,12 @@ func (v *vetFeed) context(ctx context.Context, kind, id string, p *vetParts, st 
 		if isPathKind(o.Kind) && (slices.Contains(withheld, vetapi.GroupPaths) || slices.Contains(sc.Withheld, vetapi.GroupPaths)) {
 			object = v.pseudonym(ctx, object)
 		}
-		cx.History = append(cx.History, vetapi.HistoryItem{Kind: o.Kind, Object: object, TTLSeconds: o.TTL, Outcome: orDash(o.Outcome, "pending"), DecidedBy: o.DecidedBy, AgeSeconds: int64(age.Seconds())})
+		// The vetting service shows this item only to the vetters its own scope allows, and
+		// strips Scope and Vetters before sending (vetapi.HistoryItem).
+		vs := slices.Clone(sc.Vetters)
+		sort.Strings(vs)
+		cx.History = append(cx.History, vetapi.HistoryItem{Kind: o.Kind, Object: object, TTLSeconds: o.TTL, Outcome: orDash(o.Outcome, "pending"), DecidedBy: o.DecidedBy, AgeSeconds: int64(age.Seconds()),
+			Scope: o.Scope, Vetters: vs})
 	}
 	sort.Ints(perDay)
 	cx.MedianRequestsPerDay7d = perDay[3]
@@ -966,9 +1047,8 @@ func (v *vetFeed) status(ctx context.Context, o store.VetObject) (vetStatus, err
 		if q.VetRow(ctx, `SELECT id,not_before,not_after FROM grants WHERE request_id=?`, o.ObjectID).Scan(&gid, &nb, &na) == nil {
 			st.notAfter = time.UnixMilli(na).UTC()
 			st.ttl = int((na - nb) / 1000)
-			var n int
-			if q.VetRow(ctx, `SELECT count(*) FROM audit WHERE actor='owner' AND action='grant_revoke' AND object=?`, "grant:"+gid).Scan(&n) == nil {
-				st.ownerRevoked = n > 0
+			if st.status == "revoked" {
+				st.ownerRevoked, _ = q.VetOwnerRevoked(ctx, "grant:"+gid)
 			}
 		}
 	case vetapi.KindSetup:
@@ -985,6 +1065,10 @@ func (v *vetFeed) status(ctx context.Context, o store.VetObject) (vetStatus, err
 			return st, err
 		}
 		st.notAfter = time.UnixMilli(until).UTC()
+		if st.status == "revoked" {
+			// Revoked by the owner (Vault → Revoke), not ended by a policy or admission change.
+			st.ownerRevoked, _ = q.VetOwnerRevoked(ctx, "env:"+o.ObjectID)
+		}
 	case vetapi.KindSign, vetapi.KindSSHKey:
 		var until int64
 		if err := q.VetRow(ctx, `SELECT status,until_ms,ttl FROM sign_requests WHERE id=?`, o.ObjectID).Scan(&st.status, &until, &st.ttl); err != nil {
@@ -994,6 +1078,9 @@ func (v *vetFeed) status(ctx context.Context, o store.VetObject) (vetStatus, err
 			st.status = "approved"
 		}
 		st.notAfter = time.UnixMilli(until).UTC()
+		if st.status == "revoked" {
+			st.ownerRevoked, _ = q.VetOwnerRevoked(ctx, "request:"+o.ObjectID)
+		}
 	case vetapi.KindEnvProposal:
 		if err := q.VetRow(ctx, `SELECT status FROM env_proposals WHERE id=?`, o.ObjectID).Scan(&st.status); err != nil {
 			return st, err
@@ -1021,8 +1108,7 @@ func (v *vetFeed) decidedBy(ctx context.Context, o store.VetObject, st vetStatus
 		return vetapi.ByPolicyAuto
 	}
 	if o.Kind == vetapi.KindSSH || o.Kind == vetapi.KindCloudflare || o.Kind == vetapi.KindExec {
-		var detail string
-		if v.s.store.Q().VetRow(ctx, `SELECT detail FROM audit WHERE action='decision_evidence' AND object=? ORDER BY id DESC LIMIT 1`, "request:"+o.ObjectID).Scan(&detail) == nil {
+		if detail, ok, _ := v.s.store.Q().VetAuditDetail(ctx, "request:"+o.ObjectID, "decision_evidence", ""); ok {
 			switch {
 			case strings.HasPrefix(detail, "batch="):
 				return vetapi.ByBatch
@@ -1034,19 +1120,31 @@ func (v *vetFeed) decidedBy(ctx context.Context, o store.VetObject, st vetStatus
 	return vetapi.ByOwnerTap
 }
 
+// Bounds of one labeling pass: the oldest open objects first, at most this many, for at most
+// this long (the rest wait for the next pass).
+const (
+	vetLabelBatch = 200
+	vetLabelTime  = 2 * time.Second
+)
+
 // labels sends the outcome of every object that reached one.
 func (v *vetFeed) labels(ctx context.Context) {
+	defer v.recovered("labels")
 	st, _, err := v.s.vetSettings(ctx)
 	if err != nil {
 		return
 	}
 	q := v.s.store.Q()
-	objs, err := q.OpenVetObjects(ctx, 500)
+	objs, err := q.OpenVetObjects(ctx, vetLabelBatch)
 	if err != nil {
 		return
 	}
 	now := v.s.now()
+	stop := time.Now().Add(vetLabelTime)
 	for _, o := range objs {
+		if time.Now().After(stop) || ctx.Err() != nil {
+			return
+		}
 		sc, ok := scopeOf(st, o.Scope)
 		if !st.Enabled || !ok || sc.Mode != vetapi.ModeShadow {
 			_ = q.UpdateVetObject(ctx, o.Kind, o.ObjectID, o.Outcome, o.DecidedBy, true, now)

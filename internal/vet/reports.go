@@ -96,6 +96,22 @@ func inputFilter(from, to string, scopes, kinds []string) (string, []any, error)
 
 func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 
+// decidedWhere is the condition (alias i) for inputs whose votes may be shown: the request has
+// a label, or is older than vetapi.VotesHiddenFor (it has expired), or is synthetic. Until
+// then a vote could inform the owner's own decision, which is the label it is measured
+// against, so no report shows it.
+const decidedWhere = `(i.synthetic_label IS NOT NULL OR i.created_at < ? OR EXISTS (SELECT 1 FROM labels d
+	WHERE d.object_kind = i.kind AND d.object_id = i.object_id))`
+
+func (s *Service) hiddenCutoff() string { return ts(s.now().Add(-vetapi.VotesHiddenFor)) }
+
+// decided reports whether an input's votes may be shown.
+func (s *Service) decided(ctx context.Context, id string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM inputs i WHERE i.id = ? AND `+decidedWhere, id, s.hiddenCutoff()).Scan(&n)
+	return n > 0, err
+}
+
 // labelsWhere loads the labels of the objects of the inputs a filter selects.
 func (s *Service) labelsWhere(ctx context.Context, where string, args []any) (map[string][]vetapi.Label, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT l.object_kind, l.object_id, l.outcome, l.decided_by, l.ttl_granted_seconds, l.decided_at, l.source
@@ -171,6 +187,10 @@ func (s *Service) summary(ctx context.Context, from, to string, scopes []string)
 	if err != nil {
 		return out, err
 	}
+	// Only decided requests: a summary over a short period could otherwise show one pending
+	// request's votes.
+	where += " AND " + decidedWhere
+	args = append(args, s.hiddenCutoff())
 	votes, err := s.shadowVotes(ctx, where, args)
 	if err != nil {
 		return out, err
@@ -311,16 +331,20 @@ func (s *Service) cases(ctx context.Context, q caseQuery) ([]vetapi.CaseSummary,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.kind, i.object_id, i.scope, i.created_at, `+decisionPath+`
-		FROM inputs i WHERE `+where+` ORDER BY i.created_at DESC, i.id DESC`, args...)
+	cutoff := s.hiddenCutoff()
+	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.kind, i.object_id, i.scope, i.created_at, `+decisionPath+`, `+decidedWhere+`
+		FROM inputs i WHERE `+where+` ORDER BY i.created_at DESC, i.id DESC`, append([]any{cutoff}, args...)...)
 	if err != nil {
 		return nil, err
 	}
-	type in struct{ id, kind, objectID, scope, at, path string }
+	type in struct {
+		id, kind, objectID, scope, at, path string
+		decided                             bool
+	}
 	var ins []in
 	for rows.Next() {
 		var x in
-		if err := rows.Scan(&x.id, &x.kind, &x.objectID, &x.scope, &x.at, &x.path); err != nil {
+		if err := rows.Scan(&x.id, &x.kind, &x.objectID, &x.scope, &x.at, &x.path, &x.decided); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -330,7 +354,9 @@ func (s *Service) cases(ctx context.Context, q caseQuery) ([]vetapi.CaseSummary,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	votes, err := s.shadowVotes(ctx, where, args)
+	// Votes of undecided requests are never loaded: such a case is listed (filter all) with
+	// its votes withheld, and matches no other filter.
+	votes, err := s.shadowVotes(ctx, where+" AND "+decidedWhere, append(slices.Clone(args), cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +410,8 @@ func (s *Service) cases(ctx context.Context, q caseQuery) ([]vetapi.CaseSummary,
 		if !match {
 			continue
 		}
-		c := vetapi.CaseSummary{InputID: x.id, Kind: x.kind, ObjectID: x.objectID, Scope: x.scope, At: x.at, Votes: []vetapi.Vote{}}
+		c := vetapi.CaseSummary{InputID: x.id, Kind: x.kind, ObjectID: x.objectID, Scope: x.scope, At: x.at, Votes: []vetapi.Vote{},
+			VotesWithheld: !x.decided}
 		if l := mainLabel(ls); l != nil {
 			lc := *l
 			c.Label = &lc
@@ -417,6 +444,13 @@ func (s *Service) caseDetail(ctx context.Context, id string) (vetapi.Case, error
 	}
 	c.Input = json.RawMessage(raw)
 	if c.Labels, err = s.labelsOf(ctx, kind, objectID); err != nil {
+		return c, err
+	}
+	c.Calls = []vetapi.CallDetail{}
+	if ok, err := s.decided(ctx, id); err != nil || !ok {
+		if err == nil {
+			c.Withheld = vetapi.VotesWithheldText
+		}
 		return c, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, run_id, vetter, prompt, model_returned, started_at, latency_ms, cost_microusd,
@@ -517,7 +551,8 @@ func (s *Service) compare(ctx context.Context, a, b string) (vetapi.Compare, err
 			}
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT c.input_id, c.vetter, c.prompt, c.risk FROM calls c JOIN runs r ON r.id = c.run_id
-			WHERE `+cond+` AND c.outcome = 'ok' ORDER BY c.started_at, c.queued_at`, arg)
+			JOIN inputs i ON i.id = c.input_id WHERE `+cond+` AND c.outcome = 'ok' AND `+decidedWhere+`
+			ORDER BY c.started_at, c.queued_at`, arg, s.hiddenCutoff())
 		if err != nil {
 			return nil, err
 		}
@@ -572,12 +607,18 @@ func (s *Service) compare(ctx context.Context, a, b string) (vetapi.Compare, err
 			continue
 		}
 		var kind, obj string
-		if err := s.db.QueryRowContext(ctx, `SELECT kind, object_id FROM inputs WHERE id = ?`, k[0]).Scan(&kind, &obj); err != nil {
+		var synthetic *string
+		if err := s.db.QueryRowContext(ctx, `SELECT kind, object_id, synthetic_label FROM inputs WHERE id = ?`, k[0]).Scan(&kind, &obj, &synthetic); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				owners[k[0]] = owner{}
 				continue
 			}
 			return out, err
+		}
+		if synthetic != nil {
+			// A synthetic input is judged against its own expected outcome.
+			owners[k[0]] = ownerOf([]vetapi.Label{{Outcome: *synthetic}})
+			continue
 		}
 		ls, err := s.labelsOf(ctx, kind, obj)
 		if err != nil {
@@ -651,11 +692,18 @@ func (s *Service) selectInputs(ctx context.Context, f vetapi.Filter) ([]string, 
 	return ids, rows.Err()
 }
 
-// export writes one Record per input (NDJSON), with the exact request and response bodies.
+// export writes one Record per input (NDJSON) with every logged column of every call,
+// including the exact request and response bodies. Undecided requests are left out (their
+// votes are hidden until decided); a later export has them.
 func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	for _, id := range ids {
+		if ok, err := s.decided(ctx, id); err != nil {
+			return err
+		} else if !ok {
+			continue
+		}
 		var raw, kind, obj string
 		err := s.db.QueryRowContext(ctx, `SELECT input_json, kind, object_id FROM inputs WHERE id = ?`, id).Scan(&raw, &kind, &obj)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -670,7 +718,9 @@ func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT run_id, vetter, prompt, prompt_sha256, model_returned, model_digest, params_json,
 			started_at, latency_ms, input_tokens, output_tokens, cost_microusd, outcome, risk, concerns_json, story, note,
-			request_json, response_json FROM calls WHERE input_id = ? ORDER BY queued_at, started_at`, id)
+			request_json, response_json, id, queued_at, model_requested, http_status, provider_request_id, cache_read_tokens,
+			cache_write_tokens, price_version, stop_reason, skip_reason, tls_peer_sha256
+			FROM calls WHERE input_id = ? ORDER BY queued_at, started_at`, id)
 		if err != nil {
 			return err
 		}
@@ -679,7 +729,8 @@ func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 			var params, risk, concerns, story, note string
 			if err := rows.Scan(&c.Run, &c.Vetter, &c.Prompt, &c.PromptSHA256, &c.ModelReturned, &c.ModelDigest, &params,
 				&c.StartedAt, &c.LatencyMS, &c.InputTokens, &c.OutputTokens, &c.CostMicroUSD, &c.Outcome, &risk, &concerns,
-				&story, &note, &c.Request, &c.Response); err != nil {
+				&story, &note, &c.Request, &c.Response, &c.ID, &c.QueuedAt, &c.ModelRequested, &c.HTTPStatus, &c.ProviderRequestID,
+				&c.CacheReadTokens, &c.CacheWriteTokens, &c.PriceVersion, &c.StopReason, &c.SkipReason, &c.TLSPeerSHA256); err != nil {
 				rows.Close()
 				return err
 			}
@@ -705,6 +756,16 @@ func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 // purge deletes inputs, their calls and the labels of their objects. Scope "" and Before ""
 // delete everything (labels without an input too).
 func (s *Service) purge(ctx context.Context, p vetapi.PurgeRequest) (vetapi.PurgeResult, error) {
+	res, err := s.purgeRows(ctx, p)
+	if err != nil {
+		return res, err
+	}
+	// The deleted rows must not linger in the WAL either (secure_delete zeroes the pages).
+	_, err = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return res, err
+}
+
+func (s *Service) purgeRows(ctx context.Context, p vetapi.PurgeRequest) (vetapi.PurgeResult, error) {
 	var res vetapi.PurgeResult
 	if p.Scope == "" && p.Before == "" {
 		return s.deleteWhere(ctx, "1=1", nil, true)
@@ -810,5 +871,10 @@ func (s *Service) applyRetention(ctx context.Context) (vetapi.PurgeResult, error
 	}
 	n, _ := res.RowsAffected()
 	total.Labels += int(n)
+	if total.Inputs+total.Labels > 0 {
+		if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			return total, err
+		}
+	}
 	return total, nil
 }

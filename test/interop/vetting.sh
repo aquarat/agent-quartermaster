@@ -21,18 +21,21 @@ retention_days = 365
 
 [anthropic]
 base_url = "http://127.0.0.1:$PL"
+allow_insecure_base_url = true  # test only: the fake providers speak plain HTTP
 model = "claude-sonnet-5-5"
 key = "$T/vet/keys/anthropic.key"
 timeout_seconds = 10
 
 [openai]
 base_url = "http://127.0.0.1:$PL"
+allow_insecure_base_url = true
 model = "gpt-6.2-astra"
 key = "$T/vet/keys/openai.key"
 timeout_seconds = 10
 
 [local]
 base_url = "http://127.0.0.1:$PL"
+allow_insecure_base_url = true
 model = "qwen-interop"
 key = "$T/vet/keys/local.key"
 timeout_seconds = 10

@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import type { Api } from "../src/api";
 import { encode } from "../src/b64url";
 import type { Case, CaseSummary, VettingView } from "../src/vetting";
-import { NOTE_LABEL, VettingPage } from "../src/vettingPage";
+import { NOTE_LABEL, VOTES_WITHHELD, VettingPage, renderCase } from "../src/vettingPage";
 import { canonicalJSON } from "../mock/server";
 import { fakeAuth } from "./helpers";
 
@@ -117,6 +117,12 @@ describe("Shadow votes page", () => {
     return { root, page, ...b };
   };
   const button = (el: ParentNode, sel: string) => el.querySelector<HTMLButtonElement>(`button[data-vet-action="${sel}"]`)!;
+
+  test("an undecided case: its votes are withheld, with the reason", () => {
+    const el = renderCase("ssh:created:01P", { input: oneCase.input, labels: [], calls: [] }, view());
+    expect(el.textContent).toContain(VOTES_WITHHELD);
+    expect(el.querySelector(".vet-call")).toBeNull();
+  });
 
   test("not installed: one explanation and nothing else", async () => {
     const { root, page, log } = mount({ ...view(), configured: false, health: null, scopes: [] });

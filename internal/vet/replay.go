@@ -97,19 +97,30 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 		return "", &clientError{http.StatusConflict, "disabled", "vetting is off"}
 	}
 	kind := vetapi.RunReplay
+	now := s.now()
+	runID := newRunID(now)
 	var ids []string
 	if len(req.Inputs) > 0 {
 		kind = vetapi.RunSynthetic
+		parsed := make([]*parsedInput, len(req.Inputs))
 		for i, raw := range req.Inputs {
-			p, err := parseInput(raw)
-			if err != nil {
+			if parsed[i], err = parseInput(raw); err != nil {
 				return "", bad("inputs[%d]: %v", i, err)
 			}
+		}
+		for _, p := range parsed {
+			// Synthetic inputs live in their own namespace, per run: they never replace or
+			// shadow a real input, and no real label ever attaches to them. The stored bytes
+			// stay exactly as given.
+			p.in.InputID = syntheticPrefix + runID + ":" + p.in.InputID
+			p.in.ObjectID = syntheticPrefix + runID + ":" + p.in.ObjectID
 			label := p.in.SyntheticLabel
 			if _, err := s.storeInput(ctx, p, &label); err != nil {
 				return "", err
 			}
-			ids = append(ids, p.in.InputID)
+			if !slices.Contains(ids, p.in.InputID) {
+				ids = append(ids, p.in.InputID)
+			}
 		}
 	} else {
 		if ids, err = s.selectInputs(ctx, req.Filter); err != nil {
@@ -119,8 +130,6 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	if len(ids) == 0 {
 		return "", bad("no stored input matches")
 	}
-	now := s.now()
-	runID := newRunID(now)
 	prompts := req.Prompts
 	if len(prompts) == 0 {
 		prompts = slices.Clone(vetapi.Prompts)
@@ -134,7 +143,7 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 		_, sum, _ := PromptText(p)
 		refs = append(refs, promptRef{p, sum})
 	}
-	snap := map[string]any{"vetter": req.Vetter, "model": model, "base_url": v.baseURL, "params": params, "prompts": refs,
+	snap := map[string]any{"vetter": req.Vetter, "model": model, "base_url": stripURL(v.baseURL), "params": params, "prompts": refs,
 		"repeat": req.Repeat, "max_cost_usd": req.MaxCostUSD, "filter": req.Filter, "inputs": len(ids)}
 	if p, ok := s.cfg.Prices[req.Vetter+"/"+model]; ok {
 		snap["price"] = p
@@ -157,8 +166,12 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	return runID, nil
 }
 
+// syntheticPrefix starts the input and object IDs of synthetic inputs ("synthetic:<run>:").
+const syntheticPrefix = "synthetic:"
+
 // feed queues a run's calls: each stored input byte for byte, per prompt, repeat times. It
-// waits for room in the queue, so a large replay never pushes live calls out.
+// uses the vetter's replay queue and waits for room there; workers serve live calls first, so
+// a large replay never delays or pushes out live calls.
 func (s *Service) feed(rs *runState, ids []string, vetterName, model string, params map[string]string, prompts []string, repeat int) {
 	defer s.feeders.Done()
 	defer func() {
@@ -167,7 +180,7 @@ func (s *Service) feed(rs *runState, ids []string, vetterName, model string, par
 			s.finishRun(rs)
 		}
 	}()
-	q := s.queues[vetterName]
+	q := s.replayQ[vetterName]
 	for _, id := range ids {
 		if rs.stopped.Load() {
 			return

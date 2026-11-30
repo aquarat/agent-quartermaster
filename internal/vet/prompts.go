@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
@@ -118,11 +119,13 @@ func hasClaims(m map[string]json.RawMessage) bool {
 	return true
 }
 
-// userMessage is the one user message of a call: <request>JSON</request>, where JSON is the
-// input with its top-level keys sorted and compacted; action/1 never sees `claims`, and no
-// prompt sees `synthetic_label`. Characters such as < inside the JSON are escaped (<), so
-// no data can close the request element.
-func userMessage(raw []byte, prompt string) (string, error) {
+// userMessage is the one user message of a call to vetter: <request>JSON</request>, where
+// JSON is the input with its top-level keys sorted and compacted; action/1 never sees
+// `claims`, no prompt sees `synthetic_label`, and context.history keeps only the items this
+// vetter may see under the current settings (filterHistory). Characters such as <, > and &
+// inside the JSON are written as JSON unicode escapes (encoding/json's HTML escaping), so no
+// data can close the request element.
+func userMessage(raw []byte, prompt, vetter string, set *vetapi.Settings) (string, error) {
 	m, err := inputFields(raw)
 	if err != nil {
 		return "", err
@@ -131,11 +134,58 @@ func userMessage(raw []byte, prompt string) (string, error) {
 	if prompt == vetapi.PromptAction {
 		delete(m, "claims")
 	}
+	if c, ok := m["context"]; ok {
+		if m["context"], err = filterHistory(c, vetter, set); err != nil {
+			return "", err
+		}
+	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return "", err
 	}
 	return "<request>" + string(b) + "</request>", nil
+}
+
+// filterHistory keeps the context.history items vetter may see: the item names vetter in its
+// `vetters` (its scope allowed vetter when the input was built) and its scope is, now, in
+// shadow mode and still allows vetter. Items without `vetters` (older inputs) are dropped.
+// `scope` and `vetters` are removed from the items kept. A context without history is
+// returned unchanged; one with history is re-encoded with sorted keys.
+func filterHistory(ctx json.RawMessage, vetter string, set *vetapi.Settings) (json.RawMessage, error) {
+	var c map[string]json.RawMessage
+	if json.Unmarshal(ctx, &c) != nil || c == nil {
+		return ctx, nil
+	}
+	h, ok := c["history"]
+	if !ok {
+		return ctx, nil
+	}
+	kept := []map[string]json.RawMessage{}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(h, &items) == nil && set != nil && set.Enabled {
+		for _, it := range items {
+			var vetters []string
+			var scope string
+			if v, ok := it["vetters"]; !ok || json.Unmarshal(v, &vetters) != nil {
+				continue
+			}
+			if s, ok := it["scope"]; !ok || json.Unmarshal(s, &scope) != nil {
+				continue
+			}
+			sc := scopeSetting(set, scope)
+			if !slices.Contains(vetters, vetter) || sc == nil || sc.Mode != vetapi.ModeShadow || !slices.Contains(sc.Vetters, vetter) {
+				continue
+			}
+			delete(it, "vetters")
+			delete(it, "scope")
+			kept = append(kept, it)
+		}
+	}
+	var err error
+	if c["history"], err = json.Marshal(kept); err != nil {
+		return nil, err
+	}
+	return json.Marshal(c)
 }
 
 // marshalBody encodes a provider request body without HTML escaping (the user message keeps
@@ -150,9 +200,44 @@ func marshalBody(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
+var verdictKeys = []string{"risk", "concerns", "story", "note"}
+
+// verdictKeysExact reports whether text is one JSON object with exactly the verdict's four
+// keys, each once and spelled exactly (encoding/json would match keys case-insensitively and
+// let a duplicate key overwrite the first), and nothing after it.
+func verdictKeysExact(text string) bool {
+	dec := json.NewDecoder(bytes.NewReader([]byte(text)))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok || seen[k] || !slices.Contains(verdictKeys, k) {
+			return false
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return false
+	}
+	return len(seen) == len(verdictKeys)
+}
+
 // parseVerdict parses a model's answer strictly: exactly the four fields, the fixed
 // vocabularies, nothing after the object. The note is cut to vetapi.MaxNote characters.
 func parseVerdict(text string) (*vetapi.Verdict, bool) {
+	if !verdictKeysExact(text) {
+		return nil, false
+	}
 	var v struct {
 		Risk     *string   `json:"risk"`
 		Concerns *[]string `json:"concerns"`

@@ -54,9 +54,11 @@ type Service struct {
 	db      *sql.DB
 	opt     Options
 	kill    *killSwitch
-	vetters map[string]*vetter // enabled vetters with a key
-	queues  map[string]chan *job
-	shadow  string // this start's shadow run
+	vetters map[string]*vetter   // enabled vetters with a key
+	queues  map[string]chan *job // live shadow calls, served first
+	replayQ map[string]chan *job // replay and synthetic calls, served when no live call waits
+	peers   map[int]bool         // uids allowed on the socket
+	shadow  string               // this start's shadow run
 
 	mu        sync.Mutex
 	settings  *vetapi.Settings // nil until the broker's first push
@@ -121,7 +123,7 @@ func New(cfgPath string, opt Options) (*Service, error) {
 	}
 	s := &Service{cfg: cfg, cfgPath: cfgPath, log: opt.Logger, opt: opt,
 		kill:    &killSwitch{path: cfgPath, log: opt.Logger},
-		vetters: map[string]*vetter{}, queues: map[string]chan *job{},
+		vetters: map[string]*vetter{}, queues: map[string]chan *job{}, replayQ: map[string]chan *job{},
 		lastOK: map[string]string{}, lastError: map[string]string{}, runs: map[string]*runState{},
 		stop: make(chan struct{})}
 	for _, vs := range cfg.vetters() {
@@ -140,6 +142,10 @@ func New(cfgPath string, opt Options) (*Service, error) {
 		}
 		s.vetters[vs.name] = v
 		s.queues[vs.name] = make(chan *job, queueSize)
+		s.replayQ[vs.name] = make(chan *job, 64)
+	}
+	if s.peers, err = cfg.peerUIDs(); err != nil {
+		return nil, err
 	}
 	s.kill.Enabled()
 	s.db, err = openDB(cfg.DB)
@@ -181,7 +187,7 @@ func (s *Service) snapshot() any {
 			vs = append(vs, n)
 		}
 	}
-	return map[string]any{"config": s.cfg, "vetters": vs, "prompts": ps}
+	return map[string]any{"config": s.cfg.redacted(), "vetters": vs, "prompts": ps}
 }
 
 // Serve runs the vetting service with the configuration at cfgPath until ctx ends. It is what
@@ -197,10 +203,11 @@ func Serve(ctx context.Context, cfgPath string, opt Options) error {
 // Run listens on the socket and serves until ctx ends, then closes the service.
 func (s *Service) Run(ctx context.Context) error {
 	defer s.close()
-	ln, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup)
+	sock, err := listenSocket(s.cfg.Socket, s.cfg.SocketGroup)
 	if err != nil {
 		return err
 	}
+	ln := &peerListener{Listener: sock, allowed: s.peers, log: s.log}
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn)}
 	for name, v := range s.vetters {
 		for range v.concurrency {
@@ -295,20 +302,6 @@ func scopeSetting(set *vetapi.Settings, scope string) *vetapi.ScopeSetting {
 	return nil
 }
 
-// allowed reports whether a call of vetter for an input of scope may be sent now: the root
-// switch, the owner's switch, the scope in shadow mode and the vetter allowed for it.
-func (s *Service) allowed(scope, vetterName string) bool {
-	if !s.kill.Enabled() {
-		return false
-	}
-	set := s.currentSettings()
-	if set == nil || !set.Enabled {
-		return false
-	}
-	sc := scopeSetting(set, scope)
-	return sc != nil && sc.Mode == vetapi.ModeShadow && slices.Contains(sc.Vetters, vetterName)
-}
-
 // promptsFor lists the prompts an input is judged with: story/1 only when it carries claims
 // and its scope does not withhold the reason.
 func promptsFor(fields map[string]json.RawMessage, sc *vetapi.ScopeSetting, want []string) []string {
@@ -355,29 +348,74 @@ func (s *Service) enqueueLive(inputID, scope string, raw []byte, fields map[stri
 	}
 }
 
+// permitted reports whether a call of vetter for an input may be sent under the settings in
+// force now: root's switch and the owner's, the input's scope in shadow mode and allowing the
+// vetter, and the input withholding at least every field group the scope withholds now (an
+// input built under wider settings is not sent). Live calls queued before a push that narrowed
+// things and replays are both held to it.
+func (s *Service) permitted(set *vetapi.Settings, scope, vetterName string, fields map[string]json.RawMessage) bool {
+	if !s.kill.Enabled() || set == nil || !set.Enabled {
+		return false
+	}
+	sc := scopeSetting(set, scope)
+	if sc == nil || sc.Mode != vetapi.ModeShadow || !slices.Contains(sc.Vetters, vetterName) {
+		return false
+	}
+	var withheld []string
+	if w, ok := fields["withheld"]; ok && json.Unmarshal(w, &withheld) != nil {
+		return false
+	}
+	for _, g := range sc.Withheld {
+		if !slices.Contains(withheld, g) {
+			return false
+		}
+	}
+	return true
+}
+
+// worker serves one vetter: a live call whenever one waits, else a replay call.
 func (s *Service) worker(name string) {
 	defer s.workers.Done()
-	q := s.queues[name]
+	live, replay := s.queues[name], s.replayQ[name]
+	run := func(j *job) {
+		s.execute(j)
+		if j.rs != nil {
+			s.jobDone(j.rs)
+		}
+	}
 	for {
 		select {
 		case <-s.stop:
 			return
-		case j := <-q:
-			s.execute(j)
-			if j.rs != nil {
-				s.jobDone(j.rs)
-			}
+		case j := <-live:
+			run(j)
+			continue
+		default:
+		}
+		select {
+		case <-s.stop:
+			return
+		case j := <-live:
+			run(j)
+		case j := <-replay:
+			run(j)
 		}
 	}
 }
 
-// execute runs one call and records it, whatever happens.
+// execute runs one call and records it, whatever happens. Each HTTP attempt is its own row.
 func (s *Service) execute(j *job) {
 	v := s.vetters[j.vetter]
 	now := s.now()
 	skip := func(reason string) { s.record(j, &callRow{Outcome: "skipped", SkipReason: reason}, now) }
+	fields, err := inputFields(j.input)
+	if err != nil {
+		s.record(j, &callRow{Outcome: "schema"}, now)
+		return
+	}
+	set := s.currentSettings()
 	switch {
-	case !s.allowed(j.scope, j.vetter):
+	case !s.permitted(set, j.scope, j.vetter, fields):
 		skip("disabled")
 		return
 	case now.Sub(j.queuedAt) > time.Duration(s.cfg.MaxQueueAgeSeconds)*time.Second:
@@ -416,7 +454,7 @@ func (s *Service) execute(j *job) {
 		}
 	}
 	system, _, _ := PromptText(j.prompt)
-	user, err := userMessage(j.input, j.prompt)
+	user, err := userMessage(j.input, j.prompt, j.vetter, set)
 	if err != nil {
 		s.record(j, &callRow{Outcome: "schema"}, now)
 		return
@@ -426,15 +464,35 @@ func (s *Service) execute(j *job) {
 		s.record(j, &callRow{Outcome: "schema"}, now)
 		return
 	}
-	start := time.Now()
-	x := v.do(context.Background(), http.MethodPost, v.endpoint(), body)
-	if retryable(x) {
-		select {
-		case <-time.After(s.opt.RetryDelay):
-		case <-s.stop:
+	for attempt := 1; ; attempt++ {
+		startedAt, start := s.now(), time.Now()
+		x := v.do(context.Background(), http.MethodPost, v.endpoint(), body)
+		res := s.attempt(j, v, price, body, x, start, startedAt)
+		if attempt == 1 && retryable(x) {
+			select {
+			case <-time.After(s.opt.RetryDelay):
+			case <-s.stop:
+				return
+			}
+			// The settings, the budget and the run may have changed meanwhile.
+			if !s.permitted(s.currentSettings(), j.scope, j.vetter, fields) || (j.rs != nil && j.rs.stopped.Load()) ||
+				(v.cloud() && s.overBudget(j.vetter, s.now())) {
+				return
+			}
+			continue
 		}
-		x = v.do(context.Background(), http.MethodPost, v.endpoint(), body)
+		if res.outcome == "ok" {
+			s.mu.Lock()
+			s.lastOK[j.vetter] = ts(s.now())
+			s.mu.Unlock()
+		}
+		return
 	}
+}
+
+// attempt records one HTTP attempt as a row (exact bytes, usage and cost when the answer
+// carries them) and counts its cost against the run.
+func (s *Service) attempt(j *job, v *vetter, price Price, body []byte, x exchange, start, startedAt time.Time) result {
 	row := &callRow{RequestJSON: string(body), ResponseJSON: string(x.body), HTTPStatus: x.status, TLSPeerSHA256: x.tlsPeer,
 		LatencyMS: int(time.Since(start) / time.Millisecond)}
 	var res result
@@ -448,6 +506,11 @@ func (s *Service) execute(j *job) {
 	default:
 		res = v.interpret(j.model, x.body)
 	}
+	if res.outcome == "http" && len(x.body) > 0 {
+		// An error answer may still report usage (and so cost).
+		u := v.interpret(j.model, x.body)
+		res.providerID, res.inTok, res.outTok, res.cacheRead, res.cacheWrite = u.providerID, u.inTok, u.outTok, u.cacheRead, u.cacheWrite
+	}
 	row.Outcome = res.outcome
 	row.ModelReturned, row.ProviderRequestID, row.StopReason = res.modelReturned, res.providerID, res.stopReason
 	row.InputTokens, row.OutputTokens, row.CacheReadTokens, row.CacheWriteTokens = res.inTok, res.outTok, res.cacheRead, res.cacheWrite
@@ -459,12 +522,8 @@ func (s *Service) execute(j *job) {
 		c, _ := json.Marshal(res.verdict.Concerns)
 		row.Risk, row.ConcernsJSON, row.Story, row.Note = res.verdict.Risk, string(c), res.verdict.Story, res.verdict.Note
 	}
-	s.record(j, row, now)
-	if res.outcome == "ok" {
-		s.mu.Lock()
-		s.lastOK[j.vetter] = ts(s.now())
-		s.mu.Unlock()
-	} else {
+	s.record(j, row, startedAt)
+	if res.outcome != "ok" {
 		if res.errText == "" {
 			res.errText = res.outcome
 		}
@@ -477,6 +536,7 @@ func (s *Service) execute(j *job) {
 			j.rs.stopped.Store(true)
 		}
 	}
+	return res
 }
 
 func (s *Service) noteError(vetterName, text string) {
@@ -592,7 +652,7 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 	}
 	s.mu.Unlock()
 	for name, v := range s.vetters {
-		h.Queue[name] = len(s.queues[name])
+		h.Queue[name] = len(s.queues[name]) + len(s.replayQ[name])
 		h.Models[name] = v.model
 	}
 	now := s.now()

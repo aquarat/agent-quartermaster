@@ -41,6 +41,8 @@ export interface ScopeSetting {
   withheld: string[];
   retention_days: number;
   revision: number;
+  /** An archived organisation: no new requests; its stored data keeps its retention and can be purged. */
+  archived?: boolean;
 }
 export interface ScopeView extends ScopeSetting {
   /** The owner has not changed this scope: it has the default setting. */

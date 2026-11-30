@@ -10,6 +10,8 @@
 #   # the broker reaches the socket through the vetting service's group:
 #   #   /etc/systemd/system/aqmasd.service.d/vetting.conf:  [Service] SupplementaryGroups=aqmas-vet
 #   # and in /etc/aqmas/config.toml:  [vetting] socket = "/run/aqmas-vet/vet.sock"
+#   # and in /etc/aqmas-vet/config.toml:  socket_users = ["aqmas"]  (otherwise only this unit's
+#   # own user may connect: the socket checks every peer's uid)
 #   systemctl daemon-reload; systemctl enable --now aqmas-vet; systemctl restart aqmasd
 [Unit]
 Description=agent-quartermaster LLM vetting (shadow votes)
