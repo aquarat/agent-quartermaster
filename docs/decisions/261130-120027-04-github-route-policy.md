@@ -1,3 +1,5 @@
+Superseded by 261130-134500-03-github-capabilities.md (owner: nothing is refused for ever)
+
 # GitHub proxy policy: four levels, a closed route catalogue, GraphQL checked against the schema
 
 - Date: 2026-11-30

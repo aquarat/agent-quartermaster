@@ -1,401 +1,374 @@
 # GitHub access through an aqmas proxy
 
-**Design · 2026-11-30, revised the same day · phase 1 (not built).** The owner's decision is
-[`decisions/261130-120027-01-github-pat-proxy.md`](decisions/261130-120027-01-github-pat-proxy.md);
-the design decisions are the other `261130-120027-*` records. Wire contract:
-[API.md](API.md#github-proxy). An earlier design with GitHub App installation tokens
-(`261130-104617-*`) is superseded and deferred: it may return for the owner's own repositories.
+**Design · 2026-11-30 · phase 1.** Owner decisions:
+[`261130-120027-01`](decisions/261130-120027-01-github-pat-proxy.md) and
+[`261130-134500-01`](decisions/261130-134500-01-github-owner-answers.md); design records
+`261130-120027-*` and `261130-134500-*`. Wire contract: [API.md](API.md#github-proxy). An
+earlier GitHub App design (`261130-104617-*`) is superseded and deferred.
 
-The owner must reach **every repository their account can reach**, including organisations of
-employers or clients that will not install a GitHub App. So aqmas holds one owner-created
-**classic personal access token** (PAT) in its sealed store, and the token **never leaves the
-bastion**. Agents get time-boxed grants for named repositories at an access level; `aqmas gh`
-runs `gh`, `git` or `curl` on the host through a loopback proxy that forwards each GitHub call
-over the existing mutual-TLS agent channel to aqmasd, which checks the call against the grant
-and injects the token, as the Cloudflare proxy does ([CLOUDFLARE.md](CLOUDFLARE.md)).
+The owner must reach **every repository their account can reach**, including organisations
+that will not install a GitHub App, and "everything currently possible should be possible, but
+approved via aqmas". So aqmas holds one owner-created **classic personal access token** (PAT)
+in its sealed store, and the token **never leaves the bastion**. Agents get time-boxed grants
+for named repositories at a level, plus capabilities; `aqmas gh` runs `git`, `gh` or `curl` on
+the host through a loopback proxy that forwards each GitHub call over the mutual-TLS agent
+channel to aqmasd, which checks the call against the grant and injects the token, as the
+Cloudflare proxy does ([CLOUDFLARE.md](CLOUDFLARE.md)).
 
 ```sh
-aqmas gh --repo acme-dev/web --access write --why "push the fix for issue 42 and open the PR" \
+aqmas gh --why "push the fix for issue 42 and open the PR" --access write \
     -- sh -c 'git push -u origin fix-42 && gh pr create --fill'
 ```
 
-Everything done through it **acts as the owner**: commits pushed, pull requests, comments and
-reviews show the owner's account. Organisations' own rules still apply to the token: an
-organisation with SAML SSO needs the token authorised for it on GitHub, and an organisation may
-restrict or forbid classic PATs (its PAT policy); aqmas cannot work around either.
+(Without `--repo` the CLI takes the `github.com` remotes of the current git repository; without
+`--item` the broker uses the host's only GitHub item.)
+
+**Everything acts as the owner**: pushes, pull requests, comments, reviews and approvals show the
+owner's account. An approval through aqmas is therefore indistinguishable on GitHub from one the
+owner gave in person, which is why approving pull requests is a high-risk capability.
+Organisations' own rules still apply to the token: an organisation with SAML SSO needs the token
+authorised for it on GitHub, and an organisation may restrict or forbid classic PATs.
 
 ## 1. The Vault item
 
-A new item kind **`github`** (for example `personal/github/owner`) under an ordinary application
-service. It holds:
+A Vault item of kind **`github`** (for example `personal/github/owner`) under an ordinary
+application service holds:
 
-* **the main token**: a classic PAT. Recommended scopes `repo` and `read:org` (gh needs it);
-  **not** `workflow`, `delete_repo`, `admin:*`, `user`, `write:packages`, `gist`, `codespace`.
-  Scopes are a second wall behind aqmas's own rules (§3);
-* **optionally a workflow token**: a second classic PAT, the same scopes plus `workflow`, used
-  only by grants at access level `workflows`. GitHub refuses a push (and a contents or
-  `createCommitOnBranch` write) that creates or changes a file under `.github/workflows/` made
-  with a token without the `workflow` scope. That is how aqmas keeps workflow changes behind
-  their own level without unpacking pushes (§3.4);
-* public metadata: the GitHub login and user ID both tokens authenticate as, their scopes
-  (`X-OAuth-Scopes`) and expiry (`github-authentication-token-expiration`), a short digest of
-  each token (first 8 bytes of SHA-256, hex) to tell replacements apart, when they were checked;
-* **bounds**, signed (§2.6).
+* **the main token**, a classic PAT. Recommended scopes, so that every capability can work:
+  `repo`, `read:org`, `gist`, `notifications`, `user`, `read:packages`, `project`,
+  `delete_repo`, `admin:repo_hook`, `admin:org`, `admin:public_key`, `admin:gpg_key`,
+  `admin:ssh_signing_key`, `codespace` — **not** `workflow`;
+* **optionally a workflow token**: the same scopes plus `workflow`, used only by grants with the
+  `workflows` capability (§3.4). Without it, `workflows` is offered only when the main token has
+  the `workflow` scope (and then nothing on GitHub's side keeps ordinary writes away from
+  workflow files: the item and every `write` card say so);
+* public metadata: the login and user ID both tokens authenticate as, each token's scopes
+  (`X-OAuth-Scopes`), expiry (`github-authentication-token-expiration`) and digest (first 8
+  bytes of SHA-256, hex), when they were checked;
+* **bounds**, signed (§2.5).
 
-Storage: a bucket of a **new bucket kind `github-pat`** in the item's organisation scope, one
-record per token with role `github-pat` (`info` binds the set, the slot `main`/`workflow` and
-the user ID). A table rebuild migration adds the kind to the `buckets` CHECK. The set row is an
-application set with a marker table `github_items`; every env, secret, signer and SSH-key
-resolver excludes it explicitly, and a test asks every agent route for a `github` item's path
-and expects `not_found`. Even a path that forgot the exclusion could not release it: an env
-collection opens only `env-entry` records, and a `github-pat` record does not open under that
-role. No route returns a token; there is no reveal.
+A missing scope surfaces as GitHub's own refusal (403 or 404). When GitHub's answer names the
+scopes it wanted (`X-Accepted-OAuth-Scopes`) and the token lacks them, aqmasd adds
+`X-Aqmas-Warning: the token lacks the scope ...` and `aqmas gh` prints it, so the owner knows to
+replace the token with one that has it.
 
-**Entering the token.** Vault → Add item → GitHub: the owner pastes the main token (and
-optionally the workflow token). The page encrypts them to a one-time broker key (Vault
-transport encryption, purpose `github-pat`). Before the tap the broker calls `GET /user` with
-each token and returns login, user ID, scopes and expiry; both tokens must belong to the same
-user; a main token with `workflow`, `delete_repo` or an `admin:*` scope is shown red (the owner
-may still store it; the card says which protection then rests on aqmas alone). One tap
-(`github-create`) signs those facts and the initial bounds; the tokens are sealed to the new
-bucket's public key (nothing opens). **Replace** (`github-replace`) does the same for new
-tokens of the **same user ID** and bumps the revision (ending grants). Ten days before a token
-expires the Vault and a push say so. GitHub has no API to create PATs: rotation is the owner
-creating a new one on GitHub, replacing, then deleting the old one there.
+**Storage** (decision `-02` of 261130-134500): the tokens are one sealed record in the item's
+own bucket, stored the way SSH keys are: a `signer_keys` row with the scheme `github-pat` (its
+`public_key` a random 32-byte item identifier), bucket kind `signer`, record role `signer-key`
+bound to the set, scheme and identifier, plus a marker table `github_items`. Rekey, recovery,
+the drill, the bin and purge treat it like any signer. No scheme `github-pat` exists in the
+signer registry, so `aqmas sign`, `aqmas ssh-agent` and every signer route answer `not_found`
+for it; env and secret routes never resolve a set with a signer row. No route returns a token;
+there is no reveal.
+
+**Entering and replacing.** Vault → Add item → GitHub: the owner pastes the main token and
+optionally the workflow token. The page encrypts them to a one-time broker key (Vault transport
+encryption, purpose `github-pat`). Before the tap the broker calls `GET /user` with each token
+and returns login, user ID, scopes and expiry (both must be the same user; a main token with
+`workflow` is shown red). One tap (`github-create`) signs those facts and the initial bounds;
+the record is sealed to the new bucket's public key. **Replace** (`github-replace`) takes new
+tokens of the same user ID and bumps the revision, ending grants. Ten days before a token
+expires the item and a push say so. Rotation: create a new token on GitHub, Replace, delete the
+old one on GitHub.
 
 ## 2. Requests, cards, limits
 
 ### 2.1 What an agent asks
 
-`aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access LEVEL] --why ... -- COMMAND`:
+`aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...] [--ttl D]
+--why ... -- COMMAND`:
 
-* `--item` names the Vault item; without it the broker uses the one `github` item among the
-  organisations that admit the host, and answers `not_found` when there is none or several
-  (open question 1);
-* `--repo`, repeated, 1 to `max_repositories` exact names; `OWNER/*` only where the bounds allow
-  wildcards. Without `--repo` the CLI takes the `github.com` remotes of the git repository in
-  the current directory (`origin`, then `upstream`), prints them, and sends them as explicit
-  names: the card always shows exact names;
-* `--access` one of the levels below (default `read`);
-* `--ttl` (default the bounds' default, 1 h).
+* `--item`: the Vault item; without it the broker uses the one `github` item among the
+  organisations admitting the host (`not_found` when there is none or more than one);
+* `--repo`, repeated: exact names (`owner/*` only where the bounds allow wildcards). Without
+  `--repo` the CLI reads `git remote -v` in the current directory, takes the `github.com`
+  remotes (HTTPS and SSH forms), prints them and sends them as exact names: the card always
+  shows exact names;
+* `--access`: `read` (default) or `write`;
+* `--cap`, repeated: capabilities (§2.2);
+* `--ttl`: default the bounds' default (1 h).
 
-A grant is reused like an SSH login grant: later `aqmas gh` calls on the same host for the same
-item, a subset of its repositories and a level not above it reuse it without a tap and without
-`--why` until it expires or is revoked.
+A live grant is reused like an SSH login grant: later `aqmas gh` calls on the same host for the
+same item, repositories covered, a level not above and capabilities a subset reuse it without a
+tap and without `--why`, until it expires or is revoked.
 
-### 2.2 Access levels
+### 2.2 Levels and capabilities
 
-| Level | Allows (on the granted repositories only) | Risk |
+Levels (on the granted repositories only): **`read`**, every read; **`write`**, `read` plus
+ordinary writes: push, branches, tags, contents, releases and assets, LFS, issues, pull requests
+(create, edit, comment, review without approving, merge), labels, milestones, checks, statuses,
+reactions, projects. The `write` card warns that pushes start workflows, which may use the
+repository's secrets.
+
+Capabilities add what a level does not:
+
+| Capability | Allows | Risk |
 |---|---|---|
-| `read` | every read the route catalogue knows: code, git fetch/clone, LFS download, issues, pull requests, reviews, checks, Actions runs and logs, releases, ... | normal |
-| `write` | `read` plus writes to code (push, contents API, branches, tags, releases and assets, LFS upload), issues, pull requests (create, edit, merge, review), comments, labels, milestones, check runs, statuses, reactions | normal; the card warns that pushes start workflows, which may use the repository's secrets |
-| `actions` | `write` plus dispatching, re-running and cancelling workflows, deleting runs and logs | **high**: runs code with the repository's secrets |
-| `workflows` | `actions` plus changes under `.github/workflows/` (made with the workflow token, §3.4) | **high**; needs the item's workflow token |
+| `account` | account-wide reads and harmless account state: your repository and organisation lists, notifications, stars, watches, follows, issues across repositories, search across GitHub, other users' public data | normal |
+| `gists` | your gists: read, create, edit, delete | normal |
+| `forks` | fork a granted repository (the fork must also be granted for pushes) | normal |
+| `approve` | approve pull requests as you | **high** |
+| `actions` | run, re-run and cancel workflows; delete runs, logs, artifacts and caches | **high** |
+| `workflows` | change files under `.github/workflows` (the workflow token, §3.4) | **high** |
+| `secrets` | Actions, Dependabot, Codespaces and environment secrets and variables | **high** |
+| `admin` | repository settings and visibility, archiving, branch protection, rulesets, webhooks, deploy keys, collaborators and invitations, environments, Pages, runners, security settings | **high** |
+| `delete` | delete, transfer or rename repositories | **high** |
+| `create` | create repositories (each named in the grant), also from templates | **high** |
+| `org` | administration of an organisation that owns a granted repository: settings, members, teams, organisation secrets, variables and webhooks | **high** |
+| `user` | your account's SSH, GPG and signing keys, emails, settings, blocks, social accounts | **high** |
 
-High: red card, TTL at most 1 h, never "don't ask again", never in a batch or window. The
-bounds say which levels an item offers at all; `actions` and `workflows` are off for a new
-item.
-
-Never through aqmas in phase 1, whatever the level (§3.3): repository settings and
-administration, deleting, transferring, renaming or changing visibility, branch protection and
-rulesets, secrets and variables of any kind, webhooks, deploy keys, collaborators and
-invitations, self-hosted runner tokens, environments' configuration, the user's keys, emails,
-tokens, gists and settings, and organisation administration. Organisation-level access is a
-later phase.
+A grant with a high-risk capability: red card, TTL at most 1 h, never "don't ask again", never in
+a batch or window. Nothing is refused for ever: every call the token can make maps to a level
+and capabilities, and a call aqmas cannot attribute to the grant is refused until a grant covers
+it (§3.3).
 
 ### 2.3 Refusals before a card
 
 The broker resolves the item for the host's admission (404 / `not_admitted`), then answers 403
-`forbidden`, with a precise message and no card, when a repository is outside the bounds'
-patterns, the level is not offered, a wildcard is not allowed, the count or TTL is over the
-limits, or `workflows` is asked for without a workflow token. Repositories are not looked up:
-aqmas does not tell whether a repository exists. Refusals are audited (`github_refused`), not
-pushed, and count towards the host's hourly limit; the CLI exits 3.
+`forbidden` with a precise message and no card when the request is outside the bounds (a
+repository outside the patterns, a level or capability not offered, a wildcard not allowed, too
+many repositories, a TTL over the maximum). Repositories are not looked up: aqmas does not tell
+whether one exists. Refusals are audited (`github_refused`), not pushed, and count towards the
+host's hourly limit; the CLI exits 3.
 
-### 2.4 The card and what the owner signs
+### 2.4 The card and the signature
 
-Organisation › service › item, the GitHub login the calls act as (**"acts as you"**); the host,
-class and address; each repository on its own line (a wildcard in red); the level with the
-page's own words for what it allows and the never-list; the TTL; "the token stays on the
-bastion; revoking ends access at the next call"; the Ref; the reason, marked unverified. The
-owner may **narrow**: untick repositories, lower the level, shorten the TTL, choose "don't ask
-again". Never widen.
+Organisation › service › item and the login the calls act as ("acts as you"); the host, class
+and address; each repository on its own line (a wildcard red); the level; each capability with
+the page's own words, high ones red; the TTL; "the token stays on the bastion; revoking stops the
+next call"; the Ref; the reason, marked unverified. The owner may **narrow**: untick
+repositories or capabilities, lower `write` to `read`, shorten the TTL, choose "don't ask again".
+Never widen.
 
 The signature is a v3 Vault review canonical, actions `github-approve`, `github-deny`,
-`github-revoke`, `github-standing-revoke`; the request record (API.md) binds the item, its
-revision and login, the host binding, the requested and approved repositories (sorted, lower
-case) and levels, the TTL and the standing choice. The broker rebuilds it at finish and applies
+`github-revoke` and `github-standing-revoke`; the request record (API.md) binds the item, its
+revision and login, the host binding, the requested and approved repositories, level and
+capabilities, the TTL and the standing choice. The broker rebuilds it at finish and applies
 only if byte-identical.
 
-### 2.5 Pre-approval
+### 2.5 Pre-approval, bounds, limits
 
-No policy-auto. **"Don't ask again"** (owner, 2026-11-30): allowed for **any non-high-risk**
-request, 1, 6 or 24 hours up to the item's `standing_cap_seconds`, which is 0 (off) for a new
-item. A rule matches the same enrolment and address, item revision, a subset of the signed
-repositories, a level not above the signed one and a TTL within it. It keeps the item's bucket
-open while it lives (BUCKETS.md §5); after a restart the first matching request is a card,
-whose tap re-arms it. **Batches and approval windows never decide GitHub requests** in this
-phase.
+No policy-auto. **"Don't ask again"** for any non-high-risk request: 1, 6 or 24 hours up to the
+item's `standing_cap_seconds`, 0 (off) for a new item. A rule matches the same enrolment and
+address, item revision, repositories covered by the approved ones, a level not above, capabilities
+a subset and a TTL within the approved one. It keeps the item's bucket open while it lives
+(BUCKETS.md §5); after a restart the first matching request is a card whose tap re-arms it.
+Batches and approval windows never decide GitHub requests.
 
-### 2.6 Bounds and limits
-
-Signed at `github-create`, changed by `github-bounds` (one tap, no bucket; a revision bump that
+Bounds, signed at `github-create` and changed by `github-bounds` (one tap, revision bump that
 ends the item's grants, rules and pending requests):
 
 | Bound | Default | Range |
 |---|---|---|
-| `repositories`: patterns a request may name (`owner/name`, `owner/*`, `*/*`) | `*/*` (the owner's whole reach) | ≤ 100 patterns |
-| `levels` offered | `read`, `write` | any of the four |
-| `wildcards`: may a request name `owner/*` | false | |
+| `repositories` (patterns a request may name: `owner/name`, `owner/*`, `*/*`) | `*/*` | 1-100 |
+| `levels` offered | `read`, `write` | `read` or both |
+| `caps` offered | all (`workflows` only with a token that can use it) | any |
+| `wildcards` (may a request name `owner/*`) | false | |
 | `max_repositories` per request | 10 | 1-100 |
-| `default_ttl_seconds` / `max_ttl_seconds` | 3600 / 3600 | 60-28800; high-risk ≤ 3600 |
+| `default_ttl_seconds` / `max_ttl_seconds` | 3600 / 3600 | 60-28800; high-risk grants ≤ 3600 |
 | `standing_cap_seconds` | 0 | 0-86400 |
 
-Per host: 5 pending (shared), 30 requests an hour; proxy rates 600 calls a minute, 60 writes a
-minute (as Cloudflare). Git pushes up to 2 GiB, release assets up to 2 GiB, other bodies 8 MiB.
+Per host: 5 pending (shared with every kind), 30 GitHub requests an hour; proxy 600 calls and 60
+writes a minute. Bodies: 8 MiB, streamed up to 2 GiB for git packs and release assets.
 
 ## 3. The proxy
 
 ### 3.1 On the host: `aqmas gh -- COMMAND`
 
-The CLI gets (or reuses) a grant, then starts a **local proxy** and runs COMMAND as its child
-(not `exec`), exiting with its status. The proxy:
+The CLI gets (or reuses) a grant, starts a **local proxy** and runs COMMAND as its child (not
+`exec`), exiting with its status. The proxy:
 
-* listens on `127.0.0.1:<random port>` and accepts only requests carrying a per-run bearer (32
-  random bytes) as proxy credentials (`Proxy-Authorization: Basic aqmas:<bearer>`) and refuses
-  any with a browser `Origin`;
-* holds a **per-run CA** (ECDSA P-256, private key in memory only, 1-day validity, name
-  constraints to the GitHub hosts) and makes leaf certificates for `github.com`,
-  `api.github.com` and `uploads.github.com` on the fly;
-* on `CONNECT` to one of those three hosts on port 443, terminates TLS with that leaf and
-  forwards every request on the connection to aqmasd (§3.2) with the host's client certificate
-  and `X-Aqmas-Grant`, streaming bodies both ways;
-* on `CONNECT` to any **other** host, opens a blind tunnel (no inspection, no token: release
-  asset and LFS downloads redirect to pre-signed storage URLs, and the child's other traffic
-  keeps working); plain `http://` requests pass through unchanged;
-* drops the client's `Authorization`, `Cookie` and `Proxy-*` headers and forwards a fixed list
-  (`Accept`, `Accept-Encoding`, `Content-Type`, `Content-Encoding`, `Content-Length`,
-  `Git-Protocol`, `User-Agent`, `X-GitHub-Api-Version`, `If-None-Match`, `If-Modified-Since`,
-  `Range`).
+* listens on `127.0.0.1:<random port>` and accepts only requests that carry a per-run bearer
+  (32 random bytes) as proxy credentials (`Proxy-Authorization: Basic` of `aqmas:<bearer>`), and
+  refuses any with a browser `Origin`;
+* holds a **per-run CA** (ECDSA P-256, key in memory only, valid one day, name-constrained to
+  the three GitHub hosts) and makes leaf certificates for `github.com`, `api.github.com` and
+  `uploads.github.com`;
+* on `CONNECT` to one of those three hosts terminates TLS and forwards every request on the
+  connection to aqmasd (§3.2) with the host's client certificate and `X-Aqmas-Grant`, streaming
+  bodies both ways; on `CONNECT` to any other host opens a blind tunnel (release asset and LFS
+  downloads redirect to pre-signed storage URLs; the child's other traffic keeps working);
+  plain `http://` requests are refused;
+* drops the client's `Authorization`, `Cookie` and `Proxy-*` headers and forwards only `Accept`,
+  `Accept-Encoding`, `Content-Type`, `Content-Encoding`, `Content-Length`, `Git-Protocol`,
+  `User-Agent`, `X-GitHub-Api-Version`, `If-None-Match`, `If-Modified-Since`, `Range`;
+* prints aqmas's refusals and warnings (`X-Aqmas-Error`, `X-Aqmas-Warning`, `X-Aqmas-Needs`) to
+  stderr as they happen, so the agent sees which grant would cover a refused call.
 
 The child's environment is the CLI's own plus:
 
 | Variable | Value | For |
 |---|---|---|
-| `HTTPS_PROXY`, `https_proxy` | `http://aqmas:<bearer>@127.0.0.1:<port>` | gh, curl, most HTTP clients |
+| `HTTPS_PROXY`, `https_proxy` | `http://aqmas:<bearer>@127.0.0.1:<port>` | gh, curl, most clients |
 | `NO_PROXY`, `no_proxy` | the inherited value without GitHub hosts | |
-| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` | a bundle file: the system's roots plus the per-run CA | Go (Linux), OpenSSL, curl, Python |
-| `NODE_EXTRA_CA_CERTS` | the per-run CA alone | Node |
-| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`/`_VALUE_n` (appended to inherited ones) | `http.https://github.com/.proxy` = the proxy URL; `http.https://github.com/.sslCAInfo` = the bundle; `credential.https://github.com.helper` = `` (empties the list, so no stored token is sent); `url.https://github.com/.insteadOf` = `git@github.com:` and `ssh://git@github.com/` | git: scoped to github.com only |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` | a bundle: the system's roots plus the per-run CA | Go (Linux), OpenSSL, curl, Python |
+| `NODE_EXTRA_CA_CERTS` | the per-run CA | Node |
+| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`/`_VALUE_n` (appended) | `http.https://github.com/.proxy` = the proxy URL; `http.https://github.com/.sslCAInfo` = the bundle; `credential.https://github.com.helper` = `` (no stored token is sent); `url.https://github.com/.insteadOf` = `git@github.com:` and `ssh://git@github.com/` | git, scoped to github.com |
 | `GIT_TERMINAL_PROMPT` | `0` | git |
-| `GH_TOKEN`, `GITHUB_TOKEN` | the per-run bearer (gh will not run without a token; the proxy strips it) | gh |
+| `GH_TOKEN`, `GITHUB_TOKEN` | the bearer (gh needs a token to start; the proxy drops it) | gh |
 | `GH_HOST` | `github.com` | gh |
 
-`GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are removed. The files (bundle, CA) are
-public certificates in a 0700 directory under `XDG_RUNTIME_DIR` (or the temporary directory),
-removed at exit. Nothing on the host ever holds the PAT; the bearer is worthless outside this
-run's proxy, which ends with the command.
+`GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are removed. The bundle and CA certificate are
+public files in a 0700 directory under `XDG_RUNTIME_DIR` (or the temporary directory), removed at
+exit. Nothing on the host ever holds the PAT; the bearer is worthless outside this run.
 
-Why a TLS-terminating forward proxy (decision `-03`): remotes, URLs and tools stay unchanged
-(`github.com` in every remote, `gh` in its normal mode, `curl https://api.github.com/...` works),
-and one mechanism covers REST, GraphQL, git and uploads. Rejected: gh's enterprise mode
-(`GH_HOST=127.0.0.1:port`) makes gh treat every repository as one on another host and does not
-help git or curl; rewriting git URLs to a plain-HTTP loopback address works for git only.
-**Known gap:** on macOS, Go programs (gh) verify TLS with the system keychain and ignore
-`SSL_CERT_FILE`, so gh does not trust the per-run CA there; git and curl do (`sslCAInfo`,
-`CURL_CA_BUNDLE`). Open question 3 lists the fixes.
+**macOS** (owner, 2026-11-30): Linux first. On macOS Go programs (gh) verify TLS with the system
+keychain and ignore `SSL_CERT_FILE`, so gh would not trust the per-run CA. There `aqmas gh` sets
+everything above, git and curl work, and a COMMAND whose program is `gh` is refused with "gh is
+not supported through aqmas on macOS yet; use git, curl or the API". A macOS route for gh is a
+later spike.
 
 ### 3.2 On the bastion: `ANY /gh/{host}/{path}`
 
 On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 
-1. normalises: host one of `github.com`, `api.github.com`, `uploads.github.com`; methods
-   `GET HEAD POST PUT PATCH DELETE`; the escaped path checked and forwarded byte for byte (the
-   Cloudflare rules of CLOUDFLARE.md §3.1: no `..`, `//`, `;`, `\`, bounded query);
-   method-override headers refused;
-2. picks the first offered grant that is the caller's, kind `github`, live, from the same
-   address, and whose repositories and level allow the call (§3.3); none → 403 `no_grant` with
-   `X-Aqmas-Needs` (`--repo acme-dev/web --access write`) when a grant would;
-3. needs the item's bucket open (else 423 `locked`); takes the main token, or the workflow
-   token for a grant at level `workflows`;
-4. forwards to `https://{host}{path}` with `Authorization: token <PAT>` (API hosts) or
-   `Authorization: Basic base64(<login>:<PAT>)` (git on `github.com`), a fixed `User-Agent`
-   suffix, the forwarded headers; streams bodies; **never follows redirects** (a 3xx goes back
-   to the client, whose next request passes the proxy again, or a blind tunnel for storage
-   hosts);
-5. returns GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used`;
-6. audits writes (`github_write`: host, grant, method, host, path template, repository, status;
-   for a push the ref updates, §3.4) and pushes a short notice for pushes, merges and releases;
-   reads are logged, not audited. The token is never logged; bodies are never stored.
+1. checks the host (one of the three), the method (`GET HEAD POST PUT PATCH DELETE`), the escaped
+   path and query (CLOUDFLARE.md §3.1 rules; method-override headers refused);
+2. asks the route catalogue (§3.3) what the call needs, reading the start of the body where a
+   rule needs it;
+3. picks the first offered grant that is the caller's, live, from the same address and allows
+   the need; none → 403 `no_grant` with `X-Aqmas-Needs` (the `aqmas gh` flags that would);
+4. needs the item's bucket open (else 423 `locked`); uses the workflow token when the grant has
+   `workflows` and the item has one, else the main token;
+5. forwards to `https://{host}{path}?{query}` with `Authorization: token <PAT>` (API hosts) or
+   `Authorization: Basic` of `<login>:<PAT>` (git on `github.com`), streaming the body; **never
+   follows redirects**;
+6. returns GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used` and
+   any warning;
+7. audits writes (`github_write`: grant, method, host, route template, repositories, status, and
+   for a push its ref updates) and pushes a notice for pushes, merges and approvals; reads are
+   logged, not audited. Never logged: the token, bodies.
 
-aqmas's own refusals have GitHub's error shape
-(`{"message":"aqmas no_grant: …","documentation_url":""}`) so `gh` and `git` print them; git
-sees them as `HTTP 403` with the message on stderr.
+Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documentation_url":""}`) so
+`gh` and `git` print them.
 
 ### 3.3 The route catalogue (`internal/server/ghscope`)
 
-Built into the code, like `cfscope`. Every call maps to **one repository** (or to the small
-account set below) and to the level it needs; a call that maps to no rule, or to a repository
-outside the grant, is refused.
+Every call maps to the repositories it touches (or to account or organisation state) and to a
+level and capabilities; a call that maps to nothing is refused.
 
-* **REST, `api.github.com/repos/{owner}/{repo}/...`**: the repository is the path's (compared
-  case-insensitively). GET/HEAD need `read`; POST/PUT/PATCH/DELETE need `write`, except the
-  `actions` routes (`/actions/workflows/{id}/dispatches`, `/actions/runs/{id}/rerun*|cancel|
-  force-cancel|approve`, `DELETE /actions/runs/{id}` and its logs) which need `actions`, and
-  `PUT|DELETE /contents/{path}` under `.github/workflows/`, which needs `workflows`. Refused at
-  every level: `PATCH|DELETE /repos/{o}/{r}`, `/transfer`, `/hooks*`, `/keys*`,
-  `/collaborators*` writes, `/invitations*`, `/actions/secrets*`, `/actions/variables*`,
-  `/actions/permissions*`, `/actions/runners*`, `/environments*` writes and all secrets and
-  variables under them, `/dependabot/secrets*`, `/codespaces/secrets*`, `/branches/{b}/protection*`,
-  `/rulesets*` writes, `/vulnerability-alerts` and `/automated-security-fixes` writes,
-  `/pages` writes, `/autolinks*` writes, `/interaction-limits` writes, `/forks` POST (a fork
-  creates a repository under the owner: later), `/topics` writes, `/lfs` writes.
-* **REST, other API paths:** `GET /repositories/{id}[/...]` maps the ID to a name with a cached
-  lookup (`GET /repositories/{id}` with the main token; GitHub answers renamed repositories with
-  a redirect there). Allowed without a repository (any grant): `GET /user` (gh's login check),
-  `GET /rate_limit`, `GET /meta`, `GET /users/{login}`. `GET /search/issues|code|commits` only
-  when the `q` has at least one `repo:` qualifier, every one granted, and no `org:`, `user:` or
-  `is:`-across qualifier that widens it (an unparseable query is refused). Everything else
-  (`/user/*`, `/users/{u}/*` writes, `/orgs/*`, `/gists*`, `/notifications*`, `/issues`,
-  `/authorizations`, `/applications`, `POST /user/repos`, `/markdown`, ...) is refused.
-* **`uploads.github.com/repos/{o}/{r}/releases/{id}/assets`**: `write`.
-* **Git smart HTTP, `github.com/{owner}/{repo}[.git]/...`**: `info/refs?service=git-upload-pack`
-  and `POST git-upload-pack` need `read`; `info/refs?service=git-receive-pack` and
-  `POST git-receive-pack` need `write`. **LFS** (`.../info/lfs/objects/batch`): the JSON
-  `operation` `download` needs `read`, `upload` `write`; lock routes `write`. The storage
-  URLs in the batch answer carry their own short-lived authorisation and go through blind
-  tunnels. Any other `github.com` path (the website, `/login`, `/settings`) is refused.
-* **GraphQL, `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
-  schema (`schema.docs.graphql`) with a GraphQL parser:
-  * one operation per document (`operationName` must select it), no subscriptions, no
-    introspection beyond `__typename`, at most 64 KiB, depth 15, 500 selected fields;
-    variables are substituted before checking;
-  * **queries:** top-level fields allowed are `repository(owner:, name:)` naming a granted
-    repository, `node(id:)`/`nodes(ids:)` whose IDs resolve to granted repositories (below),
-    `viewer` with identity fields only (`login`, `id`, `databaseId`, `name`, `url`,
-    `avatarUrl`), `rateLimit`, and `search` under the REST search rule. Inside, a field that
-    reaches **another** `Repository`, `User`, `Organization` or `Team` (a pull request's
-    `headRepository`, an author, `owner`) may select only identity fields (for a repository:
-    `id, name, nameWithOwner, owner { login }, url, isFork, isPrivate, defaultBranchRef { name }`);
-    connections to more repositories (`repositories`, `forks`, `owner { repositories }`,
-    `viewer.repositories`) are refused. gh's own queries fit this; each is a test vector;
-  * **mutations:** only those on an allowlist with their level (`createPullRequest`,
-    `updatePullRequest`, `mergePullRequest`, `closePullRequest`, `reopenPullRequest`,
-    `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `enablePullRequestAutoMerge`,
-    `disablePullRequestAutoMerge`, `addPullRequestReview`, `submitPullRequestReview`,
-    `addPullRequestReviewThread`, `resolveReviewThread`, `requestReviews`, `createIssue`,
-    `updateIssue`, `closeIssue`, `reopenIssue`, `addComment`, `updateIssueComment`,
-    `addLabelsToLabelable`, `removeLabelsFromLabelable`, `addAssigneesToAssignable`,
-    `addReaction`, `removeReaction`, `createCommitOnBranch`, `createRef`, `updateRef`,
-    `deleteRef`: all `write`; `createCommitOnBranch` touching `.github/workflows/` needs
-    `workflows`). Every argument of type `ID` (inside `input` too) is resolved to its node's
-    repository and must be granted; IDs of users, bots and teams (assignees, reviewers) are
-    accepted without a repository; any ID that resolves to neither is refused. A mutation not on
-    the list is refused;
-  * **ID resolution:** one `nodes(ids:)` query with the main token asking each node's
-    `__typename` and repository (`... on Repository { nameWithOwner }`, `... on
-    RepositoryNode { repository { nameWithOwner } }`, and the few types that hold a repository
-    elsewhere), cached per item for 10 minutes (an issue moved to another repository changes its
-    answer).
-
-  The schema is refreshed with releases; a field or mutation the embedded schema does not know
-  is refused (fail closed).
+* **REST under `/repos/{owner}/{repo}/...`** (and `/repositories/{id}/...`, mapped to the name
+  through a cached lookup): the repository is the path's. GET/HEAD need `read`, other methods
+  `write`, except the capability routes: settings (`PATCH /repos/{o}/{r}`), visibility and
+  archiving, `hooks`, `keys`, `collaborators`, `invitations`, `branches/*/protection`, `rulesets`,
+  `environments` writes, `pages` writes, `actions/runners`, `actions/permissions`,
+  `vulnerability-alerts`, `automated-security-fixes`, `private-vulnerability-reporting`,
+  `interaction-limits`, `autolinks`, `topics`, `properties` → `admin`; `DELETE /repos/{o}/{r}`,
+  `transfer`, renames → `delete`; secrets and variables of Actions, Dependabot, Codespaces and
+  environments (reads and writes) → `secrets`; workflow dispatch, re-runs, cancels, approvals of
+  runs, deleting runs, logs, artifacts and caches → `actions`; `PUT|DELETE contents/.github/workflows/...`
+  → `workflows`; a review or review event with `APPROVE` → `approve`; `POST forks` → `forks`;
+  `POST generate` (from a template) → `create` with the new name.
+* **Other REST**: `GET /user`, `/rate_limit`, `/meta`, `/octocat`, `/zen`, `/emojis`, `/versions`,
+  `/users/{login}` → any grant; `/user/repos` and `/orgs/{org}/repos` creation → `create` with the
+  name from the body; `/gists*` → `gists`; `/user/keys|gpg_keys|ssh_signing_keys|emails|blocks|
+  social_accounts|interaction-limits`, `PATCH /user` → `user`; `/orgs/{org}/...` reads at `read` with
+  `account`, writes → `org` for an owner of a granted repository; `/user/*` and `/users/*` reads,
+  `/notifications`, `/issues`, `/user/starred`, follows → `account`; `/search/*` → `read` when every
+  `repo:` qualifier is granted and nothing widens it, else `account`. Anything else is refused.
+* **`uploads.github.com/repos/{o}/{r}/releases/{id}/assets`** → `write`.
+* **Git smart HTTP on `github.com/{owner}/{repo}[.git]/...`**: `info/refs?service=git-upload-pack`
+  and `git-upload-pack` → `read`; `git-receive-pack` → `write`. **LFS** batch: `download` →
+  `read`, `upload` → `write`; locks → `write`. Other `github.com` paths (the website) are refused.
+* **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
+  schema (octokit/graphql-schema, MIT): one operation, no subscriptions or introspection beyond
+  `__typename`, at most 64 KiB, depth 20, variables substituted. **Queries**: `repository(owner,
+  name)` must be granted; `node(s)` IDs must resolve to granted repositories (or to users,
+  organisations, bots, teams); `viewer` identity fields need nothing more, other `viewer` fields
+  need `account`; `search` follows the REST rule; `organization`, `user`, `repositoryOwner` identity
+  fields need nothing, more needs `account`; `rateLimit`, `meta`, `licenses`, `codeOfConduct(s)`
+  free. A field reached by traversal that returns another `Repository` (or a connection of them)
+  may select identity fields only (`id`, `name`, `nameWithOwner`, `owner { login }`, `url`,
+  `isFork`, `isPrivate`, `isArchived`, `defaultBranchRef { name }`), unless the query has
+  `account`. **Mutations**: a table maps each known mutation to a level and capabilities
+  (`addPullRequestReview`/`submitPullRequestReview` with `APPROVE` → `approve`; `createRepository`,
+  `cloneTemplateRepository` → `create`; `archiveRepository`, `updateRepository`, branch
+  protection and rulesets → `admin`; `createCommitOnBranch` touching
+  `.github/workflows/` → `workflows`; gist and user mutations → `gists`, `user`; organisation
+  mutations → `org`; the rest of repository content → `write`); every `ID` argument (inside
+  `input` too) is resolved and must belong to a granted repository, or be a user, bot, team or
+  organisation; a mutation not in the table is refused. ID resolution is one `nodes(ids:)` query
+  with the main token, cached for 10 minutes. A field or mutation the embedded schema does not
+  know is refused (owner: acceptable); the schema is refreshed with releases.
 
 ### 3.4 Pushes and workflow files
 
-A push's request body starts with the ref updates (`old new refname` packet lines) before the
-pack; aqmasd reads them (bounded) and records them in the audit row and the push notice
-(`aqmas: build-1 pushed acme-dev/web refs/heads/fix-42`). It does not unpack the pack: a thin
-pack refers to objects only GitHub has, so finding changed paths would need the repository.
-Changes to `.github/workflows/` are therefore kept behind the `workflows` level by **GitHub**:
-grants below it use the main token, which lacks the `workflow` scope, and GitHub refuses such a
-push with "refusing to allow a Personal Access Token to create or update workflow ... without
-`workflow` scope". If the owner stored a main token that has the scope, aqmas says so on the
-item and on every `write` card, and that protection is gone.
+A push's body starts with its ref updates; aqmasd reads them (bounded) for the audit row and the
+notice (`aqmas: build-1 pushed acme-dev/web refs/heads/fix-42`). It does not unpack the pack (a
+thin pack refers to objects only GitHub has). Workflow-file changes are kept behind the
+`workflows` capability by **GitHub**: other grants use the main token, which lacks the `workflow`
+scope, and GitHub refuses such a push ("refusing to allow a Personal Access Token to create or
+update workflow ... without `workflow` scope"). That enforcement costs one optional second token
+and one branch in the proxy, so it is kept (decision `-03` of 261130-134500).
 
-### 3.5 Lost contact, restarts, revocation
+### 3.5 Revocation, restarts, lost contact
 
-The grant lives on the bastion; the host holds nothing reusable. Revoking (owner, admission
-change, bounds edit, item replace or delete, host revoke) stops the next call; a call already
-forwarded finishes. A broker restart closes the bucket: calls answer 423 until a tap reopens it
-(Security → Buckets, or the next approval), grants keep their deadlines. A lost connection
-fails the calls in flight; the child sees network errors. The App-token design's restart
-residual (tokens living an hour after a restart) does not exist here.
+Grants live on the bastion; the host holds nothing reusable. Revoking (owner, admission change,
+bounds edit, Replace, delete, host revoke) stops the next call; a call already forwarded
+finishes. A restart closes the bucket: calls answer 423 until a tap reopens it (Security →
+Buckets, or the next approval); grants keep their deadlines. A lost connection fails the calls in
+flight.
 
 ### 3.6 MCP and discovery
 
-`aqmas_with_github {why, command[]}`, optional `item, repositories[], access, cwd, ttl_seconds,
-timeout_seconds, approval_timeout_seconds`: runs the command as `aqmas gh` does and returns
-`{exit_code, stdout, stderr, truncated?, timed_out?, grant: {ref, until, repositories, access},
-note}`. Discovery lists a `github` item with its login, bounds (patterns, levels, wildcards,
-limits) and whether it has a workflow token.
+`aqmas_with_github {why, command[]}`, optional `item, repositories[], access, caps[], cwd,
+ttl_seconds, timeout_seconds, approval_timeout_seconds`: runs the command as `aqmas gh` does and
+returns `{exit_code, stdout, stderr, truncated?, timed_out?, grant: {ref, until, repositories,
+level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 
 ## 4. Buckets
 
 | Action | Bucket | Hold |
 |---|---|---|
-| `github-approve` | the item's | `grant` hold until the grant ends (as a Cloudflare proxy grant) |
-| ... with "don't ask again" | the item's | + standing hold until the rule ends |
+| `github-approve` | the item's | `gh:<request>` until the grant ends |
+| ... with "don't ask again", or re-arming live rules | the item's | `ghstanding:<request>` until the rule ends |
 | `github-create`, `github-replace` | sealed to the bucket's public key | none |
 | deny, revoke, standing revoke, bounds, delete | none | — |
 
-The PAT is decryptable in the running broker while some grant or rule of the item lives;
-Security → Buckets shows it.
-
 ## 5. Threats
 
-* **A compromised host with a grant**, for the grant's life: every call the level allows on the
-  granted repositories, **as the owner**, but only from that host's address and only through
-  aqmasd, which audits writes and stops at revocation. At `write`: push to unprotected
-  branches, delete branches and tags, force-push where allowed, merge, release, comment as the
-  owner, and reach CI secrets through push-triggered workflows. Mitigations outside aqmas:
-  branch protection or rulesets on default and release branches, required reviews, no secrets
-  in workflows that run on pushes to arbitrary branches. Because the calls carry the owner's
-  identity, an approval by "the owner" on GitHub can come from an agent: required reviews must
-  not be satisfiable by the owner's own account where agent work needs a human check.
+* **A compromised host with a grant**, for its life: every call the grant allows on its
+  repositories, **as the owner**, but only from that host's address and only through aqmasd, which
+  audits writes and stops at revocation. At `write`: push to unprotected branches, delete branches
+  and tags, force-push where allowed, merge, release, comment as the owner, and reach CI secrets
+  through push-triggered workflows. With high-risk capabilities, what the table says. Mitigations
+  outside aqmas: rulesets on default and release branches, required reviews that the owner's own
+  account cannot satisfy alone where agent work needs a human check, no secrets in workflows that
+  run on pushes to arbitrary branches.
 * **The PAT** (a running broker with the bucket open, or the recovery identity plus a backup):
-  everything the owner's account can do within its scopes, from anywhere, until revoked on
-  GitHub. That is why the scopes should be narrow and the workflow scope on a separate token.
-  Response: revoke it on GitHub, make a new one, `github-replace`.
-* **Mis-attribution in the proxy** is the main design risk: a route or GraphQL field that
-  reaches another repository without a rule would leak or write outside the grant. Hence a
-  closed catalogue (unknown routes, fields and mutations refused), identity-only traversal in
-  GraphQL, ID resolution for every mutation ID, and refusal of anything unattributable.
-* **The local proxy** accepts only its bearer on loopback; another user on the host cannot use
-  it without that bearer; the same user can (the host is one trust domain). Its CA is per run,
-  name-constrained to GitHub hosts and never written with its key.
-* **The approval page** is trusted as everywhere; the CLI prints the Ref, repositories and level
-  it asked for and, after approval, what was granted.
+  everything the owner's account can do within its scopes, from anywhere, until revoked on GitHub.
+  Response: revoke it on GitHub, make a new one, Replace.
+* **Mis-attribution in the proxy** is the main design risk: a route or GraphQL field reaching a
+  repository the grant does not cover. Hence attribution by path for REST and git, a schema and
+  identity-only traversal for GraphQL, resolution of every mutation ID, and refusal of anything
+  unattributable or unknown.
+* **The local proxy** answers only its bearer on loopback; another user cannot use it, the same user
+  can (the host is one trust domain). Its CA is per run, name-constrained, its key never written.
+* **The approval page** is trusted as everywhere; the CLI prints the Ref and what it asked for and,
+  after approval, what was granted.
 
 ## 6. Testing
 
-* **`internal/testutil/fakegh`** (like `fakecf`): REST routes for repositories, issues, pull
-  requests, contents, releases and uploads, `/user` with `X-OAuth-Scopes`, `/repositories/{id}`
-  with a rename redirect, search; GraphQL answering canned results and `nodes` lookups for ID
-  resolution; git smart HTTP for bare repositories through `git http-backend` with Basic auth
-  checking the PAT, plus the workflow-scope refusal on pushes that touch `.github/workflows/`;
-  an LFS batch endpoint returning storage URLs on a second fake host. Failure injection: 5xx,
-  slow answers, redirects. A `cmd` wrapper for interop.
-* **`ghscope` tables**: every route and level, every always-refused route at every level,
-  method overrides, path tricks (`%2e`, case, trailing `.git`), search queries, GraphQL vectors
-  (gh's real queries recorded from `gh pr create|view|list|merge`, `gh issue`, `gh repo view`,
-  `gh run list`; traversal and mutation attacks; aliases; fragments; variables; unknown fields).
-* **Server**: grant selection, address binding, 423 after restart and Reopen, revocation at the
-  next call, workflow-token selection, audit rows and notices, no token in DB, WAL, logs, audit
-  or pushes (sentinel search), the item unreachable through every env, secret, signer and SSH
-  route.
-* **Client**: the proxy's bearer and Origin checks, CONNECT MITM and blind tunnels, the child's
-  environment, real `git clone`/`push` (with a stored credential helper that must not be
-  asked) and `curl` through the fake; `gh` where installed (Linux); MCP tool.
-* **Interop** (`test/interop/github.sh`): real aqmasd and aqmas, `fakegh`, the soft
-  authenticator: create the item, approve a `write` grant with narrowing, push, `gh api`,
-  GraphQL mutation, refusal outside the grant, revoke stops the next call, restart → 423 →
-  Reopen. Production code knows only the three GitHub hosts (signed nowhere, fixed in code);
-  tests reach the fake through `Options`, interop through binaries built with the `fakegh` tag
-  (decision `-06`).
+* `internal/testutil/fakegh`: REST (repositories, issues, pulls, reviews, contents, releases,
+  uploads, `/user` with `X-OAuth-Scopes`, `/repositories/{id}`), GraphQL with canned answers and
+  `nodes` resolution, git smart HTTP through `git http-backend` with Basic auth checking the token
+  and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
+  stands for the three hosts.
+* `ghscope` tables: every rule, capability and level; path tricks; search; GraphQL vectors including
+  gh's own queries and traversal and mutation attacks.
+* Server: grant selection, address binding, 423 after restart and Reopen, revocation at the next
+  call, workflow-token choice, audit and notices, no token in DB, WAL, logs or audit (sentinel),
+  the item unreachable through every env, secret, signer and SSH route.
+* Client: the local proxy (bearer, Origin, MITM, tunnels), the child's environment, real `git
+  clone`/`push` and `curl` through the fake, inference, MCP.
+* Interop (`test/interop/github.sh`, run by `make interop`): real binaries, `fakegh`, the soft
+  authenticator: create the item, approve with narrowing, clone and push with real git, `gh api`,
+  refusal outside the grant, revoke stops the next call.
+* Upstream: production aqmasd forwards only to the three hosts (constants). Go tests pass a base
+  through `Options`; interop binaries (built with `-tags interop`) read a loopback base from
+  `AQMASD_GITHUB_TEST_BASE`, under which the fake serves `/{host}/...`.
 
 ## 7. Not in phase 1
 
-Organisation-level access (org settings, members, projects), forks, gists, repository creation,
-fine-grained PATs, GitHub Enterprise Server, the App installation-token design (deferred),
-batches and windows, policy-auto, unpacking pushes.
+Fine-grained PATs, GitHub Enterprise Server, gh on macOS, the App installation-token design
+(deferred), batches and windows, policy-auto, unpacking pushes.

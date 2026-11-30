@@ -1741,67 +1741,71 @@ when it failed or the runner refused it, 3 when the owner dismissed it, 4 when i
 
 # GitHub proxy
 
-**Contract for phase 1, not built yet.** Design, levels, the route catalogue and threats:
-[GITHUB.md](GITHUB.md). Sealed, organisation-scoped installations only. Go types will live in
-`internal/api/github.go`; the web mirrors them in `web/src/types.ts`.
+Design, capabilities, the route catalogue and threats: [GITHUB.md](GITHUB.md). Sealed,
+organisation-scoped installations only. Go types: `internal/api/github.go` and
+`internal/ghaccess` (levels, capabilities, names, bounds; mirrored in `web/src/ghaccess.ts`).
 
-Vocabulary: **item** = a Vault item of kind `github` (`org/service/name`) holding the owner's
-classic PAT; **level** = `read`, `write`, `actions` or `workflows` (each includes the ones
-before it; the last two are high risk). Repository names are `owner/name` (or `owner/*` where
-the bounds allow wildcards), sent and signed in lower case, sorted bytewise, distinct.
+Vocabulary: **item** = a Vault item of kind `github` holding the owner's classic PAT;
+**access** = `{repositories, level, caps}`: repositories lower-case `owner/name` (or `owner/*`
+where the bounds allow wildcards), sorted and distinct; `level` `read` or `write`; `caps` sorted
+capability names. Times are Unix milliseconds.
 
 ## Agent API (client certificate required)
 
-All routes answer 404 / `not_admitted` like the other organisation routes, and only to the host
-(and, for grants and the proxy, the address) that made the request.
+Every route answers 404 / `not_admitted` like the other organisation routes, and only to the host
+(and, for requests, grants and the proxy, the address) that made the request.
 
-* `GET /v2/github/item[?path=P]` → **GitHubBinding**: `path, title, org, service, set, revision,
+* `GET /v2/github/item[?path=P]` → **GHBinding** `{path, title, org, service, set, revision,
   service_revision, policy_revision, admission_generation, enrollment, host, class,
-  default_seconds, soft_cap_seconds` (as the signing binding), then `login, user_id,
-  workflow_token` (boolean) and `bounds` (`{repositories, levels, wildcards, max_repositories,
-  default_ttl_seconds, max_ttl_seconds, standing_cap_seconds}`). Without `path`: the one `github`
-  item of the organisations admitting the host; `not_found` when there is none or more than one.
-  No approval, not audited.
-* `POST /v2/github/requests` `{binding, reason, repositories, level, ttl_seconds}` →
-  **GitHubRequest** (201). A stale `binding` is 409; `reason` 1-500 bytes, one line, untrusted;
-  `ttl_seconds` 0 = the default; indefinite is 400. Outside the bounds (GITHUB.md §2.3): 403
-  `forbidden` with the rule in `message`, no card. 429 for the pending and hourly limits. A
-  matching "don't ask again" rule answers `pending`, the first poll finds it `approved`.
-* `GET /v2/github/requests/{id}[?wait=25s]`, `POST /v2/github/requests/{id}/cancel`.
-* **GitHubRequest**: `id, ref, status` (`pending|approved|denied|expired|cancelled|revoked`),
-  `approve_url, created_at, expires_at, path, login, repositories, level, ttl_seconds` (as
-  requested) and once approved `grant` `{id, until, repositories, level, standing}` (as
-  approved, possibly narrower).
-* `GET /v2/github/grants[?path=P]` → `{grants: [GitHubGrant]}`, the host's live grants (the CLI's
-  reuse lookup); `GET /v2/github/grants/{id}`; `POST /v2/github/grants/{id}/end`.
-* **The proxy: `ANY /gh/{host}/{path}`**, `host` one of `github.com`, `api.github.com`,
-  `uploads.github.com`. Request header `X-Aqmas-Grant: <id>[,<id>...]` (at most 8); aqmasd uses
-  the first grant that is the caller's, kind `github`, live, requested from this connection's
-  address, and whose repositories and level allow the call (GITHUB.md §3.2-3.4). Forwarded
-  request headers: `Accept, Accept-Encoding, Content-Type, Content-Encoding, Content-Length,
-  Git-Protocol, User-Agent, X-GitHub-Api-Version, If-None-Match, If-Modified-Since, Range`; all
-  others dropped, `Authorization` set by aqmasd. Response: GitHub's status, body and headers
-  without `Set-Cookie`, plus `X-Aqmas-Grant-Used`; 3xx returned, never followed. aqmasd's
-  refusals have GitHub's error shape `{"message":"aqmas <code>: <text>","documentation_url":""}`
-  with `X-Aqmas-Error: <code>`: `no_grant` (403; `X-Aqmas-Needs: --repo R --access L` when a
-  grant would allow it), `refused` (403, never through aqmas), `bad_path`/`bad_request` (400),
-  405, 413, `locked` (423, the item's bucket is closed), `rate_limited` (429, `Retry-After`),
-  `upstream` (502). Bodies: 8 MiB, streamed up to 2 GiB for `git-receive-pack`,
-  `git-upload-pack` and release asset uploads.
+  default_seconds, soft_cap_seconds, login, user_id, workflow_token, bounds}`; `bounds` is
+  `{repositories, levels, caps, wildcards, max_repositories, default_ttl_seconds,
+  max_ttl_seconds, standing_cap_seconds}`. Without `path`: the one `github` item of the
+  organisations admitting the host (`not_found` for none or several). No approval, not audited.
+* `POST /v2/github/requests` **GHRequestIn** `{binding, reason, repositories, level, caps,
+  ttl_seconds}` → **GHRequest** (200). A stale `binding` is 409 "revision changed"; `reason`
+  1-500 bytes, one line; `ttl_seconds` 0 = the bounds' default, else 60 to the bounds' maximum
+  (3600 with a high-risk capability). Outside the bounds: 403 `forbidden`, `message` naming the
+  rule, no card. 429 for 5 pending (all kinds) or 30 GitHub requests an hour. A matching "don't
+  ask again" rule answers `pending`; the first poll finds it `approved`.
+* `GET /v2/github/requests/{id}[?wait=25s]` (long-poll while pending), `POST
+  /v2/github/requests/{id}/cancel`.
+* **GHRequest** `{id, ref, status, approve_url, created_at, expires_at, path, login,
+  repositories, level, caps, ttl_seconds, grant?}` (as requested); `status` is `pending`,
+  `approved`, `denied`, `expired`, `cancelled` or `revoked`; `grant` `{id, until, repositories,
+  level, caps, standing}` (as approved, possibly narrower; `standing` true when a rule approved
+  it). An approved request whose grant has run out reads `expired`.
+* `GET /v2/github/grants[?path=P]` → `{grants: [GHRequest]}`: the host's live grants (the CLI's
+  reuse lookup). `POST /v2/github/grants/{id}/end` (`id` the grant ID) ends one early.
+* **Proxy** `ANY /gh/{host}/{path}`, `host` ∈ `github.com`, `api.github.com`,
+  `uploads.github.com`; header `X-Aqmas-Grant: <grant id>[,<id>...]` (at most 8). The first grant
+  that is the caller's, live, requested from this connection's address and allows what the call
+  needs (GITHUB.md §3.2-3.3) is used. Forwarded request headers: `Accept, Accept-Encoding,
+  Content-Type, Content-Encoding, Content-Length, Git-Protocol, User-Agent,
+  X-GitHub-Api-Version, If-None-Match, If-Modified-Since, Range`; `Authorization` is aqmasd's.
+  Response: GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used` and
+  `X-Aqmas-Warning` (repeated). aqmasd's own refusals: body `{"message":"aqmas <code>:
+  <text>","documentation_url":""}`, header `X-Aqmas-Error: <code>`: `no_grant` (403, with
+  `X-Aqmas-Needs: <aqmas gh flags>` when a grant would allow it), `refused` (403, the call cannot
+  be attributed), `bad_path` / `bad_request` (400), 405, 413, `locked` (423), `rate_limited`
+  (429, `Retry-After`), `upstream` (502).
 
 ## Web API (owner session)
 
-* Creating and replacing an item use the Vault attempt (`POST /api/ui/seal/vault/attempt`) and a
-  check route: `POST /api/ui/github/check` `{set_id, attempt_id, enc, ciphertext}`, the Vault
-  transport packet (purpose `github-pat`) of `{"main": TOKEN, "workflow": TOKEN or ""}` →
-  **facts** `{login, user_id, main: {scopes, expires_at, digest}, workflow: {scopes,
-  expires_at, digest} | null, warnings}` from `GET /user` with each token. 400 when a token is
-  refused by GitHub or the two belong to different users. The packet stays with the attempt (in
-  memory, five minutes) for the commit tap.
-* `GET /api/ui/seal/vault/state`: a set of kind `github` carries, besides the target fields,
-  `login, user_id, main, workflow, bounds, created_at, checked_at`; `requests` gains pending
-  GitHub requests and live grants (`{id, ref, kind: "github", path, host, address,
-  repositories, level, ttl_seconds, until?, calls?, writes?}`), `standing` GitHub rules.
+* `POST /api/ui/github/check` `{set_id, attempt_id, enc, ciphertext}`: the Vault transport packet
+  (from `POST /api/ui/seal/vault/attempt`, purpose `github-pat`, AAD with `set_id`) of
+  `{"main": TOKEN, "workflow": TOKEN or ""}` → **GHCheck** `{login, user_id, main, workflow,
+  warnings}`; a token record is `{digest, expires_at, scopes}` (`expires_at` RFC 3339 or `""`;
+  `scopes` sorted; the absent workflow token is `{"digest":"","expires_at":"","scopes":[]}`).
+  The broker calls `GET /user` with each token. 400 when GitHub refuses a token or the two belong
+  to different users. The packet stays bound to the attempt (memory, five minutes) for the
+  `github-create` or `github-replace` tap that names it.
+* `GET /api/ui/seal/vault/state`: a set of kind `github` adds `login, user_id, main, workflow,
+  bounds, checked_at`; the state adds `github: [GHOwnerRequest]`, the pending requests, live
+  grants and live rules `{id, ref, kind:"github", status, path, set_id, host, address, reason,
+  created_at, expires_at, repositories, level, caps, ttl_seconds, high_risk, soft_cap_seconds,
+  standing_cap_seconds, grant_repositories?, grant_level?, grant_caps?, grant_ttl_seconds?,
+  until?, standing_until?, calls, writes, rule?, main_has_workflow_scope}`, and
+  `capabilities: [{name, title, high_risk}]`.
 
 ## Vault actions (v3 review canonical, object `vault`)
 
@@ -1810,67 +1814,61 @@ Through `/api/ui/seal/vault/challenge` and `/finish`; never under a window or in
 
 | `action`, `id` | Choice fields | Signed metadata besides the target fields | Opens |
 |---|---|---|---|
-| `github-create`, new set ID | `service_id, set_slug, set_title, attempt_id, bounds` | `attempt_id, recipient, login, user_id, main, workflow` (the facts' records; `workflow` `null` without one), `bounds, result_revision` (1) | nothing |
+| `github-create`, new set ID | `service_id, set_slug, set_title, attempt_id, bounds` | `attempt_id, recipient, login, user_id, main, workflow, bounds, result_revision` (0) | nothing |
 | `github-replace`, set ID | `attempt_id` | `attempt_id, recipient, login, user_id, old_main_digest, old_workflow_digest, main, workflow, result_revision` (revision + 1) | nothing |
 | `github-bounds`, set ID | `bounds` | `login, old_bounds, bounds, result_revision` (revision + 1) | nothing |
-| `github-approve`, `github-deny`, request ID | approve: `repositories, level, ttl_seconds, standing_seconds` | the request record | approve: the item's, `grant` hold (+ standing hold) |
-| `github-revoke`, grant ID; `github-standing-revoke`, rule ID | none | the request record as approved | nothing |
+| `github-approve`, request ID | `repositories, level, caps, ttl_seconds, standing_seconds` | the request record | the item's: `gh:<id>` until the grant ends, `ghstanding:<id>` with a rule, and the item's live rules re-armed |
+| `github-deny`, request ID | none | the request record (approved fields empty) | nothing |
+| `github-revoke`, request ID of a live grant | none | the request record as approved | nothing |
+| `github-standing-revoke`, request ID of a live rule | none | the request record as approved, plus `standing_until` | nothing |
 
-A token record in metadata is `{digest, expires_at, scopes}` (`scopes` sorted; `expires_at`
-RFC 3339 or `""` for a token without expiry). `bounds` has exactly the keys
-`default_ttl_seconds, levels, max_repositories, max_ttl_seconds, repositories,
-standing_cap_seconds, wildcards`, with the ranges of GITHUB.md §2.6; `levels` sorted in level
-order; `workflows` only when a workflow token is held.
+`bounds` has exactly the keys of GHBinding's `bounds`; validation as `ghaccess.Bounds.Validate`
+(`workflows` only when the main token has the `workflow` scope or a workflow token is held). A
+create's `kind` is `github`, `revision` 0.
 
-**Request record** (metadata of `github-approve` and `github-deny`): the target fields and
-`request_id, host, enrollment, address, class, admission_generation, policy_revision,
-service_revision, login, user_id, requested_repositories, repositories, requested_level, level,
-high_risk, requested_ttl_seconds, ttl_seconds, soft_cap_seconds, beyond_soft_cap,
-standing_seconds`. `repositories` ⊆ `requested_repositories`, non-empty; `level` ≤
-`requested_level`; `high_risk` is true for `actions` and `workflows`; `ttl_seconds` ≤ the
-requested and ≤ the bounds' (≤ 3600 when high risk); `standing_seconds` 0, or 60 to the item's
-`standing_cap_seconds` and 0 when `high_risk`. Deny signs empty `repositories`, `level` `""`,
-zero `ttl_seconds` and `standing_seconds`. The reason is not signed.
+**Request record**: the target fields and `request_id, host, enrollment, address, class,
+admission_generation, policy_revision, service_revision, login, requested_repositories,
+repositories, requested_level, level, requested_caps, caps, high_risk, requested_ttl_seconds,
+ttl_seconds, soft_cap_seconds, beyond_soft_cap, standing_seconds`. Approve: `repositories` ⊆
+requested, `level` not above, `caps` ⊆ requested, at least one repository or capability left;
+`high_risk` is whether an approved capability is high risk; `ttl_seconds` 60 to the requested
+(at most 3600 when high risk); `standing_seconds` 0, or 60 to the item's `standing_cap_seconds`
+in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level` `""`, `caps`
+`[]`, `high_risk` false, `ttl_seconds` 0, `standing_seconds` 0, `beyond_soft_cap` false. Revoke
+and standing revoke sign the approved values. The reason is never signed.
 
-Example (`github-approve`; the owner kept one of two repositories and lowered nothing; IDs
-shortened with `…`):
+Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):
 
 ```json
 {"action":"github-approve","epoch":"AgIC…","id":"01JF…","installation":"AQEB…","issued_at":"2026-11-30T12:00:00Z","metadata":"…","nonce":"…","object":"vault","v":3}
 ```
 
 ```json
-{"address":"192.0.2.31","admission_generation":2,"beyond_soft_cap":false,"class":"agent","enrollment":"01JC…","high_risk":false,"host":"build-1","kind":"github","level":"write","login":"octo-owner","org_id":"5b0e…","org_slug":"personal","org_title":"Personal","policy_revision":4,"repositories":["acme-dev/web"],"request_id":"01JF…","requested_level":"write","requested_repositories":["acme-dev/docs","acme-dev/web"],"requested_ttl_seconds":3600,"revision":3,"service_id":"8d2a…","service_revision":1,"service_slug":"github","service_title":"GitHub","set_id":"c41e…","set_slug":"owner","set_title":"GitHub (owner)","soft_cap_seconds":86400,"standing_seconds":0,"ttl_seconds":3600,"user_id":583231}
+{"address":"192.0.2.31","admission_generation":2,"beyond_soft_cap":false,"caps":[],"class":"agent","enrollment":"01JC…","high_risk":false,"host":"build-1","kind":"github","level":"write","login":"octo-owner","org_id":"5b0e…","org_slug":"personal","org_title":"Personal","policy_revision":4,"repositories":["acme-dev/web"],"request_id":"01JF…","requested_caps":[],"requested_level":"write","requested_repositories":["acme-dev/docs","acme-dev/web"],"requested_ttl_seconds":3600,"revision":0,"service_id":"8d2a…","service_revision":1,"service_slug":"github","service_title":"GitHub","set_id":"c41e…","set_slug":"owner","set_title":"GitHub (owner)","soft_cap_seconds":86400,"standing_seconds":0,"ttl_seconds":3600}
 ```
-
-At finish the broker rebuilds the record from the stored request and current rows and applies
-only if byte-identical (409 otherwise). Positive and negative vectors (a widened list or level,
-`standing_seconds` with a high-risk level, unsorted or upper-case names, a wildcard the bounds
-forbid, missing or extra keys) go into `test/vectors/github.json` before the actions ship.
 
 ## Audit and notifications
 
-`github_request`, `github_refused` (not pushed), `github_approve`, `github_deny`,
-`github_auto_approve` (a rule; actor `system`), `github_write` (every forwarded write: grant,
-method, host, path template, repository, status; for a push the ref updates), `github_call_refused`
-(a write refused by the proxy), `github_revoke`, `github_standing_revoke`, `github_create`,
-`github_replace`, `github_bounds`. Reads are logged, not audited. Pushes: a new request `aqmas:
-build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]`; each decision `aqmas: approve
-github write acme-dev/web for build-1, 1h [ref ABC123]`; pushes, merges and releases `aqmas:
-build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token expiring within ten days.
+`github_request`, `github_refused` (not pushed), `github_auto_approve` (a rule; actor `system`),
+`vault_github_approve|deny|revoke|standing_revoke|create|replace|bounds` (owner),
+`github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
+repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
+new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
+admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
+approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`.
 
 ## CLI
 
 ```
-aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access read|write|actions|workflows]
+aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...]
          [--why "…"] [--ttl 1h] -- COMMAND...
 aqmas gh [--item PATH] --show      # the item's login and bounds (no approval)
 aqmas gh [--item PATH] --end       # end this host's grants for the item
 ```
 
 `aqmas github` is an alias. Without `--repo`, the `github.com` remotes of the current directory's
-git repository are used and printed. `--why` is required for a new request when stdin is not a
-terminal; reusing a live grant needs none. The child's environment and the local proxy are in
-GITHUB.md §3.1. Exit codes: the command's status; 3 denied or refused by the bounds; 4
-expired; 5 unreachable; 130 cancelled. MCP: `aqmas_with_github` (GITHUB.md §3.6).
+git repository are used and printed (none and no `--cap`: usage error). `--why` is required for a
+new request when stdin is not a terminal. The local proxy and the child's environment:
+GITHUB.md §3.1. Exit codes: the command's status; 3 denied or refused by the bounds; 4 expired;
+5 unreachable; 130 cancelled. MCP: `aqmas_with_github` (GITHUB.md §3.6).
 

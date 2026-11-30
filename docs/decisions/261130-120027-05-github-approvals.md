@@ -1,3 +1,5 @@
+Superseded by 261130-134500-03-github-capabilities.md
+
 # GitHub approvals and limits with the owner's answers
 
 - Date: 2026-11-30
