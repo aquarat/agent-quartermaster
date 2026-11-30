@@ -19,3 +19,9 @@ those decisions in their "owner decisions" sections.
   "follow the bastion's release", signed once; off needs no passkey.
 - `261130-213545-03-fleet-client-reporting.md`: what each CLI reports, and mixed versions.
 - `261130-213545-04-fleet-installer-offer.md`: the Help installer offers automatic upgrades.
+- `261130-221734-01-fleet-root-timer-pins-trust.md`: a root timer trusts only the bastion and
+  CA pin root wrote into it; the user's configuration supplies the client certificate only
+  (supersedes part of `-213545-01`).
+- `261130-221734-02-fleet-review-fixes.md`: the installed version on the report, `disable`
+  without an enrolment, `--config-dir` always, report coalescing, an unreachable bastion is
+  exit 0, 503 while paused, unit details.

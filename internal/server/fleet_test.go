@@ -14,6 +14,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/release"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/vauth"
 )
 
 // fleetDo is an agent request with the CLI's own headers (ua "" leaves Go's default).
@@ -213,8 +214,27 @@ func TestFleetOrderAndCheckin(t *testing.T) {
 	if h.Result != api.FleetFailed || h.ResultTo != "1.2.3" || len(h.ResultError) > api.MaxFleetError || strings.ContainsAny(h.ResultError, "\x1b‮") || !strings.HasPrefix(h.ResultError, "GitHub verification:") || h.ResultAt == nil {
 		t.Fatalf("failed report: %+v", h)
 	}
+	// The same failure again within the hour: recorded once, audited once.
+	e.clock.Advance(10 * time.Minute)
+	mustStatus(t, "report again", fleetDo(t, c, "POST", checkin, "", "", failed, nil), 200)
+	audits := func(action string) int {
+		var n int
+		if err := e.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action=?`, action).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := audits("fleet_upgrade_failed"); n != 1 {
+		t.Fatalf("the same failure audited %d times", n)
+	}
+	e.clock.Advance(time.Hour)
+	mustStatus(t, "report an hour later", fleetDo(t, c, "POST", checkin, "", "", failed, nil), 200)
+	if n := audits("fleet_upgrade_failed"); n != 2 {
+		t.Fatalf("an hour later: audited %d times", n)
+	}
+	// The report of a successful upgrade comes from the old process (an older CLI names its
+	// own version): the host runs what it installed.
 	done := in
-	done.Version = "1.2.3"
 	done.Result = &api.FleetResult{Outcome: api.FleetUpgraded, From: "1.2.2", To: "1.2.3"}
 	mustStatus(t, "report", fleetDo(t, c, "POST", checkin, "", "", done, nil), 200)
 	if h = fleetHost(t, e.fleetView(), "web-1"); h.Behind || h.Result != api.FleetUpgraded || h.ResultError != "" || h.Version != "1.2.3" {
@@ -242,6 +262,10 @@ func TestFleetOrderAndCheckin(t *testing.T) {
 	// Signed in only.
 	e.sess = ""
 	mustStatus(t, "view without a session", e.webDo("GET", "/api/ui/fleet", nil, nil), 401)
+
+	// Outside normal serving the check-in says "later" (503), never "no such feature" (404).
+	e.s.fleetOn = false
+	mustStatus(t, "checkin while paused", fleetDo(t, c, "POST", checkin, "", "", in, nil), 503)
 }
 
 // On a sealed store the order is an owner action like any other (the signing passkey and
@@ -252,6 +276,25 @@ func TestFleetSealed(t *testing.T) {
 	writeRelease(t, v.env, "2.0.0")
 	set := map[string]any{"action": "set", "id": "cli", "params": map[string]string{"mode": "follow", "version": "2.0.0"}}
 	var cr challengeResp
+	// A passkey that is not the owner's is refused.
+	mustStatus(t, "challenge", v.webDo("POST", "/api/ui/fleet/challenge", set, &cr), 200)
+	stranger := vauth.New(testBase)
+	as, err := stranger.AssertOptions(cr.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := v.webDo("POST", "/api/ui/fleet/decide", api.DecideRequest{ChallengeID: cr.ChallengeID, Assertion: as}, nil); st == 200 {
+		t.Fatal("decided with a passkey that is not the owner's")
+	}
+	// A challenge issued to another session is refused.
+	mustStatus(t, "challenge", v.webDo("POST", "/api/ui/fleet/challenge", set, &cr), 200)
+	v.login()
+	if st := v.decide("/api/ui/fleet", "decide", cr, nil); st == 200 {
+		t.Fatal("decided a challenge of another session")
+	}
+	if fv := v.fleetView(); fv.Mode != api.FleetOff {
+		t.Fatalf("the order changed: %+v", fv)
+	}
 	mustStatus(t, "challenge", v.webDo("POST", "/api/ui/fleet/challenge", set, &cr), 200)
 	var fv api.FleetView
 	mustStatus(t, "decide", v.decide("/api/ui/fleet", "decide", cr, &fv), 200)

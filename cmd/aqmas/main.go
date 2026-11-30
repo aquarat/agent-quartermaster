@@ -133,7 +133,8 @@ Usage:
       fleet upgrades and, if so, upgrades this aqmas to the bastion's verified release
       exactly as "aqmas upgrade" does (GitHub cross-check, never a downgrade).
       --print shows the timer's files and changes nothing. A system-wide install:
-      sudo aqmas autoupgrade enable (the timer runs as root with your enrolment).
+      sudo aqmas autoupgrade enable (the timer runs as root with your enrolment's
+      certificate and trusts only the bastion and CA pin it was enabled with).
       status shows the install, the timer and the owner's order; run checks once now.
 
 Exit codes: 0 ok (or ssh's own), 1 error, 2 usage, 3 denied, 4 expired,
@@ -364,7 +365,7 @@ func run(args []string) int {
 		}
 		// A system-wide install is upgraded with `sudo aqmas upgrade`: it runs as the user
 		// who called sudo, with that user's enrolment, until the executable is replaced.
-		if err := asInvoker(env, os.Getenv, false, true); err != nil {
+		if err := asInvoker(env, true); err != nil {
 			return fail(err)
 		}
 		return fail(env.Upgrade(ctx, f.bool["check"], f.bool["yes"], f.bool["allow-single-source"], f.str["expect-sha256"], term.IsTerminal(int(os.Stderr.Fd()))))

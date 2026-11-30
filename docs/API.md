@@ -2548,9 +2548,13 @@ cleared when the version changed. Informational only: nothing is decided by them
   this platform's build and its verified digest (`sha256` is empty when the record has none
   for it, for example `aqmas-darwin-amd64` in a record without `SHA256SUMS.extra`); without a
   record `note` says so and `version` is absent. 400 for a malformed version, client field or
-  result. An audit row `fleet_upgrade_upgraded` / `fleet_upgrade_failed` (actor
-  `host:<name>`) records each reported attempt. A bastion before 0.13.0 answers 404: the CLI
-  then does nothing.
+  result. With `outcome:"upgraded"` the host is recorded as running `to` (the report comes
+  from the process that replaced itself). A result is recorded, audited
+  (`fleet_upgrade_upgraded` / `fleet_upgrade_failed`, actor `host:<name>`) and announced to
+  open pages when it differs from the host's last one or that one is an hour old; the same
+  outcome again within the hour only counts as a check-in. 503 `unavailable` while the broker
+  is not serving normally (maintenance, migration): the CLI retries later. A bastion before
+  0.13.0 answers 404: the CLI then does nothing.
 
 ## Web API (owner session)
 
@@ -2598,11 +2602,20 @@ upgrade --yes --expect-sha256 <sha256>` internally (the bastion's verified recor
 `SHA256SUMS` checked by the host itself, the install directory checks, never a downgrade, never
 `--allow-single-source`), then checks in again with the `result`. A failed attempt for one
 release waits 5 minutes, then twice as long each time up to 6 hours (state in
-`~/.config/aqmas/autoupgrade-state`). The system timer runs `aqmas autoupgrade run --uid N --gid
-G [--config-dir DIR]` as root: those flags name the user whose enrolment it uses, as `sudo`
-did when it was enabled, and are refused unless the process is root. A user timer whose
-enrolment is not in `~/.config/aqmas` runs `aqmas autoupgrade run --config-dir DIR`. Exit status: 0 nothing to
-do or upgraded, 1 the attempt or the check-in failed, 2 usage.
+`~/.config/aqmas/autoupgrade-state`). Every timer names its enrolment directory
+(`--config-dir DIR`). The system timer of a user's enrolment runs `aqmas autoupgrade run --uid
+N --gid G --config-dir DIR --server URL --ca-pin sha256:HEX` as root, all five written by root
+at `sudo aqmas autoupgrade enable` (decision `261130-221734-01`): the user whose enrolment it
+uses (the directory must still be theirs; root's own enrolment is never used instead), and the
+bastion and CA pin it trusts. From the user's configuration it takes only the client
+certificate and key; when that configuration's `server`, CA pin or `[github]` no longer match,
+it installs nothing and reports the mismatch to the pinned bastion. GitHub is always the
+public API for it. The flags are refused unless all are given and the process is root.
+
+Exit status: 0 nothing to do, upgraded, or the bastion unreachable or paused (connection, TLS,
+HTTP 502-504; logged once until it answers again, kept in the state file and shown by
+`status`); 1 the attempt failed, the check-in was refused, or the enrolment is unusable or no
+longer matches the pin; 2 usage.
 
 ## Mixed versions
 

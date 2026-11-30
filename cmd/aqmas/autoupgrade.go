@@ -11,32 +11,34 @@ import (
 
 // asInvoker makes a root run of a command use the enrolment of the user who ran sudo, as
 // `sudo aqmas upgrade` does (internal/client/sudo.go): everything runs as that user until
-// env.Elevate takes root back. Outside sudo it changes nothing. strict refuses root's own
-// enrolment as a fallback (a system timer is bound to one user). announce prints which
+// env.Elevate takes root back. Outside sudo it changes nothing. announce prints which
 // enrolment is used.
-func asInvoker(env *client.Env, getenv func(string) string, strict, announce bool) error {
-	inv, rootOwn, err := client.SudoInvoker(getenv, os.Geteuid())
+func asInvoker(env *client.Env, announce bool) error {
+	inv, rootOwn, err := client.SudoInvoker(os.Getenv, os.Geteuid())
 	if err != nil {
 		return err
 	}
 	if rootOwn {
-		if strict {
-			return fmt.Errorf("the enrolment of uid %s is gone (no %s); remove this timer with `sudo aqmas autoupgrade disable`, or enrol that user again", getenv("SUDO_UID"), "~/.config/aqmas")
-		}
 		// The user who ran sudo is not enrolled: root's own enrolment, found from root's
 		// account and not from a HOME that sudo may have kept.
 		env.Paths = client.RootPaths()
 	}
 	if inv != nil {
-		env.Paths = inv.Paths()
-		if env.Elevate, err = inv.Drop(); err != nil {
-			return err
-		}
-		env.User = inv.Name
-		env.Invoker = inv
-		if announce {
-			fmt.Fprintf(os.Stderr, "aqmas: started with sudo: using the enrolment of %s in %s; only replacing the executable runs as root\n", inv.Name, inv.ConfigDir)
-		}
+		return dropTo(env, inv, announce)
+	}
+	return nil
+}
+
+func dropTo(env *client.Env, inv *client.Invoker, announce bool) error {
+	var err error
+	env.Paths = inv.Paths()
+	if env.Elevate, err = inv.Drop(); err != nil {
+		return err
+	}
+	env.User = inv.Name
+	env.Invoker = inv
+	if announce {
+		fmt.Fprintf(os.Stderr, "aqmas: started with sudo: using the enrolment of %s in %s; only replacing the executable runs as root\n", inv.Name, inv.ConfigDir)
 	}
 	return nil
 }
@@ -49,68 +51,80 @@ func runAutoUpgrade(ctx context.Context, env *client.Env, rest []string) int {
 		return fail(usage)
 	}
 	sub := rest[0]
-	f, err := parseFlags(rest[1:], map[string]bool{"print": false, "verbose": false, "uid": true, "gid": true, "config-dir": true})
+	f, err := parseFlags(rest[1:], map[string]bool{"print": false, "verbose": false, "uid": true, "gid": true, "config-dir": true, "server": true, "ca-pin": true})
 	if err != nil {
 		return fail(err)
 	}
 	if len(f.pos) > 0 || f.cmd != nil {
 		return fail(usage)
 	}
-	_, uidGiven := f.str["uid"]
-	_, gidGiven := f.str["gid"]
-	_, dirGiven := f.str["config-dir"]
-	if f.bool["print"] && sub != "enable" || f.bool["verbose"] && sub != "run" || (uidGiven || gidGiven || dirGiven) && sub != "run" {
+	given := func(k string) bool { _, ok := f.str[k]; return ok }
+	timer := given("uid") || given("gid") || given("server") || given("ca-pin")
+	if f.bool["print"] && sub != "enable" || f.bool["verbose"] && sub != "run" || (timer || given("config-dir")) && sub != "run" {
 		return fail(usage)
 	}
-	getenv := os.Getenv
-	strict := false
-	if dirGiven && !uidGiven && !gidGiven {
-		// A user timer's enrolment outside ~/.config/aqmas.
-		if f.str["config-dir"] == "" {
-			return fail(usage)
-		}
-		env.Paths.ConfigDir = f.str["config-dir"]
-	} else if uidGiven || gidGiven || dirGiven {
-		// The system timer's own words: the user whose enrolment it uses, as sudo named
-		// them when the timer was enabled. Only root runs it.
-		uid, e1 := strconv.Atoi(f.str["uid"])
-		gid, e2 := strconv.Atoi(f.str["gid"])
-		if e1 != nil || e2 != nil || uid <= 0 || gid < 0 || !uidGiven || !gidGiven {
-			return fail(&client.UsageError{Msg: "--uid and --gid are the system timer's: both, as numbers"})
-		}
-		if os.Geteuid() != 0 {
-			return fail(&client.UsageError{Msg: "--uid and --gid are for the system timer, which runs as root"})
-		}
-		getenv = func(k string) string {
-			switch k {
-			case "SUDO_UID":
-				return strconv.Itoa(uid)
-			case "SUDO_GID":
-				return strconv.Itoa(gid)
-			case "AQMAS_CONFIG_DIR":
-				return f.str["config-dir"]
-			case "SUDO_USER", "AQMAS_CACHE_DIR", "HOME":
-				return ""
-			}
-			return os.Getenv(k)
-		}
-		strict = true
-	}
 	switch sub {
-	case "enable", "disable", "status", "run":
+	case "enable", "status":
+		if err := asInvoker(env, !f.bool["print"]); err != nil {
+			return fail(err)
+		}
+	case "disable":
+		// Removing a timer needs no enrolment: nobody's is resolved.
+		return fail(env.AutoUpgradeDisable(ctx))
+	case "run":
+		if err := runIdentity(env, f); err != nil {
+			return fail(err)
+		}
+		return fail(env.AutoUpgradeRun(ctx, f.bool["verbose"]))
 	default:
 		return fail(usage)
 	}
-	if err := asInvoker(env, getenv, strict, sub != "run" && !f.bool["print"]); err != nil {
-		return fail(err)
-	}
-	switch sub {
-	case "enable":
+	if sub == "enable" {
 		return fail(env.AutoUpgradeEnable(ctx, f.bool["print"]))
-	case "disable":
-		return fail(env.AutoUpgradeDisable(ctx))
-	case "status":
-		return fail(env.AutoUpgradeStatus(ctx))
 	}
-	return fail(env.AutoUpgradeRun(ctx, f.bool["verbose"]))
+	return fail(env.AutoUpgradeStatus(ctx))
+}
+
+// runIdentity sets up whose enrolment `autoupgrade run` uses.
+//
+//   - The system timer of a user's enrolment: --uid, --gid, --config-dir, --server and
+//     --ca-pin, all written by root at enable time. Root only; the user named and nothing from
+//     the environment; trust only in the pinned bastion (client.TimerPin).
+//   - A timer with only --config-dir: that enrolment directory (a user timer, or root's own).
+//   - Neither: as `sudo aqmas upgrade` (by hand).
+func runIdentity(env *client.Env, f *flags) error {
+	given := func(k string) bool { _, ok := f.str[k]; return ok }
+	switch {
+	case given("uid") || given("gid") || given("server") || given("ca-pin"):
+		for _, k := range []string{"uid", "gid", "config-dir", "server", "ca-pin"} {
+			if !given(k) {
+				return &client.UsageError{Msg: "the system timer runs with --uid, --gid, --config-dir, --server and --ca-pin, all of them (re-run sudo aqmas autoupgrade enable)"}
+			}
+		}
+		uid, e1 := strconv.Atoi(f.str["uid"])
+		gid, e2 := strconv.Atoi(f.str["gid"])
+		if e1 != nil || e2 != nil {
+			return &client.UsageError{Msg: "--uid and --gid are numbers"}
+		}
+		if os.Geteuid() != 0 {
+			return &client.UsageError{Msg: "--uid and --gid are for the system timer, which runs as root"}
+		}
+		pin, err := client.ParseTimerPin(f.str["server"], f.str["ca-pin"])
+		if err != nil {
+			return &client.UsageError{Msg: err.Error()}
+		}
+		inv, err := client.TimerInvoker(uid, gid, f.str["config-dir"], os.Geteuid())
+		if err != nil {
+			return err
+		}
+		env.Pinned = pin
+		return dropTo(env, inv, false)
+	case given("config-dir"):
+		if f.str["config-dir"] == "" {
+			return &client.UsageError{Msg: "--config-dir is empty"}
+		}
+		env.Paths.ConfigDir = f.str["config-dir"]
+		return nil
+	}
+	return asInvoker(env, false)
 }

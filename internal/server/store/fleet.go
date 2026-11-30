@@ -55,6 +55,17 @@ func (q *Q) FleetCheckin(ctx context.Context, hostID int64, in api.FleetCheckin,
 	return nil
 }
 
+// FleetLastResult is the last reported upgrade attempt of a host (zero values for none).
+func (q *Q) FleetLastResult(ctx context.Context, hostID int64) (api.FleetResult, *time.Time, error) {
+	var r api.FleetResult
+	var at sql.NullInt64
+	err := q.q.QueryRowContext(ctx, `SELECT result,result_from,result_to,result_error,result_at FROM fleet_clients WHERE host_id=?`, hostID).Scan(&r.Outcome, &r.From, &r.To, &r.Error, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, nil, nil
+	}
+	return r, fromNullMS(at), err
+}
+
 // FleetOrder is the owner's standing order.
 type FleetOrder struct {
 	Mode      string // api.FleetOff or api.FleetFollow

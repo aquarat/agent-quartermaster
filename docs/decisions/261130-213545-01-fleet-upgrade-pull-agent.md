@@ -1,5 +1,7 @@
 # Fleet CLI upgrades: an opt-in timer on each host pulls; the bastion never pushes
 
+Superseded in part by `261130-221734-01-fleet-root-timer-pins-trust.md` (what a root timer trusts) and amended by `261130-221734-02-fleet-review-fixes.md`.
+
 - Date: 2026-11-30
 - Decided by: a contributor (AI agent), following the lead's recommended design for the
   owner's request "aqmas should offer an automated upgrade option in the UI to upgrade all

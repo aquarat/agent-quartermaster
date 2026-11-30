@@ -61,6 +61,8 @@ export function newer(a: string, b: string): boolean {
 export function hostState(v: FleetView, host: FleetHost): { label: string; tone: "ok" | "behind" | "unknown" | "failed" } {
   if (!host.version) return { label: "not reported yet", tone: "unknown" };
   if (host.result === "failed" && host.result_to && newer(host.result_to, host.version)) return { label: `upgrade to ${host.result_to} failed`, tone: "failed" };
+  // A root timer that refused because its enrolment no longer matches what it was enabled with.
+  if (host.result === "failed" && !host.result_to) return { label: "automatic upgrade refused", tone: "failed" };
   if (v.target && newer(v.target, host.version)) return { label: `behind (${v.target} available)`, tone: "behind" };
   if (v.target && host.version === v.target) return { label: "current", tone: "ok" };
   if (v.target && newer(host.version, v.target)) return { label: "newer than the bastion's", tone: "ok" };
@@ -365,7 +367,7 @@ export class FleetPanel {
       const st = hostState(v, x);
       const last = x.result
         ? [
-            x.result === "upgraded" ? `upgraded ${vt(x.result_from)} → ${vt(x.result_to)}` : `failed ${vt(x.result_from)} → ${vt(x.result_to)}`,
+            x.result === "upgraded" ? `upgraded ${vt(x.result_from)} → ${vt(x.result_to)}` : x.result_to ? `failed ${vt(x.result_from)} → ${vt(x.result_to)}` : "refused",
             x.result_at ? ` (${ago(x.result_at, now)})` : "",
             x.result_error ? h("div", { class: "fleet-error" }, vt(x.result_error)) : null,
           ]

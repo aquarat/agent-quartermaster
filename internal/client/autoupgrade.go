@@ -54,18 +54,16 @@ type autoDirs struct {
 	logs   string // macOS: the user's ~/Library/Logs
 }
 
-func defaultAutoDirs(getenv func(string) string) (autoDirs, error) {
+func defaultAutoDirs() (autoDirs, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return autoDirs{}, err
 	}
 	switch runtime.GOOS {
 	case "linux":
-		cfg := getenv("XDG_CONFIG_HOME")
-		if cfg == "" || !filepath.IsAbs(cfg) {
-			cfg = filepath.Join(home, ".config")
-		}
-		return autoDirs{goos: "linux", user: filepath.Join(cfg, "systemd", "user"), system: "/etc/systemd/system"}, nil
+		// Always ~/.config/systemd/user: the user manager does not see an XDG_CONFIG_HOME
+		// set only in a shell, and reads this directory by default.
+		return autoDirs{goos: "linux", user: filepath.Join(home, ".config", "systemd", "user"), system: "/etc/systemd/system"}, nil
 	case "darwin":
 		return autoDirs{goos: "darwin", user: filepath.Join(home, "Library", "LaunchAgents"), system: "/Library/LaunchDaemons", logs: filepath.Join(home, "Library", "Logs")}, nil
 	}
@@ -76,11 +74,7 @@ func (e *Env) dirs() (autoDirs, error) {
 	if e.autoDirs != nil {
 		return *e.autoDirs, nil
 	}
-	getenv := e.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	return defaultAutoDirs(getenv)
+	return defaultAutoDirs()
 }
 
 // files are the timer's files in dir, by kind.
@@ -193,8 +187,9 @@ func (e *Env) command(name string, args ...string) (string, error) {
 
 // ---- the timer's files ----
 
-// unitSafe is what this code writes into a systemd unit line unquoted.
-var unitSafe = regexp.MustCompile(`^[A-Za-z0-9/._@+-]+$`)
+// unitSafe is what this code writes into a systemd unit line unquoted (no %, $, quotes,
+// backslashes or spaces, which systemd would interpret).
+var unitSafe = regexp.MustCompile(`^[A-Za-z0-9/._@+:\[\]-]+$`)
 
 const docsURL = "https://github.com/aquarat/agent-quartermaster/blob/main/docs/UPDATES.md"
 
@@ -204,13 +199,17 @@ const docsURL = "https://github.com/aquarat/agent-quartermaster/blob/main/docs/U
 func systemdUnits(exe string, args []string, system bool) (service, timer string, err error) {
 	for _, w := range append([]string{exe}, args...) {
 		if !unitSafe.MatchString(w) {
-			return "", "", fmt.Errorf("%q cannot be written into a systemd unit safely (only letters, digits and / . _ @ + - are); install aqmas in a plainer path", w)
+			return "", "", fmt.Errorf("%q cannot be written into a systemd unit safely (only letters, digits and / . _ @ + : [ ] - are); use a plainer path", w)
 		}
 	}
 	var b strings.Builder
 	b.WriteString("# Written by `aqmas autoupgrade enable`; removed by `aqmas autoupgrade disable`.\n")
 	b.WriteString("[Unit]\nDescription=aqmas: upgrade this CLI when the owner has ordered fleet upgrades\nDocumentation=" + docsURL + "\n")
-	b.WriteString("Wants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=oneshot\n")
+	if system {
+		// The user manager has no network-online.target.
+		b.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
+	}
+	b.WriteString("\n[Service]\nType=oneshot\n")
 	b.WriteString("ExecStart=" + strings.Join(append([]string{exe}, args...), " ") + "\n")
 	if system {
 		b.WriteString("Environment=HOME=/root\nPrivateTmp=yes\n")
@@ -218,7 +217,9 @@ func systemdUnits(exe string, args []string, system bool) (service, timer string
 	b.WriteString("NoNewPrivileges=yes\nTimeoutStartSec=15min\n")
 	timer = "# Written by `aqmas autoupgrade enable`; removed by `aqmas autoupgrade disable`.\n" +
 		"[Unit]\nDescription=aqmas: check every 5 minutes whether the owner has ordered fleet upgrades\nDocumentation=" + docsURL + "\n\n" +
-		"[Timer]\nOnActiveSec=1min\nOnUnitActiveSec=5min\nRandomizedDelaySec=1min\n\n[Install]\nWantedBy=timers.target\n"
+		// Up to 4 minutes of jitter: hosts behind one address do not all ask GitHub (60
+		// anonymous calls an hour) in the same minute after the order is turned on.
+		"[Timer]\nOnActiveSec=1min\nOnUnitActiveSec=5min\nRandomizedDelaySec=4min\n\n[Install]\nWantedBy=timers.target\n"
 	return b.String(), timer, nil
 }
 
@@ -280,23 +281,63 @@ func timerFiles(d autoDirs, exe string, args []string, system bool) ([][2]string
 	return [][2]string{{paths[0], service}, {paths[1], timer}}, nil
 }
 
-// runArgs is what the timer runs. A system timer of a user's enrolment names that user,
-// as `sudo` did when it was enabled.
-func (e *Env) runArgs(system bool) []string {
+// TimerPin is what a root timer of a user's enrolment trusts, fixed by root when it was
+// enabled and written into the root-owned unit: the bastion's agent API address and its CA
+// pin. The user's own configuration (which anything running as that user can rewrite)
+// supplies only the client certificate and key, and a run refuses when it no longer agrees.
+// GitHub is always the public API: a root timer takes no [github] setting.
+type TimerPin struct {
+	Server string
+	Pin    []byte
+}
+
+var serverRE = regexp.MustCompile(`^https://[A-Za-z0-9.\[\]:-]{1,255}/?$`)
+
+// ParseTimerPin checks the --server and --ca-pin of a system timer.
+func ParseTimerPin(server, pin string) (*TimerPin, error) {
+	if !serverRE.MatchString(server) {
+		return nil, fmt.Errorf("--server %q is not an https://HOST[:PORT] address", sanitize(server))
+	}
+	p, err := ParsePin(pin)
+	if err != nil {
+		return nil, err
+	}
+	return &TimerPin{Server: server, Pin: p}, nil
+}
+
+// runArgs is what the timer runs. The enrolment directory is always named (a timer sees no
+// AQMAS_CONFIG_DIR and, for root, no sudo HOME). A system timer of a user's enrolment also
+// names that user, as sudo did when it was enabled, and pins the bastion that enrolment
+// trusts now (cfg, loaded as that user): see TimerPin.
+func (e *Env) runArgs(system bool, cfg *Config) ([]string, error) {
+	dir, err := filepath.Abs(e.Paths.ConfigDir)
+	if err != nil || e.Paths.ConfigDir == "" {
+		return nil, errors.New("cannot tell where this host's enrolment is")
+	}
 	args := []string{"autoupgrade", "run"}
-	if inv := e.Invoker; system && inv != nil {
-		args = append(args, "--uid", strconv.Itoa(inv.UID), "--gid", strconv.Itoa(inv.GID))
-		if inv.Home == "" || inv.ConfigDir != filepath.Join(inv.Home, ".config", "aqmas") {
-			args = append(args, "--config-dir", inv.ConfigDir)
-		}
-	} else if !system && e.Paths.ConfigDir != "" {
-		// A timer does not see the shell's AQMAS_CONFIG_DIR or XDG_CONFIG_HOME: an enrolment
-		// anywhere but ~/.config/aqmas is named.
-		if home, err := os.UserHomeDir(); err != nil || e.Paths.ConfigDir != filepath.Join(home, ".config", "aqmas") {
-			args = append(args, "--config-dir", e.Paths.ConfigDir)
+	inv := e.Invoker
+	if inv != nil {
+		if dir, err = filepath.Abs(inv.ConfigDir); err != nil {
+			return nil, err
 		}
 	}
-	return args
+	if !system || inv == nil {
+		return append(args, "--config-dir", dir), nil
+	}
+	if cfg == nil {
+		return nil, errors.New("a system timer pins the bastion of your enrolment, which cannot be read")
+	}
+	if cfg.GitHub != (release.Source{}) {
+		return nil, fmt.Errorf("the enrolment in %s sets [github] (api or token_file); a timer that installs as root checks the public GitHub API only. Remove [github] from its config.toml, or install aqmas in ~/.local/bin instead", dir)
+	}
+	t, err := LoadTrust(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ParseTimerPin(cfg.Server, FormatPin(t.Pin)); err != nil {
+		return nil, err
+	}
+	return append(args, "--uid", strconv.Itoa(inv.UID), "--gid", strconv.Itoa(inv.GID), "--config-dir", dir, "--server", cfg.Server, "--ca-pin", FormatPin(t.Pin)), nil
 }
 
 func (e *Env) asRoot() bool { return e.Elevate != nil || os.Geteuid() == 0 }
@@ -322,9 +363,24 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 	case !system && e.asRoot():
 		return fmt.Errorf("%s is a user install (in a directory its user owns): enable automatic upgrades as that user, without sudo", path)
 	case system && !e.asRoot() && !printOnly:
-		return fmt.Errorf("%s is a system-wide install: run `sudo %s autoupgrade enable`. The timer then runs as root but uses your enrolment, as `sudo aqmas upgrade` does, and only the replacement runs as root", path, path)
+		return fmt.Errorf("%s is a system-wide install: run `sudo %s autoupgrade enable`. The timer then runs as root with your enrolment's client certificate, trusts only the bastion and CA pin it is enabled with, and takes root only for the replacement", path, path)
 	}
-	files, err := timerFiles(d, path, e.runArgs(system), system)
+	// The timer is no use without an enrolment it can read: load it now, as this user. A
+	// system timer pins what it trusts from it (runArgs).
+	cfg, c, err := e.authedClient()
+	if err != nil && !(printOnly && !system) {
+		return fmt.Errorf("automatic upgrades check in with this host's enrolment, which cannot be used: %w", err)
+	}
+	if printOnly && system && e.Invoker == nil && !e.asRoot() {
+		// What `sudo aqmas autoupgrade enable` would write for this user.
+		e.Invoker = &Invoker{UID: os.Getuid(), GID: os.Getgid(), Name: e.userName(), ConfigDir: e.Paths.ConfigDir}
+		defer func() { e.Invoker = nil }()
+	}
+	args, err := e.runArgs(system, cfg)
+	if err != nil {
+		return err
+	}
+	files, err := timerFiles(d, path, args, system)
 	if err != nil {
 		return err
 	}
@@ -332,20 +388,12 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 		for _, f := range files {
 			fmt.Fprintf(e.Stdout, "# %s\n%s\n", f[0], f[1])
 		}
-		if system && e.Invoker == nil && !e.asRoot() {
-			e.logf("run with sudo to see the timer as it will be written: it then names your uid and gid, whose enrolment it uses")
-		}
 		return nil
 	}
 	if d.goos == "linux" && e.Command == nil {
 		if _, err := exec.LookPath("systemctl"); err != nil {
 			return fmt.Errorf("this machine has no systemd (systemctl not found). Run `%s autoupgrade run` every 5 minutes from cron instead, for example: */5 * * * * %s autoupgrade run", path, path)
 		}
-	}
-	// The timer is no use without an enrolment it can read: load it now, as this user.
-	_, c, err := e.authedClient()
-	if err != nil {
-		return fmt.Errorf("automatic upgrades check in with this host's enrolment, which cannot be used: %w", err)
 	}
 	if system && e.Elevate != nil {
 		// Everything so far ran as the user who called sudo. Writing the system timer is root's.
@@ -366,9 +414,9 @@ func (e *Env) AutoUpgradeEnable(ctx context.Context, printOnly bool) error {
 	case system:
 		where = "a systemd system timer (run as root)"
 	}
-	e.logf("automatic upgrades enabled: %s runs `%s` every 5 minutes (%s)", where, strings.Join(append([]string{path}, e.runArgs(system)...), " "), files[0][0])
+	e.logf("automatic upgrades enabled: %s runs `%s` every 5 minutes (%s)", where, strings.Join(append([]string{path}, args...), " "), files[0][0])
 	if system && e.Invoker != nil {
-		e.logf("it uses the enrolment of %s in %s; only the replacement of %s runs as root", e.Invoker.Name, e.Invoker.ConfigDir, path)
+		e.logf("it uses the client certificate of %s's enrolment in %s and trusts only the bastion %s with the CA pin written into the timer; only the replacement of %s runs as root. After re-enrolling with another bastion, run `sudo %s autoupgrade enable` again", e.Invoker.Name, e.Invoker.ConfigDir, cfg.Server, path, path)
 	}
 	if d.goos == "linux" && !system {
 		if out, err := e.command("loginctl", "show-user", strconv.Itoa(os.Geteuid()), "--property=Linger", "--value"); err != nil || strings.TrimSpace(out) != "yes" {
@@ -521,8 +569,14 @@ func (e *Env) AutoUpgradeStatus(ctx context.Context) error {
 			fmt.Fprintf(e.Stdout, "timer: %s\n", sanitize(firstLine(out)))
 		}
 	}
-	if st, ok := e.readAutoState(); ok && st.Failures > 0 {
-		fmt.Fprintf(e.Stdout, "last attempt: upgrading to %s failed %d time(s); next try after %s\n", st.Version, st.Failures, time.Unix(st.Next, 0).Format(time.RFC3339))
+	if st, ok := e.readAutoState(); ok {
+		// A failure for a release this CLI has reached since (by hand, say) is history.
+		if st.Failures > 0 && release.Newer(st.Version, Version) {
+			fmt.Fprintf(e.Stdout, "last attempt: upgrading to %s failed %d time(s); next try after %s\n", st.Version, st.Failures, time.Unix(st.Next, 0).Format(time.RFC3339))
+		}
+		if st.Unreachable != "" {
+			fmt.Fprintf(e.Stdout, "the timer could not reach the bastion since %s: %s\n", time.Unix(st.UnreachableSince, 0).Format(time.RFC3339), sanitize(st.Unreachable))
+		}
 	}
 	_, c, err := e.authedClient()
 	if err != nil {
@@ -531,13 +585,23 @@ func (e *Env) AutoUpgradeStatus(ctx context.Context) error {
 	order, err := e.checkin(ctx, c, path, nil)
 	switch {
 	case plainNotFound(err):
-		fmt.Fprintln(e.Stdout, "the owner's order: unknown (the bastion runs a version before 0.13.0, which has no fleet upgrades)")
+		fmt.Fprintln(e.Stdout, "the owner's order: unknown ("+noFleetRoute+")")
 		return nil
 	case err != nil:
 		return err
 	}
 	fmt.Fprintln(e.Stdout, "the owner's order: "+orderWords(order))
 	return nil
+}
+
+// noFleetRoute explains a 404 from the check-in route.
+const noFleetRoute = "the bastion runs a release before 0.13.0, which has no fleet upgrades"
+
+// unavailable: the bastion cannot be reached or is in maintenance (fleet upgrades paused).
+func unavailable(err error) bool {
+	var ue *UnreachableError
+	var ae *APIError
+	return errors.As(err, &ue) || errors.As(err, &ae) && (ae.HTTPStatus == 502 || ae.HTTPStatus == 503 || ae.HTTPStatus == 504)
 }
 
 func firstLine(s string) string {
@@ -565,7 +629,7 @@ func (e *Env) reportOrder(ctx context.Context, c *APIClient, path string) {
 	order, err := e.checkin(ctx, c, path, nil)
 	switch {
 	case plainNotFound(err):
-		e.logf("the bastion runs a version before 0.13.0, which has no fleet upgrades: the timer does nothing until it is upgraded")
+		e.logf("%s: the timer does nothing until it is upgraded", noFleetRoute)
 	case err != nil:
 		e.logf("could not check in with the bastion now (%v); the timer keeps trying", err)
 	default:
@@ -574,7 +638,12 @@ func (e *Env) reportOrder(ctx context.Context, c *APIClient, path string) {
 }
 
 func (e *Env) checkin(ctx context.Context, c *APIClient, path string, res *api.FleetResult) (*api.FleetOrder, error) {
-	in := api.FleetCheckin{Version: Version, ClientInfo: e.clientInfo(path), Result: res}
+	return e.checkinAs(ctx, c, path, Version, res)
+}
+
+// checkinAs checks in as version: after an upgrade, the release now installed.
+func (e *Env) checkinAs(ctx context.Context, c *APIClient, path, version string, res *api.FleetResult) (*api.FleetOrder, error) {
+	in := api.FleetCheckin{Version: version, ClientInfo: e.clientInfo(path), Result: res}
 	var out api.FleetOrder
 	if err := c.do(ctx, "POST", "/v1/fleet/checkin", in, &out); err != nil {
 		return nil, err
@@ -584,12 +653,15 @@ func (e *Env) checkin(ctx context.Context, c *APIClient, path string, res *api.F
 
 // ---- run ----
 
-// autoState is the local record of failed attempts, so that a release that cannot be
-// installed is not downloaded every five minutes.
+// autoState is the timer's local record: failed attempts, so that a release that cannot be
+// installed is not downloaded every five minutes, and an unreachable bastion, so that it is
+// logged once and not every five minutes (and the unit does not fail each time).
 type autoState struct {
-	Version  string `json:"version"`
-	Failures int    `json:"failures"`
-	Next     int64  `json:"next"`
+	Version          string `json:"version"`
+	Failures         int    `json:"failures"`
+	Next             int64  `json:"next"`
+	Unreachable      string `json:"unreachable,omitempty"`
+	UnreachableSince int64  `json:"unreachable_since,omitempty"`
 }
 
 func (e *Env) autoStatePath() string { return filepath.Join(e.Paths.ConfigDir, "autoupgrade-state") }
@@ -613,6 +685,49 @@ func backoff(failures int) time.Duration {
 	return min(d, autoBackoffMax)
 }
 
+// runClient is the client and GitHub source a run uses. For a system timer of a user's
+// enrolment (e.Pinned) trust comes only from the pin root wrote into the unit: the user's
+// configuration supplies the client certificate and key, and mismatch says how it no longer
+// agrees with the pin (the run then installs nothing and reports why).
+func (e *Env) runClient() (src release.Source, c *APIClient, mismatch string, err error) {
+	p := e.Pinned
+	if p == nil {
+		cfg, c, err := e.authedClient()
+		if err != nil {
+			return src, nil, "", err
+		}
+		return cfg.GitHub, c, "", nil
+	}
+	cfg, err := LoadConfig(e.Paths)
+	if errors.Is(err, ErrNotEnrolled) {
+		return src, nil, "", fmt.Errorf("the enrolment this root timer was enabled with is gone (%s): nothing is installed, and root's own enrolment is not used instead. Remove the timer with `sudo aqmas autoupgrade disable`, or enrol again and run `sudo aqmas autoupgrade enable`", e.Paths.ConfigDir)
+	}
+	if err != nil {
+		return src, nil, "", err
+	}
+	pair, err := e.clientPair(cfg)
+	if err != nil {
+		return src, nil, "", err
+	}
+	if c, err = NewAPIClient(p.Server, &Trust{Pin: p.Pin}, &pair, e.now); err != nil {
+		return src, nil, "", err
+	}
+	var changed []string
+	if cfg.Server != p.Server {
+		changed = append(changed, "server")
+	}
+	if t, err := LoadTrust(cfg); err != nil || !equalBytes(t.Pin, p.Pin) {
+		changed = append(changed, "CA pin")
+	}
+	if cfg.GitHub != (release.Source{}) {
+		changed = append(changed, "[github]")
+	}
+	if len(changed) > 0 {
+		mismatch = fmt.Sprintf("the enrolment's configuration (%s) no longer matches what this root timer was enabled with (%s changed): nothing is installed. If the change is yours, run `sudo aqmas autoupgrade enable` again", e.Paths.ConfigDir, strings.Join(changed, ", "))
+	}
+	return e.timerGitHub, c, mismatch, nil
+}
+
 // AutoUpgradeRun checks in once and, when the owner has ordered fleet upgrades and a newer
 // verified release is the target, upgrades this executable through the verified path.
 // verbose also says when there is nothing to do (the timer runs quietly).
@@ -622,7 +737,7 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 			e.logf(format, args...)
 		}
 	}
-	cfg, c, err := e.authedClient()
+	src, c, mismatch, err := e.runClient()
 	if err != nil {
 		return err
 	}
@@ -640,13 +755,48 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 		say("another run is in progress")
 		return nil
 	}
+	var st autoState
+	if b, err := io.ReadAll(io.LimitReader(f, 4096)); err == nil && len(b) > 0 {
+		_ = json.Unmarshal(b, &st)
+	}
+	saved := st
+	defer func() {
+		if st != saved {
+			if b, merr := json.Marshal(st); merr == nil {
+				_ = f.Truncate(0)
+				_, _ = f.WriteAt(b, 0)
+			}
+		}
+	}()
+	if mismatch != "" {
+		// Told to the pinned bastion only, never to the one the changed configuration names.
+		if _, rerr := e.checkin(ctx, c, path, &api.FleetResult{Outcome: api.FleetFailed, From: Version, Error: reportText(mismatch)}); rerr != nil {
+			e.logf("could not report this to the bastion: %v", rerr)
+		}
+		return errors.New(mismatch)
+	}
 	order, err := e.checkin(ctx, c, path, nil)
 	switch {
 	case plainNotFound(err):
-		say("the bastion runs a version before 0.13.0, which has no fleet upgrades")
+		say("%s", noFleetRoute)
+		return nil
+	case unavailable(err):
+		// Logged once, then quietly retried: an unreachable bastion is not this host's fault.
+		msg := reportText(err.Error())
+		if st.Unreachable == "" {
+			e.logf("cannot reach the bastion (%s); the timer keeps trying every 5 minutes", msg)
+			st.UnreachableSince = e.now().Unix()
+		} else {
+			say("still cannot reach the bastion: %s", msg)
+		}
+		st.Unreachable = msg
 		return nil
 	case err != nil:
 		return err
+	}
+	if st.Unreachable != "" {
+		e.logf("the bastion answers again")
+		st.Unreachable, st.UnreachableSince = "", 0
 	}
 	switch {
 	case order.Mode != api.FleetFollow:
@@ -659,15 +809,13 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 		say("this is a development build (%s): not upgrading it", sanitize(Version))
 		return nil
 	case !release.Newer(order.Version, Version):
+		// Reached the target (by hand, say): earlier failures are history.
+		st.Version, st.Failures, st.Next = "", 0, 0
 		say("up to date: running %s, the fleet target is %s", Version, order.Version)
 		return nil
 	}
-	var st autoState
-	if b, err := io.ReadAll(io.LimitReader(f, 4096)); err == nil && len(b) > 0 {
-		_ = json.Unmarshal(b, &st)
-	}
 	if st.Version != order.Version {
-		st = autoState{Version: order.Version}
+		st.Version, st.Failures, st.Next = order.Version, 0, 0
 	}
 	if now := e.now(); st.Failures > 0 && now.Unix() < st.Next {
 		say("upgrading to %s failed %d time(s); next try after %s", st.Version, st.Failures, time.Unix(st.Next, 0).Format(time.RFC3339))
@@ -679,27 +827,27 @@ func (e *Env) AutoUpgradeRun(ctx context.Context, verbose bool) error {
 		goos, goarch := e.platform()
 		err = fmt.Errorf("the bastion has no verified digest of aqmas-%s-%s for %s", goos, goarch, order.Version)
 	} else {
-		installed, err = e.upgradeRelease(ctx, c, cfg.GitHub, path, Version, false, true, false, order.SHA256, false)
+		// Never --allow-single-source: GitHub unreachable from here is a failed attempt.
+		installed, err = e.upgradeRelease(ctx, c, src, path, Version, false, true, false, order.SHA256, false)
 		if err == nil && installed == "" {
 			err = errors.New("the bastion offers no newer verified release than this one")
 		}
 	}
 	res := &api.FleetResult{Outcome: api.FleetUpgraded, From: Version, To: order.Version}
+	now := Version
 	if err != nil {
 		st.Failures++
 		st.Next = e.now().Add(backoff(st.Failures)).Unix()
 		res.Outcome, res.Error = api.FleetFailed, reportText(err.Error())
 		e.logf("upgrade failed (attempt %d; next try after %s): %v", st.Failures, time.Unix(st.Next, 0).Format(time.RFC3339), err)
 	} else {
-		st = autoState{}
-		res.To = installed
+		st.Version, st.Failures, st.Next = "", 0, 0
+		res.To, now = installed, installed
 		e.logf("upgraded %s from %s to %s", path, Version, installed)
 	}
-	if b, merr := json.Marshal(st); merr == nil {
-		_ = f.Truncate(0)
-		_, _ = f.WriteAt(b, 0)
-	}
-	if _, rerr := e.checkin(ctx, c, path, res); rerr != nil {
+	// The report names the version installed now, so the Hosts page does not show the
+	// host behind until its next run.
+	if _, rerr := e.checkinAs(ctx, c, path, now, res); rerr != nil {
 		e.logf("could not report the outcome to the bastion: %v", rerr)
 	}
 	return err

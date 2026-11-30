@@ -45,9 +45,9 @@ func (s *Server) AgentHandler() http.Handler {
 	s.githubAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))
 	mux.Handle("GET /v1/releases/{version}/{asset}", s.requireHost(s.releaseAsset))
-	if s.fleetOn {
-		mux.Handle("POST /v1/fleet/checkin", s.requireHost(s.fleetCheckin))
-	}
+	// Always routed: outside normal serving (a migration, say) the answer is 503, which a CLI
+	// treats as "try again later", not 404 ("this bastion has no fleet upgrades").
+	mux.Handle("POST /v1/fleet/checkin", s.requireHost(s.fleetCheckin))
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /v1/enroll/{id}", s.handleEnrollStatus)
 	create := s.handleCreateRequest

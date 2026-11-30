@@ -33,6 +33,9 @@ const FleetInterval = 5 * time.Minute
 // fleetSeenEvery throttles recording the client headers of ordinary requests.
 const fleetSeenEvery = time.Minute
 
+// fleetReportEvery is how often the same upgrade outcome of one host is recorded again.
+const fleetReportEvery = time.Hour
+
 type fleetState struct {
 	mu   sync.Mutex
 	seen map[int64]fleetSeen
@@ -117,6 +120,10 @@ func validClientVersion(v string) bool {
 // fleetCheckin is POST /v1/fleet/checkin (agent API, any enrolled host: upgrading the CLI
 // hands out no credential, so no admission is needed).
 func (s *Server) fleetCheckin(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	if !s.fleetOn {
+		s.writeErr(w, r, &apiErr{http.StatusServiceUnavailable, "unavailable", "fleet upgrades are paused while the broker is not serving normally (maintenance or migration); try again later"})
+		return
+	}
 	var in api.FleetCheckin
 	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
@@ -133,13 +140,31 @@ func (s *Server) fleetCheckin(w http.ResponseWriter, r *http.Request, h *store.H
 		}
 		res.Error = cleanReport(res.Error)
 	}
+	// A CLI that has just replaced itself reports from the old process: what it installed is
+	// what the host runs now (a CLI of this release already sends that version).
+	if res := in.Result; res != nil && res.Outcome == api.FleetUpgraded && res.To != "" {
+		in.Version = res.To
+	}
 	ctx := r.Context()
 	now := s.now()
+	recorded := false
 	if err := s.store.Tx(ctx, func(q *store.Q) error {
+		if res := in.Result; res != nil {
+			// The same outcome again (a release that keeps failing) is recorded, audited and
+			// announced at most once an hour per host.
+			last, at, err := q.FleetLastResult(ctx, h.ID)
+			if err != nil {
+				return err
+			}
+			if last == *res && at != nil && now.Sub(*at) < fleetReportEvery && !now.Before(*at) {
+				in.Result = nil
+			}
+		}
 		if err := q.FleetCheckin(ctx, h.ID, in, now); err != nil {
 			return err
 		}
 		if res := in.Result; res != nil {
+			recorded = true
 			detail := fmt.Sprintf("%s %s -> %s", res.Outcome, res.From, res.To)
 			if res.Error != "" {
 				detail += ": " + res.Error
@@ -153,7 +178,7 @@ func (s *Server) fleetCheckin(w http.ResponseWriter, r *http.Request, h *store.H
 	}
 	// The check-in is the newest report: the header throttle starts from it.
 	s.fleetFresh(h.ID, in.Version+"|"+in.ClientInfo.Header(), now)
-	if in.Result != nil {
+	if recorded {
 		s.bcast.notify()
 	}
 	order, err := s.fleetOrderFor(ctx, in.ClientInfo)

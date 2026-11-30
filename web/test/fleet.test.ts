@@ -47,6 +47,8 @@ describe("fleet helpers", () => {
     expect(hostState(v, host({ version: "0.12.0", result: "failed", result_from: "0.12.0", result_to: "0.13.0" })).tone).toBe("failed");
     // A failure that a later upgrade overtook is history, not the state.
     expect(hostState(v, host({ version: "0.13.0", result: "failed", result_to: "0.13.0" })).tone).toBe("ok");
+    // A root timer whose enrolment no longer matches its pin reports a failure without a target.
+    expect(hostState(v, host({ version: "0.12.0", behind: true, result: "failed", result_from: "0.12.0", result_to: "", result_error: "server changed" }))).toEqual({ label: "automatic upgrade refused", tone: "failed" });
     expect(hostState(view([], { target: "" }), host()).label).toBe("no verified target");
     expect(hostState(v, host({ version: "dev" })).label).toBe("development build");
     expect(hostState(v, host({ version: "0.14.0" })).label).toBe("newer than the bastion's");

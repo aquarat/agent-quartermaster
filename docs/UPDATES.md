@@ -331,11 +331,13 @@ part once its owner runs, on that host, with the new CLI:
 | `~/.local/bin/aqmas` (the Help installer's) | `aqmas autoupgrade enable` | Linux: systemd user units `~/.config/systemd/user/aqmas-autoupgrade.{service,timer}`; macOS: launchd agent `~/Library/LaunchAgents/aqmas-autoupgrade.plist` (log `~/Library/Logs/aqmas-autoupgrade.log`) |
 | `/usr/local/bin/aqmas` (root-controlled; needed for `aqmas exec-helper` targets) | `sudo aqmas autoupgrade enable` | Linux: `/etc/systemd/system/aqmas-autoupgrade.{service,timer}`; macOS: launchd daemon `/Library/LaunchDaemons/aqmas-autoupgrade.plist` (log `/Library/Logs/aqmas-autoupgrade.log`) |
 
-`--print` shows the files without installing anything. A timer does not see the shell's
-`AQMAS_CONFIG_DIR`, so an enrolment anywhere but `~/.config/aqmas` is written into it as
-`--config-dir DIR`. The timer runs `aqmas autoupgrade run`
-about every 5 minutes (systemd: 1 minute after enabling, then every 5 minutes plus up to a
-minute of jitter; launchd: at load and every 300 s). A user timer runs only while the user is
+`--print` shows the files without installing anything. A timer sees neither the shell's
+`AQMAS_CONFIG_DIR` nor (for root) the HOME sudo kept, so every timer names its enrolment
+directory (`--config-dir DIR`). User units always go to `~/.config/systemd/user`, which the user
+manager reads whatever a shell sets `XDG_CONFIG_HOME` to. The timer runs `aqmas autoupgrade run`
+about every 5 minutes (systemd: 1 minute after enabling, then every 5 minutes plus up to 4
+minutes of jitter, so hosts behind one address do not call GitHub in the same minute; launchd:
+at load and every 300 s). A user timer runs only while the user is
 logged in unless lingering is on (`loginctl enable-linger USER`; `enable` says so); a launchd
 agent runs while the user is logged in. A machine without systemd gets an error with a cron line
 to use instead (`*/5 * * * * ~/.local/bin/aqmas autoupgrade run`). An install in any other
@@ -355,18 +357,34 @@ unreachable from the host, the attempt fails and is retried. It then checks in a
 outcome, which the Hosts page shows with the error text of a failure. A failed release waits 5
 minutes before the next attempt, then twice as long each time up to 6 hours, so a release that
 cannot be installed is not downloaded every five minutes (and a fleet behind one address does
-not exhaust GitHub's anonymous rate limit). Runs with nothing to do print nothing (`--verbose`
-says why).
+not exhaust GitHub's anonymous rate limit); a run that finds the host at the target (upgraded
+by hand, say) forgets old failures. The outcome report names the version now installed, so the
+Hosts page is current at once. Runs with nothing to do print nothing (`--verbose` says why). An
+unreachable bastion, or one that is in maintenance, is not the host's failure: the run ends
+with exit 0, logs it once and keeps it for `status`, and stays quiet until the bastion answers
+again (so a bastion outage neither marks the unit failed every five minutes nor fills the
+launchd log).
 
-**System-wide installs.** The system timer runs as root but exactly as `sudo aqmas upgrade`
-does: `sudo aqmas autoupgrade enable` writes the uid and gid of the user who ran sudo into the
-unit (`aqmas autoupgrade run --uid N --gid G`, plus `--config-dir` for an enrolment outside
-`~/.config/aqmas`), and each run takes that user's identity (no supplementary groups of root's)
-for everything: reading the enrolment with its ownership checks, talking to the bastion and
-GitHub, keeping its retry state. It takes root back only to replace the executable, which still
-requires a root-controlled install directory. If that user's enrolment is gone, the run fails
-instead of falling back to root's own (remove the timer with `sudo aqmas autoupgrade disable`).
-Enabling a user install under sudo is refused, so root never writes into a user's directories.
+**System-wide installs.** The system timer runs as root and takes the identity of the user who
+enabled it for everything but the final replacement, but it does **not** trust that user's
+configuration the way `sudo aqmas upgrade` does (decision `261130-221734-01`). Anything running
+as that user, an agent for example, can rewrite `~/.config/aqmas/config.toml`; a timer that
+followed its `server`, CA pin or `[github]` would let such a process point root at a bastion and
+a "GitHub" of its own and have root install and then run any binary. So `sudo aqmas
+autoupgrade enable` writes into the root-owned unit everything the timer trusts: `aqmas
+autoupgrade run --uid N --gid G --config-dir DIR --server URL --ca-pin sha256:HEX`, the
+bastion address and CA pin taken from the enrolment at that moment. An enrolment with a
+`[github]` table is refused for a root timer, which always checks the public GitHub API. Each
+run then takes the user's identity (no supplementary groups of root's), requires the
+enrolment directory to still belong to that uid, and uses from it only the client certificate
+and key; it talks only to the pinned bastion with the pinned CA. If the user's configuration
+no longer names the same server and CA pin, or has gained a `[github]` table, the run installs
+nothing and reports the mismatch to the pinned bastion (the Hosts page shows it). After
+re-enrolling with another bastion, run `sudo aqmas autoupgrade enable` again. If the enrolment
+is gone, the run fails; root's own enrolment is never used instead. It takes root back only to
+replace the executable, which still requires a root-controlled install directory. Enabling a
+user install under sudo is refused, so root never writes into a user's directories, and `sudo
+aqmas autoupgrade disable` reads nobody's enrolment.
 
 **The owner's order** is a standing setting, decided once: **on** means "keep opted-in hosts at
 the bastion's verified release". The passkey signs object `fleet` with the release the bastion
@@ -385,10 +403,21 @@ version (from its User-Agent) and "not reported" for the rest.
 
 **Trust.** Turning the order on is a passkey action so that a stolen web session or an agent
 cannot start fleet-wide installs. A host does not verify the owner's passkey itself (it holds
-no copy of the owner's keys), so a compromised aqmasd could claim the order is on: what it can
-make a host install is still only a strictly newer release whose digest GitHub publishes and
-the bastion's record matches, the same bound as a manual `aqmas upgrade --yes`. A host that must
-never change without its owner at the keyboard simply does not enable the timer.
+no copy of the owner's keys), so a compromised aqmasd could claim the order is on. The bound,
+for each kind of timer:
+
+- **Root timer (system-wide install):** it installs only a release strictly newer than the
+  running one, that the bastion pinned in its unit names in its verified record, with the
+  digest that the public GitHub release's `SHA256SUMS` lists for this platform. Neither the
+  enrolling user nor anything running as that user can change the bastion, the CA or the GitHub
+  API it uses; they can only make it fail (by changing or breaking the enrolment).
+- **User timer (`~/.local/bin`):** the same checks, but with the bastion, CA and `[github]` of
+  the user's own configuration, as `aqmas upgrade` uses them. Whoever can write that
+  configuration can already replace the user's executable directly; the timer gives them no
+  more.
+
+A compromised bastion therefore cannot install anything GitHub does not publish. A host that
+must never change without its owner at the keyboard simply does not enable the timer.
 
 **Mixed versions.** A CLI before 0.13.0 keeps working with a new bastion and is listed with its
 version; it upgrades only by hand. A 0.13.0 CLI against an older bastion: the header is ignored

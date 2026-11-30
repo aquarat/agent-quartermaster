@@ -181,8 +181,8 @@ func TestAutoUpgradeRun(t *testing.T) {
 		t.Fatalf("upgrade: %v %s", err, e.stderr)
 	}
 	last = f.fleet.checkins[len(f.fleet.checkins)-1]
-	if last.Result == nil || last.Result.Outcome != api.FleetUpgraded || last.Result.From != "0.1.9" || last.Result.To != "0.2.0" {
-		t.Fatalf("success report: %+v", last)
+	if last.Result == nil || last.Result.Outcome != api.FleetUpgraded || last.Result.From != "0.1.9" || last.Result.To != "0.2.0" || last.Version != "0.2.0" {
+		t.Fatalf("success report (it names the version installed now): %+v", last)
 	}
 	if st, _ := e.readAutoState(); st.Failures != 0 {
 		t.Fatalf("state after success: %+v", st)
@@ -310,32 +310,273 @@ func TestAutoUpgradeEnableMac(t *testing.T) {
 }
 
 // The system timer's files, as `sudo aqmas autoupgrade enable` writes them: root runs the
-// check, with the enrolment of the user who enabled it, named by uid and gid.
+// check, with the enrolment of the user who enabled it, named by uid, gid and directory, and
+// trusts only the bastion and CA pin that enrolment had when it was enabled.
 func TestAutoUpgradeSystemUnits(t *testing.T) {
-	e := &Env{Invoker: &Invoker{UID: 1000, GID: 1000, Name: "alice", Home: "/home/alice", ConfigDir: "/home/alice/.config/aqmas"}}
-	service, timer, err := systemdUnits("/usr/local/bin/aqmas", e.runArgs(true), true)
+	pin := "sha256:" + strings.Repeat("ab", 32)
+	cfg := &Config{Server: "https://bastion.example.net:8443", ServerCASHA256: pin}
+	e := &Env{Paths: Paths{ConfigDir: "/root/.config/aqmas"}, Invoker: &Invoker{UID: 1000, GID: 1000, Name: "alice", Home: "/home/alice", ConfigDir: "/home/alice/.config/aqmas"}}
+	args, err := e.runArgs(true, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(service, "ExecStart=/usr/local/bin/aqmas autoupgrade run --uid 1000 --gid 1000\n") || !strings.Contains(service, "Environment=HOME=/root\n") || !strings.Contains(timer, "WantedBy=timers.target") {
+	service, timer, err := systemdUnits("/usr/local/bin/aqmas", args, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ExecStart=/usr/local/bin/aqmas autoupgrade run --uid 1000 --gid 1000 --config-dir /home/alice/.config/aqmas --server https://bastion.example.net:8443 --ca-pin " + pin + "\n"
+	if !strings.Contains(service, want) || !strings.Contains(service, "Environment=HOME=/root\n") || !strings.Contains(service, "After=network-online.target") || !strings.Contains(timer, "WantedBy=timers.target") || !strings.Contains(timer, "RandomizedDelaySec=4min") {
 		t.Fatalf("units:\n%s\n%s", service, timer)
 	}
-	e.Invoker.ConfigDir = "/srv/aqmas-config"
-	if args := strings.Join(e.runArgs(true), " "); args != "autoupgrade run --uid 1000 --gid 1000 --config-dir /srv/aqmas-config" {
-		t.Fatalf("args %q", args)
+	// A root timer takes no [github] setting from the user's configuration.
+	if _, err := e.runArgs(true, &Config{Server: cfg.Server, ServerCASHA256: pin, GitHub: release.Source{API: "https://gh.example.net"}}); err == nil || !strings.Contains(err.Error(), "[github]") {
+		t.Fatalf("[github] accepted: %v", err)
 	}
-	if args := strings.Join(e.runArgs(false), " "); args != "autoupgrade run" {
+	if _, err := e.runArgs(true, nil); err == nil {
+		t.Fatal("a system timer without an enrolment to pin")
+	}
+	// Root's own enrolment, and a user timer: the directory is always named.
+	root := &Env{Paths: Paths{ConfigDir: "/srv/aqmas-root"}}
+	if args, _ := root.runArgs(true, cfg); strings.Join(args, " ") != "autoupgrade run --config-dir /srv/aqmas-root" {
+		t.Fatalf("root's own args %q", args)
+	}
+	user := &Env{Paths: Paths{ConfigDir: "/home/alice/.config/aqmas"}}
+	if args, _ := user.runArgs(false, cfg); strings.Join(args, " ") != "autoupgrade run --config-dir /home/alice/.config/aqmas" {
 		t.Fatalf("user args %q", args)
+	}
+	userService, _, _ := systemdUnits("/home/alice/.local/bin/aqmas", []string{"autoupgrade", "run"}, false)
+	if strings.Contains(userService, "network-online") {
+		t.Fatalf("user unit names network-online.target:\n%s", userService)
 	}
 	if _, _, err := systemdUnits("/home/a b/aqmas", []string{"autoupgrade", "run"}, false); err == nil {
 		t.Fatal("unsafe path written into a unit")
 	}
-	p, err := launchdPlist("/usr/local/bin/aqmas", e.runArgs(true), true, "/Library/Logs/aqmas-autoupgrade.log")
-	if err != nil || !strings.Contains(p, "<string>/var/root</string>") || !strings.Contains(p, "<string>--config-dir</string>") {
+	if _, _, err := systemdUnits("/usr/local/bin/aqmas", []string{"--server", "https://x/$HOME%i"}, true); err == nil {
+		t.Fatal("systemd specifiers written into a unit")
+	}
+	p, err := launchdPlist("/usr/local/bin/aqmas", args, true, "/Library/Logs/aqmas-autoupgrade.log")
+	if err != nil || !strings.Contains(p, "<string>/var/root</string>") || !strings.Contains(p, "<string>--ca-pin</string>") {
 		t.Fatalf("plist: %v\n%s", err, p)
 	}
 	if p, _ := launchdPlist("/Users/a&b/aqmas", nil, false, "/tmp/x.log"); !strings.Contains(p, "/Users/a&amp;b/aqmas") {
 		t.Fatalf("plist escaping:\n%s", p)
+	}
+}
+
+// A root timer of a user's enrolment (e.Pinned): it trusts the bastion and CA pin root wrote
+// into the unit, never what the user's configuration says now; it takes only the client
+// certificate and key from there. Anything running as the user can rewrite that
+// configuration, so a change is refused (and told to the pinned bastion), not followed.
+func TestAutoUpgradePinned(t *testing.T) {
+	withVersion(t, "0.1.9")
+	f, e := fleetHost(t)
+	const binary = "new executable"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(binary)))
+	sums := release.Sums{}
+	for _, a := range release.Assets {
+		sums[a] = digest
+	}
+	gh := fakeGitHub(t, "0.2.0", func() string { return sums.Text() })
+	f.fleet.latest = release.Metadata{Version: "0.2.0", Commit: strings.Repeat("b", 40), GitHub: sums}
+	f.fleet.binary = binary
+	f.fleet.order = api.FleetOrder{Mode: api.FleetFollow, Version: "0.2.0", Asset: "aqmas-linux-arm64", SHA256: digest}
+	good, err := LoadConfig(e.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := LoadTrust(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Pinned = &TimerPin{Server: good.Server, Pin: trust.Pin}
+	e.timerGitHub = release.Source{API: gh.URL}
+	ctx := context.Background()
+	read := func() string { b, _ := os.ReadFile(e.exe); return string(b) }
+	edit := func(change func(*Config)) {
+		c := *good
+		change(&c)
+		if err := SaveConfig(e.Paths, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(what, says string) {
+		t.Helper()
+		n := len(f.fleet.checkins)
+		err := e.AutoUpgradeRun(ctx, false)
+		if err == nil || !strings.Contains(err.Error(), says) || read() != "old" || f.fleet.assets != 0 {
+			t.Fatalf("%s: %v", what, err)
+		}
+		// Reported to the pinned bastion (the fake one), as one failed check-in.
+		if len(f.fleet.checkins) != n+1 || f.fleet.checkins[n].Result == nil || !strings.Contains(f.fleet.checkins[n].Result.Error, says) {
+			t.Fatalf("%s: report %+v", what, f.fleet.checkins[n:])
+		}
+	}
+	// The user (or an agent running as the user) points the enrolment elsewhere.
+	edit(func(c *Config) { c.Server = "https://attacker.example.net:8443" })
+	refused("changed server", "server changed")
+	edit(func(c *Config) { c.ServerCA, c.ServerCASHA256 = "", "sha256:"+strings.Repeat("cd", 32) })
+	refused("changed CA pin", "CA pin changed")
+	edit(func(c *Config) { c.GitHub = release.Source{API: "http://127.0.0.1:1"} })
+	refused("[github] added", "[github] changed")
+
+	// The pin, not the user's CA file, decides whom the timer talks to: with a pin that is
+	// not the bastion's CA, nothing is reached (quietly, as an unreachable bastion) and
+	// nothing installed.
+	zero := FormatPin(make([]byte, 32))
+	edit(func(c *Config) { c.ServerCASHA256 = zero; c.ServerCA = "" })
+	e.Pinned = &TimerPin{Server: good.Server, Pin: make([]byte, 32)}
+	n := len(f.fleet.checkins)
+	if err := e.AutoUpgradeRun(ctx, false); err != nil || read() != "old" || len(f.fleet.checkins) != n {
+		t.Fatalf("wrong pin: %v", err)
+	}
+	edit(func(*Config) {})
+	e.Pinned = &TimerPin{Server: good.Server, Pin: trust.Pin}
+
+	// GitHub unreachable from the host: a failed attempt, never a single-source install.
+	e.timerGitHub = release.Source{API: "http://127.0.0.1:1"}
+	if err := e.AutoUpgradeRun(ctx, false); err == nil || !strings.Contains(err.Error(), "GitHub verification") || read() != "old" || f.fleet.assets != 0 {
+		t.Fatalf("GitHub unreachable: %v", err)
+	}
+	// Everything as pinned: upgraded.
+	e.timerGitHub = release.Source{API: gh.URL}
+	e.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	if err := e.AutoUpgradeRun(ctx, false); err != nil || read() != binary {
+		t.Fatalf("pinned upgrade: %v %s", err, e.stderr)
+	}
+
+	// The enrolment is gone: refused, and root's own enrolment is not used instead.
+	e.Paths.ConfigDir = filepath.Join(t.TempDir(), "gone")
+	if err := e.AutoUpgradeRun(ctx, false); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("enrolment gone: %v", err)
+	}
+}
+
+// Whose enrolment a root timer uses: exactly the uid and directory in the unit, still owned
+// by that uid; never root's own, never from the environment.
+func TestTimerInvoker(t *testing.T) {
+	old := lookupHome
+	t.Cleanup(func() { lookupHome = old })
+	lookupHome = func(uid int) (string, string, error) { return "alice", "/home/alice", nil }
+	me := os.Getuid()
+	if me == 0 {
+		t.Skip("run as root")
+	}
+	dir := filepath.Join(t.TempDir(), "aqmas")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TimerInvoker(me, os.Getgid(), dir, me); err == nil {
+		t.Fatal("not root, accepted")
+	}
+	inv, err := TimerInvoker(me, os.Getgid(), dir, 0)
+	if err != nil || inv.UID != me || inv.ConfigDir != dir || inv.Name != "alice" || inv.Paths().ConfigDir != dir {
+		t.Fatalf("invoker: %+v %v", inv, err)
+	}
+	for name, c := range map[string]struct {
+		uid  int
+		dir  string
+		says string
+	}{
+		"another uid":  {me + 1, dir, "not owned by uid"},
+		"gone":         {me, filepath.Join(dir, "missing"), "is gone"},
+		"relative":     {me, "aqmas", "absolute"},
+		"unclean":      {me, dir + "/../aqmas", "absolute"},
+		"root":         {0, dir, "--uid"},
+		"not a dir":    {me, filepath.Join(dir, "file"), "not a directory"},
+		"through link": {me, filepath.Join(dir, "link"), "not a directory"},
+	} {
+		os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o600)
+		os.Symlink(dir, filepath.Join(dir, "link"))
+		if _, err := TimerInvoker(c.uid, os.Getgid(), c.dir, 0); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ParseTimerPin("http://bastion:8443", "sha256:"+strings.Repeat("ab", 32)); err == nil {
+		t.Error("plain http pinned")
+	}
+	if _, err := ParseTimerPin("https://bastion.example.net:8443", "sha256:xyz"); err == nil {
+		t.Error("bad pin")
+	}
+}
+
+// The root timer's identity for real: run only as root under sudo (`sudo ./client.test
+// -test.run TestTimerInvokerAsRoot`), skipped otherwise. The directory named in the unit,
+// owned by the user, is used after giving up root; a missing one is refused.
+func TestTimerInvokerAsRoot(t *testing.T) {
+	if os.Getuid() != 0 || os.Getenv("SUDO_UID") == "" || os.Getenv("SUDO_UID") == "0" {
+		t.Skip("needs root through sudo")
+	}
+	uid, _ := strconv.Atoi(os.Getenv("SUDO_UID"))
+	gid, _ := strconv.Atoi(os.Getenv("SUDO_GID"))
+	base := t.TempDir()
+	if err := os.Chmod(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "aqmas")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TimerInvoker(uid, gid, dir, 0); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("root-owned directory accepted: %v", err)
+	}
+	if err := os.Chown(dir, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := TimerInvoker(uid, gid, dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elevate, err := inv.Drop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != uid {
+		t.Fatalf("euid %d", os.Geteuid())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("the user cannot write their own directory: %v", err)
+	}
+	if err := elevate(); err != nil || os.Geteuid() != 0 {
+		t.Fatalf("root not restored: %v", err)
+	}
+	if _, err := TimerInvoker(uid, gid, filepath.Join(base, "gone"), 0); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Fatalf("missing enrolment: %v", err)
+	}
+}
+
+// An unreachable bastion is logged once and does not fail the timer each time; a manual
+// upgrade clears an old failure from `status`.
+func TestAutoUpgradeUnreachableAndStale(t *testing.T) {
+	withVersion(t, "0.2.0")
+	f, e := fleetHost(t)
+	f.fleet.order = api.FleetOrder{Mode: api.FleetFollow, Version: "0.2.0"}
+	ctx := context.Background()
+	st := autoState{Version: "0.2.0", Failures: 3, Next: time.Now().Add(time.Hour).Unix()}
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(e.autoStatePath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AutoUpgradeStatus(ctx); err != nil || strings.Contains(e.stdout.String(), "failed") {
+		t.Fatalf("stale failure shown: %v\n%s", err, e.stdout)
+	}
+	if err := e.AutoUpgradeRun(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.readAutoState(); got.Failures != 0 || got.Version != "" {
+		t.Fatalf("state after reaching the target: %+v", got)
+	}
+	f.srv.Close()
+	e.stderr.Reset()
+	for i := 0; i < 3; i++ {
+		if err := e.AutoUpgradeRun(ctx, false); err != nil {
+			t.Fatalf("unreachable run %d: %v", i, err)
+		}
+	}
+	if n := strings.Count(e.stderr.String(), "cannot reach the bastion"); n != 1 {
+		t.Fatalf("logged %d times:\n%s", n, e.stderr)
+	}
+	if got, _ := e.readAutoState(); got.Unreachable == "" || got.UnreachableSince == 0 {
+		t.Fatalf("state: %+v", got)
 	}
 }
 

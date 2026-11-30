@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/aquarat/agent-quartermaster/internal/release"
 )
 
 // Version is set at build time with -ldflags "-X .../internal/client.Version=...".
@@ -35,6 +37,9 @@ type Env struct {
 	// Invoker is the user who ran sudo, when a root command runs with that user's enrolment
 	// (upgrade, autoupgrade): `autoupgrade enable` writes their uid into the system timer.
 	Invoker *Invoker
+	// Pinned, for a system timer's run, is what root fixed at `enable`: the bastion and its
+	// CA pin. The user's configuration then supplies only the client certificate and key.
+	Pinned *TimerPin
 	// Command runs a program and returns its combined output (nil: the real one). Used by
 	// `autoupgrade` for systemctl, launchctl and loginctl.
 	Command func(name string, args ...string) (string, error)
@@ -48,6 +53,9 @@ type Env struct {
 	// it is about, in tests (nil: the real ones).
 	autoDirs *autoDirs
 	exe      string
+	// timerGitHub is the GitHub API a pinned (root) timer uses: the zero value, the public
+	// API, except in tests.
+	timerGitHub release.Source
 }
 
 func (e *Env) retryBase() time.Duration {
@@ -81,26 +89,39 @@ func (e *Env) authedClient() (*Config, *APIClient, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keyPath, certPath := expandHome(cfg.ClientKey), expandHome(cfg.ClientCert)
-	if err := checkSecretFile(keyPath); err != nil {
-		return nil, nil, fmt.Errorf("client key: %w", err)
-	}
-	if err := checkPrivatePath(certPath, false); err != nil {
-		return nil, nil, fmt.Errorf("client certificate: %w", err)
-	}
-	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	pair, err := e.clientPair(cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("client key/certificate: %w", err)
-	}
-	if pair.Leaf != nil && e.now().After(pair.Leaf.NotAfter) {
-		return nil, nil, fmt.Errorf("client certificate expired at %s; re-enroll with `aqmas enroll --name %s --force`",
-			pair.Leaf.NotAfter.UTC().Format(time.RFC3339), cfg.HostName)
+		return nil, nil, err
 	}
 	c, err := NewAPIClient(cfg.Server, trust, &pair, e.now)
 	if err != nil {
 		return nil, nil, err
 	}
 	return cfg, c, nil
+}
+
+// clientPair loads the enrolment's client certificate and key, with the ownership and
+// permission checks.
+func (e *Env) clientPair(cfg *Config) (tls.Certificate, error) {
+	if cfg.ClientCert == "" || cfg.ClientKey == "" {
+		return tls.Certificate{}, ErrNotEnrolled
+	}
+	keyPath, certPath := expandHome(cfg.ClientKey), expandHome(cfg.ClientCert)
+	if err := checkSecretFile(keyPath); err != nil {
+		return tls.Certificate{}, fmt.Errorf("client key: %w", err)
+	}
+	if err := checkPrivatePath(certPath, false); err != nil {
+		return tls.Certificate{}, fmt.Errorf("client certificate: %w", err)
+	}
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("client key/certificate: %w", err)
+	}
+	if pair.Leaf != nil && e.now().After(pair.Leaf.NotAfter) {
+		return tls.Certificate{}, fmt.Errorf("client certificate expired at %s; re-enroll with `aqmas enroll --name %s --force`",
+			pair.Leaf.NotAfter.UTC().Format(time.RFC3339), cfg.HostName)
+	}
+	return pair, nil
 }
 
 // sleepCtx sleeps d or until ctx is done.

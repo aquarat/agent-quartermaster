@@ -203,7 +203,7 @@ function installCard(c: HelpConfig, card: (title: string, ...children: Child[]) 
       code("aqmas autoupgrade enable"),
       " (the install command above offers it) installs a timer that checks every 5 minutes whether you have turned on automatic fleet upgrades under Hosts, and then upgrades to the broker's verified release with the same checks, never to an older one. A system-wide install takes ",
       code("sudo aqmas autoupgrade enable"),
-      "; the timer then runs as root with your enrolment, and only the replacement of the executable runs as root. ",
+      "; the timer then runs as root with your enrolment's client certificate, trusts only the bastion and CA it was enabled with, and only the replacement of the executable runs as root. ",
       code("aqmas autoupgrade status"),
       " shows what the machine does; ",
       code("aqmas autoupgrade disable"),
