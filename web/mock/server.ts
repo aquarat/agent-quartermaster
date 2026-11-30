@@ -23,7 +23,7 @@ import { MockSetup } from "./setup";
 import { MockBastion } from "./bastion";
 import { MockBuckets } from "./buckets";
 import { MockPasskeyFlows } from "./passkeys";
-import { MockConfigReview, exampleReview } from "./configreview";
+import { MockConfigReview } from "./configreview";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -706,7 +706,7 @@ export function startMock(opts: MockOptions = {}) {
     audit: (action, object, detail) => store.audit("owner", action, object, detail),
     seal: () => (store.vault.enabled ? { installation: store.buckets.installation, epoch: store.buckets.epoch } : null),
   });
-  if (opts.configChange) store.configReview.review = exampleReview();
+  if (opts.configChange) store.configReview.change();
   store.buckets = new MockBuckets(
     {
       passkeys: () => store.passkeys.map((p) => ({ id: p.id, hex: p.info.id, name: p.info.nickname })),
@@ -1223,7 +1223,7 @@ export function startMock(opts: MockOptions = {}) {
           res = json({ vault: true, mode: store.buckets.mode });
         } else if (url.pathname === "/mock/config") {
           // MOCK ONLY: the configuration file changed (Settings → Configuration changed).
-          store.configReview.review = exampleReview();
+          store.configReview.change();
           res = json({ config_changed: true });
         } else if (url.pathname === "/mock/setup") {
           res = json(store.setup.jump(url.searchParams));

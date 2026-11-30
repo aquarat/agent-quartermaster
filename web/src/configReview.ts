@@ -1,14 +1,15 @@
-// Settings → Configuration changed (docs/ORGANISATIONS.md "Configuration changes",
-// docs/API.md "Configuration change review"). A cut-over broker whose configuration file no
-// longer matches the pinned fingerprint holds back what changed; this card shows the exact
-// difference and re-pins with one passkey tap over exactly that difference and both
-// fingerprints. Never a window, batch or "don't ask again": its own endpoint, one tap.
+// Settings → Configuration (docs/ORGANISATIONS.md "Configuration changes", docs/API.md
+// "Configuration change review"). A cut-over broker whose configuration file no longer matches
+// the pinned fingerprint holds back what changed; this card shows the exact difference and
+// re-pins with one passkey tap over exactly that difference and both fingerprints (on a sealed
+// broker the tap opens the SSH CA for an instant: it signs the history row). Never a window,
+// batch or "don't ask again": its own endpoint, one tap.
 import type { Api } from "./api";
 import { h, replace } from "./dom";
 import { explainError } from "./flows";
-import { visibleText } from "./format";
-import { checkReview, type Review } from "./review";
-import { type Authenticator, encodeAssertion } from "./webauthn";
+import { absoluteTime, isPlainName, visibleText } from "./format";
+import { checkTap, type Review } from "./review";
+import type { Authenticator } from "./webauthn";
 
 export interface FieldChange {
   key: string;
@@ -20,10 +21,19 @@ export interface ConfigReview {
   pinned_sha256: string;
   config_sha256: string;
   pinned_verified: boolean;
+  complete: boolean;
   targets: { name: string; change: "added" | "removed" | "changed"; fields: FieldChange[] }[];
   sections: { section: string; fields: FieldChange[] }[];
   effects: { path: string; effect: "add" | "archive" | "revise" }[];
-  held: { targets: string[]; all_targets: boolean; cloudflare: boolean };
+  held: { targets: string[]; all_targets: boolean; cloudflare: boolean; ttl: boolean };
+}
+/** GET /api/ui/config/review. */
+export interface ConfigView {
+  pinned_sha256: string;
+  repins: number;
+  last_repin_at: string | null;
+  restart_required: boolean;
+  review: ConfigReview | null;
 }
 
 export interface ConfigReviewDeps {
@@ -50,14 +60,49 @@ const SECTION_TITLES: Record<string, string> = {
 };
 const CHANGE_WORDS = { added: "Added", removed: "Removed", changed: "Changed" } as const;
 const EFFECT_WORDS = {
-  add: "added (or restored)",
+  add: "added (a set of that name removed earlier comes back with the default policy: its old auto-approval and duration settings are not restored)",
   archive: "archived",
   revise: "new revision",
 } as const;
+/** Keys whose values name something an agent or a server sees: look-alike letters matter. */
+const NAME_KEYS = new Set(["address", "aliases", "principal", "forgejo_user", "users"]);
 
-const value = (v: string) => (v === "" ? h("span", { class: "muted" }, "(not set)") : h("code", null, visibleText(v)));
+const value = (key: string, v: string) => {
+  if (v === "") return h("span", { class: "muted" }, "(not set)");
+  const shown = h("code", null, visibleText(v));
+  return key === "max_ttl_seconds" && v === "0" ? h("span", null, shown, " ", h("span", { class: "muted" }, "(the global maximum)")) : shown;
+};
 
-function fieldTable(fields: FieldChange[]): HTMLElement {
+/** The strings inside a JSON value ("\"a\"", "[\"a\",\"b\"]"). */
+function strings(v: string): string[] {
+  if (!v) return [];
+  try {
+    const x: unknown = JSON.parse(v);
+    return (Array.isArray(x) ? x : [x]).filter((s): s is string => typeof s === "string");
+  } catch {
+    return [v];
+  }
+}
+
+/** Warnings for one target's change: look-alike names, a host key that is not pinned. */
+function targetWarnings(name: string, change: string, fields: FieldChange[]): string[] {
+  const out: string[] = [];
+  if (!isPlainName(name)) out.push(`The target name ${visibleText(name)} contains unusual characters: check it letter by letter.`);
+  for (const f of fields) {
+    if (!NAME_KEYS.has(f.key)) continue;
+    for (const s of strings(f.new)) {
+      // A principal is user@name: check both halves.
+      if (!s.split("@").every(isPlainName)) out.push(`The new ${f.key} ${visibleText(s)} contains unusual characters: check it letter by letter.`);
+    }
+  }
+  const key = fields.find((f) => f.key === "host_key");
+  if (change === "added" ? !key || key.new === "" : !!key && key.new === "") {
+    out.push("host_key is not set: the host key is not pinned, so the first key the server presents will be trusted.");
+  }
+  return out;
+}
+
+function fieldTable(fields: FieldChange[], explicit: FieldChange[] = []): HTMLElement {
   return h(
     "table",
     { class: "config-diff" },
@@ -65,7 +110,7 @@ function fieldTable(fields: FieldChange[]): HTMLElement {
     h(
       "tbody",
       null,
-      fields.map((f) => h("tr", { "data-key": f.key }, h("td", null, h("code", null, visibleText(f.key))), h("td", null, value(f.old)), h("td", null, value(f.new)))),
+      [...fields, ...explicit].map((f) => h("tr", { "data-key": f.key }, h("td", null, h("code", null, visibleText(f.key))), h("td", null, value(f.key, f.old)), h("td", null, value(f.key, f.new)))),
     ),
   );
 }
@@ -75,7 +120,23 @@ function heldLine(r: ConfigReview): string {
   if (r.held.all_targets) parts.push("every SSH target");
   else if (r.held.targets.length) parts.push(`SSH target${r.held.targets.length === 1 ? "" : "s"} ${r.held.targets.join(", ")}`);
   if (r.held.cloudflare) parts.push("Cloudflare");
-  return parts.length ? `Held back until you approve: ${parts.join(" and ")}. Agents asking for them are told that you must review a configuration change. Everything else is served as usual.` : "Nothing is held back.";
+  const lines: string[] = [];
+  if (parts.length) lines.push(`Held back until you approve: ${parts.join(" and ")}. Agents asking for them are told that you must review a configuration change; you can still deny and revoke SSH access to them. Everything else is served as usual.`);
+  if (r.held.ttl) lines.push("[ttl] changed: the pinned values stay in use everywhere (grant limits, expiries, the bastion's caps) until you approve and aqmasd restarts.");
+  return lines.length ? lines.join(" ") : "Nothing is held back.";
+}
+
+/** One line about the pin and its reviewed history. */
+export function configPinSummary(v: ConfigView): HTMLElement {
+  const last = v.last_repin_at ? `, last ${absoluteTime(v.last_repin_at)}` : "";
+  return h(
+    "p",
+    { class: "config-pin" },
+    "Pinned configuration ",
+    h("code", { class: "fp" }, v.pinned_sha256),
+    `: ${v.repins === 0 ? "as at the switch to organisations" : `re-pinned ${v.repins} time${v.repins === 1 ? "" : "s"}${last}`}.`,
+    v.restart_required ? h("strong", null, " Restart aqmasd to apply the last approved change.") : null,
+  );
 }
 
 /** The review card. */
@@ -87,10 +148,11 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
     replace(status);
     try {
       const b = await deps.api.configPost!<Review>("challenge", { pinned_sha256: r.pinned_sha256, config_sha256: r.config_sha256 });
-      // The text the passkey signs must be exactly the difference shown on this card.
-      const opts = await checkReview(b, expectedRepin(r, deps.seal), deps.rp ?? location.hostname);
-      const out = await deps.api.configPost!<{ ok: boolean; restart_required?: boolean }>("finish", { challenge_id: b.challenge_id, assertion: encodeAssertion(await deps.auth.get(opts)) });
-      replace(status, h("p", null, out.restart_required ? "Approved. Restart aqmasd to serve Cloudflare with the new configuration." : "Approved: the new configuration is pinned and served."));
+      // The text the passkey signs must be exactly the difference shown on this card; on a
+      // sealed broker the tap opens the SSH CA, which signs the history row.
+      const tap = await checkTap(b, expectedRepin(r, deps.seal), deps.rp ?? location.hostname, { allowOpen: !!deps.seal });
+      const out = await deps.api.configPost!<{ ok: boolean; restart_required?: boolean }>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
+      replace(status, h("p", null, out.restart_required ? "Approved. Restart aqmasd to apply it." : "Approved: the new configuration is pinned and served."));
       deps.refresh();
     } catch (e) {
       replace(status, h("p", { class: "error" }, visibleText(explainError(e))));
@@ -106,6 +168,7 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
     h("p", { class: "held" }, heldLine(r)),
     !r.pinned_verified &&
       h("p", { class: "warn" }, "The pinned configuration could not be read back exactly (a different aqmas version encodes it differently): everything it covers is held back, and approving starts every SSH target and Cloudflare on a new revision."),
+    !r.complete && h("p", { class: "warn" }, "This difference cannot be shown completely, so it cannot be approved. Restore the reviewed configuration file and restart aqmasd."),
     h(
       "dl",
       { class: "facts" },
@@ -114,9 +177,18 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
       h("dt", null, "New fingerprint"),
       h("dd", null, h("code", { class: "fp" }, r.config_sha256)),
     ),
-    r.targets.map((t) =>
-      h("section", { class: `config-target ${t.change}`, "data-target": t.name }, h("h4", null, `${CHANGE_WORDS[t.change]} SSH target `, h("bdi", null, visibleText(t.name))), fieldTable(t.fields)),
-    ),
+    r.targets.map((t) => {
+      const warnings = targetWarnings(t.name, t.change, t.fields);
+      // An added target without a host key: shown as a row, not left out.
+      const explicit = t.change === "added" && !t.fields.some((f) => f.key === "host_key") ? [{ key: "host_key", old: "", new: "" }] : [];
+      return h(
+        "section",
+        { class: `config-target ${t.change}`, "data-target": t.name },
+        h("h4", null, `${CHANGE_WORDS[t.change]} SSH target `, h("bdi", null, visibleText(t.name))),
+        warnings.map((w) => h("p", { class: "warn" }, w)),
+        fieldTable(t.fields, explicit),
+      );
+    }),
     r.sections.map((s) => h("section", { class: "config-section", "data-section": s.section }, h("h4", null, SECTION_TITLES[s.section] ?? visibleText(s.section)), fieldTable(s.fields))),
     r.effects.length > 0 &&
       h(
@@ -131,7 +203,7 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
       { class: "muted" },
       "Not what you intended? Restore /etc/aqmas/config.toml to the reviewed version and restart aqmasd: the broker never edits its own configuration. A change of the CA or of the approval address cannot be approved here; aqmasd refuses to start with one.",
     ),
-    h("div", { class: "actions" }, go),
+    r.complete && h("div", { class: "actions" }, go),
     status,
   );
 }

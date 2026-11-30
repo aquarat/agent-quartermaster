@@ -1,12 +1,14 @@
-// Settings → Configuration changed, in happy-dom against the mock: the card shows every
-// difference, the text the passkey signs is exactly that difference (with installation and
-// epoch on a sealed broker), and a canonical that says anything else is refused before the tap.
+// Settings → Configuration, in happy-dom against the mock: the card shows every difference
+// (an added target's unset host key, false and 0 included), warns about look-alike names and
+// an unpinned host key, the text the passkey signs is exactly that difference (with
+// installation and epoch on a sealed broker), and a canonical that says anything else is
+// refused before the tap. An incomplete difference cannot be approved.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createApi, type Api } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { configReviewCard, expectedRepin, type ConfigReview } from "../src/configReview";
+import { configPinSummary, configReviewCard, expectedRepin, type ConfigReview } from "../src/configReview";
 import { fakeAuth, jarFetch } from "./helpers";
 
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
@@ -18,6 +20,7 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+const cells = (row: Element | null) => [...(row?.querySelectorAll("td") ?? [])].map((td) => td.textContent);
 
 for (const sealed of [false, true]) {
   describe(`configuration review card (${sealed ? "sealed" : "unsealed"} broker)`, () => {
@@ -46,24 +49,27 @@ for (const sealed of [false, true]) {
 
     test("the state says a review waits; the card lists every difference as text", async () => {
       expect((await api.state()).config_changed).toBe(true);
-      const r = (await api.configReview!())!;
+      const v = (await api.configReview!())!;
+      expect(v.repins).toBe(0);
+      const r = v.review!;
       const el = configReviewCard(r, { api, auth, refresh: () => {}, rp });
       body().append(el);
       expect(el.querySelector("h3")!.textContent).toBe("Configuration changed");
       expect(el.querySelector(".held")!.textContent).toContain("SSH targets db-1, forge, old-box");
       const changed = el.querySelector('[data-target="db-1"]')!;
       expect(changed.querySelector("h4")!.textContent).toBe("Changed SSH target db-1");
-      const row = changed.querySelector('tr[data-key="address"]')!;
-      expect([...row.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["address", '"192.0.2.61"', '"192.0.2.62"']);
-      // A key a newer broker adds (source_address) is shown like any other.
+      expect(cells(changed.querySelector('tr[data-key="address"]'))).toEqual(["address", '"192.0.2.61"', '"192.0.2.62"']);
+      // An added target: false and 0 are shown, and the host key that is not set has a row
+      // and a warning.
       const added = el.querySelector('[data-target="forge"]')!;
-      expect([...added.querySelectorAll('tr[data-key="source_address"] td')].map((td) => td.textContent)).toEqual(["source_address", "(not set)", "false"]);
+      expect(cells(added.querySelector('tr[data-key="high_risk"]'))).toEqual(["high_risk", "(not set)", "false"]);
+      expect(cells(added.querySelector('tr[data-key="max_ttl_seconds"]'))).toEqual(["max_ttl_seconds", "(not set)", "0 (the global maximum)"]);
+      expect(cells(added.querySelector('tr[data-key="host_key"]'))).toEqual(["host_key", "(not set)", "(not set)"]);
+      expect(added.querySelector(".warn")!.textContent).toContain("the first key the server presents will be trusted");
       expect(el.querySelector('[data-target="old-box"] h4')!.textContent).toBe("Removed SSH target old-box");
-      expect([...el.querySelectorAll(".config-effects li")].map((li) => li.textContent)).toEqual([
-        "personal/fleet/db-1: new revision",
-        "personal/fleet/forge: added (or restored)",
-        "personal/fleet/old-box: archived",
-      ]);
+      expect(el.querySelector('[data-target="old-box"] .warn')).toBeNull();
+      expect([...el.querySelectorAll(".config-effects li")].map((li) => li.getAttribute("data-effect"))).toEqual(["revise", "add", "archive"]);
+      expect(el.querySelector('.config-effects li[data-effect="add"]')!.textContent).toContain("default policy");
       expect(el.textContent).toContain(r.pinned_sha256);
       expect(el.textContent).toContain(r.config_sha256);
       expect(el.textContent).toContain("Restore /etc/aqmas/config.toml");
@@ -71,7 +77,7 @@ for (const sealed of [false, true]) {
     });
 
     test("approving is one tap over exactly the shown difference", async () => {
-      const r = (await api.configReview!())!;
+      const r = (await api.configReview!())!.review!;
       const seal = sealed ? await api.sealStatus!() : null;
       const el = configReviewCard(r, { api, auth, seal: seal ? { installation: seal.installation, epoch: seal.epoch } : null, refresh: () => {}, rp });
       body().append(el);
@@ -81,22 +87,28 @@ for (const sealed of [false, true]) {
       expect(el.querySelector("[role=status]")!.textContent).toBe("Approved: the new configuration is pinned and served.");
       expect(auth.gets.length).toBe(gets + 1);
       expect(m.store.configReview.pinned).toEqual([r.config_sha256]);
-      expect(await api.configReview!()).toBeNull();
+      const v = (await api.configReview!())!;
+      expect(v.review).toBeNull();
+      expect(v.repins).toBe(1);
+      expect(v.pinned_sha256).toBe(r.config_sha256);
+      const summary = configPinSummary(v);
+      expect(summary.textContent).toContain("re-pinned 1 time, last ");
       expect((await api.state()).config_changed).toBeUndefined();
       el.remove();
     });
   });
 }
 
-describe("configuration review card refuses another text", () => {
+describe("configuration review card, offline", () => {
   const review: ConfigReview = {
     pinned_sha256: "a".repeat(64),
     config_sha256: "b".repeat(64),
     pinned_verified: false,
+    complete: true,
     targets: [],
     sections: [{ section: "ttl", fields: [{ key: "max_seconds", old: "28800", new: "86400" }] }],
     effects: [{ path: "personal/fleet/db-1", effect: "revise" }],
-    held: { targets: [], all_targets: true, cloudflare: true },
+    held: { targets: [], all_targets: true, cloudflare: true, ttl: true },
   };
   const win = new Window({ url: "https://aqmas.example.com/" });
   const G = globalThis as Record<string, unknown>;
@@ -112,6 +124,7 @@ describe("configuration review card refuses another text", () => {
     win.close();
     for (const k of GLOBALS) G[k] = saved[k];
   });
+  const noApi = {} as Api;
 
   test("a canonical for another difference is never signed", async () => {
     const auth = fakeAuth("https://aqmas.example.com");
@@ -132,11 +145,46 @@ describe("configuration review card refuses another text", () => {
     (win.document.body as unknown as HTMLElement).append(el);
     expect(el.querySelector(".warn")!.textContent).toContain("could not be read back");
     expect(el.querySelector(".held")!.textContent).toContain("every SSH target and Cloudflare");
+    expect(el.querySelector(".held")!.textContent).toContain("the pinned values stay in use");
     expect(el.querySelector('[data-section="ttl"] h4')!.textContent).toBe("[ttl]");
     el.querySelector<HTMLButtonElement>("button.approve")!.click();
     await until(() => !!el.querySelector("[role=status] .error"));
     expect(el.querySelector("[role=status]")!.textContent).toContain("Canonical differs");
     expect(auth.gets.length).toBe(0);
     expect(posts).toEqual(["challenge"]);
+    el.remove();
+  });
+
+  test("an incomplete difference offers no approval", () => {
+    const el = configReviewCard({ ...review, complete: false }, { api: noApi, auth: fakeAuth(), refresh: () => {} });
+    expect(el.querySelector("button.approve")).toBeNull();
+    expect(el.textContent).toContain("cannot be shown completely");
+  });
+
+  test("look-alike names and an unpinned host key are flagged; any key is shown", () => {
+    const r: ConfigReview = {
+      ...review,
+      pinned_verified: true,
+      sections: [],
+      targets: [
+        {
+          name: "db-1",
+          change: "changed",
+          fields: [
+            { key: "address", old: '"db.example.com"', new: '"db.exаmple.com"' },
+            { key: "principal", old: '"alice@forge"', new: '"аlice@forge"' },
+            { key: "host_key", old: '"ssh-ed25519 AAAA"', new: "" },
+            { key: "source_address", old: "", new: "false" },
+          ],
+        },
+      ],
+    };
+    const el = configReviewCard(r, { api: noApi, auth: fakeAuth(), refresh: () => {} });
+    const warns = [...el.querySelectorAll('[data-target="db-1"] .warn')].map((w) => w.textContent);
+    expect(warns.length).toBe(3);
+    expect(warns[0]).toContain("new address");
+    expect(warns[1]).toContain("new principal");
+    expect(warns[2]).toContain("not pinned");
+    expect(cells(el.querySelector('tr[data-key="source_address"]'))).toEqual(["source_address", "(not set)", "false"]);
   });
 });

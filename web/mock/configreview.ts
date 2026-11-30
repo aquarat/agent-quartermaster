@@ -1,8 +1,9 @@
 // Mock of the configuration change review (docs/API.md "Configuration change review"):
 // GET /api/ui/config/review, POST /api/ui/config/review/{challenge,finish}. MOCK ONLY: the
-// broker derives the review from its configuration file and the pin in its store.
+// broker derives the review from its configuration file and the pin in its store, and signs
+// each re-pin with its SSH CA (the mock signs nothing).
 import { randomBytes } from "node:crypto";
-import type { ConfigReview } from "../src/configReview";
+import type { ConfigReview, ConfigView } from "../src/configReview";
 
 export interface ConfigReviewDeps {
   issue(text: string, canonical: Record<string, unknown>, session: string | undefined): { id: string; challenge: string };
@@ -16,12 +17,14 @@ export interface ConfigReviewDeps {
 
 const hex = () => randomBytes(32).toString("hex");
 
-/** A neutral example: one target changed, one added (opting out of source-address), one removed. */
-export function exampleReview(): ConfigReview {
+/** A neutral example, as aqmasd shows it: one target changed, one added (no host key pinned),
+ * one removed. An added or removed target lists its set keys, false and 0 included. */
+export function exampleReview(pinned = hex()): ConfigReview {
   return {
-    pinned_sha256: hex(),
+    pinned_sha256: pinned,
     config_sha256: hex(),
     pinned_verified: true,
+    complete: true,
     targets: [
       { name: "db-1", change: "changed", fields: [{ key: "address", old: '"192.0.2.61"', new: '"192.0.2.62"' }] },
       {
@@ -32,11 +35,21 @@ export function exampleReview(): ConfigReview {
           { key: "port", old: "", new: "2222" },
           { key: "users", old: "", new: '["git"]' },
           { key: "principal", old: "", new: '"alice@forge"' },
-          { key: "max_ttl_seconds", old: "", new: "3600" },
-          { key: "source_address", old: "", new: "false" },
+          { key: "max_ttl_seconds", old: "", new: "0" },
+          { key: "high_risk", old: "", new: "false" },
         ],
       },
-      { name: "old-box", change: "removed", fields: [{ key: "address", old: '"192.0.2.9"', new: "" }, { key: "users", old: '["alice"]', new: "" }] },
+      {
+        name: "old-box",
+        change: "removed",
+        fields: [
+          { key: "address", old: '"192.0.2.9"', new: "" },
+          { key: "port", old: "22", new: "" },
+          { key: "users", old: '["alice"]', new: "" },
+          { key: "max_ttl_seconds", old: "0", new: "" },
+          { key: "high_risk", old: "false", new: "" },
+        ],
+      },
     ],
     sections: [],
     effects: [
@@ -44,20 +57,31 @@ export function exampleReview(): ConfigReview {
       { path: "personal/fleet/forge", effect: "add" },
       { path: "personal/fleet/old-box", effect: "archive" },
     ],
-    held: { targets: ["db-1", "forge", "old-box"], all_targets: false, cloudflare: false },
+    held: { targets: ["db-1", "forge", "old-box"], all_targets: false, cloudflare: false, ttl: false },
   };
 }
 
 export class MockConfigReview {
+  pin = hex();
   review: ConfigReview | null = null;
   /** Fingerprints pinned by finished reviews (tests read this). */
   pinned: string[] = [];
+  last: string | null = null;
 
   constructor(private deps: ConfigReviewDeps) {}
 
+  /** The configuration file changed (the mock's "restart"). */
+  change(): void {
+    this.review = exampleReview(this.pin);
+  }
+
+  view(): ConfigView {
+    return { pinned_sha256: this.pin, repins: this.pinned.length, last_repin_at: this.last, restart_required: false, review: this.review };
+  }
+
   handle(req: Request, path: string, body: Record<string, unknown>, session: string | undefined, canonicalJSON: (v: unknown) => string): unknown {
     const d = this.deps;
-    if (path === "/api/ui/config/review" && req.method === "GET") return this.review;
+    if (path === "/api/ui/config/review" && req.method === "GET") return this.view();
     if (req.method !== "POST") return undefined;
     if (path === "/api/ui/config/review/challenge") {
       const r = this.review;
@@ -75,6 +99,8 @@ export class MockConfigReview {
       const r = this.review;
       if (c.object !== "config" || !r || c.review !== JSON.stringify(r)) return d.fail(409, "conflict", "the configuration or its pin changed since the review: reload and review again");
       this.pinned.push(r.config_sha256);
+      this.pin = r.config_sha256;
+      this.last = new Date().toISOString().replace(/\.\d+Z$/, "Z");
       d.audit("config_repin", "config:" + r.config_sha256, `pinned=${r.pinned_sha256}`);
       this.review = null;
       return { ok: true, pinned_sha256: r.config_sha256, restart_required: false };

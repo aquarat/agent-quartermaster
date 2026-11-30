@@ -72,7 +72,7 @@ export interface Api {
   dismissSetupRequest?(id: string): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   /** Settings → Configuration changed: the waiting review (null when none). */
-  configReview?(): Promise<import('./configReview').ConfigReview | null>;
+  configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
   hosts(): Promise<HostInfo[]>;
