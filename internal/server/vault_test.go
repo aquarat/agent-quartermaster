@@ -83,7 +83,7 @@ func organise(t *testing.T, e *env) {
 	s.store.Close()
 	s.store, err = store.Open(DBPath(s.cfg.DataDir))
 	requireNoError(t, err)
-	requireNoError(t, s.verifyPersonalConfig())
+	requireNoError(t, s.verifyPersonalConfig(""))
 	requireNoError(t, s.store.InitWindows(ctx))
 }
 

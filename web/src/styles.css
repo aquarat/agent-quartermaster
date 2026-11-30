@@ -3011,3 +3011,23 @@ dialog.search-dialog::backdrop {
 .notify-sub.current {
   border-color: var(--ink);
 }
+
+/* Settings → Configuration changed */
+.config-review .fp {
+  overflow-wrap: anywhere;
+}
+.config-diff {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.config-diff th,
+.config-diff td {
+  text-align: left;
+  vertical-align: top;
+  padding: 2px 8px 2px 0;
+  overflow-wrap: anywhere;
+}
+.config-target.removed h4 {
+  text-decoration: line-through;
+}

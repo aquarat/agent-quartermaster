@@ -125,7 +125,7 @@ func newFormat1(t *testing.T) (*vaultEnv, *f1) {
 	mk, err := seal.RandomKey()
 	requireNoError(t, err)
 	defer mk.Destroy()
-	inv := seal.Inventory{Generation: g, Recipient: f.recipient, ConfigHash: s.profileRevision, SSHCA: s.sshPin(), InternalCA: s.pki.CAPin()}
+	inv := seal.Inventory{Generation: g, Recipient: f.recipient, ConfigHash: s.configPin(), SSHCA: s.sshPin(), InternalCA: s.pki.CAPin()}
 	inv.Check, err = g.CheckRecord(mk)
 	requireNoError(t, err)
 	inv.Recovery, err = g.RecoveryPacket(f.recipient, mk)

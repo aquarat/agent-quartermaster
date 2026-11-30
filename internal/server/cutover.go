@@ -54,27 +54,9 @@ func (s *Server) lockService() (*os.File, error) {
 }
 
 func (s *Server) sshPin() string { return ssh.FingerprintSHA256(s.pki.SSHPublic) }
-func (s *Server) verifyPersonalConfig() error {
-	if !s.store.Q().Scoped() {
-		return nil
-	}
-	if s.maintenance {
-		return errors.New("personal cutover already activated")
-	}
-	hash, err := organisations.ConfigFingerprint(s.cfg, s.ownerID, s.sshPin(), s.pki.CAPin())
-	if err != nil {
-		return err
-	}
-	var pin string
-	if err = s.store.DB().QueryRow(`SELECT config_sha256 FROM personal_cutover WHERE singleton=1`).Scan(&pin); err != nil {
-		return err
-	}
-	if hash != pin {
-		return errors.New("signed personal catalogue differs from configuration or CA; restore reviewed configuration before serving")
-	}
-	s.profileRevision = hash
-	return nil
-}
+
+// verifyPersonalConfig is in configreview.go: a configuration that differs
+// from the pin is held back for the owner's review.
 
 func (s *Server) prepareRecovery(ctx context.Context) error {
 	path, digest, err := organisations.RecoveryPoint(ctx, s.store.DB(), s.cfg.DataDir)

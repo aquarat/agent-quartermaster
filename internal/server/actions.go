@@ -26,6 +26,10 @@ func secs(n int) time.Duration { return time.Duration(n) * time.Second }
 // issueGrant signs the SSH certificate for an approved request inside the caller's transaction.
 // Validity starts at approval time (now), not request time.
 func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request, ttl int, now time.Time) (*store.Grant, error) {
+	// Never a certificate for a target whose configuration change waits for review.
+	if err := s.heldErr(req.TargetHost); err != nil {
+		return nil, err
+	}
 	tgt, ok := s.cfg.Target(req.TargetHost)
 	if !ok || !tgt.AllowsUser(req.LoginUser) || tgt.Principal(req.LoginUser) != req.Principal || tgt.Address != req.TargetAddress || tgt.Port != req.TargetPort || tgt.MaxTTLSeconds > 0 && ttl > tgt.MaxTTLSeconds {
 		return nil, errConflict("target or login user no longer configured")

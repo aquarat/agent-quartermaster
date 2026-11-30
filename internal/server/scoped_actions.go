@@ -48,6 +48,18 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 	if err != nil {
 		return a, err
 	}
+	// A configuration change waiting for review: nothing new for what it holds
+	// back. Denying and revoking SSH stay possible (against the pinned target).
+	if r.Kind == api.KindSSH && a.Object == canon.ObjectRequest && a.Action == canon.ActionApprove {
+		if err := s.heldErr(r.TargetHost); err != nil {
+			return a, err
+		}
+	}
+	if r.Kind == api.KindCloudflare {
+		if err := s.cfHeldErr(); err != nil {
+			return a, err
+		}
+	}
 	b, err := q.BoundResource(ctx, r.HostID, source, s.now())
 	if a.Object != canon.ObjectRequest && a.Action == canon.ActionRevoke {
 		b, err = q.RecordedResource(ctx, source)
@@ -55,7 +67,7 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 	if err != nil {
 		return a, errConflict("request binding is no longer active")
 	}
-	a.ScopeBinding = api.ScopeBinding{OrgID: b.OrgID, OrgSlug: b.OrgSlug, OrgTitle: b.OrgTitle, ServiceID: b.ServiceID, ServiceSlug: b.ServiceSlug, ServiceTitle: b.ServiceTitle, SetID: b.SetID, SetSlug: b.SetSlug, SetTitle: b.SetTitle, SetRevision: b.SetRevision, ServiceRevision: b.ServiceRevision, PolicyRevision: b.PolicyRevision, AdmissionGeneration: b.Generation, HostID: b.Enrollment, ProfileRevision: s.profileRevision, MaxStandingHours: s.cfg.TTL.ForHost(b.Class).MaxStandingHours}
+	a.ScopeBinding = api.ScopeBinding{OrgID: b.OrgID, OrgSlug: b.OrgSlug, OrgTitle: b.OrgTitle, ServiceID: b.ServiceID, ServiceSlug: b.ServiceSlug, ServiceTitle: b.ServiceTitle, SetID: b.SetID, SetSlug: b.SetSlug, SetTitle: b.SetTitle, SetRevision: b.SetRevision, ServiceRevision: b.ServiceRevision, PolicyRevision: b.PolicyRevision, AdmissionGeneration: b.Generation, HostID: b.Enrollment, ProfileRevision: s.configPin(), MaxStandingHours: s.cfg.TTL.ForHost(b.Class).MaxStandingHours}
 	a.Class = b.Class
 	a.Address = r.PeerAddress
 	l, err := s.limits(ctx, q, b, r.Scope)
@@ -76,7 +88,7 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 	}
 	switch r.Kind {
 	case api.KindSSH:
-		t, ok := s.cfg.Target(r.TargetHost)
+		t, ok := s.knownTarget(r.TargetHost)
 		if !ok || b.Kind != "ssh-ca" {
 			return a, errConflict("SSH authority changed")
 		}

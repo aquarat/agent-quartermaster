@@ -171,10 +171,10 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 					}
 					if set.Kind == "ssh-ca" {
 						t, ok := s.cfg.Target(set.Slug)
-						if !ok || t.HighRisk || r.Scope != "" {
+						if !ok || t.HighRisk || r.Scope != "" || s.heldTarget(t.Name) {
 							continue
 						}
-					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" {
+					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" || s.cfHeldErr() != nil {
 						continue
 					}
 					l, err := s.resourceLimits(organisations.Resource{Kind: set.Kind, SetSlug: set.Slug, PolicyRevision: o.Revision, Class: "agent"}, r, o.Policy)
@@ -196,6 +196,11 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 		if rev > 0 && json.Unmarshal([]byte(p), &x.Settings) != nil {
 			return nil, errConflict("invalid window policy")
 		}
+		// A set that is not eligible now (held for a configuration review,
+		// archived) is left out of the saved policy, not fatal to it.
+		x.Settings.Sets = slices.DeleteFunc(x.Settings.Sets, func(id string) bool {
+			return !slices.ContainsFunc(x.Eligible, func(r windowRule) bool { return r.Set == id })
+		})
 		out = append(out, x)
 	}
 	return out, nil

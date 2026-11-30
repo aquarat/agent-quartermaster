@@ -100,7 +100,7 @@ Give each CF service a catalogue, proxy base path, proxy/minter credential handl
 | Actions | What the signature binds, beyond `v,object,action,id,issued_at,nonce` |
 |---|---|
 | `request` approve/deny, `grant`/`standing` revoke | Full org/service/set IDs and signed slugs/titles, resource and policy revisions, kind, enrolled host ID/name/class and observed address; retain **all** applicable SSH or CF fields and TTL/standing semantics from API.md §§2, 5.4. Env adds revision, sorted key manifest and delivery (`process` or `file`). |
-| SSH and CF access details | Pin the resolved authority, not just a name: SSH CA/key fingerprint, target address/port, pinned host-key fingerprint (or explicit missing pin), effective principal and cert profile; CF account ID, resolved resource IDs, scope/params/mode, template permissions/resources and IP condition for mint. Changes to config/guard rails/catalogue or signing profile require a new service revision. |
+| SSH and CF access details | Pin the resolved authority, not just a name: SSH CA/key fingerprint, target address/port, pinned host-key fingerprint (or explicit missing pin), effective principal and cert profile; CF account ID, resolved resource IDs, scope/params/mode, template permissions/resources and IP condition for mint. A change of the configuration behind them is held back until the owner reviews it and starts the affected sets on a new revision (see [Configuration changes](#configuration-changes)). |
 | `organisation`, `service`, `credential_set` create/edit/archive | Parent IDs and labels to the applicable depth, allocated object ID even for create, expected old revision (0 for create), old/new slugs/titles, kind, full typed public configuration diff, resulting revision. Org creation includes initial owner and policy. Secret-bearing edits additionally sign draft ID, edit commitment and sorted key operation manifest. No unspecified side effects or untyped JSON patch. |
 | `org_policy` replace; `org_host` admit/remove | Org ID and signed label, expected policy revision, old/new defaults, maxima, standing limits and exact set/scope/mode selections changed. Admission/removal signs exact host row ID, cert fingerprint, name, class, admission generation and old/new membership. For admit, sign the resulting auto-approved set IDs, scopes, parameter restrictions, modes and effective TTL ceilings (empty list if none). Recompute at apply; changed policy or catalogue means fresh review. No wildcard host names. |
 | Future `org_approver` add/remove; host class | Org ID/label, person ID/display identity, exact role and previous/new membership revision. Keep owner membership protected. Enrollment/class actions remain global, explicitly signing class, CSR/enrollment identity and replacement identity; do not bundle implicit org access with enrollment. |
@@ -171,6 +171,50 @@ organisations have no hosts. New application services and credential sets contai
 public metadata. Env import and delivery are deferred until the separately designed
 passkey-unlocked sealed store exists. Current aqmasd still loads the CA files and CF
 proxy credential on startup; these phases do not provide a sealed or locked state.
+
+### Configuration changes
+
+The cut-over pins a fingerprint of the public configuration (`personal_cutover.config_sha256`:
+the CA pins, `public_base_url`, `[ttl]`, every `[[targets]]` entry, `[cloudflare]` and its
+effective scopes). A broker whose file no longer matches the pin **starts and holds back what
+changed** instead of refusing (decision `261130-112000-01-config-review-held-parts.md`):
+
+| What changed | Held back until the owner approves |
+|---|---|
+| a `[[targets]]` entry added, removed or changed (any key) | that target: no request, approval or certificate (none already signed either), not listed, not in approval windows; denying and revoking still work |
+| `[ttl]` | nothing is held: the pinned `[ttl]` stays in use everywhere (grant limits, expiries, the bastion's caps); after the re-pin SSH and Cloudflare wait for the restart that applies the new values |
+| `[cloudflare]` or its effective scopes | Cloudflare (not set up; a reviewed change serves after the next restart). Its items cannot be decided one by one meanwhile: the re-pin ends them, revoking the host ends its grants |
+| the pinned configuration cannot be read back with its own fingerprint, or the shown changes do not reproduce the new fingerprint | everything the fingerprint covers; an incomplete difference cannot be approved (restore the file) |
+| the SSH CA or internal CA pin, `public_base_url` | not reviewable: the broker refuses to start, as before |
+
+Env sets, secrets, signers, SSH keys, the bastion, enrollment and passkeys are not covered by
+the fingerprint and keep working. Seal import, the bucket migration, a format-1 sealed store and
+recovery still refuse a mismatching configuration. An agent asking for something held gets HTTP
+409 `config_review` (CLI exit 3); asking again does not help. A host with no admission hears the
+uniform `not_found`/`not_admitted` instead.
+
+**Settings → Configuration** shows the difference key by key (TOML key, pinned value,
+value in the file; a key a newer broker adds, such as a target's `source_address`, appears like
+any other; an added target's `false` and `0` values and an unpinned `host_key` are shown, with a
+warning for the host key and for names with look-alike characters), what is held, what
+approving does to the catalogue and both fingerprints. The broker checks that the pinned
+configuration plus exactly the shown changes gives the new fingerprint. **One
+passkey tap over exactly that text** re-pins (API.md "Configuration change review"; never a
+window, batch or auto-approval): `config_sha256` moves to the new fingerprint; a removed target's
+set is archived (and dropped from saved approval-window policies), an added one is created (or
+its archived set restored, with the default policy: the set ID is derived from the name), a
+changed one gets a new set revision, and requests, grants and auto-approvals bound to the old
+revisions end. The fleet service keeps its revision, so unchanged targets keep their approvals.
+Each re-pin is audited, pushed and appended to `config_repins`, **signed by the SSH CA** (the tap
+opens it for an instant on a sealed broker) with the owner's assertion kept for forensics; at
+start every row must verify against the SSH CA key or the broker refuses to start, so a database
+writer without the CA cannot move the pin. A sealed store's activation manifest may name any pin
+of that history. Settings shows the pin, how many re-pins there were and the last one. A
+configuration file changed again since the start, or a pin that moved meanwhile (another tab), is
+a 409 conflict: restart and review again.
+
+**Discarding** a change is restoring the reviewed file and restarting aqmasd: the broker never
+edits its own configuration. The owner's procedure is in [SETUP.md](SETUP.md#changing-the-configuration).
 
 ### Delivery sequence
 

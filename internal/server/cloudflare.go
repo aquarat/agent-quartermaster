@@ -258,6 +258,10 @@ func (s *Server) ipCondition() string {
 }
 
 func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, h *store.Host, in *api.AccessRequest) {
+	if err := s.cfHeldErr(); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	if s.store.Q().Scoped() {
 		alias, kind := "proxy", "cloudflare-proxy"
 		if in.Cloudflare != nil && in.Cloudflare.Mode == api.CFModeToken {
@@ -553,6 +557,9 @@ func (s *Server) deliverToken(w http.ResponseWriter, r *http.Request, h *store.H
 	if cg.Mode != api.CFModeToken || cg.TokenDelivered {
 		return nil
 	}
+	if err := s.cfHeldErr(); err != nil {
+		return err
+	}
 	ctx := r.Context()
 	now := s.now()
 	g, err := s.store.Q().GetGrant(ctx, out.Grant.ID)
@@ -836,6 +843,10 @@ func (s *Server) cfCaller(r *http.Request, h *store.Host) cfproxy.Caller {
 // handleCFProxy serves ANY /cf/client/v4/... for an authenticated host. Uploads may be large
 // (100 MiB), so this route gets its own read/write deadlines instead of the API's 30 s.
 func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	if err := s.cfHeldErr(); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	if s.cf.proxy == nil {
 		s.writeErr(w, r, errNotFound())
 		return
@@ -852,6 +863,10 @@ func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.
 }
 
 func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	if err := s.cfHeldErr(); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	if s.cf.cat == nil {
 		s.writeErr(w, r, errNotFound())
 		return
@@ -889,6 +904,9 @@ func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *st
 
 // cfSnapshotAccess: snapshots need Cloudflare enabled and an active Cloudflare grant.
 func (s *Server) cfSnapshotAccess(r *http.Request, h *store.Host) error {
+	if err := s.cfHeldErr(); err != nil {
+		return err
+	}
 	if s.cf.proxy == nil {
 		return errNotFound()
 	}

@@ -47,7 +47,7 @@ func (s *Server) loadLegacy(ctx context.Context) (*legacyStore, error) {
 	if seal.Digest([]byte(text)) != s.cfg.Seal.Manifest || json.Unmarshal([]byte(text), &m) != nil || m.Format != 1 || m.InventoryDigest != seal.Digest(blob) || json.Unmarshal(blob, &inv) != nil {
 		return nil, bad
 	}
-	if m.Generation != inv.Generation || m.Recipient != s.cfg.Seal.Recipient || inv.Recipient != m.Recipient || inv.SSHCA != s.sshPin() || inv.InternalCA != s.pki.CAPin() || inv.ConfigHash != s.profileRevision || inv.Installation == (seal.ID{}) {
+	if m.Generation != inv.Generation || m.Recipient != s.cfg.Seal.Recipient || inv.Recipient != m.Recipient || inv.SSHCA != s.sshPin() || inv.InternalCA != s.pki.CAPin() || inv.ConfigHash != s.configPin() || inv.Installation == (seal.ID{}) {
 		return nil, bad
 	}
 	l := &legacyStore{inv: inv, wraps: map[int64]legacyWrap{}}

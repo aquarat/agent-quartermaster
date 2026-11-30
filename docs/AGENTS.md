@@ -310,6 +310,9 @@ Messages you may see:
 - "refusing to replace inherited NAME": that variable is already set in your environment;
   unset it or use `--env`.
 - `rate_limited`: too many pending requests. Wait for the owner; do not add more.
+- `config_review` (exit 3): the bastion's configuration for that SSH target (or for
+  Cloudflare) changed and the owner has not reviewed the change yet. Stop and tell the
+  owner; asking again does not help until they have approved it in Settings.
 - "revision changed": the owner edited the set while you were asking. Run the command again.
 
 ## Using aqmas from an MCP client
