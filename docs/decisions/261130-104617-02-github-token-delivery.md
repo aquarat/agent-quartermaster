@@ -1,3 +1,5 @@
+Superseded by 261130-120027-03-github-local-proxy.md (the restart residual it accepted does not exist with the proxy)
+
 # GitHub tokens: a grant that mints one token per command, delivered only to the child
 
 - Date: 2026-11-30

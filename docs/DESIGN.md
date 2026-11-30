@@ -44,7 +44,7 @@ SSH `ProxyJump` through aqmasd to cut sessions at expiry; KRL-based revocation.
 See [Organisations, services and credential sets](ORGANISATIONS.md) for organisation-scoped approvals and CLI delivery of application secrets.
 See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, exact-action batches and optional per-organisation approval windows.
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
-See [GitHub access](GITHUB.md) for GitHub App installation tokens (design, not built).
+See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token (design, not built).
 
 ## Key decisions
 

@@ -1,3 +1,5 @@
+Superseded by 261130-120027-05-github-approvals.md
+
 # GitHub approvals: individual taps, narrowing allowed, high-risk permissions, opt-in "don't ask again"
 
 - Date: 2026-11-30

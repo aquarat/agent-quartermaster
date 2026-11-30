@@ -1,3 +1,5 @@
+Superseded by 261130-120027-06-github-hosts-fixed.md
+
 # The GitHub API base is fixed in the code; tests use Options or a build tag
 
 - Date: 2026-11-30

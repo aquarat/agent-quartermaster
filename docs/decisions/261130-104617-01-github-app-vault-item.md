@@ -1,3 +1,5 @@
+Superseded by 261130-120027-02-github-pat-item.md (the App design is deferred, not built)
+
 # A GitHub App is one Vault item, its key stored as a signer, with signed bounds
 
 - Date: 2026-11-30
