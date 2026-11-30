@@ -17,7 +17,7 @@ import { kindWords, type SealView } from "./sealPanel";
 import { newSetId, type SetHistory, type VaultState } from "./vault";
 import { INSTALLATION, NO_FILTER, TYPE_WORDS, buildItems, filterItems, folders, requesters, typeCounts, type Filter, type ItemType, type VaultItem } from "./vaultItems";
 import { SLUG_RE, TITLE_RE, VaultForms, btn, copyButton, signCards, slugify, type VaultHost } from "./vaultPage";
-import { githubCards, githubView, newGitHub } from "./githubPage";
+import { githubCards, githubSetupPointer, githubView, newGitHub } from "./githubPage";
 
 export interface VaultViewHost extends VaultHost {
   /** Start the passkey flow that creates an organisation's scope key (capabilities.ts). */
@@ -28,6 +28,8 @@ export interface VaultViewHost extends VaultHost {
 
 const HISTORY_MAX_AGE_MS = 30_000;
 const NEW = "new";
+/** #/vault/new-github: Add item with GitHub chosen, the guided setup (docs/GITHUB.md §1.1). */
+const NEW_GITHUB = "new-github";
 const DELETED = "deleted";
 const DELETABLE = ["env-set", "secret", "signer", "ssh-key", "github"];
 const SLUG_HELP = "Name: letters, digits, spaces, dot, dash, underscore. Slug: lower-case letters, digits and dashes.";
@@ -217,12 +219,12 @@ export class VaultView {
   }
 
   private drawDetail(): void {
-    if (this.selected === NEW) return this.drawAdd();
+    if (this.selected === NEW || this.selected === NEW_GITHUB) return this.drawAdd();
     if (this.selected === DELETED) return this.drawDeleted();
     const it = this.items.find((i) => i.id === this.selected);
     if (!it) {
       const settling = !!this.selected && Date.now() - this.selectedAt < 4000;
-      const key = `none:${this.selected}:${settling}`;
+      const key = `none:${this.selected}:${settling}:${!!this.state?.sets.some((s) => s.kind === "github")}`;
       if (key === this.keys.main) return;
       this.keys.main = key;
       replace(this.bar, this.selected ? this.back() : null);
@@ -231,7 +233,7 @@ export class VaultView {
         this.main,
         this.selected
           ? h("p", { class: "empty", role: "status" }, settling ? "Looking for that item…" : "That item is not in the vault (any more).")
-          : h("div", { class: "vault-placeholder" }, h("p", { class: "empty" }, "Pick an item to see its fields, who may ask for it and what happened to it."), this.host.readinessNote?.()),
+          : h("div", { class: "vault-placeholder" }, h("p", { class: "empty" }, "Pick an item to see its fields, who may ask for it and what happened to it."), this.host.readinessNote?.(), this.state && !this.state.sets.some((s) => s.kind === "github") ? githubSetupPointer() : null),
       );
       return;
     }
@@ -429,7 +431,7 @@ export class VaultView {
   private drawAdd(): void {
     if (!this.add) {
       this.add = new AddForm(this);
-      replace(this.bar, this.back(), h("div", { class: "vault-title" }, h("div", null, h("h3", null, "Add item"), h("p", { class: "muted" }, "Each step is one passkey approval; nothing is stored before its tap."))));
+      replace(this.bar, this.back(), h("div", { class: "vault-title" }, h("div", null, h("h3", null, this.selected === NEW_GITHUB ? "Set up GitHub" : "Add item"), h("p", { class: "muted" }, "Each step is one passkey approval; nothing is stored before its tap."))));
       replace(this.extra);
       replace(this.main, this.add.el);
       this.keys.main = "new";
@@ -439,7 +441,7 @@ export class VaultView {
 
   /** What AddForm needs from the view. */
   ctx() {
-    return { host: this.host, forms: this.forms, state: this.state!, seal: this.seal!, catalogue: this.catalogue, filter: this.filter };
+    return { host: this.host, forms: this.forms, state: this.state!, seal: this.seal!, catalogue: this.catalogue, filter: this.filter, github: this.selected === NEW_GITHUB };
   }
 }
 
@@ -463,7 +465,8 @@ class AddForm {
   private key = "";
 
   constructor(private view: VaultView) {
-    const { catalogue, filter } = view.ctx();
+    const { catalogue, filter, github } = view.ctx();
+    if (github) this.type = "github";
     const radio = (value: "env-set" | "secret" | "signer" | "ssh-key" | "github", title: string, text: string) => {
       const el = h("input", { type: "radio", name: "add-type", id: "add-type-" + value });
       el.checked = this.type === value;
@@ -493,7 +496,7 @@ class AddForm {
         radio("env-set", "Env set", "Several values a command gets as environment variables. Type them or import a .env file."),
         radio("signer", "Signing key", "A private key that never leaves the broker: hosts send digests and get signatures back."),
         radio("ssh-key", "SSH key", "A key pair for a forge or a server you add its public line to: hosts log in through aqmas, which keeps the private half."),
-        radio("github", "GitHub", "Your GitHub personal access token: hosts run git and gh through aqmas, which adds the token to each call a grant you approved allows. It never reaches a host."),
+        radio("github", "GitHub", "Your GitHub account, set up step by step: hosts run git and gh through aqmas, which adds your token to each call a grant you approved allows. The token never reaches a host."),
       ),
       h("p", { class: "hint muted" }, "SSH targets (machines reached with a short-lived certificate) and Cloudflare scopes are not added here: they come from the bastion's configuration (Settings → Setup)."),
       h("h4", null, "2. Where does it belong?"),
@@ -514,6 +517,15 @@ class AddForm {
     if (filter.org && [...this.org.options].some((o) => o.value === filter.org)) this.org.value = filter.org;
     this.fill();
     if (filter.service && [...this.service.options].some((o) => o.value === filter.service)) this.service.value = filter.service;
+    // The guided GitHub setup starts in a service called "github", where one exists.
+    if (github && !filter.org) {
+      const o = catalogue?.organisations.find((x) => x.services.some((v) => v.provider === "application" && v.slug === "github"));
+      if (o) {
+        this.org.value = o.id;
+        this.fill();
+        this.service.value = o.services.find((v) => v.provider === "application" && v.slug === "github")!.id;
+      }
+    }
   }
 
   private node(id: string, placeholder: string): NewNode {
@@ -585,7 +597,7 @@ class AddForm {
     if (!org) stages.push({ id: "org", label: ["Create the organisation ", h("bdi", null, vt(orgTitle || "…"))], done: false });
     if (needKey) stages.push({ id: "key", label: ["Create its encryption key (three taps: create, enrol this passkey, test)"], done: false });
     if (!service) stages.push({ id: "service", label: ["Create the service ", h("bdi", null, vt(serviceTitle || "…"))], done: false });
-    stages.push({ id: "set", label: this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "github" ? "Check the token and create the GitHub item" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
+    stages.push({ id: "set", label: this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "github" ? "Set up GitHub: make the token, check it, create the item" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
     const stage = stages[0]!.id;
     const key = JSON.stringify([stage, this.type, org?.id, service?.id, stages.length, seal.epoch]);
     replace(this.steps, stages.length > 1 ? stages.map((s, i) => h("li", { class: i === 0 ? "now" : "" }, s.label)) : null);

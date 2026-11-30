@@ -2439,7 +2439,20 @@ Every route answers 404 / `not_admitted` like the other organisation routes, and
   `scopes` sorted; the absent workflow token is `{"digest":"","expires_at":"","scopes":[]}`).
   The broker calls `GET /user` with each token. 400 when GitHub refuses a token or the two belong
   to different users. The packet stays bound to the attempt (memory, five minutes) for the
-  `github-create` or `github-replace` tap that names it.
+  `github-create` or `github-replace` tap that names it. `warnings` include "GitHub reported no
+  scopes for the main token" (a fine-grained token, or a classic one without scopes).
+* `POST /api/ui/github/recheck` `{set_id}` → **GHRecheck** `{set_id, checked_at, ok, main,
+  workflow, main_status, workflow_status, problems}` ("Check again", GITHUB.md §1.3): no tap,
+  read-only. The broker opens the item's sealed record, which needs its bucket open already (423
+  `locked` otherwise), and calls `GET /user` with each token. `main` and `workflow` carry the
+  stored digests with the scopes and expiry GitHub reports now (`scopes` `[]`, `expires_at` `""`
+  for a token GitHub refused, and for no workflow token); a status is `ok`, `refused` (GitHub
+  answered an error), `other_user`, `unreachable` or `none` (no workflow token); `problems` are
+  plain sentences (a refusal, another user, scopes or expiry that differ from the sealed
+  record). `ok` when every token answered as the item's user. Signed records, bounds and the
+  revision never change; `checked_at` of the set is updated only when `ok`. 400 for an ID that is
+  not a live GitHub item, 429 within ten seconds of the item's previous check. Audited
+  `vault_github_check` (`PATH ok=BOOL main=DIGEST:STATUS workflow=DIGEST:STATUS`).
 * `GET /api/ui/seal/vault/state`: a set of kind `github` adds `login, user_id, main, workflow,
   bounds, checked_at`; the state adds `github: [GHOwnerRequest]`, the pending requests, live
   grants and live rules `{id, ref, kind:"github", status, path, set_id, host, address, reason,
@@ -2495,12 +2508,16 @@ Example (`github-approve`; the owner kept one of two repositories; IDs shortened
 ## Audit and notifications
 
 `github_request`, `github_refused` (not pushed), `github_auto_approve` (a rule; actor `system`),
-`vault_github_approve|deny|revoke|standing_revoke|create|replace|bounds` (owner),
+`vault_github_approve|deny|revoke|standing_revoke|create|replace|bounds|check` (owner;
+`check` is "Check again", no tap),
 `github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
 repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
 admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
-approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`.
+approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
+ten days of its expiry, or past it, `aqmas: the GitHub main token of personal/github/owner
+expires in 4 days (4 Dec 2026): make a new one and Replace it in the Vault` (title `aqmas: GitHub
+token`, link `/#/vault/SET_ID`), at most once a UTC day per token and once more after a restart.
 
 ## CLI
 

@@ -305,6 +305,9 @@ export class MockVault {
 
   /** GitHub requests, live grants and rules (every status; `state` lists the live ones). */
   github: GHOwnerRequest[] = [];
+  /** "Check again" (POST /api/ui/github/recheck): `closed` answers 423 as a closed bucket
+   * does; `answer` overrides fields of the answer (GitHub refusing a token, scopes changed). */
+  ghRecheck: { closed?: boolean; answer?: Record<string, unknown> } = {};
 
   /** The mock's GitHub `GET /user`: a token is `gh?_` and eight or more word characters.
    * "other" in a token makes it another user's, "wf" gives the main token the workflow scope,
@@ -958,6 +961,14 @@ export class MockVault {
       const packet = JSON.parse((await this.open(a, "github-pat", body.attempt_id as string, set)).toString("utf8")) as { main?: unknown; workflow?: unknown };
       a.check = this.ghCheck(packet);
       return a.check;
+    }
+    if (p === "/api/ui/github/recheck" && post) {
+      const set = this.sets.find((s) => s.set_id === body.set_id && s.kind === "github") ?? fail(404, "not_found", "not found");
+      if (this.ghRecheck.closed) fail(423, "locked", `${set.org_slug}/${set.service_slug}/${set.set_slug} is closed: waiting for the owner to reopen it`);
+      const now = Date.now();
+      const out = { set_id: set.set_id, checked_at: now, ok: true, main: { ...set.main! }, workflow: { ...set.workflow! }, main_status: "ok", workflow_status: set.workflow?.digest ? "ok" : "none", problems: [] as string[], ...this.ghRecheck.answer };
+      if (out.ok) set.checked_at = now;
+      return out;
     }
     if (!p.startsWith("/api/ui/seal/vault/")) return undefined;
     const verb = p.slice("/api/ui/seal/vault/".length);

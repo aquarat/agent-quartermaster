@@ -60,8 +60,9 @@ export interface Api {
   /** One set's recent audit rows and when it last changed and was last used (display only). */
   vaultHistory?(set: string): Promise<import('./vault').SetHistory>;
   vaultPost?<T>(path: 'attempt' | 'challenge' | 'finish', body: unknown): Promise<T>;
-  /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are. */
-  githubPost?<T>(path: 'check', body: unknown): Promise<T>;
+  /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are;
+   * `recheck` asks again about an item's sealed tokens (no tap, read-only). */
+  githubPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
   envPost?<T>(path:'ticket'|'challenge'|'finish',body:unknown):Promise<T>;
   sealStatus?(): Promise<import("./sealPanel").SealView>;
   /** POST /api/ui/seal/{path}: control, passkeys, recovery, stage, batch, windows, drill (docs/BUCKETS.md). */

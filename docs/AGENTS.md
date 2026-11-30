@@ -347,7 +347,8 @@ call against one grant the owner approved and adds the token on the bastion.
 - A warning that the token lacks a scope means the owner's token cannot do that: tell the
   owner, do not retry.
 - `aqmas gh` uses the host's only GitHub item; `--item ORG/SERVICE/NAME` names one when
-  there are several.
+  there are several. `not_found` without `--item` means there is none (or several): tell the
+  owner, who sets GitHub up on the approval page (Vault → Add item → GitHub).
 - On macOS `gh` itself does not work through aqmas yet; use `git`, `curl` or the API there.
 - Never set `GH_TOKEN` or a GitHub token of your own; tokens do not belong on this host.
 

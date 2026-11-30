@@ -46,6 +46,11 @@ type ghState struct {
 	rate      map[int64]*ghRate   // per host, per minute
 	grantRate map[string]*ghRate  // per grant, per hour
 	inflight  map[int64]int       // per host, calls in flight
+	// The guided setup's helpers (github_guide.go): the last "check again" per item, the
+	// expiry sweep's last run and the day each token's expiry notice was last sent.
+	recheckAt  map[string]time.Time
+	expiryAt   time.Time
+	expirySent map[string]string
 }
 
 type ghCached struct {
@@ -87,6 +92,7 @@ func (s *Server) setupGitHub(o Options) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.gh.client = &c
 	s.gh.nodes, s.gh.repos, s.gh.rate, s.gh.grantRate, s.gh.inflight = map[string]ghCached{}, map[string]ghCached{}, map[int64]*ghRate{}, map[string]*ghRate{}, map[int64]int{}
+	s.gh.recheckAt, s.gh.expirySent = map[string]time.Time{}, map[string]string{}
 }
 
 func (s *Server) ghURL(host, path, rawQuery string) string {
@@ -114,29 +120,35 @@ func ghDigest(tok string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// ghTokenRecord asks GitHub who a token is (GET /user) and describes it without its value.
+// ghCheckToken asks GitHub who a token is (GET /user) and describes it without its value.
 func (s *Server) ghCheckToken(ctx context.Context, tok string) (login string, id int64, rec api.GHTokenRecord, err error) {
+	login, id, rec, _, err = s.ghUserCheck(ctx, tok)
+	return login, id, rec, err
+}
+
+// ghUserCheck is ghCheckToken with GitHub's HTTP status (0: GitHub was not reached).
+func (s *Server) ghUserCheck(ctx context.Context, tok string) (login string, id int64, rec api.GHTokenRecord, status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.ghURL("api.github.com", "/user", ""), nil)
 	if err != nil {
-		return "", 0, rec, err
+		return "", 0, rec, 0, err
 	}
 	req.Header.Set("Authorization", "token "+tok)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "aqmas")
 	resp, err := s.gh.client.Do(req)
 	if err != nil {
-		return "", 0, rec, errBad("GitHub could not be reached to check the token")
+		return "", 0, rec, 0, errBad("GitHub could not be reached to check the token")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, rec, errBad(fmt.Sprintf("GitHub refused the token (HTTP %d)", resp.StatusCode))
+		return "", 0, rec, resp.StatusCode, errBad(fmt.Sprintf("GitHub refused the token (HTTP %d)", resp.StatusCode))
 	}
 	var u struct {
 		Login string `json:"login"`
 		ID    int64  `json:"id"`
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&u); err != nil || u.Login == "" || u.ID <= 0 {
-		return "", 0, rec, errBad("GitHub's answer about the token could not be read")
+		return "", 0, rec, resp.StatusCode, errBad("GitHub's answer about the token could not be read")
 	}
 	rec = api.GHTokenRecord{Digest: ghDigest(tok), Scopes: []string{}}
 	for _, sc := range strings.Split(resp.Header.Get("X-OAuth-Scopes"), ",") {
@@ -150,7 +162,7 @@ func (s *Server) ghCheckToken(ctx context.Context, tok string) (login string, id
 			rec.ExpiresAt = t.UTC().Format(time.RFC3339)
 		}
 	}
-	return strings.ToLower(u.Login), u.ID, rec, nil
+	return strings.ToLower(u.Login), u.ID, rec, resp.StatusCode, nil
 }
 
 func parseGHTime(v string) (time.Time, error) {
@@ -953,16 +965,28 @@ func (s *Server) ghAfterCall(ctx context.Context, h *store.Host, g *store.GHReq,
 
 // ghToken opens the item's sealed record for one call.
 func (s *Server) ghToken(ctx context.Context, set string, workflow bool) (string, error) {
+	t, err := s.ghOpenTokens(ctx, set)
+	if err != nil {
+		return "", err
+	}
+	if workflow && t.Workflow != "" {
+		return t.Workflow, nil
+	}
+	return t.Main, nil
+}
+
+// ghOpenTokens opens the item's sealed record (its bucket must be open: 423 otherwise).
+func (s *Server) ghOpenTokens(ctx context.Context, set string) (ghTokens, error) {
 	q := s.store.Q()
 	scheme, public, rec, err := q.SignerKey(ctx, set)
 	if err != nil || scheme != store.GitHubScheme {
-		return "", errConflict("the GitHub item is gone")
+		return ghTokens{}, errConflict("the GitHub item is gone")
 	}
 	row, err := s.setRow(ctx, q, "signer", set)
 	if err != nil || !bytes.Equal(rec.Wrap, row.ID) {
-		return "", errConflict("the GitHub item is not sealed to its bucket")
+		return ghTokens{}, errConflict("the GitHub item is not sealed to its bucket")
 	}
-	var tok string
+	var tok ghTokens
 	err = s.withBucket(row, func(b seal.Bucket, k *seal.Key) error {
 		p, err := b.Open(k, seal.RoleSignerKey, signerFields(store.VaultTarget{SetID: set, Scheme: scheme, PublicKey: public}), rec.Payload)
 		if err != nil {
@@ -978,10 +1002,7 @@ func (s *Server) ghToken(ctx context.Context, set string, workflow bool) (string
 		if err = json.Unmarshal(sec.Private, &t); err != nil || t.Main == "" {
 			return errConflict("the GitHub item's record failed authentication")
 		}
-		tok = t.Main
-		if workflow && t.Workflow != "" {
-			tok = t.Workflow
-		}
+		tok = t
 		return nil
 	})
 	return tok, err

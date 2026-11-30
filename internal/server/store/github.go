@@ -116,6 +116,12 @@ func (q *Q) ReplaceGitHubTokens(ctx context.Context, set string, rev int, payloa
 	return one(q.q.ExecContext(ctx, `UPDATE github_items SET main=?,workflow=?,bounds=?,checked=? WHERE set_id=?`, mustJSON(main), mustJSON(wf), mustJSON(bounds), ms(now), set))
 }
 
+// TouchGitHubChecked records when GitHub last confirmed an item's tokens (no revision change:
+// nothing signed moves).
+func (q *Q) TouchGitHubChecked(ctx context.Context, set string, now time.Time) error {
+	return one(q.q.ExecContext(ctx, `UPDATE github_items SET checked=? WHERE set_id=?`, ms(now), set))
+}
+
 // SetGitHubBounds replaces the bounds, at revision rev.
 func (q *Q) SetGitHubBounds(ctx context.Context, set string, rev int, b ghaccess.Bounds) error {
 	if err := q.bumpSet(ctx, set, rev); err != nil {

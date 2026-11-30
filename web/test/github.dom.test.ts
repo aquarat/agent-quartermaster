@@ -1,10 +1,12 @@
-// GitHub items in happy-dom against the mock: Add item → GitHub (paste, check, bounds, tap),
-// the item's page, and the approval cards (high risk, the write warning, narrowing, "don't ask
-// again" only where allowed, revoke).
+// GitHub items in happy-dom against the mock: the guided setup (why, GitHub's prefilled page,
+// paste, GitHub's answer in plain words, bounds, tap), the item's status panel and "Check
+// again", the guided Replace with its reminder, the pointers to the setup, and the approval
+// cards (high risk, the write warning, narrowing, "don't ask again" only where allowed, revoke).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
+import { RECOMMENDED_SCOPES } from "../src/ghscopes";
 import { startMock } from "../mock/server";
 import { jarFetch, prfAuth } from "./helpers";
 import type { VaultHost } from "../src/vaultPage";
@@ -44,11 +46,12 @@ describe("GitHub in a DOM", () => {
   const settled = () => until(() => loads === asked);
   const refresh = () => (asked++, reload());
   const body = () => win.document.body as unknown as HTMLElement;
-  const click = (root: ParentNode, text: string) => {
+  const buttonOf = (root: ParentNode, text: string) => {
     const b = [...root.querySelectorAll("button")].find((x) => x.textContent === text);
     if (!b) throw new Error("no button " + text + " among " + [...root.querySelectorAll("button")].map((x) => x.textContent).join(" | "));
-    b.click();
+    return b;
   };
+  const click = (root: ParentNode, text: string) => buttonOf(root, text).click();
   const fire = (el: Element, ev: string) => el.dispatchEvent(new win.Event(ev) as unknown as Event);
   const reload = async () => {
     state = await api.vaultState!();
@@ -59,7 +62,7 @@ describe("GitHub in a DOM", () => {
   };
   const setOf = (path: string) => state.sets.find((s) => `${s.org_slug}/${s.service_slug}/${s.set_slug}` === path);
   const select = (path: string | undefined) => {
-    sel = path === undefined || path === "new" ? path : setOf(path)!.set_id;
+    sel = path === undefined || path === "new" || path === "new-github" ? path : setOf(path)!.set_id;
     page.update(state, seal, catalogue, sel);
   };
   const setIn = (root: ParentNode, id: string, value: string, ev = "input") => {
@@ -67,6 +70,7 @@ describe("GitHub in a DOM", () => {
     el.value = value;
     fire(el, ev);
   };
+  const shown = (f: HTMLElement) => [...f.querySelectorAll<HTMLElement>(".gh-step")].map((s) => !s.hidden);
 
   beforeAll(async () => {
     for (const k of GLOBALS) {
@@ -87,7 +91,18 @@ describe("GitHub in a DOM", () => {
     for (const k of GLOBALS) G[k] = saved[k];
   });
 
-  test("Add item → GitHub: paste, check with GitHub, bounds, one tap", async () => {
+  test("no GitHub item yet: the Vault points to the guided setup, which #/vault/new-github opens", async () => {
+    select(undefined);
+    const pointer = page.el.querySelector<HTMLElement>(".gh-setup-pointer a")!;
+    expect(pointer.getAttribute("href")).toBe("#/vault/new-github");
+    select("new-github");
+    expect(page.el.querySelector(".vault-title h3")!.textContent).toBe("Set up GitHub");
+    expect(page.el.querySelector<HTMLInputElement>("#add-type-github")!.checked).toBe(true);
+    expect(page.el.querySelector(".vault-new-github")).not.toBeNull();
+    select(undefined);
+  });
+
+  test("the guided setup: why, GitHub's prefilled page, paste, GitHub's answer in plain words, bounds, one tap", async () => {
     select("new");
     const form = page.el.querySelector<HTMLElement>(".vault-add-form")!;
     const org = form.querySelector<HTMLSelectElement>("#add-org")!;
@@ -97,21 +112,53 @@ describe("GitHub in a DOM", () => {
     radio.checked = true;
     fire(radio, "change");
     const f = form.querySelector<HTMLElement>(".vault-new-github")!;
-    expect(f.textContent).toContain("New GitHub item in Client A › PaaS");
-    expect(f.textContent).toContain("not workflow");
+    expect(f.textContent).toContain("Set up GitHub in Client A › PaaS");
+    expect(shown(f)).toEqual([true, false, false, false, false]);
+    expect(f.textContent).toContain("Why a classic token");
+    click(f, "Start");
+    expect(shown(f)).toEqual([false, true, false, false, false]);
+    // GitHub's new-token page with the recommended scopes (never workflow) and a note naming the place.
+    const [mainLink, wfLink] = [...f.querySelectorAll<HTMLAnchorElement>("a.gh-link")];
+    const u = new URL(mainLink!.href);
+    expect(u.origin + u.pathname).toBe("https://github.com/settings/tokens/new");
+    expect(u.searchParams.get("scopes")!.split(",")).toEqual([...RECOMMENDED_SCOPES]);
+    expect(u.searchParams.get("description")).toStartWith("aqmas main token (client-a/paas), ");
+    expect(mainLink!.target).toBe("_blank");
+    expect(mainLink!.rel).toContain("noopener");
+    expect(new URL(wfLink!.href).searchParams.get("scopes")!.split(",")).toEqual([...RECOMMENDED_SCOPES, "workflow"]);
+    expect(f.textContent).toContain("Do not tick workflow.");
+    expect(f.textContent).toContain("Expiration: 90 days.");
     expect(f.querySelector<HTMLInputElement>("#gh-main")!.type).toBe("password");
-    setIn(f, "#gh-title", "GitHub");
-    expect(f.querySelector<HTMLInputElement>("#gh-slug")!.value).toBe("github");
+    // A fine-grained token is refused before anything is sent.
+    const next = buttonOf(f, "Next: workflow token");
+    expect(next.disabled).toBe(true);
+    setIn(f, "#gh-main", "github_pat_11ABCDEFG0123456789");
+    expect(next.disabled).toBe(true);
+    expect(f.querySelector(".gh-shape")!.textContent).toContain("fine-grained");
     setIn(f, "#gh-main", "ghp_domMainToken1234");
+    expect(next.disabled).toBe(false);
+    next.click();
+    expect(shown(f)).toEqual([false, false, true, false, false]);
+    expect(f.textContent).toContain("aqmas cannot see which files a push changes");
     click(f, "Check with GitHub");
     await until(() => !!f.querySelector(".gh-bounds"));
+    expect(shown(f)).toEqual([false, false, false, true, false]);
     // The token is out of the field as soon as it was sealed.
     expect(f.querySelector<HTMLInputElement>("#gh-main")!.value).toBe("");
-    expect(f.querySelector(".gh-checked")!.textContent).toContain("octo-owner");
+    const report = f.querySelector(".gh-checked")!.textContent!;
+    expect(report).toContain("octo-owner");
+    expect(report).toContain("Has every recommended scope.");
+    expect(report).toContain("No expiry");
+    expect(report).toContain("No workflow token");
+    expect(f.querySelectorAll(".gh-checked .gh-scopes li.has").length).toBe(RECOMMENDED_SCOPES.length);
+    click(f, "Continue: name and limits");
+    expect(shown(f)).toEqual([false, false, false, false, true]);
     // Without a workflow-capable token, workflows cannot be offered.
     expect(f.querySelector<HTMLInputElement>("#ghn-cap-workflows")!.disabled).toBe(true);
     expect(f.querySelector<HTMLInputElement>("#ghn-cap-approve")!.checked).toBe(true);
     expect(f.querySelector<HTMLTextAreaElement>("#ghn-repos")!.value).toBe("*/*");
+    expect(f.querySelector<HTMLInputElement>("#gh-title")!.value).toBe("GitHub");
+    expect(f.querySelector<HTMLInputElement>("#gh-slug")!.value).toBe("github");
     setIn(f, "#ghn-standing", "21600", "change");
     const taps = auth.gets.length;
     click(f, "Review…");
@@ -121,17 +168,71 @@ describe("GitHub in a DOM", () => {
     await until(() => auth.gets.length === taps + 1 && !!setOf(PATH));
     await settled();
     expect(setOf(PATH)!.bounds!.standing_cap_seconds).toBe(21600);
+    select(undefined);
+    expect(page.el.querySelector(".gh-setup-pointer")).toBeNull();
   });
 
-  test("the item's page: who it acts as, the tokens, the bounds; no reveal", async () => {
+  test("the setup refuses what would go wrong: workflow on the main token needs consent, two accounts are refused", async () => {
+    select("new-github");
+    const f = page.el.querySelector<HTMLElement>(".vault-new-github")!;
+    click(f, "Start");
+    setIn(f, "#gh-main", "ghp_wfMainToken12345");
+    click(f, "Next: workflow token");
+    click(f, "Check with GitHub");
+    await until(() => !!f.querySelector(".gh-report"));
+    expect(f.querySelector(".gh-report")!.textContent).toContain("The main token has the workflow scope");
+    const go = buttonOf(f, "Continue: name and limits");
+    expect(go.disabled).toBe(true);
+    const ack = f.querySelector<HTMLInputElement>("#gh-ack-new")!;
+    ack.checked = true;
+    fire(ack, "change");
+    expect(go.disabled).toBe(false);
+    // Another account's workflow token: the broker refuses, nothing is kept.
+    click(f, "Paste other tokens");
+    expect(shown(f)).toEqual([false, true, false, false, false]);
+    setIn(f, "#gh-main", "ghp_domMainToken5678");
+    click(f, "Next: workflow token");
+    setIn(f, "#gh-workflow", "ghp_otherWorkflow123");
+    click(f, "Check with GitHub");
+    await until(() => !!f.querySelector(".gh-checked .error"));
+    expect(f.querySelector(".gh-checked")!.textContent).toContain("different GitHub users");
+    expect(f.querySelector<HTMLInputElement>("#gh-workflow")!.value).toBe("");
+    expect(buttonOf(f, "Continue: name and limits").disabled).toBe(true);
+    select(undefined);
+  });
+
+  test("the item's status: who it acts as, scopes against the recommended ones, expiry, Check again", async () => {
     select(PATH);
-    const main = page.el.querySelector<HTMLElement>(".vault-github")!;
+    const view = () => page.el.querySelector<HTMLElement>(".vault-github")!;
+    const main = view();
     expect(main.textContent).toContain("Acts as");
     expect(main.textContent).toContain("octo-owner");
     expect(main.textContent).toContain(setOf(PATH)!.main!.digest);
+    expect(main.textContent).toContain(`All ${RECOMMENDED_SCOPES.length} recommended scopes.`);
+    expect(main.textContent).toContain("No expiry");
+    expect(main.textContent).toContain("Last checked");
     expect(main.textContent).toContain("repositories */*");
     expect(main.textContent).not.toContain("Reveal");
     expect(page.el.querySelector(".vault-delete")).not.toBeNull();
+    // Check again: no tap, GitHub's word in plain words.
+    const taps = auth.gets.length;
+    click(view(), "Check again");
+    await until(() => (view().querySelector(".gh-recheck")?.textContent ?? "").includes("GitHub confirms"));
+    await settled();
+    expect(auth.gets.length).toBe(taps);
+    // A closed bucket is said as such, not as a broken token.
+    m.store.vault.ghRecheck = { closed: true };
+    click(view(), "Check again");
+    await until(() => (view().querySelector(".gh-recheck")?.textContent ?? "").includes("bucket is closed"));
+    await settled();
+    // GitHub refuses the token (deleted or regenerated on GitHub): Replace is offered.
+    const s = setOf(PATH)!;
+    m.store.vault.ghRecheck = { answer: { ok: false, main_status: "refused", main: { digest: s.main!.digest, expires_at: "", scopes: [] }, problems: ["GitHub refuses the main token (HTTP 401): it was deleted, regenerated or has expired on GitHub; make a new one and Replace"] } };
+    click(view(), "Check again");
+    await until(() => (view().querySelector(".gh-recheck")?.textContent ?? "").includes("GitHub refuses the main token"));
+    await settled();
+    expect([...view().querySelectorAll(".gh-recheck button")].map((b) => b.textContent)).toEqual(["Replace the tokens…"]);
+    m.store.vault.ghRecheck = {};
   });
 
   test("a high-risk request: red card, no don't ask again; narrowing removes the risk", async () => {
@@ -182,5 +283,52 @@ describe("GitHub in a DOM", () => {
     expect(live.textContent).toContain("0 calls, 0 writes");
     expect([...live.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Revoke…", "Stop don't ask again…"]);
     box.remove();
+  });
+
+  test("guided Replace: the same tokens are refused, new ones are checked, one tap, then a reminder to delete the old", async () => {
+    select(PATH);
+    const view = () => page.el.querySelector<HTMLElement>(".vault-github")!;
+    const box = () => view().querySelector<HTMLDetailsElement>(".gh-replace-box")!;
+    const before = setOf(PATH)!;
+    const oldDigest = before.main!.digest;
+    // "Replace (rotate)…" opens the flow.
+    click(view(), "Replace (rotate)…");
+    expect(box().open).toBe(true);
+    expect(new URL(box().querySelector<HTMLAnchorElement>("a.gh-link")!.href).searchParams.get("scopes")).not.toContain("workflow");
+    const check = buttonOf(box(), "Check with GitHub");
+    expect(check.disabled).toBe(true);
+    // The token the item holds already: nothing new to replace with.
+    setIn(box(), `#ghr-main-${before.set_id}`, "ghp_domMainToken1234");
+    expect(check.disabled).toBe(false);
+    check.click();
+    await until(() => (box().querySelector(".gh-checked")?.textContent ?? "").includes("holds already"));
+    expect(buttonOf(box(), "Replace with passkey…").disabled).toBe(true);
+    // Another account cannot take over the item.
+    setIn(box(), `#ghr-main-${before.set_id}`, "ghp_otherMainToken99");
+    buttonOf(box(), "Check with GitHub").click();
+    await until(() => (box().querySelector(".gh-checked")?.textContent ?? "").includes("Replace keeps the account"));
+    expect(buttonOf(box(), "Replace with passkey…").disabled).toBe(true);
+    // A new token of the same account.
+    setIn(box(), `#ghr-main-${before.set_id}`, "ghp_rotatedMain12345");
+    buttonOf(box(), "Check with GitHub").click();
+    await until(() => (box().querySelector(".gh-checked")?.textContent ?? "").includes("The same scopes as the old main token"));
+    expect(box().querySelector<HTMLInputElement>(`#ghr-main-${before.set_id}`)!.value).toBe("");
+    const go = buttonOf(box(), "Replace with passkey…");
+    expect(go.disabled).toBe(false);
+    const taps = auth.gets.length;
+    go.click();
+    await until(() => !!view().querySelector(".vault-confirm .confirm"));
+    view().querySelector<HTMLButtonElement>(".vault-confirm .confirm")!.click();
+    await until(() => auth.gets.length === taps + 1 && setOf(PATH)!.revision === before.revision + 1);
+    await settled();
+    expect(setOf(PATH)!.main!.digest).not.toBe(oldDigest);
+    // The rebuilt item reminds the owner to delete the old token on GitHub.
+    const reminder = view().querySelector<HTMLElement>(".gh-rotated")!;
+    expect(reminder.textContent).toContain("Now delete the old token on GitHub");
+    expect(reminder.textContent).toContain(oldDigest);
+    expect(reminder.querySelector<HTMLAnchorElement>("a.gh-link")!.href).toBe("https://github.com/settings/tokens");
+    click(reminder, "Done: deleted");
+    expect(view().querySelector(".gh-rotated")).toBeNull();
+    select(undefined); // no late redraw of the item (its history loads asynchronously)
   });
 });

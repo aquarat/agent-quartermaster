@@ -137,6 +137,33 @@ export async function githubCheck(api: Api, v: SealView, setId: string, main: st
   return { setId, attempt_id: sent.attempt_id, recipient, check };
 }
 
+/** POST /api/ui/github/recheck: what GitHub says now about an item's sealed tokens. */
+export type GHTokenStatus = "ok" | "refused" | "other_user" | "unreachable" | "none";
+export interface GHRecheck {
+  set_id: string;
+  checked_at: number;
+  ok: boolean;
+  main: GHTokenRecord;
+  workflow: GHTokenRecord;
+  main_status: GHTokenStatus;
+  workflow_status: GHTokenStatus;
+  problems: string[];
+}
+const STATUSES: readonly string[] = ["ok", "refused", "other_user", "unreachable", "none"];
+
+/** "Check again": no tap, nothing signed changes; the item's bucket must be open (else 423). */
+export async function githubRecheck(api: Api, set: VaultSet): Promise<GHRecheck> {
+  if (set.kind !== "github") throw Error("Not a GitHub item");
+  const r = await api.githubPost!<GHRecheck>("recheck", { set_id: set.set_id });
+  if (!r || r.set_id !== set.set_id || typeof r.ok !== "boolean" || typeof r.checked_at !== "number" || !STATUSES.includes(r.main_status) || !STATUSES.includes(r.workflow_status) || !Array.isArray(r.problems)) throw Error("Invalid answer from the server");
+  // The records keep the item's own digests; scopes and expiry are GitHub's answer now (none
+  // for a token GitHub refused).
+  const main = checkRecord(r.main, false);
+  const workflow = checkRecord(r.workflow, true);
+  if (main.digest !== set.main?.digest || workflow.digest !== (set.workflow?.digest ?? "")) throw Error("The server described other tokens");
+  return { ...r, main, workflow, problems: r.problems.filter((x) => typeof x === "string") };
+}
+
 export interface ItemParent {
   org_id: string;
   org_slug: string;
