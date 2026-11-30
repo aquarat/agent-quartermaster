@@ -307,7 +307,7 @@ func requireActiveIdentity(ctx context.Context, q *store.Q, id int64) error {
 }
 
 func (s *Server) handleResolveTarget(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	t, err := s.resolveTarget(r.URL.Query().Get("target"), r.URL.Query().Get("user"))
+	t, err := s.resolveTarget(r.Context(), h.ID, r.URL.Query().Get("target"), r.URL.Query().Get("user"))
 	if err != nil {
 		if isConfigHeld(err) {
 			s.writeErr(w, r, err)
@@ -377,7 +377,7 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.writeErr(w, r, errBad("indefinite SSH requires KRL distribution"))
 		return
 	}
-	tgt, err := s.resolveTarget(in.SSH.TargetHost, in.SSH.LoginUser)
+	tgt, err := s.resolveTarget(r.Context(), h.ID, in.SSH.TargetHost, in.SSH.LoginUser)
 	if err != nil {
 		if isConfigHeld(err) {
 			s.writeErr(w, r, err)

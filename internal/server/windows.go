@@ -196,6 +196,11 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 		if rev > 0 && json.Unmarshal([]byte(p), &x.Settings) != nil {
 			return nil, errConflict("invalid window policy")
 		}
+		// A set that is not eligible now (held for a configuration review,
+		// archived) is left out of the saved policy, not fatal to it.
+		x.Settings.Sets = slices.DeleteFunc(x.Settings.Sets, func(id string) bool {
+			return !slices.ContainsFunc(x.Eligible, func(r windowRule) bool { return r.Set == id })
+		})
 		out = append(out, x)
 	}
 	return out, nil

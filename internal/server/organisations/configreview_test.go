@@ -1,6 +1,11 @@
 package organisations_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -10,12 +15,14 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 )
 
-func publicOf(t *testing.T, cfg *config.Config) *organisations.PublicConfig {
+var handle = []byte("handle")
+
+func publicWith(t *testing.T, cfg *config.Config, h []byte, ssh, tls string) *organisations.PublicConfig {
 	t.Helper()
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	p, err := organisations.CurrentConfig(cfg, []byte("handle"), "SHA256:ssh", "tls")
+	p, err := organisations.CurrentConfig(cfg, h, ssh, tls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +33,10 @@ func publicOf(t *testing.T, cfg *config.Config) *organisations.PublicConfig {
 		t.Fatal(err)
 	}
 	return &out
+}
+
+func publicOf(t *testing.T, cfg *config.Config) *organisations.PublicConfig {
+	return publicWith(t, cfg, handle, "SHA256:ssh", "tls")
 }
 
 func reviewCfg() *config.Config {
@@ -40,31 +51,35 @@ func reviewCfg() *config.Config {
 	return cfg
 }
 
+func diff(t *testing.T, old, cur *organisations.PublicConfig, verified bool) *organisations.ConfigReview {
+	t.Helper()
+	pin, _ := old.Fingerprint()
+	r, err := organisations.Diff(handle, pin, old, verified, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 // The fingerprint is unchanged by moving it into a named type: the cut-over's
 // pin must still match a configuration that did not change.
 func TestPublicConfigFingerprintStable(t *testing.T) {
 	cfg := reviewCfg()
 	old := publicOf(t, cfg)
 	h1, _ := old.Fingerprint()
-	h2, err := organisations.ConfigFingerprint(cfg, []byte("handle"), "SHA256:ssh", "tls")
+	h2, err := organisations.ConfigFingerprint(cfg, handle, "SHA256:ssh", "tls")
 	if err != nil || h1 != h2 {
 		t.Fatalf("fingerprints differ: %s %s %v", h1, h2, err)
 	}
 }
 
 func TestDiffTargets(t *testing.T) {
+	old := publicOf(t, reviewCfg())
 	cfg := reviewCfg()
-	old := publicOf(t, cfg)
-	pin, _ := old.Fingerprint()
-	cfg = reviewCfg()
 	cfg.Targets[0].Address = "192.0.2.9"           // a changed
 	cfg.Targets[1].PrincipalOverride = "bob@forge" // b changed
-	cfg.Targets = append(cfg.Targets[:2], config.Target{Name: "d", Address: "192.0.2.4", Users: []string{"carol"}, HighRisk: true})
-	cur := publicOf(t, cfg)
-	r, err := organisations.Diff(pin, old, true, cur)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.Targets = append(cfg.Targets[:2], config.Target{Name: "d", Address: "192.0.2.4", Users: []string{"carol"}})
+	r := diff(t, old, publicOf(t, cfg), true)
 	got := map[string]organisations.TargetChange{}
 	for _, c := range r.Targets {
 		got[c.Name] = c
@@ -78,33 +93,35 @@ func TestDiffTargets(t *testing.T) {
 	if c := got["c"]; c.Change != "removed" || !slices.ContainsFunc(c.Fields, func(f organisations.FieldChange) bool { return f.Key == "users" && f.Old == `["bob"]` && f.New == "" }) {
 		t.Fatalf("c: %+v", c)
 	}
-	if d := got["d"]; d.Change != "added" || !slices.ContainsFunc(d.Fields, func(f organisations.FieldChange) bool { return f.Key == "high_risk" && f.Old == "" && f.New == "true" }) {
-		t.Fatalf("d: %+v", d)
+	// An added target shows its explicit false and 0 (not pinned host key and
+	// null aliases say nothing and are left out).
+	keys := []string{}
+	for _, f := range got["d"].Fields {
+		keys = append(keys, f.Key+"="+f.New)
 	}
-	if !slices.Equal(r.Held.Targets, []string{"a", "b", "c", "d"}) || r.Held.AllTargets || r.Held.Cloudflare || len(r.Sections) != 0 {
-		t.Fatalf("held %+v sections %+v", r.Held, r.Sections)
+	if got["d"].Change != "added" || !slices.Equal(keys, []string{`address="192.0.2.4"`, "port=22", `users=["carol"]`, "max_ttl_seconds=0", "high_risk=false"}) {
+		t.Fatalf("d: %v", keys)
+	}
+	if !r.Complete || !slices.Equal(r.Held.Targets, []string{"a", "b", "c", "d"}) || r.Held.AllTargets || r.Held.Cloudflare || r.Held.TTL || len(r.Sections) != 0 {
+		t.Fatalf("held %+v sections %+v complete %t", r.Held, r.Sections, r.Complete)
 	}
 	want := []organisations.SetEffect{{"personal/fleet/a", "revise"}, {"personal/fleet/b", "revise"}, {"personal/fleet/c", "archive"}, {"personal/fleet/d", "add"}}
 	if !slices.Equal(r.Effects, want) {
 		t.Fatalf("effects %+v", r.Effects)
 	}
-	if r.Pinned != pin || r.Config == pin {
+	if r.Config == r.Pinned {
 		t.Fatal("fingerprints")
 	}
 }
 
-// A key that is unset in the fingerprinted form (omitempty) reads as "" on
-// that side; a key a later binary adds that way shows up with no change here.
 func TestDiffUnsetKey(t *testing.T) {
+	old := publicOf(t, reviewCfg())
 	cfg := reviewCfg()
-	old := publicOf(t, cfg)
-	pin, _ := old.Fingerprint()
-	cfg = reviewCfg()
 	cfg.Targets[2].HostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGilJAtWZP1K8q90h5+KBdPRC0+wBFVVtHkOZQLmI9jB"
 	cfg.Targets[2].MaxTTLSeconds = 900
-	r, err := organisations.Diff(pin, old, true, publicOf(t, cfg))
-	if err != nil || len(r.Targets) != 1 {
-		t.Fatal(err, r)
+	r := diff(t, old, publicOf(t, cfg), true)
+	if len(r.Targets) != 1 || !r.Complete {
+		t.Fatal(r)
 	}
 	keys := []string{}
 	for _, f := range r.Targets[0].Fields {
@@ -115,17 +132,14 @@ func TestDiffUnsetKey(t *testing.T) {
 	}
 }
 
-func TestDiffTTLHoldsEverything(t *testing.T) {
+// A changed [ttl] holds no target: the broker keeps the pinned [ttl]; every
+// set is revised by the re-pin.
+func TestDiffTTL(t *testing.T) {
+	old := publicOf(t, reviewCfg())
 	cfg := reviewCfg()
-	old := publicOf(t, cfg)
-	pin, _ := old.Fingerprint()
-	cfg = reviewCfg()
 	cfg.TTL.MaxSeconds = 3600
-	r, err := organisations.Diff(pin, old, true, publicOf(t, cfg))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Targets) != 0 || len(r.Sections) != 1 || r.Sections[0].Section != "ttl" || r.Sections[0].Fields[0].Key != "max_seconds" || !r.Held.AllTargets || !r.Held.Cloudflare {
+	r := diff(t, old, publicOf(t, cfg), true)
+	if len(r.Targets) != 0 || len(r.Sections) != 1 || r.Sections[0].Section != "ttl" || r.Sections[0].Fields[0].Key != "max_seconds" || !r.Held.TTL || r.Held.AllTargets || r.Held.Cloudflare || !r.Complete {
 		t.Fatalf("%+v", r)
 	}
 	if len(r.Effects) != 3 || r.Effects[0].Effect != "revise" {
@@ -134,17 +148,30 @@ func TestDiffTTLHoldsEverything(t *testing.T) {
 }
 
 func TestDiffUnverifiedHoldsEverything(t *testing.T) {
-	cfg := reviewCfg()
-	old := publicOf(t, cfg)
-	r, err := organisations.Diff("0000", old, false, old)
+	old := publicOf(t, reviewCfg())
+	r, err := organisations.Diff(handle, "0000", old, false, old)
 	if err != nil || !r.Held.AllTargets || !r.Held.Cloudflare || r.Verified || len(r.Effects) != 3 {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
 
+// A difference the review cannot show (here a catalogue object's title) is
+// caught by rebuilding the loaded fingerprint from the shown changes.
+func TestDiffIncomplete(t *testing.T) {
+	old := publicOf(t, reviewCfg())
+	cur := publicOf(t, reviewCfg())
+	cur.Services[0].Sets[0].Title = "renamed"
+	r := diff(t, old, cur, true)
+	if r.Complete || len(r.Targets) != 0 || !r.Held.AllTargets || !r.Held.Cloudflare {
+		t.Fatalf("%+v", r)
+	}
+	if r = diff(t, old, publicOf(t, reviewCfg()), true); !r.Complete {
+		t.Fatal("an unchanged configuration reported incomplete")
+	}
+}
+
 func TestDiffNotReviewable(t *testing.T) {
-	cfg := reviewCfg()
-	old := publicOf(t, cfg)
+	old := publicOf(t, reviewCfg())
 	for name, edit := range map[string]func(*organisations.PublicConfig){
 		"ssh ca":      func(p *organisations.PublicConfig) { p.SSH = "SHA256:other" },
 		"internal ca": func(p *organisations.PublicConfig) { p.TLS = "other" },
@@ -152,7 +179,7 @@ func TestDiffNotReviewable(t *testing.T) {
 	} {
 		cur := *old
 		edit(&cur)
-		if _, err := organisations.Diff("x", old, true, &cur); !errors.Is(err, organisations.ErrNotReviewable) {
+		if _, err := organisations.Diff(handle, "x", old, true, &cur); !errors.Is(err, organisations.ErrNotReviewable) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
@@ -161,13 +188,9 @@ func TestDiffNotReviewable(t *testing.T) {
 func TestDiffCloudflare(t *testing.T) {
 	_, cfg, _ := fixture(t)
 	old := publicOf(t, cfg)
-	pin, _ := old.Fingerprint()
 	cfg.Cloudflare.ProtectedDNSNames = []string{"safe.example.com", "also.example.com"}
-	r, err := organisations.Diff(pin, old, true, publicOf(t, cfg))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !r.Held.Cloudflare || r.Held.AllTargets || len(r.Held.Targets) != 0 || len(r.Sections) == 0 || r.Sections[0].Section != "cloudflare" {
+	r := diff(t, old, publicOf(t, cfg), true)
+	if !r.Complete || !r.Held.Cloudflare || r.Held.AllTargets || len(r.Held.Targets) != 0 || len(r.Sections) == 0 || r.Sections[0].Section != "cloudflare" {
 		t.Fatalf("%+v", r)
 	}
 	for _, e := range r.Effects {
@@ -175,13 +198,120 @@ func TestDiffCloudflare(t *testing.T) {
 			t.Fatalf("effect %+v", e)
 		}
 	}
-	// Disabling Cloudflare archives its service and sets.
 	cfg.Cloudflare.Enabled = false
-	r, err = organisations.Diff(pin, old, true, publicOf(t, cfg))
+	r = diff(t, old, publicOf(t, cfg), true)
+	if !r.Complete || !slices.Contains(r.Effects, organisations.SetEffect{Path: "personal/dns-cdn", Effect: "archive"}) || !slices.Contains(r.Effects, organisations.SetEffect{Path: "personal/dns-cdn/proxy", Effect: "archive"}) {
+		t.Fatalf("effects %+v", r.Effects)
+	}
+}
+
+// Repin on the services: disabling Cloudflare archives its service and sets,
+// enabling it again restores them; each step is a history row signed by the
+// CA, and a row without a valid signature (or with another configuration) is
+// refused when the pin is read.
+func TestRepinServicesAndSignedHistory(t *testing.T) {
+	s, cfg, bak := fixture(t)
+	ctx := t.Context()
+	db := s.DB()
+	p, err := organisations.InspectBackup(ctx, bak, cfg, "ssh-pin", "tls-pin", instant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(r.Effects, organisations.SetEffect{Path: "personal/dns-cdn", Effect: "archive"}) || !slices.Contains(r.Effects, organisations.SetEffect{Path: "personal/dns-cdn/proxy", Effect: "archive"}) {
-		t.Fatalf("effects %+v", r.Effects)
+	text, _ := json.Marshal(p)
+	tx, _ := db.BeginTx(ctx, nil)
+	if err := organisations.Backfill(ctx, tx, cfg, "ssh-pin", "tls-pin", instant, string(text)); err != nil {
+		t.Fatal(err)
 	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sign := func(m []byte) ([]byte, error) { return ed25519.Sign(priv, m), nil }
+	verify := func(m, sig []byte) error {
+		if !ed25519.Verify(pub, m, sig) {
+			return errors.New("bad signature")
+		}
+		return nil
+	}
+	h := make([]byte, 32)
+	repin := func(cfg *config.Config) *organisations.ConfigReview {
+		t.Helper()
+		pinned, err := organisations.LoadPinned(ctx, db, verify)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, err := organisations.CurrentConfig(cfg, h, "ssh-pin", "tls-pin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := organisations.Diff(h, pinned.SHA, pinned.Config, pinned.Verified, cur.Public())
+		if err != nil || !r.Complete || !pinned.Verified {
+			t.Fatalf("%v %+v", err, r)
+		}
+		tx, _ := db.BeginTx(ctx, nil)
+		defer tx.Rollback()
+		if err := organisations.Repin(ctx, tx, r, pinned.Config, cur, "signed", `{"assertion":1}`, 1, sign, instant); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	archived := func(q string) int {
+		var n int
+		if err := db.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	cfg.Cloudflare.Enabled = false
+	repin(cfg)
+	if archived(`SELECT archived FROM services WHERE slug='dns-cdn'`) != 1 || archived(`SELECT archived FROM credential_sets WHERE slug='proxy'`) != 1 {
+		t.Fatal("Cloudflare not archived")
+	}
+	cfg.Cloudflare.Enabled = true
+	repin(cfg)
+	if archived(`SELECT archived FROM services WHERE slug='dns-cdn'`) != 0 || archived(`SELECT archived FROM credential_sets WHERE slug='proxy'`) != 0 || archived(`SELECT revision FROM services WHERE slug='dns-cdn'`) != 3 {
+		t.Fatal("Cloudflare not restored")
+	}
+	pinned, err := organisations.LoadPinned(ctx, db, verify)
+	if err != nil || pinned.Repins != 2 || len(pinned.Chain) != 3 {
+		t.Fatalf("history: %v %+v", err, pinned)
+	}
+	if _, err := organisations.LoadPinned(ctx, db, func([]byte, []byte) error { return errors.New("another CA") }); !errors.Is(err, organisations.ErrForgedHistory) {
+		t.Fatalf("history signed by another CA accepted: %v", err)
+	}
+	// A database writer appends a row and moves the pin, without the CA.
+	forge := func(sig []byte, text string) error {
+		t.Helper()
+		var cur string
+		_ = db.QueryRow(`SELECT config_sha256 FROM personal_cutover`).Scan(&cur)
+		sum := sha256.Sum256([]byte(text))
+		newSHA := hex.EncodeToString(sum[:])
+		_, err := db.Exec(`DROP TRIGGER config_repins_no_delete`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, db, `INSERT INTO config_repins(seq,at,old_sha256,new_sha256,pinned,signed,signer,assertion,ca_signature) VALUES(3,1,?,?,?,'','0','',?)`, cur, newSHA, text, sig)
+		mustExec(t, db, `UPDATE personal_cutover SET config_sha256=?`, newSHA)
+		_, err = organisations.LoadPinned(ctx, db, verify)
+		mustExec(t, db, `DELETE FROM config_repins WHERE seq=3`)
+		mustExec(t, db, `UPDATE personal_cutover SET config_sha256=?`, cur)
+		mustExec(t, db, `CREATE TRIGGER config_repins_no_delete BEFORE DELETE ON config_repins BEGIN SELECT RAISE(ABORT,'configuration pins are append-only'); END`)
+		return err
+	}
+	// Its configuration hashes to its fingerprint; only the CA signature is missing.
+	if err := forge([]byte("not a signature"), "{}"); !errors.Is(err, organisations.ErrForgedHistory) {
+		t.Fatalf("forged row accepted: %v", err)
+	}
+	// Signed by another key.
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	if err := forge(ed25519.Sign(other, []byte("x")), "{}"); !errors.Is(err, organisations.ErrForgedHistory) {
+		t.Fatalf("row signed by another key accepted: %v", err)
+	}
+	if _, err := organisations.LoadPinned(ctx, db, verify); err != nil {
+		t.Fatalf("history after removing the forged row: %v", err)
+	}
+	var _ *sql.DB = db
 }

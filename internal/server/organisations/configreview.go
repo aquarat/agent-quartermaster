@@ -3,7 +3,10 @@ package organisations
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +33,9 @@ type FieldChange struct {
 }
 
 // TargetChange is one SSH target ([[targets]] entry) that was added, removed
-// or changed. Fields lists every key of an added or removed target that is
-// set, and the keys that differ for a changed one.
+// or changed. Fields lists every key of an added or removed target that has a
+// value (booleans and numbers always), and the keys that differ for a
+// changed one.
 type TargetChange struct {
 	Name   string        `json:"name"`
 	Change string        `json:"change"` // added, removed, changed
@@ -40,26 +44,31 @@ type TargetChange struct {
 
 // SectionChange is a non-target part of the fingerprint that differs:
 // "ttl" ([ttl]), "cloudflare" ([cloudflare], absent while it is disabled) and
-// "cloudflare_scopes" (the effective scopes, by name).
+// "cloudflare_scopes" (the effective scopes, by name; derived, shown for
+// information).
 type SectionChange struct {
 	Section string        `json:"section"`
 	Fields  []FieldChange `json:"fields"`
 }
 
 // SetEffect is what the re-pin does to one personal catalogue object:
-// "add" (create it, or restore it if it was archived), "archive" or "revise"
-// (a new revision). Every effect ends the requests, grants and auto-approvals
-// bound to the object's old revision.
+// "add" (create it, or restore it if it was archived, with the default
+// policy), "archive" or "revise" (a new revision). Every effect ends the
+// requests, grants and auto-approvals bound to the object's old revision.
 type SetEffect struct {
 	Path   string `json:"path"`
 	Effect string `json:"effect"`
 }
 
-// Held is what the broker does not serve until the review is signed.
+// Held is what the broker does not serve (or serves from the pin) until the
+// review is signed.
 type Held struct {
 	Targets    []string `json:"targets"`     // SSH targets, by name
-	AllTargets bool     `json:"all_targets"` // every SSH target ([ttl] changed, or the pin could not be read back)
-	Cloudflare bool     `json:"cloudflare"`  // Cloudflare: requests, proxy calls, token delivery
+	AllTargets bool     `json:"all_targets"` // every SSH target (the pin could not be read back, or the difference is incomplete)
+	Cloudflare bool     `json:"cloudflare"`  // Cloudflare: requests, decisions, proxy calls, token delivery
+	// TTL: [ttl] changed; the broker keeps using the pinned [ttl] everywhere
+	// until the re-pin and the restart after it.
+	TTL bool `json:"ttl"`
 }
 
 // ConfigReview is the difference between the pinned and the loaded
@@ -71,7 +80,11 @@ type ConfigReview struct {
 	// its fingerprint is the pin. When false (a binary that encodes the
 	// configuration differently), everything the fingerprint covers is held
 	// and every set is revised.
-	Verified bool            `json:"pinned_verified"`
+	Verified bool `json:"pinned_verified"`
+	// Complete: applying exactly the changes below to the pinned
+	// configuration gives the loaded one's fingerprint. A review that is not
+	// complete cannot be approved: something changed that it cannot show.
+	Complete bool            `json:"complete"`
 	Targets  []TargetChange  `json:"targets"`
 	Sections []SectionChange `json:"sections"`
 	Effects  []SetEffect     `json:"effects"`
@@ -82,9 +95,32 @@ type ConfigReview struct {
 // approval origin (passkeys are bound to it).
 var ErrNotReviewable = errors.New("not reviewable")
 
+// ErrRepinConflict: the store changed under a re-pin (the pin, the catalogue).
+var ErrRepinConflict = errors.New("the configuration pin or the catalogue changed")
+
+// ErrForgedHistory: a re-pin row is not signed by this broker's SSH CA, or its
+// configuration does not hash to its fingerprint.
+var ErrForgedHistory = errors.New("configuration re-pin history is not signed by this broker's SSH CA")
+
+// change is a FieldChange with the JSON key it was computed on (for the
+// completeness check).
+type change struct {
+	json string
+	FieldChange
+}
+
+func public(cs []change) []FieldChange {
+	out := []FieldChange{}
+	for _, c := range cs {
+		out = append(out, c.FieldChange)
+	}
+	return out
+}
+
 // Diff compares the pinned configuration with the loaded one. Both must be
-// non-nil; verified says whether old's fingerprint is the pin.
-func Diff(pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*ConfigReview, error) {
+// non-nil; verified says whether old's fingerprint is the pin. handle is the
+// owner's WebAuthn handle (the catalogue object IDs derive from it).
+func Diff(handle []byte, pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*ConfigReview, error) {
 	if old.SSH != cur.SSH || old.TLS != cur.TLS {
 		return nil, fmt.Errorf("%w: the SSH CA or the internal CA differs from the cut-over's pin", ErrNotReviewable)
 	}
@@ -99,28 +135,37 @@ func Diff(pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*Con
 	oldT, curT := targets(old), targets(cur)
 	names := unionKeys(oldT, curT)
 	changed := map[string]bool{}
+	patches := map[string][]change{}
 	for _, n := range names {
 		o, c := oldT[n], curT[n]
 		var tc TargetChange
+		var cs []change
 		switch {
 		case o == nil:
-			tc = TargetChange{n, "added", nonZero(fields(nil, c, "Name"))}
+			cs = informative(fields(nil, c, "Name"))
+			tc = TargetChange{n, "added", public(cs)}
 		case c == nil:
-			tc = TargetChange{n, "removed", nonZero(fields(o, nil, "Name"))}
+			cs = informative(fields(o, nil, "Name"))
+			tc = TargetChange{n, "removed", public(cs)}
 		default:
-			f := fields(o, c, "Name")
-			if len(f) == 0 {
+			cs = fields(o, c, "Name")
+			if len(cs) == 0 {
 				continue
 			}
-			tc = TargetChange{n, "changed", f}
+			tc = TargetChange{n, "changed", public(cs)}
 		}
 		r.Targets = append(r.Targets, tc)
 		r.Held.Targets = append(r.Held.Targets, n)
 		changed[n] = true
+		if tc.Change != "removed" {
+			patches[n] = cs
+		} else {
+			patches[n] = nil
+		}
 	}
 	ttl := fields(old.TTL, cur.TTL)
 	if len(ttl) > 0 {
-		r.Sections = append(r.Sections, SectionChange{"ttl", ttl})
+		r.Sections = append(r.Sections, SectionChange{"ttl", public(ttl)})
 	}
 	var oc, cc any
 	if old.Cloudflare != nil {
@@ -131,18 +176,20 @@ func Diff(pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*Con
 	}
 	cf := fields(oc, cc)
 	if len(cf) > 0 {
-		r.Sections = append(r.Sections, SectionChange{"cloudflare", cf})
+		r.Sections = append(r.Sections, SectionChange{"cloudflare", public(cf)})
 	}
 	scopes := scopeChanges(old, cur)
 	if len(scopes) > 0 {
 		r.Sections = append(r.Sections, SectionChange{"cloudflare_scopes", scopes})
 	}
-	// A difference the lists above do not explain (another field in the
-	// catalogue): hold and revise everything, as for an unreadable pin.
-	explained := len(r.Targets) > 0 || len(r.Sections) > 0
-	everything := !verified || !explained
-	r.Held.AllTargets = len(ttl) > 0 || everything
-	r.Held.Cloudflare = len(ttl) > 0 || len(cf) > 0 || len(scopes) > 0 || everything
+	// Completeness by construction: the pinned configuration with exactly
+	// the changes shown must give the loaded configuration's fingerprint.
+	r.Complete = reconstructs(handle, old, oldT, patches, ttl, cf) == h
+	everything := !verified || !r.Complete
+	r.Held.TTL = len(ttl) > 0
+	r.Held.AllTargets = everything
+	r.Held.Cloudflare = len(cf) > 0 || len(scopes) > 0 || everything
+	reviseAll := everything || r.Held.TTL
 	// The catalogue objects: every set of both sides by path.
 	oldS, curS := setPaths(old), setPaths(cur)
 	for _, p := range unionKeys(oldS, curS) {
@@ -156,8 +203,8 @@ func Diff(pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*Con
 		case o.isService:
 			// A service present on both sides keeps its revision: bumping it
 			// would end the approvals of every set in it.
-		case o.set.Target != nil && (changed[o.set.Target.Name] || r.Held.AllTargets),
-			o.set.Target == nil && r.Held.Cloudflare:
+		case o.set.Target != nil && (changed[o.set.Target.Name] || reviseAll),
+			o.set.Target == nil && (r.Held.Cloudflare || reviseAll):
 			e = "revise"
 		}
 		if e != "" {
@@ -165,6 +212,71 @@ func Diff(pin string, old *PublicConfig, verified bool, cur *PublicConfig) (*Con
 		}
 	}
 	return r, nil
+}
+
+// reconstructs applies the changes to the pinned configuration, derives the
+// catalogue from it as the cut-over does and returns its fingerprint ("" when
+// the changes cannot be applied).
+func reconstructs(handle []byte, old *PublicConfig, oldT map[string]*config.Target, patches map[string][]change, ttl, cf []change) string {
+	cfg := config.Config{PublicBaseURL: old.Origin}
+	if !patch(old.TTL, ttl, &cfg.TTL) {
+		return ""
+	}
+	var base any
+	if old.Cloudflare != nil {
+		base = *old.Cloudflare
+	}
+	if !patch(base, cf, &cfg.Cloudflare) {
+		return ""
+	}
+	for _, n := range unionKeys(oldT, patches) {
+		cs, touched := patches[n]
+		var b any
+		if t := oldT[n]; t != nil {
+			b = *t
+		}
+		if !touched {
+			cfg.Targets = append(cfg.Targets, *oldT[n])
+			continue
+		}
+		if cs == nil {
+			continue // removed
+		}
+		if b == nil {
+			b = map[string]any{"Name": n}
+		}
+		var t config.Target
+		if !patch(b, cs, &t) {
+			return ""
+		}
+		cfg.Targets = append(cfg.Targets, t)
+	}
+	p, err := configPlan(&cfg, handle, old.SSH, old.TLS)
+	if err != nil {
+		return ""
+	}
+	return p.ConfigHash
+}
+
+// patch sets each changed key on base's JSON form (deleting the keys whose new
+// value is unset) and decodes the result into out, refusing a key out does
+// not have.
+func patch(base any, cs []change, out any) bool {
+	m := jsonFields(base)
+	for _, c := range cs {
+		if c.New == "" {
+			delete(m, c.json)
+		} else {
+			m[c.json] = json.RawMessage(c.New)
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	return d.Decode(out) == nil
 }
 
 // TargetDefs is the configuration's SSH targets by name.
@@ -207,7 +319,7 @@ func setPaths(c *PublicConfig) map[string]*pathObject {
 	return out
 }
 
-func unionKeys[V any](a, b map[string]V) []string {
+func unionKeys[V, W any](a map[string]V, b map[string]W) []string {
 	var out []string
 	for k := range a {
 		out = append(out, k)
@@ -221,54 +333,71 @@ func unionKeys[V any](a, b map[string]V) []string {
 	return out
 }
 
-// fields compares two values of one struct type (or nil for "absent") key by
-// key, in declaration order, on their JSON form: exactly what the fingerprint
-// covers, so a key added to the struct later (with omitempty while unset)
-// shows up without changes here. Keys are named by their TOML tag.
-func fields(old, cur any, skip ...string) []FieldChange {
+// fields compares two values (structs, or nil for "absent") on their JSON
+// form, over the union of the keys of both sides: exactly what the
+// fingerprint covers, so a key added to the struct later (with omitempty
+// while unset) shows up without changes here. Keys of the struct come in
+// declaration order, named by their TOML tag; any other key follows, sorted.
+func fields(old, cur any, skip ...string) []change {
+	om, cm := jsonFields(old), jsonFields(cur)
 	t := reflect.TypeOf(old)
 	if t == nil {
 		t = reflect.TypeOf(cur)
 	}
-	if t == nil {
-		return nil
+	var order []string
+	names := map[string]string{} // JSON key -> TOML key
+	if t != nil {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			jn, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if !f.IsExported() || jn == "-" {
+				continue
+			}
+			if jn == "" {
+				jn = f.Name
+			}
+			tn, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+			if tn == "" {
+				tn = jn
+			}
+			names[jn] = tn
+			order = append(order, jn)
+		}
 	}
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
+	for _, k := range unionKeys(om, cm) {
+		if !slices.Contains(order, k) {
+			order = append(order, k)
+		}
 	}
-	om, cm := jsonFields(old), jsonFields(cur)
-	out := []FieldChange{}
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() || slices.Contains(skip, f.Name) {
+	out := []change{}
+	for _, k := range order {
+		if slices.Contains(skip, k) {
 			continue
 		}
-		jn, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if jn == "-" {
-			continue
-		}
-		if jn == "" {
-			jn = f.Name
-		}
-		tn, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
-		if tn == "" {
-			tn = jn
-		}
-		o, c := om[jn], cm[jn]
+		o, c := om[k], cm[k]
 		if !bytes.Equal(o, c) {
-			out = append(out, FieldChange{tn, string(o), string(c)})
+			n := names[k]
+			if n == "" {
+				n = k
+			}
+			out = append(out, change{k, FieldChange{n, string(o), string(c)}})
 		}
 	}
 	return out
 }
 
-// nonZero drops, from an added or removed target, the keys whose value is
-// the type's zero (not set in the file): the card lists what the entry says.
-func nonZero(f []FieldChange) []FieldChange {
-	out := []FieldChange{}
-	for _, c := range f {
+// informative drops, from an added or removed target, the keys that say
+// nothing: null and the empty string. Booleans and numbers are kept, so an
+// explicit false or 0 (high_risk, max_ttl_seconds, a source_address
+// opt-out) is always shown.
+func informative(cs []change) []change {
+	out := []change{}
+	for _, c := range cs {
 		switch c.Old + c.New {
-		case "null", `""`, "0", "false", "[]", "{}":
+		case "null", `""`:
 			continue
 		}
 		out = append(out, c)
@@ -311,14 +440,28 @@ func scopeChanges(old, cur *PublicConfig) []FieldChange {
 // ---- the pin in the store ----
 
 // repinDDL is the history of reviewed re-pins: a table of its own (created by
-// the first re-pin), append-only. A binary from before it never reads it.
+// the first re-pin), append-only. Each row is signed with the SSH CA key
+// (RepinMessage), so a database writer without the CA cannot add one; the
+// owner's WebAuthn assertion is kept for forensics.
 const repinDDL = `CREATE TABLE IF NOT EXISTS config_repins(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
  old_sha256 TEXT NOT NULL CHECK(length(old_sha256)=64), new_sha256 TEXT NOT NULL CHECK(length(new_sha256)=64),
- pinned TEXT NOT NULL, signed TEXT NOT NULL, signer INTEGER NOT NULL
+ pinned TEXT NOT NULL, signed TEXT NOT NULL, signer INTEGER NOT NULL,
+ assertion TEXT NOT NULL, ca_signature BLOB NOT NULL
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS config_repins_no_update BEFORE UPDATE ON config_repins BEGIN SELECT RAISE(ABORT,'configuration pins are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS config_repins_no_delete BEFORE DELETE ON config_repins BEGIN SELECT RAISE(ABORT,'configuration pins are append-only'); END;`
+
+// RepinMessage is what the SSH CA signs for re-pin seq: the step from old to
+// new and the SHA-256 (hex) of the pinned configuration's text.
+func RepinMessage(seq int64, old, new, pinnedSHA string) []byte {
+	var b []byte
+	for _, f := range [][]byte{[]byte("aqmas-config-repin-v1"), binary.BigEndian.AppendUint64(nil, uint64(seq)), []byte(old), []byte(new), []byte(pinnedSHA)} {
+		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
+		b = append(b, f...)
+	}
+	return b
+}
 
 type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -336,11 +479,16 @@ type Pinned struct {
 	// Chain is every pin this store has had, the cut-over's first; the last
 	// is SHA. A sealed store's activation manifest names one of them.
 	Chain []string
+	// Repins and Last: how many reviewed re-pins, and when the last was.
+	Repins int
+	Last   time.Time
 }
 
-// LoadPinned reads the pin, the pinned configuration and the re-pin history,
-// and refuses a history that does not lead from the cut-over to the pin.
-func LoadPinned(ctx context.Context, db querier) (*Pinned, error) {
+// LoadPinned reads the pin, the pinned configuration and the re-pin history.
+// It refuses a history that does not lead from the cut-over to the pin, a row
+// whose signature verify rejects (ErrForgedHistory) and a row whose pinned
+// configuration does not hash to its fingerprint.
+func LoadPinned(ctx context.Context, db querier, verify func(msg, sig []byte) error) (*Pinned, error) {
 	p := &Pinned{}
 	var plan string
 	if err := db.QueryRowContext(ctx, `SELECT org_id,config_sha256,plan FROM personal_cutover WHERE singleton=1`).Scan(&p.Org, &p.SHA, &plan); err != nil {
@@ -357,21 +505,32 @@ func LoadPinned(ctx context.Context, db querier) (*Pinned, error) {
 		return nil, err
 	}
 	if n == 1 {
-		rows, err := db.QueryContext(ctx, `SELECT old_sha256,new_sha256,pinned FROM config_repins ORDER BY seq`)
+		rows, err := db.QueryContext(ctx, `SELECT seq,at,old_sha256,new_sha256,pinned,ca_signature FROM config_repins ORDER BY seq`)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
+			var seq, at int64
 			var old, cur, text string
-			if err := rows.Scan(&old, &cur, &text); err != nil {
+			var sig []byte
+			if err := rows.Scan(&seq, &at, &old, &cur, &text, &sig); err != nil {
 				return nil, err
 			}
 			if old != p.Chain[len(p.Chain)-1] {
 				return nil, errors.New("configuration re-pin history is broken")
 			}
+			h := sha256.Sum256([]byte(text))
+			if hex.EncodeToString(h[:]) != cur {
+				return nil, fmt.Errorf("%w (re-pin %d: its configuration does not match its fingerprint)", ErrForgedHistory, seq)
+			}
+			if verify == nil || verify(RepinMessage(seq, old, cur, cur), sig) != nil {
+				return nil, fmt.Errorf("%w (re-pin %d)", ErrForgedHistory, seq)
+			}
 			p.Chain = append(p.Chain, cur)
 			pinned = text
+			p.Repins++
+			p.Last = time.UnixMilli(at).UTC()
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -397,23 +556,35 @@ func LoadPinned(ctx context.Context, db querier) (*Pinned, error) {
 
 // Repin applies a signed review inside the caller's transaction: the catalogue
 // effects, the end of everything bound to the old revisions, the new pin and
-// its history row. The caller has checked that review is the difference
-// between the store's pin and cur, now.
-func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicConfig, cur *Plan, signed string, signer int64, now time.Time) error {
+// its history row, signed with sign (the SSH CA). The caller has checked that
+// review is the difference between the store's pin and cur, now. A changed
+// pin or catalogue is ErrRepinConflict; anything else is an internal error.
+func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicConfig, cur *Plan, signed, assertion string, signer int64, sign func([]byte) ([]byte, error), now time.Time) error {
 	exec := func(query string, args ...any) error { _, err := tx.ExecContext(ctx, query, args...); return err }
+	conflict := func(what string) error { return fmt.Errorf("%w: %s", ErrRepinConflict, what) }
+	if !review.Complete {
+		return conflict("the review is not complete")
+	}
 	var org string
 	var orgRev int
-	if err := tx.QueryRowContext(ctx, `SELECT o.id,o.revision FROM personal_cutover c JOIN organisations o ON o.id=c.org_id WHERE c.singleton=1 AND c.config_sha256=?`, review.Pinned).Scan(&org, &orgRev); err != nil {
-		return errors.New("the configuration pin changed")
+	if err := tx.QueryRowContext(ctx, `SELECT o.id,o.revision FROM personal_cutover c JOIN organisations o ON o.id=c.org_id WHERE c.singleton=1 AND c.config_sha256=?`, review.Pinned).Scan(&org, &orgRev); errors.Is(err, sql.ErrNoRows) {
+		return conflict("the configuration pin moved")
+	} else if err != nil {
+		return err
+	}
+	var relaxed int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='relaxed_proxy_scopes'`).Scan(&relaxed); err != nil {
+		return err
 	}
 	oldS, curS := setPaths(old), setPaths(cur.Public())
+	var archived []string
 	for _, e := range review.Effects {
 		o := curS[e.Path]
 		if e.Effect == "archive" || e.Effect == "revise" {
 			o = oldS[e.Path]
 		}
 		if o == nil {
-			return fmt.Errorf("unknown catalogue object %s", e.Path)
+			return conflict("unknown catalogue object " + e.Path)
 		}
 		table, id := "credential_sets", o.set.ID
 		if o.isService {
@@ -423,6 +594,7 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+table+` WHERE id=?`, id).Scan(&exists); err != nil {
 			return err
 		}
+		restored := false
 		switch e.Effect {
 		case "add":
 			if exists == 1 {
@@ -430,6 +602,7 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 				if err := exec(`UPDATE `+table+` SET archived=?,revision=revision+1 WHERE id=?`, !o.isService && o.set.Kind == "cloudflare-mint", id); err != nil {
 					return err
 				}
+				restored = true
 				break
 			}
 			provider := "fleet"
@@ -438,16 +611,16 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 			}
 			if o.isService {
 				if err := exec(`INSERT INTO services(id,org_id,slug,title,provider,revision) VALUES(?,?,?,?,?,1)`, id, org, o.service.Slug, o.service.Title, provider); err != nil {
-					return err
+					return conflict("the catalogue has another object at " + e.Path)
 				}
 				break
 			}
 			// As the cut-over: a mint set only keeps its alias and is archived.
 			if err := exec(`INSERT INTO credential_sets(id,service_id,provider,slug,title,kind,revision,archived) VALUES(?,?,?,?,?,?,1,?)`, id, o.service.ID, provider, o.set.Slug, o.set.Title, o.set.Kind, o.set.Kind == "cloudflare-mint"); err != nil {
-				return err
+				return conflict("the catalogue has another object at " + e.Path)
 			}
 			if err := exec(`INSERT INTO personal_aliases VALUES(?,?,?)`, o.set.Kind, o.set.Slug, id); err != nil {
-				return err
+				return conflict("the catalogue has another alias " + o.set.Slug)
 			}
 		case "archive":
 			if exists != 1 {
@@ -455,6 +628,9 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 			}
 			if err := exec(`UPDATE `+table+` SET archived=1,revision=revision+1 WHERE id=?`, id); err != nil {
 				return err
+			}
+			if !o.isService {
+				archived = append(archived, id)
 			}
 		case "revise":
 			if exists != 1 {
@@ -464,22 +640,30 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 				return err
 			}
 		default:
-			return fmt.Errorf("unknown effect %q", e.Effect)
+			return conflict(fmt.Sprintf("unknown effect %q", e.Effect))
 		}
 		if o.isService {
 			continue
 		}
-		if e.Effect == "add" {
-			// A set the organisation's policy revision has no row for gets the
-			// cut-over's defaults; a restored set keeps the rows it had.
-			for _, r := range setPolicies(cur.TTL, cur.Scopes, o.set) {
-				if err := exec(`INSERT INTO set_policies SELECT ?,?,?,?,?,0,?,? WHERE NOT EXISTS (SELECT 1 FROM set_policies WHERE set_id=? AND scope=? AND revision<=?)`, id, orgRev, r.scope, min(r.def, r.cap), r.cap, r.auto, r.standing, id, r.scope, orgRev); err != nil {
+		rows := setPolicies(cur.TTL, cur.Scopes, o.set)
+		switch {
+		case restored:
+			// A restored set starts from the cut-over's defaults, not from the
+			// rules it had before it was removed.
+			for _, r := range rows {
+				if err := exec(`INSERT OR REPLACE INTO set_policies VALUES(?,?,?,?,?,0,?,?)`, id, orgRev, r.scope, min(r.def, r.cap), r.cap, r.auto, r.standing); err != nil {
 					return err
 				}
 			}
-		} else if e.Effect == "revise" && o.set.Target == nil {
-			// New Cloudflare scopes need a row too.
-			for _, r := range setPolicies(cur.TTL, cur.Scopes, o.set) {
+			if relaxed == 1 {
+				if err := exec(`DELETE FROM relaxed_proxy_scopes WHERE set_id=? AND revision=?`, id, orgRev); err != nil {
+					return err
+				}
+			}
+		case e.Effect == "add", e.Effect == "revise" && o.set.Target == nil:
+			// A new set, and new Cloudflare scopes, get the cut-over's defaults
+			// where the organisation's policy revision has no row.
+			for _, r := range rows {
 				if err := exec(`INSERT INTO set_policies SELECT ?,?,?,?,?,0,?,? WHERE NOT EXISTS (SELECT 1 FROM set_policies WHERE set_id=? AND scope=? AND revision<=?)`, id, orgRev, r.scope, min(r.def, r.cap), r.cap, r.auto, r.standing, id, r.scope, orgRev); err != nil {
 					return err
 				}
@@ -498,9 +682,16 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 			return err
 		}
 	}
+	if err := dropFromWindows(ctx, tx, archived); err != nil {
+		return err
+	}
 	pinned, err := json.Marshal(cur.Public())
 	if err != nil {
 		return err
+	}
+	h := sha256.Sum256(pinned)
+	if hex.EncodeToString(h[:]) != review.Config {
+		return conflict("the loaded configuration is not the reviewed one")
 	}
 	if err := exec(repinDDL); err != nil {
 		return err
@@ -508,5 +699,57 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 	if err := exec(`UPDATE personal_cutover SET config_sha256=? WHERE singleton=1 AND config_sha256=?`, review.Config, review.Pinned); err != nil {
 		return err
 	}
-	return exec(`INSERT INTO config_repins(at,old_sha256,new_sha256,pinned,signed,signer) VALUES(?,?,?,?,?,?)`, now.UnixMilli(), review.Pinned, review.Config, string(pinned), signed, signer)
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(seq),0)+1 FROM config_repins`).Scan(&seq); err != nil {
+		return err
+	}
+	sig, err := sign(RepinMessage(seq, review.Pinned, review.Config, review.Config))
+	if err != nil {
+		return err
+	}
+	return exec(`INSERT INTO config_repins(seq,at,old_sha256,new_sha256,pinned,signed,signer,assertion,ca_signature) VALUES(?,?,?,?,?,?,?,?,?)`, seq, now.UnixMilli(), review.Pinned, review.Config, string(pinned), signed, signer, assertion, sig)
+}
+
+// dropFromWindows removes archived sets from saved approval-window policies.
+func dropFromWindows(ctx context.Context, tx *sql.Tx, archived []string) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='window_config'`).Scan(&n); err != nil || n == 0 || len(archived) == 0 {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT org_id,policy FROM window_config`)
+	if err != nil {
+		return err
+	}
+	type row struct{ org, policy string }
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.org, &r.policy); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	for _, r := range all {
+		var m map[string]json.RawMessage
+		var sets []string
+		if json.Unmarshal([]byte(r.policy), &m) != nil || json.Unmarshal(m["sets"], &sets) != nil {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(sets), func(id string) bool { return slices.Contains(archived, id) })
+		if len(kept) == len(sets) {
+			continue
+		}
+		b, _ := json.Marshal(kept)
+		m["sets"] = b
+		text, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE window_config SET rev=rev+1,policy=? WHERE org_id=?`, string(text), r.org); err != nil {
+			return err
+		}
+	}
+	return nil
 }

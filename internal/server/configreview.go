@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,8 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/aquarat/agent-quartermaster/internal/api"
-	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 )
@@ -42,11 +42,14 @@ type configState struct {
 	held   map[string]bool
 	all    bool
 	cf     bool
-	// cfRestart: a reviewed Cloudflare change was re-pinned, but Cloudflare
-	// was held at start and is not set up: it serves after a restart.
-	cfRestart bool
-	pinned    map[string]config.Target // the pinned definitions, by name
-	plan      *organisations.Plan      // the loaded configuration's plan
+	// After a re-pin that takes effect only at the next start: a Cloudflare
+	// change (Cloudflare was not set up) or a [ttl] change (the pinned [ttl]
+	// is in use). Until the restart the affected parts stay held.
+	restartCF, restartTTL bool
+	pinned                map[string]config.Target // the pinned definitions, by name
+	plan                  *organisations.Plan      // the loaded configuration's plan
+	repins                int                      // reviewed re-pins so far
+	last                  time.Time                // the last one
 }
 
 const configMismatch = "signed personal catalogue differs from configuration or CA; restore reviewed configuration before serving"
@@ -67,19 +70,22 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 	if err != nil {
 		return err
 	}
-	p, err := organisations.LoadPinned(ctx, s.store.DB())
+	// Every re-pin row must carry a signature of this broker's SSH CA (on a
+	// sealed store, the CA the root-pinned manifest names): a database writer
+	// without the CA cannot move the pin.
+	p, err := organisations.LoadPinned(ctx, s.store.DB(), s.verifyRepin)
 	if err != nil {
 		return err
 	}
 	c := &s.pin
-	c.sha, c.chain, c.plan, c.pinned = p.SHA, p.Chain, plan, p.Config.TargetDefs()
+	c.sha, c.chain, c.plan, c.pinned, c.repins, c.last = p.SHA, p.Chain, plan, p.Config.TargetDefs(), p.Repins, p.Last
 	if plan.ConfigHash == p.SHA {
 		return nil
 	}
 	if s.sealSetup || s.bucketMigrate || s.recovery || mode == modeMigration || mode == modeSetup {
 		return errors.New(configMismatch)
 	}
-	r, err := organisations.Diff(p.SHA, p.Config, p.Verified, plan.Public())
+	r, err := organisations.Diff(s.ownerID, p.SHA, p.Config, p.Verified, plan.Public())
 	if err != nil {
 		if errors.Is(err, organisations.ErrNotReviewable) {
 			return fmt.Errorf("%s (%v)", configMismatch, err)
@@ -88,6 +94,13 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 	}
 	if err := c.hold(r); err != nil {
 		return err
+	}
+	if r.Held.TTL {
+		// A changed [ttl] takes effect nowhere before the review: the broker
+		// runs on the pinned values (limits, expiries, the bastion's caps).
+		cfg := *s.cfg
+		cfg.TTL = p.Config.TTL
+		s.cfg = &cfg
 	}
 	s.log.Warn("configuration differs from the pinned one: changed parts are held back until the owner reviews them in Settings", "pinned", r.Pinned, "config", r.Config, "held", reviewSummary(r))
 	return nil
@@ -137,17 +150,27 @@ func (s *Server) currentReview() (*organisations.ConfigReview, string) {
 func (s *Server) heldTarget(name string) bool {
 	s.pin.mu.RLock()
 	defer s.pin.mu.RUnlock()
-	return s.pin.review != nil && (s.pin.all || s.pin.held[name])
+	return s.pin.review != nil && (s.pin.all || s.pin.held[name]) || s.pin.restartTTL
 }
 
 func errConfigHeld(what string) *apiErr {
 	return &apiErr{http.StatusConflict, api.ErrConfigReview, what + ": the broker's configuration for it changed and the owner has not reviewed the change yet; ask the owner to review it (Settings, Configuration changed). Asking again does not help until then"}
 }
 
+func errConfigRestart(what string) *apiErr {
+	return &apiErr{http.StatusConflict, api.ErrConfigReview, what + ": the owner approved a configuration change that takes effect when aqmasd restarts; ask the owner to restart it"}
+}
+
 // heldErr refuses anything new for a held SSH target: a request, an
 // approval, a certificate.
 func (s *Server) heldErr(name string) error {
-	if s.heldTarget(name) {
+	s.pin.mu.RLock()
+	restart := s.pin.restartTTL
+	s.pin.mu.RUnlock()
+	switch {
+	case restart:
+		return errConfigRestart("SSH target " + name)
+	case s.heldTarget(name):
 		return errConfigHeld("SSH target " + name)
 	}
 	return nil
@@ -156,39 +179,54 @@ func (s *Server) heldErr(name string) error {
 // resolveTarget resolves what an agent asked for against the loaded
 // configuration and refuses a held target with the review error. A selector
 // that names a target only the pinned configuration has (one removed from
-// the file) gets the same answer, not "unknown".
-func (s *Server) resolveTarget(selector, user string) (config.Target, error) {
+// the file) gets the same answer, not "unknown". The review answer names the
+// target, so it goes only to a host admitted to the personal organisation;
+// any other host gets the uniform "not found".
+func (s *Server) resolveTarget(ctx context.Context, host int64, selector, user string) (config.Target, error) {
 	t, err := s.cfg.Resolve(selector, user)
 	if err == nil {
-		return t, s.heldErr(t.Name)
-	}
-	s.pin.mu.RLock()
-	waiting := s.pin.review != nil
-	pinned := config.Config{}
-	for _, p := range s.pin.pinned {
-		pinned.Targets = append(pinned.Targets, p)
-	}
-	s.pin.mu.RUnlock()
-	if waiting {
-		if p, perr := pinned.Resolve(selector, user); perr == nil && s.heldTarget(p.Name) {
-			return t, errConfigHeld("SSH target " + p.Name)
+		err = s.heldErr(t.Name)
+	} else {
+		s.pin.mu.RLock()
+		waiting := s.pin.review != nil
+		pinned := config.Config{}
+		for _, p := range s.pin.pinned {
+			pinned.Targets = append(pinned.Targets, p)
 		}
+		s.pin.mu.RUnlock()
+		if waiting {
+			if p, perr := pinned.Resolve(selector, user); perr == nil && s.heldTarget(p.Name) {
+				err = errConfigHeld("SSH target " + p.Name)
+			}
+		}
+	}
+	if isConfigHeld(err) && s.store.Q().PersonalAdmission(ctx, host, s.now()) != nil {
+		return t, errNotFound()
 	}
 	return t, err
 }
 
 // cfHeldErr refuses Cloudflare while its configuration change waits (or,
-// once reviewed, until the restart that sets it up).
+// once reviewed, until the restart that applies it).
 func (s *Server) cfHeldErr() error {
 	s.pin.mu.RLock()
 	defer s.pin.mu.RUnlock()
 	if s.pin.review != nil && s.pin.cf {
 		return errConfigHeld("Cloudflare")
 	}
-	if s.pin.cfRestart {
-		return &apiErr{http.StatusConflict, api.ErrConfigReview, "Cloudflare: the owner approved a change of its configuration; it is served after aqmasd restarts"}
+	if s.pin.restartCF || s.pin.restartTTL {
+		return errConfigRestart("Cloudflare")
 	}
 	return nil
+}
+
+// verifyRepin checks a re-pin row's signature against this broker's SSH CA.
+func (s *Server) verifyRepin(msg, sig []byte) error {
+	var sg ssh.Signature
+	if err := ssh.Unmarshal(sig, &sg); err != nil {
+		return err
+	}
+	return s.pki.SSHPublic.Verify(msg, &sg)
 }
 
 // knownTarget is the definition approvals of target name were made against:
@@ -233,6 +271,9 @@ func reviewSummary(r *organisations.ConfigReview) string {
 	if r.Held.Cloudflare {
 		parts = append(parts, "Cloudflare")
 	}
+	if r.Held.TTL {
+		parts = append(parts, "[ttl] (the pinned values stay in use)")
+	}
 	if len(parts) == 0 {
 		return "nothing"
 	}
@@ -266,163 +307,4 @@ func (s *Server) configOwner(ctx context.Context, sess string) error {
 		return errForbidden("owner session required")
 	}
 	return nil
-}
-
-// configReviewGet is GET /api/ui/config/review: the waiting review, or null.
-func (s *Server) configReviewGet(w http.ResponseWriter, r *http.Request, sess string) {
-	if !s.store.Q().Scoped() || s.maintenance || s.sealSetup {
-		writeJSON(w, 200, nil)
-		return
-	}
-	if err := s.configOwner(r.Context(), sess); err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	rv, _ := s.currentReview()
-	writeJSON(w, 200, rv)
-}
-
-// configOnDisk refuses when the configuration file changed again since this
-// broker loaded it: what would be pinned is not what the next start loads.
-func (s *Server) configOnDisk(want string) error {
-	if s.configPath == "" {
-		return nil
-	}
-	cfg, err := config.Load(s.configPath)
-	if err == nil {
-		var p *organisations.Plan
-		if p, err = organisations.CurrentConfig(cfg, s.ownerID, s.sshPin(), s.pki.CAPin()); err == nil && p.ConfigHash == want {
-			return nil
-		}
-	}
-	return errConflict("the configuration file changed again since aqmasd started: restart aqmasd and review the change again")
-}
-
-type configReviewChoice struct {
-	Pinned string `json:"pinned_sha256"`
-	Config string `json:"config_sha256"`
-}
-
-// configReviewText is the canonical the owner signs: the review fields of
-// every v3 review (installation and epoch only on a sealed broker) and the
-// review itself, as one string.
-func (s *Server) configReviewText(id, review string) (string, error) {
-	m := map[string]any{"v": 3, "object": "config", "action": "repin", "id": id, "issued_at": s.now().UTC().Format(time.RFC3339), "nonce": canon.NewNonce()}
-	if s.seal != nil {
-		m = s.reviewFields("config", "repin", id)
-	}
-	m["review"] = review
-	return reviewJSON(m)
-}
-
-// configReviewBegin is POST /api/ui/config/review/challenge.
-func (s *Server) configReviewBegin(ctx context.Context, r *http.Request, sess string) (any, error) {
-	var in configReviewChoice
-	if err := decode(r, &in); err != nil {
-		return nil, err
-	}
-	if err := s.configOwner(ctx, sess); err != nil {
-		return nil, err
-	}
-	rv, text := s.currentReview()
-	if rv == nil {
-		return nil, errConflict("no configuration change is waiting for review")
-	}
-	if in.Pinned != rv.Pinned || in.Config != rv.Config {
-		return nil, errConflict("the configuration or its pin changed since this page loaded it: reload and review again")
-	}
-	if err := s.configOnDisk(rv.Config); err != nil {
-		return nil, err
-	}
-	canonical, err := s.configReviewText(rv.Config, text)
-	if err != nil {
-		return nil, err
-	}
-	return s.beginReview(ctx, sess, "config", "repin", canonical, nil)
-}
-
-type configRepinned struct {
-	OK      bool   `json:"ok"`
-	Pinned  string `json:"pinned_sha256"`
-	Restart bool   `json:"restart_required"`
-}
-
-// configReviewFinish is POST /api/ui/config/review/finish: the tap re-pins.
-func (s *Server) configReviewFinish(ctx context.Context, r *http.Request, sess string) (any, error) {
-	var in api.DecideRequest
-	if err := decode(r, &in); err != nil {
-		return nil, err
-	}
-	if in.Open != nil {
-		return nil, errBad("this approval opens no bucket")
-	}
-	c, pk, settle, err := s.takeReview(ctx, sess, "config", in)
-	if err != nil {
-		return nil, err
-	}
-	settle(false)
-	var m struct {
-		Object, Action, ID, Review, Nonce string
-	}
-	if json.Unmarshal([]byte(c.Canonical), &m) != nil || m.Object != "config" || m.Action != "repin" {
-		return nil, errBad("invalid configuration review")
-	}
-	// One re-pin at a time. The state's own lock is never held across the
-	// transaction: request paths read it while they hold the store.
-	st := &s.pin
-	st.repin.Lock()
-	defer st.repin.Unlock()
-	rv, current := s.currentReview()
-	if rv == nil || current != m.Review || m.ID != rv.Config {
-		return nil, errConflict("the configuration or its pin changed since the review: reload and review again")
-	}
-	if err := s.configOnDisk(rv.Config); err != nil {
-		return nil, err
-	}
-	now := s.now()
-	tx, err := s.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	// The difference is derived again from the store inside the transaction:
-	// the signed text must be exactly the difference between the pin now and
-	// the loaded configuration.
-	p, err := organisations.LoadPinned(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	again, err := organisations.Diff(p.SHA, p.Config, p.Verified, st.plan.Public())
-	if err != nil {
-		return nil, errConflict("the configuration or its pin changed since the review: reload and review again")
-	}
-	if text, err := reviewJSON(again); err != nil || text != m.Review {
-		return nil, errConflict("the configuration or its pin changed since the review: reload and review again")
-	}
-	if err = organisations.Repin(ctx, tx, again, p.Config, st.plan, c.Canonical, pk, now); err != nil {
-		return nil, errConflict("the catalogue changed during the review: reload and review again")
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO audit(at,actor,action,object,detail) VALUES(?,'owner','config_repin',?,?)`, now.UnixMilli(), "config:"+rv.Config, fmt.Sprintf("signer=%d nonce=%s pinned=%s config=%s changes: %s review=%s", pk, m.Nonce, rv.Pinned, rv.Config, reviewSummary(rv), m.Review)); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	restart := rv.Held.Cloudflare && s.cfg.Cloudflare.Enabled && s.cf.cat == nil
-	st.mu.Lock()
-	st.sha, st.chain = rv.Config, append(st.chain, rv.Config)
-	st.pinned = st.plan.Public().TargetDefs()
-	st.review, st.text, st.held, st.all, st.cf = nil, "", nil, false, false
-	st.cfRestart = st.cfRestart || restart
-	st.mu.Unlock()
-	s.bcast.notify()
-	if s.seal != nil {
-		s.reconcileHolds(ctx) // ended auto-approvals and grants release their holds
-	}
-	text := "aqmas: configuration change approved (" + reviewSummary(rv) + ")"
-	if restart {
-		text += "; restart aqmasd to serve Cloudflare"
-	}
-	s.notify.Send("aqmas: configuration", text+" [ref "+ref(rv.Config)+"]", s.cfg.PublicBaseURL+"/#/settings")
-	return configRepinned{OK: true, Pinned: rv.Config, Restart: restart}, nil
 }
