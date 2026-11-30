@@ -1738,3 +1738,168 @@ Inspect reuses its cached certificate like any SSH grant. Root never touches the
 and certificate live in a private temporary directory for the one `ssh`, which runs as a
 child, and are deleted when it exits. `aqmas bastion task` exits 0 when the task is done, 1
 when it failed or the runner refused it, 3 when the owner dismissed it, 4 when it expired.
+
+# Exec: command-bound SSH (design, not built)
+
+Design and reasoning: [EXEC.md](EXEC.md). This is the contract the implementation will follow;
+nothing here is served yet. Exec exists only after the organisation cut-over (canonical v2).
+
+## Agent API (client certificate required)
+
+**Create.** `POST /v2/personal/requests` (also `POST /v1/requests`) with
+
+```json
+{"kind": "exec",
+ "exec": {"target_host": "web-1", "login_user": "alice",
+          "public_key": "ssh-ed25519 AAAA...",
+          "argv": ["systemctl", "status", "--no-pager", "nginx.service"],
+          "cwd": "", "env": []},
+ "reason": "the nginx reload failed at 02:10",
+ "requester": {"tool": "claude-code", "session_id": "...", "cwd": "...", "pid": 4242, "user": "..."}}
+```
+
+* `target_host` and `login_user` resolve exactly as for kind `ssh` (name, alias, address,
+  `host:port`; the user must be one of the target's). Invisible and unknown targets answer the
+  uniform `not_found` / `not_admitted`. A target with a `principal` override or without
+  `source-address` binding: 400 `exec is not available for this target`. The bastion is not a
+  target.
+* `argv`, `cwd`, `env`: the rules of EXEC.md §2 (bytes 0x20-0x7E except `'`, `\`, `!`; `argv[0]`
+  `[A-Za-z0-9._+/-]{1,255}` not starting with `-`; 1-64 words of at most 1024 bytes; `cwd` empty
+  or a clean absolute path; `env` at most 16 `NAME=value` strings with permitted, unique names;
+  encoded force-command at most 4096 bytes). A violation is 400 with the index of the word and
+  the rule broken. `env` may be omitted (empty); `cwd` may be omitted (none).
+* `ttl_seconds`, `indefinite` and `cloudflare` must be absent or zero: the certificate lifetime
+  is fixed (`exec_cert_seconds`, 60).
+* `reason` is required (as for bastion requests) and follows the usual 500-byte rule;
+  `requester` as everywhere.
+* `201 RequestCreated {id, status, approve_url, poll_after_ms, expires_at}`. `status` is already
+  `approved` when a template, an SSH standing rule or an exec "don't ask again" rule decided it;
+  the CLI then polls once for the certificate.
+* Shares the five-pending limit with every other request of the host.
+
+**Status.** `GET /v1/requests/{id}?wait=` → `RequestStatus {id, kind:"exec", status, decided_at?,
+decision_note?, decided_by?, grant?}`. `decided_by` is `owner`, `window`, `batch`,
+`template:<name>`, `standing` or `exec-standing`. The grant is
+
+```json
+{"id": "...", "kind": "exec", "not_before": "...", "not_after": "...",
+ "ssh": {"certificate": "ssh-ed25519-cert-v01@openssh.com AAAA...", "principals": ["alice@web-1"],
+         "target_host": "web-1", "target_address": "192.0.2.61", "target_port": 22,
+         "login_user": "alice", "known_hosts_line": "..."},
+ "exec": {"argv": ["systemctl", "status", "--no-pager", "nginx.service"], "cwd": "", "env": [],
+          "force_command": "exec /usr/bin/env -u SSH_ORIGINAL_COMMAND -- 'systemctl' 'status' '--no-pager' 'nginx.service' </dev/null",
+          "template": "unit-status", "template_revision": 3}}
+```
+
+`ssh.certificate` is present in exactly one response: the first poll after the decision that
+comes from the requesting address within 120 s of it (recorded with `exec_cert_delivered` in
+the same transaction). Later polls carry `certificate: ""` and `decision_note` "already
+collected". Not collected within 120 s: the grant is revoked and the status is `revoked`
+("not collected in time"). A poll from another address gets 409 `conflict` and leaves the
+certificate uncollected. `template` and `template_revision` are empty and 0 unless a template
+matched.
+
+**Cancel** `POST /v1/requests/{id}/cancel` and **grants** `GET /v1/grants?active=1` as for SSH
+(exec grants appear with `kind:"exec"` and no certificate).
+
+## Certificate
+
+| field | value |
+|---|---|
+| principals | `["<login_user>@<target>"]` |
+| validity | `decided_at - 60 s` .. `decided_at + 60 s` |
+| critical options | `source-address` (the requesting address, single-host CIDR) and `force-command` (the `force_command` string, byte for byte) |
+| extensions | none (no `permit-pty`, `permit-port-forwarding`, `permit-agent-forwarding`, `permit-X11-forwarding`, `permit-user-rc`) |
+| key id | `aqmas:<grant id>:<requesting host>:<target>:exec` |
+| serial | the grant's row id |
+
+The CLI refuses a certificate that differs in any row, whose `force-command` differs from its
+own encoding of the argv it sent, or whose key is not the one it generated.
+
+## Encoding
+
+`force_command` = optional `cd 'CWD' && `, then `exec /usr/bin/env -u SSH_ORIGINAL_COMMAND`,
+then ` 'NAME=value'` per env entry sorted by `NAME`, then ` --`, then ` 'WORD'` per argv word,
+then ` </dev/null`; single spaces, no trailing newline. Server, CLI and page each implement it;
+`test/vectors/exec-encoding.json` (to be added) holds the shared vectors.
+
+## Canonical text (v2, kind `exec`)
+
+Objects `request` (approve, deny), `standing` (revoke) and `grant` (revoke) of kind `exec` carry
+the key set of kind `ssh` at v2 (the v1 SSH keys, the duration keys and the SSH scope keys,
+API.md "Organisation cutover and canonical v2") plus:
+
+| key | encoding |
+|---|---|
+| `argv` | compact JSON array of the words (Go `encoding/json`, HTML escaping off; with the permitted bytes the only escape is `\"`) |
+| `cwd` | the directory, `""` for none |
+| `env` | compact JSON array of `NAME=value` strings sorted by `NAME`, `[]` for none |
+| `force_command` | the encoding above; `Build` and the page refuse a text where it is not the encoding of `argv`, `cwd`, `env` |
+| `exec_flags` | sorted, comma-joined subset of `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root` (`""` for none); must equal what EXEC.md §6 derives (`root` from `login_user`, `high-risk-target` from the target at binding time) |
+| `template`, `template_revision` | request only: the matching `tap` template's id and revision, or `""` and 0 |
+
+Further rules: `cert_profile` is `source-address;force-command`; `ttl_seconds` is 60 on approve
+and 0 on deny; `standing_hours` and the indefinite choices are 0/false; `standing_seconds`
+("don't ask again for exactly this command") is 0 whenever `exec_flags` contains `root`,
+`high-risk-target`, `interpreter` or `privilege`, and otherwise within the SSH standing limits
+of the binding. Example (approve, no standing; abridged: the remaining v2 duration and scope
+keys, `nonce` and `issued_at` are left out, so this is not a complete canonical text):
+
+```json
+{"action":"approve","address":"192.0.2.21","argv":"[\"systemctl\",\"status\",\"--no-pager\",\"nginx.service\"]","cert_profile":"source-address;force-command","cwd":"","env":"[]","exec_flags":"","force_command":"exec /usr/bin/env -u SSH_ORIGINAL_COMMAND -- 'systemctl' 'status' '--no-pager' 'nginx.service' </dev/null","id":"01JF…","kind":"exec","login_user":"alice","object":"request","principal":"alice@web-1","target":"web-1","target_address":"192.0.2.61","target_port":22,"template":"","template_revision":0,"ttl_seconds":60,"v":2}
+```
+
+## Command templates
+
+**Plan.** One v2 action per organisation: object `exec_templates`, action `replace`, `id` = the
+organisation id, keys besides the common ones: `plan` only. `plan` is compact Go JSON in this
+field order: `owner_id, organisation, old_templates, new_templates, result_revision`, where a
+template is, in order, `id, name, targets, users, argv, params, cwd, approval, max_per_hour,
+note`, and a parameter `name, type, values, min, max, max_len, prefixes` (fields that do not
+apply to the type are omitted). `targets` (set ids) and `users` are sorted; templates are
+sorted by `id`, parameters by `name`; `old_templates` is the complete current list at
+revision `result_revision - 1`. Limits: 64 templates per organisation, plan at most 60 KiB,
+`name` `[a-z0-9][a-z0-9-]{0,63}` unique in the organisation. Types, placeholders and save-time
+refusals: EXEC.md §7. Applying it bumps the organisation's template revision, ends the
+exec-templates hold and is audited `exec_templates_replace`.
+
+**Web.** `GET /api/ui/catalogue` gains `exec_templates: {revision, templates[]}` per organisation
+and, per template, `uses_24h`. `POST /api/ui/catalogue/exec_templates/{org}/challenge
+{action:"replace", plan}` and `…/decide {challenge_id, assertion}`, as for the other catalogue
+actions; never window- or batch-eligible; opens no bucket.
+
+**Host listing.** With listing on, `GET /v2/catalogue` targets gain `exec_templates: [{name,
+argv, params, cwd, approval}]` for the templates that name the target and one of its users
+(set ids and caps are not listed).
+
+**Matching** is EXEC.md §7, inside the request transaction; an auto approval is audited
+`exec_auto_approve` with `template=<id>@<revision>` and needs the SSH CA open.
+
+## Web API (cards)
+
+Pending items of kind `exec` carry `exec{target, target_address, target_port, login_user,
+principal, key_fingerprint, argv[], cwd, env[], force_command, exec_flags[], template?,
+template_revision?, tier: "ordinary"|"high"}`; `risk` is `high` for the high tier.
+`POST /api/ui/requests/{id}/challenge {action, standing_seconds?}`: `ttl_seconds` other than 0
+or 60 is 400; standing is refused (400) on the high tier. Windows and batches accept ordinary
+exec items only.
+
+## CLI and MCP
+
+```
+aqmas exec [USER@]TARGET [--user U] --why "…" [--cwd DIR] [--env NAME=VALUE]... [--timeout D] -- ARGV...
+aqmas exec [USER@]TARGET --check [--cwd DIR] [--env NAME=VALUE]... -- ARGV...
+```
+
+Runs `ssh -F none -n -T -o IdentitiesOnly=yes -o IdentityAgent=none -o
+PreferredAuthentications=publickey -o ClearAllForwardings=yes -o ForwardAgent=no -o
+ForwardX11=no -i KEY -o CertificateFile=CERT -o UserKnownHostsFile=KNOWN -o
+StrictHostKeyChecking=yes -p PORT -- USER@ADDRESS FORCE_COMMAND` as a child, with key and
+certificate in a private temporary directory removed afterwards; nothing is cached. Exit
+status: the remote command's (255: ssh's own), or aqmas's 2, 3, 4, 5, 130 before it runs.
+`--check` prints the encoding, flags and tier, and the listed template that would match; it
+sends nothing.
+
+MCP tool `aqmas_exec`: `target, why, command[]` and optional `user, cwd, env[],
+timeout_seconds, approval_timeout_seconds` → `{exit_code, stdout, stderr, truncated?,
+timed_out?, phase: "approval"|"command", ref, decided_by, note}` (streams cut at 64 KiB).
