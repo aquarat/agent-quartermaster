@@ -171,10 +171,10 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 					}
 					if set.Kind == "ssh-ca" {
 						t, ok := s.cfg.Target(set.Slug)
-						if !ok || t.HighRisk || r.Scope != "" {
+						if !ok || t.HighRisk || r.Scope != "" || s.heldTarget(t.Name) {
 							continue
 						}
-					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" {
+					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" || s.cfHeldErr() != nil {
 						continue
 					}
 					l, err := s.resourceLimits(organisations.Resource{Kind: set.Kind, SetSlug: set.Slug, PolicyRevision: o.Revision, Class: "agent"}, r, o.Policy)

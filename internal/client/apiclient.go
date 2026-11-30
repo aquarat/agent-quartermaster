@@ -140,7 +140,9 @@ func ExitCode(err error) int {
 		return ExitUnreachable
 	case errors.As(err, &ae):
 		switch ae.Code {
-		case "denied":
+		case "denied", api.ErrConfigReview:
+			// config_review: the owner has a configuration change to review first; asking
+			// again does not help.
 			return ExitDenied
 		case "expired":
 			return ExitExpired

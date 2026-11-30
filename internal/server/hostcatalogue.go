@@ -43,8 +43,9 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 			path := x.OrgSlug + "/" + x.ServiceSlug + "/" + x.SetSlug
 			switch x.Kind {
 			case "ssh-ca":
+				// A target held for a configuration review is not offered.
 				t, ok := s.cfg.Target(x.SetSlug)
-				if !ok {
+				if !ok || s.heldTarget(t.Name) {
 					continue
 				}
 				approval := "owner-or-standing"
@@ -57,7 +58,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				}
 				out.Targets = append(out.Targets, api.HostTarget{Name: t.Name, Path: path, Aliases: t.Aliases, Address: t.Address, Port: t.Port, Users: t.Users, HighRisk: t.HighRisk, MaxSeconds: t.MaxTTLSeconds, Approval: approval, Use: "aqmas ssh " + user + "@" + t.Name + " --why \"...\""})
 			case "cloudflare-proxy", "cloudflare-mint":
-				if !s.cfg.Cloudflare.Enabled {
+				if !s.cfg.Cloudflare.Enabled || s.cfHeldErr() != nil {
 					continue
 				}
 				out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes"})

@@ -694,7 +694,7 @@ func TestBucketsMigrationRequiredMode(t *testing.T) {
 	cert := e.enrollHost("workload")
 	organise(t, e)
 	s := e.s
-	m, _ := json.Marshal(seal.Manifest{Format: 1, Generation: seal.Generation{Installation: seal.RandomID(), Version: 1}, Recipient: "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq", SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.profileRevision})
+	m, _ := json.Marshal(seal.Manifest{Format: 1, Generation: seal.Generation{Installation: seal.RandomID(), Version: 1}, Recipient: "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq", SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.configPin()})
 	_, err := s.store.DB().Exec(sealActiveDDL + `CREATE TABLE seal_wraps(passkey INTEGER PRIMARY KEY REFERENCES passkeys(id) ON DELETE CASCADE, salt BLOB NOT NULL UNIQUE, wrap BLOB NOT NULL, generation INTEGER NOT NULL, tested_at INTEGER NOT NULL) STRICT;`)
 	requireNoError(t, err)
 	_, err = s.store.DB().Exec(`INSERT INTO seal_active VALUES(1,?,CAST('{}' AS BLOB),'',x'');PRAGMA user_version=8`, string(m))

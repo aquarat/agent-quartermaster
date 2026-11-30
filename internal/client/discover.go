@@ -189,11 +189,12 @@ func GuideJSON() GuideSummary {
 			"5": "server unreachable or TLS failure: report it, do not look for another way in", "130": "cancelled",
 		},
 		Errors: map[string]string{
-			"not_admitted": "the host is enrolled but the owner has not admitted it to an organisation; ask the owner (Hosts tab)",
-			"not_found":    "no such path or target for this host (a deleted item looks the same); check with aqmas ls / aqmas targets or ask the owner",
-			"locked":       "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",
-			"rate_limited": "too many pending requests from this host; wait for the owner",
-			"forbidden":    "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
+			"not_admitted":  "the host is enrolled but the owner has not admitted it to an organisation; ask the owner (Hosts tab)",
+			"not_found":     "no such path or target for this host (a deleted item looks the same); check with aqmas ls / aqmas targets or ask the owner",
+			"locked":        "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",
+			"rate_limited":  "too many pending requests from this host; wait for the owner",
+			"config_review": "the broker's configuration for this target (or Cloudflare) changed and the owner has not reviewed it yet; stop and tell the owner (Settings, Configuration changed)",
+			"forbidden":     "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
 		},
 		MCP: map[string]any{
 			"register": "claude mcp add aqmas -- aqmas mcp",

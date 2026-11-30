@@ -249,7 +249,7 @@ func (s *Server) loadSeal(mode string) error {
 		return nil
 	}
 	var m BucketManifest
-	if json.Unmarshal([]byte(text), &m) != nil || m.Format != 2 || m.Installation == (seal.ID{}) || m.Recipient != s.cfg.Seal.Recipient || m.SSHCA != s.sshPin() || m.InternalCA != s.pki.CAPin() || m.Config != s.profileRevision {
+	if json.Unmarshal([]byte(text), &m) != nil || m.Format != 2 || m.Installation == (seal.ID{}) || m.Recipient != s.cfg.Seal.Recipient || m.SSHCA != s.sshPin() || m.InternalCA != s.pki.CAPin() || !s.pinnedAt(m.Config) {
 		return errors.New("seal: public activation pin mismatch")
 	}
 	// Freed pages must not keep old wraps (§7). The signer-key trigger of

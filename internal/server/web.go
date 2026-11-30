@@ -83,6 +83,7 @@ func (s *Server) WebHandler() http.Handler {
 	})
 	s.sealRoutes(api)
 	s.setupRoutes(api)
+	s.configRoutes(api)
 	root.Handle("/api/", s.apiGuard(s.guardedWeb(api)))
 	root.Handle("/", static)
 
@@ -559,8 +560,16 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 		s.writeErr(w, r, err)
 		return
 	}
+	if rv, _ := s.currentReview(); rv != nil {
+		out.ConfigChanged = true
+	}
 	for _, rq := range reqs {
 		it, err := s.requestItem(ctx, rq)
+		if isConfigHeld(err) {
+			// Cloudflare held for a configuration review: its pending requests
+			// cannot be decided until then and expire meanwhile.
+			continue
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -594,6 +603,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 	}
 	for _, st := range sts {
 		a, err := s.bindAction(ctx, q, canon.Action{Object: "standing", Action: "revoke", ID: st.ID, Kind: st.Kind})
+		if isConfigHeld(err) {
+			// Listed without its binding: the review ends it.
+			a, err = canon.Action{}, nil
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -609,6 +622,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 	}
 	for _, g := range gs {
 		a, err := s.bindAction(ctx, q, canon.Action{Object: "grant", Action: "revoke", ID: g.ID, Kind: g.Kind})
+		if isConfigHeld(err) {
+			a, err = canon.Action{}, nil
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -670,7 +686,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 // highRisk marks requests the card flags as risk "high": unknown or high_risk targets, root,
 // TTLs above 4 h. Standing approvals are refused for them.
 func (s *Server) highRisk(rq *store.Request) bool {
-	tgt, ok := s.cfg.Target(rq.TargetHost)
+	tgt, ok := s.knownTarget(rq.TargetHost)
 	return !ok || tgt.HighRisk || rq.LoginUser == "root" || rq.TTLRequested > 4*3600
 }
 

@@ -70,30 +70,9 @@ func Backfill(ctx context.Context, tx *sql.Tx, cfg *config.Config, sshPin, clien
 					return err
 				}
 			}
-			policy := func(scope string, def, cap int, auto, standing bool) error {
-				return exec(`INSERT INTO set_policies VALUES(?,1,?,?,?,0,?,?)`, set.ID, scope, min(def, cap), cap, auto, standing)
-			}
-			if t := set.Target; t != nil {
-				cap := max(p.TTL.MaxSeconds, p.TTL.OwnerMaxSeconds)
-				if t.MaxTTLSeconds > 0 {
-					cap = min(cap, t.MaxTTLSeconds)
-				}
-				if err := policy("", p.TTL.DefaultSeconds, cap, false, !t.HighRisk); err != nil {
+			for _, r := range setPolicies(p.TTL, p.Scopes, set) {
+				if err := exec(`INSERT INTO set_policies VALUES(?,1,?,?,?,0,?,?)`, set.ID, r.scope, min(r.def, r.cap), r.cap, r.auto, r.standing); err != nil {
 					return err
-				}
-				continue
-			}
-			for _, scope := range p.Scopes {
-				mode := api.CFModeProxy
-				if set.Kind == "cloudflare-mint" {
-					mode = api.CFModeToken
-				}
-				for _, m := range scope.Modes {
-					if mode == m {
-						if err := policy(scope.Name, scope.DefaultTTL, min(scope.MaxTTL, p.TTL.MaxSeconds), m == api.CFModeProxy && scope.AutoApprove, m == api.CFModeProxy && scope.StandingAllowed); err != nil {
-							return err
-						}
-					}
 				}
 			}
 		}
@@ -121,4 +100,36 @@ func Backfill(ctx context.Context, tx *sql.Tx, cfg *config.Config, sshPin, clien
 		return err
 	}
 	return exec(`PRAGMA user_version=6`)
+}
+
+// setPolicy is one set_policies row a personal set starts with.
+type setPolicy struct {
+	scope          string
+	def, cap       int
+	auto, standing bool
+}
+
+// setPolicies are the rows a personal set gets when it is created: at the
+// cutover (Backfill) and when a reviewed configuration change adds it (Repin).
+func setPolicies(ttl config.TTL, scopes []api.CFScopeInfo, set Set) []setPolicy {
+	if t := set.Target; t != nil {
+		cap := max(ttl.MaxSeconds, ttl.OwnerMaxSeconds)
+		if t.MaxTTLSeconds > 0 {
+			cap = min(cap, t.MaxTTLSeconds)
+		}
+		return []setPolicy{{"", ttl.DefaultSeconds, cap, false, !t.HighRisk}}
+	}
+	var out []setPolicy
+	for _, scope := range scopes {
+		mode := api.CFModeProxy
+		if set.Kind == "cloudflare-mint" {
+			mode = api.CFModeToken
+		}
+		for _, m := range scope.Modes {
+			if mode == m {
+				out = append(out, setPolicy{scope.Name, scope.DefaultTTL, min(scope.MaxTTL, ttl.MaxSeconds), m == api.CFModeProxy && scope.AutoApprove, m == api.CFModeProxy && scope.StandingAllowed})
+			}
+		}
+	}
+	return out
 }

@@ -307,8 +307,12 @@ func requireActiveIdentity(ctx context.Context, q *store.Q, id int64) error {
 }
 
 func (s *Server) handleResolveTarget(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	t, err := s.cfg.Resolve(r.URL.Query().Get("target"), r.URL.Query().Get("user"))
+	t, err := s.resolveTarget(r.URL.Query().Get("target"), r.URL.Query().Get("user"))
 	if err != nil {
+		if isConfigHeld(err) {
+			s.writeErr(w, r, err)
+			return
+		}
 		if s.store.Q().Scoped() {
 			s.writeErr(w, r, errNotFound())
 			return
@@ -373,8 +377,12 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.writeErr(w, r, errBad("indefinite SSH requires KRL distribution"))
 		return
 	}
-	tgt, err := s.cfg.Resolve(in.SSH.TargetHost, in.SSH.LoginUser)
+	tgt, err := s.resolveTarget(in.SSH.TargetHost, in.SSH.LoginUser)
 	if err != nil {
+		if isConfigHeld(err) {
+			s.writeErr(w, r, err)
+			return
+		}
 		if s.store.Q().Scoped() {
 			s.writeErr(w, r, errNotFound())
 			return
@@ -593,6 +601,11 @@ func (s *Server) requestStatus(ctx context.Context, q *store.Q, req *store.Reque
 	if g.Kind == api.KindCloudflare {
 		out.Grant = s.cfGrantView(g)
 		return out, nil
+	}
+	// An issued certificate for a target held for a configuration review is not
+	// handed out either.
+	if err := s.heldErr(g.TargetHost); err != nil {
+		return nil, err
 	}
 	tgt, _ := s.cfg.Target(g.TargetHost)
 	if req.TargetAddress != "" && (tgt.Address != req.TargetAddress || tgt.Port != req.TargetPort) {

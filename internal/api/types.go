@@ -39,6 +39,10 @@ const (
 	ErrDenied      = "denied"
 	ErrRateLimited = "rate_limited" // HTTP 429: too many pending requests/enrollments
 	ErrInternal    = "internal"
+	// ErrConfigReview (HTTP 409): the broker's configuration changed for what was asked for (an
+	// SSH target, Cloudflare) and the owner has not reviewed the change yet. Asking again does
+	// not help until the owner has (docs/ORGANISATIONS.md "Configuration changes").
+	ErrConfigReview = "config_review"
 )
 
 // Request kinds. KindSSH since milestone 1; KindCloudflare since milestone 2 (cloudflare.go).
@@ -270,6 +274,9 @@ type UIState struct {
 	// BastionRootUntil is set while a root certificate for the bastion is unexpired and
 	// unrevoked (the UI shows a banner on every page).
 	BastionRootUntil *time.Time `json:"bastion_root_until,omitempty"`
+	// ConfigChanged: the configuration file differs from the pinned one and parts of it are
+	// held back until the owner reviews the change (GET /api/ui/config/review).
+	ConfigChanged bool `json:"config_changed,omitempty"`
 }
 
 // Passkey icon keys (PasskeyInfo.Icon); the web UI draws one glyph per key.

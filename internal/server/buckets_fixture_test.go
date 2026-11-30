@@ -68,7 +68,7 @@ func sealBuckets(t *testing.T, e *env, logs *syncBuffer) *bucketFix {
 	q := s.store.Q()
 	keys := map[string]*seal.Key{}
 	pubs := map[string][]byte{}
-	m := BucketManifest{Format: 2, Installation: f.inst, Recipient: f.recipient, SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.profileRevision}
+	m := BucketManifest{Format: 2, Installation: f.inst, Recipient: f.recipient, SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.configPin()}
 	for _, sc := range scopes {
 		k, pub, err := seal.NewKeyPair()
 		requireNoError(t, err)

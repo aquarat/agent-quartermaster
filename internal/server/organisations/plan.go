@@ -145,19 +145,44 @@ func configPlan(cfg *config.Config, handle []byte, sshPin, clientPin string) (*P
 	}
 	// Fingerprint only the proposed public catalogue. Exclude the DB
 	// inventory: at restart an enrollment or grant change is not config drift.
-	b, err := json.Marshal(struct {
-		SSH, TLS, Origin string
-		TTL              config.TTL
-		Services         []Service
-		Cloudflare       *config.Cloudflare
-		Scopes           []api.CFScopeInfo
-	}{sshPin, clientPin, cfg.PublicBaseURL, cfg.TTL, p.Services, p.Cloudflare, p.Scopes})
+	h, err := p.Public().Fingerprint()
 	if err != nil {
 		return nil, err
 	}
-	h := sha256.Sum256(b)
-	p.ConfigHash = hex.EncodeToString(h[:])
+	p.ConfigHash = h
 	return p, nil
+}
+
+// PublicConfig is the part of the configuration the cut-over pins
+// (personal_cutover.config_sha256): its SHA-256 over this JSON form. The
+// field names and order are the fingerprint's: never change them.
+type PublicConfig struct {
+	SSH, TLS, Origin string
+	TTL              config.TTL
+	Services         []Service
+	Cloudflare       *config.Cloudflare
+	Scopes           []api.CFScopeInfo
+}
+
+// Public is the plan's fingerprinted part.
+func (p *Plan) Public() *PublicConfig {
+	return &PublicConfig{p.SSHCAPin, p.ClientCAPin, p.ApprovalOrigin, p.TTL, p.Services, p.Cloudflare, p.Scopes}
+}
+
+// Fingerprint is the SHA-256 (hex) of the JSON form.
+func (c *PublicConfig) Fingerprint() (string, error) {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), nil
+}
+
+// CurrentConfig is the plan a cut-over broker derives from cfg now (its
+// public part is what is compared with the pin).
+func CurrentConfig(cfg *config.Config, handle []byte, sshPin, clientPin string) (*Plan, error) {
+	return configPlan(cfg, handle, sshPin, clientPin)
 }
 
 var ErrTooLarge = errors.New("organisation migration plan too large for a single review")

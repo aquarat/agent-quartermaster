@@ -476,7 +476,7 @@ func (s *Server) stageStatus(ctx context.Context, sess string) (*stageView, erro
 // stageManifest is the format-2 activation manifest (caller holds st.mu).
 func (s *Server) stageManifest(st *sealStage) (string, error) {
 	z := s.seal
-	m := BucketManifest{Format: 2, Installation: z.installation, Recipient: s.cfg.Seal.Recipient, SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.profileRevision, ApproveOnly: st.approveOnly, Dropped: st.dropped}
+	m := BucketManifest{Format: 2, Installation: z.installation, Recipient: s.cfg.Seal.Recipient, SSHCA: s.sshPin(), InternalCA: s.pki.CAPin(), Config: s.configPin(), ApproveOnly: st.approveOnly, Dropped: st.dropped}
 	for _, sc := range st.scopes {
 		m.Scopes = append(m.Scopes, ManifestScope{sc.name, encodeID(sc.pub)})
 		m.Passkeys = append(m.Passkeys, ManifestWrap{Credential: encodeID(st.raw), Scope: sc.name, Salt: encodeID(sc.salt[:]), WrapSHA256: sha256Hex(sc.wrap)})

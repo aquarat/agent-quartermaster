@@ -71,14 +71,16 @@ type Options struct {
 
 // Server is a running aqmasd instance.
 type Server struct {
-	recovery        bool
-	configPath      string
-	seal            *sealRuntime
-	sealSetup       bool
-	bucketMigrate   bool
-	maintenance     bool
-	cutover         *cutoverReview // installed before opening the maintenance web listener
-	profileRevision string
+	recovery      bool
+	configPath    string
+	seal          *sealRuntime
+	sealSetup     bool
+	bucketMigrate bool
+	maintenance   bool
+	cutover       *cutoverReview // installed before opening the maintenance web listener
+	// pin is the configuration pin of a cut-over broker and any configuration change
+	// waiting for the owner's review (configreview.go).
+	pin configState
 	// bastionOn: the bastion tables exist and the bastion endpoints serve (normal serving
 	// only: never during a cutover, a seal import, a migration or recovery).
 	bastionOn bool
@@ -227,7 +229,7 @@ func New(o Options) (*Server, error) {
 			s.access.Client = o.HTTPClient
 		}
 	}
-	if err := s.verifyPersonalConfig(); err != nil {
+	if err := s.verifyPersonalConfig(mode); err != nil {
 		st.Close()
 		return nil, err
 	}
@@ -254,7 +256,11 @@ func New(o Options) (*Server, error) {
 		}
 	}
 	if cfg.Cloudflare.Enabled && !s.maintenance && !o.SealSetup && !o.Recovery {
-		if err := s.setupCloudflare(o); err != nil {
+		if s.cfHeldErr() != nil {
+			// A changed Cloudflare configuration is not set up until it is reviewed (and the
+			// broker restarted): nothing of it is served meanwhile.
+			s.log.Warn("cloudflare: its configuration changed; held until the owner reviews the change (Settings)")
+		} else if err := s.setupCloudflare(o); err != nil {
 			st.Close()
 			return nil, err
 		}
@@ -354,6 +360,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if !s.maintenance && !s.sealSetup && s.cfg.Updates.Repo != "" {
 		go s.pollUpdates(ctx)
+	}
+	if !s.maintenance && !s.sealSetup {
+		s.announceConfigChange(ctx)
 	}
 	s.log.Info("aqmasd listening", "agent", agentLn.Addr().String(), "web", webLn.Addr().String())
 	var lockStop <-chan struct{}

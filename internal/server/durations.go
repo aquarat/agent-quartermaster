@@ -41,7 +41,9 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 	switch b.Kind {
 	case "ssh-ca":
 		l.Hard = min(class.MaxSeconds, p.Soft)
-		t, ok := s.cfg.Target(b.SetSlug)
+		// Held for a configuration review: the limits approvals were made under
+		// (issuing checks the hold itself).
+		t, ok := s.knownTarget(b.SetSlug)
 		if !ok {
 			return l, errNotFound()
 		}
@@ -50,6 +52,9 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		}
 		l.Standing = l.Standing && !t.HighRisk
 	case "cloudflare-proxy":
+		if err := s.cfHeldErr(); err != nil {
+			return l, err
+		}
 		if s.cf.cat == nil {
 			return l, errNotFound()
 		}
