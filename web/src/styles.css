@@ -2990,3 +2990,22 @@ dialog.search-dialog::backdrop {
 .vault-deleted {
   gap: 12px;
 }
+/* Settings → Configuration changed */
+.config-review .fp {
+  overflow-wrap: anywhere;
+}
+.config-diff {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.config-diff th,
+.config-diff td {
+  text-align: left;
+  vertical-align: top;
+  padding: 2px 8px 2px 0;
+  overflow-wrap: anywhere;
+}
+.config-target.removed h4 {
+  text-decoration: line-through;
+}

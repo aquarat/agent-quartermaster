@@ -247,6 +247,8 @@ export interface UIState {
   passkeys?: PasskeyInfo[] | null; // api.UIState.passkeys (absent on an older server)
   /** Set while a root certificate for the bastion is unexpired and unrevoked. */
   bastion_root_until?: string;
+  /** The configuration file differs from the pinned one: Settings shows the review. */
+  config_changed?: boolean;
 }
 
 export type Action = "approve" | "deny" | "revoke" | "add" | "rename" | "remove" | 'activate' | 'create' | 'replace' | 'admit';

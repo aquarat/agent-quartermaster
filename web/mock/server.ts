@@ -23,6 +23,7 @@ import { MockSetup } from "./setup";
 import { MockBastion } from "./bastion";
 import { MockBuckets } from "./buckets";
 import { MockPasskeyFlows } from "./passkeys";
+import { MockConfigReview, exampleReview } from "./configreview";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -187,6 +188,8 @@ export interface MockOptions {
   setupStepMs?: number;
   /** Seed a pending inspect and root bastion request and a queued task (mock/bastion.ts). */
   bastion?: boolean;
+  /** Start with a configuration change waiting for review (mock/configreview.ts). */
+  configChange?: boolean;
 }
 
 /** A mock passkey: credential id (for allowCredentials) plus what the UI lists. */
@@ -239,6 +242,7 @@ export class MockStore {
   vault!: MockVault;
   buckets!: MockBuckets;
   passkeyFlows!: MockPasskeyFlows;
+  configReview!: MockConfigReview;
 
   constructor(enrollCode: string | null) {
     this.enrollCode = enrollCode;
@@ -684,6 +688,25 @@ export function startMock(opts: MockOptions = {}) {
     audit: (action, object, detail) => store.audit("owner", action, object, detail),
   });
   store.vault.enabled = opts.vault === true;
+  store.configReview = new MockConfigReview({
+    issue: (text, canonical, session) => {
+      const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+      return { id, challenge: rec.challenge };
+    },
+    redeem: (challengeId, assertion, session) => {
+      const rec = take(challengeId, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      checkCredential(assertion, rec, "webauthn.get");
+      return rec.canonical!;
+    },
+    requestOptions: (req, challenge) => requestOptions(req, challenge, true),
+    fail: (status, code, message) => {
+      throw new HttpError(status, code, message);
+    },
+    audit: (action, object, detail) => store.audit("owner", action, object, detail),
+    seal: () => (store.vault.enabled ? { installation: store.buckets.installation, epoch: store.buckets.epoch } : null),
+  });
+  if (opts.configChange) store.configReview.review = exampleReview();
   store.buckets = new MockBuckets(
     {
       passkeys: () => store.passkeys.map((p) => ({ id: p.id, hex: p.info.id, name: p.info.nickname })),
@@ -983,6 +1006,11 @@ export function startMock(opts: MockOptions = {}) {
       const out = await store.vault.handle(req, url, body, session);
       if (out !== undefined) return json(out);
     }
+    if (/^\/api\/ui\/config\/review(\/|$)/.test(p)) {
+      needSession();
+      const out = store.configReview.handle(req, p, body, session, canonicalJSON);
+      if (out !== undefined) return json(out);
+    }
     if(p==='/api/ui/help' && !isPost){needSession();return json({agent_api_url:'https://agent.example.com:8443',cli_download_base_url:'https://github.com/example/agent-quartermaster/releases/download/v1.2.3',cli_download_source:'github',release_version:'1.2.3',cli_sha256_sources:1,cli_sha256:{'aqmas-darwin-arm64':'d'.repeat(64),'aqmas-darwin-amd64':'c'.repeat(64),'aqmas-linux-amd64':'a'.repeat(64),'aqmas-linux-arm64':'b'.repeat(64)},ca_pin:'sha256:'+ '0'.repeat(64),owner_max_seconds:86400});}
 
     if (p === "/api/ui/state" && !isPost) {
@@ -999,6 +1027,7 @@ export function startMock(opts: MockOptions = {}) {
       if (store.vault.enabled) Object.assign(state, { seal_enabled: true, catalogue_enabled: true });
       if (withGrants) state.grants = store.grants;
       if (withPasskeys) state.passkeys = store.passkeyInfos(session);
+      if (store.configReview.review) state.config_changed = true;
       const rootUntil = store.bastion.rootUntil();
       if (rootUntil) state.bastion_root_until = rootUntil;
       return json(state);
@@ -1192,6 +1221,10 @@ export function startMock(opts: MockOptions = {}) {
           store.buckets.mode = mode === "migration-required" ? "migration-required" : "buckets";
           if (url.searchParams.get("closed") === "1") store.buckets.closeAll();
           res = json({ vault: true, mode: store.buckets.mode });
+        } else if (url.pathname === "/mock/config") {
+          // MOCK ONLY: the configuration file changed (Settings → Configuration changed).
+          store.configReview.review = exampleReview();
+          res = json({ config_changed: true });
         } else if (url.pathname === "/mock/setup") {
           res = json(store.setup.jump(url.searchParams));
         } else if (url.pathname.startsWith("/api/") && store.setup.downUntil > Date.now()) {

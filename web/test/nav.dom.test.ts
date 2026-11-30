@@ -106,9 +106,9 @@ describe("navigation", () => {
       ["#/hosts", "Hosts", ["hosts"]],
       ["#/activity", "Activity", ["recent"]],
       ["#/security", "Security", ["readiness", "passkeys", "buckets", "recovery"]],
-      ["#/settings", "Settings", ["setup", "bastion", "orgs"]],
+      ["#/settings", "Settings", ["config", "setup", "bastion", "orgs"]],
       ["#/help", "Help", ["help"]],
-      ["#/admin", "Settings", ["setup", "bastion", "orgs"]], // an old bookmark
+      ["#/admin", "Settings", ["config", "setup", "bastion", "orgs"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
       ["#/", "Approvals", ["signing", "env", "pending", "enroll", "grants", "standing"]],
     ];

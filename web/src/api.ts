@@ -71,6 +71,9 @@ export interface Api {
   /** Drop a maintenance request an agent queued (unsigned: it only returns to "nothing queued"). */
   dismissSetupRequest?(id: string): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
+  /** Settings → Configuration changed: the waiting review (null when none). */
+  configReview?(): Promise<import('./configReview').ConfigReview | null>;
+  configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
   hosts(): Promise<HostInfo[]>;
   updates(): Promise<import('./admin').UpdateView>;
@@ -153,6 +156,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),
+    configReview: () => call('GET','/api/ui/config/review'),
+    configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
     help: () => call('GET','/api/ui/help'),
     state: () => call<UIState>("GET", "/api/ui/state"),
     request: (id) => call<PendingItem>("GET", `/api/ui/requests/${seg(id)}`),

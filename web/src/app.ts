@@ -72,6 +72,7 @@ import { PAGES, navBar, pageTitle, parseRoute, updateNav, type PageId } from './
 import { readiness, readinessHeadline, readinessPanel } from './readiness';
 import { SearchBox } from './search';
 import { Tray } from './tray';
+import { configReviewCard, type ConfigReview } from './configReview';
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
@@ -139,6 +140,8 @@ export class App {
   /** Settings → Bastion access: polls and redraws by itself while Admin is open. */
   private bastionPanel?: BastionPanel;
   private catalogue?: Catalogue|null;
+  /** Settings → Configuration changed: the waiting review (loaded on Settings). */
+  private configReview?: ConfigReview | null;
   private migration?:{id:string;plan:string;recovery_sha256:string}|null;
   private help?: HelpConfig;
   private rendered = new Map<string, string>();
@@ -213,6 +216,7 @@ export class App {
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='hosts') this.hosts=await this.api.hosts();
+      if(requested==='settings') this.configReview=s.config_changed&&this.api.configReview?await this.api.configReview():null;
       if(requested==='settings') this.setupView=this.api.setupGet?await this.api.setupGet<SetupView>('').catch(()=>null):null;
       if(requested==='vault'||requested==='hosts'||requested==='settings')this.catalogue=s.catalogue_enabled?await this.api.catalogue?.():null;
       if(requested==='help') this.help=await this.api.help();
@@ -615,7 +619,9 @@ export class App {
     const waiting = this.waiting();
     const ready = readiness(seal);
     this.tray?.update(seal, waiting, this.readinessNote());
-    updateNav(this.root, page, { approvals: waiting }, ready?.fixable.length ? { security: `${ready.fixable.length} passkey${ready.fixable.length === 1 ? "" : "s"} cannot open your credentials yet` } : {});
+    const alerts: Partial<Record<PageId, string>> = ready?.fixable.length ? { security: `${ready.fixable.length} passkey${ready.fixable.length === 1 ? "" : "s"} cannot open your credentials yet` } : {};
+    if (s.config_changed) alerts.settings = "The configuration changed: review it";
+    updateNav(this.root, page, { approvals: waiting }, alerts);
     document.title = pageTitle(page, waiting);
     switch (page) {
       case "approvals":
@@ -647,6 +653,7 @@ export class App {
       case "settings":
         // The reveal policy lines sign against the broker's current epoch.
         if (this.vaultState && seal) (this.vaultView ??= new VaultView(this.vaultHost())).forms.bind(this.vaultState, seal);
+        this.section('config',[this.configReview,seal?.epoch],()=>this.configReview?[configReviewCard(this.configReview,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()})]:[],!this.configReview,!!this.root.querySelector('#sec-config button:disabled'),0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
         this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm'),this.catalogue?.organisations.length??0);
