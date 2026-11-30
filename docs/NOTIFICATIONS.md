@@ -20,7 +20,8 @@ requests, single commands (`aqmas exec`), GitHub grant requests, env releases, e
 (values a host wants to store), signature requests, SSH logins with a key and SSH key
 hand-outs, bastion inspect and root requests, maintenance tasks and hosts asking to enrol.
 Staged edits you make yourself from the Vault are not. ntfy also carries GitHub reminders that
-are not requests: a GitHub token that expires within ten days or has expired, at most once a
+are not requests: a GitHub token that expires within ten days or expired up to three days ago,
+from 09:00 broker time, at most once a
 day per token (GITHUB.md §1.3).
 
 The kinds a push names (`kind` in the payload, `web/src/pushPayload.ts`): `ssh` ("SSH access"),

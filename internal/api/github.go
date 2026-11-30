@@ -113,8 +113,10 @@ type GHRecheck struct {
 	// (scopes [] and expires_at "" when GitHub refused the token or there is none).
 	Main     GHTokenRecord `json:"main"`
 	Workflow GHTokenRecord `json:"workflow"`
-	// MainStatus, WorkflowStatus: "ok", "refused" (GitHub answered 401 or another error),
-	// "other_user", "unreachable" or "none" (no workflow token).
+	// MainStatus, WorkflowStatus: "ok"; "refused" (401 only: the token is bad); "rate_limited"
+	// (429, or 403 with no requests left); "github_error" (any other status, or an unreadable
+	// answer); "unreachable"; "other_user"; "none" (no workflow token). Only "refused" and
+	// "other_user" say something about the token itself.
 	MainStatus     string   `json:"main_status"`
 	WorkflowStatus string   `json:"workflow_status"`
 	Problems       []string `json:"problems"`

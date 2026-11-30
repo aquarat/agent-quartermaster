@@ -1,3 +1,5 @@
+Amended by 261130-222617-01-github-guide-review-fixes.md (local hour, three days after expiry, the day kept in the store)
+
 # GitHub token expiry notices are sent by the broker's sweeper
 
 - Date: 2026-11-30

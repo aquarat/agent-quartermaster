@@ -2446,13 +2446,18 @@ Every route answers 404 / `not_admitted` like the other organisation routes, and
   read-only. The broker opens the item's sealed record, which needs its bucket open already (423
   `locked` otherwise), and calls `GET /user` with each token. `main` and `workflow` carry the
   stored digests with the scopes and expiry GitHub reports now (`scopes` `[]`, `expires_at` `""`
-  for a token GitHub refused, and for no workflow token); a status is `ok`, `refused` (GitHub
-  answered an error), `other_user`, `unreachable` or `none` (no workflow token); `problems` are
-  plain sentences (a refusal, another user, scopes or expiry that differ from the sealed
-  record). `ok` when every token answered as the item's user. Signed records, bounds and the
-  revision never change; `checked_at` of the set is updated only when `ok`. 400 for an ID that is
-  not a live GitHub item, 429 within ten seconds of the item's previous check. Audited
-  `vault_github_check` (`PATH ok=BOOL main=DIGEST:STATUS workflow=DIGEST:STATUS`).
+  for a token GitHub did not describe, and for no workflow token); a status is `ok`, `refused`
+  (401 only: the token is bad), `other_user`, `rate_limited` (429, or 403 with
+  `X-RateLimit-Remaining: 0` or `Retry-After`), `github_error` (any other status, or a body that
+  cannot be read), `unreachable` or `none` (no workflow token); only `refused` and `other_user`
+  say something about the token. `problems` are plain sentences (each of those, scopes or
+  expiry that differ from the sealed record). `ok` when every token answered as the item's user.
+  Signed records, bounds and the revision never change; `checked_at` of the set is updated only
+  when `ok`. 400 for an ID that is not a GitHub item, 404 for one that is not live (binned), 409
+  when the item's tokens changed between reading its records and using them (nothing
+  recorded), 429 within ten seconds of the item's previous check (a 423 does not count). Owner
+  session and same-origin required, as for every `/api/ui` POST. Audited `vault_github_check`
+  (`PATH ok=BOOL main=DIGEST:STATUS workflow=DIGEST:STATUS`).
 * `GET /api/ui/seal/vault/state`: a set of kind `github` adds `login, user_id, main, workflow,
   bounds, checked_at`; the state adds `github: [GHOwnerRequest]`, the pending requests, live
   grants and live rules `{id, ref, kind:"github", status, path, set_id, host, address, reason,
@@ -2515,9 +2520,10 @@ repositories, status, ref updates), `github_call_refused` (a write the proxy ref
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
 admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
 approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
-ten days of its expiry, or past it, `aqmas: the GitHub main token of personal/github/owner
-expires in 4 days (4 Dec 2026): make a new one and Replace it in the Vault` (title `aqmas: GitHub
-token`, link `/#/vault/SET_ID`), at most once a UTC day per token and once more after a restart.
+ten days of its expiry, or expired at most three days ago, `aqmas: the GitHub main token of
+personal/github/owner expires in 4 days (4 Dec 2026): make a new one and Replace it in the
+Vault` (title `aqmas: GitHub token`, link `/#/vault/SET_ID`), from 09:00 broker local time, at
+most once a local day per token (the day is kept in the store, so a restart does not repeat it).
 
 ## CLI
 

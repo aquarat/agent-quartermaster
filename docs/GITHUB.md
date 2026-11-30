@@ -146,12 +146,18 @@ records ("To look at").
 read-only. The broker opens the sealed record (the item's bucket must already be open: a live
 grant or rule, or a Reopen; otherwise 423 and the page says the bucket is closed, not that the
 token is bad), calls `GET /user` with each token and answers what GitHub says now: whether it
-still accepts each token (deleted, regenerated or expired tokens answer 401), whether it is
-still the item's user, and the scopes and expiry GitHub reports now, set against the sealed
-ones (a classic token's scopes can be edited on GitHub without changing the token; `workflow`
-added to the main token there is called out). Nothing signed changes: not the token records,
-the bounds or the revision; only `checked_at` moves, and only when every token answered as the
-item's user. Audited `vault_github_check`; at most one check per item every ten seconds.
+still accepts each token, whether it is still the item's user, and the scopes and expiry GitHub
+reports now, set against the sealed ones (a classic token's scopes can be edited on GitHub
+without changing the token; `workflow` added to the main token there is called out). Only a
+401 means the token is bad (deleted, regenerated or expired on GitHub: `refused`, red, with
+"Replace the tokens…"); rate limiting (429, or 403 with no requests left), any other status or
+an unreadable answer, and no answer at all are warnings to try later (decision
+`261130-222617-01`). Nothing signed changes: not the token records, the bounds or the
+revision; only `checked_at` moves, and only when every token answered as the item's user. If
+the item's tokens changed between reading its records and using them (a Replace meanwhile) the
+answer is 409 and nothing is recorded; the page also drops an earlier answer once the item
+holds other tokens. Audited `vault_github_check`; at most one check per item every ten seconds
+(a 423 does not count).
 
 **Replace, guided** ("Replace (rotate)…"; "Replace now…" when a token is within ten days of
 expiry; "Replace the tokens…" after Check again found a token refused): new tokens first (the
@@ -163,10 +169,12 @@ against the old main token, and a token with `workflow` is required while the bo
 GitHub (`https://github.com/settings/tokens`), naming the old digests and notes, until "Done:
 deleted" (page memory only).
 
-**Expiry notices**: once an hour the broker looks at every live GitHub item; a token that
-expires within ten days, or has expired, gets a notification (`aqmas: the GitHub main token of
-ORG/SERVICE/NAME expires in 4 days (4 Dec 2026): make a new one and Replace it in the Vault`),
-linking to the item, at most once a UTC day per token (and once more after a restart).
+**Expiry notices**: from 09:00 on the broker's local clock, once an hour, the serving broker
+looks at every live GitHub item; a token that expires within ten days, or expired at most three
+days ago, gets a notification (`aqmas: the GitHub main token of ORG/SERVICE/NAME expires in 4
+days (4 Dec 2026): make a new one and Replace it in the Vault`), linking to the item, at most
+once a local day per token. The day of the last notice is kept in the store
+(`github_expiry_notices`), so a restart does not repeat it.
 
 ## 2. Requests, cards, limits
 

@@ -285,7 +285,11 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
   // 4. What GitHub says.
   const next3 = btn("Continue: name and limits", "approve", () => go(4));
   next3.disabled = true;
+  // One check at a time; a result that arrives after "Paste other tokens" is dropped.
+  let run = 0;
+  let busy = false;
   const again = () => {
+    run++;
     sealed = undefined;
     editor = undefined;
     next3.disabled = true;
@@ -296,8 +300,12 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
   sections.push(step(3, "What GitHub says", checked, actions(btn("Paste other tokens", "", again), next3)));
 
   const runCheck = async () => {
+    if (busy) return;
     const m = main.value, w = wf.value;
     if (!m.trim()) return go(1);
+    busy = true;
+    check.disabled = true;
+    const mine = ++run;
     clear(); // sealed below; the fields never hold a token longer than this click
     replace(mainShape);
     replace(wfShape);
@@ -310,6 +318,7 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
     replace(checked, h("p", { class: "muted" }, "Asking GitHub through aqmas…"));
     try {
       const s = await githubCheck(host.api, seal, setId, m, w);
+      if (mine !== run) return;
       const r = checkReport(s.check);
       replace(checked, r.el);
       const update = () => (next3.disabled = r.blocks || (!!r.ack && !r.ack.checked));
@@ -325,7 +334,10 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
         if (!slug.dataset["typed"]) slug.value = "github";
       }
     } catch (e) {
-      replace(checked, h("p", { class: "error", role: "alert" }, "Not checked: ", message(e), ". Nothing was stored. Paste the token again."));
+      if (mine === run) replace(checked, h("p", { class: "error", role: "alert" }, "Not checked: ", message(e), ". Nothing was stored. Paste the token again."));
+    } finally {
+      busy = false;
+      check.disabled = false;
     }
   };
 
@@ -384,8 +396,19 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
 // ---- the item view: status, check again, guided Replace ----
 
 /** "Check again" answers, kept across redraws of the item (a check that succeeded moves
- * `checked_at`, and the page rebuilds the item when its state moves). Page memory only. */
-const rechecks = new Map<string, { result?: GHRecheck; error?: string; closed?: boolean }>();
+ * `checked_at`, and the page rebuilds the item when its state moves). Page memory only. Each
+ * is about the tokens the item held then (`tokens`): after a Replace it no longer applies. */
+const rechecks = new Map<string, { tokens: string; result?: GHRecheck; error?: string; closed?: boolean }>();
+const tokensOf = (set: VaultSet) => `${set.main?.digest ?? ""}|${set.workflow?.digest ?? ""}`;
+/** The item's last "Check again" answer, if it is about the tokens the item holds now. */
+function recheckOf(set: VaultSet) {
+  const r = rechecks.get(set.set_id);
+  if (r && r.tokens !== tokensOf(set)) {
+    rechecks.delete(set.set_id);
+    return undefined;
+  }
+  return r;
+}
 /** Tokens a Replace retired that the owner still has to delete on GitHub. Page memory only. */
 const rotated = new Map<string, { main: string; workflow: string; path: string }>();
 
@@ -415,7 +438,7 @@ function statusPanel(host: VaultHost, set: VaultSet, openReplace: () => void): H
   const panel = h("section", { class: "gh-status", "aria-label": "Status" });
   const result = h("div", { class: "gh-recheck", role: "status" });
   const draw = () => {
-    const r = rechecks.get(set.set_id);
+    const r = recheckOf(set);
     if (!r) return replace(result);
     if (r.closed)
       return replace(result, h("p", { class: "warn" }, "Not checked: this item's bucket is closed, so aqmas cannot use the token right now (that says nothing about the token). It opens with your next GitHub approval for this item, or reopen it under ", inPage("Security → Buckets", "#/security"), "."));
@@ -423,11 +446,15 @@ function statusPanel(host: VaultHost, set: VaultSet, openReplace: () => void): H
     const x = r.result!;
     const lines: Finding[] = [];
     if (x.ok && !x.problems.length) lines.push({ severity: "ok", text: `GitHub confirms: ${set.workflow?.digest ? "both tokens work" : "the token works"} as ${set.login ?? "the item's account"}, with the scopes and expiry they were sealed with.` });
-    for (const p of x.problems) lines.push({ severity: x.ok ? "warn" : "bad", text: p.charAt(0).toUpperCase() + p.slice(1) + "." });
+    // Only a refusal (401) or another account says the token is bad; GitHub being busy, rate
+    // limiting or out of reach says nothing about it.
+    const bad = (s: string) => s === "refused" || s === "other_user";
+    const tokenBad = bad(x.main_status) || bad(x.workflow_status);
+    for (const p of x.problems) lines.push({ severity: tokenBad ? "bad" : "warn", text: p.charAt(0).toUpperCase() + p.slice(1) + "." });
     // Scopes changed on GitHub are judged as at setup: a scope removed there disables what it served.
     if (x.main_status === "ok" && x.main.scopes.join() !== (set.main?.scopes ?? []).join())
       lines.push(...tokenFindings("main", x.main).filter((f) => (f.severity === "warn" || f.severity === "bad") && f.topic !== "expiry").map((f) => ({ ...f, text: "Now on GitHub: " + f.text })));
-    const refused = x.main_status === "refused" || x.workflow_status === "refused";
+    const refused = tokenBad;
     replace(
       result,
       h("p", { class: "muted" }, "Checked again ", h("time", { "data-since": String(x.checked_at), datetime: new Date(x.checked_at).toISOString(), title: absoluteTime(x.checked_at) }, ago(x.checked_at)), ":"),
@@ -438,10 +465,11 @@ function statusPanel(host: VaultHost, set: VaultSet, openReplace: () => void): H
   const again = btn("Check again", "small", async () => {
     again.disabled = true;
     replace(result, h("p", { class: "muted" }, "Asking GitHub through aqmas…"));
+    const tokens = tokensOf(set);
     try {
-      rechecks.set(set.set_id, { result: await githubRecheck(host.api, set) });
+      rechecks.set(set.set_id, { tokens, result: await githubRecheck(host.api, set) });
     } catch (e) {
-      rechecks.set(set.set_id, { closed: e instanceof ApiError && e.status === 423, error: message(e) });
+      rechecks.set(set.set_id, { tokens, closed: e instanceof ApiError && e.status === 423, error: message(e) });
     }
     again.disabled = false;
     draw();
@@ -544,6 +572,8 @@ function replaceFlow(host: VaultHost, seal: SealView, set: VaultSet, forget: (f:
       () => {
         sealed = undefined;
         if (old.main || old.workflow) rotated.set(set.set_id, old);
+        rechecks.delete(set.set_id); // about the old tokens
+
         host.changed();
       },
       () => (go.disabled = false),

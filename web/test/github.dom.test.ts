@@ -198,6 +198,36 @@ describe("GitHub in a DOM", () => {
     expect(f.querySelector(".gh-checked")!.textContent).toContain("different GitHub users");
     expect(f.querySelector<HTMLInputElement>("#gh-workflow")!.value).toBe("");
     expect(buttonOf(f, "Continue: name and limits").disabled).toBe(true);
+    // An expired token, and a workflow token without the workflow scope: said, and the setup stops.
+    for (const [mainTok, wfTok, words] of [
+      ["ghp_expdMainToken123", "", "expired on"],
+      ["ghp_domMainToken9012", "ghp_noflowToken1234", "The workflow token has no workflow scope"],
+    ] as const) {
+      click(f, "Paste other tokens");
+      setIn(f, "#gh-main", mainTok);
+      click(f, "Next: workflow token");
+      if (wfTok) setIn(f, "#gh-workflow", wfTok);
+      click(f, "Check with GitHub");
+      await until(() => !!f.querySelector(".gh-report"));
+      expect(f.querySelector(".gh-report")!.textContent).toContain(words);
+      expect(f.querySelector(".gh-report .error")!.textContent).toContain("Not usable as it is");
+      expect(buttonOf(f, "Continue: name and limits").disabled).toBe(true);
+    }
+    // A double click checks once: the button is off while GitHub is being asked.
+    click(f, "Paste other tokens");
+    setIn(f, "#gh-main", "ghp_domMainToken3456");
+    click(f, "Next: workflow token");
+    const calls: string[] = [];
+    const orig = api.githubPost!;
+    api.githubPost = (async (p: "check" | "recheck", b: unknown) => (calls.push(p), orig(p, b))) as typeof orig;
+    const checkBtn = buttonOf(f, "Check with GitHub");
+    checkBtn.click();
+    expect(checkBtn.disabled).toBe(true);
+    checkBtn.click();
+    await until(() => !!f.querySelector(".gh-report"));
+    api.githubPost = orig;
+    expect(calls).toEqual(["check"]);
+    expect(checkBtn.disabled).toBe(false);
     select(undefined);
   });
 
@@ -225,6 +255,14 @@ describe("GitHub in a DOM", () => {
     click(view(), "Check again");
     await until(() => (view().querySelector(".gh-recheck")?.textContent ?? "").includes("bucket is closed"));
     await settled();
+    // GitHub rate limiting says nothing about the token: a warning, no Replace.
+    m.store.vault.ghRecheck = { answer: { ok: false, main_status: "rate_limited", main: { digest: setOf(PATH)!.main!.digest, expires_at: "", scopes: [] }, problems: ["GitHub is rate limiting the main token (HTTP 429); nothing is known about it yet: try again later"] } };
+    click(view(), "Check again");
+    await until(() => (view().querySelector(".gh-recheck")?.textContent ?? "").includes("rate limiting"));
+    await settled();
+    expect(view().querySelector(".gh-recheck .gh-f-warn")).not.toBeNull();
+    expect(view().querySelector(".gh-recheck .gh-f-bad")).toBeNull();
+    expect(view().querySelectorAll(".gh-recheck button").length).toBe(0);
     // GitHub refuses the token (deleted or regenerated on GitHub): Replace is offered.
     const s = setOf(PATH)!;
     m.store.vault.ghRecheck = { answer: { ok: false, main_status: "refused", main: { digest: s.main!.digest, expires_at: "", scopes: [] }, problems: ["GitHub refuses the main token (HTTP 401): it was deleted, regenerated or has expired on GitHub; make a new one and Replace"] } };
@@ -285,12 +323,29 @@ describe("GitHub in a DOM", () => {
     box.remove();
   });
 
+  test("a token about to expire: the status says so and offers Replace now…", async () => {
+    const at = new Date(Date.now() + 4 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
+    m.store.vault.addGithubItem("client-a/paas/gh-soon", "GitHub soon", { expiresAt: at });
+    await refresh();
+    await settled();
+    select("client-a/paas/gh-soon");
+    const view = page.el.querySelector<HTMLElement>(".vault-github")!;
+    expect(view.querySelector(".gh-expiry")!.textContent).toContain("(in 4 days)");
+    expect(view.querySelector(".gh-expiry")!.classList.contains("warn")).toBe(true);
+    expect(view.querySelector(".gh-status .gh-findings")!.textContent).toContain("make a new one and Replace before then");
+    click(view, "Replace now…");
+    expect(view.querySelector<HTMLDetailsElement>(".gh-replace-box")!.open).toBe(true);
+    select(undefined);
+  });
+
   test("guided Replace: the same tokens are refused, new ones are checked, one tap, then a reminder to delete the old", async () => {
     select(PATH);
     const view = () => page.el.querySelector<HTMLElement>(".vault-github")!;
     const box = () => view().querySelector<HTMLDetailsElement>(".gh-replace-box")!;
     const before = setOf(PATH)!;
     const oldDigest = before.main!.digest;
+    // The last Check again (GitHub refused the token) is still shown: it is about these tokens.
+    expect(view().querySelector(".gh-recheck")!.textContent).toContain("GitHub refuses the main token");
     // "Replace (rotate)…" opens the flow.
     click(view(), "Replace (rotate)…");
     expect(box().open).toBe(true);
@@ -327,6 +382,9 @@ describe("GitHub in a DOM", () => {
     expect(reminder.textContent).toContain("Now delete the old token on GitHub");
     expect(reminder.textContent).toContain(oldDigest);
     expect(reminder.querySelector<HTMLAnchorElement>("a.gh-link")!.href).toBe("https://github.com/settings/tokens");
+    // The refused answer was about the old token: gone, with its Replace button.
+    expect(view().querySelector(".gh-recheck")!.textContent).toBe("");
+    expect(view().textContent).not.toContain("GitHub refuses the main token");
     click(reminder, "Done: deleted");
     expect(view().querySelector(".gh-rotated")).toBeNull();
     select(undefined); // no late redraw of the item (its history loads asynchronously)

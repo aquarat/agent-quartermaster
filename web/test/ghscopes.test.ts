@@ -27,6 +27,8 @@ describe("scopes", () => {
     expect(covers(["public_repo"], "repo")).toBe(false);
     expect(covers(["user"], "user:email")).toBe(true);
     expect(covers(["write:packages"], "read:packages")).toBe(true);
+    expect(covers(["admin:org"], "manage_runners:org")).toBe(true);
+    expect(extraScopes(["manage_runners:org"])).toEqual([]);
   });
 
   test("missing scopes say what they disable; a narrower scope is named as partial", () => {

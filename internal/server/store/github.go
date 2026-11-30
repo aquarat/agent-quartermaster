@@ -25,6 +25,7 @@ func (s *Store) InitGitHub(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS github_items(set_id TEXT PRIMARY KEY REFERENCES credential_sets(id),login TEXT NOT NULL,user_id INTEGER NOT NULL,main TEXT NOT NULL,workflow TEXT NOT NULL,bounds TEXT NOT NULL,created INTEGER NOT NULL,checked INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS gh_requests(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),set_id TEXT NOT NULL REFERENCES credential_sets(id),binding TEXT NOT NULL,peer TEXT NOT NULL,reason TEXT NOT NULL,access TEXT NOT NULL,ttl INTEGER NOT NULL CHECK(ttl>0),created INTEGER NOT NULL,deadline INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','approved','expired','cancelled','denied','revoked')),grant_id TEXT UNIQUE,granted TEXT,gttl INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,standing_until INTEGER NOT NULL DEFAULT 0,rule TEXT,calls INTEGER NOT NULL DEFAULT 0,writes INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE INDEX IF NOT EXISTS gh_by_host_status ON gh_requests(host,status);
+CREATE TABLE IF NOT EXISTS github_expiry_notices(set_id TEXT NOT NULL,digest TEXT NOT NULL,day TEXT NOT NULL,PRIMARY KEY(set_id,digest)) STRICT;
 CREATE TRIGGER IF NOT EXISTS gh_end_admission AFTER UPDATE ON org_hosts BEGIN UPDATE gh_requests SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,standing_until=0 WHERE status IN ('approved','pending') AND host=NEW.host_id AND set_id IN(SELECT s.id FROM credential_sets s JOIN services v ON v.id=s.service_id WHERE v.org_id=NEW.org_id);END;
 CREATE TRIGGER IF NOT EXISTS gh_end_policy AFTER UPDATE ON organisations BEGIN UPDATE gh_requests SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,standing_until=0 WHERE status IN ('approved','pending') AND set_id IN(SELECT s.id FROM credential_sets s JOIN services v ON v.id=s.service_id WHERE v.org_id=NEW.id);END;
 CREATE TRIGGER IF NOT EXISTS gh_end_set AFTER UPDATE ON credential_sets BEGIN UPDATE gh_requests SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,standing_until=0 WHERE status IN ('approved','pending') AND set_id=NEW.id;END;`)
@@ -120,6 +121,17 @@ func (q *Q) ReplaceGitHubTokens(ctx context.Context, set string, rev int, payloa
 // nothing signed moves).
 func (q *Q) TouchGitHubChecked(ctx context.Context, set string, now time.Time) error {
 	return one(q.q.ExecContext(ctx, `UPDATE github_items SET checked=? WHERE set_id=?`, ms(now), set))
+}
+
+// ClaimGHExpiryNotice records that the expiry notice of a token (set and digest) goes out on
+// day; false when it already went out that day.
+func (q *Q) ClaimGHExpiryNotice(ctx context.Context, set, digest, day string) (bool, error) {
+	r, err := q.q.ExecContext(ctx, `INSERT INTO github_expiry_notices(set_id,digest,day) VALUES(?,?,?) ON CONFLICT(set_id,digest) DO UPDATE SET day=excluded.day WHERE day<>excluded.day`, set, digest, day)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
 }
 
 // SetGitHubBounds replaces the bounds, at revision rev.

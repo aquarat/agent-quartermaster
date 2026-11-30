@@ -1,3 +1,5 @@
+Amended by 261130-222617-01-github-guide-review-fixes.md (statuses, 409 on a change meanwhile, spacing)
+
 # "Check again": a read-only, tap-free re-check of a GitHub item's sealed tokens
 
 - Date: 2026-11-30

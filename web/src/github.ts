@@ -138,7 +138,8 @@ export async function githubCheck(api: Api, v: SealView, setId: string, main: st
 }
 
 /** POST /api/ui/github/recheck: what GitHub says now about an item's sealed tokens. */
-export type GHTokenStatus = "ok" | "refused" | "other_user" | "unreachable" | "none";
+/** Only "refused" (GitHub's 401) and "other_user" say the token itself is bad. */
+export type GHTokenStatus = "ok" | "refused" | "other_user" | "rate_limited" | "github_error" | "unreachable" | "none";
 export interface GHRecheck {
   set_id: string;
   checked_at: number;
@@ -149,7 +150,7 @@ export interface GHRecheck {
   workflow_status: GHTokenStatus;
   problems: string[];
 }
-const STATUSES: readonly string[] = ["ok", "refused", "other_user", "unreachable", "none"];
+const STATUSES: readonly string[] = ["ok", "refused", "other_user", "rate_limited", "github_error", "unreachable", "none"];
 
 /** "Check again": no tap, nothing signed changes; the item's bucket must be open (else 423). */
 export async function githubRecheck(api: Api, set: VaultSet): Promise<GHRecheck> {

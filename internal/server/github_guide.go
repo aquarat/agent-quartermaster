@@ -20,6 +20,10 @@ import (
 // ghRecheckEvery spaces "check again" per item: each one spends the owner's GitHub rate limit.
 const ghRecheckEvery = 10 * time.Second
 
+// errGHItemChanged: the item's tokens changed between reading its records and using them (a
+// Replace meanwhile); nothing was recorded.
+func errGHItemChanged() error { return errConflict("the GitHub item changed meanwhile; check again") }
+
 // ghRecheck asks GitHub again who an item's sealed tokens are (GET /user with each), without a
 // tap: it needs the item's bucket open already (a live grant or rule, or a Reopen), else 423. It
 // reports what GitHub says now (scopes, expiry, whether it still accepts the tokens) next to
@@ -54,23 +58,43 @@ func (s *Server) ghRecheck(ctx context.Context, r *http.Request, sess string) (a
 		return nil, err
 	}
 	now := s.now()
+	spaced := func() bool {
+		last, ok := s.gh.recheckAt[in.Set]
+		return ok && now.Sub(last) < ghRecheckEvery && !now.Before(last)
+	}
 	s.gh.mu.Lock()
-	if last, ok := s.gh.recheckAt[in.Set]; ok && now.Sub(last) < ghRecheckEvery && !now.Before(last) {
-		s.gh.mu.Unlock()
+	early := spaced()
+	s.gh.mu.Unlock()
+	if early {
 		return nil, &apiErr{429, "rate_limited", "checked a moment ago: try again in a few seconds"}
 	}
-	s.gh.recheckAt[in.Set] = now
-	s.gh.mu.Unlock()
+	// A closed bucket (423) asks nothing of GitHub, so it does not count towards the spacing.
 	toks, err := s.ghOpenTokens(ctx, in.Set)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { toks.Main, toks.Workflow = "", "" }()
-	out := ghRecheckResult(in.Set, now, g, func(tok string) (int64, api.GHTokenRecord, int, error) {
-		_, id, rec, status, err := s.ghUserCheck(ctx, tok)
-		return id, rec, status, err
-	}, toks)
+	if ghDigest(toks.Main) != g.Main.Digest || ghDigest(toks.Workflow) != g.Workflow.Digest {
+		return nil, errGHItemChanged()
+	}
+	s.gh.mu.Lock()
+	if spaced() {
+		s.gh.mu.Unlock()
+		return nil, &apiErr{429, "rate_limited", "checked a moment ago: try again in a few seconds"}
+	}
+	s.gh.recheckAt[in.Set] = now
+	s.gh.mu.Unlock()
+	out := ghRecheckResult(in.Set, now, g, func(tok string) ghWho { return s.ghWhoAmI(ctx, tok) }, toks)
 	if err = s.store.Tx(ctx, func(q *store.Q) error {
+		// Still the same live item with the same tokens: a Replace or a delete meanwhile makes
+		// this answer about tokens the item no longer holds.
+		if _, err := q.VaultSet(ctx, in.Set); err != nil {
+			return errGHItemChanged()
+		}
+		cur, err := q.GitHubItem(ctx, in.Set)
+		if err != nil || cur.Main.Digest != g.Main.Digest || cur.Workflow.Digest != g.Workflow.Digest {
+			return errGHItemChanged()
+		}
 		if out.OK {
 			if err := q.TouchGitHubChecked(ctx, in.Set, now); err != nil {
 				return err
@@ -84,27 +108,24 @@ func (s *Server) ghRecheck(ctx context.Context, r *http.Request, sess string) (a
 	return out, nil
 }
 
-// ghRecheckResult describes what GitHub said about each sealed token now. who asks GitHub
-// about one token: its user ID, its record as GitHub describes it, GitHub's HTTP status (0: not
-// reached) and an error when it refused.
-func ghRecheckResult(set string, now time.Time, g store.GHItem, who func(tok string) (int64, api.GHTokenRecord, int, error), toks ghTokens) api.GHRecheck {
+// ghRecheckResult describes what GitHub said about each sealed token now; who asks GitHub
+// about one token.
+func ghRecheckResult(set string, now time.Time, g store.GHItem, who func(tok string) ghWho, toks ghTokens) api.GHRecheck {
 	out := api.GHRecheck{SetID: set, CheckedAt: now.UnixMilli(),
 		Main:           api.GHTokenRecord{Digest: g.Main.Digest, Scopes: []string{}},
 		Workflow:       api.GHTokenRecord{Digest: g.Workflow.Digest, Scopes: []string{}},
 		WorkflowStatus: "none", Problems: []string{}}
 	one := func(role, tok string, sealed api.GHTokenRecord, rec *api.GHTokenRecord) string {
-		id, live, status, err := who(tok)
-		switch {
-		case err != nil && status == 0:
-			out.Problems = append(out.Problems, fmt.Sprintf("GitHub could not be reached to check the %s token; try again later", role))
-			return "unreachable"
-		case err != nil:
-			out.Problems = append(out.Problems, fmt.Sprintf("GitHub refuses the %s token (HTTP %d): it was deleted, regenerated or has expired on GitHub; make a new one and Replace", role, status))
-			return "refused"
-		case id != g.UserID:
-			out.Problems = append(out.Problems, fmt.Sprintf("the %s token now answers as another GitHub user (ID %d, not %d)", role, id, g.UserID))
+		w := who(tok)
+		if w.Outcome != ghWhoOK {
+			out.Problems = append(out.Problems, w.Words("the "+role+" token"))
+			return w.Outcome
+		}
+		if w.ID != g.UserID {
+			out.Problems = append(out.Problems, fmt.Sprintf("the %s token now answers as another GitHub user (ID %d, not %d)", role, w.ID, g.UserID))
 			return "other_user"
 		}
+		live := w.Rec
 		rec.Scopes, rec.ExpiresAt = live.Scopes, live.ExpiresAt
 		if rec.Scopes == nil {
 			rec.Scopes = []string{}
@@ -118,13 +139,13 @@ func ghRecheckResult(set string, now time.Time, g store.GHItem, who func(tok str
 		if live.ExpiresAt != sealed.ExpiresAt {
 			out.Problems = append(out.Problems, fmt.Sprintf("GitHub reports another expiry for the %s token: %s (sealed: %s)", role, orNone(live.ExpiresAt), orNone(sealed.ExpiresAt)))
 		}
-		return "ok"
+		return ghWhoOK
 	}
 	out.MainStatus = one("main", toks.Main, g.Main, &out.Main)
 	if toks.Workflow != "" {
 		out.WorkflowStatus = one("workflow", toks.Workflow, g.Workflow, &out.Workflow)
 	}
-	out.OK = out.MainStatus == "ok" && (out.WorkflowStatus == "ok" || out.WorkflowStatus == "none")
+	out.OK = out.MainStatus == ghWhoOK && (out.WorkflowStatus == ghWhoOK || out.WorkflowStatus == "none")
 	return out
 }
 
@@ -142,8 +163,16 @@ func orNone(s string) string {
 	return s
 }
 
+// The expiry notices' timing (decision 261130-220718-04, amended by 261130-222617-01): from
+// TokenExpiryWarnDays before a token's expiry until ghExpiryNagDays after it, once a local day,
+// not before ghNoticeHour on the broker's local clock.
+const (
+	ghExpiryNagDays = 3
+	ghNoticeHour    = 9
+)
+
 // ghExpiryNotices are the notices an item's tokens are due, by token digest: one that expires
-// within TokenExpiryWarnDays, or has expired.
+// within TokenExpiryWarnDays, or expired at most ghExpiryNagDays ago.
 func ghExpiryNotices(path string, g store.GHItem, now time.Time) map[string]string {
 	out := map[string]string{}
 	for _, x := range []struct {
@@ -159,6 +188,8 @@ func ghExpiryNotices(path string, g store.GHItem, now time.Time) map[string]stri
 		}
 		left := at.Sub(now)
 		switch {
+		case left <= -ghExpiryNagDays*24*time.Hour:
+			// Expired days ago: the item says so; the notices stop.
 		case left <= 0:
 			out[x.rec.Digest] = fmt.Sprintf("aqmas: the GitHub %s token of %s has expired, so GitHub refuses it: make a new one and Replace it in the Vault", x.role, path)
 		case left <= ghaccess.TokenExpiryWarnDays*24*time.Hour:
@@ -173,10 +204,18 @@ func ghExpiryNotices(path string, g store.GHItem, now time.Time) map[string]stri
 	return out
 }
 
-// ghExpirySweep sends the expiry notices: looked at once an hour, each token's notice at most
-// once a UTC day (and once more after a restart).
+// ghExpirySweep sends the expiry notices. It looks at the live items at most once an hour, and
+// only from ghNoticeHour on the broker's local clock; each token's notice goes out at most once
+// a local day, remembered in the store so that a restart does not repeat it.
 func (s *Server) ghExpirySweep(ctx context.Context) {
+	if !s.sealServing() {
+		return
+	}
 	now := s.now()
+	local := now.In(time.Local)
+	if local.Hour() < ghNoticeHour {
+		return
+	}
 	s.gh.mu.Lock()
 	if !s.gh.expiryAt.IsZero() && now.Sub(s.gh.expiryAt) < time.Hour && !now.Before(s.gh.expiryAt) {
 		s.gh.mu.Unlock()
@@ -190,20 +229,18 @@ func (s *Server) ghExpirySweep(ctx context.Context) {
 		s.log.Warn("GitHub expiry sweep failed")
 		return
 	}
-	day := now.UTC().Format("2006-01-02")
+	day := local.Format("2006-01-02")
 	for set, g := range items {
 		t, err := q.VaultSet(ctx, set)
 		if err != nil {
 			continue // in the bin, or gone
 		}
 		for digest, text := range ghExpiryNotices(t.Path(), g, now) {
-			key := set + "|" + digest
-			s.gh.mu.Lock()
-			due := s.gh.expirySent[key] != day
-			if due {
-				s.gh.expirySent[key] = day
+			due, err := q.ClaimGHExpiryNotice(ctx, set, digest, day)
+			if err != nil {
+				s.log.Warn("GitHub expiry sweep failed")
+				return
 			}
-			s.gh.mu.Unlock()
 			if due {
 				s.notify.Send("aqmas: GitHub token", text, s.cfg.PublicBaseURL+"/#/vault/"+set)
 			}
