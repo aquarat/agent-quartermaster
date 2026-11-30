@@ -327,6 +327,8 @@ type ChatGPTResult struct {
 	// at OpenAI. Note explains anything else the owner should know.
 	Revoked bool   `json:"revoked"`
 	Note    string `json:"note,omitempty"`
+	// NoSignIn (sign-out): there was nothing to sign out, neither in the file nor held in memory.
+	NoSignIn bool `json:"no_sign_in,omitempty"`
 }
 
 // ChatGPTAttemptPattern is the form of an attempt ID.

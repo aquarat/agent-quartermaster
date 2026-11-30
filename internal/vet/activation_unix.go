@@ -17,15 +17,17 @@ import (
 // the service was not started that way. The variables are removed so that nothing the service
 // starts inherits them.
 func activationListeners() ([]net.Listener, error) {
-	pid, err := strconv.Atoi(os.Getenv("LISTEN_PID"))
-	if err != nil || pid != os.Getpid() {
-		return nil, nil
-	}
-	n, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
-	names := strings.Split(os.Getenv("LISTEN_FDNAMES"), ":")
+	pidText, fdsText, namesText := os.Getenv("LISTEN_PID"), os.Getenv("LISTEN_FDS"), os.Getenv("LISTEN_FDNAMES")
+	// Never passed on, whether they were meant for this process or not.
 	for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
 		os.Unsetenv(k)
 	}
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid != os.Getpid() {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(fdsText)
+	names := strings.Split(namesText, ":")
 	if err != nil || n < 1 || n > 8 {
 		return nil, errors.New("socket activation: LISTEN_FDS is not 1..8")
 	}

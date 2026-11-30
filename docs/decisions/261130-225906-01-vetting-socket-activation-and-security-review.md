@@ -1,3 +1,5 @@
+Superseded in part by `261130-231949-01-vetting-re-review-fixes.md` (the per-client revocation risk under "Accepted"; terminal sign-in and sign-out through the running service)
+
 # LLM vetting: systemd socket activation instead of the group fallback; sign-in fixes
 
 - Date: 2026-11-30

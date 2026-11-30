@@ -171,7 +171,7 @@ func (s *Service) handleChatGPTSignOut(w http.ResponseWriter, r *http.Request) {
 	out := vetapi.ChatGPTResult{}
 	switch {
 	case !had && err == nil:
-		out.Note = "There was no sign-in."
+		out.Note, out.NoSignIn = "There was no sign-in.", true
 	case !had:
 		writeErr(w, http.StatusConflict, "sign_out_failed", err.Error())
 		return

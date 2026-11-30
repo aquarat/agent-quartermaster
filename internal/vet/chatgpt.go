@@ -73,7 +73,7 @@ const (
 var errNotSignedIn = errors.New("not signed in to ChatGPT: sign in on the Shadow votes page (or with `aqmasd vet chatgpt-login`)")
 
 // errSignInDead: the refresh token was refused (expired, revoked, reused).
-var errSignInDead = errors.New("ChatGPT sign-in expired or was revoked: sign in again on the Shadow votes page")
+var errSignInDead = errors.New("ChatGPT sign-in expired or was revoked (OpenAI refused to renew it): sign out, then sign in again on the Shadow votes page")
 
 // nonRetryableSharing are the error codes of token sharing that no retry or refresh can fix
 // (OpenCode's list): the plan's limit, the account's eligibility, an unsupported request.
@@ -491,6 +491,65 @@ func (a *chatgptAuth) unsavedToken() *chatgptToken {
 	return &t
 }
 
+// dropMemory forgets the sign-in held in memory (after a sign-out); the file is read again.
+func (a *chatgptAuth) dropMemory() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.tok, a.unsaved, a.unsavedFrom, a.seen, a.readErr = nil, false, "", false, nil
+	a.mu.Unlock()
+}
+
+// deadRefresh is the refresh token OpenAI refused to renew ("" when none): a new sign-in does
+// not revoke it again (whatever revoking it would do at OpenAI, it is of no use any more).
+func (a *chatgptAuth) deadRefresh() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.dead || a.tok == nil {
+		return ""
+	}
+	return a.tok.RefreshToken
+}
+
+// flush is called when the service stops: a refresh held only in memory is saved, or, when it
+// still cannot be, revoked (it would be lost with the process and the file's token is spent).
+func (a *chatgptAuth) flush(ctx context.Context) {
+	if a.unsavedToken() == nil {
+		return
+	}
+	a.rmu.Lock()
+	defer a.rmu.Unlock()
+	unlock, err := lockFile(a.path + ".lock")
+	if err == nil {
+		defer unlock()
+	}
+	t := a.unsavedToken()
+	if t == nil {
+		return
+	}
+	if disk, _, rerr := readTokenFile(a.path); err == nil && rerr == nil && disk.RefreshToken == a.unsavedFromValue() {
+		if a.write(t) == nil {
+			a.logger().Info("ChatGPT: the renewed sign-in was saved on the way out")
+			return
+		}
+	}
+	if rerr := revokeChatGPT(ctx, a.client, a.issuer, t); rerr != nil {
+		a.logger().Error("ChatGPT: a renewed sign-in could neither be saved nor revoked; remove it under ChatGPT → Settings → Connected apps", "err", rerr)
+		return
+	}
+	a.logger().Warn("ChatGPT: a renewed sign-in that could not be saved was revoked on the way out: sign out, then sign in again")
+}
+
+func (a *chatgptAuth) unsavedFromValue() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.unsavedFrom
+}
+
 // usable: valid for the margin and not just refused by the API.
 func (a *chatgptAuth) usable(t *chatgptToken, stale bool) bool {
 	return !stale && a.now().Add(chatgptRefreshMargin).Before(t.ExpiresAt)
@@ -815,8 +874,8 @@ func (a *chatgptAttempt) complete(ctx context.Context, o *OpenAIConfig, client *
 		return fail(err)
 	}
 	old, _, oerr := readTokenFile(o.TokenFile)
-	if oerr != nil {
-		old = nil
+	if oerr != nil || (old != nil && old.RefreshToken == live.deadRefresh()) {
+		old = nil // nothing live to revoke
 	}
 	held := live.unsavedToken() // read under the lock: the service cannot refresh meanwhile
 	if err := writeTokenFile(o.TokenFile, t); err != nil {
@@ -857,6 +916,9 @@ func signOutChatGPT(ctx context.Context, o *OpenAIConfig, client *http.Client, n
 		stubFrom = held
 	}
 	err = writeTokenFile(o.TokenFile, signedOutStub(stubFrom, now))
+	if err == nil {
+		live.dropMemory() // the renewal held in memory is ended with the rest
+	}
 	unlock()
 	if err != nil {
 		return false, err

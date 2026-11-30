@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
@@ -192,27 +193,92 @@ Waiting (up to %d minutes)...
 	return a.complete(ctx, o, client, cb, opt.now, nil)
 }
 
+// notRunning: the operator socket is there but nothing listens, or it is not there at all. Only
+// then can a terminal sign-in or sign-out work on the file alone: no running service holds a
+// renewal in memory.
+func notRunning(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// loginViaService signs in through the running service (as the Shadow votes page does): it holds
+// the attempt and revokes whatever it replaces, a renewal held only in memory included.
+// handled is false when the service is not running.
+func loginViaService(ctx context.Context, c *vetapi.Client, in io.Reader, out io.Writer, opened func(string)) (vetapi.ChatGPTResult, bool, error) {
+	st, err := c.ChatGPTStart(ctx)
+	if err != nil {
+		if notRunning(err) {
+			return vetapi.ChatGPTResult{}, false, nil
+		}
+		return vetapi.ChatGPTResult{}, true, err
+	}
+	fmt.Fprintf(out, `Sign in with ChatGPT for the aqmas vetting service (through the running service).
+
+1. Open this address in a browser that is signed in to the ChatGPT account whose plan should
+   pay for the votes, and allow access (including token sharing):
+
+%s
+
+2. The browser is then sent to an http://127.0.0.1:... address that will not load: copy the
+   whole address from the address bar and paste it here, then press Enter. (The attempt
+   expires at %s.)
+`, st.AuthorizeURL, st.ExpiresAt)
+	if opened != nil {
+		opened(st.AuthorizeURL)
+	}
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 0, 64<<10), 64<<10)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		res, err := c.ChatGPTFinish(ctx, vetapi.ChatGPTFinish{Attempt: st.Attempt, Callback: line})
+		var ae *vetapi.APIError
+		if errors.As(err, &ae) && ae.Code == "bad_callback" {
+			fmt.Fprintln(out, ae.Message+"; paste the address of this sign-in:")
+			continue
+		}
+		return res, true, err
+	}
+	if err := sc.Err(); err != nil {
+		return vetapi.ChatGPTResult{}, true, fmt.Errorf("reading the pasted address: %v (paste only the one address)", err)
+	}
+	return vetapi.ChatGPTResult{}, true, errors.New("input closed before the sign-in finished")
+}
+
 func chatgptLoginCommand(cfg *Config, in io.Reader, out io.Writer, test bool) error {
 	if err := refuseRoot(); err != nil {
 		return err
 	}
+	res, handled, err := loginViaService(context.Background(), vetapi.NewClient(cfg.clientSocket()), in, out, nil)
+	if handled {
+		if err != nil {
+			return err
+		}
+		printSignIn(out, res)
+		if !res.TestOK {
+			return errors.New("signed in, but the test call failed")
+		}
+		return nil
+	}
+	// The service is not running: the terminal holds the attempt itself.
 	v, err := chatgptVetter(cfg, time.Now)
 	if err != nil {
 		return err
 	}
-	res, err := chatgptLogin(context.Background(), cfg.OpenAI, v.client, loginOptions{in: in, out: out})
+	local, err := chatgptLogin(context.Background(), cfg.OpenAI, v.client, loginOptions{in: in, out: out})
 	if err != nil {
 		return err
 	}
 	who := ""
-	if res.Token.Account != "" {
-		who = " as " + res.Token.Account
+	if local.Token.Account != "" {
+		who = " as " + local.Token.Account
 	}
-	fmt.Fprintf(out, "\nSigned in%s (client %s). The sign-in is in %s.\n", who, res.Token.ClientID, cfg.OpenAI.TokenFile)
-	if res.Revoked {
+	fmt.Fprintf(out, "\nSigned in%s (client %s). The sign-in is in %s.\n", who, local.Token.ClientID, cfg.OpenAI.TokenFile)
+	if local.Revoked {
 		fmt.Fprintln(out, "The sign-in it replaced is revoked at OpenAI.")
-	} else if res.RevokeError != "" {
-		fmt.Fprintf(out, "The sign-in it replaced could not be revoked (%s): remove the older “%s” under ChatGPT → Settings → Connected apps.\n", res.RevokeError, chatgptAgentName)
+	} else if local.RevokeError != "" {
+		fmt.Fprintf(out, "The sign-in it replaced could not be revoked (%s): remove the older “%s” under ChatGPT → Settings → Connected apps.\n", local.RevokeError, chatgptAgentName)
 	}
 	if test {
 		msg, err := chatgptTest(context.Background(), v)
@@ -221,7 +287,7 @@ func chatgptLoginCommand(cfg *Config, in io.Reader, out io.Writer, test bool) er
 		}
 		fmt.Fprintln(out, msg)
 	}
-	fmt.Fprintln(out, "A running aqmas-vet uses the new sign-in at once; no restart is needed.")
+	fmt.Fprintln(out, "The vetting service was not running; it uses the sign-in when it starts.")
 	return nil
 }
 
@@ -256,9 +322,34 @@ func chatgptStatusCommand(cfg *Config, out io.Writer) error {
 	return nil
 }
 
-// chatgptLogoutCommand signs out whatever the configuration says about [openai] auth: a
-// sign-in left behind by an earlier plan setup is revoked too (the default token file and
-// issuer then). forget also deletes the file (the setup task's switch to an API key, removal).
+func printSignIn(out io.Writer, r vetapi.ChatGPTResult) {
+	who := ""
+	if r.Account != "" {
+		who = " as " + r.Account
+	}
+	fmt.Fprintf(out, "\nSigned in%s; the running service uses the sign-in at once.\n", who)
+	if r.Revoked {
+		fmt.Fprintln(out, "The sign-in it replaced is revoked at OpenAI.")
+	}
+	if r.Note != "" {
+		fmt.Fprintln(out, r.Note)
+	}
+	if r.Test != "" {
+		fmt.Fprintln(out, r.Test)
+	}
+}
+
+// Words the setup task reads from chatgpt-logout's output.
+const (
+	LogoutRevoked = "Signed out: the sign-in is revoked at OpenAI and its tokens removed."
+	LogoutNone    = "Not signed in."
+)
+
+// chatgptLogoutCommand signs out whatever the configuration says about [openai] auth. The
+// running service does it when it answers (it also revokes a renewal it holds only in memory);
+// otherwise the file alone is signed out (the default token file and issuer when the
+// configuration does not use the plan). forget also deletes the file (the setup task's switch to
+// an API key, removal). "revoked" is said only when everything live was revoked.
 func chatgptLogoutCommand(cfg *Config, out io.Writer, forget bool) error {
 	if err := refuseRoot(); err != nil {
 		return err
@@ -267,12 +358,37 @@ func chatgptLogoutCommand(cfg *Config, out io.Writer, forget bool) error {
 	if cfg.OpenAI.chatgpt() {
 		o = cfg.OpenAI
 	}
-	// The configured egress, as every call to OpenAI uses.
-	v, err := newVetter(vetterSettings{name: vetapi.VetterOpenAI}, "", cfg.EgressProxy)
-	if err != nil {
-		return err
+	ctx := context.Background()
+	res, err := vetapi.NewClient(cfg.clientSocket()).ChatGPTSignOut(ctx)
+	var ae *vetapi.APIError
+	var had, covered bool
+	switch {
+	case err == nil:
+		had, covered = !res.NoSignIn, true
+		if !res.Revoked && !res.NoSignIn {
+			err = errors.New(res.Note)
+		}
+	case errors.As(err, &ae) && ae.Code != "not_plan":
+		return err // the service answered and could not sign out
+	case ae != nil:
+		// The service runs without a plan vetter: it holds no sign-in; the file is all there is.
+		err, covered = nil, true
+		fallthrough
+	default:
+		if err != nil {
+			covered = notRunning(err)
+			err = nil
+		}
+		// The configured egress, as every call to OpenAI uses.
+		v, verr := newVetter(vetterSettings{name: vetapi.VetterOpenAI}, "", cfg.EgressProxy)
+		if verr != nil {
+			return verr
+		}
+		had, err = signOutChatGPT(ctx, o, v.client, time.Now(), nil)
+		if err == nil && had && !covered {
+			err = errors.New("the sign-in in the file is revoked, but the running vetting service did not answer: a renewal it may hold in memory was not revoked; restart aqmas-vet and sign out again, or remove “" + chatgptAgentName + "” under ChatGPT → Settings → Connected apps")
+		}
 	}
-	had, err := signOutChatGPT(context.Background(), o, v.client, time.Now(), nil)
 	if forget {
 		for _, p := range []string{o.TokenFile, o.TokenFile + ".lock"} {
 			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
@@ -280,13 +396,13 @@ func chatgptLogoutCommand(cfg *Config, out io.Writer, forget bool) error {
 			}
 		}
 	}
-	if !had && err == nil {
-		fmt.Fprintln(out, "Not signed in.")
-		return nil
-	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Signed out: the sign-in is revoked at OpenAI and its tokens removed. The OpenAI vetter stops at once.")
+	if !had {
+		fmt.Fprintln(out, LogoutNone)
+		return nil
+	}
+	fmt.Fprintln(out, LogoutRevoked+" The OpenAI vetter stops at once.")
 	return nil
 }

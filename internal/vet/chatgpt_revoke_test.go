@@ -154,6 +154,123 @@ func TestChatGPTRevokesUnsavedRefresh(t *testing.T) {
 	}
 }
 
+// unsavedHarness is a running service whose renewed sign-in (refresh-2) exists only in memory:
+// its state directory was read-only when it refreshed.
+func unsavedHarness(t *testing.T, f *fakeIssuer) *harness {
+	t.Helper()
+	h := start(t, setup{vetters: []string{vetapi.VetterOpenAI}, chatgpt: f.srv.URL, noPrice: vetapi.VetterOpenAI, concurrency: 1,
+		token: signedIn("access-1", "refresh-1", time.Now().Add(time.Minute))})
+	h.push(true, nil, shadowScope("org-a"))
+	state := filepath.Dir(h.tokenFile())
+	if err := os.WriteFile(h.tokenFile()+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(state, 0o700) })
+	h.postInput(mkInput(inputSpec{object: "o1"}))
+	h.waitCalls(1)
+	if h.svc.vetters[vetapi.VetterOpenAI].chatgpt.unsavedToken() == nil {
+		t.Fatal("no unsaved renewal")
+	}
+	return h
+}
+
+// The terminal's sign-out goes through the running service, which also revokes a renewal it
+// holds only in memory; "revoked" is said only then.
+func TestChatGPTLogoutThroughService(t *testing.T) {
+	f := newFakeIssuer(t)
+	h := unsavedHarness(t, f)
+	if err := os.Chmod(filepath.Dir(h.tokenFile()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(h.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := chatgptLogoutCommand(cfg, &out, false); err != nil || !strings.Contains(out.String(), LogoutRevoked) {
+		t.Fatalf("logout: %v %q", err, out.String())
+	}
+	if r := f.revokedTokens(); !slices.Contains(r, "refresh-2") {
+		t.Fatalf("revoked: %v", r)
+	}
+	out.Reset()
+	if err := chatgptLogoutCommand(cfg, &out, false); err != nil || strings.TrimSpace(out.String()) != LogoutNone {
+		t.Fatalf("second logout: %v %q", err, out.String())
+	}
+}
+
+// The terminal's sign-in goes through the running service too (paste only), re-prompting for an
+// address of another attempt.
+func TestChatGPTLoginThroughService(t *testing.T) {
+	f := newFakeIssuer(t)
+	h := start(t, setup{vetters: []string{vetapi.VetterOpenAI}, chatgpt: f.srv.URL, noPrice: vetapi.VetterOpenAI})
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	var out bytes.Buffer
+	var mu sync.Mutex
+	res, handled, err := loginViaService(t.Context(), vetapi.NewClient(h.socket), pr, &lockedWriter{w: &out, mu: &mu}, func(u string) {
+		good := f.browse(u, nil)
+		go io.WriteString(pw, strings.Replace(good, "state=", "state=x", 1)+"\n"+good+"\n")
+	})
+	if err != nil || !handled || !res.SignedIn || !res.TestOK {
+		t.Fatalf("login: %v %v %+v", err, handled, res)
+	}
+	mu.Lock()
+	text := out.String()
+	mu.Unlock()
+	if !strings.Contains(text, "another sign-in attempt") {
+		t.Fatalf("output: %s", text)
+	}
+	// Nothing listening: the terminal falls back to holding the attempt itself.
+	if _, handled, err := loginViaService(t.Context(), vetapi.NewClient(filepath.Join(t.TempDir(), "none.sock")), strings.NewReader(""), io.Discard, nil); handled || err != nil {
+		t.Fatalf("not running: %v %v", handled, err)
+	}
+}
+
+// A renewal held only in memory is saved when the service stops, or revoked when it still
+// cannot be.
+func TestChatGPTFlushOnStop(t *testing.T) {
+	f := newFakeIssuer(t)
+	h := unsavedHarness(t, f)
+	h.stop()
+	if r := f.revokedTokens(); !slices.Equal(r, []string{"refresh-2"}) {
+		t.Fatalf("revoked on the way out: %v", r)
+	}
+
+	f2 := newFakeIssuer(t)
+	h2 := unsavedHarness(t, f2)
+	if err := os.Chmod(filepath.Dir(h2.tokenFile()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h2.stop()
+	if disk, _, err := readTokenFile(h2.tokenFile()); err != nil || disk.RefreshToken != "refresh-2" || len(f2.revokedTokens()) != 0 {
+		t.Fatalf("saved on the way out: %+v %v %v", disk, err, f2.revokedTokens())
+	}
+}
+
+// A sign-in OpenAI already refused is not revoked again by the next sign-in.
+func TestChatGPTDeadSignInNotRevoked(t *testing.T) {
+	f := newFakeIssuer(t)
+	h := start(t, setup{vetters: []string{vetapi.VetterOpenAI}, chatgpt: f.srv.URL, noPrice: vetapi.VetterOpenAI, concurrency: 1,
+		token: signedIn("access-x", "refresh-old", time.Now().Add(-time.Minute))})
+	h.push(true, nil, shadowScope("org-a"))
+	h.postInput(mkInput(inputSpec{object: "o1"}))
+	waitFor(t, func() bool { return !h.svc.vetters[vetapi.VetterOpenAI].chatgpt.ready() })
+	hl, err := h.client.Health(t.Context())
+	if err != nil || !strings.Contains(hl.ChatGPT.Error, "sign out, then sign in again") {
+		t.Fatalf("health: %v %+v", err, hl.ChatGPT)
+	}
+	if res, err := browserSignIn(t, h, f); err != nil || !res.SignedIn {
+		t.Fatalf("sign-in: %+v %v", res, err)
+	}
+	if r := f.revokedTokens(); slices.Contains(r, "refresh-old") {
+		t.Fatalf("the refused sign-in was revoked again: %v", r)
+	}
+}
+
 // chatgpt-logout --forget signs out and deletes the file, also when [openai] uses an API key now
 // (a sign-in left from an earlier plan setup).
 func TestChatGPTLogoutForget(t *testing.T) {

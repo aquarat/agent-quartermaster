@@ -45,6 +45,15 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
+// APIError is an answer of the vetting service that is not a success: it was reached.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string { return "vetting service: " + e.Message }
+
 func (c *Client) do(ctx context.Context, method, path string, timeout time.Duration, in, out any) error {
 	if c.Timeout > 0 {
 		timeout = c.Timeout
@@ -84,7 +93,7 @@ func (c *Client) do(ctx context.Context, method, path string, timeout time.Durat
 		if e.Message == "" {
 			e.Message = http.StatusText(resp.StatusCode)
 		}
-		return fmt.Errorf("vetting service: %s", e.Message)
+		return &APIError{Status: resp.StatusCode, Code: e.Error, Message: e.Message}
 	}
 	if out != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, out)

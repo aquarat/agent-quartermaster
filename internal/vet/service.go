@@ -288,6 +288,12 @@ func (s *Service) close() {
 	close(s.stop)
 	s.feeders.Wait()
 	s.workers.Wait()
+	if v, ok := s.planVetter(); ok {
+		// A renewed sign-in held only in memory must not die with the process unrevoked.
+		ctx, cancel := context.WithTimeout(context.Background(), chatgptRevokeBound+time.Second)
+		v.chatgpt.flush(ctx)
+		cancel()
+	}
 	_, _ = s.db.Exec(`UPDATE runs SET state = CASE kind WHEN 'shadow' THEN 'done' ELSE 'stopped' END WHERE state = 'running'`)
 	s.db.Close()
 	s.log.Info("vetting service stopped")
