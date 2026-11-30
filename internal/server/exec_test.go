@@ -18,7 +18,6 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
-	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/vetapi"
 )
@@ -292,10 +291,26 @@ func TestRepinDropsSetsFromCommandTemplates(t *testing.T) {
 		}
 	}
 
-	// A: an address change revises web-1's set.
+	// A [ttl]-only change revises every set but leaves the templates alone (exec certificates
+	// live a fixed minute): the review lists no set for them, and they approve again after the
+	// restart that applies the new [ttl].
+	r.edit(func(cfg *config.Config) { cfg.TTL.MaxSeconds = 7200 })
+	if rv := r.review(); rv == nil || !rv.Held.TTL || len(rv.CommandTemplates) != 0 {
+		t.Fatalf("a [ttl] review lists command templates: %+v", rv)
+	}
+	r.repin()
+	if same, l := templates(); same != rev || len(l) != 2 {
+		t.Fatalf("templates after a [ttl] re-pin: rev %d %+v", same, l)
+	}
+	r.restart(&syncBuffer{})
+	if !auto("web-1", "uptime") || !auto("web-1", "date") {
+		t.Fatal("a [ttl] re-pin stopped the templates")
+	}
+
+	// A: an address change revises web-1's set, and the signed review lists exactly it.
 	r.edit(setTarget("web-1", func(tg *config.Target) { tg.Address = "192.0.2.72" }))
-	if rv := r.review(); rv == nil || rv.CommandTemplates != organisations.TemplatesEffect {
-		t.Fatalf("the signed review does not say what happens to templates: %+v", rv)
+	if rv := r.review(); rv == nil || !slices.Equal(rv.CommandTemplates, []string{"personal/fleet/web-1"}) {
+		t.Fatalf("the signed review does not list the set leaving the templates: %+v", rv)
 	}
 	r.repin()
 	newRev, l := templates()

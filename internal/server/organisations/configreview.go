@@ -90,14 +90,13 @@ type ConfigReview struct {
 	Sections []SectionChange `json:"sections"`
 	Effects  []SetEffect     `json:"effects"`
 	Held     Held            `json:"held"`
-	// CommandTemplates says, in the signed review, what the re-pin does to command
-	// templates (docs/EXEC.md §7) when it archives or revises an SSH set: those sets are
-	// removed from every template that names them. Empty when no SSH set is affected.
-	CommandTemplates string `json:"command_templates,omitempty"`
+	// CommandTemplates lists, in the signed review, the SSH sets the re-pin removes from every
+	// command template that names them (docs/EXEC.md §7): an archived target's, and a target
+	// whose own definition changed. A set revised only because [ttl] changed keeps its
+	// templates (exec certificates live a fixed 60 s, whatever [ttl] says). The re-pin acts on
+	// exactly this list. Absent when empty.
+	CommandTemplates []string `json:"command_templates,omitempty"`
 }
-
-// TemplatesEffect is ConfigReview.CommandTemplates when SSH sets are archived or revised.
-const TemplatesEffect = "The SSH sets archived or revised here are removed from every command template that names them, and a template left without a target is deleted: their auto-approvals end with the others. Add them back with a signed template change if they still apply."
 
 // ErrNotReviewable is a change the review cannot approve: the CA pins or the
 // approval origin (passkeys are bound to it).
@@ -217,8 +216,10 @@ func Diff(handle []byte, pin string, old *PublicConfig, verified bool, cur *Publ
 		}
 		if e != "" {
 			r.Effects = append(r.Effects, SetEffect{p, e})
-			if o != nil && !o.isService && o.set.Kind == "ssh-ca" && (e == "archive" || e == "revise") {
-				r.CommandTemplates = TemplatesEffect
+			// Templates lose a set whose target was removed or whose own definition changed
+			// (or when the pinned definitions cannot be trusted), never for [ttl] alone.
+			if o != nil && !o.isService && o.set.Kind == "ssh-ca" && (e == "archive" || e == "revise" && (everything || o.set.Target != nil && changed[o.set.Target.Name])) {
+				r.CommandTemplates = append(r.CommandTemplates, p)
 			}
 		}
 	}
@@ -690,7 +691,8 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 				}
 			}
 		}
-		if o.set.Kind == "ssh-ca" && (e.Effect == "archive" || e.Effect == "revise") {
+		// Exactly the sets the signed review lists leave the command templates.
+		if o.set.Kind == "ssh-ca" && slices.Contains(review.CommandTemplates, e.Path) {
 			sshAffected = append(sshAffected, id)
 		}
 		// What was approved against the old definition ends, as when an
@@ -740,7 +742,8 @@ func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicCon
 // standingOK is the standing flag a target's set starts with (setPolicies).
 func standingOK(t *config.Target) bool { return !t.HighRisk && !t.Unbound() }
 
-// dropFromTemplates removes archived and revised SSH sets from every organisation's command
+// dropFromTemplates removes the SSH sets the signed review lists (ConfigReview.CommandTemplates:
+// archived targets and targets whose own definition changed) from every organisation's command
 // templates (docs/EXEC.md §7), as a new template revision; a template left with no target is
 // deleted. Like the auto-approvals that end with a re-pin, a template the owner signed for the
 // old definition of a target must not apply to the new one (or to a set restored later with

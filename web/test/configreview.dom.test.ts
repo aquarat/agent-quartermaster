@@ -194,7 +194,7 @@ describe("configuration review card, offline", () => {
       ...review,
       pinned_verified: true,
       sections: [],
-      command_templates: "The SSH sets archived or revised here are removed from every command template that names them.",
+      command_templates: ["personal/fleet/forge"],
       targets: [
         {
           name: "forge",
@@ -225,6 +225,7 @@ describe("configuration review card, offline", () => {
     expect(web.length).toBe(1);
     expect(web[0]).toContain("exec_helper_user_owned = true");
     expect(el.querySelector(".config-effects")!.textContent).toContain("command templates");
-    expect(el.querySelector(".config-templates")!.textContent).toContain("removed from every command template");
+    expect(el.querySelector(".config-templates p")!.textContent).toContain("Removed from every command template");
+    expect([...el.querySelectorAll(".config-templates li")].map((li) => li.textContent)).toEqual(["personal/fleet/forge"]);
   });
 });

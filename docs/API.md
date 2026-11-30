@@ -1508,7 +1508,7 @@ Session required; the owner only. It works on sealed and unsealed cut-over broke
    "sections":[{"section":"ttl","fields":[{"key":"max_seconds","old":"28800","new":"3600"}]}],
    "effects":[{"path":"personal/fleet/db-1","effect":"revise"}],
    "held":{"targets":["db-1"],"all_targets":false,"cloudflare":false,"ttl":true},
-   "command_templates":"The SSH sets archived or revised here are removed from every command template that names them, ..."}
+   "command_templates":["personal/fleet/db-1"]}
   ```
 
   `change` is `added`, `removed` or `changed`. Fields cover the union of the JSON keys of both
@@ -1520,10 +1520,12 @@ Session required; the owner only. It works on sealed and unsealed cut-over broke
   `effects` are what the re-pin does to the personal catalogue: `add` (create, or restore the
   archived set of that name with the default policy), `archive`, `revise` (a new set
   revision); each ends the requests, grants and auto-approvals bound to the old revision.
-  `command_templates` (present only when an SSH set is archived or revised) is the fixed
-  sentence `organisations.TemplatesEffect`: those sets are removed from every command template
-  (a new template revision per organisation, `plan_sha256` `config-repin:<new fingerprint>`,
-  audited `exec_templates_repin`), and a template left without targets is deleted. A revised
+  `command_templates` (absent when empty) lists the SSH set paths the re-pin removes from every
+  command template: archived targets' sets and those of targets whose own `[[targets]]` entry
+  changed (every set when the pin could not be verified), never a set revised only because
+  `[ttl]` changed (exec certificates live a fixed 60 s). The re-pin removes exactly these (a new
+  template revision per organisation, `plan_sha256` `config-repin:<new fingerprint>`, audited
+  `exec_templates_repin`); a template left without targets is deleted. A revised
   target whose high-risk or `source_address = false` status changed gets its policy row's
   standing flag derived again.
   `held.ttl`: the pinned `[ttl]` stays in use. `pinned_verified` is false when the pin's

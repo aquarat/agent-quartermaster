@@ -204,9 +204,10 @@ window, batch or auto-approval): `config_sha256` moves to the new fingerprint; a
 set is archived (and dropped from saved approval-window policies), an added one is created (or
 its archived set restored, with the default policy: the set ID is derived from the name), a
 changed one gets a new set revision, and requests, grants and auto-approvals bound to the old
-revisions end. Archived and revised SSH sets are also removed from every command template
-(`docs/EXEC.md` §7) as a new template revision, a template left without targets is deleted,
-and the signed review says so (`command_templates`); add a template back with a signed change.
+revisions end. The sets of removed targets and of targets whose own entry changed are also
+removed from every command template (`docs/EXEC.md` §7) as a new template revision, a template
+left without targets is deleted, and the signed review lists them (`command_templates`); a
+`[ttl]`-only change keeps the templates. Add a template back with a signed change.
 A changed target whose high-risk or `source_address = false` status changed gets its policy
 row's standing flag derived again, as an added set's. The fleet service keeps its revision, so
 unchanged targets keep their approvals.

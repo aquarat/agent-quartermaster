@@ -1,3 +1,6 @@
+Superseded in part by `261130-153000-01-templates-ttl-repin.md` (item 1: a `[ttl]`-only re-pin
+keeps the command templates; `command_templates` is a list of set paths).
+
 # Release 0.12.0: decisions made fixing the two release reviews
 
 - Date: 2026-11-30

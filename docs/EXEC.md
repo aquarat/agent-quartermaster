@@ -236,9 +236,13 @@ page (Settings, "Command templates" on each organisation's card); every change i
 never window- or batch-eligible. Not in the configuration file (`261130-124500-03`).
 
 **A configuration re-pin removes targets from templates.** When a reviewed configuration
-change archives or revises an SSH target's set (the target was removed, or any of its keys
-changed, or `[ttl]` changed), the re-pin removes that set from every template, as a new
-template revision; a template left without a target is deleted. The signed review says so.
+change removes a target or changes any key of its own `[[targets]]` entry (address, port,
+users, principal, host key, `high_risk`, `max_ttl_seconds`, `source_address`, the `exec_*`
+keys, ...), the re-pin removes its set from every template, as a new template revision; a
+template left without a target is deleted. The signed review lists those sets
+(`command_templates`). A `[ttl]`-only change keeps the templates: it revises every set, but an
+exec certificate lives a fixed minute whatever `[ttl]` says (lead decision,
+`decisions/261130-153000-01-templates-ttl-repin.md`).
 A template the owner signed for the old definition of a target therefore never approves on
 the new one, nor on a set restored later with the same ID; add the target back with a signed
 template change if it still applies (`decisions/261130-150000-02-release-review-fixes.md`).

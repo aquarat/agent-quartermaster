@@ -26,8 +26,9 @@ export interface ConfigReview {
   sections: { section: string; fields: FieldChange[] }[];
   effects: { path: string; effect: "add" | "archive" | "revise" }[];
   held: { targets: string[]; all_targets: boolean; cloudflare: boolean; ttl: boolean };
-  /** What the re-pin does to command templates (signed; absent when no SSH set is affected). */
-  command_templates?: string;
+  /** The SSH sets the re-pin removes from every command template (signed; absent when none):
+   * archived targets and targets whose own definition changed, never for [ttl] alone. */
+  command_templates?: string[];
 }
 /** GET /api/ui/config/review. */
 export interface ConfigView {
@@ -212,7 +213,14 @@ export function configReviewCard(r: ConfigReview, deps: ConfigReviewDeps): HTMLE
         h("h4", null, "What approving does"),
         h("p", { class: "muted" }, "Approvals, auto-approvals (\"don't ask again\" rules and command templates) and grants made for these end; agents ask again."),
         h("ul", null, r.effects.map((e) => h("li", { "data-effect": e.effect }, h("code", null, visibleText(e.path)), ": ", EFFECT_WORDS[e.effect] ?? visibleText(e.effect)))),
-        r.command_templates && h("p", { class: "warn config-templates" }, visibleText(r.command_templates)),
+        r.command_templates?.length
+          ? h(
+              "div",
+              { class: "config-templates" },
+              h("p", { class: "warn" }, "Removed from every command template that names them (a template left without a target is deleted; add them back with a signed template change if they still apply):"),
+              h("ul", null, r.command_templates.map((p) => h("li", null, h("code", null, visibleText(p))))),
+            )
+          : null,
       ),
     h(
       "p",

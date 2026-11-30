@@ -109,6 +109,10 @@ func TestDiffTargets(t *testing.T) {
 	if !slices.Equal(r.Effects, want) {
 		t.Fatalf("effects %+v", r.Effects)
 	}
+	// The changed and the removed targets leave the command templates; the added one has none.
+	if !slices.Equal(r.CommandTemplates, []string{"personal/fleet/a", "personal/fleet/b", "personal/fleet/c"}) {
+		t.Fatalf("command templates %v", r.CommandTemplates)
+	}
 	if r.Config == r.Pinned {
 		t.Fatal("fingerprints")
 	}
@@ -234,6 +238,11 @@ func TestDiffTTL(t *testing.T) {
 	}
 	if len(r.Effects) != 3 || r.Effects[0].Effect != "revise" {
 		t.Fatalf("effects %+v", r.Effects)
+	}
+	// Every set is revised, but no target's own definition changed: the command templates keep
+	// them (lead decision, 2026-11-30).
+	if len(r.CommandTemplates) != 0 {
+		t.Fatalf("a [ttl] change drops sets from command templates: %v", r.CommandTemplates)
 	}
 }
 
