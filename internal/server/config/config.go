@@ -145,11 +145,24 @@ type Target struct {
 	// maps a principal registered on a user account ("Manage SSH Certificate Principals").
 	PrincipalOverride string `toml:"principal"`
 	ForgejoUser       string `toml:"forgejo_user"` // deprecated alias of principal (docs/HOSTS.md)
-	// MaxTTLSeconds caps grants for this target below the global max (0: no extra cap). Useful
-	// where source-address is not enforced (Forgejo's built-in SSH server).
+	// MaxTTLSeconds caps grants for this target below the global max (0: no extra cap).
 	MaxTTLSeconds int  `toml:"max_ttl_seconds"`
 	HighRisk      bool `toml:"high_risk"` // shown as risk "high" in the UI
+	// SourceAddress = false leaves the source-address critical option out of this target's
+	// certificates, for SSH servers that refuse a certificate carrying it (docs/HOSTS.md).
+	// Such a certificate works from any address until it expires, so the target's
+	// max_ttl_seconds may not exceed UnboundMaxTTLSeconds. Unset or true: bound, the default.
+	// Validate keeps only false (true becomes unset), and the JSON form omits an unset value:
+	// the organisations catalogue fingerprints that form, and a bound target's must not change.
+	SourceAddress *bool `toml:"source_address" json:",omitempty"`
 }
+
+// UnboundMaxTTLSeconds is the longest certificate a target with source_address = false gets.
+// It is not configurable.
+const UnboundMaxTTLSeconds = 3600
+
+// Unbound reports whether this target's certificates carry no source-address option.
+func (t Target) Unbound() bool { return t.SourceAddress != nil && !*t.SourceAddress }
 
 // AllowsUser reports whether login user u is configured for t.
 func (t Target) AllowsUser(u string) bool {
@@ -322,6 +335,17 @@ func (c *Config) Validate() error {
 		for _, u := range tg.Users {
 			if !ValidUser(u) {
 				return fmt.Errorf("config: target %q user %q invalid", tg.Name, u)
+			}
+		}
+		if tg.SourceAddress != nil && *tg.SourceAddress {
+			tg.SourceAddress = nil
+		}
+		if tg.Unbound() {
+			if tg.MaxTTLSeconds > UnboundMaxTTLSeconds {
+				return fmt.Errorf("config: target %q has source_address = false, so max_ttl_seconds may be at most %d", tg.Name, UnboundMaxTTLSeconds)
+			}
+			if tg.MaxTTLSeconds == 0 {
+				tg.MaxTTLSeconds = UnboundMaxTTLSeconds
 			}
 		}
 		if tg.MaxTTLSeconds < 0 || (tg.MaxTTLSeconds > 0 && tg.MaxTTLSeconds < t.MinSeconds) {

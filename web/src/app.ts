@@ -6,7 +6,7 @@
 
 import { ApiError, createApi, type Api } from "./api";
 import { FILTERS, actor, classify, detailUntrusted, groupByDay, matches, objectRef, rowKey, type Filter } from "./audit";
-import { shortId, type Part } from "./canonical";
+import { shortId, sshUnbound, SSH_UNBOUND_WARNING, type Part } from "./canonical";
 import { $, h, own, replace, type Child } from "./dom";
 import {
   FlowError,
@@ -1119,6 +1119,7 @@ export class App {
       ssh ? h('p',null,'Certificate principal: ',h('bdi',null,vt(ssh.principal))) : null,
       ssh ? h('p',null,'Address: ',h('bdi',null,vt(ssh.target_address)),` · port ${ssh.target_port}`,ssh.requested_target && ssh.requested_target!==ssh.target_host ? [' · requested as ',h('bdi',null,vt(ssh.requested_target))] : null) : null,
       odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+      sshUnbound({ kind: p.kind, cert_profile: p.scoped_facts?.cert_profile }) ? h("p", { class: "warn unbound" }, SSH_UNBOUND_WARNING) : null,
       h(
         "dl",
         { class: "facts" },

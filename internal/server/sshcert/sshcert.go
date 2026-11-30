@@ -29,6 +29,9 @@ type Params struct {
 	// empty map means no extension). Critical adds critical options besides source-address.
 	Extensions map[string]string
 	Critical   map[string]string
+	// Unbound leaves the source-address critical option out: the certificate then works from
+	// any address until it expires. Only for a target configured with source_address = false.
+	Unbound bool
 }
 
 // ParseEd25519 parses an authorized_keys line and accepts only a plain ssh-ed25519 key
@@ -83,7 +86,10 @@ func Sign(ca ssh.Signer, p Params) (*ssh.Certificate, error) {
 	if p.Extensions != nil {
 		ext = p.Extensions
 	}
-	critical := map[string]string{"source-address": src}
+	critical := map[string]string{}
+	if !p.Unbound {
+		critical["source-address"] = src
+	}
 	for k, v := range p.Critical {
 		if k == "source-address" || k == "" || v == "" {
 			return nil, errors.New("sshcert: invalid critical option")

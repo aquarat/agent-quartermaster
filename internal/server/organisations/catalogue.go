@@ -117,7 +117,9 @@ func setPolicies(ttl config.TTL, scopes []api.CFScopeInfo, set Set) []setPolicy 
 		if t.MaxTTLSeconds > 0 {
 			cap = min(cap, t.MaxTTLSeconds)
 		}
-		return []setPolicy{{"", ttl.DefaultSeconds, cap, false, !t.HighRisk}}
+		// An unbound target (source_address = false) takes no standing approval, like a
+		// high-risk one.
+		return []setPolicy{{"", ttl.DefaultSeconds, cap, false, !t.HighRisk && !t.Unbound()}}
 	}
 	var out []setPolicy
 	for _, scope := range scopes {

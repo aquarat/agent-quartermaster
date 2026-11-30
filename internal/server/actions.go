@@ -13,6 +13,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/aaguid"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
 	"github.com/aquarat/agent-quartermaster/internal/server/policy"
@@ -23,9 +24,20 @@ import (
 
 func secs(n int) time.Duration { return time.Duration(n) * time.Second }
 
+// sshProfile is the profile of the certificates issued for t.
+func sshProfile(t config.Target) string {
+	if t.Unbound() {
+		return canon.ProfileSSHUnbound
+	}
+	return canon.ProfileSSH
+}
+
 // issueGrant signs the SSH certificate for an approved request inside the caller's transaction.
-// Validity starts at approval time (now), not request time.
-func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request, ttl int, now time.Time) (*store.Grant, error) {
+// Validity starts at approval time (now), not request time. profile is the certificate profile
+// the approval stands on: the one the owner signed, or canon.ProfileSSH where nothing states
+// one (a standing rule, a legacy approval). A target whose profile differs gets no certificate,
+// so an unbound certificate is never issued on an approval that did not say so.
+func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request, ttl int, now time.Time, profile string) (*store.Grant, error) {
 	// Never a certificate for a target whose configuration change waits for review.
 	if err := s.heldErr(req.TargetHost); err != nil {
 		return nil, err
@@ -33,6 +45,9 @@ func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request,
 	tgt, ok := s.cfg.Target(req.TargetHost)
 	if !ok || !tgt.AllowsUser(req.LoginUser) || tgt.Principal(req.LoginUser) != req.Principal || tgt.Address != req.TargetAddress || tgt.Port != req.TargetPort || tgt.MaxTTLSeconds > 0 && ttl > tgt.MaxTTLSeconds {
 		return nil, errConflict("target or login user no longer configured")
+	}
+	if sshProfile(tgt) != profile || tgt.Unbound() && (ttl > config.UnboundMaxTTLSeconds || !q.Scoped()) {
+		return nil, errConflict("the target's certificate profile is not the approved one")
 	}
 	pub, err := sshcert.ParseEd25519(req.PublicKey)
 	if err != nil {
@@ -64,6 +79,7 @@ func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request,
 			KeyID:         fmt.Sprintf("aqmas:%s:%s:%s", g.ID, req.HostName, tgt.Name),
 			Principals:    g.Principals,
 			SourceAddress: req.PeerAddress,
+			Unbound:       tgt.Unbound(),
 			ApprovedAt:    now,
 			TTL:           secs(ttl),
 			PublicKey:     pub,
@@ -518,9 +534,17 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 		if err := q.DecideRequest(ctx, r.ID, api.StatusApproved, "approved by owner", now); err != nil {
 			return decideErr(err)
 		}
-		g, err := s.issueGrant(ctx, q, r, a.TTLSeconds, now)
+		// Only a scoped (v2) canonical states the profile; a legacy one is always bound.
+		profile := canon.ProfileSSH
+		if a.OrgID != "" {
+			profile = a.CertProfile
+		}
+		g, err := s.issueGrant(ctx, q, r, a.TTLSeconds, now, profile)
 		if err != nil {
 			return err
+		}
+		if profile == canon.ProfileSSHUnbound {
+			detail += " certificate NOT bound to the source address"
 		}
 		if err := q.Audit(ctx, now, "owner", "approve", "request:"+r.ID,
 			fmt.Sprintf("grant=%s %s@%s for %s ttl=%d key=%s src=%s %s", g.ID, r.LoginUser, r.TargetHost, r.HostName, a.TTLSeconds, r.KeyFingerprint, r.PeerAddress, detail)); err != nil {

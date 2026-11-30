@@ -97,9 +97,12 @@ See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessi
   `aqmas:<grant-id>:<requesting-host>:<target>`; serial = grant row id. Target hosts map that
   principal via `AuthorizedPrincipalsFile` (see HOSTS.md). Forgejo targets carry an explicit
   `principal` that must contain `@` (a bare name would double as a Unix login on a host that
-  trusts the CA without a principals file), and a short `max_ttl_seconds`, because Forgejo's
-  built-in server probably ignores `source-address`. The CLI checks each certificate against
-  the CA published at `GET /v1/ssh-ca`.
+  trusts the CA without a principals file). Stock Forgejo's built-in server refuses a
+  certificate that carries `source-address` (x/crypto `CheckCert` without
+  `SupportedCriticalOptions`), so it must be patched to accept and enforce the option; for a
+  server that cannot be patched, the per-target `source_address = false` leaves the option
+  out, under an hour's cap, a tap per certificate and a signed `cert_profile` that says so
+  (HOSTS.md). The CLI checks each certificate against the CA published at `GET /v1/ssh-ca`.
 - **TTLs:** default 30 min, min 1 min, max 8 h for SSH, optionally capped per target. The
   approver can shorten, never lengthen (a longer choice is refused, not clamped, so the signed
   text always equals the choice), and can choose "approve similar requests for 1/4/8 hours"
@@ -170,14 +173,13 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   (KRL distribution is a later milestone). An unreachable server does not block reuse.
 - **Re-enrolling an expired host** still shows "replaces an existing host" (the old row is only
   expired, not revoked), which is accurate but makes the warning routine every 730 days.
-- **Forgejo TTL:** `max_ttl_seconds = 3600` is the only control while `source-address` is
-  unenforced; consider 900.
+- **Targets with `source_address = false`:** their certificates work from any address, so the
+  TTL (at most 3600 s; consider 900) and the tap per certificate are the only controls.
 - **Cloudflare zone control** (residual above): milestone 2 moves the token into aqmasd; after
   the M2 cut-over agents can change the zone only through scoped grants the owner approves
   (Workers/DNS/tunnel writes are not auto-approved), which narrows this residual to "an
   approved grant for the zone serving the UI".
-- **Forgejo, untested:** whether the built-in server enforces `source-address` (believed not),
-  and whether the principals UI accepts `alice@forgejo` with
+- **Forgejo, untested:** whether the principals UI accepts `alice@forgejo` with
   `SSH_AUTHORIZED_PRINCIPALS_ALLOW = anything` (alternative: `email` with an address on the
   owner's account as the principal; it also contains `@`). Test before relying on Forgejo
   grants.

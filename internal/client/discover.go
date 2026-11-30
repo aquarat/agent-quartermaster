@@ -129,6 +129,9 @@ func (e *Env) Targets(ctx context.Context, asJSON bool) error {
 		if t.Approval == "owner-or-standing" {
 			approval = "owner tap, or an auto-approval"
 		}
+		if t.Unbound {
+			approval += "; certificate not bound to this host's address"
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", sanitize(t.Name), sanitize(t.Address), t.Port, strings.Join(users, ","), approval, sanitize(t.Use))
 	}
 	return tw.Flush()

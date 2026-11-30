@@ -107,6 +107,11 @@ paths for tools such as `rsync -e` or `scp`; `aqmas ssh-config HOST` prints an o
 `~/.ssh/config` snippet. Use the target's name from `aqmas targets`, not an IP address of
 your own choosing. Put the remote command after `--`.
 
+A few targets are listed by `aqmas targets` as "certificate not bound to this host's
+address". Their certificate works from any address until it expires (an hour at most), so
+ask for the shortest `--ttl` that does the job, never copy the cached key or certificate
+anywhere, and expect a passkey tap for every certificate.
+
 ### Run a command with a secret or an env set
 
 ```sh

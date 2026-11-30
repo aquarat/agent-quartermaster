@@ -132,6 +132,54 @@ func TestDiffUnsetKey(t *testing.T) {
 	}
 }
 
+// source_address (ws/target-source-address) is omitempty: true and unset are the
+// same and show nothing; false shows under its TOML name, on a changed target
+// and on an added one, and turning it back on shows the key going unset. Each
+// review rebuilds the loaded fingerprint, so a re-pin can approve it.
+func TestDiffSourceAddress(t *testing.T) {
+	old := publicOf(t, reviewCfg())
+	yes, no := true, false
+	cfg := reviewCfg()
+	cfg.Targets[1].SourceAddress = &yes
+	if r := diff(t, old, publicOf(t, cfg), true); len(r.Targets) != 0 || !r.Complete || r.Config != r.Pinned {
+		t.Fatalf("source_address = true is a change: %+v", r)
+	}
+	cfg = reviewCfg()
+	cfg.Targets[1].SourceAddress = &no // Validate also caps max_ttl_seconds at an hour
+	cfg.Targets = append(cfg.Targets, config.Target{Name: "d", Address: "192.0.2.4", Users: []string{"git"}, SourceAddress: &no})
+	unbound := publicOf(t, cfg)
+	r := diff(t, old, unbound, true)
+	got := map[string]organisations.TargetChange{}
+	for _, c := range r.Targets {
+		got[c.Name] = c
+	}
+	keys := func(c organisations.TargetChange) []string {
+		out := []string{}
+		for _, f := range c.Fields {
+			out = append(out, f.Key+":"+f.Old+">"+f.New)
+		}
+		return out
+	}
+	if b := got["b"]; b.Change != "changed" || !slices.Equal(keys(b), []string{"max_ttl_seconds:0>3600", "source_address:>false"}) {
+		t.Fatalf("b: %v", keys(b))
+	}
+	if d := got["d"]; d.Change != "added" || !slices.Contains(keys(d), "source_address:>false") {
+		t.Fatalf("d: %v", keys(d))
+	}
+	if !r.Complete || !slices.Equal(r.Held.Targets, []string{"b", "d"}) {
+		t.Fatalf("held %+v complete %t", r.Held, r.Complete)
+	}
+	// And back: the key goes unset.
+	r = diff(t, unbound, publicOf(t, reviewCfg()), true)
+	got = map[string]organisations.TargetChange{}
+	for _, c := range r.Targets {
+		got[c.Name] = c
+	}
+	if b := got["b"]; b.Change != "changed" || !slices.Equal(keys(b), []string{"max_ttl_seconds:3600>0", "source_address:false>"}) || !r.Complete {
+		t.Fatalf("b back: %v complete %t", keys(b), r.Complete)
+	}
+}
+
 // A changed [ttl] holds no target: the broker keeps the pinned [ttl]; every
 // set is revised by the re-pin.
 func TestDiffTTL(t *testing.T) {

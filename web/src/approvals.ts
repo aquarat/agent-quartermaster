@@ -4,7 +4,7 @@ import { type Authenticator, encodeAssertion } from "./webauthn";
 import { binary32, checkReview, checkTap, type Review } from "./review";
 import { encode, decode } from "./b64url";
 import { type PendingItem, type PasskeyInfo } from "./types";
-import { mismatches, parseCanonical, describe } from "./canonical";
+import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
 import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
 import { visibleText } from "./format";
@@ -126,7 +126,7 @@ function checkOrdinary(text: string, s: Selection) {
     c.standing_indefinite ||
     c.beyond_soft_cap ||
     c.standing_beyond_soft_cap ||
-    (c.kind === "ssh" && (c.login_user === "root" || s.item.risk === "high")) ||
+    (c.kind === "ssh" && (c.login_user === "root" || s.item.risk === "high" || sshUnbound(c))) ||
     (c.kind === "cloudflare" &&
       (c.mode !== "proxy" ||
         !["cf.read", "cf.cache.purge"].includes(c.scope ?? ""))) ||
