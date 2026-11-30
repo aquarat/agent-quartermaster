@@ -25,9 +25,9 @@ import (
 )
 
 // Content-Security-Policy for every web response: same-origin only, no inline script or style,
-// no framing.
+// no framing. The service worker (/sw.js) and the web app manifest are same-origin files.
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; " +
-	"connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	"connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // WebHandler returns the web UI + web API handler (plain HTTP on 127.0.0.1 behind cloudflared).
 func (s *Server) WebHandler() http.Handler {
@@ -66,6 +66,7 @@ func (s *Server) WebHandler() http.Handler {
 		api.Handle("POST /api/ui/"+o.path+"/{id}/"+o.verb, s.requireSession(s.decideHandler(o.object)))
 	}
 	s.bastionWebRoutes(api)
+	s.notificationRoutes(api)
 	api.Handle("POST /api/ui/passkeys/challenge", s.requireSession(s.challengeHandler(canon.ObjectPasskey)))
 	api.Handle("POST /api/ui/passkeys/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectPasskey)))
 	api.Handle("POST /api/ui/passkeys/{id}/rename", s.requireSession(s.passkeyChangeHandler(canon.ActionRename)))

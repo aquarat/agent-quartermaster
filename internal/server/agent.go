@@ -240,7 +240,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bcast.notify()
 	url := s.approveURL(e.ID)
-	s.notify.Send("aqmas: enrollment", fmt.Sprintf("aqmas: %s wants to enroll as %s", e.PeerAddress, e.Hostname), url)
+	s.announce(notice{Title: "aqmas: enrollment", Text: fmt.Sprintf("aqmas: %s wants to enroll as %s", e.PeerAddress, e.Hostname), URL: url,
+		ID: e.ID, Host: e.Hostname, Kind: pkEnrollment})
 	writeJSON(w, http.StatusCreated, api.EnrollResponse{ID: e.ID, Status: api.StatusPending, ApproveURL: url, PollAfterMS: PollAfterMS})
 }
 
@@ -514,7 +515,8 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 	s.bcast.notify()
 	url := s.approveURL(req.ID)
 	if req.Status == api.StatusPending {
-		s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s wants ssh %s@%s", h.Name, req.LoginUser, req.TargetHost), url)
+		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants ssh %s@%s", h.Name, req.LoginUser, req.TargetHost), URL: url,
+			ID: req.ID, Host: h.Name, Kind: pkSSH})
 	}
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }

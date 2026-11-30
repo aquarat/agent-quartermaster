@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,9 +17,29 @@ type Notifier struct {
 	// Dispatch is used by the sealed broker. It takes responsibility for the
 	// operation lease, including the HTTP response, or coalesces a cold notice.
 	Dispatch func(title, text, clickURL string)
+	// TopicURL is set at construction; later changes go through SetTopic (a sealed broker
+	// re-reads its unsealed notice_channel while serving).
 	TopicURL string
 	Client   *http.Client
 	Log      *slog.Logger
+	mu       sync.RWMutex
+}
+
+// Topic is the current topic URL ("" when none).
+func (n *Notifier) Topic() string {
+	if n == nil {
+		return ""
+	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.TopicURL
+}
+
+// SetTopic changes the topic URL while notices may be in flight.
+func (n *Notifier) SetTopic(t string) {
+	n.mu.Lock()
+	n.TopicURL = t
+	n.mu.Unlock()
 }
 
 // Send publishes asynchronously.
@@ -27,7 +48,7 @@ func (n *Notifier) Send(title, text, clickURL string) {
 		n.Dispatch(title, text, clickURL)
 		return
 	}
-	if n == nil || n.TopicURL == "" {
+	if n.Topic() == "" {
 		return
 	}
 	go n.send(title, text, clickURL)
@@ -54,12 +75,12 @@ func (n *Notifier) send(title, text, clickURL string) {
 var ErrNoChannel = errors.New("no notification channel is configured")
 
 // Configured reports whether a push channel exists.
-func (n *Notifier) Configured() bool { return n != nil && (n.TopicURL != "" || n.Dispatch != nil) }
+func (n *Notifier) Configured() bool { return n != nil && (n.Topic() != "" || n.Dispatch != nil) }
 
 // Deliver publishes synchronously and reports whether the push service accepted the
 // message. It is for the alerts that must be attempted before something is handed out.
 func (n *Notifier) Deliver(parent context.Context, title, text, clickURL string) error {
-	if n == nil || n.TopicURL == "" {
+	if n.Topic() == "" {
 		return ErrNoChannel
 	}
 	return n.publish(parent, title, text, clickURL)
@@ -73,7 +94,11 @@ func (n *Notifier) Publish(parent context.Context, title, text, clickURL string)
 func (n *Notifier) publish(parent context.Context, title, text, clickURL string) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.TopicURL, strings.NewReader(clean(text, 300)+"\n"+clickURL))
+	topic := n.Topic()
+	if topic == "" {
+		return ErrNoChannel
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, topic, strings.NewReader(clean(text, 300)+"\n"+clickURL))
 	if err != nil {
 		n.logErr()
 		return errors.New("ntfy publish failed")

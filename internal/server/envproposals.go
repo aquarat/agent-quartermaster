@@ -268,7 +268,8 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 		}
 		c.after = func() {
 			s.bcast.notify()
-			s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s wants to %s %s [ref %s]", h.Name, what, b.Path, ref(id)), s.cfg.PublicBaseURL+"/")
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to %s %s [ref %s]", h.Name, what, b.Path, ref(id)), URL: s.cfg.PublicBaseURL + "/",
+				ID: id, Host: h.Name, Kind: pkEnvProposal})
 		}
 	}
 	return x.P, nil

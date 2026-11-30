@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/pki"
@@ -117,8 +119,59 @@ func (s *Server) setupSealedNotices() error {
 	if err != nil {
 		return err
 	}
-	s.notify.TopicURL = topic
+	s.notify.SetTopic(topic)
 	return nil
+}
+
+// SetNoticeTopic stores (or, with "", clears) the approval-notice ntfy topic URL of a sealed
+// store: `aqmasd notice-topic`, run as the service user. An unsealed broker reads
+// ntfy.topic_url from its configuration instead. A running broker picks the change up within
+// a sweep (15 s). The URL is a capability: it is never logged or audited, only its host.
+func SetNoticeTopic(cfg *config.Config, topic string, now time.Time) error {
+	if !cfg.Seal.Required || cfg.Seal.Manifest == "" {
+		return errors.New("this broker is not sealed: put the topic in the configuration as [ntfy] topic_url and restart aqmasd")
+	}
+	host := ""
+	if topic != "" {
+		u, err := url.Parse(topic)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(topic) > 2048 || hasControl(topic, false) {
+			return errors.New("the topic must be an http(s) URL such as https://ntfy.sh/<long random topic name>")
+		}
+		host = u.Host
+	}
+	st, err := store.Open(DBPath(cfg.DataDir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	var n int
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='notice_channel'`).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("this store has no notice channel (not a per-credential-bucket store)")
+	}
+	return st.Tx(ctx, func(q *store.Q) error {
+		if err := q.SetNoticeTopic(ctx, topic); err != nil {
+			return err
+		}
+		if topic == "" {
+			return q.Audit(ctx, now, "system", "notice_topic_clear", "ntfy", "via aqmasd notice-topic")
+		}
+		return q.Audit(ctx, now, "system", "notice_topic_set", "ntfy", "host="+host+" via aqmasd notice-topic")
+	})
+}
+
+// refreshNoticeTopic follows a change of notice_channel (`aqmasd notice-topic`) while
+// serving, so that changing it needs no restart (a restart closes every bucket).
+func (s *Server) refreshNoticeTopic(ctx context.Context) {
+	topic, err := s.store.Q().NoticeTopic(ctx)
+	if err != nil || topic == s.notify.Topic() {
+		return
+	}
+	s.notify.SetTopic(topic)
+	s.log.Info("approval-notice topic changed", "configured", topic != "")
 }
 
 // publishLockStatus tells the separate lock-alert service that this process

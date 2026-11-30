@@ -94,6 +94,7 @@ type Server struct {
 	rpID             string
 	ownerID          []byte
 	notify           *notify.Notifier
+	push             *pushState // nil: no Web Push in this mode (push.go)
 	access           *cfaccess.Verifier
 	bcast            broadcaster
 	cf               cfState // milestone 2; zero when cloudflare.enabled is false
@@ -243,6 +244,12 @@ func New(o Options) (*Server, error) {
 	if o.SealSetup {
 		s.notify = &notify.Notifier{}
 	}
+	if !o.Maintenance && !o.SealSetup && !o.Recovery {
+		if err := s.setupPush(context.Background()); err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
 	if !o.Maintenance && !o.SealSetup && !o.Recovery && mode != modeMigration {
 		if err := st.InitBastion(context.Background()); err != nil {
 			st.Close()
@@ -264,6 +271,7 @@ func New(o Options) (*Server, error) {
 
 // Close releases the store.
 func (s *Server) Close() error {
+	s.push.stop()
 	if z := s.seal; z != nil {
 		if st := z.stage; st != nil {
 			st.mu.Lock()
@@ -394,6 +402,7 @@ func (s *Server) sweeper(ctx context.Context) {
 				}
 				s.purgeDue(ctx) // binned Vault items whose seven days are over
 				s.reconcileHolds(ctx)
+				s.refreshNoticeTopic(ctx)
 			}
 			n, err := s.store.Q().ExpireStale(ctx, s.now())
 			if err != nil {

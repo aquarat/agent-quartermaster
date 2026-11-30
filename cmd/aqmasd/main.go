@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -46,6 +48,8 @@ commands:
   print-client-ca       print the internal CA certificate (PEM; signs the agent-API server cert too)
   tls-fingerprint       print the CA pin for ` + "`aqmas enroll --ca-pin`" + ` (sha256:<hex>)
   revoke-host NAME      revoke an enrolled host's identity (client certificate) at once
+  notice-topic          sealed broker: read the ntfy topic URL for approval notices from stdin
+                        (one line; an empty line turns ntfy notices off); no restart needed
   setup-facts           print the schema version and public passkey records (JSON) for the runner
   version               print the version
 
@@ -221,6 +225,23 @@ func run(cmd, cfgPath string, out io.Writer, args ...string) error {
 			return err
 		}
 		fmt.Fprintf(out, "revoked %s (restarting aqmasd is not needed)\n", args[0])
+		return nil
+	case "notice-topic":
+		// From stdin, never an argument: the topic URL is a capability and argv is visible
+		// to every user of the machine.
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		topic := strings.TrimSpace(line)
+		if err := server.SetNoticeTopic(cfg, topic, time.Now()); err != nil {
+			return err
+		}
+		if topic == "" {
+			fmt.Fprintln(out, "ntfy approval notices turned off (a running aqmasd follows within 15 seconds)")
+		} else {
+			fmt.Fprintln(out, "ntfy topic stored (a running aqmasd uses it within 15 seconds); send a test from Settings → Notifications")
+		}
 		return nil
 	case "tls-fingerprint":
 		p, err := pki.LoadPublic(server.CADir(cfg.DataDir))

@@ -287,11 +287,11 @@ func (s *Server) sshRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 		c.after = func() {
 			s.bcast.notify()
-			text := fmt.Sprintf("aqmas: %s wants SSH logins with %s [ref %s]", h.Name, b.Path, ref(out.ID))
+			text, kind := fmt.Sprintf("aqmas: %s wants SSH logins with %s [ref %s]", h.Name, b.Path, ref(out.ID)), pkSSHKey
 			if out.Use == signer.UseSSHHandout {
-				text = fmt.Sprintf("aqmas: %s wants the PRIVATE SSH key %s handed out [ref %s]", h.Name, b.Path, ref(out.ID))
+				text, kind = fmt.Sprintf("aqmas: %s wants the PRIVATE SSH key %s handed out [ref %s]", h.Name, b.Path, ref(out.ID)), pkSSHHandout
 			}
-			s.notify.Send("aqmas: "+h.Name, text, s.cfg.PublicBaseURL+"/")
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: s.cfg.PublicBaseURL + "/", ID: out.ID, Host: h.Name, Kind: kind})
 		}
 	}
 	return out, nil

@@ -204,7 +204,8 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 		c.after = func() {
 			s.bcast.notify()
-			s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s wants %d signature(s) with %s [ref %s]", h.Name, len(out.Items), b.Path, ref(out.ID)), s.cfg.PublicBaseURL+"/")
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants %d signature(s) with %s [ref %s]", h.Name, len(out.Items), b.Path, ref(out.ID)), URL: s.cfg.PublicBaseURL + "/",
+				ID: out.ID, Host: h.Name, Kind: pkSign})
 		}
 	}
 	return out, nil
