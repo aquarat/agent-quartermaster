@@ -37,7 +37,11 @@ userdel) rm -f "$d/vet-user" ;;
 id) cat "$d/vet-groups" 2>/dev/null || echo "aqmas-vet" ;;
 gpasswd) echo "aqmas-vet" > "$d/vet-groups" ;;
 systemctl) [[ $1 == start && -e $d/vet-fails ]] && exit 1; exit 0 ;;
-runuser) [[ " $* " == *" chatgpt-logout "* ]] && { echo logout >> "$d/vet-logout"; exit 0; }
+runuser) if [[ " $* " == *" chatgpt-logout "* ]]; then
+    echo logout >> "$d/vet-logout"
+    if [[ -e $d/logout-none ]]; then echo "NONE"; else echo "REVOKED The OpenAI vetter stops at once."; fi
+    exit 0
+  fi
   [[ -e $d/vet-unhealthy ]] && exit 1
   echo '{}' ;;
 esac
@@ -52,6 +56,7 @@ stop) rm -f "$d/active" ;;
 start) [ -e "$d/refuse-always" ] && exit 1
   [ -e "$d/refuse-once-$2" ] && { rm "$d/refuse-once-$2"; exit 1; }
   echo "$2" > "$d/active"
+  [ -e "$d/systemd/aqmasd.service.d/50-aqmas-vetting.conf" ] && echo "drop-in present" >> "$d/hook.log"
   if [ "$2" = serve ]; then
     rm -f "$d/vetsock.json"
     if grep -q '^\[vetting\]' "$d/etc/config.toml"; then
@@ -86,7 +91,8 @@ fi
 func newVetLab(t *testing.T) *vetLab {
 	t.Helper()
 	b := &vetLab{lab: newLab(t)}
-	b.write(0755, strings.ReplaceAll(vetSysScript, "DIR", b.dir), "sys")
+	sys := strings.NewReplacer("DIR", b.dir, "REVOKED", vet.LogoutRevoked, "NONE", vet.LogoutNone).Replace(vetSysScript)
+	b.write(0755, sys, "sys")
 	b.write(0755, strings.ReplaceAll(vetHook, "DIR", b.dir), "hook")
 	b.write(0755, strings.ReplaceAll(vetFactsScript, "DIR", b.dir), "aqmasd")
 	return b
@@ -193,8 +199,8 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	log := b.sysLog()
 	for _, want := range []string{
 		"useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin --user-group aqmas-vet\n",
-		"systemctl daemon-reload\nsystemctl enable aqmas-vet.socket aqmas-vet-operator.socket aqmas-vet.service\nsystemctl stop aqmas-vet.service\n" +
-			"systemctl restart aqmas-vet.socket aqmas-vet-operator.socket\nsystemctl start aqmas-vet.service\n",
+		"systemctl daemon-reload\nsystemctl enable aqmas-vet.socket aqmas-vet-operator.socket aqmas-vet.service\nsystemctl stop aqmas-vet.service aqmas-vet.socket aqmas-vet-operator.socket\n" +
+			"systemctl start aqmas-vet.socket aqmas-vet-operator.socket\nsystemctl start aqmas-vet.service\n",
 		"runuser -u aqmas-vet -- " + b.l.Bin + " vet health -config " + cfgPath + "\n",
 	} {
 		if !strings.Contains(log, want) {
@@ -231,7 +237,7 @@ func TestVettingSetupAndRemove(t *testing.T) {
 	if st, err = b.run(TaskVetting, p2, map[string]string{"openai_key": keyOpenAI}); err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
 	}
-	if !strings.Contains(b.sysLog(), "runuser -u aqmas-vet -- "+b.l.Bin+" vet chatgpt-logout --forget -config "+cfgPath+"\n") || st.Result["chatgpt"] == "" {
+	if !strings.Contains(b.sysLog(), "runuser -u aqmas-vet -- "+b.l.Bin+" vet chatgpt-logout --forget -config "+cfgPath+"\n") || st.Result["chatgpt"] != "signed out (revoked at OpenAI) and the sign-in deleted" {
 		t.Fatalf("switch to a key: %s %+v", b.sysLog(), st.Result)
 	}
 	if _, err := os.Stat(b.path("sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")); err == nil {
@@ -310,11 +316,32 @@ func TestVettingRemoveSignsOutAndDeletes(t *testing.T) {
 		t.Fatalf("%v %+v", err, st)
 	}
 	b.write(0600, "votes", "sysroot", "var", "lib", "aqmas-vet", "vet.db")
-	b.write(0600, `{"client_id":"c","refresh_token":"r"}`, "sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")
+	b.write(0600, `{"client_id":"c","host_id":"h"}`, "sysroot", "var", "lib", "aqmas-vet", "chatgpt.json")
+	b.write(0600, "", "logout-none") // the file was a signed-out one
+	b.write(0644, "[Service]\nSupplementaryGroups=aqmas-vet\n", "systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")
+	if err := os.MkdirAll(b.path("sysroot", "run", "aqmas-vet"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	b.clearSysLog()
+	b.write(0600, "", "hook.log")
+	// An aqmas-vet that is not a system account is not deleted: refused before anything.
+	b.write(0600, "aqmas-vet:x:1001:1001::/home/aqmas-vet:/bin/bash\n", "vet-user")
+	if st, err := b.run(TaskVettingRemove, VettingRemoveParams{}, nil); err == nil || !strings.Contains(st.Message, "not a system account") || strings.Contains(b.read("hook.log"), "start") {
+		t.Fatalf("non-system account: %v %+v", err, st)
+	}
+	b.write(0600, "aqmas-vet:x:981:981::/:/usr/sbin/nologin\n", "vet-user")
 	st, err := b.run(TaskVettingRemove, VettingRemoveParams{}, nil)
 	if err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
+	}
+	if hl := b.read("hook.log"); !strings.Contains(hl, "start serve") || strings.Contains(hl, "drop-in present") {
+		t.Fatalf("the broker restarted with the old drop-in: %s", hl)
+	}
+	if !strings.HasPrefix(st.Result["chatgpt"], "there was no live sign-in") {
+		t.Fatalf("note: %+v", st.Result)
+	}
+	if _, err := os.Stat(b.path("sysroot", "run", "aqmas-vet")); err == nil {
+		t.Fatal("/run/aqmas-vet stayed")
 	}
 	log := b.sysLog()
 	logout := "runuser -u aqmas-vet -- " + b.l.Bin + " vet chatgpt-logout --forget -config " + b.path("sysroot", "etc", "aqmas-vet", "config.toml") + "\n"
@@ -341,9 +368,21 @@ func TestVettingConvergesAndChecks(t *testing.T) {
 	b.write(0600, "aqmas-vet:x:981:981::/:/usr/sbin/nologin\n", "vet-user")
 	b.write(0600, "aqmas-vet aqmas\n", "vet-groups")
 	b.write(0600, "", "vet-flaky")
+	// The earlier RuntimeDirectory= left /run/aqmas-vet behind; here a link to elsewhere, which is
+	// removed without following it.
+	b.write(0600, "keep me", "elsewhere", "file")
+	if err := os.MkdirAll(b.path("sysroot", "run"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b.path("elsewhere"), b.path("sysroot", "run", "aqmas-vet")); err != nil {
+		t.Fatal(err)
+	}
 	st, err := b.run(TaskVetting, vetParams(), map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal})
 	if err != nil || st.State != "done" {
 		t.Fatalf("%v: %+v", err, st)
+	}
+	if _, err := os.Lstat(b.path("sysroot", "run", "aqmas-vet")); err == nil || b.read("elsewhere", "file") != "keep me" || st.Result["run_directory"] == "" {
+		t.Fatalf("run directory: %v %q %+v", err, b.read("elsewhere", "file"), st.Result)
 	}
 	if _, err := os.Stat(b.path("systemd", "aqmasd.service.d", "50-aqmas-vetting.conf")); err == nil {
 		t.Fatal("the old drop-in stayed")
@@ -359,6 +398,18 @@ func TestVettingConvergesAndChecks(t *testing.T) {
 	}
 	if _, err := os.Stat(b.path("vet-flaky")); err == nil {
 		t.Fatal("the transient record was never read")
+	}
+	// systemd's own directory (root's, here the test user's) is kept.
+	if err := os.Mkdir(b.path("sysroot", "run", "aqmas-vet"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p0 := vetParams()
+	p0.AnthropicKey, p0.LocalKey = false, false
+	if st, err = b.run(TaskVetting, p0, nil); err != nil || st.Result["run_directory"] != "" {
+		t.Fatalf("second run: %v %+v", err, st)
+	}
+	if _, err := os.Stat(b.path("sysroot", "run", "aqmas-vet")); err != nil {
+		t.Fatal("systemd's directory was removed")
 	}
 
 	// The broker cannot reach the socket: the task says so; nothing is put in another group.

@@ -21,9 +21,11 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/deploy/bastion"
@@ -294,15 +296,80 @@ func (l Layout) renderVetUnit(creds []string) ([]byte, error) {
 	return []byte(strings.Join(out, "\n") + "\n"), nil
 }
 
-// renderVetSockets are the two socket units; the broker's socket gets the broker's group.
+var groupNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+// brokerGroup is the broker account's primary group, looked up (a test layout's is "aqmas"):
+// the group PrivateUsers=yes maps to itself inside the broker's unit.
+func (l Layout) brokerGroup() (string, error) {
+	if l.test {
+		return "aqmas", nil
+	}
+	u, err := user.Lookup(l.brokerUser())
+	if err != nil {
+		return "", errors.New("the broker's account could not be found")
+	}
+	g, err := user.LookupGroupId(u.Gid)
+	if err != nil || !groupNameRE.MatchString(g.Name) {
+		return "", errors.New("the broker account's primary group could not be resolved to a plain name")
+	}
+	return g.Name, nil
+}
+
+// renderVetSockets are the two socket units; the broker's socket gets the broker's primary group.
 func (l Layout) renderVetSockets() (broker, operator []byte, err error) {
 	b := string(bastion.VetSocket)
 	if strings.Count(b, "\nSocketGroup=aqmas\n") != 1 || !strings.Contains(b, "\nListenStream="+vetSocket+"\n") ||
 		!strings.Contains(string(bastion.VetOperatorSocket), "\nListenStream="+vetOperatorSocket+"\n") {
 		return nil, nil, errors.New("the shipped vetting socket units are not the expected ones")
 	}
-	b = strings.Replace(b, "\nSocketGroup=aqmas\n", "\nSocketGroup="+l.brokerUser()+"\n", 1)
+	group, err := l.brokerGroup()
+	if err != nil {
+		return nil, nil, err
+	}
+	b = strings.Replace(b, "\nSocketGroup=aqmas\n", "\nSocketGroup="+group+"\n", 1)
 	return []byte(b), bastion.VetOperatorSocket, nil
+}
+
+func (l Layout) vetRunDir() string { return l.sysPath("run", "aqmas-vet") }
+
+// cleanVetRunDir removes /run/aqmas-vet unless it is the directory systemd made for the sockets
+// (root's, not writable by others). An earlier version's RuntimeDirectory= left one owned by
+// aqmas-vet that the socket units would otherwise reuse. The sockets and the service are stopped
+// when this runs; os.RemoveAll follows no symbolic link.
+func (r *Runner) cleanVetRunDir() error {
+	dir := r.l.vetRunDir()
+	st, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root := 0
+	if r.l.test {
+		root = os.Getuid()
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && st.IsDir() && int(sys.Uid) == root && st.Mode().Perm()&0o022 == 0 {
+		return nil
+	}
+	r.result("run_directory", "an earlier /run/aqmas-vet (not systemd's) was removed")
+	return os.RemoveAll(dir)
+}
+
+// vetSystemAccount reports whether aqmas-vet exists, and refuses one that is not a system account.
+func (r *Runner) vetSystemAccount(ctx context.Context) (bool, error) {
+	out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return false, nil
+	}
+	f := strings.Split(strings.TrimSpace(out), ":")
+	if len(f) < 7 || f[0] != vetUser {
+		return true, errors.New("the aqmas-vet account's record could not be read")
+	}
+	if uid, err := strconv.Atoi(f[2]); err != nil || uid == 0 || uid >= 1000 {
+		return true, errors.New("an account named aqmas-vet exists and is not a system account; it is not touched")
+	}
+	return true, nil
 }
 
 // installVetUnits writes the service and socket units and removes what an earlier version of
@@ -343,19 +410,15 @@ func (l Layout) groupID(name string) (int, error) {
 // account in no group but its own. A membership in the broker's group (an earlier version's
 // fallback) is removed.
 func (r *Runner) ensureVetUser(ctx context.Context) error {
-	out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser)
-	if err != nil || strings.TrimSpace(out) == "" {
+	there, err := r.vetSystemAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if !there {
 		if err := r.l.sys(ctx, "useradd", "--system", "--no-create-home", "--home-dir", "/", "--shell", "/usr/sbin/nologin", "--user-group", vetUser); err != nil {
 			return errors.New("the aqmas-vet account could not be created")
 		}
 		return nil
-	}
-	f := strings.Split(strings.TrimSpace(out), ":")
-	if len(f) < 7 || f[0] != vetUser {
-		return errors.New("the aqmas-vet account's record could not be read")
-	}
-	if uid, err := strconv.Atoi(f[2]); err != nil || uid == 0 || uid >= 1000 {
-		return errors.New("an account named aqmas-vet exists and is not a system account; remove it first")
 	}
 	groups, err := r.l.sysOut(ctx, "id", "-Gn", vetUser)
 	if err != nil {
@@ -388,17 +451,23 @@ func (r *Runner) vetAnswers(ctx context.Context) error {
 }
 
 // startVet reloads the units and (re)starts the sockets and the service: the sockets are made
-// again by systemd with their current owner and mode.
+// again by systemd with their current owner and mode. Stopping the service saves (or revokes) a
+// ChatGPT renewal it holds only in memory: the service does that on its way out.
 func (r *Runner) startVet(ctx context.Context) error {
 	for _, args := range [][]string{
 		{"daemon-reload"},
 		{"enable", vetSocketName, vetOperatorName, vetUnitName},
-		{"stop", vetUnitName},
-		{"restart", vetSocketName, vetOperatorName},
+		{"stop", vetUnitName, vetSocketName, vetOperatorName},
 	} {
 		if err := r.l.sys(ctx, "systemctl", args...); err != nil {
 			return errors.New("systemctl " + args[0] + " failed for the vetting units (journalctl says why)")
 		}
+	}
+	if err := r.cleanVetRunDir(); err != nil {
+		return errors.New("an earlier /run/aqmas-vet could not be removed: " + clean(err.Error()))
+	}
+	if err := r.l.sys(ctx, "systemctl", "start", vetSocketName, vetOperatorName); err != nil {
+		return errors.New("the vetting sockets did not start (journalctl says why)")
 	}
 	if err := r.l.sys(ctx, "systemctl", "start", vetUnitName); err != nil {
 		return errors.New("the vetting service did not start (journalctl -u aqmas-vet says why)")
@@ -451,9 +520,19 @@ func (r *Runner) signOutChatGPT(ctx context.Context) string {
 	if !exists(r.l.vetTokenFile()) {
 		return ""
 	}
-	note := "signed out (revoked at OpenAI) and the sign-in deleted"
-	if _, err := r.l.sysOut(ctx, "runuser", "-u", vetUser, "--", r.l.Bin, "vet", "chatgpt-logout", "--forget", "-config", r.l.vetConfig()); err != nil {
+	// The command goes through the running service when it answers (covering a renewal held
+	// only in memory) and says "revoked" only when everything live was.
+	out, err := r.l.sysOut(ctx, "runuser", "-u", vetUser, "--", r.l.Bin, "vet", "chatgpt-logout", "--forget", "-config", r.l.vetConfig())
+	var note string
+	switch {
+	case err != nil:
 		note = "the sign-in could not be revoked from here and was deleted: remove “aqmas vetting” under ChatGPT → Settings → Connected apps"
+	case strings.Contains(out, vet.LogoutRevoked):
+		note = "signed out (revoked at OpenAI) and the sign-in deleted"
+	case strings.Contains(out, vet.LogoutNone):
+		note = "there was no live sign-in (the file was a signed-out one); the file was deleted"
+	default:
+		note = "signed out; whether OpenAI revoked it is not known: check ChatGPT → Settings → Connected apps"
 	}
 	for _, p := range []string{r.l.vetTokenFile(), r.l.vetTokenFile() + ".lock"} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
@@ -600,22 +679,32 @@ func (r *Runner) vettingRemove(ctx context.Context, p VettingRemoveParams) (stri
 	if s := r.cfg.Vetting.Socket; s != "" && s != vetSocket {
 		return "", errors.New("the broker's [vetting] socket is " + s + ", not " + vetSocket + ": that installation was not made by this task; remove it by hand")
 	}
-	account := false
-	if out, err := r.l.sysOut(ctx, "getent", "passwd", vetUser); err == nil && strings.TrimSpace(out) != "" {
-		account = true
-	}
+	account, accountErr := r.vetSystemAccount(ctx)
 	units := []string{r.l.vetUnit(), r.l.vetSocketUnit(), r.l.vetOperatorUnit(), r.l.vetDropIn()}
-	anything := r.cfg.Vetting.Socket != "" || exists(r.l.vetDir()) || exists(r.l.vetTokenFile()) || (!p.KeepData && (account || exists(r.l.vetState())))
+	anything := r.cfg.Vetting.Socket != "" || exists(r.l.vetDir()) || exists(r.l.vetTokenFile()) || exists(r.l.vetRunDir()) ||
+		(!p.KeepData && (account || exists(r.l.vetState())))
 	for _, u := range units {
 		anything = anything || exists(u)
 	}
 	if !anything {
 		return "", errors.New("LLM vetting is not installed")
 	}
+	if account && accountErr != nil && !p.KeepData {
+		return "", accountErr // refused before anything changes
+	}
 	if err := r.writeJournal(journal{Task: TaskVettingRemove}); err != nil {
 		return "", err
 	}
 	defer r.clearJournal()
+	if exists(r.l.vetDropIn()) {
+		// The broker's drop-in of an earlier version goes before the broker restarts.
+		if err := os.Remove(r.l.vetDropIn()); err != nil {
+			return "", err
+		}
+		if err := r.l.sys(ctx, "systemctl", "daemon-reload"); err != nil {
+			return "", err
+		}
+	}
 	if r.cfg.Vetting.Socket != "" {
 		r.step("Removing [vetting] socket and restarting the broker")
 		oldRaw := slices.Clone(r.raw)
@@ -656,6 +745,10 @@ func (r *Runner) vettingRemove(ctx context.Context, p VettingRemoveParams) (stri
 		}
 	}
 	if err := r.l.sys(ctx, "systemctl", "daemon-reload"); err != nil {
+		return "", err
+	}
+	// RemoveOnStop= removes the sockets but leaves their directory.
+	if err := os.RemoveAll(r.l.vetRunDir()); err != nil {
 		return "", err
 	}
 	r.step("Deleting /etc/aqmas-vet (configuration and keys)")
