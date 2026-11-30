@@ -55,7 +55,15 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				if len(t.Users) == 1 {
 					user = t.Users[0]
 				}
-				out.Targets = append(out.Targets, api.HostTarget{Name: t.Name, Path: path, Aliases: t.Aliases, Address: t.Address, Port: t.Port, Users: t.Users, HighRisk: t.HighRisk, MaxSeconds: t.MaxTTLSeconds, Approval: approval, Use: "aqmas ssh " + user + "@" + t.Name + " --why \"...\""})
+				ht := api.HostTarget{Name: t.Name, Path: path, Aliases: t.Aliases, Address: t.Address, Port: t.Port, Users: t.Users, HighRisk: t.HighRisk, MaxSeconds: t.MaxTTLSeconds, Approval: approval, Use: "aqmas ssh " + user + "@" + t.Name + " --why \"...\""}
+				if _, ok := t.Exec(); ok {
+					ht.Exec = true
+					ht.Use += "; aqmas exec " + user + "@" + t.Name + " --why \"...\" -- COMMAND..."
+					if ht.ExecTemplates, err = s.hostExecTemplates(ctx, q, x.OrgID, x.SetID); err != nil {
+						return err
+					}
+				}
+				out.Targets = append(out.Targets, ht)
 			case "cloudflare-proxy", "cloudflare-mint":
 				if !s.cfg.Cloudflare.Enabled {
 					continue

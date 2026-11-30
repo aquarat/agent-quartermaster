@@ -507,6 +507,9 @@ func (s *Server) need(row store.BucketRow, holds ...bucketHold) bucketNeed {
 
 // matchingStanding lists active standing rules that would approve r.
 func (s *Server) matchingStanding(ctx context.Context, q *store.Q, r *store.Request) ([]*store.Standing, error) {
+	if r.Kind == api.KindExec {
+		return s.execStanding(ctx, q, r)
+	}
 	now := s.now()
 	rules, err := q.ActiveStanding(ctx, r.HostID, now)
 	if err != nil {
@@ -572,7 +575,7 @@ func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) 
 			return nil, err
 		}
 		return []bucketNeed{s.need(row)}, nil
-	case api.KindSSH, api.KindCloudflare:
+	case api.KindSSH, api.KindCloudflare, api.KindExec:
 	default:
 		return nil, errBad("unknown request kind")
 	}
@@ -616,6 +619,9 @@ func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) 
 			holds = append(holds, h)
 		}
 		return []bucketNeed{s.need(row, holds...)}, nil
+	}
+	if h, ok := s.execAutoHoldFor(ctx, q, r); ok {
+		holds = append(holds, h)
 	}
 	row, err := s.caRow(ctx, q, seal.RoleSSHCA)
 	if err != nil {
@@ -690,6 +696,9 @@ func (s *Server) holdLive(ctx context.Context, q *store.Q, h bucketHold) (bool, 
 		// closed: a policy that cannot be read drops the hold.
 		on, err := s.cfAutoOn(ctx, q, id)
 		return on && err == nil, nil
+	case "execauto":
+		// Until restart, Close all, or the organisation's templates change.
+		return s.execAutoLive(ctx, q, id), nil
 	case "request":
 		g, err := q.GrantByRequest(ctx, id)
 		if err != nil {
@@ -751,7 +760,7 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 			return nil, err
 		}
 		for _, st := range rules {
-			if row.Kind == seal.RoleSSHCA && st.Kind == api.KindSSH || row.Kind == seal.RoleCFProxy && st.Kind == api.KindCloudflare && st.Mode == api.CFModeProxy {
+			if row.Kind == seal.RoleSSHCA && (st.Kind == api.KindSSH || st.Kind == api.KindExec) || row.Kind == seal.RoleCFProxy && st.Kind == api.KindCloudflare && st.Mode == api.CFModeProxy {
 				out = append(out, standingHold(st))
 			}
 		}

@@ -100,8 +100,25 @@ var cloudflareKeys = map[string][]string{
 	ObjectGrant:    {"requesting_host", "kind", "scope", "scope_params", "mode", "ttl_seconds", "standing_hours"},
 }
 
+// KindExec is one command bound into an SSH certificate (docs/EXEC.md). Its objects carry the
+// SSH key set plus the command; it exists only at canonical v2 (scoped).
+const KindExec = "exec"
+
+var execKeys = map[string][]string{
+	ObjectRequest:  {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_helper", "template", "template_revision"},
+	ObjectStanding: {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256"},
+	ObjectGrant:    {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256"},
+}
+
 // keysFor returns the key set (besides the common keys) for an object of a kind.
 func keysFor(object, kind string) ([]string, bool) {
+	if kind == KindExec {
+		extra, ok := execKeys[object]
+		if !ok {
+			return nil, false
+		}
+		return append(slices.Clone(objectKeys[object]), extra...), true
+	}
 	if kind == KindCloudflare {
 		if k, ok := cloudflareKeys[object]; ok {
 			return k, true
@@ -177,6 +194,17 @@ type Action struct {
 	CloseBuckets bool   `json:"close_buckets"`
 	// AlertChannel: a push channel exists, so approving a root session alerts the owner.
 	AlertChannel bool `json:"alert_channel"`
+	// Kind "exec": the command (argv and env as canonical JSON arrays), the stdin bytes by
+	// size and SHA-256, the risk flags, the target's helper and a matching "tap" template.
+	Argv             string `json:"argv"`
+	Cwd              string `json:"cwd"`
+	Env              string `json:"env"`
+	StdinBytes       int    `json:"stdin_bytes"`
+	StdinSHA256      string `json:"stdin_sha256"`
+	ExecFlags        string `json:"exec_flags"`
+	ExecHelper       string `json:"exec_helper"`
+	Template         string `json:"template"`
+	TemplateRevision int    `json:"template_revision"`
 }
 
 // Signed is a parsed canonical text: the action plus the challenge metadata.
@@ -221,6 +249,9 @@ func (a Action) values() map[string]any {
 		"open_buckets":    a.OpenBuckets,
 		"close_buckets":   a.CloseBuckets,
 		"alert_channel":   a.AlertChannel,
+		// Kind "exec".
+		"argv": a.Argv, "cwd": a.Cwd, "env": a.Env, "stdin_bytes": a.StdinBytes, "stdin_sha256": a.StdinSHA256,
+		"exec_flags": a.ExecFlags, "exec_helper": a.ExecHelper, "template": a.Template, "template_revision": a.TemplateRevision,
 	}
 	bindingValues(a.ScopeBinding, m)
 	m["standing_seconds"] = a.StandingSeconds
@@ -275,6 +306,14 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	}
 	if v == 2 {
 		if err := validateV2(a, nonce); err != nil {
+			return "", err
+		}
+	}
+	if a.Kind == KindExec {
+		if v != 2 {
+			return "", errors.New("canon: exec needs organisations (v2)")
+		}
+		if err := validateExec(a); err != nil {
 			return "", err
 		}
 	}

@@ -25,7 +25,7 @@ func init() {
 }
 
 func (a Action) version() int {
-	if a.Object == Migration || a.OrgID != "" || CatalogueActions[a.Object] != nil {
+	if a.Object == Migration || a.Object == ObjectExecTemplates || a.OrgID != "" || CatalogueActions[a.Object] != nil {
 		return 2
 	}
 	return Version
@@ -43,6 +43,9 @@ func actionKeys(v int, object, kind string) ([]string, bool) {
 	if object == Migration {
 		return []string{"plan", "recovery_sha256"}, true
 	}
+	if object == ObjectExecTemplates {
+		return []string{"plan"}, kind == ""
+	}
 	if !slices.Contains([]string{ObjectRequest, ObjectGrant, ObjectStanding}, object) {
 		return nil, false
 	}
@@ -57,13 +60,13 @@ func actionKeys(v int, object, kind string) ([]string, bool) {
 			keys = append(keys, k)
 		}
 	}
-	return keys, kind == "ssh" || kind == KindCloudflare
+	return keys, kind == "ssh" || kind == KindCloudflare || kind == KindExec
 }
 
 func scopeKeys(kind string) []string {
 	keys := []string{"org_id", "org_slug", "org_title", "service_id", "service_slug", "service_title", "set_id", "set_slug", "set_title", "set_revision", "service_revision", "policy_revision", "admission_generation", "host_id", "class", "address", "profile_revision", "max_standing_hours"}
 	keys = append(keys, "soft_cap", "hard_cap", "standing_soft_cap", "standing_default", "offers_indefinite", "offers_standing", "offers_standing_indefinite")
-	if kind == "ssh" {
+	if kind == "ssh" || kind == KindExec {
 		return append(keys, "ssh_ca", "host_key", "cert_profile", "principal", "target_address", "target_port", "key_fingerprint")
 	}
 	return append(keys, "account_id", "resource_ids", "ip_condition")
@@ -85,6 +88,9 @@ func validateV2(a Action, nonce string) error {
 		}
 		return nil
 	}
+	if a.Object == ObjectExecTemplates {
+		return validateExecTemplates(a)
+	}
 	if a.Object == Migration {
 		var p organisations.Plan
 		if len(a.Plan) > organisations.MaxPlanBytes || json.Unmarshal([]byte(a.Plan), &p) != nil {
@@ -99,7 +105,7 @@ func validateV2(a Action, nonce string) error {
 	if !lowerHex(a.OrgID, 32) || !lowerHex(a.ServiceID, 32) || !lowerHex(a.SetID, 32) || a.SetRevision <= 0 || a.ServiceRevision <= 0 || a.PolicyRevision <= 0 || a.AdmissionGeneration <= 0 || a.HostID == "" || a.Address == "" || (a.Class != "agent" && a.Class != "owner-device") || a.MaxStandingHours < 0 || !lowerHex(a.ProfileRevision, 64) {
 		return errors.New("incomplete scoped binding")
 	}
-	if a.Kind == "ssh" && (a.SSHCA == "" || a.HostKey == "" || a.CertProfile == "" || a.KeyFingerprint == "" || a.Principal == "" || a.TargetAddress == "" || a.TargetPort <= 0) {
+	if (a.Kind == "ssh" || a.Kind == KindExec) && (a.SSHCA == "" || a.HostKey == "" || a.CertProfile == "" || a.KeyFingerprint == "" || a.Principal == "" || a.TargetAddress == "" || a.TargetPort <= 0) {
 		return errors.New("incomplete SSH authority")
 	}
 	if a.Kind == KindCloudflare && (!lowerHex(a.AccountID, 32) || a.Mode != "proxy") {

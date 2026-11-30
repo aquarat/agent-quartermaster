@@ -138,4 +138,8 @@ type HostTarget struct {
 	// an auto-approval the owner made earlier covers this host, target and user).
 	Approval string `json:"approval"`
 	Use      string `json:"use"`
+	// Exec: the target runs `aqmas exec` commands (it has the exec helper). ExecTemplates
+	// are the owner's command templates for this target (docs/EXEC.md §7).
+	Exec          bool               `json:"exec,omitempty"`
+	ExecTemplates []HostExecTemplate `json:"exec_templates,omitempty"`
 }

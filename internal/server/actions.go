@@ -125,6 +125,8 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 		switch r.Kind {
 		case api.KindBastion:
 			return s.bastionAction(ctx, q, r, h, in)
+		case api.KindExec:
+			return s.execAction(ctx, q, r, in, a)
 		case api.KindSSH, api.KindCloudflare:
 		default:
 			return a, errBad("unknown request kind")
@@ -234,7 +236,9 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 			return a, errConflict("already revoked")
 		}
 		a.RequestingHost, a.Kind, a.Target, a.LoginUser, a.TTLSeconds = st.HostName, st.Kind, st.TargetHost, st.LoginUser, st.MaxTTL
-		a.Scope, a.ScopeParams, a.Mode = st.Scope, st.ScopeParams, st.Mode // kind "cloudflare"; empty for ssh
+		if st.Kind != api.KindExec { // exec: the command is signed in full instead of its digest
+			a.Scope, a.ScopeParams, a.Mode = st.Scope, st.ScopeParams, st.Mode // kind "cloudflare"; empty for ssh
+		}
 	case canon.ObjectGrant:
 		if in.Action != canon.ActionRevoke || in.TTLSeconds != 0 || in.StandingHours != 0 {
 			return a, errBad("grants can only be revoked")
@@ -479,19 +483,23 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 			return s.applyBastion(ctx, q, r, a, detail, now)
 		}
 		// The stored request must still be the one that was signed.
-		if r.Kind == api.KindSSH && (r.PeerAddress != a.Address || r.Principal != a.Principal) {
+		if (r.Kind == api.KindSSH || r.Kind == api.KindExec) && (r.PeerAddress != a.Address || r.Principal != a.Principal) {
 			return errConflict("SSH request changed")
+		}
+		scopeParams := a.ScopeParams
+		if r.Kind == api.KindExec { // the digest of the command, which is signed in full
+			scopeParams = r.ScopeParams
 		}
 		if r.TargetAddress != a.TargetAddress || r.TargetPort != a.TargetPort || r.HostName != a.RequestingHost || r.Kind != a.Kind || r.TargetHost != a.Target ||
 			r.LoginUser != a.LoginUser || r.KeyFingerprint != a.KeyFingerprint ||
-			r.Scope != a.Scope || r.ScopeParams != a.ScopeParams || r.Mode != a.Mode || r.IPCondition != a.IPCondition {
+			r.Scope != a.Scope || r.ScopeParams != scopeParams || r.Mode != a.Mode || r.IPCondition != a.IPCondition {
 			return errConflict("request changed since the challenge was issued")
 		}
 		h, err := q.GetHost(ctx, r.HostID)
 		if err != nil || h.RevokedAt != nil {
 			return errConflict("the requesting host's identity was revoked")
 		}
-		if r.Kind != api.KindSSH && r.Kind != api.KindCloudflare {
+		if r.Kind != api.KindSSH && r.Kind != api.KindCloudflare && r.Kind != api.KindExec {
 			return errConflict("unknown request kind")
 		}
 		if a.Action == canon.ActionDeny {
@@ -507,6 +515,9 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 		p := s.cfg.TTL.ForHost(h.Class)
 		if r.Kind == api.KindCloudflare {
 			return s.applyCFApprove(ctx, q, r, a, detail, now, p.MaxStandingHours)
+		}
+		if r.Kind == api.KindExec {
+			return s.applyExecApprove(ctx, q, r, a, detail, now)
 		}
 		if a.TTLSeconds <= 0 || a.TTLSeconds > r.TTLRequested || a.TTLSeconds > p.MaxSeconds {
 			return errConflict("signed ttl outside policy")
@@ -617,8 +628,12 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 		if err != nil {
 			return mapNotFound(err)
 		}
+		stParams := st.ScopeParams
+		if st.Kind == api.KindExec {
+			stParams = a.ScopeParams // the command itself is bound by the signed argv fields
+		}
 		if st.HostName != a.RequestingHost || st.Kind != a.Kind || st.TargetHost != a.Target || st.LoginUser != a.LoginUser ||
-			st.Scope != a.Scope || st.ScopeParams != a.ScopeParams || st.Mode != a.Mode {
+			st.Scope != a.Scope || stParams != a.ScopeParams || st.Mode != a.Mode {
 			return errConflict("standing approval changed since the challenge was issued")
 		}
 		if err := q.RevokeStanding(ctx, a.ID, now); err != nil {

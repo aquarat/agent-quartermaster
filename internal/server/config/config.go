@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/sshtarget"
 )
 
@@ -149,6 +150,21 @@ type Target struct {
 	// where source-address is not enforced (Forgejo's built-in SSH server).
 	MaxTTLSeconds int  `toml:"max_ttl_seconds"`
 	HighRisk      bool `toml:"high_risk"` // shown as risk "high" in the UI
+	// Exec (docs/EXEC.md): the target's aqmas binary that runs exec certificates' forced
+	// command (relative to the login user's home unless absolute), and optionally the SSH CA
+	// file it trusts and its replay-cache directory. Empty: the target offers no exec. Omitted
+	// from the configuration fingerprint while unset, so existing pins stay valid.
+	ExecHelper   string `toml:"exec_helper" json:",omitempty"`
+	ExecCAFile   string `toml:"exec_ca_file" json:",omitempty"`
+	ExecStateDir string `toml:"exec_state_dir" json:",omitempty"`
+}
+
+// Exec returns how the target starts its exec helper; ok is false when it offers no exec.
+func (t Target) Exec() (execspec.Helper, bool) {
+	if t.ExecHelper == "" || t.PrincipalOverride != "" || t.ForgejoUser != "" {
+		return execspec.Helper{}, false
+	}
+	return execspec.Helper{Path: t.ExecHelper, CAFile: t.ExecCAFile, StateDir: t.ExecStateDir}, true
 }
 
 // AllowsUser reports whether login user u is configured for t.
@@ -350,6 +366,15 @@ func (c *Config) Validate() error {
 		if tg.HostKey != "" {
 			if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tg.HostKey)); err != nil {
 				return fmt.Errorf("config: target %q host_key: %v", tg.Name, err)
+			}
+		}
+		if tg.ExecHelper != "" || tg.ExecCAFile != "" || tg.ExecStateDir != "" {
+			if tg.ExecHelper == "" || !execspec.ValidConfigPath(tg.ExecHelper) || tg.ExecCAFile != "" && (!execspec.ValidConfigPath(tg.ExecCAFile) || !strings.HasPrefix(tg.ExecCAFile, "/")) ||
+				tg.ExecStateDir != "" && !execspec.ValidConfigPath(tg.ExecStateDir) {
+				return fmt.Errorf("config: target %q: exec_helper (required for exec_ca_file and exec_state_dir) and exec_state_dir are paths of [A-Za-z0-9._/+-]; exec_ca_file is absolute", tg.Name)
+			}
+			if p != "" {
+				return fmt.Errorf("config: target %q: exec needs an OpenSSH server; a target with a principal override (Forgejo) cannot have exec_helper", tg.Name)
 			}
 		}
 	}

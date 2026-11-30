@@ -58,7 +58,7 @@ func (q *Q) InsertPersonalRequest(ctx context.Context, r *Request) error {
 	}
 	kind, alias := "ssh-ca", r.TargetHost
 	switch {
-	case r.Kind == "ssh":
+	case r.Kind == "ssh", r.Kind == "exec":
 	case r.Kind == "cloudflare" && r.Mode == "proxy":
 		kind, alias = "cloudflare-proxy", "proxy"
 	case r.Kind == "cloudflare" && r.Mode == "token":
@@ -80,7 +80,7 @@ func (q *Q) InsertPersonalRequest(ctx context.Context, r *Request) error {
 func (q *Q) PersonalStatus(ctx context.Context, id string, host int64, now time.Time) (*Request, error) {
 	// The generic agent paths (status, cancel) serve SSH and Cloudflare requests only; every
 	// other kind has endpoints of its own and is "not found" here, in every mode.
-	query := `SELECT ` + reqCols + ` FROM requests WHERE id=? AND host_id=? AND kind IN ('ssh','cloudflare')`
+	query := `SELECT ` + reqCols + ` FROM requests WHERE id=? AND host_id=? AND kind IN ('ssh','cloudflare','exec')`
 	args := []any{id, host}
 	query, args = q.personalOnly(query, args, "id", host, now)
 	return scanRequest(q.q.QueryRowContext(ctx, query, args...))

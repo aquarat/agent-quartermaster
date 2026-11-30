@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"golang.org/x/crypto/ssh"
@@ -75,7 +76,7 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 		return a, errBad("standing choice exceeds current policy")
 	}
 	switch r.Kind {
-	case api.KindSSH:
+	case api.KindSSH, api.KindExec:
 		t, ok := s.cfg.Target(r.TargetHost)
 		if !ok || b.Kind != "ssh-ca" {
 			return a, errConflict("SSH authority changed")
@@ -93,6 +94,10 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 				return a, err
 			}
 			a.HostKey = ssh.FingerprintSHA256(pk)
+		}
+		if r.Kind == api.KindExec {
+			a.CertProfile = execspec.CertProfile
+			return s.bindExec(ctx, q, a, r)
 		}
 	case api.KindCloudflare:
 		if b.Kind != "cloudflare-proxy" || s.cf.cat == nil {

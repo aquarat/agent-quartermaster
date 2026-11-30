@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -35,7 +36,7 @@ func (s *Server) ordinary(ctx context.Context, q *store.Q, sess string, pk int64
 	if err != nil {
 		return empty, err
 	}
-	if r.Kind != api.KindSSH && r.Kind != api.KindCloudflare || a.Kind != r.Kind {
+	if r.Kind != api.KindSSH && r.Kind != api.KindCloudflare && r.Kind != api.KindExec || a.Kind != r.Kind {
 		return empty, errConflict("this decision requires an individual passkey tap")
 	}
 	if !ordinaryRisk(a, r, s.highRisk(r)) {
@@ -52,6 +53,10 @@ func ordinaryRisk(a canon.Action, r *store.Request, high bool) bool {
 		return !high && r.LoginUser != "root" && a.LoginUser != "root"
 	case "cloudflare":
 		return a.Mode == "proxy" && (a.Scope == "cf.read" || a.Scope == "cf.cache.purge")
+	case "exec":
+		// The high tier (root, high-risk target, interpreter, privilege) is never batched or
+		// confirmed under a window: each one is an individual tap.
+		return !high && a.LoginUser != "root" && !execspec.High(strings.Split(a.ExecFlags, ","))
 	}
 	return false
 }
