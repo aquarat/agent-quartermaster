@@ -243,6 +243,8 @@ func GuideJSON() GuideSummary {
 			"rate_limited":     "too many pending requests from this host; wait for the owner",
 			"config_review":    "the broker's configuration for this target (or Cloudflare) changed and the owner has not reviewed it yet; stop and tell the owner (Settings, Configuration changed)",
 			"forbidden":        "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
+			"scope_missing":    "a write into an organisation that has no encryption key yet (409, exit 1): the owner creates it (approval page: Security → Buckets → Create) and taps Test; then run the command again. aqmas org ls shows SCOPE",
+			"scope_untested":   "a write into an organisation whose new encryption key no passkey has opened yet (409, exit 1): the owner taps Test once (Security → Passkeys → Test); then run the command again",
 			"upgrade_required": "the set holds names this aqmas version does not deliver (its name rules predate 0.13.0); upgrade aqmas on this host",
 		},
 		MCP: map[string]any{

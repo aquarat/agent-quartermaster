@@ -38,6 +38,8 @@ type fakeProps struct {
 	// review is what the owner drops and renames when committing.
 	review envset.Review
 	ttl    time.Duration
+	// scopeErr answers every POST with 409 and this code (scope_missing, scope_untested).
+	scopeErr string
 }
 
 // proposalBase: organisation "acme" exists with the service "billing".
@@ -69,6 +71,10 @@ func (f *fakeServer) setupProposals(mux *http.ServeMux) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.prop.posts = append(f.prop.posts, in)
+		if f.prop.scopeErr != "" {
+			apiErr(w, 409, f.prop.scopeErr, "this organisation has no scope key yet: create the scope first (Security → Buckets)")
+			return
+		}
 		var b envset.Binding
 		if entries, ok := f.iface.sets[in.Path]; ok && in.Create == nil {
 			b = envset.Binding{Path: in.Path, Title: in.Path, Org: "o", Service: "s", Set: "set-" + in.Path, Revision: 1, ServiceRevision: 1, PolicyRevision: 1, Generation: 1, Enrollment: "e1", Host: host, Class: "agent", Names: envset.Names(entries), Default: 600, Soft: 3600}

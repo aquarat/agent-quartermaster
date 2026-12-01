@@ -99,7 +99,7 @@ func mcpTools() []mcpTool {
 				"title":                    prop("string", "With create: the new set's title (default: its name)."),
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpStoreEnv},
-		{Name: "aqmas_list_orgs", Description: "The organisations this host is admitted to (like `aqmas org ls`): name, title, admitted: true, whether the owner turned listing on (aqmas_list_credentials then shows its items) and whether `aqmas get` is allowed. Only when the owner lets hosts see organisation names (others_hidden false) the others follow with name and title and admitted: false; otherwise they are not listed, so a name missing here may still exist. Needs no approval.",
+		{Name: "aqmas_list_orgs", Description: "The organisations this host is admitted to (like `aqmas org ls`): name, title, admitted: true, whether the owner turned listing on (aqmas_list_credentials then shows its items) whether `aqmas get` is allowed, and scope: whether values can be stored in it (ready; untested or none: the owner must create or test its key first). Only when the owner lets hosts see organisation names (others_hidden false) the others follow with name and title and admitted: false; otherwise they are not listed, so a name missing here may still exist. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpListOrgs},
 		{Name: "aqmas_request_org", Description: "Ask the owner to admit this host to an organisation (like `aqmas org request ORG --why ...`). The answer is the same whether or not the organisation exists; the owner's card says which, and the owner admits this host, or denies. Returns the status, the Ref and the organisation." + blocks,
 			InputSchema: schema([]string{"org", "why"}, map[string]any{
@@ -814,7 +814,8 @@ func mcpOrgRequest(create bool) func(context.Context, *Env, json.RawMessage) (st
 		if err != nil {
 			return "", err
 		}
-		return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "org": r.Slug, "admitted": r.Status == api.OrgRequestApproved,
+		scope := e.OrgScope(ctx, r.Slug)
+		return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "org": r.Slug, "admitted": r.Status == api.OrgRequestApproved, "scope": scope,
 			"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
 	}
 }

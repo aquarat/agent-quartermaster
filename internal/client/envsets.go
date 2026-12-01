@@ -174,7 +174,7 @@ func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD 
 	var draft envset.Draft
 	err = c.do(ctx, "POST", "/v2/env/upload", envset.Upload{Ticket: strings.TrimSpace(string(ticket)), Edit: edit, Commitment: digest}, &draft)
 	if err != nil {
-		return olderBroker(err, edit)
+		return olderBroker(scopeError(err, path), edit)
 	}
 	if !reflect.DeepEqual(b, draft.Binding) || digest != draft.Commitment || draft.Operation != op || draft.Changes != changes {
 		return errors.New("draft differs from submitted edit")
@@ -355,6 +355,7 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		if o.Create {
 			err = notFoundHint(err, o.Path)
 		}
+		err = scopeError(err, o.Path)
 		return none, olderBroker(err, edit)
 	}
 	// From here the broker holds a proposal the owner can commit: every way out

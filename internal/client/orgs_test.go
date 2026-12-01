@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -313,5 +314,63 @@ func TestSetCreateNotFoundHint(t *testing.T) {
 	_, err := e.SetPropose(context.Background(), SetOptions{Op: "import", Path: "nope/web/dev", From: file, Why: "x", Create: true})
 	if err == nil || !strings.Contains(err.Error(), "aqmas org ls") || !strings.Contains(err.Error(), "aqmas org request nope") || !strings.Contains(err.Error(), "aqmas org create nope") {
 		t.Fatalf("hint: %v", err)
+	}
+}
+
+// The SCOPE column, the success message after an admission and the refusal of a write into
+// an organisation whose key is missing or untested all say what the owner has to do.
+func TestOrgScopeVisibility(t *testing.T) {
+	f, e := orgEnv(t)
+	on := true
+	f.orgs.admitted = []api.HostOrg{{Slug: "acme", Title: "Acme", Admitted: true, Discovery: &on, DenyGet: &on, Scope: "ready"},
+		{Slug: "beta", Title: "Beta", Admitted: true, Discovery: &on, DenyGet: &on, Scope: "untested"},
+		{Slug: "gamma", Title: "Gamma", Admitted: true, Discovery: &on, DenyGet: &on, Scope: "none"}}
+	if err := e.OrgLs(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	out := e.stdout.String()
+	for _, want := range []string{"SCOPE", "ready", "untested (owner: Security → Passkeys → Test)", "no key (owner: Security → Buckets → Create)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("org ls lacks %q:\n%s", want, out)
+		}
+	}
+	e.stdout.Reset()
+	if err := e.OrgLs(context.Background(), true); err != nil || !strings.Contains(e.stdout.String(), `"scope": "untested"`) {
+		t.Fatalf("json: %v %s", err, e.stdout)
+	}
+	// After an admission: whether it can store values, from GET /v2/orgs.
+	for slug, want := range map[string]string{"acme": "acme can store values now", "beta": "Security → Passkeys → Test", "gamma": "Security → Buckets → Create"} {
+		e.stderr.Reset()
+		if _, err := e.OrgAsk(context.Background(), OrgOptions{Org: slug, Why: "x"}); err != nil || !strings.Contains(e.stderr.String(), want) {
+			t.Errorf("%s: %v %s", slug, err, e.stderr)
+		}
+	}
+	// The MCP tools say it too.
+	s := startMCP(t, e.Env)
+	s.request("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "0"}})
+	if text, isErr := s.tool("aqmas_list_orgs", map[string]any{}); isErr || !strings.Contains(text, `"scope": "none"`) {
+		t.Fatalf("list: %s", text)
+	}
+	if text, isErr := s.tool("aqmas_request_org", map[string]any{"org": "beta", "why": "x"}); isErr || !strings.Contains(text, `"scope": "untested"`) {
+		t.Fatalf("request: %s", text)
+	}
+}
+
+func TestSetScopeErrors(t *testing.T) {
+	for code, want := range map[string]string{api.ErrScopeMissing: "has no encryption key yet", api.ErrScopeUntested: "has not been tested yet"} {
+		f, e := proposalEnv(t)
+		f.prop.scopeErr = code
+		file := writeEnvFile(t, "APP_TOKEN=x\n")
+		_, err := e.SetPropose(context.Background(), SetOptions{Op: "import", Path: "acme/web/dev", From: file, Why: "x", Create: true})
+		var se *ScopeError
+		if !errors.As(err, &se) || se.Org != "acme" || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run this command again") || ExitCode(err) != ExitError {
+			t.Fatalf("%s: %v", code, err)
+		}
+		// aqmas_store_env: the same words, exit code 1.
+		s := startMCP(t, e.Env)
+		s.request("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "0"}})
+		if text, isErr := s.tool("aqmas_store_env", map[string]any{"path": "acme/web/dev", "file": file, "why": "x", "create": true}); !isErr || !strings.Contains(text, want) || !strings.Contains(text, "exit code: 1") {
+			t.Fatalf("%s mcp: %s", code, text)
+		}
 	}
 }

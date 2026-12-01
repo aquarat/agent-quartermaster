@@ -98,7 +98,7 @@ func (e *Env) OrgLs(ctx context.Context, asJSON bool) error {
 		fmt.Fprintln(e.Stdout, "this host is not admitted to any organisation, so it can ask for nothing yet")
 	} else {
 		tw := tabwriter.NewWriter(e.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ORGANISATION\tTITLE\tLISTING\tGET")
+		fmt.Fprintln(tw, "ORGANISATION\tTITLE\tLISTING\tGET\tSCOPE")
 		for _, x := range in {
 			listing, get := "off (aqmas ls shows nothing of it)", "allowed"
 			if x.Discovery != nil && *x.Discovery {
@@ -107,7 +107,7 @@ func (e *Env) OrgLs(ctx context.Context, asJSON bool) error {
 			if x.DenyGet != nil && *x.DenyGet {
 				get = "off (use aqmas run)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sanitize(x.Slug), sanitize(x.Title), listing, get)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", sanitize(x.Slug), sanitize(x.Title), listing, get, scopeColumn(x.Scope))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -205,8 +205,15 @@ func (e *Env) OrgAsk(ctx context.Context, o OrgOptions) (api.OrgRequest, error) 
 	switch r.Status {
 	case api.OrgRequestApproved:
 		e.logf("admitted: this host may now ask for credentials of %s. `aqmas org ls` lists it; `aqmas ls` lists its items if the owner turned listing on for it", o.Org)
-		if r.OrgCreated {
-			e.logf("the owner created %s for this request: it has no encryption key until the owner creates one, so nothing can be stored in it yet (aqmas set import --create says so until then)", o.Org)
+		switch st := e.OrgScope(ctx, o.Org); st {
+		case "ready":
+			e.logf("%s can store values now (aqmas set import ... --create)", o.Org)
+		case "none", "untested":
+			e.logf("%s cannot store values yet: %s Until then aqmas set import --create into it is refused (scope_missing or scope_untested).", o.Org, ScopeWords(o.Org, st))
+		default:
+			if r.OrgCreated {
+				e.logf("the owner created %s for this request: it may have no encryption key yet; aqmas org ls says whether it can store values", o.Org)
+			}
 		}
 		return r, nil
 	case api.OrgRequestDenied:
@@ -239,4 +246,70 @@ func notFoundHint(err error, path string) error {
 	}
 	org, _, _ := strings.Cut(path, "/")
 	return fmt.Errorf("%w (the organisation %s may not exist, or this host may not be admitted to it: aqmas org ls lists the organisations this host is admitted to; aqmas org request %s --why \"...\" asks to be admitted, aqmas org create %s --why \"...\" proposes a new one)", err, org, org, org)
+}
+
+// scopeColumn is the SCOPE column of aqmas org ls: whether values can be stored in the
+// organisation (its encryption key exists and a passkey has opened it).
+func scopeColumn(s string) string {
+	switch s {
+	case "ready":
+		return "ready"
+	case "untested":
+		return "untested (owner: Security → Passkeys → Test)"
+	case "none":
+		return "no key (owner: Security → Buckets → Create)"
+	}
+	return "-"
+}
+
+// ScopeWords says, in the owner's words, why nothing can be stored in an organisation yet
+// and what the owner does about it.
+func ScopeWords(org, state string) string {
+	if state == "untested" {
+		return fmt.Sprintf("the encryption key of %s has not been tested yet, so nothing can be stored in it. The owner taps Test once on the approval page: Security → Passkeys → Test (or Test its key… on the organisation's card under Approvals).", org)
+	}
+	return fmt.Sprintf("the organisation %s has no encryption key yet, so nothing can be stored in it. The owner creates it on the approval page: Security → Buckets → Create (or Create its key… on the organisation's card under Approvals), then taps Test.", org)
+}
+
+// OrgScope is the scope state of an organisation this host is admitted to ("" when unknown:
+// not admitted, an older bastion, or a store that is not sealed).
+func (e *Env) OrgScope(ctx context.Context, org string) string {
+	o, err := e.Orgs(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, x := range o.Orgs {
+		if x.Slug == org && x.Admitted {
+			return x.Scope
+		}
+	}
+	return ""
+}
+
+// ScopeError is a write refused because the organisation's encryption key is missing
+// (scope_missing) or untested (scope_untested): the owner has to act, then the command is
+// run again. Exit code 1, as for any other refusal of a write.
+type ScopeError struct {
+	Org, State string
+	Err        error
+}
+
+func (e *ScopeError) Error() string {
+	return ScopeWords(e.Org, e.State) + " Then run this command again."
+}
+func (e *ScopeError) Unwrap() error { return e.Err }
+
+// scopeError turns the broker's scope_missing / scope_untested for a write to path into a
+// ScopeError naming the organisation.
+func scopeError(err error, path string) error {
+	var ae *APIError
+	if !errors.As(err, &ae) || (ae.Code != api.ErrScopeMissing && ae.Code != api.ErrScopeUntested) {
+		return err
+	}
+	org, _, _ := strings.Cut(path, "/")
+	st := "none"
+	if ae.Code == api.ErrScopeUntested {
+		st = "untested"
+	}
+	return &ScopeError{Org: org, State: st, Err: err}
 }
