@@ -4,6 +4,7 @@ import { createProposal, denyProposal, settingsProposal, situation, type OrgRequ
 import type { Api } from "../../web/src/api";
 import type { Authenticator } from "../../web/src/webauthn";
 import { completeAction, prepareAction, type ActionChoice, type ActionTarget } from "../../web/src/flows";
+import { startCapability } from "../../web/src/capabilities";
 
 const node = (n: { id: string; slug: string; title: string; revision: number }) => ({
   id: n.id,
@@ -84,12 +85,33 @@ export async function exerciseCatalogue(api: Api, auth: Authenticator, mode: str
     } else if (what === "create") {
       if (s.kind !== "create" && s.kind !== "join-missing") throw Error("the card offers no creation: " + s.kind);
       p = createProposal(now, r, { id: crypto.randomUUID().replaceAll("-", ""), title: r.title || r.slug }, { ...NEW_ORG_POLICY });
+    } else if (what === "create-keyed") {
+      // On a sealed store: the scope key is staged for the signed-in passkey and created in
+      // the same tap (orgscope.go); the Test is its own step (org-test:SLUG).
+      if (s.kind !== "create" && s.kind !== "join-missing") throw Error("the card offers no creation: " + s.kind);
+      const me = (await api.state()).passkeys!.find((k) => k.current)!;
+      const orgId = crypto.randomUUID().replaceAll("-", "");
+      const key = await api.orgScopeKey!(r.id, { credential_id: me.raw_id!, organisation_id: orgId });
+      p = createProposal(now, r, { id: orgId, title: r.title || r.slug }, { ...NEW_ORG_POLICY }, key);
     } else if (what === "deny") p = denyProposal(now, r);
     else throw Error("unknown decision " + what);
     const prepared = await prepareAction(api, p.target, p.choice);
     if (prepared.canonicalText.includes(r.reason)) throw Error("the host's reason is in the signed text");
     if (what === "create" && !prepared.description.warnings.join(" ").includes("no encryption key")) throw Error("the confirmation does not say the organisation has no key");
     await completeAction(api, auth, prepared);
+    return;
+  }
+  if (mode.startsWith("org-test:")) {
+    // org-test:SLUG: the one tap that tests an organisation's new key (the card's Test its key…).
+    const o = await org(mode.slice(9));
+    const v = await api.sealStatus!();
+    const me = (await api.state()).passkeys!.find((k) => k.current)!;
+    const rp = new URL(process.env["AQMAS_ORIGIN"]!).hostname;
+    let step: { tap(a: Authenticator): Promise<unknown> } | void = await startCapability(api, v, { action: "test", capability: "unlock", nickname: me.nickname, credential_id: me.raw_id!, scopes: [o.id] }, rp);
+    for (let n = 0; step; n++) {
+      if (n > 2) throw Error("the test does not converge");
+      step = (await step.tap(auth)) as typeof step;
+    }
     return;
   }
   if (mode.startsWith("org-names:")) {

@@ -504,6 +504,8 @@ source "$ROOT/test/interop/proposals.sh"
 source "$ROOT/test/interop/exec.sh"
 source "$ROOT/test/interop/github.sh"
 source "$ROOT/test/interop/envsets.sh"
+source "$ROOT/test/interop/orgscope.sh"
+orgscope_scenario
 env_scenario
 vet_check
 echo "interop: ALL OK"
