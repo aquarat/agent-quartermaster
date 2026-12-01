@@ -80,6 +80,7 @@ import { SearchBox } from './search';
 import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
+import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, type OrgRequest } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
@@ -200,6 +201,7 @@ export class App {
     signing: (this.vaultState?.requests ?? []).filter((r) => r.status === "pending"),
     releases: (this.envState?.releases ?? []).filter((r) => r.status === "pending"),
     proposals: this.envState?.proposals ?? [],
+    orgRequests: this.orgRequests,
     github: (this.vaultState?.github ?? []).filter((r) => r.status === "pending"),
     canAdd: !!this.vaultState,
     toEnable: readiness(this.seal)?.fixable.length ?? 0,
@@ -220,6 +222,10 @@ export class App {
   /** Hosts → aqmas on each host: loads and redraws by itself while Hosts is open. */
   private fleetPanel?: FleetPanel;
   private catalogue?: Catalogue|null;
+  /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
+  private orgRequests: OrgRequest[] = [];
+  /** Organisations made by "Create and admit" on this page whose key step is still offered. */
+  private newOrgs: { id: string; title: string; host: string }[] = [];
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
   private configView?: ConfigView | null;
   /** Settings: every organisation's command templates (null = this broker has none). */
@@ -323,12 +329,14 @@ export class App {
       this.browser.local=await this.browser.keys.current();
       this.envState=serving(this.seal)?await this.api.envState!():undefined;
       this.vaultState=serving(this.seal)&&s.catalogue_enabled&&this.api.vaultState?await this.api.vaultState().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
+      // Organisation requests (404: a broker without them, or before the switch to organisations).
+      this.orgRequests=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().then((x)=>x.requests??[],(e)=>{if(e instanceof ApiError&&e.status===404)return [];throw e;}):[];
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='hosts') this.hosts=await this.api.hosts();
       if(requested==='settings') this.configView=s.catalogue_enabled&&this.api.configReview?await this.api.configReview().catch(()=>null):null;
       if(requested==='settings') this.setupView=this.api.setupGet?await this.api.setupGet<SetupView>('').catch(()=>null):null;
-      if(requested==='vault'||requested==='hosts'||requested==='settings')this.catalogue=s.catalogue_enabled?await this.api.catalogue?.():null;
+      if(requested==='vault'||requested==='hosts'||requested==='settings'||requested==='approvals'&&(this.orgRequests.length>0||this.newOrgs.length>0))this.catalogue=s.catalogue_enabled?await this.api.catalogue?.():null;
       if(requested==='settings')this.execTemplates=s.catalogue_enabled&&this.api.execTemplates?await this.api.execTemplates().catch(()=>null):null;
       if(requested==='help') this.help=await this.api.help();
       if(requested!==route().page) return;
@@ -352,6 +360,11 @@ export class App {
       // A page torn down mid-refresh (tests restore the globals) has no location left.
       if (typeof location !== "undefined" && requested !== route().page) void this.refresh();
     }
+  }
+
+  /** Whether this broker seals its store (organisations then have encryption keys). */
+  sealed(): boolean {
+    return !!this.seal;
   }
 
   /** True once organisations are in use: a host then needs an admission to ask for anything. */
@@ -707,7 +720,7 @@ export class App {
         main = h(
           "main",
           { class: "sections" },
-          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
+          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("orgreq", "Organisations hosts ask for"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
           h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
         );
         break;
@@ -786,7 +799,14 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length;
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + this.orgRequests.length;
+  }
+
+  /** "Create and admit" went through: offer the new organisation's key step on this page (a
+   * sealed store only: elsewhere there are no keys). */
+  orgCreated(o: { id: string; title: string; host: string }): void {
+    if (this.seal && !this.newOrgs.some((x) => x.id === o.id)) this.newOrgs.push(o);
+    this.changed();
   }
 
   /** One line for the tray and the Vault's empty pane when some passkey opens too little. */
@@ -972,6 +992,32 @@ export class App {
       // in `pending`, so no approval window or batch can select one.
       const e = this.envState, n = (e?.releases.length ?? 0) + (e?.drafts.length ?? 0) + (e?.standing?.length ?? 0) + (e?.proposals?.length ?? 0);
       this.section("env", [e, this.seal?.mode], () => (e && this.seal ? [envPanel(this.api, this.auth, this.seal, e, null, () => this.changed())] : []), n === 0, touching || !!this.root.querySelector("#sec-env [role=status] button"), n);
+    }
+    {
+      // Organisation requests: drawn from the catalogue as it is now; never in `pending`, so no
+      // approval window or batch can select one. Then the key step of what was just created.
+      const reqs = this.orgRequests, cat = this.catalogue;
+      // A key step goes once the key exists (as the Vault wizard's own step does); one waiting for
+      // its tap, or a form being typed in, is left alone.
+      this.newOrgs = this.newOrgs.filter((o) => !this.seal?.scopes?.some((x) => x.scope === o.id && x.has_key));
+      const keys = this.newOrgs.filter((o) => this.seal?.scopes?.some((x) => x.scope === o.id));
+      const busy = !!this.root.querySelector("#sec-orgreq button.confirm, #sec-orgreq .vault-confirm, #sec-orgreq input:focus");
+      const later = (id: string) => {
+        this.newOrgs = this.newOrgs.filter((x) => x.id !== id);
+        this.rendered.delete("orgreq");
+        this.renderSections();
+      };
+      this.section(
+        "orgreq",
+        [reqs, cat, keys],
+        () => [
+          ...keys.map((o) => orgKeyStep(o, this.vaultHost().createScope, () => later(o.id))),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c)) : orgRequestPlaceholder(r))),
+        ],
+        reqs.length + keys.length === 0,
+        touching || busy,
+        reqs.length,
+      );
     }
     this.section("enroll", enrolls, () => enrolls.map((p) => this.enrollCard(p)), enrolls.length === 0, touching);
     this.section(
@@ -2352,7 +2398,7 @@ class Sheet {
       this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Check this:"), " ", `aqmas accepted your passkey but reports the ${c.object} as "${vt(odd.status)}", not "${odd.want}".`), h("p", null, headline)], "warn");
       return;
     }
-    const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced" };
+    const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced", create: "Created" };
     const lines: Child[] = [];
     if (c.object === "grant" && c.kind === "cloudflare")
       lines.push(
@@ -2382,6 +2428,13 @@ class Sheet {
     else if (c.object === "request" && c.action === "approve" && c.kind === "exec")
       lines.push(h("span", null, "The certificate goes to ", h("bdi", null, vt(c.requesting_host ?? "the host")), " once, on its next poll. It is valid for one minute, and the target's aqmas runs the command once."));
     else if (c.object === "exec_templates") lines.push("The new templates apply to the next matching command.");
+    else if (c.object === "org_request" && c.action === "create") {
+      const plan = JSON.parse(String(c.plan)) as { organisation: { id: string; title: string }; host: { name: string } };
+      lines.push(h("span", null, h("bdi", null, vt(plan.host.name)), " is admitted to ", h("bdi", null, vt(plan.organisation.title)), ": it can now ask for that organisation's credentials once there are any."));
+      if (this.app.sealed()) lines.push("It has no encryption key yet, so nothing can be stored in it: Create its key… is on the Approvals page, or later under Security → Buckets.");
+      this.app.orgCreated({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
+    }
+    else if (c.object === "org_request") lines.push("The host is told it was denied; nothing was created.");
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {
@@ -2408,7 +2461,7 @@ class Sheet {
         ),
       );
     }
-    const positive = c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace";
+    const positive = c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace" || c.action === "create";
     // A result that carries a warning (buckets left open, an alert not delivered, a host that
     // joined but is not admitted) stays until dismissed instead of going by itself.
     const tone = lines.some((l) => l instanceof HTMLElement && (l.matches(".warn, .breakglass") || !!l.querySelector(".warn, .breakglass"))) ? "warn" : "ok";

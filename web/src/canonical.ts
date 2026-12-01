@@ -23,6 +23,7 @@ import {
 import { duration, hours, isPlainName, kindLabel } from "./format";
 import { CERT_PROFILE, CERT_SECONDS, FLAG_HIGH_RISK, MAX_STDIN, flagSentence, decodeList, encodeList, execFlags, isHigh, sortEnv, specProblem, splitFlags, validHelper } from "./execspec";
 import { parseTemplatesPlan, templatePlanRows } from "./execplan";
+import { describeOrgRequest, parseOrgRequestPlan } from "./orgplan";
 
 export interface Canonical {
   principal?: string; replaces_id?: string;
@@ -117,6 +118,10 @@ for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KE
 // Command templates (docs/EXEC.md §7): one organisation's whole list, replaced as one v2 plan.
 ALLOWED_KEYS["exec_templates"] = [...COMMON_KEYS, "plan"];
 ALLOWED_ACTIONS["exec_templates"] = ["replace"];
+// Organisation requests (docs/API.md "Organisation requests"): create the organisation and admit
+// the host, or deny; one v2 plan each. Admitting to an existing organisation is org_host:admit.
+ALLOWED_KEYS["org_request"] = [...COMMON_KEYS, "plan"];
+ALLOWED_ACTIONS["org_request"] = ["create", "deny"];
 // Kind "exec" (docs/EXEC.md §5): the SSH key set plus the command, at canonical v2 only.
 const EXEC_KEYS: Record<string, string[]> = {
   request: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_helper", "template", "template_revision"],
@@ -228,6 +233,14 @@ export function parseCanonical(text: string): Canonical {
   let allowed = cf ? CF_KEYS[c.object]! : bastion && c.object === "request" ? BASTION_KEYS : ALLOWED_KEYS[c.object]!;
   if(c.object==='migration'){if(typeof c.recovery_sha256!=='string' || !/^[0-9a-f]{64}$/.test(c.recovery_sha256) || typeof c.plan!=='string')throw new CanonicalError('invalid migration');planRows(c.plan,c.id);}
   else if(Object.hasOwn(catalogueVerbs,c.object)){if(c.v!==2||typeof c.plan!=='string')throw new CanonicalError('invalid catalogue change');catalogueRows(c.plan,c.object);}
+  else if (c.object === "org_request") {
+    if (c.v !== 2 || typeof c.plan !== "string") throw new CanonicalError("invalid organisation request decision");
+    try {
+      parseOrgRequestPlan(c.plan, c.action, c.id);
+    } catch (e) {
+      throw new CanonicalError((e as Error).message);
+    }
+  }
   else if (c.object === "exec_templates") {
     if (c.v !== 2 || typeof c.plan !== "string") throw new CanonicalError("invalid template change");
     try {
@@ -569,7 +582,7 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
   cmp("id", c.id, e.id);
   if(e.scoped_facts)cmp('standing_seconds',c.standing_seconds,e.standing_seconds??0);
   if(c.object==='migration'){cmp('plan',c.plan,e.plan??'');cmp('recovery_sha256',c.recovery_sha256,e.recovery_sha256??'');}
-  else if(Object.hasOwn(catalogueVerbs,c.object)||c.object==='exec_templates'||e.object==='exec_templates')cmp('plan',c.plan,e.plan??'');
+  else if(Object.hasOwn(catalogueVerbs,c.object)||c.object==='exec_templates'||e.object==='exec_templates'||c.object==='org_request'||e.object==='org_request')cmp('plan',c.plan,e.plan??'');
   else if(e.scoped_facts || c.v===2){cmp('v',c.v,2);cmp('indefinite',c.indefinite,e.indefinite??false);cmp('standing_indefinite',c.standing_indefinite,e.standing_indefinite??false);for(const k of bindingKeys(c.kind)){if(!e.scoped_facts || !Object.hasOwn(e.scoped_facts,k))out.push(`card lacks ${k}`);else cmp(k,c[k],e.scoped_facts[k]);}}
   if (e.object==='update') for (const k of UPDATE_KEYS) cmp(k,c[k],e[k]??'');
   if (e.object === "setup" || c.object === "setup") {
@@ -833,6 +846,10 @@ function policySwitchNotes(p: { old_policy?: Record<string, unknown>; new_policy
 export function describe(c: Canonical): Description {
   if(Object.hasOwn(catalogueVerbs,c.object)){const p=JSON.parse(String(c.plan));const headline=`${p.organisation.title}: ${c.action} ${c.object.replace('_',' ')}.`;return {headline,headlineParts:[{value:p.organisation.title},`: ${c.action} ${c.object.replace('_',' ')}.`],warnings:[...(c.object==='org_policy'||c.action==='remove'?['Affected pending work expires; broker grants and standing approvals end. Issued SSH certificates can still work until expiry, and sessions can continue.']:[]),...(c.object==='org_policy'?policySwitchNotes(p):[])],fields:catalogueRows(String(c.plan),c.object)};}
   if (c.object === "exec_templates") return describeExecTemplates(c);
+  if (c.object === "org_request") {
+    const d = describeOrgRequest(String(c.plan), c.action, c.id);
+    return { headline: d.headline, headlineParts: [d.headline], warnings: d.warnings, fields: d.rows };
+  }
   if(c.object==='migration'){const headline='personal: activate organisation admissions and retire previous authority.';return {headline,headlineParts:[headline],warnings:['Pending requests expire; standing approvals and broker grants end. Issued SSH certificates and unverified children can still work until their original expiry.'],fields:[['Recovery SHA-256',String(c.recovery_sha256)],...planRows(String(c.plan),c.id)]};}
   if(c.v===2){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');d.headline=`${path}: ${d.headline}`;d.headlineParts=[{value:path},': ',...d.headlineParts];if(c.indefinite||c.standing_indefinite)d.warnings.push(`INDEFINITE ${c.indefinite?'grant':'standing approval'} — active until revoked.`);if(Number(c.standing_seconds)>0)d.warnings.push(c.kind==='exec'?`Don't ask again for exactly this command, from this host and address, for ${duration(Number(c.standing_seconds))}.`:`Also auto-approve matching requests for ${duration(Number(c.standing_seconds))}.`);if(c.beyond_soft_cap||c.standing_beyond_soft_cap)d.warnings.push('Beyond soft cap: check the duration before approving.');d.fields=fieldList(c);return d;}
   if (c.kind === "cloudflare" && CF_KEYS[c.object]) return describeCloudflare(c);

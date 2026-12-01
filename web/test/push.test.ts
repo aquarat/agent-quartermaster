@@ -125,7 +125,7 @@ describe("notifications", () => {
     expect(clickUrl(fallbackNote().data)).toBe("/");
   });
   test("every kind the broker sends has words; an unknown one is shown as sent", () => {
-    for (const k of ["ssh", "cloudflare", "bastion-inspect", "bastion-root", "setup", "enrollment", "env-release", "env-proposal", "sign", "ssh-key", "ssh-handout", "exec", "github", "ssh-unbound"]) expect(kindWords(k)).not.toBe(k);
+    for (const k of ["ssh", "cloudflare", "bastion-inspect", "bastion-root", "setup", "enrollment", "env-release", "env-proposal", "sign", "ssh-key", "ssh-handout", "exec", "github", "ssh-unbound", "org-request"]) expect(kindWords(k)).not.toBe(k);
     expect(kindWords("new-kind")).toBe("new-kind");
     expect(kindWords("constructor")).toBe("constructor");
   });

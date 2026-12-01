@@ -100,7 +100,7 @@ describe("navigation", () => {
   });
 
   test("each page holds its own sections and nothing else", async () => {
-    expect(sections()).toEqual(["signing", "github", "env", "pending", "enroll", "grants", "standing"]);
+    expect(sections()).toEqual(["signing", "github", "env", "orgreq", "pending", "enroll", "grants", "standing"]);
     const pages: [string, string, string[]][] = [
       ["#/vault", "Vault", ["vault"]],
       ["#/hosts", "Hosts", ["fleet", "hosts"]],
@@ -111,7 +111,7 @@ describe("navigation", () => {
       ["#/admin", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
       ["#/vetting", "Settings", []], // and so is Shadow votes
-      ["#/", "Approvals", ["signing", "github", "env", "pending", "enroll", "grants", "standing"]],
+      ["#/", "Approvals", ["signing", "github", "env", "orgreq", "pending", "enroll", "grants", "standing"]],
     ];
     for (const [hash, tab, want] of pages) {
       go(hash);
@@ -128,7 +128,7 @@ describe("navigation", () => {
     await until(() => current()[0] === "Hosts");
     expect((doc.activeElement as HTMLElement).dataset["tab"]).toBe("hosts");
     go("#/");
-    await until(() => current()[0] === "Approvals" && sections().length === 7);
+    await until(() => current()[0] === "Approvals" && sections().length === 8);
   });
 
   test("Vault: the address selects the item; no value without its own tap", async () => {

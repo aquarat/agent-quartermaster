@@ -23,6 +23,15 @@ defs.adminService={...node,provider:'s',sets:'[adminSet]'};defs.adminSet={...nod
 defs.rule={set_id:'s',scope:'s',auto:'b',standing:'b',relax_proxy_duration:'b'};
 defs.auto={set_id:'s',scope:'s',mode:'s',restrictions:'s',max_seconds:'n'};
 const changeShapes:Record<string,Shape>={organisation:{owner_id:'s',organisation:node,new_policy:pol,result_revision:'n'},service:{owner_id:'s',organisation:node,service:node,kind:'s',result_revision:'n'},credential_set:{owner_id:'s',organisation:node,service:node,set:node,kind:'s',result_revision:'n'},org_policy:{owner_id:'s',organisation:node,old_policy:pol,new_policy:pol,old_rules:'[rule]',new_rules:'[rule]',result_revision:'n'},org_host:{owner_id:'s',organisation:node,host:{row_id:'n',enrollment:'s',name:'s',fingerprint:'s',class:'s',active:'b',generation:'n'},result_revision:'n',auto_access:'[auto]'}};
+// Organisation requests (docs/API.md "Organisation requests"): the record the owner signs, and
+// the plan of each action, in the declaration order of api.OrgRequestRecord and its plans.
+const orgRequestRecord={id:'s',ref:'s',host:'s',address:'s',slug:'s',title:'s',create:'b'};
+const orgRequestShapes:Record<string,Shape>={
+ create:{owner_id:'s',request:orgRequestRecord,organisation:node,new_policy:pol,result_revision:'n',host:{row_id:'n',enrollment:'s',name:'s',fingerprint:'s',class:'s',active:'b',generation:'n'},admission_generation:'n',auto_access:'[auto]'},
+ deny:{owner_id:'s',request:orgRequestRecord},
+};
+/** The rows of an org_request plan; throws unless it has exactly the action's fields, in order, encoded as Go encodes them. */
+export function orgRequestRows(text:string,action:string){if(!Object.hasOwn(orgRequestShapes,action))throw Error('unknown organisation request action');return typedRows(text,orgRequestShapes[action]!);}
 export function catalogueRows(text:string,object:string){if(!Object.hasOwn(changeShapes,object))throw Error('unknown catalogue object');return typedRows(text,object==='org_host'?{...(changeShapes.org_host as Record<string,Shape>),admitted_services:'[adminService]'}:changeShapes[object]!);}
 function typedRows(text:string,shape:Shape):Array<[string,string]>{const p=JSON.parse(text);
  const rows:Array<[string,string]>=[];function walk(v:unknown,shape:Shape,path:string){const bad=()=>{throw Error(`unrecognised migration field at ${path}`)};

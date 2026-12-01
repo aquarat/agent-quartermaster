@@ -1,0 +1,212 @@
+// Organisation requests (docs/API.md "Organisation requests"): the shared Go/TS canonical
+// vectors, the plans the card builds (byte for byte what aqmasd re-derives), and the card in
+// happy-dom: the words for each situation, the policy form's defaults, that the host's reason
+// is only ever text, and the key step offered after "Create and admit".
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { describe as describeAction, mismatches, parseCanonical } from "../src/canonical";
+import { NEW_ORG_POLICY, type Catalogue, type CatHost, type Org } from "../src/catalogue";
+import type { ActionChoice, ActionTarget } from "../src/flows";
+import { createProposal, denyProposal, orgKeyStep, orgRequestCard, requestRecord, situation, type OrgRequest } from "../src/orgRequests";
+import { parseOrgRequestPlan } from "../src/orgplan";
+import vectors from "./fixtures/org-request-vectors.json";
+
+const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
+const win = new Window({ url: "https://aqmas.example.net/" });
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+beforeAll(() => {
+  for (const k of GLOBALS) {
+    saved[k] = G[k];
+    G[k] = k === "window" ? win : (win as unknown as Record<string, unknown>)[k];
+  }
+});
+afterAll(() => {
+  for (const k of GLOBALS) G[k] = saved[k];
+});
+
+const OWNER = "0123456789abcdef0123456789abcdef";
+const hostRow: CatHost = { row_id: 7, enrollment: "01KB2F7A0000000000000ENROL", name: "build-1", fingerprint: "3f2a9c0d1e2b3a4f5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d", class: "agent", active: false, generation: 0 };
+const HOSTILE = 'for the <img src=x onerror="alert(1)"> ‮gnp.exe stack';
+const req = (over: Partial<OrgRequest> = {}): OrgRequest => ({
+  id: "01KB2F8Z6S0N4J6C1R9V7Y3QWX",
+  ref: "7Y3QWX",
+  host: "build-1",
+  address: "192.0.2.21",
+  slug: "acme",
+  title: "Acme Corp",
+  reason: HOSTILE,
+  create: true,
+  status: "pending",
+  created_at: Date.now(),
+  expires_at: Date.now() + 600_000,
+  org: "",
+  host_node: { ...hostRow },
+  slug_archived: false,
+  ...over,
+});
+const org = (slug: string, title: string, hosts: CatHost[]): Org => ({
+  id: "c".repeat(32),
+  slug,
+  title,
+  revision: 3,
+  services: [],
+  hosts,
+  auto_access: [],
+  policy: { ...NEW_ORG_POLICY },
+  rules: [],
+});
+const catalogue = (...orgs: Org[]): Catalogue => ({ owner_id: OWNER, organisations: orgs });
+
+describe("shared vectors (web/test/fixtures/org-request-vectors.json; internal/server/canon reads the same file)", () => {
+  test("valid texts parse and are described from the signed plan", () => {
+    expect(vectors.valid.length).toBeGreaterThanOrEqual(3);
+    for (const v of vectors.valid) {
+      const c = parseCanonical(v.text);
+      expect(c.object).toBe("org_request");
+      expect(c.action).toBe(v.action);
+      const d = describeAction(c);
+      expect(d.fields.length).toBeGreaterThan(5);
+      if (v.action === "create") {
+        expect(d.headline).toBe("Create the organisation Acme Corp (acme) and admit build-1.");
+        expect(d.warnings.join(" ")).toContain("no encryption key yet");
+      } else expect(d.headline).toStartWith("Deny build-1's");
+    }
+  });
+  test("invalid texts are refused", () => {
+    expect(vectors.invalid.length).toBeGreaterThanOrEqual(20);
+    for (const v of vectors.invalid) expect(() => parseCanonical(v.text), v.why).toThrow();
+  });
+});
+
+describe("plans the card builds", () => {
+  test("Create and admit encodes exactly what aqmasd signs (the vector's plan)", () => {
+    const r = req();
+    const p = createProposal(catalogue(), r, { id: "fedcba9876543210fedcba9876543210", title: "Acme Corp" }, { ...NEW_ORG_POLICY });
+    const signed = JSON.parse(vectors.valid[0]!.text).plan;
+    expect(p.target.facts.plan).toBe(signed);
+    expect(p.choice).toEqual({ action: "create" });
+    expect(p.target).toMatchObject({ object: "org_request", id: r.id });
+    expect(String(p.target.facts.plan)).not.toContain("onerror");
+    parseOrgRequestPlan(String(p.target.facts.plan), "create", r.id);
+  });
+  test("Deny signs the record, never the reason", () => {
+    const r = req({ slug: "client-a", title: "", create: false });
+    const p = denyProposal(catalogue(), r);
+    expect(p.target.facts.plan).toBe(JSON.parse(vectors.valid[2]!.text).plan);
+    expect(requestRecord(r)).not.toHaveProperty("reason");
+  });
+  test("a canonical that names another plan is a mismatch", () => {
+    const c = parseCanonical(vectors.valid[0]!.text);
+    const other = createProposal(catalogue(), req(), { id: "fedcba9876543210fedcba9876543210", title: "Acme Corp" }, { ...NEW_ORG_POLICY, discovery: true });
+    expect(mismatches(c, { action: "create", object: "org_request", id: c.id, plan: String(other.target.facts.plan) })).not.toEqual([]);
+  });
+});
+
+describe("the card", () => {
+  const signed: { t: ActionTarget; c: ActionChoice }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice) => signed.push({ t, c });
+  const click = (root: Element, text: string) => {
+    const b = [...root.querySelectorAll("button")].find((x) => x.textContent === text);
+    if (!b) throw Error("no button " + text + ": " + [...root.querySelectorAll("button")].map((x) => x.textContent).join("|"));
+    (b as HTMLButtonElement).click();
+  };
+  const buttons = (el: Element) => [...el.querySelectorAll("button")].map((b) => b.textContent);
+  const text = (el: Element) => el.textContent ?? "";
+
+  test("join an organisation that exists: Admit is the ordinary admission", () => {
+    const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
+    const r = req({ slug: "client-a", title: "", create: false });
+    expect(situation(r, cat).kind).toBe("join");
+    const el = orgRequestCard(r, cat, sign);
+    expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) asks to join Client A (client-a).");
+    expect(buttons(el)).toEqual(["Admit…", "Deny…"]);
+    expect(el.querySelector("input")).toBeNull();
+    signed.length = 0;
+    click(el, "Admit…");
+    expect(signed[0]!.t.object).toBe("org_host");
+    expect(signed[0]!.t.id).toBe(hostRow.enrollment);
+    expect(signed[0]!.c.action).toBe("admit");
+  });
+  test("proposal of a name that exists: says so, offers the admission", () => {
+    const cat = catalogue(org("acme", "Acme Industries", [{ ...hostRow }]));
+    const el = orgRequestCard(req(), cat, sign);
+    expect(el.dataset["situation"]).toBe("propose-existing");
+    expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) proposes a new organisation acme; one with that name already exists: Acme Industries.");
+    expect(buttons(el)).toEqual(["Admit…", "Deny…"]);
+  });
+  test("proposal of a new organisation: the policy form starts from Create organisation's defaults", () => {
+    const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
+    const el = orgRequestCard(req(), cat, sign);
+    expect(el.dataset["situation"]).toBe("create");
+    expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) proposes a new organisation acme titled “Acme Corp”.");
+    expect(buttons(el)).toEqual(["Create and admit…", "Deny…"]);
+    const field = (k: string) => el.querySelector<HTMLInputElement>(`[data-policy="${k}"]`)!;
+    expect(field("default_seconds").value).toBe(String(NEW_ORG_POLICY.default_seconds));
+    expect(field("soft_cap_seconds").value).toBe(String(NEW_ORG_POLICY.soft_cap_seconds));
+    expect(field("standing_default_seconds").value).toBe(String(NEW_ORG_POLICY.standing_default_seconds));
+    expect(field("standing_soft_cap_seconds").value).toBe(String(NEW_ORG_POLICY.standing_soft_cap_seconds));
+    expect(field("indefinite").checked).toBe(NEW_ORG_POLICY.indefinite);
+    expect(field("discovery").checked).toBe(false);
+    expect(field("get").checked).toBe(true);
+    expect(el.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("Acme Corp");
+    signed.length = 0;
+    click(el, "Create and admit…");
+    const s = signed[0]!;
+    expect(s.c.action).toBe("create");
+    const { plan } = parseOrgRequestPlan(String(s.t.facts.plan), "create", s.t.id);
+    expect(plan).toMatchObject({ organisation: { slug: "acme", title: "Acme Corp", revision: 0 }, new_policy: NEW_ORG_POLICY, admission_generation: 1, auto_access: [] });
+  });
+  test("join of an organisation that does not exist: create it too, or deny", () => {
+    const el = orgRequestCard(req({ slug: "nope", title: "", create: false }), catalogue(), sign);
+    expect(el.dataset["situation"]).toBe("join-missing");
+    expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) asks to join nope, which does not exist.");
+    expect(buttons(el)).toEqual(["Create and admit…", "Deny…"]);
+    // The title starts as the name (a join carries none); a title like another organisation's is refused here.
+    const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
+    const el2 = orgRequestCard(req({ slug: "nope", title: "", create: false }), cat, sign);
+    const title = el2.querySelector<HTMLInputElement>("input[type=text]")!;
+    expect(title.value).toBe("nope");
+    title.value = "CLIENT a";
+    signed.length = 0;
+    click(el2, "Create and admit…");
+    expect(signed.length).toBe(0);
+    expect(el2.querySelector(".error")!.textContent).toContain("Another organisation is titled Client A");
+  });
+  test("archived name, or a host that can no longer be admitted: only Deny", () => {
+    expect(buttons(orgRequestCard(req({ slug_archived: true }), catalogue(), sign))).toEqual(["Deny…"]);
+    expect(buttons(orgRequestCard(req({ host_node: null }), catalogue(), sign))).toEqual(["Deny…"]);
+    signed.length = 0;
+    click(orgRequestCard(req({ host_node: null }), catalogue(), sign), "Deny…");
+    expect(signed[0]!.t.object).toBe("org_request");
+    expect(signed[0]!.c.action).toBe("deny");
+  });
+  test("the reason is text, marked unverified", () => {
+    const el = orgRequestCard(req(), catalogue(), sign);
+    expect(el.querySelector("img")).toBeNull();
+    expect(text(el.querySelector(".org-request-reason")!)).toContain("Requester's explanation (unverified)");
+    expect(text(el.querySelector(".org-request-reason")!)).toContain("<img");
+  });
+});
+
+describe("the key step after Create and admit", () => {
+  test("offers Create its key… (the Vault wizard's own ceremony) and Later", async () => {
+    const calls: string[] = [];
+    let later = 0;
+    const el = orgKeyStep({ id: "d".repeat(32), title: "Acme Corp", host: "build-1" }, async (scope) => void calls.push(scope), () => later++);
+    expect(el.querySelector("h3")!.textContent).toBe("Acme Corp is created and build-1 is admitted.");
+    expect(el.textContent).toContain("has no encryption key yet, so nothing can be stored in it");
+    expect(el.textContent).toContain("later under Security → Buckets");
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Create its key…")!.click();
+    await Promise.resolve();
+    expect(calls).toEqual(["d".repeat(32)]);
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Later")!.click();
+    expect(later).toBe(1);
+  });
+  test("without a way to create keys here it says where", async () => {
+    const el = orgKeyStep({ id: "d".repeat(32), title: "Acme Corp", host: "build-1" }, undefined, () => {});
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Create its key…")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(el.querySelector(".error")!.textContent).toContain("Security → Buckets");
+  });
+});

@@ -43,7 +43,9 @@ export type Service = Node & { provider: string; sets: (Node & { kind: string; a
 export type Org = Node & { services: Service[]; hosts: CatHost[]; auto_access: unknown[]; policy: Policy; rules: Rule[] };
 export type Catalogue = { owner_id: string; organisations: Org[] };
 const node = (n: Node) => ({ id: n.id, slug: n.slug, title: n.title, revision: n.revision });
-const defaults: Policy = {
+/** The policy a new organisation starts with: what "Create organisation" signs, and what the
+ * card of a host's proposal of a new organisation starts from (aqmasd's initialPolicy). */
+export const NEW_ORG_POLICY: Readonly<Policy> = {
   default_seconds: 3600,
   soft_cap_seconds: 86400,
   indefinite: true,
@@ -74,15 +76,15 @@ export function proposeCreate(cat: Catalogue, sign: Sign, kind: "organisation" |
     "create",
     n.id,
     kind === "organisation"
-      ? { organisation: n, new_policy: defaults, result_revision: 1 }
+      ? { organisation: n, new_policy: { ...NEW_ORG_POLICY }, result_revision: 1 }
       : kind === "service"
         ? { organisation: node(org!), service: n, kind: "application", result_revision: 1 }
         : { organisation: node(org!), service: node(svc!), set: n, kind: "env-set", result_revision: 0 },
   );
 }
 
-type Duration = Exclude<keyof Policy, "discovery" | "deny_get">;
-const POLICY_WORDS: Record<Duration, string> = {
+export type Duration = Exclude<keyof Policy, "discovery" | "deny_get">;
+export const POLICY_WORDS: Record<Duration, string> = {
   default_seconds: "Grant: default duration (seconds)",
   soft_cap_seconds: "Grant: longest duration (seconds)",
   indefinite: "Grant: offer “until revoked”",

@@ -27,6 +27,7 @@ export class ApiError extends Error {
 export const OBJECT_PATHS = {
   organisation:{path:'catalogue/organisation',apply:'decide'},service:{path:'catalogue/service',apply:'decide'},credential_set:{path:'catalogue/credential_set',apply:'decide'},org_host:{path:'catalogue/org_host',apply:'decide'},org_policy:{path:'catalogue/org_policy',apply:'decide'},
   exec_templates:{path:'catalogue/exec_templates',apply:'decide'},
+  org_request:{path:'catalogue/org_request',apply:'decide'},
   migration:{path:'migrations',apply:'activate'},
   host: {path:'hosts', apply:'revoke'},
   update: {path:'updates', apply:'decide'},
@@ -85,6 +86,8 @@ export interface Api {
   pushTest?(id: string): Promise<{ ok: boolean; status?: number }>;
   ntfyTest?(): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
+  /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
+  orgRequests?(): Promise<{ requests: import('./orgRequests').OrgRequest[] }>;
   /** Settings → Configuration changed: the waiting review (null when none). */
   configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
@@ -185,6 +188,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),
+    orgRequests: () => call('GET','/api/ui/org-requests'),
     configReview: () => call('GET','/api/ui/config/review'),
     configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
     execTemplates: () => call('GET','/api/ui/exec-templates'),

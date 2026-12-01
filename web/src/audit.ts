@@ -82,6 +82,13 @@ const KNOWN: Record<string, EventInfo> = {
   env_proposal_discard: { kind: "deny", label: "Proposed values discarded", groups: ["decisions"] },
   env_proposal_cancel: { kind: "system", label: "Proposal cancelled by the host", groups: ["requests"] },
   env_proposal_expire: { kind: "system", label: "Proposal expired", groups: ["requests"] },
+  // Organisation requests (docs/API.md "Organisation requests").
+  org_request: { kind: "request", label: "Host asked about an organisation", groups: ["requests"] },
+  org_request_create: { kind: "approve", label: "Organisation created for a host's request, host admitted", groups: ["decisions", "hosts"] },
+  org_request_admit: { kind: "approve", label: "Host's organisation request answered by its admission", groups: ["decisions", "hosts"] },
+  org_request_deny: { kind: "deny", label: "Organisation request denied", groups: ["decisions"] },
+  org_request_cancel: { kind: "system", label: "Organisation request withdrawn by the host", groups: ["requests"] },
+  org_request_expire: { kind: "system", label: "Organisation request expired", groups: ["requests"] },
   env_collect_run: { kind: "token", label: "Values delivered", groups: ["requests"] },
   env_collect_process: { kind: "token", label: "Values delivered (run)", groups: ["requests"] },
   env_collect_file: { kind: "token", label: "Values delivered (file)", groups: ["requests"] },
@@ -189,6 +196,7 @@ const TYPE_WORDS: Record<string, string> = {
   passkey: "passkey",
   host: "host",
   enroll_code: "enroll code",
+  org_request: "organisation request",
 };
 
 export function objectRef(o: string): ObjectRef {
@@ -205,7 +213,7 @@ export function objectRef(o: string): ObjectRef {
 /** Does the detail text carry requester-influenced strings (host names, enroll notes...)? */
 export function detailUntrusted(e: AuditEntry): boolean {
   if (!e.detail) return false;
-  return e.actor.startsWith("host:") || /^(request|enrollment|host|grant|standing|proposal):/.test(e.object) || e.action === "enroll_request";
+  return e.actor.startsWith("host:") || /^(request|enrollment|host|grant|standing|proposal|org_request):/.test(e.object) || e.action === "enroll_request";
 }
 
 export interface DayGroup {
