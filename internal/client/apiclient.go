@@ -80,7 +80,7 @@ func (e *APIError) Error() string {
 	}
 	if e.Code == api.ErrNotAdmitted {
 		return "this host is enrolled but not admitted to an organisation yet, so the broker shows it nothing. " +
-			"Ask the owner to admit it in the web UI (the organisation's Hosts page: Admit), then run the command again"
+			"Ask to be admitted with aqmas org request ORG --why \"...\" (or propose a new organisation with aqmas org create ORG --why \"...\"); the owner decides with a passkey tap (or admits this host on its Hosts page). Then run the command again"
 	}
 	msg := e.Message
 	if msg == "" {

@@ -67,6 +67,13 @@ Usage:
       os-update | reboot | restart-cloudflared | restart-broker | disk-usage |
       journal-vacuum (--keep-days, default 14, at least 7). Kernel and boot-chain
       updates are the owner's to start on the approval page. Exit 1 if the task failed.
+  aqmas org ls|list [--json]  organisations this host is admitted to (others are never listed)
+  aqmas org request ORG --why REASON
+  aqmas org create ORG [--title TITLE] --why REASON
+      Ask the owner to admit this host to an organisation, or propose a new one (the
+      title defaults to ORG). The answer is the same whether or not it exists; the owner
+      decides on a card: admit, create and admit, or deny. Prints the Ref and waits;
+      Ctrl-C withdraws. Exit 0 admitted, 3 denied, 4 expired or superseded.
   aqmas status [REQUEST-ID]   enrollment + cached certificates, or one request
   aqmas list [--json]         this host's active grants on the server
   aqmas ssh-config [USER@]HOST...  print an opt-in ~/.ssh/config snippet (read its notes)
@@ -231,6 +238,8 @@ func run(args []string) int {
 		return fail(env.HoldEnv(ctx, rest[0], rest[1]))
 	case "set":
 		return runSet(ctx, env, rest)
+	case "org":
+		return runOrg(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
 		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true})
 		if err != nil {
@@ -768,6 +777,48 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 	}
 	_, err = env.SetPropose(ctx, client.SetOptions{Op: op, Path: f.pos[0], Key: key, From: f.str["from"], Why: f.str["why"], Create: f.bool["create"], Title: f.str["title"]})
 	return fail(err)
+}
+
+// runOrg is `aqmas org ls|request|create` (docs/API.md "Organisation requests").
+func runOrg(ctx context.Context, env *client.Env, rest []string) int {
+	bad := func(msg string) int {
+		return fail(&client.UsageError{Msg: msg})
+	}
+	if len(rest) == 0 {
+		return bad("org needs ls, request or create")
+	}
+	op := rest[0]
+	switch op {
+	case "ls", "list":
+		f, err := parseFlags(rest[1:], map[string]bool{"json": false})
+		if err != nil {
+			return fail(err)
+		}
+		if len(f.pos) > 0 || f.cmd != nil {
+			return bad("usage: aqmas org ls [--json]")
+		}
+		return fail(env.OrgLs(ctx, f.bool["json"]))
+	case "request", "create":
+		f, err := parseFlags(rest[1:], map[string]bool{"why": true, "title": true})
+		if err != nil {
+			return fail(err)
+		}
+		if f.cmd != nil {
+			return bad("org " + op + " takes no -- COMMAND")
+		}
+		if len(f.pos) != 1 {
+			return bad("org " + op + " needs one organisation name")
+		}
+		if _, hasTitle := f.str["title"]; hasTitle && op != "create" {
+			return bad("--title names the organisation that org create proposes")
+		}
+		if strings.TrimSpace(f.str["why"]) == "" {
+			return bad("org " + op + " needs --why \"...\": what this host needs the organisation for, shown to the owner")
+		}
+		_, err = env.OrgAsk(ctx, client.OrgOptions{Org: f.pos[0], Title: f.str["title"], Why: f.str["why"], Create: op == "create"})
+		return fail(err)
+	}
+	return bad(fmt.Sprintf("org needs ls, request or create, not %q", op))
 }
 
 type flags struct {

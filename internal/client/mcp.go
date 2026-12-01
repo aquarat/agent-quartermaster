@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 )
 
@@ -30,7 +31,7 @@ var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 const (
 	mcpMaxMessage  = 4 << 20
 	mcpMaxOutput   = 64 << 10
-	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates and bound commands, SSH keys, secrets and env sets (to use, and to propose new values for), signatures, GitHub access through a proxy. " +
+	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates and bound commands, SSH keys, secrets and env sets (to use, and to propose new values for), signatures, GitHub access through a proxy, and asking to be admitted to an organisation. " +
 		"The host holds no long-lived credentials; ask through these tools. Tools that need the owner block until the owner approves with a passkey, denies, or the approval timeout passes; give a specific, honest `why`. " +
 		"Call aqmas_guide first."
 )
@@ -98,6 +99,21 @@ func mcpTools() []mcpTool {
 				"title":                    prop("string", "With create: the new set's title (default: its name)."),
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpStoreEnv},
+		{Name: "aqmas_list_orgs", Description: "The organisations this host is admitted to (like `aqmas org ls`): name, title, whether the owner turned listing on (aqmas_list_credentials then shows its items) and whether `aqmas get` is allowed. Organisations this host is not admitted to are never listed, so a name missing here may still exist. Needs no approval.",
+			InputSchema: schema(nil, map[string]any{}), call: mcpListOrgs},
+		{Name: "aqmas_request_org", Description: "Ask the owner to admit this host to an organisation (like `aqmas org request ORG --why ...`). The answer is the same whether or not the organisation exists; the owner's card says which, and the owner admits this host, or denies. Returns the status, the Ref and the organisation." + blocks,
+			InputSchema: schema([]string{"org", "why"}, map[string]any{
+				"org":                      prop("string", "The organisation's name: lowercase letters, digits and hyphens."),
+				"why":                      propWhy,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpOrgRequest(false)},
+		{Name: "aqmas_create_org", Description: "Propose a new organisation (like `aqmas org create ORG --why ...`). The owner decides: sets its policy and creates it and admits this host with one tap, admits this host to an existing organisation of that name, or denies. A new organisation has no encryption key until the owner creates one, so nothing can be stored in it until then. Returns the status, the Ref and the organisation." + blocks,
+			InputSchema: schema([]string{"org", "why"}, map[string]any{
+				"org":                      prop("string", "The new organisation's name: lowercase letters, digits and hyphens."),
+				"title":                    prop("string", "Its title (default: the name)."),
+				"why":                      propWhy,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpOrgRequest(true)},
 		{Name: "aqmas_with_ssh_key", Description: "Run a command on this host with an SSH key that stays in aqmas (like `aqmas ssh-agent PATH --why ... -- COMMAND`): git clone/fetch/push over SSH, ssh, scp, rsync -e ssh. The command gets SSH_AUTH_SOCK pointing at a private agent socket that offers exactly that key; each login is signed by the broker under one approved grant, and a grant that is still open is reused without asking. The command is started directly, without a shell; there is nobody to answer prompts, so pass options such as -o BatchMode=yes to ssh. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). No tool hands out a private key." + blocks,
 			InputSchema: schema([]string{"path", "why", "command"}, map[string]any{
 				"path":                     prop("string", "organisation/service/key of an SSH key (kind ssh-key in aqmas_list_credentials, which also shows its public line)."),
@@ -533,7 +549,7 @@ func mcpStatus(ctx context.Context, e *Env, _ json.RawMessage) (string, error) {
 	cat, err := e.Catalogue(ctx)
 	switch {
 	case NotAdmitted(err):
-		out.WriteString("\nadmission    NOT admitted to any organisation: ask the owner to admit this host (Hosts tab)\n")
+		out.WriteString("\nadmission    NOT admitted to any organisation: ask to be admitted with aqmas_request_org (or propose a new one with aqmas_create_org); the owner decides\n")
 		return out.String(), nil
 	case err != nil:
 		fmt.Fprintf(out, "\nadmission    unknown: %s\n", sanitize(err.Error()))
@@ -761,6 +777,46 @@ func mcpStoreEnv(ctx context.Context, e *Env, raw json.RawMessage) (string, erro
 	}
 	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService, "dropped": dropped, "renamed": renamed,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
+}
+
+func mcpListOrgs(ctx context.Context, e *Env, _ json.RawMessage) (string, error) {
+	o, err := e.Orgs(ctx)
+	if err != nil {
+		return "", err
+	}
+	return resultJSON(map[string]any{"organisations": o.Orgs, "others_hidden": true, "note": OthersHidden})
+}
+
+// mcpOrgRequest is aqmas_request_org (create false) and aqmas_create_org (create true).
+func mcpOrgRequest(create bool) func(context.Context, *Env, json.RawMessage) (string, error) {
+	return func(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
+		var a struct {
+			Org, Why, Title string
+			Approval        int `json:"approval_timeout_seconds"`
+		}
+		if !create {
+			var j struct {
+				Org, Why string
+				Approval int `json:"approval_timeout_seconds"`
+			}
+			if err := mcpArgs(raw, &j); err != nil {
+				return "", err
+			}
+			a.Org, a.Why, a.Approval = j.Org, j.Why, j.Approval
+		} else if err := mcpArgs(raw, &a); err != nil {
+			return "", err
+		}
+		var r api.OrgRequest
+		err := approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) (err error) {
+			r, err = e.OrgAsk(actx, OrgOptions{Org: a.Org, Title: a.Title, Why: a.Why, Create: create})
+			return err
+		})
+		if err != nil {
+			return "", err
+		}
+		return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "org": r.Slug, "admitted": r.Status == api.OrgRequestApproved,
+			"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
+	}
 }
 
 // mcpSSH is the deprecated aqmas_ssh_exec: a login certificate and the remote login shell. It

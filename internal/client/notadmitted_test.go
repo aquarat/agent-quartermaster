@@ -15,7 +15,7 @@ func TestNotAdmittedIsSaidPlainly(t *testing.T) {
 	if !NotAdmitted(err) || NotATarget(err) || plainNotFound(err) {
 		t.Fatalf("classification: admitted=%v target=%v plain=%v", NotAdmitted(err), NotATarget(err), plainNotFound(err))
 	}
-	if msg := err.Error(); !strings.Contains(msg, "enrolled but not admitted") || !strings.Contains(msg, "Hosts page") || strings.Contains(msg, "server: ") {
+	if msg := err.Error(); !strings.Contains(msg, "enrolled but not admitted") || !strings.Contains(msg, "Hosts page") || !strings.Contains(msg, "aqmas org request ORG") || strings.Contains(msg, "server: ") {
 		t.Fatalf("message: %s", msg)
 	}
 	plain := &APIError{HTTPStatus: 404, Code: api.ErrNotFound, Message: "not found"}

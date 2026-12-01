@@ -313,6 +313,9 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		if !o.Create && errors.As(err, &ae) && ae.Code == "not_found" {
 			return none, fmt.Errorf("%w (no set %s for this host; to propose creating it add --create)", err, o.Path)
 		}
+		if o.Create {
+			return none, notFoundHint(err, o.Path)
+		}
 		return none, err
 	}
 	if b.Path != o.Path || b.Org == "" || b.Enrollment == "" || b.Revision < 0 || b.Names == nil || (b.Set == "" || b.Service == "") && !o.Create {
@@ -349,6 +352,9 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	e.blockedNotice(o.Op, edit)
 	var p envset.Proposal
 	if err = c.do(ctx, "POST", "/v2/env/proposals", req, &p); err != nil {
+		if o.Create {
+			err = notFoundHint(err, o.Path)
+		}
 		return none, olderBroker(err, edit)
 	}
 	// From here the broker holds a proposal the owner can commit: every way out
@@ -363,37 +369,21 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	if p.Expires <= 0 || time.Until(until) > 15*time.Minute {
 		until = time.Now().Add(10 * time.Minute)
 	}
-	maybe := fmt.Sprintf("proposal %s could not be withdrawn and may still be committed by the owner until %s: check the approval page (discard the card with Ref %s), or afterwards the set's keys with `aqmas set check --from FILE %s`", refCode, until.Local().Format("15:04"), refCode, o.Path)
-	// giveUp ends a wait that failed: the proposal is withdrawn, or the error
-	// says what became of it, or that it may still be committed.
-	giveUp := func(cause error) error {
-		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := c.do(bg, "POST", "/v2/env/proposals/"+id+"/cancel", struct{}{}, nil)
-		if err == nil {
-			if errors.Is(cause, ErrCancelled) {
-				return cause
+	w := &ownerWait[envset.Proposal]{e: e, c: c, what: "proposal", ref: refCode, path: "/v2/env/proposals/" + id, until: until, nothing: "nothing was stored",
+		maybe:  fmt.Sprintf("proposal %s could not be withdrawn and may still be committed by the owner until %s: check the approval page (discard the card with Ref %s), or afterwards the set's keys with `aqmas set check --from FILE %s`", refCode, until.Local().Format("15:04"), refCode, o.Path),
+		status: func(p envset.Proposal) string { return p.Status },
+		// The proposal it sent, not another one.
+		same: func(got envset.Proposal) bool { return got.ID == id },
+		after: func(got envset.Proposal) string {
+			if got.Status == "committed" {
+				return fmt.Sprintf("proposal %s was COMMITTED by the owner meanwhile: %s is at revision %d", refCode, o.Path, got.Result)
 			}
-			return fmt.Errorf("%w (proposal %s was withdrawn; nothing was stored)", cause, refCode)
-		}
-		outcome := maybe
-		var ae *APIError
-		if errors.As(err, &ae) && ae.HTTPStatus == 409 {
-			// No longer pending: say what it became, if the broker will tell.
-			var got envset.Proposal
-			if c.do(bg, "GET", "/v2/env/proposals/"+id, nil, &got) == nil && got.ID == id && got.Status == "committed" {
-				outcome = fmt.Sprintf("proposal %s was COMMITTED by the owner meanwhile: %s is at revision %d", refCode, o.Path, got.Result)
-			} else if got.ID == id && got.Status != "" && got.Status != "pending" {
-				outcome = fmt.Sprintf("proposal %s is %s; nothing was stored", refCode, got.Status)
+			if got.Status != "" && got.Status != "pending" {
+				return fmt.Sprintf("proposal %s is %s; nothing was stored", refCode, got.Status)
 			}
-		}
-		var ue *UnreachableError
-		if errors.As(cause, &ue) || errors.Is(cause, ErrCancelled) {
-			e.logf("%s", outcome)
-			return cause
-		}
-		return fmt.Errorf("%w; %s", cause, outcome)
-	}
+			return ""
+		}}
+	giveUp := w.giveUp
 	b.Title = p.Title // a new set's title is composed by the broker
 	if !reflect.DeepEqual(b, p.Binding) || p.Commitment != req.Commitment || p.Operation != o.Op || p.Changes != changes || p.Status != "pending" || p.Ref != refCode ||
 		p.NewSet != (req.Create != nil) || p.NewService != (req.Create != nil && req.Create.ServiceID != "") || len(p.Dropped)+len(p.Renamed) > 0 {
@@ -412,51 +402,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	e.logf("changes: %s", changeWords(p.Changes))
 	e.logf("commitment %s", p.Commitment)
 	e.logf("waiting for the owner to commit or discard on the approval page (compare Ref and commitment with the card; Ctrl-C withdraws)")
-	first := time.Second
-	if e.PollMin > 0 {
-		first = e.PollMin
-	}
-	backoff, told := first, false
-	for p.Status == "pending" {
-		var got envset.Proposal
-		err = c.do(ctx, "GET", "/v2/env/proposals/"+id+"?wait=25", nil, &got)
-		if ctx.Err() != nil {
-			return p, giveUp(ErrCancelled)
-		}
-		var ue *UnreachableError
-		var ae *APIError
-		if errors.As(err, &ue) || errors.As(err, &ae) && ae.HTTPStatus >= 500 {
-			// A broker restart or a network blip: the proposal is still there.
-			// Keep asking until it would have expired.
-			if time.Now().After(until) {
-				return p, giveUp(&UnreachableError{Err: fmt.Errorf("no answer about proposal %s since it was made: %w", refCode, err)})
-			}
-			if !told {
-				e.logf("the broker is not answering (%s); still waiting for the decision on proposal %s", Sanitize(err.Error()), refCode)
-				told = true
-			}
-			if sleepCtx(ctx, backoff) != nil {
-				return p, giveUp(ErrCancelled)
-			}
-			backoff = min(backoff*2, 15*time.Second)
-			continue
-		}
-		if err != nil {
-			return p, giveUp(err)
-		}
-		if got.ID != id || got.Commitment != p.Commitment || got.Set != p.Set {
-			return p, giveUp(errors.New("the broker answered with another proposal"))
-		}
-		backoff, told = first, false
-		if p = got; p.Status == "pending" {
-			if time.Now().After(until.Add(2 * time.Minute)) {
-				return p, giveUp(&DecisionError{Status: "expired", What: "proposal " + p.Ref})
-			}
-			// A broker that answers at once must not be polled in a tight loop.
-			if sleepCtx(ctx, max(e.PollMin, 0)) != nil {
-				return p, giveUp(ErrCancelled)
-			}
-		}
+	commitment, set := p.Commitment, p.Set
+	w.same = func(got envset.Proposal) bool { return got.ID == id && got.Commitment == commitment && got.Set == set }
+	if p, err = w.wait(ctx, p); err != nil {
+		return p, err
 	}
 	switch p.Status {
 	case "committed":

@@ -50,6 +50,7 @@ So:
 
 ```sh
 aqmas status          # enrolment, server, cached certificates
+aqmas org ls          # the organisations this host is admitted to
 aqmas ls              # what this host may ask for (if the owner allows listing)
 aqmas targets         # SSH targets this host may use (same condition)
 aqmas list            # this host's active grants on the server
@@ -59,8 +60,8 @@ aqmas list            # this host's active grants on the server
   page's Help tab on this machine. You cannot enroll by yourself; enrolment is approved
   with a passkey.
 - `not_admitted` ("enrolled but not admitted to an organisation"): the host is known but
-  the owner has not let it ask for anything. Ask the owner to admit it (Hosts tab), then
-  run the command again.
+  the owner has not let it ask for anything. Ask to be admitted with `aqmas org request ORG
+  --why "..."` ("Organisations" below), then run the command again.
 
 ### Keeping aqmas up to date
 
@@ -104,6 +105,33 @@ Kinds:
 | `cloudflare-proxy`, `cloudflare-mint` | Cloudflare API access by scope | `aqmas cf ...` |
 | `github` | the owner's GitHub account, through aqmas's proxy (the token stays in aqmas) | `aqmas gh` |
 | SSH target | a machine this host may log in to | `aqmas exec`, `aqmas ssh`, `aqmas mosh`, `aqmas cert` |
+
+## Organisations
+
+Every path starts with an organisation, and a host may ask only for what is in the
+organisations the owner admitted it to.
+
+```sh
+aqmas org ls                                                     # what this host is admitted to
+aqmas org request acme --why "build the acme web app for issue 12"
+aqmas org create acme --title "Acme Corp" --why "the acme dev stack needs its own credentials"
+```
+
+- `aqmas org ls` lists only the organisations this host is admitted to, and whether the
+  owner turned listing on for each (`aqmas ls` shows its items) and `aqmas get` off. Other
+  organisations are never listed: a name that is missing may still exist.
+- `aqmas org request ORG` asks the owner to admit this host to an organisation;
+  `aqmas org create ORG` proposes a new one (the title defaults to the name). **The owner
+  decides**: on the card they admit this host to the organisation of that name, or create it
+  and admit this host with one tap, or deny. The answer when you ask is the same whether or
+  not the organisation exists, so you find out only from the decision; do not ask for names
+  to find out which exist. aqmas prints a Ref and waits like any request (Ctrl-C withdraws).
+  Exit 0 when this host is admitted, 3 when the owner denied, 4 when nobody decided in time
+  (or this host's enrolment changed meanwhile).
+- A newly created organisation has no encryption key until the owner creates one, so
+  nothing can be stored in it yet; `aqmas set import --create` says so until then.
+- Asking about an organisation this host is already admitted to, or asking twice, is
+  refused at once; a request counts against the five that may be pending.
 
 ## Commands
 
@@ -232,8 +260,11 @@ meanwhile (run it again).
   stdin) and `unset` to remove one.
 - **The set must exist, unless you pass `--create`.** `--create` makes a missing set (and
   service) inside an organisation this host is admitted to; the title defaults to the set's
-  name. Without it a misspelt path fails instead of creating something new. Organisations
-  are the owner's: ask them for a new one.
+  name. Without it a misspelt path fails instead of creating something new. A new
+  organisation is not made this way: propose one with `aqmas org create ORG --why "..."`
+  ("Organisations" above); the owner decides. A `not_found` for the path can mean that the
+  organisation does not exist or that this host is not admitted to it: `aqmas org ls`
+  says which organisations it is admitted to.
 - **The file format is strict, so check it first** with `aqmas set check` (the import runs
   the same check before it sends anything, and one check lists every problem). Accepted:
   `NAME=value` lines with upper-case names, whole-line `#` comments, blank lines,
@@ -434,11 +465,13 @@ maintenance tasks above exist so that you never need a shell there.
 
 Messages you may see:
 
-- `not_admitted`: this host has no admission. Ask the owner to admit it.
+- `not_admitted`: this host has no admission. Ask with `aqmas org request ORG --why "..."`
+  (or `aqmas org create ORG --why "..."` for a new organisation); the owner decides.
 - `not_found`: no such path or target *for this host*. Check the spelling with `aqmas ls`
   or `aqmas targets`, or ask the owner for the path. An item the owner deleted answers the
   same way from that moment, and everything that was open for it (grants, releases waiting
-  to be collected, "don't ask again") has ended: do not retry, ask the owner.
+  to be collected, "don't ask again") has ended: do not retry, ask the owner. A path in an
+  organisation this host is not admitted to (`aqmas org ls`) answers the same way.
 - "waiting for the owner to reopen ...": the credential's bucket is closed (for example
   after the bastion restarted). The request is fine; the owner needs one more tap.
 - "refusing to replace inherited NAME": that variable is already set in your environment;
@@ -466,7 +499,9 @@ or, for any client that reads an `mcpServers` map:
 ```
 
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
-`aqmas_list_targets`, `aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_exec` (one
+`aqmas_list_targets`, `aqmas_list_orgs` (`aqmas org ls`), `aqmas_request_org` and
+`aqmas_create_org` (`aqmas org request` and `aqmas org create`), `aqmas_run`, `aqmas_sign`,
+`aqmas_with_ssh_key`, `aqmas_exec` (one
 command on an SSH target, as `aqmas exec` above), `aqmas_store_env` (an `aqmas set import`
 of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; refusals and
 the grant are in the result), and **`aqmas_ssh_exec`, deprecated**: a command line run by
@@ -475,7 +510,8 @@ the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAN
 `aqmas_ssh_exec` refuses such a target, works only for targets without the exec helper, and
 will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
-`aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_with_github`) **block until the owner decides** or
+`aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_with_github`, `aqmas_request_org`,
+`aqmas_create_org`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the
