@@ -716,6 +716,21 @@ export function startMock(opts: MockOptions = {}) {
     seal: () => (store.vault.enabled ? { installation: store.buckets.installation, epoch: store.buckets.epoch } : null),
   });
   if (opts.configChange) store.configReview.change();
+  store.notifications.revealDeps = {
+    issue: (text, canonical, session) => {
+      const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+      return { id, challenge: rec.challenge };
+    },
+    redeem: (challengeId, assertion, session) => {
+      const rec = take(challengeId, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      checkCredential(assertion, rec, "webauthn.get");
+      return rec.canonical!;
+    },
+    requestOptions: (req, challenge) => requestOptions(req, challenge, true),
+    audit: (action, object, detail) => store.audit("owner", action, object, detail),
+    seal: () => (store.vault.enabled ? { installation: store.buckets.installation, epoch: store.buckets.epoch } : null),
+  };
   store.exec = new MockExec({
     pending: () => store.pending,
     setPending: (l) => {
@@ -1066,6 +1081,10 @@ export function startMock(opts: MockOptions = {}) {
       needSession();
       const out = store.bastion.handle(p, isPost, (st, code, msg) => { throw new HttpError(st, code, msg); });
       if (out !== undefined) return json(out);
+    }
+    if (/^\/api\/ui\/notifications\/ntfy\/reveal\/(challenge|finish)$/.test(p) && isPost) {
+      needSession();
+      return json(store.notifications.reveal(req, p, body, session, canonicalJSON, (st, code, msg) => { throw new HttpError(st, code, msg); }));
     }
     if (/^\/api\/ui\/notifications(\/|$)/.test(p)) {
       needSession();

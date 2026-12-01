@@ -20,10 +20,23 @@ const iso = (t = Date.now()) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z"
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const len = (s: string) => Buffer.from(s, "base64url").length;
 
+/** What the ntfy reveal needs from the mock's passkey ceremony (as the config review). */
+export interface RevealDeps {
+  issue(text: string, canonical: Record<string, unknown>, session: string | undefined): { id: string; challenge: string };
+  redeem(challengeId: unknown, assertion: unknown, session: string | undefined): Record<string, unknown>;
+  requestOptions(req: Request, challenge: string): unknown;
+  audit(action: string, object: string, detail: string): void;
+  seal(): { installation: string; epoch: string } | null;
+}
+
 export class MockNotifications {
   /** Push available (false mimics a broker mode without Web Push). */
   available = true;
   ntfy = { configured: true, host: "ntfy.example.com", source: "config" as "config" | "database" | "" };
+  /** The whole topic URL: the broker reveals it only after a passkey tap. */
+  topicUrl = "https://ntfy.example.com/aqmas-0123456789abcdef0123456789abcdef";
+  /** Set by the mock server: the passkey ceremony for the reveal. */
+  revealDeps?: RevealDeps;
   max = 10;
   subs: MockSub[] = [];
   /** What tests sent: subscription ids and "ntfy". */
@@ -60,6 +73,25 @@ export class MockNotifications {
           : [],
       },
     };
+  }
+
+  /** POST /api/ui/notifications/ntfy/reveal/{challenge,finish} (docs/API.md "Notifications"). */
+  reveal(req: Request, p: string, body: Record<string, unknown>, session: string | undefined, canonicalJSON: (v: unknown) => string, fail: (status: number, code: string, msg: string) => never): unknown {
+    const d = this.revealDeps!;
+    if (!this.ntfy.configured) return fail(409, "conflict", "no ntfy topic is configured (docs/NOTIFICATIONS.md)");
+    if (p.endsWith("/challenge")) {
+      if (body.host !== this.ntfy.host) fail(409, "conflict", "the ntfy topic changed since this page loaded it: reload and try again");
+      const canonical: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: this.ntfy.host, issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), nonce: randomBytes(32).toString("base64url") };
+      const seal = d.seal();
+      if (seal) Object.assign(canonical, seal);
+      const text = canonicalJSON(canonical);
+      const { id, challenge } = d.issue(text, canonical, session);
+      return { challenge_id: id, canonical: text, public_key: d.requestOptions(req, challenge) };
+    }
+    const c = d.redeem(body.challenge_id, body.assertion, session);
+    if (c.object !== "notifications" || c.action !== "ntfy-reveal" || c.host !== this.ntfy.host) return fail(409, "conflict", "the ntfy topic changed since the review: reload and try again");
+    d.audit("ntfy_reveal", "ntfy", "host=" + this.ntfy.host);
+    return { topic_url: this.topicUrl };
   }
 
   /** Answer one request under /api/ui/notifications, or undefined for another path. */
