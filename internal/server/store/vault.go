@@ -658,12 +658,15 @@ type HostSetDetail struct {
 	Comment   string
 	Handout   bool
 	OK        bool
+	// Records is an env set's current revision's record list (names and sealed values; the
+	// server reads the names and file classes from it).
+	Records []byte
 }
 
 func (q *Q) HostSetDetail(ctx context.Context, set string) (d HostSetDetail, err error) {
 	var raw string
 	var secret, sshKey bool
-	err = q.q.QueryRowContext(ctx, `SELECT coalesce(r.names,'[]'),coalesce(k.scheme,''),k.public_key,k.wrap IS NOT NULL,z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0) FROM credential_sets s LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE s.id=?`, set).Scan(&raw, &d.Scheme, &d.PublicKey, &d.OK, &secret, &d.Note, &d.URL, &sshKey, &d.Comment, &d.Handout)
+	err = q.q.QueryRowContext(ctx, `SELECT coalesce(r.names,'[]'),r.payload,coalesce(k.scheme,''),k.public_key,k.wrap IS NOT NULL,z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0) FROM credential_sets s LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE s.id=?`, set).Scan(&raw, &d.Records, &d.Scheme, &d.PublicKey, &d.OK, &secret, &d.Note, &d.URL, &sshKey, &d.Comment, &d.Handout)
 	if err != nil {
 		return HostSetDetail{}, notFound(err)
 	}

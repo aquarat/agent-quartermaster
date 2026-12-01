@@ -82,7 +82,40 @@ export interface EnvState {
   standing?: Standing[];
   /** Per set id: the longest "don't ask again" its cards may offer (seconds; 0 = off). */
   standing_caps?: Record<string, number>;
+  /** Per card id (release, proposal, draft; 0.15.0): what `aqmas checkout --file` can do with
+   * the revision a release delivers, or with the values a proposal or draft sends. */
+  file_delivery?: Record<string, FileDelivery>;
 }
+/** What `aqmas checkout --file` can do, by key name (docs/API.md "Checkout files"); a name in
+ * none of the lists is written bare. Never a value. */
+export interface FileDelivery {
+  /** Written single-quoted (NAME='value'), only when the host adds --quote. */
+  quote: string[];
+  /** No file can carry the value: aqmas run (or checkout-shell) only. */
+  process: string[];
+  /** Stored before the broker recorded this: checked only after the approval. */
+  unknown: string[];
+}
+const listed = (l: unknown): string[] => (Array.isArray(l) ? l.filter((n): n is string => typeof n === "string") : []);
+/** The card's lines about checkout files: for the values a proposal or staged draft sends
+ * (`sent`), or for a release in `mode` (only a file checkout has something to say). Each line
+ * is [text, warn]. */
+export function fileDeliveryWords(d: FileDelivery | undefined, on: "sent" | string): [string, boolean][] {
+  if (!d) return [];
+  const quote = listed(d.quote), process = listed(d.process), unknown = listed(d.unknown), out: [string, boolean][] = [];
+  const them = (l: string[]) => (l.length === 1 ? "its value holds" : "their values hold");
+  if (on === "sent") {
+    if (process.length) out.push([`aqmas checkout --file cannot deliver ${process.join(", ")}; aqmas run can (and so can aqmas checkout-shell): ${them(process)} a line break, a single quote, a backslash, a $ or a control character, which programs that read .env files do not agree on. A file checkout of this set will be refused before you are asked.`, true]);
+    if (quote.length) out.push([`aqmas checkout --file writes ${quote.join(", ")} only single-quoted, when the host adds --quote: dotenv libraries and docker compose read that, docker run --env-file does not.`, false]);
+    return out;
+  }
+  if (on !== "file") return [];
+  if (process.length) out.push([`aqmas checkout --file cannot deliver ${process.join(", ")}: if you approve, the checkout fails after collecting the values; aqmas run can deliver them.`, true]);
+  if (quote.length) out.push([`Written single-quoted (the host asked with --quote): ${quote.join(", ")}.`, false]);
+  if (unknown.length) out.push([`Not checked before your approval: ${unknown.join(", ")} (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it.`, true]);
+  return out;
+}
+const fileLines = (d: FileDelivery | undefined, on: string) => fileDeliveryWords(d, on).map(([t, warn]) => h("p", { class: warn ? "warn env-file" : "hint muted env-file" }, visibleText(t)));
 const MODES = ["process", "file", "shell", "get"];
 /** What a delivery mode does, in the owner's words. */
 export function modeWords(mode: string, host: string, names: string[]): string {
@@ -448,7 +481,7 @@ export async function envStandingRevoke(api: Api, v: SealView, st: Standing, rp:
 /** The approval card for one proposal. Everything from the host (reason, path, title, key
  * names) goes in as text through visibleText. It has no duration, no "don't ask again" and no
  * checkbox: a proposal is decided alone, by a tap of its own. */
-export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void): HTMLElement {
+export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void, files?: FileDelivery): HTMLElement {
   // A proposal this page cannot read is not drawn as one (its words could mislead) and
   // offers no tap; the other cards still render.
   if (!proposalReadable(p)) return h("div", { class: "card env-proposal" }, h("p", { class: "error" }, "A proposal arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
@@ -541,6 +574,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
     ),
     w.blocked ? h("p", { class: "warn env-proposal-blocked" }, visibleText(w.blocked)) : null,
     w.settings ? h("p", { class: "warn env-proposal-settings" }, visibleText(w.settings)) : null,
+    p.operation === "unset" ? null : fileLines(files, "sent"),
     reviewer ? reviewer.el : null,
     h("p", { class: "env-proposal-values" }, visibleText(w.values)),
     h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),
@@ -614,7 +648,7 @@ export function envPanel(
             );
         box.append(g);
       }
-  for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh));
+  for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh, state.file_delivery?.[p.id]));
   for (const item of [...state.releases, ...state.drafts]) {
     const draft = "commitment" in item,
       g = h(
@@ -648,6 +682,7 @@ export function envPanel(
       // Blocked names the set holds are never delivered, whatever this approval says.
       const withheld = blockedNames(item.names);
       if (withheld.length) g.append(h("p", { class: "warn env-withheld" }, visibleText(`Not delivered (blocked; rename or drop them in the Vault): ${withheld.map((n) => `${n} (${blockReason(n)})`).join(", ")}.`)));
+      g.append(...fileLines(state.file_delivery?.[item.id], item.mode));
       g.append(h("label", null, "TTL seconds ", amount));
       if (item.ttl_seconds === -1 && item.offers_indefinite)
         g.append(h("label", null, ind, " Indefinite (until revoked)"));
@@ -667,6 +702,7 @@ export function envPanel(
     // A draft is reviewed like a proposal: any name may be dropped or renamed, and a blocked
     // one must be before the commit can be signed.
     const draftNames = draft && item.operation !== "unset" ? namesReviewer(item.operation, sentNames(item.operation, item.changes), item.names) : null;
+    if (draft && item.operation !== "unset") g.append(...fileLines(state.file_delivery?.[item.id], "sent"));
     if (draftNames) g.append(draftNames.el);
     for (const action of draft
       ? ["commit", "discard"]

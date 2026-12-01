@@ -105,7 +105,14 @@ Usage:
       A blocked name the set holds is withheld (not delivered) and reported.
   aqmas get PATH --why REASON [--ttl 10m]
       Print one secret's value to stdout. Prefer run: with get the value has left aqmas.
-  aqmas checkout|co PATH --why REASON [--file .env]; aqmas checkin|ci PATH
+  aqmas checkout|co PATH --why REASON [--file .env] [--quote]; aqmas checkin|ci PATH
+      Link a RAM-backed .env file into the current directory (--file is a name there,
+      not a path: cd first) until check-in or expiry. Values are written NAME=value;
+      --quote also writes values with spaces, # or double quotes as NAME='value'
+      (dotenv libraries, docker compose env_file and systemd EnvironmentFile read that;
+      docker run --env-file does not). A value with a line break, ', \, $ or a control
+      character needs process delivery (run, or checkout-shell): such a set is refused
+      before the owner is asked (aqmas ls --json shows file_delivery).
   aqmas checkout-shell|cos PATH --why REASON; aqmas checkin-shell|cis PATH
   aqmas reap-checkouts        remove what a killed checkout holder left (run at login)
   aqmas sign ORG/SERVICE/KEY --why REASON [--ttl 30m [--count N]] FILE... | - | --digest sha256:HEX
@@ -241,7 +248,7 @@ func run(args []string) int {
 	case "org":
 		return runOrg(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
-		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true})
+		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false})
 		if err != nil {
 			return fail(err)
 		}
@@ -268,6 +275,9 @@ func run(args []string) int {
 		} else if mode != "file" {
 			return fail(&client.UsageError{Msg: "--file requires checkout"})
 		}
+		if f.bool["quote"] && mode != "file" {
+			return fail(&client.UsageError{Msg: "--quote requires checkout"})
+		}
 		ttl := 0
 		if f.str["ttl"] == "indefinite" {
 			ttl = -1
@@ -278,7 +288,7 @@ func run(args []string) int {
 			}
 			ttl = int(d / time.Second)
 		}
-		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, TTL: ttl, Command: f.cmd, EnvName: f.str["env"]}))
+		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, Quote: f.bool["quote"], TTL: ttl, Command: f.cmd, EnvName: f.str["env"]}))
 	case "signer":
 		f, err := parseFlags(rest, map[string]bool{"pem": false})
 		if err != nil {

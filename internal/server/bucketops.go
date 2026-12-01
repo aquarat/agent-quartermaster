@@ -317,6 +317,11 @@ type envRecord struct {
 	// another name (N) at review or in the Vault: the ciphertext stays as sealed, bound
 	// to S, and is delivered as N. Empty when the two are the same.
 	S string `json:"s,omitempty"`
+	// F (0.15.0) is how `aqmas checkout --file` can write the value (envset.FileClass),
+	// recorded where the broker sees the plaintext: when it seals the value. Empty for a
+	// record sealed earlier (unknown) and for an unset. Never part of what is sealed: it
+	// only decides whether a file checkout is refused before the owner is asked.
+	F string `json:"f,omitempty"`
 }
 
 // sealedAs is the name the record's ciphertext is bound to.
@@ -375,9 +380,41 @@ func (s *Server) sealEntries(b seal.Bucket, set string, entries []envset.Entry) 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, envRecord{N: e.Name, I: encodeID(id), C: encodeID(c)})
+		f, _ := envset.FileClass(e.Value)
+		out = append(out, envRecord{N: e.Name, I: encodeID(id), C: encodeID(c), F: f})
 	}
 	return out, nil
+}
+
+// fileDelivery is what `aqmas checkout --file` can do with these records, by name.
+func fileDelivery(recs []envRecord) envset.FileDelivery {
+	d := envset.NewFileDelivery()
+	for _, r := range recs {
+		d.Add(r.N, r.F)
+	}
+	return d
+}
+
+// revisionDelivery is fileDelivery for a set's revision, without the names it withholds
+// (blocked names are never delivered, so they never stop a checkout).
+func (s *Server) revisionDelivery(ctx context.Context, q *store.Q, set string, revision int) (envset.FileDelivery, error) {
+	if revision == 0 {
+		return envset.NewFileDelivery(), nil
+	}
+	r, err := q.EnvCipher(ctx, set, revision)
+	if err != nil {
+		return envset.FileDelivery{}, err
+	}
+	recs, err := parseRecords(r.Payload, true)
+	if err != nil {
+		return envset.FileDelivery{}, err
+	}
+	return deliveredFiles(recs), nil
+}
+
+// deliveredFiles is fileDelivery of the records a release delivers (not the withheld ones).
+func deliveredFiles(recs []envRecord) envset.FileDelivery {
+	return fileDelivery(slices.DeleteFunc(slices.Clone(recs), func(r envRecord) bool { return !envset.Deliverable(r.N) }))
 }
 
 // openEntries decrypts records with the open bucket key. The caller clears values.
@@ -405,7 +442,7 @@ func parseRecords(payload []byte, values bool) ([]envRecord, error) {
 		return nil, errConflict("damaged env record list")
 	}
 	for i, r := range recs {
-		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) {
+		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) || !slices.Contains([]string{"", envset.FileBare, envset.FileQuote, envset.FileProcess}, r.F) {
 			return nil, errConflict("damaged env record list")
 		}
 	}

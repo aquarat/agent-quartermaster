@@ -10,6 +10,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/docs"
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/envset"
 )
 
 // DiscoveryOff is what `aqmas ls`, `aqmas targets` and the MCP listing tools say when no
@@ -38,6 +39,32 @@ func printJSON(e *Env, v any) error {
 	enc := json.NewEncoder(e.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+// fileWords says what aqmas checkout --file cannot do with a set ("" when it writes every
+// value bare, or the broker does not say).
+func fileWords(d *envset.FileDelivery) string {
+	if d == nil {
+		return ""
+	}
+	clean := func(l []string) string {
+		out := make([]string, len(l))
+		for i, n := range l {
+			out[i] = sanitize(n)
+		}
+		return strings.Join(out, ", ")
+	}
+	var parts []string
+	if len(d.Process) > 0 {
+		parts = append(parts, "checkout --file cannot deliver "+clean(d.Process)+" (aqmas run can)")
+	}
+	if len(d.Quote) > 0 {
+		parts = append(parts, "checkout --file needs --quote for "+clean(d.Quote))
+	}
+	if len(d.Unknown) > 0 {
+		parts = append(parts, "not known whether a checkout file can hold "+clean(d.Unknown)+" (stored before the broker recorded it)")
+	}
+	return strings.Join(parts, "; ")
 }
 
 // holds says what a credential carries, in names only.
@@ -89,6 +116,11 @@ func (e *Env) Ls(ctx context.Context, asJSON bool) error {
 		}
 		if err = tw.Flush(); err != nil {
 			return err
+		}
+		for _, c := range cat.Credentials {
+			if w := fileWords(c.FileDelivery); w != "" {
+				fmt.Fprintf(e.Stdout, "%s: %s\n", sanitize(c.Path), w)
+			}
 		}
 	}
 	if n := len(cat.Targets); n > 0 {
@@ -217,9 +249,9 @@ func GuideJSON() GuideSummary {
 			{"cert", "aqmas cert [USER@]HOST --why TEXT", "only fetch the certificate and print its paths (rsync, scp)", "sometimes"},
 			{"run", "aqmas run ORG/SERVICE/SET --why TEXT [--env NAME] [--ttl 10m] -- COMMAND...", "run a command with a secret or env set in its environment; exit status is the command's", "owner"},
 			{"get", "aqmas get ORG/SERVICE/SECRET --why TEXT", "print one secret's value to stdout; prefer run", "owner"},
-			{"checkout", "aqmas checkout ORG/SERVICE/SET --why TEXT [--file .env]; aqmas checkin ORG/SERVICE/SET", "a RAM-backed .env file until check-in or expiry", "owner"},
+			{"checkout", "aqmas checkout ORG/SERVICE/SET --why TEXT [--file .env] [--quote]; aqmas checkin ORG/SERVICE/SET", "a RAM-backed .env file linked into the current directory (cd there first; --file is a name, not a path) until check-in or expiry; bare NAME=value lines, and with --quote NAME='value' for values that need quotes (not for docker run --env-file); a value with a line break, ', \\, $ or a control character needs run, and such a set is refused before the owner is asked (ls --json: file_delivery)", "owner"},
 			{"set", "aqmas set import ORG/SERVICE/SET --from FILE --why TEXT [--create [--title TITLE]]; aqmas set put ORG/SERVICE/SET KEY --why TEXT [--create]; aqmas set unset ORG/SERVICE/SET KEY --why TEXT", "ask the owner to store values in an env set: import replaces the whole set from a dotenv file, put sets one key (value on stdin), unset removes one; the owner sees the key names (blocked ones marked), may drop or rename any of them, and commits or discards; the result says what was dropped and renamed; --create also makes a missing set (and service); exit 0 committed, 3 discarded, 4 expired or superseded", "owner"},
-			{"set check", "aqmas set check --from FILE [ORG/SERVICE/SET]", "check a dotenv file against the import rules without sending anything: key names, problems by line number (every one), which names are blocked (they import, and the owner must drop or rename them), with a path what an import would add, replace and remove; never a value", "none"},
+			{"set check", "aqmas set check --from FILE [ORG/SERVICE/SET]", "check a dotenv file against the import rules without sending anything: key names, problems by line number (every one), which names are blocked (they import, and the owner must drop or rename them), which values a checkout file writes only with --quote or not at all (process delivery only), with a path what an import would add, replace and remove; never a value", "none"},
 			{"sign", "aqmas sign ORG/SERVICE/KEY --why TEXT FILE... | --digest sha256:HEX", "have aqmas sign; the key never leaves it", "owner"},
 			{"signer", "aqmas signer ORG/SERVICE/KEY [--pem]", "a signing key's scheme and public key", "none"},
 			{"ssh-agent", "aqmas ssh-agent ORG/SERVICE/KEY --why TEXT [--ttl 10m] [--count N] -- COMMAND...", "run git, ssh, scp or rsync with an SSH key that stays in aqmas: a private agent socket offers that one key for the command; one approval covers the logins within the grant", "sometimes"},
@@ -237,13 +269,15 @@ func GuideJSON() GuideSummary {
 			"5": "server unreachable or TLS failure: report it, do not look for another way in", "130": "cancelled",
 		},
 		Errors: map[string]string{
-			"not_admitted":     "the host is enrolled but the owner has not admitted it to an organisation; ask with aqmas org request ORG --why TEXT (or aqmas org create ORG --why TEXT for a new one); the owner decides",
-			"not_found":        "no such path or target for this host (a deleted item looks the same); check with aqmas ls / aqmas targets or ask the owner; for a path whose organisation this host is not admitted to (aqmas org ls) the answer is the same",
-			"locked":           "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",
-			"rate_limited":     "too many pending requests from this host; wait for the owner",
-			"config_review":    "the broker's configuration for this target (or Cloudflare) changed and the owner has not reviewed it yet; stop and tell the owner (Settings, Configuration changed)",
-			"forbidden":        "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
-			"upgrade_required": "the set holds names this aqmas version does not deliver (its name rules predate 0.13.0); upgrade aqmas on this host",
+			"not_admitted":           "the host is enrolled but the owner has not admitted it to an organisation; ask with aqmas org request ORG --why TEXT (or aqmas org create ORG --why TEXT for a new one); the owner decides",
+			"not_found":              "no such path or target for this host (a deleted item looks the same); check with aqmas ls / aqmas targets or ask the owner; for a path whose organisation this host is not admitted to (aqmas org ls) the answer is the same",
+			"locked":                 "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",
+			"rate_limited":           "too many pending requests from this host; wait for the owner",
+			"config_review":          "the broker's configuration for this target (or Cloudflare) changed and the owner has not reviewed it yet; stop and tell the owner (Settings, Configuration changed)",
+			"forbidden":              "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
+			"upgrade_required":       "the set holds names this aqmas version does not deliver (its name rules predate 0.13.0); upgrade aqmas on this host",
+			"needs_process_delivery": "aqmas checkout --file cannot write some values of the set (named in the message); nothing was asked: use aqmas run (or aqmas checkout-shell)",
+			"needs_quote":            "aqmas checkout --file writes some values (named in the message) only single-quoted: add --quote if the program reading the file parses dotenv quotes (not docker run --env-file), or use aqmas run",
 		},
 		MCP: map[string]any{
 			"register": "claude mcp add aqmas -- aqmas mcp",

@@ -194,7 +194,8 @@ func (st *sealStage) stageEnv(inst seal.ID, org, set string, revision int, entri
 			return err
 		}
 		b.records = append(b.records, stageRecord{seal.RoleEnvEntry, fields, ct})
-		recs = append(recs, envRecord{N: e.Name, I: encodeID(id[:]), C: encodeID(ct)})
+		f, _ := envset.FileClass(e.Value)
+		recs = append(recs, envRecord{N: e.Name, I: encodeID(id[:]), C: encodeID(ct), F: f})
 	}
 	if b.payload, err = recordsJSON(recs); err != nil {
 		return err

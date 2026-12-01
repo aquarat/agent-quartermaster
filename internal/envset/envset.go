@@ -497,23 +497,186 @@ func CheckFile(b []byte) (names []string, problems []Problem) {
 	return names, problems
 }
 
-// FileBytes renders the portable literal subset only: `checkout` refuses a
-// value that file readers disagree about (spaces, quotes, newlines, ...).
-func FileBytes(e []Entry) ([]byte, error) {
+// How `aqmas checkout --file` can write a value (docs/API.md "Checkout files"; decision
+// 261201-234500-01). A file is read by programs that disagree about quotes, so the
+// default is the bare subset that every reader takes alike, docker run --env-file
+// included; --quote adds single-quoted values for readers that parse dotenv quotes.
+// Everything else needs process delivery (aqmas run, or checkout-shell for Bash).
+const (
+	FileBare    = "bare"    // NAME=value
+	FileQuote   = "quote"   // NAME='value', only with --quote
+	FileProcess = "process" // no file: aqmas run or aqmas checkout-shell
+)
+
+// bareValue: letters, digits and _./:@%+,=- only (an empty value too).
+func bareValue(v string) bool {
+	for _, c := range v {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("_./:@%+,=-", c)) {
+			return false
+		}
+	}
+	return true
+}
+
+// FileClass says how a checkout file can carry a value and, for FileProcess, why not, in a
+// few words (never the value). Inside single quotes the readers tried (decision
+// 261201-234500-01) disagree about a backslash (python-dotenv decodes a doubled one; a
+// trailing one swallows the closing quote in Bun, python-dotenv and docker compose) and
+// about $ (Bun and python-dotenv expand it even there); a single quote cannot be written
+// inside single quotes at all; docker compose refuses a line break inside quotes, Node's
+// and Ruby's dotenv turn a carriage return into a line break, and systemd refuses control
+// characters.
+func FileClass(v string) (class, why string) {
+	if bareValue(v) {
+		return FileBare, ""
+	}
+	for _, c := range v {
+		switch {
+		case c == '\n':
+			return FileProcess, "a line break"
+		case c == '\'':
+			return FileProcess, "a single quote"
+		case c == '\\':
+			return FileProcess, "a backslash"
+		case c == '$':
+			return FileProcess, "a $"
+		case c < 0x20 && c != '\t' || c == 0x7f:
+			return FileProcess, "a carriage return or another control character"
+		}
+	}
+	return FileQuote, ""
+}
+
+// FileDelivery is what `aqmas checkout --file` can do with a revision, by key name (never a
+// value): Quote are written single-quoted, only with --quote; Process cannot be written to
+// a file at all; Unknown were stored before the broker recorded this (0.15.0), so they are
+// checked only after the owner approved. A name in none of them is written bare.
+type FileDelivery struct {
+	Quote   []string `json:"quote"`
+	Process []string `json:"process"`
+	Unknown []string `json:"unknown"`
+}
+
+// NewFileDelivery is an empty FileDelivery (every list present, as the JSON promises).
+func NewFileDelivery() FileDelivery {
+	return FileDelivery{Quote: []string{}, Process: []string{}, Unknown: []string{}}
+}
+
+// Add files one name under a class ("" is unknown); the lists stay sorted.
+func (d *FileDelivery) Add(name, class string) {
+	add := func(l *[]string) {
+		if *l == nil {
+			*l = []string{}
+		}
+		if i, found := slices.BinarySearch(*l, name); !found {
+			*l = slices.Insert(*l, i, name)
+		}
+	}
+	switch class {
+	case FileBare:
+	case FileQuote:
+		add(&d.Quote)
+	case FileProcess:
+		add(&d.Process)
+	default:
+		add(&d.Unknown)
+	}
+}
+
+// Without leaves out names that are not delivered (withheld).
+func (d FileDelivery) Without(names []string) FileDelivery {
+	keep := func(l []string) []string {
+		return slices.DeleteFunc(slices.Clone(l), func(n string) bool { return slices.Contains(names, n) })
+	}
+	out := FileDelivery{Quote: keep(d.Quote), Process: keep(d.Process), Unknown: keep(d.Unknown)}
+	for _, l := range []*[]string{&out.Quote, &out.Process, &out.Unknown} {
+		if *l == nil {
+			*l = []string{}
+		}
+	}
+	return out
+}
+
+// QuoteReaders names who reads the --quote form, and who does not.
+const QuoteReaders = "Node, Ruby and Python dotenv, Bun, docker compose env_file and systemd EnvironmentFile read it; docker run --env-file does not (it keeps the quotes as part of the value)"
+
+// Refusal is why `aqmas checkout --file` (with --quote or not) cannot deliver the revision,
+// or nil. Unknown names do not refuse: they are checked after collection, as before 0.15.0.
+func (d FileDelivery) Refusal(quote bool) error {
+	if len(d.Process) > 0 {
+		return &FileRefusal{Process: true, Names: d.Process}
+	}
+	if len(d.Quote) > 0 && !quote {
+		return &FileRefusal{Names: d.Quote}
+	}
+	return nil
+}
+
+// FileRefusal is a checkout file refused before anything is asked: Process (no file can
+// carry the values) or, if not, values that need --quote.
+type FileRefusal struct {
+	Process bool
+	Names   []string
+}
+
+func (e *FileRefusal) Error() string {
+	if e.Process {
+		return fmt.Sprintf("checkout --file cannot deliver %s: no .env file carries the value the same way to every program that reads it (it holds a line break, a single quote, a backslash, a $ or a control character); aqmas run can (or aqmas checkout-shell, for Bash)", strings.Join(e.Names, ", "))
+	}
+	return fmt.Sprintf("checkout --file writes %s only single-quoted (NAME='value'): add --quote if the program reading the file parses dotenv quotes (%s), or use aqmas run", strings.Join(e.Names, ", "), QuoteReaders)
+}
+
+// FileNote is one importable line's file class (FileClass), by name. Never a value.
+type FileNote struct {
+	Name, Class, Why string
+}
+
+// FileNotes runs the import scanner (ParseFile) and classifies each value that would import,
+// in file order: what `aqmas set check` tells about `aqmas checkout --file`.
+func FileNotes(b []byte) []FileNote {
+	if len(b) > MaxBytes+4096 || !utf8.Valid(b) {
+		return nil
+	}
+	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	var out []FileNote
+	line := 1
+	for len(s) > 0 {
+		a := nextAssignment(s, line)
+		if a.why != "" && a.fatal {
+			break
+		}
+		if a.ok {
+			c, why := FileClass(a.value)
+			out = append(out, FileNote{a.name, c, why})
+		}
+		s, line = a.rest, a.next
+	}
+	return out
+}
+
+// FileBytes renders a checkout file: bare values as NAME=value and, with quote, the
+// FileQuote ones as NAME='value'. Anything else is refused (FileRefusal): only a revision
+// whose classes the broker did not record reaches this point with such a value.
+// ParseFile reads every file it writes back to the same entries.
+func FileBytes(e []Entry, quote bool) ([]byte, error) {
 	if err := Validate(e); err != nil {
+		return nil, err
+	}
+	d := NewFileDelivery()
+	for _, x := range e {
+		c, _ := FileClass(x.Value)
+		d.Add(x.Name, c)
+	}
+	if err := d.Refusal(quote); err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
 	for _, x := range e {
-		if strings.ContainsAny(x.Value, "\r\n") {
-			return nil, fmt.Errorf("%s is a multi-line value: a literal .env file cannot carry it; use `aqmas run` or `aqmas checkout-shell`", x.Name)
+		if c, _ := FileClass(x.Value); c == FileQuote {
+			fmt.Fprintf(&b, "%s='%s'\n", x.Name, x.Value)
+		} else {
+			fmt.Fprintf(&b, "%s=%s\n", x.Name, x.Value)
 		}
-		for _, c := range x.Value {
-			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("_./:@%+,=-", c)) {
-				return nil, fmt.Errorf("%s needs process delivery: not a portable literal dotenv value", x.Name)
-			}
-		}
-		fmt.Fprintf(&b, "%s=%s\n", x.Name, x.Value)
 	}
 	return b.Bytes(), nil
 }

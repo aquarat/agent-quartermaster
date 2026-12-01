@@ -1,6 +1,9 @@
 package api
 
-import "github.com/aquarat/agent-quartermaster/internal/ghaccess"
+import (
+	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+)
 
 // DurationPolicy is the public, complete policy for an org. Scope exceptions
 // are explicit set IDs; the organisation switches alone never relax a built-in
@@ -123,6 +126,9 @@ type HostCredential struct {
 	// A GitHub item: the login the calls act as and the item's bounds.
 	Login        string           `json:"login,omitempty"`
 	GitHubBounds *ghaccess.Bounds `json:"github_bounds,omitempty"`
+	// FileDelivery (0.15.0; an env set or a secret): what `aqmas checkout --file` can do
+	// with the current revision, by key name (docs/API.md "Checkout files").
+	FileDelivery *envset.FileDelivery `json:"file_delivery,omitempty"`
 	// Approval: "owner" (a passkey tap for every request) or "per-scope"
 	// (Cloudflare: some scopes are approved by policy, see `aqmas cf scopes`).
 	Approval string `json:"approval"`

@@ -960,7 +960,13 @@ export class MockVault {
     if (p === "/api/ui/seal/env/state" && !post) {
       const live = this.releases.filter((r) => r.status === "pending" || r.status === "approved");
       this.standing = this.standing.filter((x) => (x.expires_at as number) > Date.now());
-      return { drafts: [], releases: live, proposals: this.pendingProposals(), standing: this.standing, standing_caps: Object.fromEntries(live.map((r) => [r.set, this.cap(r.set as string)])) };
+      const proposals = this.pendingProposals();
+      // What `aqmas checkout --file` can do (the broker records it per sealed value): for a
+      // release the set's values, for a proposal the values it sends.
+      const files: Record<string, unknown> = {};
+      for (const r of live) files[r.id as string] = mockFileDelivery(this.values.get(r.set as string) ?? new Map());
+      for (const x of proposals) if (x.operation !== "unset") files[x.id] = mockFileDelivery(new Map(Object.entries(this.proposed.get(x.id) ?? {})));
+      return { drafts: [], releases: live, proposals, standing: this.standing, standing_caps: Object.fromEntries(live.map((r) => [r.set, this.cap(r.set as string)])), file_delivery: files };
     }
     if ((p === "/api/ui/seal/env/challenge" || p === "/api/ui/seal/env/finish") && post) return this.env(req, p.slice("/api/ui/seal/env/".length), body, session);
     if (p === "/api/ui/catalogue" && !post) return this.catalogue();
@@ -1214,4 +1220,14 @@ export class MockVault {
     }
     return fail(404, "not_found", "not found");
   }
+}
+
+/** The broker's envset.FileClass, for the mock's cards: bare, quote or process, by name. */
+function mockFileDelivery(values: Map<string, string>): { quote: string[]; process: string[]; unknown: string[] } {
+  const out = { quote: [] as string[], process: [] as string[], unknown: [] as string[] };
+  for (const [name, v] of [...values].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(v)) continue;
+    (/[\n'\\$\x00-\x08\x0a-\x1f\x7f]/.test(v) ? out.process : out.quote).push(name);
+  }
+  return out;
 }

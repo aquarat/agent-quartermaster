@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
@@ -67,7 +68,13 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 		if r.URL.Query().Get("create") == "1" {
 			return s.envBase(ctx, q, h.ID, r.URL.Query().Get("path"))
 		}
-		return q.EnvBinding(ctx, h.ID, r.URL.Query().Get("path"), s.now())
+		b, err := q.EnvBinding(ctx, h.ID, r.URL.Query().Get("path"), s.now())
+		if err != nil {
+			return nil, err
+		}
+		// Beside the binding, not in it: the binding is what requests and cards sign.
+		d, err := s.revisionDelivery(ctx, q, b.Set, b.Revision)
+		return envSetView{b, &d}, err
 	})
 	route("POST /v2/env/upload", true, s.envUpload)
 	route("POST /v2/env/proposals", true, s.envPropose)
@@ -84,6 +91,14 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 	route("POST /v2/env/grants/{id}/checkin", false, s.envEnd)
 	route("POST /v2/grants/{id}/collect", true, s.envCollect)
 }
+
+// envSetView is GET /v2/env/set: the Binding and, since 0.15.0, what `aqmas checkout
+// --file` can do with its revision (docs/API.md "Checkout files").
+type envSetView struct {
+	envset.Binding
+	FileDelivery *envset.FileDelivery `json:"file_delivery,omitempty"`
+}
+
 func (s *Server) envUpload(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 	var in envset.Upload
 	if err := decode(r, &in); err != nil {
@@ -145,6 +160,9 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		// an older CLI sends nothing and refuses, after collecting the values, any
 		// name outside the 0.12 rule.
 		NameRules int `json:"name_rules"`
+		// FileQuote: `aqmas checkout --file --quote` (0.15.0) writes FileQuote values
+		// single-quoted. An older CLI sends nothing and writes bare values only.
+		FileQuote bool `json:"file_quote"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -178,6 +196,22 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		}
 	} else if in.Mode != "process" && in.Mode != "file" && in.Mode != "shell" {
 		return nil, errBad("invalid delivery mode or reason")
+	} else if in.Mode == "file" {
+		// A value a checkout file cannot carry is refused before the owner is asked: after
+		// the tap the CLI would collect it (using up the release) and then refuse it. Names
+		// whose class was never recorded (sealed before 0.15.0) are still checked only then.
+		d, err := s.revisionDelivery(ctx, q, b.Set, b.Revision)
+		if err != nil {
+			return nil, err
+		}
+		var fr *envset.FileRefusal
+		if err = d.Refusal(in.FileQuote); errors.As(err, &fr) {
+			code := "needs_process_delivery"
+			if !fr.Process {
+				code = "needs_quote"
+			}
+			return nil, &apiErr{409, code, err.Error()}
+		}
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
 		return nil, errBad("invalid delivery mode or reason")
@@ -439,6 +473,7 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 	var standing []envset.Standing
 	var proposals []envset.Proposal
 	caps := map[string]int{}
+	files := map[string]envset.FileDelivery{}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
 		if err != nil {
@@ -469,9 +504,60 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 				return err
 			}
 		}
-		return nil
+		files, err = s.cardDelivery(ctx, q, sess, drafts, releases, proposals)
+		return err
 	})
-	return map[string]any{"drafts": drafts, "releases": releases, "standing": standing, "standing_caps": caps, "proposals": proposals}, err
+	return map[string]any{"drafts": drafts, "releases": releases, "standing": standing, "standing_caps": caps, "proposals": proposals, "file_delivery": files}, err
+}
+
+// cardDelivery is what `aqmas checkout --file` could do with what each card is about, by
+// card ID: a release's revision (without withheld names), and the values a proposal or a
+// staged draft sends (the names as sent; a rename at review keeps the value's class).
+func (s *Server) cardDelivery(ctx context.Context, q *store.Q, sess string, drafts []envset.Draft, releases []envset.Release, proposals []envset.Proposal) (map[string]envset.FileDelivery, error) {
+	out := map[string]envset.FileDelivery{}
+	sent := func(id, op string, payload []byte) error {
+		if op == "unset" {
+			return nil
+		}
+		recs, err := parseRecords(payload, true)
+		if err != nil {
+			return err
+		}
+		out[id] = fileDelivery(recs)
+		return nil
+	}
+	for _, r := range releases {
+		d, err := s.revisionDelivery(ctx, q, r.Set, r.Revision)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // a revision the card cannot be approved for any more
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[r.ID] = d
+	}
+	for _, p := range proposals {
+		x, err := q.EnvProposal(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err = sent(p.ID, p.Operation, x.Record.Payload); err != nil {
+			return nil, err
+		}
+	}
+	for _, d := range drafts {
+		x, err := q.EnvDraft(ctx, sess, d.ID, s.now())
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = sent(d.ID, d.Operation, x.Record.Payload); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 type envChoice struct {
