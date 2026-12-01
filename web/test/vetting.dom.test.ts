@@ -366,9 +366,10 @@ describe("Shadow votes page", () => {
     pick("claude-new-2");
     expect(values()).toEqual(["", "low", "high"]);
     expect(effort.value).toBe("");
-    // Back to the installed model: what it was set up with is offered again.
+    // Back to the installed model: the effort it was set up with is chosen again.
     pick("claude-sonnet-5-5");
     expect(values()).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+    expect(effort.value).toBe("xhigh");
     // A model without effort support: only its default.
     pick("claude-none");
     expect(values()).toEqual([""]);
@@ -384,6 +385,46 @@ describe("Shadow votes page", () => {
     await until(() => !!card.querySelector("button.confirm"));
     expect(setupParams()).toContain(`"anthropic":{"enabled":true,"model":"claude-custom-9","effort":"max",`);
     expect(log.filter((x) => x.path.startsWith("/models")).map((x) => x.path)).toEqual(["/models?provider=anthropic"]);
+    page.stop();
+  });
+
+  test("a stored key without a chosen model: nothing is preselected; the plan has no list", async () => {
+    const list = (p: string): ModelsView => ({ provider: p, available: true, models: [{ id: `${p}-new-2`, created_at: "2026-11-20T00:00:00Z" }, { id: `${p}-old-1` }] });
+    const { root, page } = mount(
+      view(),
+      () => installedWith({ enabled: false, model: "", effort: "", price: NO_PRICE }, { enabled: true, auth: "key", model: "openai-old-1", effort: "", price: NO_PRICE }),
+      list,
+    );
+    await until(() => root.querySelectorAll('[data-task="vetting-setup"] [data-vet-models]:not([hidden])').length === 2);
+    const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
+    const [anthropic, openai] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
+    const aSel = labelled(anthropic!, "Model") as unknown as HTMLSelectElement;
+    expect(aSel.value).toBe("");
+    expect(aSel.options[0]!.textContent).toBe("Choose a model");
+    // Turned on without a choice: the check asks for one; the newest model is not signed by default.
+    const on = anthropic!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    on.checked = true;
+    on.dispatchEvent(new win.Event("change") as unknown as Event);
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    expect(card.querySelector(".setup-run .error")!.textContent).toContain("Anthropic: choose the model");
+    // OpenAI on its key: the installed model chosen. Switched to the plan: a plain text field
+    // keeping that ID; back to the key: the list again.
+    const oSel = labelled(openai!, "Model") as unknown as HTMLSelectElement;
+    expect(oSel.value).toBe("openai-old-1");
+    const plan = openai!.querySelector<HTMLInputElement>('input[type="radio"][value="chatgpt"]')!;
+    plan.checked = true;
+    plan.dispatchEvent(new win.Event("change") as unknown as Event);
+    expect(oSel.hidden).toBe(true);
+    const typed = labelled(openai!, "Model");
+    expect(typed.tagName).toBe("INPUT");
+    expect(typed.hidden).toBe(false);
+    expect(typed.value).toBe("openai-old-1");
+    expect(openai!.querySelector("[data-vet-models-note]")!.textContent).toContain("ChatGPT plan there is no list");
+    const key = openai!.querySelector<HTMLInputElement>('input[type="radio"][value="key"]')!;
+    key.checked = true;
+    key.dispatchEvent(new win.Event("change") as unknown as Event);
+    expect(oSel.hidden).toBe(false);
+    expect(oSel.value).toBe("openai-old-1");
     page.stop();
   });
 

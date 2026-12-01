@@ -153,7 +153,7 @@ export function vettingProblem(p: VettingParams, stored: Record<string, boolean>
   const a = p.anthropic, o = p.openai, l = p.local;
   if (!a.enabled && !o.enabled && !l.enabled) return "Turn on at least one vetter (or remove LLM vetting below).";
   for (const [n, m, on] of [["Anthropic", a.model, a.enabled], ["OpenAI", o.model, o.enabled], ["Local", l.model, l.enabled]] as const) {
-    if ((on || m) && !MODEL_RE.test(m)) return `${n}: enter the model ID (letters, digits and . _ : / @ + -).`;
+    if ((on || m) && !MODEL_RE.test(m)) return `${n}: choose the model, or enter its ID (letters, digits and . _ : / @ + -).`;
   }
   if (!EFFORT_RE.test(a.effort) || !EFFORT_RE.test(o.effort)) return "The effort is one lowercase word.";
   // Prices are optional (the built-in one, or the cost is logged as unknown); one entered needs
@@ -304,6 +304,8 @@ interface ModelChooser {
   onChange(fn: () => void): void;
   /** What the field says while there is no list (the list's own words win once it is there). */
   idleNote(text: string): void;
+  /** Set the list aside (true: a plain text field, keeping the chosen ID), or bring it back. */
+  suspend(on: boolean): void;
 }
 
 function modelChooser(label: string, text: HTMLInputElement, idle: string, load?: () => Promise<ModelsView>): ModelChooser {
@@ -314,14 +316,19 @@ function modelChooser(label: string, text: HTMLInputElement, idle: string, load?
   const listeners: (() => void)[] = [];
   let models: ModelInfo[] = [];
   let listed = false;
+  let suspended = false;
+  let listNote = "";
   let idleText = idle;
   const fire = () => listeners.forEach((fn) => fn());
-  const otherShown = () => !listed || select.value === OTHER_MODEL;
+  const otherShown = () => !listed || suspended || select.value === OTHER_MODEL;
+  const say = (t: string) => (note.textContent = vt(t));
   const sync = () => {
     text.hidden = !otherShown();
-    if (listed) text.setAttribute("aria-label", "Model ID (other)");
+    select.hidden = !listed || suspended;
+    lab.htmlFor = select.hidden ? text.id : select.id;
+    if (listed && !suspended) text.setAttribute("aria-label", "Model ID (other)");
+    else text.removeAttribute("aria-label");
   };
-  const say = (t: string) => (note.textContent = vt(t));
   say(load ? "Loading the models your key can use…" : idleText);
   select.addEventListener("change", () => {
     sync();
@@ -337,14 +344,15 @@ function modelChooser(label: string, text: HTMLInputElement, idle: string, load?
     }
     models = ms;
     const current = text.value.trim();
-    replace(select, [...ms.map((m) => h("option", { value: m.id }, vt(modelLabel(m)))), h("option", { value: OTHER_MODEL }, "Other…")]);
-    select.value = ms.some((m) => m.id === current) ? current : current ? OTHER_MODEL : ms[0]!.id;
+    // No model chosen yet: nothing is preselected (the owner picks one; the check asks for it).
+    const none = current ? [] : [h("option", { value: "" }, "Choose a model")];
+    replace(select, [...none, ...ms.map((m) => h("option", { value: m.id }, vt(modelLabel(m)))), h("option", { value: OTHER_MODEL }, "Other…")]);
+    select.value = ms.some((m) => m.id === current) ? current : current ? OTHER_MODEL : "";
     listed = true;
-    select.hidden = false;
-    lab.htmlFor = select.id;
     sync();
     const extra = [v.truncated ? "the list was cut" : "", v.filtered ? `${v.filtered} that are not text models left out` : ""].filter(Boolean).join("; ");
-    say(`The ${ms.length} model${ms.length === 1 ? "" : "s"} your key can use, newest first${extra ? ` (${extra})` : ""}. “Other…” takes another model ID.`);
+    listNote = `The ${ms.length} model${ms.length === 1 ? "" : "s"} your key can use, newest first${extra ? ` (${extra})` : ""}. “Other…” takes another model ID.`;
+    if (!suspended) say(listNote);
     fire();
   };
   if (load)
@@ -358,16 +366,29 @@ function modelChooser(label: string, text: HTMLInputElement, idle: string, load?
     onChange: (fn) => listeners.push(fn),
     idleNote: (t) => {
       idleText = t;
-      if (!listed && !load) say(t);
+      if ((!listed && !load) || suspended) say(t);
+    },
+    suspend: (on) => {
+      if (on === suspended) return;
+      if (on && listed && select.value !== OTHER_MODEL) text.value = select.value;
+      suspended = on;
+      if (!on && listed) {
+        const current = text.value.trim();
+        select.value = models.some((m) => m.id === current) ? current : current ? OTHER_MODEL : "";
+        say(listNote);
+      } else if (on) say(idleText);
+      sync();
+      fire();
     },
   };
 }
 
 /** Sets an effort select's choices to the model's default and `levels`. The current choice
  * stays when it is offered; otherwise `keep` (the effort the installed model was set up with)
- * stays as "(as set up)", and anything else falls back to the model's default. */
-export function fitEfforts(sel: HTMLSelectElement, levels: readonly string[], keep: string | null): void {
-  const value = sel.value;
+ * stays as "(as set up)", and anything else falls back to the model's default. `restore`
+ * (the installed model was chosen again) brings `keep` back instead of the current choice. */
+export function fitEfforts(sel: HTMLSelectElement, levels: readonly string[], keep: string | null, restore = false): void {
+  const value = restore && keep !== null ? keep : sel.value;
   const opts: [string, string][] = [["", DEFAULT_EFFORT_LABEL], ...levels.map((e): [string, string] => [e, e])];
   let next = opts.some(([v]) => v === value) ? value : "";
   if (!next && value && keep === value) {
@@ -394,10 +415,15 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const aEffort = choose("a-effort", ANTHROPIC_EFFORT, cur.anthropic.effort);
   const aEffortNote = h("p", { class: "hint muted", "data-vet-effort-note": "anthropic" });
   const aPrice = priceFields(cur.anthropic.price, true, "anthropic", env, () => aChooser.value());
+  let lastModel = cur.anthropic.model;
   aChooser.onChange(() => {
-    // A model from the list says which effort levels it takes; a typed one may take any.
+    // A model from the list says which effort levels it takes; a typed one may take any. The
+    // installed model chosen again brings back the effort it was set up with.
     const levels = modelEfforts(aChooser.chosen());
-    fitEfforts(aEffort, levels ?? ANTHROPIC_EFFORTS, aChooser.value() === cur.anthropic.model ? cur.anthropic.effort : null);
+    const model = aChooser.value();
+    const installed = model === cur.anthropic.model;
+    fitEfforts(aEffort, levels ?? ANTHROPIC_EFFORTS, installed ? cur.anthropic.effort : null, installed && lastModel !== model);
+    lastModel = model;
     aEffortNote.textContent = levels && !levels.length ? "This model takes no effort setting: its own default applies." : "";
     aPrice.refresh();
   });
@@ -427,6 +453,8 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
     keyPart.hidden = !oKeyAuth.checked;
     planPart.hidden = !oPlan.checked;
     oChooser.idleNote(oKeyAuth.checked ? laterNote : planNote);
+    // The key's list means nothing on the plan: a plain text field there.
+    oChooser.suspend(!oKeyAuth.checked);
   };
   oPlan.addEventListener("change", authChanged);
   oKeyAuth.addEventListener("change", authChanged);
