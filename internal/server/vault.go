@@ -998,7 +998,7 @@ func (s *Server) canWrite(ctx context.Context, q *store.Q, kind, set, org string
 		return nil
 	}
 	if _, err := q.Scope(ctx, org); err != nil {
-		return errConflict("this organisation has no scope key yet: create the scope first (Security → Buckets)")
+		return errScopeMissing()
 	}
 	return nil
 }

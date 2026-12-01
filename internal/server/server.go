@@ -317,6 +317,7 @@ func (s *Server) Close() error {
 		z.opens.Close()
 		z.taps.clear()
 		z.capabilities.wipe()
+		z.orgScopes.wipe()
 		z.pool.closeAll()
 	}
 	return s.store.Close()

@@ -110,6 +110,16 @@ func (s *Server) hostOrgs(ctx context.Context, q *store.Q, _ *http.Request, h *s
 	if err != nil {
 		return nil, err
 	}
+	// Whether each admitted organisation can store values yet (its scope key).
+	for i := range orgs {
+		_, id, err := q.OrgSlug(ctx, orgs[i].Slug)
+		if err != nil {
+			return nil, err
+		}
+		if orgs[i].Scope, err = s.scopeState(ctx, q, id); err != nil {
+			return nil, err
+		}
+	}
 	set, err := q.OrgRequestSettings(ctx)
 	if err != nil || !set.HostsSeeNames {
 		return api.HostOrgs{Orgs: orgs, OthersHidden: true}, err
@@ -430,9 +440,18 @@ func (s *Server) orgRequestCheck(ctx context.Context, q *store.Q, sess string, p
 }
 
 // orgRequestApply applies a signed org_request decision in one immediate transaction.
-func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg canon.Signed) error {
+func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg canon.Signed, scope *orgScopeApply) error {
 	if sg.V != 2 || sg.Object != canon.ObjectOrgRequest {
 		return errBad("invalid organisation request signature")
+	}
+	if k := orgScopePlan(sg.Action); (k != nil) != (scope != nil) {
+		// A plan that creates the scope key is applied only with the tap that made its KEK.
+		return errConflict("stale approval; review again")
+	}
+	if scope != nil {
+		// Scope creation and passkey wraps are serialised with rekeys.
+		s.seal.scopeMu.Lock()
+		defer s.seal.scopeMu.Unlock()
 	}
 	return s.store.Tx(ctx, func(q *store.Q) error {
 		x, p, err := s.orgRequestCheck(ctx, q, sess, pk, sg.Action.Action, sg.ID, sg.Plan)
@@ -458,6 +477,17 @@ func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg 
 		}
 		if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestApproved, p.Org.ID, true, now); err != nil {
 			return conflictOr(err, "decision no longer available")
+		}
+		if scope != nil {
+			if err := s.checkOrgScopeStage(sess, scope.stage, x.R.ID, p.Org.ID, p.ScopeKey); err != nil {
+				return err
+			}
+			if !bytes.Equal(scope.stage.cred, scope.signer) {
+				return errForbidden("another passkey signed than the one the key was prepared for")
+			}
+			if err := s.writeOrgScope(ctx, q, scope.stage, pk, scope.kek); err != nil {
+				return err
+			}
 		}
 		if err := q.MarkPolicySchema(ctx); err != nil {
 			return err

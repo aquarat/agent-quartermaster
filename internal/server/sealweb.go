@@ -571,6 +571,7 @@ func (s *Server) closeAll() {
 	z.taps.clear()
 	z.opens.Invalidate()
 	z.capabilities.wipe()
+	z.orgScopes.wipe()
 	z.pool.closeAll()
 }
 

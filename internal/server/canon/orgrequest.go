@@ -1,6 +1,7 @@
 package canon
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -97,6 +98,14 @@ func validateOrgRequest(a Action) error {
 		if h.ID <= 0 || h.Enrollment == "" || h.Name != p.Request.Host || h.Fingerprint == "" || (h.Class != "agent" && h.Class != "owner-device") || h.Active || h.Generation != 0 || p.Generation != 1 || len(p.Auto) != 0 {
 			return errors.New("invalid organisation request admission")
 		}
+		if k := p.ScopeKey; k != nil && (!rawB64Len(k.Credential, 1, 1023) || !rawB64Len(k.Salt, 32, 32) || !rawB64Len(k.Public, 65, 65)) {
+			return errors.New("invalid organisation scope key binding")
+		}
+		if k := p.ScopeKey; k != nil {
+			if pub, _ := base64.RawURLEncoding.DecodeString(k.Public); pub[0] != 4 {
+				return errors.New("invalid organisation scope key binding")
+			}
+		}
 		if !validPolicy(p.Policy) {
 			return errors.New("invalid organisation request policy")
 		}
@@ -116,4 +125,10 @@ func validateOrgRequest(a Action) error {
 		return errors.New("invalid organisation request action")
 	}
 	return nil
+}
+
+// rawB64Len: canonical unpadded base64url of min..max bytes.
+func rawB64Len(s string, min, max int) bool {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && base64.RawURLEncoding.EncodeToString(b) == s && len(b) >= min && len(b) <= max
 }

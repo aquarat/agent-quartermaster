@@ -259,7 +259,7 @@ func (s *Server) ensureSetBucket(ctx context.Context, q *store.Q, kind, set, org
 func (s *Server) writableScope(ctx context.Context, q *store.Q, org string) (store.ScopeRow, error) {
 	sc, err := q.Scope(ctx, org)
 	if errors.Is(err, store.ErrNotFound) {
-		return sc, errConflict("this organisation has no scope key yet: create the scope first (Security → Buckets)")
+		return sc, errScopeMissing()
 	}
 	if err != nil {
 		return sc, err
@@ -269,7 +269,7 @@ func (s *Server) writableScope(ctx context.Context, q *store.Q, org string) (sto
 	if ok, err := q.ScopeTested(ctx, org); err != nil {
 		return sc, err
 	} else if !ok {
-		return sc, errConflict("test the new scope first: no passkey has opened " + scopeName(ctx, q, org) + " yet (Security → Passkeys → Test)")
+		return sc, errScopeUntested(scopeName(ctx, q, org))
 	}
 	return sc, nil
 }
@@ -768,6 +768,7 @@ func (s *Server) reconcileHolds(ctx context.Context) {
 	z := s.seal
 	z.pool.expire(s.now())
 	z.capabilities.expire(s.now())
+	z.orgScopes.expire(s.now())
 	q := s.store.Q()
 	dead := map[string]bool{}
 	for id, holds := range z.pool.allHolds() {

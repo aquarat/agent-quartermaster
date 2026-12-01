@@ -53,6 +53,7 @@ func (s *Server) WebHandler() http.Handler {
 		api.Handle("POST "+base+"decide", s.requireSession(s.decideHandler(object)))
 	}
 	api.Handle("GET /api/ui/org-requests", s.requireSession(s.ownerOrgRequests))
+	api.Handle("POST /api/ui/org-requests/{id}/scope-key", s.requireSession(s.orgScopeKey))
 	api.Handle("POST /api/ui/catalogue/"+canon.ObjectOrgRequest+"/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectOrgRequest)))
 	api.Handle("POST /api/ui/catalogue/"+canon.ObjectOrgRequest+"/{id}/decide", s.requireSession(s.decideHandler(canon.ObjectOrgRequest)))
 	api.Handle("POST /api/ui/catalogue/"+canon.ObjectOrgRequestSettings+"/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectOrgRequestSettings)))
@@ -984,7 +985,15 @@ func (s *Server) challengeHandler(object string) func(http.ResponseWriter, *http
 			s.writeErr(w, r, err)
 			return
 		}
-		opts, t, err := s.actionOptions(ctx, sess, text, needs, nil)
+		var opts protocol.PublicKeyCredentialRequestOptions
+		var t *tapOpen
+		if k := orgScopePlan(a); k != nil {
+			// "Create and admit" that also creates the organisation's scope key: one
+			// scope-enrol tap of the staged passkey (orgscope.go).
+			opts, t, err = s.orgScopeOptions(ctx, sess, text, a, k)
+		} else {
+			opts, t, err = s.actionOptions(ctx, sess, text, needs, nil)
+		}
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -1008,9 +1017,23 @@ func (s *Server) challengeHandler(object string) func(http.ResponseWriter, *http
 // skips the object-id check (passkey registration). settle is never nil; see verifyTap.
 func (s *Server) verifyAction(ctx context.Context, sess, object, id, challengeID string, assertion json.RawMessage, pkt *api.OpenPacket) (canon.Signed, int64, func(bool), error) {
 	noop := func(bool) {}
-	c, err := s.consume(ctx, challengeID, "action", s.now())
+	c, sg, err := s.consumeAction(ctx, sess, object, id, challengeID)
 	if err != nil {
 		return canon.Signed{}, 0, noop, err
+	}
+	pkID, settle, err := s.verifyTap(ctx, sess, c.ID, c.Canonical, assertion, pkt)
+	if err != nil {
+		return canon.Signed{}, 0, noop, err
+	}
+	return sg, pkID, settle, nil
+}
+
+// consumeAction consumes an action challenge of this session for this object and parses its
+// canonical; a refused challenge drops its offered tap.
+func (s *Server) consumeAction(ctx context.Context, sess, object, id, challengeID string) (*store.Challenge, canon.Signed, error) {
+	c, err := s.consume(ctx, challengeID, "action", s.now())
+	if err != nil {
+		return nil, canon.Signed{}, err
 	}
 	drop := func() {
 		if s.seal != nil {
@@ -1019,26 +1042,22 @@ func (s *Server) verifyAction(ctx context.Context, sess, object, id, challengeID
 	}
 	if c.SessionHash != sess {
 		drop()
-		return canon.Signed{}, 0, noop, errForbidden("challenge was issued to another session")
+		return nil, canon.Signed{}, errForbidden("challenge was issued to another session")
 	}
 	if c.ObjectType != object || (id != "" && c.ObjectID != id) {
 		drop()
-		return canon.Signed{}, 0, noop, errBad("challenge is for a different object")
+		return nil, canon.Signed{}, errBad("challenge is for a different object")
 	}
 	sg, err := canon.Parse(c.Canonical)
 	if err != nil {
 		drop()
-		return canon.Signed{}, 0, noop, err
+		return nil, canon.Signed{}, err
 	}
 	if sg.Object != object || sg.ID != c.ObjectID {
 		drop()
-		return canon.Signed{}, 0, noop, errBad("challenge is for a different object")
+		return nil, canon.Signed{}, errBad("challenge is for a different object")
 	}
-	pkID, settle, err := s.verifyTap(ctx, sess, c.ID, c.Canonical, assertion, pkt)
-	if err != nil {
-		return canon.Signed{}, 0, noop, err
-	}
-	return sg, pkID, settle, nil
+	return c, sg, nil
 }
 
 func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Request, string) {
@@ -1050,6 +1069,12 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 			return
 		}
 		id := r.PathValue("id")
+		if object == canon.ObjectOrgRequest && s.seal != nil {
+			if t := s.seal.taps.peek(in.ChallengeID); t != nil && t.purpose == "enrol" {
+				s.decideOrgScope(w, r, sess, id, in)
+				return
+			}
+		}
 		sg, pkID, settle, err := s.verifyAction(ctx, sess, object, id, in.ChallengeID, in.Assertion, in.Open)
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -1077,11 +1102,11 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 			return
 		}
 		if object == canon.ObjectOrgRequest || object == canon.ObjectOrgRequestSettings {
-			apply := s.orgRequestApply
+			apply := func() error { return s.orgRequestApply(ctx, sess, pkID, sg, nil) }
 			if object == canon.ObjectOrgRequestSettings {
-				apply = s.orgRequestSettingsApply
+				apply = func() error { return s.orgRequestSettingsApply(ctx, sess, pkID, sg) }
 			}
-			if err := apply(ctx, sess, pkID, sg); err != nil {
+			if err := apply(); err != nil {
 				s.writeErr(w, r, err)
 				return
 			}
@@ -1198,6 +1223,7 @@ func (s *Server) passkeyChangeHandler(verb string) func(http.ResponseWriter, *ht
 			s.seal.opens.Invalidate()
 			s.seal.taps.clear()
 			s.seal.capabilities.wipe()
+			s.seal.orgScopes.wipe()
 			_ = s.store.CheckpointWAL(ctx)
 		}
 		if verb == canon.ActionRename {

@@ -51,7 +51,8 @@ type sealRuntime struct {
 	windows      windowPool
 	vault        vaultPool
 	capabilities capabilityStages
-	scopeMu      sync.Mutex // serialises scope creation, passkey wraps and rekey
+	orgScopes    orgScopeStages // scope keys staged for "Create and admit" (orgscope.go)
+	scopeMu      sync.Mutex     // serialises scope creation, passkey wraps and rekey
 	stop         chan struct{}
 	once         sync.Once
 	stage        *sealStage // seal-import / bucket-migrate staging (bucketstage.go)

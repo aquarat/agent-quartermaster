@@ -15,6 +15,11 @@ type HostOrg struct {
 	// admitted to.
 	Discovery *bool `json:"discovery,omitempty"`
 	DenyGet   *bool `json:"deny_get,omitempty"`
+	// Scope (0.15.0, admitted organisations of a sealed store only): whether values can be
+	// stored in it: "ready" (its key exists and a passkey has opened it), "untested" (the
+	// key exists but no passkey has opened it yet: Security → Passkeys → Test) or "none" (no
+	// key: Security → Buckets → Create).
+	Scope string `json:"scope,omitempty"`
 }
 
 // HostOrgs is GET /v2/orgs: the host's active admissions, then, while the owner lets hosts
@@ -135,6 +140,27 @@ type OrgRequestCreatePlan struct {
 	Host           CatalogueHost    `json:"host"`
 	Generation     int              `json:"admission_generation"`
 	Auto           []AutoAccess     `json:"auto_access"`
+	// ScopeKey (0.15.0, sealed stores): the same tap creates the organisation's scope key
+	// and its first passkey wrap (docs/BUCKETS.md §7 "New organisation"). Absent: the
+	// organisation is created without a key (a store that is not sealed, or a passkey that
+	// opens buckets only from a remembered browser, which then creates it as before).
+	ScopeKey *OrgScopeKey `json:"scope_key,omitempty"`
+}
+
+// OrgScopeKey binds the scope key created with an organisation: the passkey whose PRF wraps
+// it, the PRF input (salt) of that wrap and the scope's public key, all chosen by the broker
+// (POST /api/ui/org-requests/{id}/scope-key) before the plan is signed. Raw base64url.
+type OrgScopeKey struct {
+	Credential string `json:"credential_id"`
+	Salt       string `json:"salt"`
+	Public     string `json:"public"`
+}
+
+// OrgScopeKeyRequest is POST /api/ui/org-requests/{id}/scope-key: the signed-in passkey
+// that will tap and the ID the page chose for the new organisation.
+type OrgScopeKeyRequest struct {
+	Credential string `json:"credential_id"`
+	Org        string `json:"organisation_id"`
 }
 
 // OrgRequestDenyPlan is the plan of org_request:deny.
