@@ -83,6 +83,13 @@ default effort, and prices optional or automatic.
   cards; `409 needs_process_delivery` / `needs_quote` before the card; old revisions are
   `unknown`.
 
+## Notifications
+
+- `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the
+  topic URL, a subscribe link and the topic name are shown after a passkey tap of its own
+  (audited and announced, never logged), never with the broker's credentials in a link;
+  supersedes item 1 of `261130-105500-03` in part.
+
 ## Env names (Forgejo #2, #3)
 
 The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,

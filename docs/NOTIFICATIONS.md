@@ -130,7 +130,10 @@ API: [API.md](API.md) "Notifications".
 iOS. The broker POSTs each notice to one topic URL; the app subscribed to that topic shows it.
 The topic name is the secret: whoever knows it can read the notices (host names, targets,
 paths, Refs) and send fake ones. Settings → Notifications shows whether ntfy is set up and the
-topic's **host** only, and has **Send a test to ntfy**.
+topic's **host** only, and has **Send a test to ntfy**. Without ntfy it says what ntfy is,
+links the apps, and says how to choose a topic and where it is configured; with ntfy it has a
+"Subscribe on your phone" section, and the topic itself is shown only after a passkey tap
+(section 3).
 
 ### 1. Choose a topic
 
@@ -172,12 +175,40 @@ no restart (a restart would close every bucket). The change is audited with the 
 
 ### 3. Subscribe on the phone
 
-1. Install the ntfy app (Android: Google Play or F-Droid; iOS: App Store).
+1. Install the ntfy app: Android on
+   [Google Play](https://play.google.com/store/apps/details?id=io.heckel.ntfy) or
+   [F-Droid](https://f-droid.org/en/packages/io.heckel.ntfy/), iPhone and iPad on the
+   [App Store](https://apps.apple.com/us/app/ntfy/id1625396347) (ntfy's own guide:
+   <https://docs.ntfy.sh/subscribe/phone/>).
 2. Tap **+** (Subscribe to topic), enter the topic name (the part after the last `/`). For
    your own server tick "Use another server" and enter its base URL; add the read-only user
    under Settings → Users if the topic is protected.
 3. In Settings → Notifications on the approval page, click **Send a test to ntfy**: the phone
    should show "aqmas: test notification".
+
+**Getting the topic from the page.** If you no longer have the topic URL at hand, Settings →
+Notifications → ntfy → "Subscribe on your phone" → **Show the subscription…** shows it after
+a passkey tap of its own (decision `decisions/261201-234500-03-ntfy-subscribe-reveal.md`):
+
+- the **topic name** to type into the app, the **server** for "Use another server" (none for
+  ntfy.sh, the app's default) and the whole **topic URL**;
+- **Open in the ntfy app**, an `ntfy://HOST/TOPIC` link the Android app understands
+  (`?secure=false` for a plain-http server; none when the server sits under a path, which such
+  a link cannot carry). On iPhone, type the topic name in the app;
+- **Open in the browser**, `https://HOST/TOPIC`, ntfy's web app on that topic.
+
+Anyone with the topic name or either link can read every notice and send fake ones: the page
+says so, and **Hide** forgets them (so does reloading). The tap is like a Vault reveal: a
+fresh tap, never part of an approval window or batch, signing a text that names the topic's
+host. It opens no bucket. Each reveal is audited (`ntfy_reveal`, with the host only) and
+announced on ntfy and to every enabled browser, with the address it came from: a reveal you
+did not make shows up where you are listening. The URL is never logged.
+
+**A topic URL with credentials.** When the URL carries the broker's publishing credentials
+(ntfy's `auth` query parameter, or `user:password@`), the page shows the URL as it is but
+leaves them out of the topic name and of both links, and says so: subscribe in the app with a
+user that may read the topic (app Settings → Users), ideally a read-only one, not with the
+broker's credentials.
 
 On iOS, a self-hosted ntfy server delivers instantly only when it forwards to ntfy.sh for
 Apple's push service (`upstream-base-url` in the server's configuration; see ntfy's docs).

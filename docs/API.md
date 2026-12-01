@@ -325,8 +325,9 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 
 ### Notifications (Settings → Notifications)
 
-Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`);
-the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
+Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`),
+except showing the ntfy topic URL, which is a tap of its own (below); the usual POST guards
+apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
 | endpoint | body | response |
 |---|---|---|
@@ -335,9 +336,18 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
 | `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown; 429 as above |
 | `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last push test (to any browser) |
 | `POST /api/ui/notifications/ntfy/test` | `{}` | `OK`; 409 `conflict` without a topic, 502 `push_failed` when the ntfy server refused, 429 within 5 s |
+| `POST /api/ui/notifications/ntfy/reveal/challenge` (0.15.0) | `{host}`: the `ntfy.host` the page shows | `{challenge_id, canonical, public_key}`; 409 `conflict` without a topic or when the topic's host is another; 403 for a session that is not the owner's |
+| `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
 
-- `ntfy.host` is the host of the topic URL only (the URL is a capability and is never sent);
-  `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
+- `ntfy.host` is the host (with a port, if the URL has one) of the topic URL only: the URL
+  is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap (decision
+  `261201-234500-03`). The signed text is a v3 review: `{"v":3,"object":"notifications",
+  "action":"ntfy-reveal","id":"ntfy","host":HOST,"issued_at","nonce"}`, plus `installation` and
+  `epoch` on a sealed broker; the page checks it against the host it shows before offering the
+  tap. It opens no bucket and is never part of a window or batch. Each reveal is audited
+  (`ntfy_reveal`, object `ntfy`, detail `host=… passkey=…`) and announced on ntfy and to every
+  enabled browser with the client address and time, like a browser added. Before organisations
+  every passkey is the owner's; with them the signer must be the owner. `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
   `""`.
 - `push.available` is false while the broker runs without Web Push (seal staging, migration
   required, personal cutover, recovery); the POSTs then answer 404.
@@ -352,7 +362,7 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
   `p256dh` is an uncompressed P-256 point (65 bytes), `auth` 16 bytes (base64url, padding
   allowed). `label` is 1-64 printable characters. At most 10 subscriptions (409 `conflict`).
 - Audit: `push_subscribe`, `push_resubscribe`, `push_remove`, `push_test`, `push_expired`
-  (system, after a 404/410), `ntfy_test`, `notice_topic_set`, `notice_topic_clear` (object
+  (system, after a 404/410), `ntfy_test`, `ntfy_reveal`, `notice_topic_set`, `notice_topic_clear` (object
   `push:<id>` or `ntfy`; the detail has the label and the service or ntfy host, never a URL).
   A new or removed subscription, and one dropped after a 404/410, is also announced on ntfy
   and by Web Push to the other browsers, with the client address and country as the broker

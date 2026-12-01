@@ -1,3 +1,5 @@
+Superseded in part by `261201-234500-03-ntfy-subscribe-reveal.md` (item 1: the page may show the whole topic URL after a passkey tap of its own)
+
 # ntfy: state on Settings, a test button, and `aqmasd notice-topic` for sealed brokers
 
 - Date: 2026-11-30
