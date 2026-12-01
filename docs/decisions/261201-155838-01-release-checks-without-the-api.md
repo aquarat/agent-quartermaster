@@ -19,11 +19,15 @@
    `https://github.com/OWNER/NAME/releases/download/vX.Y.Z/NAME` (redirected to GitHub's storage),
    which does not count against the API limit. Without a `token_file` the GitHub source now
    fetches the checksum files (and, on the bastion's install, the binaries) there: one request a
-   file, no API call. A draft or missing release is 404 there, which reads as "no such
-   attachment", as the API path refuses a draft. No credential is ever sent to that address.
+   file, no API call. A draft or missing release is 404 there and fails the check ("release vX has
+   no SHA256SUMS (not published yet, or a draft)"; the API path refuses a draft as invalid
+   metadata). No credential is ever sent to that address, and only that branch may contact
+   GitHub's web origin.
    This covers the broker's checks, the bastion's install and every CLI's own comparison, so a
    fleet upgrading at once no longer draws on the limit either.
 4. **With a `token_file`** (a private repository) the API path is unchanged: a download address
    would not serve private attachments.
 5. **A used-up API limit is named**: a 403 or 429 with `X-RateLimit-Remaining: 0` reads
-   "rate limit used up … until HH:MM UTC" instead of a bare HTTP status.
+   "rate limit used up … until HH:MM UTC" instead of a bare HTTP status. It can now only come
+   from a source that uses the API: one with a token, an `api` that is not api.github.com, or
+   the second source.

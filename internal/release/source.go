@@ -195,6 +195,9 @@ func ReadLimit(r io.Reader, limit int64) ([]byte, error) {
 // shape: GitHub's, or the Forgejo/Gitea one a second source speaks.
 func (s Source) Hashes(ctx context.Context, version string, github bool) (Sums, error) {
 	b, e := s.Asset(ctx, version, "SHA256SUMS", github, 4096)
+	if errors.Is(e, ErrNoAsset) {
+		return nil, fmt.Errorf("release v%s has no SHA256SUMS (not published yet, or a draft): %w", version, e)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -252,12 +255,17 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 		req.Header.Del("Authorization")
 		return nil
 	}}
-	get := func(target, accept string, limit int64) ([]byte, error) {
+	// web: target is GitHub's public download address (tokenless only), not the API's origin.
+	get := func(target, accept string, limit int64, web bool) ([]byte, error) {
 		req, e := http.NewRequestWithContext(ctx, "GET", target, nil)
 		if e != nil {
 			return nil, e
 		}
-		if u, _ := url.Parse(githubWeb); !(req.URL.Host == origin.Host && req.URL.Scheme == origin.Scheme) && !(token == "" && req.URL.Host == u.Host && req.URL.Scheme == u.Scheme) {
+		want := origin
+		if web {
+			want, _ = url.Parse(githubWeb)
+		}
+		if req.URL.Host != want.Host || req.URL.Scheme != want.Scheme || web && token != "" {
 			return nil, errors.New("unexpected release asset origin")
 		}
 		req.Header.Set("Accept", accept)
@@ -277,11 +285,17 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 			if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 				return nil, ErrOffline
 			}
-			if resp.StatusCode == 404 && token == "" && req.URL.Host != origin.Host {
-				return nil, errNotFound
+			if web {
+				if resp.StatusCode == 404 {
+					return nil, errNotFound
+				}
+				return nil, fmt.Errorf("release download: HTTP %d", resp.StatusCode)
 			}
 			if (resp.StatusCode == 403 || resp.StatusCode == 429) && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-				msg := "release API: rate limit used up (GitHub allows 60 calls an hour without a token, shared by every machine behind this address)"
+				msg := "release API: rate limit used up"
+				if token == "" {
+					msg += " (calls without a token are limited per address, shared by every machine behind it)"
+				}
 				if r, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil && r > 0 {
 					msg += " until " + time.Unix(r, 0).UTC().Format("15:04") + " UTC"
 				}
@@ -295,17 +309,17 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 	// a published release's attachments without the REST API. The API allows 60 anonymous
 	// calls an hour per address, shared by every machine behind it, and a check costs two per
 	// attachment; the downloads are not counted against it. A draft or a missing release or
-	// attachment is 404 there, as the API path refuses a draft.
+	// attachment is 404 there (the API path refuses a draft as invalid metadata).
 	if github && token == "" {
 		if dl := DownloadBase(base, version); dl != "" {
-			b, e := get(dl+"/"+name, "application/octet-stream", limit)
+			b, e := get(dl+"/"+name, "application/octet-stream", limit, true)
 			if errors.Is(e, errNotFound) {
 				return nil, ErrNoAsset
 			}
 			return b, e
 		}
 	}
-	b, e := get(base+"/releases/tags/v"+version, "application/json", 1<<20)
+	b, e := get(base+"/releases/tags/v"+version, "application/json", 1<<20, false)
 	if e != nil {
 		return nil, e
 	}
@@ -343,5 +357,5 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 	if target == "" {
 		return nil, ErrNoAsset
 	}
-	return get(target, "application/octet-stream", limit)
+	return get(target, "application/octet-stream", limit, false)
 }

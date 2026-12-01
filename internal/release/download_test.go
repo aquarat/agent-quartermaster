@@ -1,10 +1,13 @@
 package release
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +21,10 @@ func TestPublicDownloadWithoutToken(t *testing.T) {
 		sums[a] = strings.Repeat("1", 64)
 	}
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gone" {
+			http.NotFound(w, r)
+			return
+		}
 		fmt.Fprint(w, sums.Text())
 	}))
 	defer storage.Close()
@@ -30,6 +37,8 @@ func TestPublicDownloadWithoutToken(t *testing.T) {
 		switch r.URL.Path {
 		case "/example/fork/releases/download/v1.0.0/SHA256SUMS":
 			http.Redirect(w, r, storage.URL+"/blob", 302)
+		case "/example/fork/releases/download/v2.0.0/SHA256SUMS":
+			http.Redirect(w, r, storage.URL+"/gone", 302)
 		default:
 			http.NotFound(w, r)
 		}
@@ -52,8 +61,33 @@ func TestPublicDownloadWithoutToken(t *testing.T) {
 	if _, e := source.Hashes(t.Context(), "9.9.9", true); !errors.Is(e, ErrNoAsset) {
 		t.Fatalf("missing release: %v", e)
 	}
-	if calls.Load() != 3 {
-		t.Fatalf("download address asked %d times, want 3", calls.Load())
+	// Storage that no longer has the blob after the redirect: also no checksums.
+	if _, e := source.Hashes(t.Context(), "2.0.0", true); !errors.Is(e, ErrNoAsset) || !strings.Contains(e.Error(), "not published yet") {
+		t.Fatalf("missing blob: %v", e)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("download address asked %d times, want 4", calls.Load())
+	}
+
+	// With a token (a private repository) the download address is never used: the API is.
+	// The context is cancelled so that path fails before reaching the real API.
+	calls.Store(0)
+	withToken := source
+	withToken.TokenFile = filepath.Join(t.TempDir(), "token")
+	os.WriteFile(withToken.TokenFile, []byte("fixture"), 0600)
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, e := withToken.Hashes(done, "1.0.0", true); e == nil {
+		t.Fatal("cancelled API call succeeded")
+	}
+	// The second source never uses GitHub's download address either.
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer forge.Close()
+	if _, e := (Source{API: forge.URL + "/api/v1/repos/example/fork"}).Hashes(t.Context(), "1.0.0", false); e == nil {
+		t.Fatal("second source without the release succeeded")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("download address asked %d times with a token or for the second source", calls.Load())
 	}
 }
 
