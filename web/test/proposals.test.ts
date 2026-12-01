@@ -100,7 +100,7 @@ describe("env proposals against the mock", () => {
     }
     const r = await envProposalReview(api, seal, p, "proposal-commit", rp, rv);
     expect(r.detail).toContain("Stored as: APP_NODE_SETTINGS:add,APP_SECRET:add,RAILS_ENV:add.");
-    expect(r.detail).toContain("Dropped (not stored): PORT. Renamed: NODE_OPTIONS → APP_NODE_SETTINGS.");
+    expect(r.detail).toContain("Dropped (not stored): PORT. Renamed: APP_NODE_SETTINGS (value chosen by the host, sent as NODE_OPTIONS).");
     await r.tap(auth);
     expect(setOf("client-a/paas/names-review")!.names).toEqual(["APP_NODE_SETTINGS", "APP_SECRET", "RAILS_ENV"]);
   });

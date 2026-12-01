@@ -25,6 +25,7 @@ type fakeIface struct {
 	releases  map[string]*envset.Release
 	modes     []string
 	reasons   []string
+	checkins  []string // grant IDs checked in
 }
 
 func (f *fakeServer) setupIface(mux *http.ServeMux) {
@@ -121,6 +122,15 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			rel.Status = "cancelled"
 		}
 		writeJSON(w, 200, api.OK{OK: true})
+	})
+	mux.HandleFunc("POST /v2/env/grants/{id}/checkin", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := f.host(w, r); !ok {
+			return
+		}
+		f.mu.Lock()
+		f.iface.checkins = append(f.iface.checkins, r.PathValue("id"))
+		f.mu.Unlock()
+		writeJSON(w, 200, map[string]any{})
 	})
 	mux.HandleFunc("POST /v2/grants/{id}/collect", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {

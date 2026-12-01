@@ -1,3 +1,4 @@
+Superseded in part by 261201-011454-02-relabelled-records-sealed-again.md (the "Values stay sealed" reasoning; relabelled records are sealed again at the next delivery)
 # The owner drops and renames names at review; the passkey signs the outcome
 
 - Date: 2026-12-01

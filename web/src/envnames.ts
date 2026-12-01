@@ -29,7 +29,7 @@ const HOST_LABEL = /^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$/;
 export function bundlerHost(s: string): boolean {
   if (!s.startsWith("BUNDLE_")) return false;
   const labels = s.slice(7).replaceAll("___", "-").split("__");
-  if (labels.length < 2 || ["MIRROR", "LOCAL", "BUILD", "GEM", "PATH", "GITHUB"].includes(labels[0]!)) return false;
+  if (labels.length < 2 || s === "BUNDLE_GITHUB__HTTPS" || ["MIRROR", "LOCAL", "BUILD", "GEM", "PATH", "GIT"].includes(labels[0]!)) return false;
   return labels.every((l) => HOST_LABEL.test(l)) && /^[A-Z]{2,24}$/.test(labels.at(-1)!);
 }
 const oneOf =
@@ -39,7 +39,20 @@ const oneOf =
 type Rule = [string, string, ((s: string) => boolean)?];
 const NEVER_WORDS = /^(GO[A-Z0-9]*|R?PS[0-9]|R?PROMPT[0-9]*|HIST[A-Z]*|TERM[A-Z]*|[GN]?VIM[A-Z]*|RUST[A-Z]*|LESS[A-Z]*|EMACS[A-Z]*|MAIL[A-Z]*|NPM[A-Z]*|PYTHON[A-Z0-9]*|PERL[A-Z0-9]*|RUBY[A-Z]*|NODE[A-Z]*|JAVA[A-Z]*)$/;
 const P = (why: string, ...ps: string[]): Rule[] => ps.map((p) => [p, why]);
+const notPGSetting = (s: string) => !/^PG[A-Z0-9]*$/.test(s) || s === "PGPASSWORD" || s === "PGUSER";
 const PREFIXES: Rule[] = [
+  ["VAULT_", WHY.endpoint, oneOf("VAULT_TOKEN")],
+  ["TWINE_", WHY.packages, oneOf("TWINE_USERNAME", "TWINE_PASSWORD")],
+  ["PG", WHY.endpoint, notPGSetting],
+  ...P(WHY.endpoint, "SOCKS"),
+  ...P(WHY.tool, "CLAUDE_"),
+  ["ANTHROPIC_", WHY.endpoint, oneOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")],
+  ...P(WHY.build, "CMAKE", "NVCC_"),
+  ...P(WHY.packages, "PDM_", "HATCH_", "PIPX_"),
+  ...P(WHY.runtime, "VIRTUALENV_"),
+  ...P(WHY.packages, "OPAM"),
+  ...P(WHY.runtime, "OCAML", "TS_NODE_"),
+  ...P(WHY.tool, "TMUX"),
   ...P(WHY.aqmas, "AQMAS_"),
   ...P(WHY.loader, "LD_", "DYLD_", "GCONV_", "GLIBC_", "MALLOC_", "RESOLV_"),
   ...P(WHY.shell, "BASH", "ZSH", "KSH_", "FISH_", "PROMPT_", "ENV_"),
@@ -82,12 +95,27 @@ const PREFIXES: Rule[] = [
   ...P(WHY.tool, "GNUPG"),
 ];
 const SUFFIXES: Rule[] = [
-  ...P(WHY.options, "_OPTIONS", "_OPTS", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "_ARGS"),
+  ...P(WHY.options, "_OPTIONS", "_OPTS", "FLAGS", "ADDOPTS", "_ARGS"),
   ...P(WHY.loader, "_PRELOAD"),
+  ...P(WHY.build, "_CC", "_CXX", "_LD", "_AR", "_LINKER"),
+  ...P(WHY.program, "_LAUNCHER"),
+  ...P(WHY.build, "_COMPILER", "_TRANSPILER"),
+  ...P(WHY.program, "_EMULATOR", "_PYTHON", "_INTERPRETER", "_BINARY"),
+  ...P(WHY.library, "_LIBRARY", "_PLUGIN", "_MODULE"),
+  ...P(WHY.path, "_PREFIX", "_ROOT", "_RUNTIME"),
+  ...P(WHY.program, "_SSH", "CMD"),
+  ...P(WHY.tool, "_CFG"),
+  ...P(WHY.path, "INPUTS"),
+  ...P(WHY.tool, "TARGETS", "PROPS"),
+  ...P(WHY.packages, "_CDNURL", "_BINARY_SITE", "_DOWNLOAD_HOST", "_HOSTED_URL", "_REPOSITORIES"),
+  ...P(WHY.endpoint, "_ADDR"),
+  ...P(WHY.tls, "_CACERT", "_SKIP_VERIFY", "_SSLMODE"),
   ...P(WHY.program, "_ASKPASS", "_EDITOR", "_PAGER", "_BROWSER", "_WRAPPER", "_COMMAND", "_SHELL", "_RSH", "_CMD", "_PROG", "_HELPER", "_BIN", "_PASSCOMMAND"),
   ...P(WHY.library, "_LIBRARIES", "_LIB", "_LIBS", "_MODULES", "_LAYERS", "_PLUGINS"),
   ...P(WHY.program, "_HOOK", "_HOOKS"),
-  ...P(WHY.path, "_PATH", "_PATHS", "_DIR", "_DIRS", "_HOME", "_FILE", "_FILES", "_FILENAMES", "_SOCK", "_SOCKET"),
+  ...P(WHY.path, "PATH", "PATHS", "DIR", "DIRS", "HOME"),
+  ...P(WHY.library, "LIB"),
+  ...P(WHY.path, "_FILE", "_FILES", "_FILENAMES", "_SOCK", "_SOCKET"),
   ...P(WHY.tool, "CONFIG", "_CONF", "RC", "RCPATH"),
   ...P(WHY.tls, "_CA_BUNDLE", "_CA_CERTS", "_CA_CERT", "_CAINFO", "_CAPATH", "SSLROOTCERT"),
   ...P(WHY.endpoint, "_PROXY"),
@@ -100,6 +128,10 @@ const PARTS: Rule[] = [
   ...P(WHY.endpoint, "_BASE_URL", "_API_BASE", "_ENDPOINT"),
   ...P(WHY.packages, "MIRROR", "_INDEX_URL", "_EXTRA_INDEX", "_REPOSITORIES_"),
   ...P(WHY.program, "_SYMBOLIZER"),
+  ...P(WHY.tls, "_INSECURE"),
+  ...P(WHY.endpoint, "_AUTHORITY_HOST", "_METADATA_", "_EMULATOR_HOST"),
+  ...P(WHY.packages, "_REPOSITORY_URL"),
+  ...P(WHY.endpoint, "_SERVICE_HOST"),
 ];
 const EXACT = new Map<string, string>();
 for (const [why, names] of [
@@ -112,9 +144,12 @@ for (const [why, names] of [
   [WHY.tls, "SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE AWS_CA_BUNDLE PGSSLROOTCERT"],
   [WHY.desktop, "DISPLAY WAYLAND_DISPLAY XAUTHORITY"],
   [WHY.identity, "HOME PWD OLDPWD LANG LANGUAGE TMPDIR TMP TEMP USER LOGNAME"],
-  [WHY.endpoint, "ALL_PROXY NO_PROXY"],
+  [WHY.endpoint, "ALL_PROXY NO_PROXY MYSQL_HOST GITLAB_HOST GL_HOST OLLAMA_HOST BUILDKIT_HOST CONTAINER_CONNECTION GITHUB_API_URL TURBO_API DOCKER_CONTENT_TRUST_SERVER AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"],
+  [WHY.program, "GCC_EXEC_PREFIX LDSHARED LDCXXSHARED LINK OBJC OBJCXX CUDACXX CUDAHOSTCXX HIPCXX SWIFTC PROTOC INSTALL SED AWK GREP CC_FOR_BUILD CXX_FOR_BUILD CYPRESS_RUN_BINARY CYPRESS_INSTALL_BINARY TF_REATTACH_PROVIDERS CVS_SERVER CVSEDITOR HGMERGE USE_BAZEL_VERSION SPROMPT EXECIGNORE PLTCOLLECTS TEXMFCNF RAKULIB"],
+  [WHY.library, "NCCL_NET_PLUGIN SDL_DYNAMIC_API OCL_ICD_VENDORS CUSTOMBEFOREMICROSOFTCOMMONTARGETS CUSTOMAFTERMICROSOFTCOMMONTARGETS"],
+  [WHY.packages, "PUB_HOSTED_URL VCPKG_BINARY_SOURCES RENV_CONFIG_REPOS_OVERRIDE COURSIER_REPOSITORIES PLAYWRIGHT_DOWNLOAD_HOST CHROMEDRIVER_CDNURL SENTRYCLI_CDNURL SASS_BINARY_SITE"],
 ] as const)
-  for (const n of names.split(" ")) EXACT.set(n, why);
+  for (const n of names.split(" ")) if (!EXACT.has(n)) EXACT.set(n, why);
 
 /** envset.BlockReason: why a well-formed name is blocked ("" when it is not). */
 export function blockReason(s: string): string {
@@ -125,6 +160,14 @@ export function blockReason(s: string): string {
   for (const [p, why] of SUFFIXES) if (s.endsWith(p)) return why;
   for (const [p, why] of PARTS) if (s.includes(p)) return why;
   return "";
+}
+/** envset.CredentialShaped: allowed and shaped like a credential (…_TOKEN, …_KEY, …_SECRET,
+ * …_PASSWORD, APP_…, a Bundler gem-source credential, …). It decides nothing; the card lists
+ * every other name apart, as a setting the host chose (decision 261201-011454-03). */
+export function credentialShaped(s: string): boolean {
+  if (!deliverable(s)) return false;
+  if (s.startsWith("APP_") || /_(TOKEN|KEY|SECRET|PASSWORD|PASS|PASSPHRASE|CREDENTIALS?)_[A-Z0-9]+$/.test(s) || bundlerHost(s) || /^CARGO_(REGISTRY_TOKEN|REGISTRIES_[A-Z0-9_]+_TOKEN)$/.test(s) || /^POETRY_PYPI_TOKEN_[A-Z0-9_]+$/.test(s)) return true;
+  return ["_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PASS", "_PASSPHRASE", "_SALT", "_CREDENTIAL", "_CREDENTIALS", "_DSN", "_USER", "_USERNAME", "_ID"].some((x) => s.endsWith(x));
 }
 /** envset.Deliverable: well-formed and not blocked. */
 export const deliverable = (s: string): boolean => validName(s) && blockReason(s) === "";

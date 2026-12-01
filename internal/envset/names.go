@@ -91,14 +91,15 @@ func isOneOf(names ...string) func(string) bool {
 // spelling ("." as "__", "-" as "___"), at least two labels, the last 2 to 24 letters, such
 // as BUNDLE_GEMS__EXAMPLE__COM. Bundler's dotted settings look the same and are excluded:
 // mirror.* (where gems come from), local.* (a checkout used instead of a gem), build.*
-// (native build options), gem.*, path.* and github.* (bundle gem and source settings).
+// (native build options), gem.*, path.*, git.* and github.https (bundle gem and source
+// settings). BUNDLE_GITHUB__COM, the credential for github.com, is a host.
 func BundlerHost(s string) bool {
 	host, ok := strings.CutPrefix(s, "BUNDLE_")
 	if !ok {
 		return false
 	}
 	labels := strings.Split(strings.ReplaceAll(host, "___", "-"), "__")
-	if len(labels) < 2 || slices.Contains([]string{"MIRROR", "LOCAL", "BUILD", "GEM", "PATH", "GITHUB"}, labels[0]) {
+	if len(labels) < 2 || s == "BUNDLE_GITHUB__HTTPS" || slices.Contains([]string{"MIRROR", "LOCAL", "BUILD", "GEM", "PATH", "GIT"}, labels[0]) {
 		return false
 	}
 	for _, l := range labels {
@@ -110,11 +111,15 @@ func BundlerHost(s string) bool {
 }
 
 var (
-	hostLabel        = regexp.MustCompile(`^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$`)
-	tld              = regexp.MustCompile(`^[A-Z]{2,24}$`)
-	cargoToken       = regexp.MustCompile(`^CARGO_(REGISTRY_TOKEN|REGISTRIES_[A-Z0-9_]+_TOKEN)$`)
-	poetryToken      = regexp.MustCompile(`^POETRY_PYPI_TOKEN_[A-Z0-9_]+$`)
-	isNodeEnv        = isOneOf("NODE_ENV")
+	hostLabel   = regexp.MustCompile(`^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$`)
+	tld         = regexp.MustCompile(`^[A-Z]{2,24}$`)
+	cargoToken  = regexp.MustCompile(`^CARGO_(REGISTRY_TOKEN|REGISTRIES_[A-Z0-9_]+_TOKEN)$`)
+	poetryToken = regexp.MustCompile(`^POETRY_PYPI_TOKEN_[A-Z0-9_]+$`)
+	isNodeEnv   = isOneOf("NODE_ENV")
+	// pgSetting: libpq's own variables are PG and capitals (PGHOST, PGSERVICEFILE,
+	// PGSSLMODE, PGPASSFILE); PGPASSWORD and PGUSER are the credentials it reads.
+	pgSetting        = regexp.MustCompile(`^PG[A-Z0-9]*$`)
+	notPGSetting     = func(s string) bool { return !pgSetting.MatchString(s) || s == "PGPASSWORD" || s == "PGUSER" }
 	neverWordsSource = `^(GO[A-Z0-9]*|R?PS[0-9]|R?PROMPT[0-9]*|HIST[A-Z]*|TERM[A-Z]*|[GN]?VIM[A-Z]*|RUST[A-Z]*|LESS[A-Z]*|EMACS[A-Z]*|MAIL[A-Z]*|NPM[A-Z]*|PYTHON[A-Z0-9]*|PERL[A-Z0-9]*|RUBY[A-Z]*|NODE[A-Z]*|JAVA[A-Z]*)$`
 )
 
@@ -126,6 +131,14 @@ var neverWords = regexp.MustCompile(neverWordsSource)
 
 // neverPrefixes: whole namespaces a program reads as its own configuration.
 var neverPrefixes = []rule{
+	// Where a command connects to, or trusts (Forgejo #3 review: VAULT_ADDR next to
+	// VAULT_TOKEN sends the token elsewhere).
+	{p: "VAULT_", why: whyEndpoint, except: isOneOf("VAULT_TOKEN")}, {p: "TWINE_", why: whyPackages, except: isOneOf("TWINE_USERNAME", "TWINE_PASSWORD")},
+	{p: "PG", why: whyEndpoint, except: notPGSetting}, {p: "SOCKS", why: whyEndpoint},
+	// What a command runs.
+	{p: "CLAUDE_", why: whyTool}, {p: "ANTHROPIC_", why: whyEndpoint, except: isOneOf("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")},
+	{p: "CMAKE", why: whyBuild}, {p: "NVCC_", why: whyBuild}, {p: "PDM_", why: whyPackages}, {p: "HATCH_", why: whyPackages}, {p: "PIPX_", why: whyPackages},
+	{p: "VIRTUALENV_", why: whyRuntime}, {p: "OPAM", why: whyPackages}, {p: "OCAML", why: whyRuntime}, {p: "TS_NODE_", why: whyRuntime}, {p: "TMUX", why: whyTool},
 	{p: "AQMAS_", why: whyAqmas},
 	{p: "LD_", why: whyLoader}, {p: "DYLD_", why: whyLoader}, {p: "GCONV_", why: whyLoader}, {p: "GLIBC_", why: whyLoader}, {p: "MALLOC_", why: whyLoader}, {p: "RESOLV_", why: whyLoader},
 	{p: "BASH", why: whyShell}, {p: "ZSH", why: whyShell}, {p: "KSH_", why: whyShell}, {p: "FISH_", why: whyShell}, {p: "PROMPT_", why: whyShell}, {p: "ENV_", why: whyShell},
@@ -152,14 +165,22 @@ var neverPrefixes = []rule{
 
 // neverSuffixes: the shape of the name says what it is.
 var neverSuffixes = []rule{
-	{p: "_OPTIONS", why: whyOptions}, {p: "_OPTS", why: whyOptions}, {p: "CFLAGS", why: whyOptions}, {p: "CXXFLAGS", why: whyOptions},
-	{p: "CPPFLAGS", why: whyOptions}, {p: "LDFLAGS", why: whyOptions}, {p: "_ARGS", why: whyOptions}, {p: "_PRELOAD", why: whyLoader},
+	{p: "_OPTIONS", why: whyOptions}, {p: "_OPTS", why: whyOptions}, {p: "FLAGS", why: whyOptions}, {p: "ADDOPTS", why: whyOptions},
+	{p: "_ARGS", why: whyOptions}, {p: "_PRELOAD", why: whyLoader},
+	{p: "_CC", why: whyBuild}, {p: "_CXX", why: whyBuild}, {p: "_LD", why: whyBuild}, {p: "_AR", why: whyBuild}, {p: "_LINKER", why: whyBuild},
+	{p: "_LAUNCHER", why: whyProgram}, {p: "_COMPILER", why: whyBuild}, {p: "_TRANSPILER", why: whyBuild}, {p: "_EMULATOR", why: whyProgram},
+	{p: "_PYTHON", why: whyProgram}, {p: "_INTERPRETER", why: whyProgram}, {p: "_BINARY", why: whyProgram}, {p: "_LIBRARY", why: whyLibrary},
+	{p: "_PLUGIN", why: whyLibrary}, {p: "_MODULE", why: whyLibrary}, {p: "_PREFIX", why: whyPath}, {p: "_ROOT", why: whyPath}, {p: "_RUNTIME", why: whyPath},
+	{p: "_SSH", why: whyProgram}, {p: "CMD", why: whyProgram}, {p: "_CFG", why: whyTool}, {p: "INPUTS", why: whyPath}, {p: "TARGETS", why: whyTool}, {p: "PROPS", why: whyTool},
+	{p: "_CDNURL", why: whyPackages}, {p: "_BINARY_SITE", why: whyPackages}, {p: "_DOWNLOAD_HOST", why: whyPackages}, {p: "_HOSTED_URL", why: whyPackages},
+	{p: "_REPOSITORIES", why: whyPackages},
+	{p: "_ADDR", why: whyEndpoint}, {p: "_CACERT", why: whyTLS}, {p: "_SKIP_VERIFY", why: whyTLS}, {p: "_SSLMODE", why: whyTLS},
 	{p: "_ASKPASS", why: whyProgram}, {p: "_EDITOR", why: whyProgram}, {p: "_PAGER", why: whyProgram}, {p: "_BROWSER", why: whyProgram}, {p: "_WRAPPER", why: whyProgram},
 	{p: "_COMMAND", why: whyProgram}, {p: "_SHELL", why: whyProgram}, {p: "_RSH", why: whyProgram}, {p: "_CMD", why: whyProgram}, {p: "_PROG", why: whyProgram},
 	{p: "_HELPER", why: whyProgram}, {p: "_BIN", why: whyProgram}, {p: "_PASSCOMMAND", why: whyProgram},
 	{p: "_LIBRARIES", why: whyLibrary}, {p: "_LIB", why: whyLibrary}, {p: "_LIBS", why: whyLibrary}, {p: "_MODULES", why: whyLibrary}, {p: "_LAYERS", why: whyLibrary},
 	{p: "_PLUGINS", why: whyLibrary}, {p: "_HOOK", why: whyProgram}, {p: "_HOOKS", why: whyProgram},
-	{p: "_PATH", why: whyPath}, {p: "_PATHS", why: whyPath}, {p: "_DIR", why: whyPath}, {p: "_DIRS", why: whyPath}, {p: "_HOME", why: whyPath},
+	{p: "PATH", why: whyPath}, {p: "PATHS", why: whyPath}, {p: "DIR", why: whyPath}, {p: "DIRS", why: whyPath}, {p: "HOME", why: whyPath}, {p: "LIB", why: whyLibrary},
 	{p: "_FILE", why: whyPath}, {p: "_FILES", why: whyPath}, {p: "_FILENAMES", why: whyPath}, {p: "_SOCK", why: whyPath}, {p: "_SOCKET", why: whyPath},
 	{p: "CONFIG", why: whyTool}, {p: "_CONF", why: whyTool}, {p: "RC", why: whyTool}, {p: "RCPATH", why: whyTool},
 	{p: "_CA_BUNDLE", why: whyTLS}, {p: "_CA_CERTS", why: whyTLS}, {p: "_CA_CERT", why: whyTLS}, {p: "_CAINFO", why: whyTLS}, {p: "_CAPATH", why: whyTLS},
@@ -172,28 +193,58 @@ var neverParts = []rule{
 	{p: "_PLUGIN_PATH", why: whyLibrary}, {p: "_BASE_URL", why: whyEndpoint}, {p: "_API_BASE", why: whyEndpoint}, {p: "_ENDPOINT", why: whyEndpoint},
 	{p: "MIRROR", why: whyPackages}, {p: "_INDEX_URL", why: whyPackages}, {p: "_EXTRA_INDEX", why: whyPackages}, {p: "_REPOSITORIES_", why: whyPackages},
 	{p: "_SYMBOLIZER", why: whyProgram},
+	{p: "_INSECURE", why: whyTLS}, {p: "_AUTHORITY_HOST", why: whyEndpoint}, {p: "_METADATA_", why: whyEndpoint}, {p: "_EMULATOR_HOST", why: whyEndpoint},
+	{p: "_REPOSITORY_URL", why: whyPackages}, {p: "_SERVICE_HOST", why: whyEndpoint},
 }
 
 var neverExact = map[string]string{}
 
 func init() {
-	for why, names := range map[string]string{
-		whyLoader:   `NLSPATH LOCPATH HOSTALIASES LOCALDOMAIN RES_OPTIONS TZDIR`,
-		whyShell:    `PATH CDPATH FPATH MANPATH INFOPATH IFS ENV SHELL SHELLOPTS ZDOTDIR INPUTRC POSIXLY_CORRECT TMOUT FCEDIT PARALLEL HOSTFILE GLOBIGNORE FIGNORE TIMEFORMAT OPTERR`,
-		whyRuntime:  `CLASSPATH VIRTUAL_ENV TCLLIBPATH TCL_LIBRARY TK_LIBRARY PHPRC NODE_ENV_FILE`,
-		whyBuild:    `MAKE MAKEFLAGS MAKEFILES MFLAGS GNUMAKEFLAGS CC CXX CPP LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP FC F77 M4 YACC LEX BISON LDLIBS CROSS_COMPILE HOSTCC CONFIG_SITE LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH`,
-		whyProgram:  `EDITOR VISUAL PAGER MANPAGER BROWSER MANOPT HGEDITOR CHROME_BIN CHROME_PATH FIREFOX_BIN`,
-		whyTool:     `DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY CONTAINER_HOST GH_HOST GH_REPO GPG_AGENT_INFO GPG_TTY MPLBACKEND MPLCONFIGDIR PSQLRC CURL_HOME WGETRC KUBECONFIG TERRAFORM_CONFIG TF_PLUGIN_CACHE_DIR AZURE_CONFIG_DIR NETRC HGRCPATH EXINIT MYVIMRC MYGVIMRC GOOGLE_APPLICATION_CREDENTIALS GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES AWS_WEB_IDENTITY_TOKEN_FILE AZURE_FEDERATED_TOKEN_FILE AWS_PROFILE AWS_DEFAULT_PROFILE`,
-		whyTLS:      `SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE AWS_CA_BUNDLE PGSSLROOTCERT`,
-		whyDesktop:  `DISPLAY WAYLAND_DISPLAY XAUTHORITY`,
-		whyIdentity: `HOME PWD OLDPWD LANG LANGUAGE TMPDIR TMP TEMP USER LOGNAME`,
-		whyEndpoint: `ALL_PROXY NO_PROXY`,
+	for _, x := range [][2]string{ // in order: the first reason a name gets is kept (the page does the same)
+		{whyLoader, `NLSPATH LOCPATH HOSTALIASES LOCALDOMAIN RES_OPTIONS TZDIR`},
+		{whyShell, `PATH CDPATH FPATH MANPATH INFOPATH IFS ENV SHELL SHELLOPTS ZDOTDIR INPUTRC POSIXLY_CORRECT TMOUT FCEDIT PARALLEL HOSTFILE GLOBIGNORE FIGNORE TIMEFORMAT OPTERR`},
+		{whyRuntime, `CLASSPATH VIRTUAL_ENV TCLLIBPATH TCL_LIBRARY TK_LIBRARY PHPRC NODE_ENV_FILE`},
+		{whyBuild, `MAKE MAKEFLAGS MAKEFILES MFLAGS GNUMAKEFLAGS CC CXX CPP LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP FC F77 M4 YACC LEX BISON LDLIBS CROSS_COMPILE HOSTCC CONFIG_SITE LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH`},
+		{whyProgram, `EDITOR VISUAL PAGER MANPAGER BROWSER MANOPT HGEDITOR CHROME_BIN CHROME_PATH FIREFOX_BIN`},
+		{whyTool, `DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY CONTAINER_HOST GH_HOST GH_REPO GPG_AGENT_INFO GPG_TTY MPLBACKEND MPLCONFIGDIR PSQLRC CURL_HOME WGETRC KUBECONFIG TERRAFORM_CONFIG TF_PLUGIN_CACHE_DIR AZURE_CONFIG_DIR NETRC HGRCPATH EXINIT MYVIMRC MYGVIMRC GOOGLE_APPLICATION_CREDENTIALS GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES AWS_WEB_IDENTITY_TOKEN_FILE AZURE_FEDERATED_TOKEN_FILE AWS_PROFILE AWS_DEFAULT_PROFILE`},
+		{whyTLS, `SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE AWS_CA_BUNDLE PGSSLROOTCERT`},
+		{whyDesktop, `DISPLAY WAYLAND_DISPLAY XAUTHORITY`},
+		{whyIdentity, `HOME PWD OLDPWD LANG LANGUAGE TMPDIR TMP TEMP USER LOGNAME`},
+		{whyEndpoint, `ALL_PROXY NO_PROXY MYSQL_HOST GITLAB_HOST GL_HOST OLLAMA_HOST BUILDKIT_HOST CONTAINER_CONNECTION GITHUB_API_URL TURBO_API DOCKER_CONTENT_TRUST_SERVER AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`},
+		{whyProgram, `GCC_EXEC_PREFIX LDSHARED LDCXXSHARED LINK OBJC OBJCXX CUDACXX CUDAHOSTCXX HIPCXX SWIFTC PROTOC INSTALL SED AWK GREP CC_FOR_BUILD CXX_FOR_BUILD CYPRESS_RUN_BINARY CYPRESS_INSTALL_BINARY TF_REATTACH_PROVIDERS CVS_SERVER CVSEDITOR HGMERGE USE_BAZEL_VERSION SPROMPT EXECIGNORE PLTCOLLECTS TEXMFCNF RAKULIB`},
+		{whyLibrary, `NCCL_NET_PLUGIN SDL_DYNAMIC_API OCL_ICD_VENDORS CUSTOMBEFOREMICROSOFTCOMMONTARGETS CUSTOMAFTERMICROSOFTCOMMONTARGETS`},
+		{whyPackages, `PUB_HOSTED_URL VCPKG_BINARY_SOURCES RENV_CONFIG_REPOS_OVERRIDE COURSIER_REPOSITORIES PLAYWRIGHT_DOWNLOAD_HOST CHROMEDRIVER_CDNURL SENTRYCLI_CDNURL SASS_BINARY_SITE`},
 	} {
-		for _, n := range strings.Fields(names) {
-			neverExact[n] = why
+		for _, n := range strings.Fields(x[1]) {
+			if neverExact[n] == "" {
+				neverExact[n] = x[0]
+			}
 		}
 	}
 }
+
+// CredentialShaped reports a name that looks like a credential: ending in _TOKEN, _KEY,
+// _SECRET, _PASSWORD, _PASS, _PASSPHRASE, _SALT, _CREDENTIAL(S), _DSN, _USER, _USERNAME or
+// _ID (also with one qualifier after the credential word, API_KEY_TEST), APP_*, a Bundler
+// gem-source credential, a Cargo or Poetry token. It decides nothing: the card lists every
+// other name it adds or changes apart, as a setting that can change where a command sends
+// credentials or what it runs (decision 261201-011454-03). Blocked names are not shaped.
+func CredentialShaped(s string) bool {
+	if !Deliverable(s) {
+		return false
+	}
+	if strings.HasPrefix(s, "APP_") || credentialQualified.MatchString(s) || BundlerHost(s) || cargoToken.MatchString(s) || poetryToken.MatchString(s) {
+		return true
+	}
+	for _, x := range []string{"_TOKEN", "_KEY", "_SECRET", "_PASSWORD", "_PASS", "_PASSPHRASE", "_SALT", "_CREDENTIAL", "_CREDENTIALS", "_DSN", "_USER", "_USERNAME", "_ID"} {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
+var credentialQualified = regexp.MustCompile(`_(TOKEN|KEY|SECRET|PASSWORD|PASS|PASSPHRASE|CREDENTIALS?)_[A-Z0-9]+$`)
 
 // LegacyName is the rule of aqmas 0.12 and earlier (APP_* or a credential suffix, minus a
 // prefix list). A 0.12 CLI refuses, after collecting, any other name, so the broker refuses

@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import vectors from "../../test/vectors/vault.json";
 import dotenv from "../../test/vectors/dotenv.json";
 import envnames from "../../test/vectors/envnames.json";
-import { blockReason, canonicalJSON, deliverable, editChanges, editCommitment, legacyName, nameProblem, openReveal, parseDotenv, publicPem, renameStored, resolveReview, validName } from "../src/vault";
+import envreview from "../../test/vectors/envreview.json";
+import { blockReason, canonicalJSON, credentialShaped, deliverable, editChanges, editCommitment, legacyName, nameProblem, openReveal, parseDotenv, publicPem, renameStored, resolveReview, validName } from "../src/vault";
 import { suite } from "../src/seal";
 import { createECDH, createPublicKey } from "node:crypto";
 
@@ -40,10 +41,10 @@ describe("vectors shared with Go", () => {
     expect(deliverable("APP_ANYTHING")).toBe(true);
   });
   test("environment names: the page's blocklist is the broker's, name for name (vectors from internal/envset)", () => {
-    const vs = envnames as { name: string; blocked: boolean; legacy: boolean }[];
-    expect(vs.length).toBeGreaterThan(600);
+    const vs = envnames as { name: string; blocked: boolean; legacy: boolean; credential: boolean }[];
+    expect(vs.length).toBeGreaterThan(1500);
     for (const c of vs) {
-      expect({ name: c.name, blocked: !deliverable(c.name), legacy: legacyName(c.name) }).toEqual(c);
+      expect({ name: c.name, blocked: !deliverable(c.name), legacy: legacyName(c.name), credential: credentialShaped(c.name) }).toEqual(c);
       expect({ name: c.name, refused: nameProblem(c.name) !== null }).toEqual({ name: c.name, refused: c.blocked });
     }
     for (const n of ["GOOGLE_API_KEY", "RAILS_ENV", "BUNDLE_GEMS__EXAMPLE__COM", "NPM_TOKEN", "NODE_ENV"]) expect(deliverable(n)).toBe(true);
@@ -54,6 +55,19 @@ describe("vectors shared with Go", () => {
     // drop); it refuses what is not a name.
     expect(parseDotenv("RAILS_ENV=development\nNODE_OPTIONS=x\n").map((e) => e.name)).toEqual(["RAILS_ENV", "NODE_OPTIONS"]);
     expect(() => parseDotenv("node_options=x\n")).toThrow();
+  });
+  test("the owner's review: the shared Resolve vectors (test/vectors/envreview.json)", () => {
+    const cases = envreview as { name: string; op: string; sent: string[]; old: string[]; drop: string[]; rename: [string, string][]; outcome?: { changes: string; names: string[]; withheld: string[] } }[];
+    expect(cases.length).toBeGreaterThan(15);
+    for (const c of cases) {
+      let got: unknown = null;
+      try {
+        got = resolveReview(c.op, c.sent, c.old, { drop: c.drop, rename: c.rename });
+      } catch {
+        got = null;
+      }
+      expect({ name: c.name, outcome: got }).toEqual({ name: c.name, outcome: c.outcome ?? null });
+    }
   });
   test("the owner's review of an edit's names: envset.Resolve, rule for rule", () => {
     const old = ["APP_TOKEN", "LD_PRELOAD", "OLD_KEY"],

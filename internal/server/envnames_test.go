@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
@@ -63,7 +64,14 @@ func (v *vaultEnv) storeBlocked(name, value string) {
 		if err != nil {
 			return err
 		}
-		return v.s.writeRevision(ctx, q, b, *row, mergeRecords(old, "put", sealed, nil))
+		// Not writeRevision: it refuses a blocked name, as every write path must now.
+		recs := mergeRecords(old, "put", sealed, nil)
+		payload, err := recordsJSON(recs)
+		if err != nil {
+			return err
+		}
+		blob := seal.RandomID()
+		return q.ReplaceEnv(ctx, b, recordNames(recs), store.CipherRecord{Blob: blob[:], Payload: payload, Wrap: row.ID})
 	}))
 }
 

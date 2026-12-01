@@ -240,7 +240,7 @@ export const MAX_KEYS = 64;
 export const MAX_VALUE_BYTES = 8192;
 export const MAX_SET_BYTES = 24 << 10;
 
-export { blockReason, blockedNames, deliverable, legacyName, renameStored, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
+export { blockReason, blockedNames, credentialShaped, deliverable, legacyName, renameStored, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 
 /** Why a key name is refused, in the owner's words (null = fine). */
 export function nameProblem(s: string): string | null {

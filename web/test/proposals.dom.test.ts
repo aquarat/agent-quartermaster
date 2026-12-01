@@ -141,6 +141,14 @@ describe("env proposal card in a DOM", () => {
     expect(said.textContent).toContain("NODE_OPTIONS: an interpreter or runtime reads it as its configuration.");
     expect(text(c, ".env-proposal-values")).toContain("may name programs, files or URLs");
     const row = (n: string) => c.querySelector<HTMLElement>(`.env-names li[data-name="${n}"]`)!;
+    // Settings (not credential-shaped) are grouped apart under the warning; credentials apart.
+    expect(text(c, ".env-proposal-settings")).toContain("a setting like this can change where a command sends credentials or what it runs — approve only if you expected it. NODE_OPTIONS, PORT.".replace("NODE_OPTIONS, ", ""));
+    const settings = c.querySelector(".env-names-group.settings")!, creds = c.querySelector(".env-names-group.credentials")!;
+    expect(text(settings, ".env-names-settings")).toContain("set by the host; a setting like this can change where a command sends credentials or what it runs — approve only if you expected it");
+    expect([...settings.querySelectorAll("li")].map((li) => li.getAttribute("data-name"))).toEqual(["NODE_OPTIONS", "PORT"]);
+    expect([...creds.querySelectorAll("li")].map((li) => li.getAttribute("data-name"))).toEqual(["STRIPE_KEY"]);
+    expect(row("PORT").classList.contains("setting")).toBe(true);
+    expect(row("STRIPE_KEY").classList.contains("setting")).toBe(false);
     expect(row("NODE_OPTIONS").classList.contains("blocked")).toBe(true);
     expect(text(row("NODE_OPTIONS"), ".env-name-note")).toContain("blocked:");
     expect(text(c, ".env-names-outcome")).toContain("Cannot commit yet: NODE_OPTIONS is blocked");
@@ -159,11 +167,13 @@ describe("env proposal card in a DOM", () => {
     as.dispatchEvent(new win.Event("input") as unknown as Event);
     expect(as.value).toBe("APP_NODE_SETTINGS");
     expect(text(row("PORT"), ".env-name-note")).toBe("dropped: not stored");
+    // A renamed value says whose it is and what it was sent as.
+    expect(text(row("NODE_OPTIONS"), ".env-name-note")).toBe("new name; value chosen by the host, sent as NODE_OPTIONS");
     expect(text(c, ".env-names-outcome")).toBe("Committing stores: APP_NODE_SETTINGS:add,STRIPE_KEY:add.");
     click(c, "Commit");
     await until(() => !!c.querySelector("[role=status] button.confirm"));
     const signed = text(c, "[role=status] pre");
-    expect(signed).toContain("Dropped (not stored): PORT. Renamed: NODE_OPTIONS → APP_NODE_SETTINGS.");
+    expect(signed).toContain("Dropped (not stored): PORT. Renamed: APP_NODE_SETTINGS (value chosen by the host, sent as NODE_OPTIONS).");
     click(c, "Commit with passkey");
     await until(() => text(c, "[role=status]") === "Committed.");
     expect(vault.sets.find((s) => s.set_slug === "dev")!.names).toEqual(["APP_NODE_SETTINGS", "STRIPE_KEY"]);

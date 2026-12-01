@@ -48,6 +48,13 @@ drops and renames names on the card.
 - `261201-004306-06-set-check-blocked-names.md`: `set check` lists blocked names; only syntax is
   a problem.
 - `261201-004306-07-run-env-any-allowed-name.md`: `run --env NAME` takes any allowed name.
+- `261201-011454-01-blocklist-redirects-and-code.md`: redirect names (`VAULT_ADDR`, `PG…`, `_ADDR`,
+  `_INSECURE`, …) and what a build runs (`FLAGS`, `_CC`, `_COMPILER`, `CMD`, …); exact
+  `BUNDLE_GITHUB__HTTPS`; the `COMPOSER_AUTH` caveat.
+- `261201-011454-02-relabelled-records-sealed-again.md`: a renamed record is sealed again under its
+  name at the next delivery; one name check in `writeRevision`; the residual.
+- `261201-011454-03-card-marks-settings.md`: the blocklist cannot be complete; the card lists
+  every name that is not credential-shaped apart, with a warning.
 - `261130-235314-02-go-and-short-prefixes.md`: `GO`, `SHEL`, `HIST`, `TERM`, `VIM`, `RUST`,
   `EDITOR`, `PROMPT` match the tools' own names, so `GOOGLE_API_KEY` is allowed (still holds).
 

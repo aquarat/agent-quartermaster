@@ -1433,7 +1433,10 @@ sends that aqmas's blocklist blocks, each with the reason; for each name it send
 to store it under another name, with the outcome; that the values were chosen by that host and
 may name programs, files or URLs, and become what every later request for the set receives;
 the commitment and Ref to compare with the CLI; the reason, marked unverified; when it
-expires. A commit is offered only while every blocked name is dropped or renamed.
+expires. Names that are not credential-shaped are grouped apart, under a warning that the host
+set them and that a setting like this can change where a command sends credentials or what it
+runs; a renamed key says "value chosen by the host, sent as ORIGINAL". A commit is offered
+only while every blocked name is dropped or renamed.
 
 **CLI.**
 
@@ -1774,8 +1777,19 @@ A name is capital letters, digits and underscores, at most 64, starting with a l
 (`^[A-Z][A-Z0-9_]{0,63}$`; lower case is never a name, which also keeps out `http_proxy` and
 `npm_config_*`). A well-formed name is **allowed** unless the **blocklist** blocks it
 (`envset.BlockReason`, `internal/envset/names.go`; the page's copy is `web/src/envnames.ts`,
-checked against `test/vectors/envnames.json`; decisions `261201-004306-01` to `-07`). Every
-change to a set is still the owner's passkey tap on a card that lists every name.
+checked against `test/vectors/envnames.json`; decisions `261201-004306-01` to `-07` and
+`261201-011454-01` to `-03`). Every change to a set is still the owner's passkey tap on a card
+that lists every name.
+
+**The blocklist cannot be complete.** Any program can read any variable (a Makefile's `?=`,
+MSBuild properties, an application's own `API_HOST`), so the list removes the well-known names
+and shapes, and the card is the real barrier: every name an edit adds or replaces that is not
+**credential-shaped** (ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`,
+`_PASSPHRASE`, `_SALT`, `_CREDENTIAL(S)`, `_DSN`, `_USER`, `_USERNAME` or `_ID`, also with one
+qualifier after the credential word; `APP_*`; a Bundler gem-source credential; a Cargo or
+Poetry token: `envset.CredentialShaped`, the page's `credentialShaped`) is listed apart as a
+setting chosen by the host that can change where a command sends credentials or what it runs.
+That is display only, computed by the page; nothing is signed or enforced by it.
 
 **The blocklist** comes before everything (no exception outside its own rules). It blocks:
 exact names (`PATH`, `HOME`, `USER`, `LOGNAME`, `IFS`, `ENV`, `SHELL`, `CC`, `MAKE`,
@@ -1786,16 +1800,27 @@ namespaces (`LD_`, `DYLD_`, `BASH`, `ZSH`, `GIT_`, `SSH_`, `SUDO_`, `PYTHON`, `P
 `GEM_` except `GEM_HOST_API_KEY`, `HEX_` except `HEX_API_KEY`, `COMPOSER` except
 `COMPOSER_AUTH`, `R_`, `WINE`, `VK_`, `ANSIBLE_`, `AQMAS_`, ...); a tool's word followed by
 capitals or digits without an underscore (`GO…`, `HIST…`, `TERM…`, `VIM…`, `RUST…`, `LESS…`,
-`MAIL…`, `NPM…`, `PS1`, `PROMPT`); and shapes: suffixes `_OPTIONS`, `_OPTS`, `_ARGS`,
-`*CFLAGS`, `*LDFLAGS`, `_PRELOAD`, `_ASKPASS`, `_EDITOR`, `_PAGER`, `_BROWSER`, `_WRAPPER`,
-`_COMMAND`, `_SHELL`, `_RSH`, `_CMD`, `_PROG`, `_HELPER`, `_BIN`, `_HOOK(S)`, `_LIB(S)`,
-`_LIBRARIES`, `_MODULES`, `_LAYERS`, `_PLUGINS`, `_PATH(S)`, `_DIR(S)`, `_HOME`, `_FILE(S)`,
-`_SOCK(ET)`, `CONFIG`, `_CONF`, `RC`, `RCPATH`, `_CA_BUNDLE`, `_CA_CERT(S)`, `_PROXY`, and
-anywhere `_EXECUTABLE`, `_ROOTS`, `_ENVIRON`, `_PROFILE`, `_PLUGIN_PATH`, `_BASE_URL`,
-`_API_BASE`, `_ENDPOINT`, `MIRROR`, `_INDEX_URL`, `_EXTRA_INDEX`, `_REPOSITORIES_`. A Bundler
-gem-source credential is `BUNDLE_` and a host in Bundler's spelling (`.` as `__`, `-` as
-`___`), at least two labels, the last 2 to 24 letters, the first not `MIRROR`, `LOCAL`,
-`BUILD`, `GEM`, `PATH` or `GITHUB` (`BUNDLE_GEMS__EXAMPLE__COM`).
+`MAIL…`, `NPM…`, `PS1`, `PROMPT`); libpq's `PG…` settings (not `PGPASSWORD`, `PGUSER`);
+`VAULT_` except `VAULT_TOKEN`; `TWINE_` except `TWINE_USERNAME`, `TWINE_PASSWORD`;
+`ANTHROPIC_` except `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`; `CLAUDE_`, `CMAKE`, `SOCKS`,
+`TMUX`, ...; and shapes: suffixes `_OPTIONS`, `_OPTS`, `_ARGS`, `FLAGS`, `ADDOPTS`, `_PRELOAD`,
+`_ASKPASS`, `_EDITOR`, `_PAGER`, `_BROWSER`, `_WRAPPER`, `_COMMAND`, `_SHELL`, `_RSH`, `CMD`,
+`_PROG`, `_HELPER`, `_BIN`, `_HOOK(S)`, `_CC`, `_CXX`, `_LD`, `_AR`, `_LINKER`, `_LAUNCHER`,
+`_COMPILER`, `_TRANSPILER`, `_EMULATOR`, `_PYTHON`, `_INTERPRETER`, `_BINARY`, `_LIB(S)`, `LIB`,
+`_LIBRARY`, `_LIBRARIES`, `_PLUGIN(S)`, `_MODULE(S)`, `_LAYERS`, `PATH(S)`, `DIR(S)`, `HOME`,
+`_PREFIX`, `_ROOT`, `_RUNTIME`, `_FILE(S)`, `_SOCK(ET)`, `CONFIG`, `_CONF`, `_CFG`, `RC`,
+`RCPATH`, `INPUTS`, `TARGETS`, `PROPS`, `_SSH`, `_CA_BUNDLE`, `_CA_CERT(S)`, `_CACERT`,
+`_SKIP_VERIFY`, `_SSLMODE`, `_ADDR`, `_PROXY`, `_CDNURL`, `_BINARY_SITE`, `_DOWNLOAD_HOST`,
+`_HOSTED_URL`, `_REPOSITORIES`, and anywhere `_EXECUTABLE`, `_ROOTS`, `_ENVIRON`, `_PROFILE`,
+`_PLUGIN_PATH`, `_BASE_URL`, `_API_BASE`, `_ENDPOINT`, `MIRROR`, `_INDEX_URL`,
+`_EXTRA_INDEX`, `_REPOSITORIES_`, `_INSECURE`, `_AUTHORITY_HOST`, `_METADATA_`,
+`_EMULATOR_HOST`, `_REPOSITORY_URL`, `_SERVICE_HOST`. A plain `_HOST` (`DB_HOST`) is allowed
+and marked on the card as a setting. A Bundler gem-source credential is `BUNDLE_` and a host
+in Bundler's spelling (`.` as `__`, `-` as `___`), at least two labels, the last 2 to 24
+letters, the first not `MIRROR`, `LOCAL`, `BUILD`, `GEM`, `PATH` or `GIT`, and not
+`BUNDLE_GITHUB__HTTPS` (`BUNDLE_GEMS__EXAMPLE__COM`, `BUNDLE_GITHUB__COM`). `COMPOSER_AUTH`
+is allowed; Composer versions differ in which keys of that JSON they take (decision
+`261201-011454-01`).
 
 **A blocked name in an edit** (a proposal, an owner-device draft) does not fail the request:
 the edit is stored sealed as sent, and the card marks the name blocked with the reason. The
@@ -1816,7 +1841,10 @@ not the final name of another kept key; a rename onto a name the set holds repla
 be left; an unset takes no review. The page computes the outcome itself and offers a tap only
 when the broker's canonical is identical; the broker recomputes it at challenge and finish and
 applies exactly that. Values stay sealed: a renamed record keeps its ciphertext, bound to the
-name it was sealed under (record field `s`), and is delivered under its new name. A committed
+name it was sealed under (record field `s`), and is delivered under its new name; the next
+delivery or reveal, with the bucket open, seals it again under the new name and drops `s`
+(audited `env_reseal`). Every write ends in one check: a record new or newly named in that
+revision must have a name that is not blocked. A committed
 proposal tells its host what happened: `dropped` and `renamed` (`[{from, to}]`) on the
 Proposal, present only after a commit that changed something; `aqmas set import|put` print
 them and `aqmas_store_env` returns them with the changes as committed.

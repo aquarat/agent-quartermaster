@@ -494,13 +494,72 @@ func (s *Server) values(ctx context.Context, q *store.Q, b envset.Binding) ([]en
 	if envset.CheckEntries(out) != nil {
 		return nil, errConflict("damaged env revision")
 	}
+	if err := s.resealRelabelled(ctx, q, b, *row, recs, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
+// resealRelabelled seals the values of relabelled records (a rename at review or in the
+// Vault: field s) again under their names, while the bucket is open anyway, and stores them
+// in place of the old ciphertext in the same revision. Until then a relabelled record's name
+// is not bound to its ciphertext (it is opened as s); afterwards it is again, as every other
+// record's is, so a database writer can no longer move that value to another name.
+func (s *Server) resealRelabelled(ctx context.Context, q *store.Q, b envset.Binding, row store.BucketRow, recs []envRecord, values []envset.Entry) error {
+	var moved []envset.Entry
+	for _, r := range recs {
+		if r.S != "" {
+			for _, e := range values {
+				if e.Name == r.N {
+					moved = append(moved, e)
+				}
+			}
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	sealed, err := s.sealEntries(s.sealBucket(row), b.Set, moved)
+	if err != nil {
+		return err
+	}
+	out := make([]envRecord, 0, len(recs))
+	var names []string
+	for _, r := range recs {
+		if r.S != "" {
+			names = append(names, r.N)
+			r = sealed[slices.IndexFunc(sealed, func(x envRecord) bool { return x.N == r.N })]
+		}
+		out = append(out, r)
+	}
+	payload, err := recordsJSON(out)
+	if err != nil {
+		return err
+	}
+	if err = q.RekeyEnv(ctx, b.Set, b.Revision, payload, row.ID); err != nil {
+		return err
+	}
+	return q.Audit(ctx, s.now(), "system", "env_reseal", "set:"+b.Set, fmt.Sprintf("%s revision=%d names=%s", b.Path, b.Revision, strings.Join(names, ",")))
+}
+
 // writeRevision stores the next revision of an env set from records.
+//
+// Every write path ends here, so this is where a name is checked once more: a record that
+// is new in this revision, or stored under a new name, must have a deliverable name. Records
+// the revision keeps as they were may hold a name blocked since (it stays withheld).
 func (s *Server) writeRevision(ctx context.Context, q *store.Q, b envset.Binding, row store.BucketRow, recs []envRecord) error {
 	if err := checkRecordLimits(recs); err != nil {
 		return err
+	}
+	old, _, err := s.revisionRecords(ctx, q, b)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		kept := slices.ContainsFunc(old, func(o envRecord) bool { return o == r })
+		if why := envset.BlockReason(r.N); !kept && why != "" {
+			return errBad(r.N + " is blocked (" + why + "): rename it or drop it")
+		}
 	}
 	payload, err := recordsJSON(recs)
 	if err != nil {

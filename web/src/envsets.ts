@@ -6,7 +6,7 @@ import { checkTap, type Review } from "./review";
 import { opensList } from "./approvals";
 import { h, replace } from "./dom";
 import { countdown, visibleText } from "./format";
-import { blockReason, blockedNames, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
+import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 interface Binding {
   path: string;
   title: string;
@@ -231,7 +231,7 @@ function signedReview(rv: NameReview, out: Outcome) {
 export function outcomeWords(rv: NameReview, out: Outcome): string {
   const parts = [`Stored as: ${out.changes || "no change"}.`];
   if (rv.drop.length) parts.push(`Dropped (not stored): ${rv.drop.join(", ")}.`);
-  if (rv.rename.length) parts.push(`Renamed: ${rv.rename.map(([a, b]) => `${a} → ${b}`).join(", ")}.`);
+  if (rv.rename.length) parts.push(`Renamed: ${rv.rename.map(([a, b]) => `${b} (value chosen by the host, sent as ${a})`).join(", ")}.`);
   if (out.withheld.length) parts.push(`Still withheld (blocked names the set already holds; rename or drop them in the Vault): ${out.withheld.join(", ")}.`);
   return parts.join(" ");
 }
@@ -245,9 +245,8 @@ export function blockedWords(sent: string[]): string {
  * optionally stored under another name. `review()` is the choice as signed, `outcome()` what
  * it does to the set (or the error that stops the commit). */
 export function namesReviewer(op: string, sent: string[], old: string[]) {
-  const rows: { name: string; keep: HTMLInputElement; as: HTMLInputElement; note: HTMLElement }[] = [];
+  const rows: { name: string; keep: HTMLInputElement; as: HTMLInputElement; note: HTMLElement; li: HTMLElement }[] = [];
   const status = h("p", { class: "env-names-outcome" });
-  const list = h("ul", { class: "env-names" });
   const review = (): NameReview => ({
     drop: rows.filter((r) => !r.keep.checked).map((r) => r.name).sort(),
     rename: rows
@@ -266,14 +265,23 @@ export function namesReviewer(op: string, sent: string[], old: string[]) {
     for (const r of rows) {
       const to = r.keep.checked ? r.as.value.trim() || r.name : "";
       const why = to ? (validName(to) ? blockReason(to) : "not a name: capital letters, digits and underscores") : "";
-      r.note.textContent = !r.keep.checked ? "dropped: not stored" : why ? `blocked: ${why}` : old.includes(to) ? "replaces the stored value" : "new name";
-      r.note.className = "env-name-note " + (!r.keep.checked ? "muted" : why ? "error" : old.includes(to) ? "warn" : "");
+      const parts: string[] = [];
+      if (!r.keep.checked) parts.push("dropped: not stored");
+      else if (why) parts.push(`blocked: ${why}`);
+      else {
+        parts.push(old.includes(to) ? "replaces the stored value" : "new name");
+        if (to !== r.name) parts.push(`value chosen by the host, sent as ${r.name}`);
+        if (!credentialShaped(to)) parts.push("a setting, not a credential");
+      }
+      r.note.textContent = parts.join("; ");
+      r.note.className = "env-name-note " + (!r.keep.checked ? "muted" : why ? "error" : !credentialShaped(to) || to !== r.name ? "warn" : "");
+      r.li.classList.toggle("setting", r.keep.checked && !why && !credentialShaped(to));
     }
     const out = outcome();
     status.textContent = out instanceof Error ? `Cannot commit yet: ${out.message}.` : `Committing stores: ${out.changes}.${out.withheld.length ? ` Still withheld (blocked names the set already holds): ${out.withheld.join(", ")}.` : ""}`;
     status.className = "env-names-outcome " + (out instanceof Error ? "error" : "muted");
   };
-  for (const name of sent) {
+  const row = (name: string) => {
     const keep = h("input", { type: "checkbox", "aria-label": `Store ${name}` });
     keep.checked = true;
     const as = h("input", { type: "text", class: "text mono env-name-as", placeholder: "store as… (optional)", maxlength: "64", autocomplete: "off", spellcheck: "false", "aria-label": `Store ${name} under another name` });
@@ -283,14 +291,40 @@ export function namesReviewer(op: string, sent: string[], old: string[]) {
       as.value = as.value.toUpperCase();
       refresh();
     });
-    rows.push({ name, keep, as, note });
     const li = h("li", { class: "env-name" + (blockReason(name) ? " blocked" : "") }, h("label", { class: "check" }, keep, " ", h("span", { class: "mono" }, visibleText(name))), " ", as, " ", note);
     li.setAttribute("data-name", name);
-    list.append(li);
-  }
-  const el = h("div", { class: "env-names-review" }, h("h4", null, "Names to store"), h("p", { class: "hint muted" }, "Untick a name to leave it out, or type another name to store its value under. The values never come to this page."), list, status);
+    rows.push({ name, keep, as, note, li });
+    return li;
+  };
+  // Credentials apart from everything else: a setting the host chose is what can quietly send
+  // a credential elsewhere or change what a command runs (decision 261201-011454-03).
+  const creds = sent.filter((n) => credentialShaped(n)),
+    others = sent.filter((n) => !credentialShaped(n));
+  const el = h(
+    "div",
+    { class: "env-names-review" },
+    h("h4", null, "Names to store"),
+    h("p", { class: "hint muted" }, "Untick a name to leave it out, or type another name to store its value under. The values never come to this page."),
+    others.length
+      ? h(
+          "div",
+          { class: "env-names-group settings" },
+          h("p", { class: "warn env-names-settings" }, SETTINGS_WARNING),
+          h("ul", { class: "env-names" }, ...others.map(row)),
+        )
+      : null,
+    creds.length ? h("div", { class: "env-names-group credentials" }, h("p", { class: "muted" }, "Credential-shaped names (…_TOKEN, …_KEY, …_SECRET, …_PASSWORD, APP_…):"), h("ul", { class: "env-names" }, ...creds.map(row))) : null,
+    status,
+  );
   refresh();
   return { el, review, outcome, refresh };
+}
+/** The card's warning for names that are not credential-shaped (decision 261201-011454-03). */
+export const SETTINGS_WARNING = "Settings, not credentials: set by the host; a setting like this can change where a command sends credentials or what it runs — approve only if you expected it.";
+/** Those names, for the card's summary ("" for none). */
+export function settingsWords(sent: string[]): string {
+  const s = sent.filter((n) => deliverable(n) && !credentialShaped(n));
+  return s.length ? `${SETTINGS_WARNING} ${s.join(", ")}.` : "";
 }
 export type ProposalAction = "proposal-commit" | "proposal-discard";
 /** A proposal's `changes`, by what happens to each key. Anything that is not
@@ -331,6 +365,7 @@ export function proposalWords(p: EnvProposal) {
     changes: c,
     revision: `${p.revision} → ${p.revision + 1}`,
     blocked: p.operation === "unset" ? "" : blockedWords(sentNames(p.operation, p.changes)),
+    settings: p.operation === "unset" ? "" : settingsWords(sentNames(p.operation, p.changes)),
     values: `The values were chosen by ${p.host} and may name programs, files or URLs: you see their names here, never the values. Once committed they are what every later request for ${p.path} receives.`,
     compare: `Compare the commitment and Ref ${p.ref} with what the CLI printed on ${p.host}.`,
     reason: `Requester explanation (unverified): ${p.reason}`,
@@ -385,7 +420,7 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
   return {
     detail:
       (action === "proposal-commit"
-        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes as sent: ${p.changes}. Revision ${w.revision}.`, outcome ? outcomeWords(names, outcome) : "", w.values, `Commitment ${p.commitment}`, w.reason]
+        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes as sent: ${p.changes}. Revision ${w.revision}.`, outcome ? outcomeWords(names, outcome) : "", w.settings, w.values, `Commitment ${p.commitment}`, w.reason]
         : [`Discard · ${p.title} · Ref ${p.ref}`, `Nothing is stored; ${p.host} is told the proposal was discarded.`, w.reason]
       )
         .filter(Boolean)
@@ -505,6 +540,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
       h("dd", null, left),
     ),
     w.blocked ? h("p", { class: "warn env-proposal-blocked" }, visibleText(w.blocked)) : null,
+    w.settings ? h("p", { class: "warn env-proposal-settings" }, visibleText(w.settings)) : null,
     reviewer ? reviewer.el : null,
     h("p", { class: "env-proposal-values" }, visibleText(w.values)),
     h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),

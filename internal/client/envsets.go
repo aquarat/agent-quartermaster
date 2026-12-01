@@ -509,7 +509,17 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	if len(blocked) > 0 {
 		e.logf("%s: %d name(s) are blocked: aqmas never delivers a value under them; the owner must drop each one or rename it on the card (or leave it out, or keep it in the app's own .env): %s", from, len(blocked), strings.Join(said, "; "))
 	}
-	counts := fmt.Sprintf("%d key(s), %d blocked", len(names), len(blocked))
+	// Not credential-shaped: the card lists these apart, with a warning (decision 261201-011454-03).
+	var settings []string
+	for _, n := range names {
+		if envset.Deliverable(n) && !envset.CredentialShaped(n) {
+			settings = append(settings, n)
+		}
+	}
+	if len(settings) > 0 {
+		e.logf("%s: %d setting(s), not credential-shaped: the owner's card lists them apart, as values that can change where a command sends credentials or what it runs; keep them in the app's own .env unless the set needs them: %s", from, len(settings), strings.Join(settings, ", "))
+	}
+	counts := fmt.Sprintf("%d key(s), %d blocked, %d setting(s)", len(names), len(blocked), len(settings))
 	if len(problems) > 0 {
 		return fmt.Errorf("%s would not import: %d problem(s); %s", from, len(problems), counts)
 	}
@@ -884,7 +894,8 @@ func (e *Env) EnvCheckin(ctx context.Context, path, mode string) error {
 				return errors.New("wrong shell record")
 			}
 			for _, n := range r.Names {
-				if !envset.Deliverable(n) {
+				// Any name: a checkout from before a name was blocked must still be checked in.
+				if !envset.ValidName(n) {
 					return errors.New("unsafe shell record")
 				}
 			}

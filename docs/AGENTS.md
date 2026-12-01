@@ -252,6 +252,12 @@ meanwhile (run it again).
   like settings or locations: ending in `_OPTIONS`, `_OPTS`, `_COMMAND`, `_CMD`, `_PATH`,
   `_DIR`, `_HOME`, `_FILE`, `_CONFIG`, `_PROXY`, `RC`, `_LIB`, `_BIN`, ... `set check` lists the
   blocked names in a file with the reason for each.
+- **Settings are flagged on the card.** No list of names can be complete (any program can
+  read any variable), so the owner's card lists every name that is not shaped like a credential
+  (`_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`, `_SALT`, `_CREDENTIALS`, `_DSN`, `_USER`,
+  `_ID`, `APP_…`) apart, warning that a setting like `DB_HOST` or `API_URL` can change where a
+  command sends credentials or what it runs. Expect the owner to question them; `set check`
+  lists them too. Keep settings in the app's `.env` unless the set really needs them.
 - **A blocked name does not stop the import.** It reaches the owner's card marked blocked, and
   the owner must drop it or store its value under another name before committing. The owner
   can also drop or rename any other name. When the command finishes it says what the owner
