@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,10 @@ type fakeProps struct {
 	tamper     bool
 	pollFail   int
 	cancelFail bool
-	ttl        time.Duration
+	// older answers as a broker before 0.13.0: 400 for a name outside the 0.12 rule,
+	// and no outside_defaults.
+	older bool
+	ttl   time.Duration
 }
 
 // proposalBase: organisation "acme" exists with the service "billing".
@@ -77,7 +81,7 @@ func (f *fakeServer) setupProposals(mux *http.ServeMux) {
 			return
 		}
 		commit, err := in.Edit.Commit(b)
-		if err != nil || commit != in.Commitment {
+		if err != nil || commit != in.Commitment || f.prop.older && slices.ContainsFunc(in.Edit.Entries, func(x envset.Entry) bool { return !envset.LegacyName(x.Name) }) {
 			apiErr(w, 400, "bad_request", "invalid edit commitment")
 			return
 		}
@@ -85,9 +89,12 @@ func (f *fakeServer) setupProposals(mux *http.ServeMux) {
 		id := fmt.Sprintf("PROP%04dabcdef", len(f.prop.proposals)+1)
 		now := time.Now()
 		p := &envset.Proposal{Binding: b, ID: id, Ref: RefCode(id), Operation: in.Edit.Op, Commitment: commit, Changes: changes, Reason: in.Reason, Peer: "127.0.0.1",
-			NewService: in.Create != nil && in.Create.ServiceID != "", NewSet: in.Create != nil, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(10 * time.Minute).UnixMilli()}
+			NewService: in.Create != nil && in.Create.ServiceID != "", NewSet: in.Create != nil, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(10 * time.Minute).UnixMilli(), OutsideDefaults: in.Edit.OutsideDefaults(b.Names)}
 		if f.prop.ttl > 0 {
 			p.Expires = now.Add(f.prop.ttl).UnixMilli()
+		}
+		if f.prop.older {
+			p.OutsideDefaults = nil
 		}
 		f.prop.proposals[id] = p
 		if f.prop.tamper {
@@ -249,10 +256,10 @@ func TestSetProposeChecksBeforeSending(t *testing.T) {
 		return len(f.prop.posts)
 	}
 	// A file that would not import: every problem by line, nothing sent, no text of the file.
-	file := writeEnvFile(t, "APP_TOKEN=sentinel-a\nDATABASE_HOST=sentinel-b\nAPP_URL=has space sentinel-c\n")
+	file := writeEnvFile(t, "APP_TOKEN=sentinel-a\nSENTINEL_OPTIONS=sentinel-b\nAPP_URL=has space sentinel-c\n")
 	_, err := e.SetPropose(context.Background(), SetOptions{Op: "import", Path: propSet, From: file, Why: "x"})
 	out := e.stderr.String()
-	if err == nil || ExitCode(err) != ExitError || sent() != 0 || !strings.Contains(out, "line 2: ") || strings.Contains(out, "line 1: ") || strings.Contains(out, "sentinel") || strings.Contains(out, "DATABASE") || !strings.Contains(err.Error(), "nothing was sent") {
+	if err == nil || ExitCode(err) != ExitError || sent() != 0 || !strings.Contains(out, "line 2: ") || strings.Contains(out, "line 1: ") || strings.Contains(out, "sentinel") || strings.Contains(out, "SENTINEL") || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Fatalf("bad file: %v\n%s", err, out)
 	}
 	// Usage mistakes.

@@ -1386,7 +1386,7 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
 * `POST /v2/env/proposals/{id}/cancel` → the Proposal, status `cancelled` (pending only; 409
   afterwards).
 
-**Proposal** (JSON; `envset.Proposal` / web `EnvProposal`; 29 keys, always all of them, in this
+**Proposal** (JSON; `envset.Proposal` / web `EnvProposal`; 30 keys since 0.13.0, always all of them, in this
 order): every field of a Binding (`path, title, org, service, set, revision, service_revision,
 policy_revision, admission_generation, enrollment, host, class, names, default_seconds,
 soft_cap_seconds, offers_indefinite`; for a new set `set` is the proposed ID, `revision` 0,
@@ -1396,7 +1396,10 @@ the proposed ID and `service_revision` 0), then `id` (a request ID like a releas
 `changes` (as a draft: `NAME:add`, `NAME:replace`, `NAME:remove`, comma-separated), `reason`,
 `address` (peer IP), `new_service`, `new_set` (booleans), `status` (`pending`, `committed`,
 `discarded`, `cancelled`, `expired`, `superseded`), `created_at`, `expires_at` (ms; ten minutes
-after creation), `result_revision` (the revision written, when `committed`; else 0).
+after creation), `result_revision` (the revision written, when `committed`; else 0),
+`outside_defaults` (0.13.0: the names it adds that are outside the default names, sorted,
+`[]` when none; committing allows them for the set, "Env names"). A Draft (`POST
+/v2/env/upload`, the env state's `drafts`) ends with the same `outside_defaults` key.
 
 `superseded`: the host's enrolment was revoked, the set's revision, the host's admission or the organisation's policy changed
 (the triggers that delete drafts; committing one proposal supersedes the set's others), the
@@ -1426,9 +1429,12 @@ carried it, and publishes the next revision exactly as a committed draft; the CL
 
 **The card** says, in the owner's words: which host (and address) wants to store values in
 which path; whether it creates the service and/or set; the operation, with `import` stated as
-replacing the whole set; the key changes by name (added, replaced, removed); that the values
-were chosen by that host and become what every later request for the set receives; the
-commitment and Ref to compare with the CLI; the reason, marked unverified; when it expires.
+replacing the whole set; the key changes by name (added, replaced, removed); the names outside
+aqmas's default names, if any ("Outside the defaults"), and that committing allows them for the
+set; that the values were chosen by that host and become what every later request for the set
+receives; the commitment and Ref to compare with the CLI; the reason, marked unverified; when
+it expires. A page that finds `outside_defaults` missing, unsorted, or naming a key the edit
+does not add draws no tap.
 
 **CLI.**
 
@@ -1454,19 +1460,28 @@ commitment and Ref to compare with the CLI; the reason, marked unverified; when 
 * `aqmas set check --from FILE [PATH]`: validates FILE against the import rules locally and
   prints the key names of the lines that would import to stdout, one per line, and each problem
   to stderr as `line N: reason` (the reason is fixed text; neither a value nor the name on a
-  refused line is printed, because what looks like a name there may be part of a value). After a
-  quoted value that is never closed, a bad escape inside one, or any refused line that holds a
-  quote character (it may open a value that runs on), nothing further is checked or named and
-  the report says so. With PATH it also prints what an import would do, one `add NAME`,
+  refused line is printed, because what looks like a name there may be part of a value). A
+  refused name whose value is quoted (`NAME='...'`, `export NAME="..."`) does not stop the
+  check: the value is read with the import's own quoting rules, dropped, and the check goes on
+  after it (0.13.0). After a quoted value that is never closed, a bad escape inside one, a
+  quote inside a bare value, or a quote after a closing quote (each may open a value that runs
+  on), nothing further is checked or named and the report says so. A name aqmas never stores is
+  a problem ("Env names"); names outside the default names are not: stderr lists them as
+  needing the owner's approval (with PATH, those the set already holds as already allowed for
+  it), and the summary counts names allowed by default, already allowed for the set and needing
+  approval. With PATH it also prints what an import would do, one `add NAME`,
   `replace NAME` or `remove NAME` per line (from the set's metadata; for a path that does not
   exist, every key is an `add` and stderr says that `--create` would propose it). Exit 0 when
   the file would import, 1 when not. FILE must be a regular file owned by the user, not writable
   by others (as for an import).
+* `aqmas set import|put` print the names outside the defaults that the proposal (or upload)
+  asks the owner to allow, and check that the broker's record lists exactly those. A 400 from a
+  bastion before 0.13.0 for an edit with names it does not know adds a note naming them.
 * `aqmas set`, `aqmas set OP` with `--help`, `-h` or `help` print the set usage and exit 0; a
   usage error names what is missing ("set import needs --from FILE").
 * MCP tool `aqmas_store_env` `{path, file, why, create?, title?, approval_timeout_seconds?}`:
   an import proposal of FILE (an absolute path); blocks like the other owner tools and returns
-  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, notes}`;
+  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, outside_defaults, notes}`;
   never a value. A discarded, expired or superseded proposal is a tool error with the CLI's
   exit code.
 
@@ -1628,11 +1643,11 @@ set_title, kind, revision`.
 
 | `action`, `id` | Choice fields | Signed metadata | Result |
 |---|---|---|---|
-| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision` | `{ok}`; a new immutable revision |
+| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision`, and `outside_defaults` (sorted names the save adds that are outside the default names; only when there are some, "Env names") | `{ok}`; a new immutable revision |
 | `reveal`, set ID | `names` (sorted, unique, non-empty), `recipient` | target fields, `names, recipient` | `{enc, ciphertext}` |
 | `policy`, org ID | `allow_reveal` | `org_id, org_slug, org_title, old_allow_reveal, allow_reveal` | `{ok}` |
 | `signer-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme, source` (`generate` or `import`); for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `signer`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, result_revision` (0: a signer set stays at revision 0, its key is immutable) | `{set_id, path, scheme, public_key, public_hex, public_pem, fingerprint}` |
-| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1) | `{set_id, path, env_name}`; the set, its marker and revision 1 |
+| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1), and `outside_defaults` `[env_name]` when that name is outside the default names | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID | `standing_cap_seconds` (0 to 86400, whole minutes) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end |
 | `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures` | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]` | `{ok}` |
@@ -1750,7 +1765,54 @@ backtick, `#` or surrounding space), single-quoted (literal, may span lines)
 or double-quoted (may span lines; exactly the escapes `\n \r \t \\ \"`).
 Nothing is expanded; only space or tab may follow a closing quote; CRLF is
 read as LF. Errors name the line, never its content. Vectors:
-`test/vectors/dotenv.json`.
+`test/vectors/dotenv.json`. Names follow "Env names" (next section): a name aqmas never
+stores refuses the file.
+
+## Env names (0.13.0)
+
+Every environment name is in one of three classes (`envset.ClassifyName`; the page's
+`nameClass`; vectors `test/vectors/envnames.json`; decisions `261130-235314-01` to `-08`).
+Syntax first: capital letters, digits and underscores, at most 64, starting with a letter.
+
+* **Allowed by default**: every name aqmas 0.12 accepted (`APP_*`, or ending in `_TOKEN`,
+  `_KEY`, `_PASSWORD`, `_SECRET`, `_URL`, `_DSN`, `_USER`, `_USERNAME`, `_ID`, outside the
+  0.12 prefix list); names ending in `_SALT`, `_PASS`, `_PASSPHRASE`, `_CREDENTIAL`,
+  `_CREDENTIALS`; a credential word with one qualifier after it (`_TOKEN_X`, `_KEY_X`,
+  `_SECRET_X`, `_PASSWORD_X`, `_PASS_X`, `_PASSPHRASE_X`, `_CREDENTIAL(S)_X`, where `X` has no
+  underscore: `CLOUDINARY_API_KEY_TEST`); Bundler gem-source credentials (`BUNDLE_` and a host
+  in Bundler's spelling, `.` as `__` and `-` as `___`, at least two labels, the last 2 to 24
+  letters, the first not `MIRROR`, `LOCAL` or `BUILD`: `BUNDLE_GEMS__EXAMPLE__COM`);
+  `CARGO_REGISTRY_TOKEN`, `CARGO_REGISTRIES_<NAME>_TOKEN`, `POETRY_PYPI_TOKEN_<NAME>`. A
+  name in the never list is not a default name, apart from the 0.12 names, Bundler host
+  credentials and the Cargo and Poetry tokens, which are checked first.
+* **Never**: names a loader, shell, interpreter, toolchain, package manager or other program
+  reads as its configuration, TLS trust and proxies, aqmas's own (`internal/envset/names.go`
+  lists them: exact names such as `PATH`, `HOME`, `IFS`, `ENV`, `CC`, `KUBECONFIG`; prefixes
+  such as `LD_`, `BASH`, `GIT_`, `SSH_`, `NODE_` (not `NODE_ENV`), `PYTHON`, `RUBY`, `PERL`,
+  `JAVA_`, `NPM_CONFIG_`, `PIP_`, `BUNDLE_`, `CARGO_`, `AQMAS_`; suffixes `_OPTIONS`, `_OPTS`,
+  `_COMMAND`, `_EDITOR`, `_PAGER`, `_ASKPASS`, `_WRAPPER`, `_SHELL`, `_PROXY`, `_PRELOAD`,
+  `CFLAGS`, `LDFLAGS`; and a tool's word followed by capitals without an underscore: `GO…`,
+  `HIST…`, `TERM…`, `VIM…`, `RUST…`, `LESS…`, `EMACS…`, `PS1`, `PROMPT`). Refused in every
+  write, whatever the owner approves, and by the CLI before it delivers.
+* **Approvable**: every other name (`RAILS_ENV`, `PORT`, `NODE_ENV`, `SEKRETS`). Stored by an
+  edit whose signed record lists it in `outside_defaults`; from then on it is one of the set's
+  names, which is what "allowed for the set" means: an edit that replaces its value lists
+  nothing, an edit that adds another such name lists that one, and removing the name ends it.
+
+`outside_defaults` is the sorted list of names an edit adds (an `import`, `put` or form save;
+never an `unset`) that are approvable and not among the set's names at the base revision
+(`Edit.OutsideDefaults`). It is the last key of a **Proposal** and of a **Draft** (always
+present, `[]` when empty), and an optional key of the Vault `commit` and `secret-create`
+metadata (present only when not empty). The broker computes it when the edit arrives and again
+before the owner's tap and at commit; a record whose list differs is refused with 409 (propose
+again). A record stored by an earlier version has none and is read as `[]`.
+
+**Delivery and older CLIs.** `POST /v2/env/requests` takes `name_rules` (integer; this version
+sends 2). When it is below 2 and the set holds a name 0.12 refused, the request is answered 409
+`upgrade_required` before anything waits for the owner: such a CLI would collect the values and
+then refuse them. The CLI delivers only deliverable names (default or approvable), as before
+only names of the reviewed revision. `aqmas run --env NAME` accepts a name allowed by default or
+the secret's own name.
 
 ## Signing (agent API, client certificate required)
 

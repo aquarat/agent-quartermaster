@@ -68,6 +68,9 @@ type Draft struct {
 	Commitment string `json:"commitment"`
 	Changes    string `json:"changes"`
 	Expires    int64  `json:"expires_at"`
+	// OutsideDefaults (0.13.0) are the names the edit adds that are outside the default
+	// names (Edit.OutsideDefaults): committing allows them for the set. Never nil.
+	OutsideDefaults []string `json:"outside_defaults"`
 }
 type Release struct {
 	Binding
@@ -103,6 +106,9 @@ type Proposal struct {
 	Created    int64  `json:"created_at"`
 	Expires    int64  `json:"expires_at"`
 	Result     int    `json:"result_revision"`
+	// OutsideDefaults (0.13.0) are the names the edit adds that are outside the default
+	// names (Edit.OutsideDefaults): committing allows them for the set. Never nil.
+	OutsideDefaults []string `json:"outside_defaults"`
 }
 
 // ProposalCreate asks for a set (and, with ServiceID, a service) that does
@@ -149,27 +155,10 @@ type Collection struct {
 	Entries []Entry `json:"entries"`
 }
 
-// Use a deliberately small namespace for delivery. App-specific names plus
-// common credential suffixes, never loader, shell or tool configuration.
-func SafeName(s string) bool {
-	if !nameRE.MatchString(s) {
-		return false
-	}
-	for _, p := range []string{"AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"} {
-		if strings.HasPrefix(s, p) {
-			return false
-		}
-	}
-	if strings.HasPrefix(s, "APP_") {
-		return true
-	}
-	for _, suffix := range []string{"_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"} {
-		if strings.HasSuffix(s, suffix) {
-			return true
-		}
-	}
-	return false
-}
+// Validate checks what a set may hold: at most 64 deliverable names (names.go: default
+// or approvable, never a name in the never list), each once, with UTF-8 values of at
+// most 8192 bytes without NUL, 24 KiB together. Whether an approvable name was allowed
+// for the set is the owner's tap on the edit that added it (OutsideDefaults).
 func Validate(entries []Entry) error {
 	if len(entries) > 64 {
 		return errors.New("too many keys")
@@ -177,7 +166,7 @@ func Validate(entries []Entry) error {
 	seen := map[string]bool{}
 	size := 0
 	for _, e := range entries {
-		if !SafeName(e.Name) || seen[e.Name] {
+		if !Deliverable(e.Name) || seen[e.Name] {
 			return errors.New("unsupported or duplicate environment name")
 		}
 		if len(e.Value) > 8192 || !utf8.ValidString(e.Value) || strings.ContainsRune(e.Value, 0) {
@@ -360,10 +349,24 @@ func nextAssignment(s string, line int) assignment {
 	if !ok {
 		return skip(line, "not a NAME=value line")
 	}
-	if !SafeName(k) {
-		return skip(line, "aqmas does not deliver under this name ("+NameRule+")")
+	// A refused name does not end the check: its value is read exactly as an
+	// accepted one would be (a quoted value may span lines), dropped, and the
+	// check goes on after it. Only the value's extent is used, never its text.
+	refused := ""
+	switch {
+	case strings.HasPrefix(k, "export "):
+		refused = "remove the word export: lines are NAME=value"
+	case !nameRE.MatchString(k):
+		refused = "a name is capital letters, digits and underscores (at most 64, starting with a letter)"
+	case !Deliverable(k):
+		refused = NeverRule
 	}
-	if rest == "" || rest[0] != '\'' && rest[0] != '"' {
+	// A quote before the = is not where a value starts: where that line ends is not
+	// known, so (as skip does for any refused line holding a quote) nothing more is read.
+	if rest == "" || rest[0] != '\'' && rest[0] != '"' || refused != "" && strings.ContainsAny(k, "'\"") {
+		if refused != "" {
+			return skip(line, refused)
+		}
 		if strings.ContainsAny(rest, "\r\x00\"'`$\\#") || strings.TrimSpace(rest) != rest {
 			return skip(line, "a bare value cannot hold quotes, backslash, $, backtick, # or surrounding space: put it in single quotes")
 		}
@@ -373,9 +376,17 @@ func nextAssignment(s string, line int) assignment {
 	body := s[len(k)+2:]
 	var sb strings.Builder
 	i, start := 0, line
+	// fail is a quoted value whose end cannot be found: nothing after it can be
+	// read as an assignment. A refused name is the first thing said about it.
+	fail := func(at int, why string) assignment {
+		if refused != "" {
+			return assignment{at: start, why: refused, fatal: true}
+		}
+		return assignment{at: at, why: why, fatal: true}
+	}
 	for {
 		if i >= len(body) {
-			return assignment{at: start, why: "the quoted value that starts here is never closed", fatal: true}
+			return fail(start, "the quoted value that starts here is never closed")
 		}
 		c := body[i]
 		i++
@@ -387,11 +398,11 @@ func nextAssignment(s string, line int) assignment {
 		}
 		if c == '\\' && quote == '"' {
 			if i >= len(body) {
-				return assignment{at: start, why: "the quoted value that starts here is never closed", fatal: true}
+				return fail(start, "the quoted value that starts here is never closed")
 			}
 			e := strings.IndexByte(`nrt\"`, body[i])
 			if e < 0 {
-				return assignment{at: line, why: `a double-quoted value accepts only the escapes \n \r \t \\ \": use single quotes for literal text`, fatal: true}
+				return fail(line, `a double-quoted value accepts only the escapes \n \r \t \\ \": use single quotes for literal text`)
 			}
 			c = "\n\r\t\\\""[e]
 			i++
@@ -403,14 +414,16 @@ func nextAssignment(s string, line int) assignment {
 	if end < 0 {
 		end = len(tail)
 	}
-	if strings.Trim(tail[:end], " \t") != "" {
+	trailing := strings.Trim(tail[:end], " \t") != ""
+	if refused != "" {
+		sb.Reset()
+		return assignment{rest: tail[end:], next: line, at: start, why: refused, fatal: trailing && strings.ContainsAny(tail[:end], "'\"")}
+	}
+	if trailing {
 		return assignment{rest: tail[end:], next: line, at: line, why: "text after the closing quote", fatal: strings.ContainsAny(tail[:end], "'\"")}
 	}
 	return assignment{ok: true, name: k, value: sb.String(), rest: tail[end:], next: line}
 }
-
-// NameRule says which names aqmas delivers (SafeName), for messages.
-const NameRule = "capital letters, digits and underscores, starting with APP_ or ending in _TOKEN, _KEY, _PASSWORD, _SECRET, _URL, _DSN, _USER, _USERNAME or _ID; never a name a shell, loader or tool reads as configuration"
 
 // Problem is one reason a file would not import. Line is 0 for the file as a
 // whole. Neither field ever holds a value or any other text from the file.

@@ -1,0 +1,687 @@
+[
+  {
+    "name": "GOOGLE_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_MAPS_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_TAG_MANAGER_ID",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "GOPATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOROOT",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOFLAGS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOPROXY",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOTOOLCHAIN",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GO111MODULE",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GODEBUG",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOMAXPROCS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GOPACKAGESDRIVER",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CGO_LDFLAGS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SHELF_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "SHELL",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SHELLOPTS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "HISTORY_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "HISTFILE",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "HISTCONTROL",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "TERMINAL_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "TERM",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "TERMINFO",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "TERMINFO_DIRS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "TERM_PROGRAM",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "VIMEO_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "VIMINIT",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "VIMRUNTIME",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "MYVIMRC",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "EXINIT",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUSTY_BUCKET_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "RUSTFLAGS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUSTC_WRAPPER",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUSTUP_TOOLCHAIN",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUST_LOG",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PROMPTLAYER_API_KEY",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "PROMPT_COMMAND",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PS1",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PS4",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "EDITORIAL_TOKEN",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "EDITOR",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GIT_EDITOR",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "NPM_TOKEN",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "NPM_CONFIG_REGISTRY",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "NPM_CONFIG_SCRIPT_SHELL",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "SMTP_PASS",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "SIGNING_PASSPHRASE",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "GCP_CREDENTIALS",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "DEPLOY_PRIVATE_KEY",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "ACME_PORTAL_SECRET_12345",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "ACME_ACCESS_TOKEN_12345",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "CLOUDINARY_API_KEY_TEST",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMS__EXAMPLE__COM",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_PKGS__EXAMPLE__CO__UK",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_MY___GEMS__EXAMPLE__IO",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMFILE",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_PATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_MIRROR__RUBYGEMS__ORG",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_LOCAL__RACK__COM",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_BUILD__NOKOGIRI__IO",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMS__EXAMPLE__123",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_FOO_BAR__COM",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CARGO_REGISTRY_TOKEN",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "CARGO_REGISTRIES_INTERNAL_TOKEN",
+    "class": "default",
+    "legacy": false
+  },
+  {
+    "name": "CARGO_HOME",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CARGO_BUILD_RUSTC_WRAPPER",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SEKRETS",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "RAILS_ENV",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "PORT",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "TEST_DATABASE",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "SIDEKIQ_CONCURRENCY",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "DB_POOL",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "LOG_LEVEL",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "RAILS_MAX_THREADS",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "NODE_ENV",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "DATABASE_HOST",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "TZ",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "USER",
+    "class": "approvable",
+    "legacy": false
+  },
+  {
+    "name": "PATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "LD_PRELOAD",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "LD_LIBRARY_PATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "DYLD_INSERT_LIBRARIES",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BASH_ENV",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "ENV",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "IFS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "HOME",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "ZDOTDIR",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CDPATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GIT_SSH_COMMAND",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SSH_AUTH_SOCK",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "NODE_OPTIONS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "NODE_PATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PYTHONPATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PYTHONSTARTUP",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUBYOPT",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RUBYLIB",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PERL5OPT",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PERL5LIB",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "JAVA_TOOL_OPTIONS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "JDK_JAVA_OPTIONS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CLASSPATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "MAVEN_OPTS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "DOTNET_STARTUP_HOOKS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "LESSOPEN",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PAGER",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "BROWSER",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SUDO_ASKPASS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CC",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "CFLAGS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "MAKEFLAGS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GLIBC_TUNABLES",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "OPENSSL_CONF",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "HTTPS_PROXY",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SSL_CERT_FILE",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "KUBECONFIG",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_HOST",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "GEM_HOME",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "PIP_CONFIG_FILE",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "YARN_YARN_PATH",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "SIDEKIQ_OPTIONS",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "RELEASE_COMMAND",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "AQMAS_CONFIG_DIR",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "LANG",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "LC_ALL",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "lower_case",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "1ABC",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "A-B",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "",
+    "class": "never",
+    "legacy": false
+  },
+  {
+    "name": "APP_SECRET",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "APP_OPTIONS",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "DATABASE_URL",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "SENTRY_DSN",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "SMTP_USER",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "GH_TOKEN",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "PIP_INDEX_URL",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "UV_INDEX_PRIVATE_PASSWORD",
+    "class": "default",
+    "legacy": true
+  },
+  {
+    "name": "STRIPE_KEY",
+    "class": "default",
+    "legacy": true
+  }
+]

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -252,12 +253,15 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	id := ids.New()
 	x.Record = store.CipherRecord{Payload: payload, Wrap: row.ID}
+	// Names outside the default names that the set does not hold yet: the card lists
+	// them, and the owner's tap on this record allows them for the set (names.go).
+	outside := in.Edit.OutsideDefaults(b.Names)
 	x.P = envset.Proposal{Binding: b, ID: id, Ref: ref(id), Operation: op, Commitment: commit, Changes: changes, Reason: in.Reason, Peer: peer,
-		NewService: t.newService, NewSet: t.newSet, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(ProposalTTL).UnixMilli()}
+		NewService: t.newService, NewSet: t.newSet, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(ProposalTTL).UnixMilli(), OutsideDefaults: outside}
 	if err = q.NewEnvProposal(ctx, x); err != nil {
 		return nil, err
 	}
-	if err = q.Audit(ctx, now, "host:"+h.Name, "env_proposal", "proposal:"+id, fmt.Sprintf("%s operation=%s set=%s new_service=%t new_set=%t commitment=%s changes=%s from=%s", b.Path, op, b.Set, t.newService, t.newSet, commit, changes, peer)); err != nil {
+	if err = q.Audit(ctx, now, "host:"+h.Name, "env_proposal", "proposal:"+id, fmt.Sprintf("%s operation=%s set=%s new_service=%t new_set=%t commitment=%s changes=%s outside_defaults=%s from=%s", b.Path, op, b.Set, t.newService, t.newSet, commit, changes, strings.Join(outside, ","), peer)); err != nil {
 		return nil, err
 	}
 	// Only after commit: the page refreshes and the owner is told.
@@ -266,9 +270,13 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 		if t.newSet {
 			what = "create"
 		}
+		extra := ""
+		if len(outside) > 0 {
+			extra = fmt.Sprintf(" (%d name(s) outside the defaults)", len(outside))
+		}
 		c.after = func() {
 			s.bcast.notify()
-			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to %s %s [ref %s]", h.Name, what, b.Path, ref(id)), URL: s.cfg.PublicBaseURL + "/",
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to %s %s%s [ref %s]", h.Name, what, b.Path, extra, ref(id)), URL: s.cfg.PublicBaseURL + "/",
 				ID: id, Host: h.Name, Kind: pkEnvProposal})
 		}
 	}
@@ -427,6 +435,11 @@ func (s *Server) planCommit(ctx context.Context, q *store.Q, x store.StagedPropo
 	changes, err := envset.Edit{Op: x.P.Operation, Entries: names}.Changes(p.b.Names)
 	if err != nil || changes != x.P.Changes {
 		return p, errConflict("edit commitment or manifest mismatch")
+	}
+	// The names the owner allows for the set are the ones the signed record lists,
+	// exactly: a rule that changed since (an upgrade) asks for a new proposal.
+	if !slices.Equal(envset.Edit{Op: x.P.Operation, Entries: names}.OutsideDefaults(p.b.Names), x.P.OutsideDefaults) {
+		return p, errConflict("the names outside aqmas's defaults are not the ones this proposal lists" + again)
 	}
 	if x.Bucket != "" {
 		var pb pendingBucket

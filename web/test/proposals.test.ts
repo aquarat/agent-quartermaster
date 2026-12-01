@@ -6,7 +6,7 @@ import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
 import { jarFetch, prfAuth } from "./helpers";
 import { batchReview } from "../src/approvals";
-import { envProposalReview, proposalChanges, proposalWords, type EnvProposal, type ProposalAction } from "../src/envsets";
+import { envProposalReview, proposalChanges, proposalReadable, proposalWords, type EnvProposal, type ProposalAction } from "../src/envsets";
 import { canonicalJSON } from "../src/vault";
 import type { SealView } from "../src/sealPanel";
 import type { PendingItem } from "../src/types";
@@ -21,7 +21,7 @@ describe("proposal wording", () => {
     expect(proposalChanges("A:frobnicate,:add,plain")).toEqual({ added: [], replaced: [], removed: [], other: ["A:frobnicate", ":add", "plain"] });
   });
   test("import is stated as replacing the whole set; a new service and set are named", () => {
-    const base = { path: "client-a/billing/live", title: "Client A / billing / Live", host: "build-1", class: "agent", address: "192.0.2.14", revision: 0, ref: "ABC123", reason: "why", operation: "import", changes: "A:add,B:add", new_service: true, new_set: true } as EnvProposal;
+    const base = { path: "client-a/billing/live", title: "Client A / billing / Live", host: "build-1", class: "agent", address: "192.0.2.14", revision: 0, ref: "ABC123", reason: "why", operation: "import", changes: "A:add,B:add", new_service: true, new_set: true, outside_defaults: [] as string[] } as EnvProposal;
     const w = proposalWords(base);
     expect(w.who).toBe("build-1 (agent), from 192.0.2.14, wants to store values in client-a/billing/live (Client A / billing / Live).");
     expect(w.creates).toBe("Committing creates the service billing and creates the set live: neither exists yet.");
@@ -62,13 +62,29 @@ describe("env proposals against the mock", () => {
     expect(await pending()).toEqual([]);
     const id = vault.addProposal(STAGING, "import", { APP_SECRET: "sentinel-value-1", NEW_KEY: "sentinel-value-2" }, { reason: "rotate" });
     const p = await listed(id);
-    expect(Object.keys(p)).toEqual(["path", "title", "org", "service", "set", "revision", "service_revision", "policy_revision", "admission_generation", "enrollment", "host", "class", "names", "default_seconds", "soft_cap_seconds", "offers_indefinite", "id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision"]);
+    expect(Object.keys(p)).toEqual(["path", "title", "org", "service", "set", "revision", "service_revision", "policy_revision", "admission_generation", "enrollment", "host", "class", "names", "default_seconds", "soft_cap_seconds", "offers_indefinite", "id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision", "outside_defaults"]);
     expect(p).toMatchObject({ path: STAGING, title: "Client A / PaaS / Staging env", host: "build-1", address: "192.0.2.14", revision: 7, operation: "import", changes: "APP_SECRET:replace,DATABASE_URL:remove,NEW_KEY:add,SMTP_PASSWORD:remove,TLS_KEY:remove", reason: "rotate", new_service: false, new_set: false, status: "pending", result_revision: 0 });
     expect(p.ref).toBe(id.slice(-6));
     expect(p.expires_at - p.created_at).toBe(600_000);
     expect(JSON.stringify(await api.envState!())).not.toContain("sentinel-value");
     vault.cancelProposal(id);
     expect(await pending()).toEqual([]);
+  });
+
+  test("names outside the defaults: listed, said on the card and in what is signed; a list the page cannot trust is refused", async () => {
+    const id = vault.addProposal(STAGING, "import", { APP_SECRET: "a", RAILS_ENV: "development", PORT: "3000", GOOGLE_API_KEY: "g" }, { reason: "store the dev stack" });
+    const p = await listed(id);
+    expect(p.outside_defaults).toEqual(["PORT", "RAILS_ENV"]);
+    const w = proposalWords(p);
+    expect(w.outside).toBe(`2 names are outside aqmas's default names (which look like credentials: …_TOKEN, …_KEY, …_SECRET, APP_…): PORT, RAILS_ENV. Committing allows them for ${STAGING}; later changes to them are not asked about again, any other new name is.`);
+    const r = await envProposalReview(api, seal, p, "proposal-commit", rp);
+    expect(r.detail).toContain(w.outside);
+    expect(r.detail).toContain('"outside_defaults": [\n    "PORT",\n    "RAILS_ENV"\n  ]');
+    for (const bad of [{ ...p, outside_defaults: ["RAILS_ENV", "PORT"] }, { ...p, outside_defaults: ["APP_SECRET_X"] }, { ...p, outside_defaults: "PORT" }, { ...p, outside_defaults: ["PORT", "PORT", "RAILS_ENV"] }]) expect(proposalReadable(bad as unknown as EnvProposal)).toBe(false);
+    const { outside_defaults: _o, ...older } = p;
+    expect(proposalReadable(older as EnvProposal)).toBe(false);
+    expect(proposalWords({ ...p, outside_defaults: [] }).outside).toBe("");
+    vault.cancelProposal(id);
   });
 
   test("commit is one fresh tap, signs the proposal with the reason blank, and writes the next revision", async () => {

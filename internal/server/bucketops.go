@@ -393,7 +393,7 @@ func checkRecordLimits(recs []envRecord) error {
 	seen := map[string]bool{}
 	for _, r := range recs {
 		c, err := strictB64(r.C, 8192+81+16)
-		if err != nil || len(c) < 81 || len(c)-81 > 8192 || !envset.SafeName(r.N) || seen[r.N] {
+		if err != nil || len(c) < 81 || len(c)-81 > 8192 || !envset.Deliverable(r.N) || seen[r.N] {
 			return errBad("result exceeds env-set limits")
 		}
 		seen[r.N] = true

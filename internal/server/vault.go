@@ -522,6 +522,11 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		m = targetFields(t)
 		m["attempt_id"], m["operation"], m["changes"], m["commitment"], m["result_revision"] = c.Attempt, edit.Op, changes, p.commit, t.Revision+1
 		m["recipient"] = encodeID(p.recipient.Public())
+		// Names the save adds that are outside the default names: saving allows them
+		// for the set. Only present when there are some, so other saves sign as before.
+		if outside := edit.OutsideDefaults(t.Names); len(outside) > 0 {
+			m["outside_defaults"] = outside
+		}
 	case "reveal":
 		t, err := q.VaultSet(ctx, c.ID)
 		if err != nil {
@@ -670,6 +675,9 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		m = targetFields(t)
 		m["attempt_id"], m["env_name"], m["note"], m["url"], m["commitment"], m["result_revision"] = c.Attempt, name, c.Note, c.URL, p.commit, 1
 		m["recipient"] = encodeID(p.recipient.Public())
+		if outside := edit.OutsideDefaults(nil); len(outside) > 0 {
+			m["outside_defaults"] = outside
+		}
 	case "standing-cap":
 		t, err := q.VaultSet(ctx, c.ID)
 		if err != nil {

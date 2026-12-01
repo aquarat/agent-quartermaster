@@ -80,12 +80,18 @@ Usage:
       a terminal), unset removes one. Prints the Ref, the commitment and the key changes
       (names only), then waits for the owner to commit or discard; Ctrl-C withdraws.
       --create also creates a missing set (and service) in an existing organisation.
+      Names: credential-shaped ones (..._TOKEN, ..._KEY, ..._SECRET, ..._PASSWORD, ..._SALT,
+      APP_..., Bundler host credentials) are allowed; any other name (RAILS_ENV, PORT) is
+      listed on the owner's card and committing allows it for the set; names that change
+      how a program runs (PATH, LD_*, BASH_ENV, NODE_OPTIONS, ...) are never stored.
       An owner device with an upload ticket from the Vault adds --ticket (hidden prompt)
       or --ticket-fd FD instead of --why: the edit is then staged for the Vault.
   aqmas set check --from FILE [PATH]
-      Check FILE against the import rules, sending nothing: key names on stdout, each
+      Check FILE against the import rules, sending nothing: key names on stdout, every
       problem with its line number on stderr, never a value; exit 1 if it would not
-      import. With PATH also what an import would add, replace and remove.
+      import. Stderr also lists the names that need the owner's approval (outside the
+      defaults) and counts each kind. With PATH also what an import would add, replace
+      and remove, and which of those names the set already allows.
   aqmas run PATH --why REASON [--ttl 10m] [--env NAME] -- COMMAND...
       Run COMMAND with a secret or env set in its environment. --env renames a secret's variable.
   aqmas get PATH --why REASON [--ttl 10m]

@@ -28,3 +28,24 @@ those decisions in their "owner decisions" sections.
 - `261130-224004-01-fleet-root-timer-hardening.md`: a root-owned executable, children only by
   absolute path and never while dropped, certificate failures are failures, the pin is shown
   and confirmed, GitHub checked as root, regular files only.
+
+## Env names (Forgejo #2, #3)
+
+- `261130-235314-01-env-names-three-classes.md`: names are allowed by default, approvable per
+  set, or never; a set's revisions are its allow-list, and the signed record lists the names
+  outside the defaults (`outside_defaults`).
+- `261130-235314-02-go-and-short-prefixes.md`: `GO`, `SHEL`, `HIST`, `TERM`, `VIM`, `RUST`,
+  `EDITOR`, `PROMPT` match the tools' own names, so `GOOGLE_API_KEY` is a credential.
+- `261130-235314-03-never-list.md`: the never list covers what becomes approvable; every name
+  0.12 accepted stays allowed by default.
+- `261130-235314-04-default-credential-names.md`: `_SALT`, `_PASS`, `_PASSPHRASE`,
+  `_CREDENTIAL(S)`, one qualifier after a credential word, Bundler host credentials (not
+  mirror/local/build), Cargo and Poetry tokens, `NPM_TOKEN`.
+- `261130-235314-05-plain-config-by-approval.md`: `RAILS_ENV`, `PORT`, `NODE_ENV` need the
+  owner's approval; no default list of config names.
+- `261130-235314-06-set-check-reports-every-problem.md`: `set check` reads past a refused name
+  whose value is quoted and reports each name's class.
+- `261130-235314-07-env-names-mixed-versions.md`: `name_rules` on release requests, 409
+  `upgrade_required` for an older CLI, and the other version pairs.
+- `261130-235314-08-run-env-rename.md`: `run --env NAME` takes a default name or the secret's
+  own.

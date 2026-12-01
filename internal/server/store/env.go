@@ -124,6 +124,11 @@ func scanEnvProposal(row interface{ Scan(...any) error }) (x StagedProposal, err
 	x.P, x.ServiceTitle, x.SetTitle = m.P, m.ServiceTitle, m.SetTitle
 	// The columns are what the triggers and decisions change.
 	x.P.Status, x.P.Result = status, result
+	// A proposal made before 0.13.0 has no outside_defaults: it could only hold
+	// default names, so the list is empty.
+	if x.P.OutsideDefaults == nil {
+		x.P.OutsideDefaults = []string{}
+	}
 	return x, nil
 }
 
@@ -406,7 +411,16 @@ func (q *Q) envDraft(ctx context.Context, filter string, args ...any) (x StagedE
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &x.D)
 	}
+	draftDefaults(&x.D)
 	return x, notFound(err)
+}
+
+// draftDefaults: a draft staged before 0.13.0 (or a ticket not used yet) has no
+// outside_defaults; it could only hold default names, so the list is empty.
+func draftDefaults(d *envset.Draft) {
+	if d.OutsideDefaults == nil {
+		d.OutsideDefaults = []string{}
+	}
 }
 func (q *Q) EnvTicket(ctx context.Context, host int64, hash string, now time.Time) (StagedEnv, error) {
 	return q.envDraft(ctx, `ticket_hash=? AND host=? AND expires>? AND payload IS NULL`, hash, host, ms(now))
@@ -435,6 +449,7 @@ func (q *Q) Drafts(ctx context.Context, sess string, now time.Time) ([]envset.Dr
 		if err := json.Unmarshal([]byte(m), &d); err != nil {
 			return err
 		}
+		draftDefaults(&d)
 		out = append(out, d)
 		return nil
 	}, sess, ms(now))

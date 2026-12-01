@@ -80,8 +80,8 @@ func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
 			return edit, err
 		}
 	case "put", "unset":
-		if !envset.SafeName(key) {
-			return edit, &UsageError{Msg: "aqmas does not deliver under the name " + sanitize(key) + ": use " + envset.NameRule}
+		if !envset.Deliverable(key) {
+			return edit, &UsageError{Msg: "aqmas does not store or deliver the name " + sanitize(key) + ": names are " + envset.NameRule}
 		}
 		if op == "unset" {
 			edit.Entries = []envset.Entry{{Name: key}}
@@ -171,16 +171,46 @@ func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD 
 	if err != nil {
 		return err
 	}
+	outside := edit.OutsideDefaults(b.Names)
 	var draft envset.Draft
 	err = c.do(ctx, "POST", "/v2/env/upload", envset.Upload{Ticket: strings.TrimSpace(string(ticket)), Edit: edit, Commitment: digest}, &draft)
 	if err != nil {
-		return err
+		return olderBroker(err, edit)
 	}
-	if !reflect.DeepEqual(b, draft.Binding) || digest != draft.Commitment || draft.Operation != op || draft.Changes != changes {
+	// A broker before 0.13.0 sends no outside_defaults; it accepts only default names.
+	if !reflect.DeepEqual(b, draft.Binding) || digest != draft.Commitment || draft.Operation != op || draft.Changes != changes || !slices.Equal(draft.OutsideDefaults, outside) {
 		return errors.New("draft differs from submitted edit")
 	}
+	e.outsideNotice(path, outside)
 	e.logf("staged %s revision %d · Ref %s · %s · compare commitment %s before signing in Admin", path, b.Revision, RefCode(draft.ID), changes, digest)
 	return nil
+}
+
+// outsideNotice says which names the owner is asked to allow for the set: they are
+// outside aqmas's default names, the card lists them, and committing allows them.
+func (e *Env) outsideNotice(path string, outside []string) {
+	if len(outside) > 0 {
+		e.logf("%d name(s) outside aqmas's default names, listed on the owner's card; committing allows them for %s: %s", len(outside), path, strings.Join(outside, ", "))
+	}
+}
+
+// olderBroker explains a 400 from a broker that predates 0.13.0's name rules: it refuses
+// every name outside the 0.12 rule as an invalid edit.
+func olderBroker(err error, edit envset.Edit) error {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.HTTPStatus != 400 {
+		return err
+	}
+	var newer []string
+	for _, x := range edit.Entries {
+		if !envset.LegacyName(x.Name) {
+			newer = append(newer, x.Name)
+		}
+	}
+	if len(newer) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (if the bastion runs aqmas before 0.13.0, it refuses these names, which this CLI accepts: %s; upgrade the bastion, or leave them out)", err, strings.Join(newer, ", "))
 }
 
 func wipe(entries []envset.Entry) {
@@ -295,9 +325,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	if changes == "" {
 		return none, errors.New("the edit changes nothing")
 	}
+	outside := edit.OutsideDefaults(b.Names)
 	var p envset.Proposal
 	if err = c.do(ctx, "POST", "/v2/env/proposals", req, &p); err != nil {
-		return none, err
+		return none, olderBroker(err, edit)
 	}
 	// From here the broker holds a proposal the owner can commit: every way out
 	// either withdraws it or says plainly that it may still be committed.
@@ -343,8 +374,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		return fmt.Errorf("%w; %s", cause, outcome)
 	}
 	b.Title = p.Title // a new set's title is composed by the broker
+	// A broker before 0.13.0 sends no outside_defaults (nil): it accepts only default
+	// names, so the list is empty either way.
 	if !reflect.DeepEqual(b, p.Binding) || p.Commitment != req.Commitment || p.Operation != o.Op || p.Changes != changes || p.Status != "pending" || p.Ref != refCode ||
-		p.NewSet != (req.Create != nil) || p.NewService != (req.Create != nil && req.Create.ServiceID != "") {
+		p.NewSet != (req.Create != nil) || p.NewService != (req.Create != nil && req.Create.ServiceID != "") || !slices.Equal(p.OutsideDefaults, outside) {
 		return none, giveUp(errors.New("the broker's proposal differs from the submitted edit"))
 	}
 	what := o.Op + " into " + o.Path
@@ -358,6 +391,7 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	}
 	e.logf("proposed: %s, revision %d · Ref %s", what, p.Revision, p.Ref)
 	e.logf("changes: %s", changeWords(p.Changes))
+	e.outsideNotice(o.Path, p.OutsideDefaults)
 	e.logf("commitment %s", p.Commitment)
 	e.logf("waiting for the owner to commit or discard on the approval page (compare Ref and commitment with the card; Ctrl-C withdraws)")
 	first := time.Second
@@ -425,7 +459,9 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 // SetCheck is `aqmas set check --from FILE [PATH]`: the import rules applied
 // here, nothing sent. Key names go to stdout, one per line; with a path, also
 // what an import would add, replace and remove ("add NAME" ...). Problems go
-// to stderr with their line number. Never a value.
+// to stderr with their line number: a name aqmas never allows is one, by line
+// number only. Names that need the owner's approval are not problems: stderr
+// lists them, and the summary counts both kinds. Never a value.
 func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	if path != "" && !envset.ValidPath(path) {
 		return &UsageError{Msg: "expected an exact org/service/set path"}
@@ -442,11 +478,33 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	for _, p := range problems {
 		e.logf("%s: %s", from, p)
 	}
+	approvable := []string{}
+	for _, n := range names {
+		if envset.ClassifyName(n) == envset.NameApprovable {
+			approvable = append(approvable, n)
+		}
+	}
+	counts := func(allowed []string) string {
+		s := fmt.Sprintf("%d allowed by default", len(names)-len(approvable))
+		if len(allowed) > 0 {
+			s += fmt.Sprintf(", %d already allowed for the set", len(allowed))
+		}
+		if n := len(approvable) - len(allowed); n > 0 {
+			s += fmt.Sprintf(", %d need the owner's approval", n)
+		}
+		return s
+	}
 	if len(problems) > 0 {
-		return fmt.Errorf("%s would not import: %d problem(s)", from, len(problems))
+		if len(approvable) > 0 {
+			e.logf("%s: outside aqmas's default names (the owner can allow them for the set; not a problem): %s", from, strings.Join(approvable, ", "))
+		}
+		return fmt.Errorf("%s would not import: %d problem(s); of the %d key(s) that pass, %s", from, len(problems), len(names), counts(nil))
 	}
 	if path == "" {
-		e.logf("%s would import: %d key(s)", from, len(names))
+		if len(approvable) > 0 {
+			e.logf("%s: %d name(s) outside aqmas's default names need the owner's approval (the card lists them and committing allows them for the set, unless it holds them already): %s", from, len(approvable), strings.Join(approvable, ", "))
+		}
+		e.logf("%s would import: %d key(s): %s", from, len(names), counts(nil))
 		return nil
 	}
 	_, c, err := e.authedClient()
@@ -477,7 +535,22 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 			fmt.Fprintln(e.Stdout, kind, name)
 		}
 	}
-	e.logf("%s would import into %s: %s", from, path, cmp.Or(changeWords(changes), "no keys"))
+	// The set's names were allowed when its revisions were committed.
+	var allowed, needed []string
+	for _, n := range approvable {
+		if slices.Contains(old, n) {
+			allowed = append(allowed, n)
+		} else {
+			needed = append(needed, n)
+		}
+	}
+	if len(allowed) > 0 {
+		e.logf("%s: outside aqmas's default names, already allowed for %s: %s", from, path, strings.Join(allowed, ", "))
+	}
+	if len(needed) > 0 {
+		e.logf("%s: %d name(s) outside aqmas's default names need the owner's approval (the card lists them; committing allows them for %s): %s", from, len(needed), path, strings.Join(needed, ", "))
+	}
+	e.logf("%s would import into %s: %s; %s", from, path, cmp.Or(changeWords(changes), "no keys"), counts(allowed))
 	return nil
 }
 func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int) (envset.Collection, error) {
@@ -487,7 +560,9 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 		return empty, err
 	}
 	var v envset.Release
-	if err = c.do(ctx, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl}, &v); err != nil {
+	// name_rules 2: this CLI delivers every name a set may hold (0.13.0); without it a
+	// broker refuses a set with names an older CLI would not deliver.
+	if err = c.do(ctx, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl, "name_rules": 2}, &v); err != nil {
 		return empty, err
 	}
 	if !reflect.DeepEqual(v.Binding, b) || v.Mode != mode || v.Status != "pending" || !safeID(v.ID) {
@@ -594,8 +669,10 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if o.EnvName != "" && mode != "process" {
 		return &UsageError{Msg: "--env renames the variable for aqmas run only"}
 	}
-	if o.EnvName != "" && !envset.SafeName(o.EnvName) {
-		return &UsageError{Msg: "--env: aqmas does not deliver under that name (use capital letters, digits and underscores, starting with APP_ or ending in _TOKEN, _KEY, _PASSWORD, _SECRET, _URL, _DSN, _USER, _USERNAME or _ID; never a name a shell, loader or tool reads as configuration)"}
+	// --env chooses the variable on this host, without the owner: a name allowed by
+	// default, or the one the set already holds (checked below).
+	if o.EnvName != "" && !envset.Deliverable(o.EnvName) {
+		return &UsageError{Msg: "--env: aqmas does not deliver under that name: names are " + envset.NameRule}
 	}
 	cfg, c, err := e.authedClient()
 	if err != nil {
@@ -610,6 +687,9 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return &UsageError{Msg: fmt.Sprintf("aqmas get prints one secret; %s holds %d values: use aqmas run %s --why \"...\" -- COMMAND", path, len(b.Names), path)}
 		}
 		return &UsageError{Msg: fmt.Sprintf("--env renames the variable of a secret; %s holds %d values", path, len(b.Names))}
+	}
+	if o.EnvName != "" && !envset.DefaultName(o.EnvName) && o.EnvName != b.Names[0] {
+		return &UsageError{Msg: "--env: " + o.EnvName + " is outside aqmas's default names, which only the owner can allow for a set: choose a name allowed by default (such as one ending in _TOKEN, _KEY or _SECRET), or ask the owner to store the secret under that name"}
 	}
 	var exe string
 	switch mode {
@@ -637,7 +717,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		return errors.New("unknown env mode")
 	}
 	for _, n := range b.Names {
-		if !envset.SafeName(n) {
+		if !envset.Deliverable(n) {
 			return errors.New("unsafe env name")
 		}
 		if o.EnvName != "" {
@@ -770,7 +850,7 @@ func (e *Env) EnvCheckin(ctx context.Context, path, mode string) error {
 				return errors.New("wrong shell record")
 			}
 			for _, n := range r.Names {
-				if !envset.SafeName(n) {
+				if !envset.Deliverable(n) {
 					return errors.New("unsafe shell record")
 				}
 			}

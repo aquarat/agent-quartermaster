@@ -119,9 +119,27 @@ describe("env proposal card in a DOM", () => {
     const u = cardOf(panel, unset);
     expect(text(u, ".env-mode")).toBe("Unset: removes one key, TLS_KEY. The other keys stay as they are.");
     expect(text(u, ".env-proposal-changes")).toContain("RemovedTLS_KEY");
+    // Default names only: nothing is said about names outside the defaults.
+    expect(c.querySelector(".env-proposal-outside")).toBeNull();
+    expect(text(c, ".env-proposal-changes")).not.toContain("Outside the defaults");
     panel.remove();
     vault.cancelProposal(created);
     vault.cancelProposal(unset);
+  });
+
+  test("names outside the defaults are listed on the card, with what committing does (Forgejo #3)", async () => {
+    const id = vault.addProposal("client-a/billing/dev", "import", { STRIPE_KEY: "mock", RAILS_ENV: "development", SEKRETS: "mock" }, { create: true, title: "Dev env" });
+    const panel = await draw();
+    const c = cardOf(panel, id);
+    expect(text(c, ".env-proposal-changes")).toContain("Outside the defaultsRAILS_ENV, SEKRETS");
+    expect(c.querySelector(".env-proposal-changes .outside")!.textContent).toBe("RAILS_ENV, SEKRETS");
+    const said = c.querySelector(".env-proposal-outside")!;
+    expect(said.classList.contains("warn")).toBe(true);
+    expect(said.textContent).toContain("2 names are outside aqmas's default names");
+    expect(said.textContent).toContain("Committing allows them for client-a/billing/dev");
+    expect(c.textContent).not.toContain("mock");
+    panel.remove();
+    vault.cancelProposal(id);
   });
 
   test("a hostile reason and key name are text, with invisible characters spelled out", async () => {

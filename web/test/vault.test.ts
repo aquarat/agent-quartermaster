@@ -2,7 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../../test/vectors/vault.json";
 import dotenv from "../../test/vectors/dotenv.json";
-import { canonicalJSON, editChanges, editCommitment, openReveal, parseDotenv, publicPem, safeName } from "../src/vault";
+import envnames from "../../test/vectors/envnames.json";
+import { type NameClass, canonicalJSON, deliverable, editChanges, editCommitment, legacyName, nameClass, nameNote, nameProblem, openReveal, outsideDefaults, parseDotenv, publicPem } from "../src/vault";
 import { suite } from "../src/seal";
 import { createECDH, createPublicKey } from "node:crypto";
 
@@ -35,8 +36,18 @@ describe("vectors shared with Go", () => {
         expect((e as Error).message).not.toContain("sentinel");
       }
     }
-    expect(safeName("LD_PRELOAD")).toBe(false);
-    expect(safeName("APP_ANYTHING")).toBe(true);
+    expect(deliverable("LD_PRELOAD")).toBe(false);
+    expect(deliverable("APP_ANYTHING")).toBe(true);
+  });
+  test("environment names: the same three classes as internal/envset (Forgejo #2, #3)", () => {
+    for (const c of envnames as { name: string; class: NameClass; legacy: boolean }[]) {
+      expect({ name: c.name, class: nameClass(c.name), legacy: legacyName(c.name) }).toEqual(c);
+      expect({ name: c.name, refused: nameProblem(c.name) !== null, note: nameNote(c.name) !== null }).toEqual({ name: c.name, refused: c.class === "never", note: c.class === "approvable" });
+    }
+    expect(outsideDefaults(["RAILS_ENV", "APP_SECRET", "PORT", "SEKRETS", "PORT"], ["SEKRETS"])).toEqual(["PORT", "RAILS_ENV"]);
+    // A refused name is still refused by the form reader; an approvable one is read.
+    expect(parseDotenv("RAILS_ENV=development\nGOOGLE_API_KEY=g\n").map((e) => e.name)).toEqual(["RAILS_ENV", "GOOGLE_API_KEY"]);
+    expect(() => parseDotenv("NODE_OPTIONS=x\n")).toThrow();
   });
   test("edit commitment and changes", async () => {
     const c = vectors.commitment;
@@ -142,6 +153,24 @@ describe("vault actions against the mock", () => {
     await expect(r.tap(auth)).rejects.toThrow("already used");
     // The stale set (old revision) no longer matches what the server would sign.
     await expect(vaultReveal(api, seal, s, ["TLS_KEY"], rp)).rejects.toThrow("Canonical differs");
+  });
+
+  test("a save that adds names outside the defaults signs them; a server that leaves them out is refused", async () => {
+    const s = set("client-a/paas/staging");
+    const edit = { operation: "merge" as const, entries: [{ name: "RAILS_ENV", value: "development" }, { name: "PORT", value: "3000" }, { name: "GOOGLE_API_KEY", value: "g" }], remove: [] };
+    // A server that signs the save without the list (or with another) does not get a tap.
+    for (const t of [(_c: Json, meta: Json) => delete meta.outside_defaults, (_c: Json, meta: Json) => (meta.outside_defaults = ["PORT"])])
+      await expect(vaultCommit(tampering(api, t), seal, s, edit, rp)).rejects.toThrow("Canonical differs");
+    const c = await vaultCommit(api, seal, s, edit, rp);
+    expect(c.outside).toEqual(["PORT", "RAILS_ENV"]);
+    expect(c.detail).toContain("Allowed for this set from now on (outside aqmas's default names): PORT, RAILS_ENV");
+    await c.tap(auth);
+    await refresh();
+    // Allowed for the set now: replacing one of them lists nothing.
+    const again = await vaultCommit(api, seal, set("client-a/paas/staging"), { operation: "merge", entries: [{ name: "PORT", value: "4000" }], remove: [] }, rp);
+    expect(again.outside).toEqual([]);
+    await again.tap(auth);
+    await refresh();
   });
 
   test("no value or private key crosses in the clear", async () => {

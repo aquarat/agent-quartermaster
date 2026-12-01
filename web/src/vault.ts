@@ -235,23 +235,79 @@ function wellFormed(s: string): boolean {
 }
 
 const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
-const DENIED_PREFIX = ["AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"];
-const ALLOWED_SUFFIX = ["_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"];
 export const MAX_KEYS = 64;
 export const MAX_VALUE_BYTES = 8192;
 export const MAX_SET_BYTES = 24 << 10;
 
-/** envset.SafeName: APP_* or a credential-like suffix, never loader, shell or tool settings. */
-export function safeName(s: string): boolean {
-  if (!NAME_RE.test(s) || DENIED_PREFIX.some((p) => s.startsWith(p))) return false;
-  return s.startsWith("APP_") || ALLOWED_SUFFIX.some((x) => s.endsWith(x));
+// Environment names: internal/envset/names.go, rule for rule (test/vectors/envnames.json
+// checks the two agree). "default": stored with the usual tap; "approvable": stored once
+// the owner allows it for the set (the card or the save lists it); "never": refused.
+export type NameClass = "default" | "approvable" | "never";
+const LEGACY_PREFIX = ["AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"];
+const LEGACY_SUFFIX = ["_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"];
+const CREDENTIAL_SUFFIX = [...LEGACY_SUFFIX, "_SALT", "_PASS", "_PASSPHRASE", "_CREDENTIAL", "_CREDENTIALS"];
+const CREDENTIAL_QUALIFIED = /_(TOKEN|KEY|SECRET|PASSWORD|PASS|PASSPHRASE|CREDENTIALS?)_[A-Z0-9]+$/;
+const TOOL_CREDENTIAL = /^(CARGO_REGISTRY_TOKEN|CARGO_REGISTRIES_[A-Z0-9_]+_TOKEN|POETRY_PYPI_TOKEN_[A-Z0-9_]+)$/;
+const NEVER_PREFIX = [
+  "AQMAS_", "LD_", "DYLD_", "GCONV_", "GLIBC_", "MALLOC_", "BASH", "ZSH", "KSH_", "PROMPT_", "ENV_", "GIT_", "SSH_", "SUDO_", "SYSTEMD_", "DBUS_", "KRB5", "GH_",
+  "XDG_", "LC_", "SSLKEYLOG", "OPENSSL_", "AWS_CONFIG", "AWS_SHARED", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "DENO_", "JAVA_", "JDK_", "DOTNET_", "CORECLR_", "COMPLUS_", "MONO_",
+  "ERL_", "ELIXIR_", "MIX_", "LUA_", "R_", "PHP_", "JULIA_", "GHC_", "NIX_", "CGO_", "RUSTC_", "RUSTUP_", "RUST_", "NPM_CONFIG_", "YARN_", "PNPM_", "COREPACK_", "PIP_", "PIPENV_", "UV_", "POETRY_", "CONDA_", "BUNDLE_", "CARGO_",
+  "MAVEN_", "GRADLE_", "SBT_", "PYENV_", "RBENV_", "NVM_", "VOLTA_", "ASDF_", "MISE_", "HOMEBREW_", "PKG_CONFIG", "CCACHE_", "DISTCC_", "QT_", "GTK_", "GIO_", "GST_", "TERM_", "NVIM_", "PSQL_",
+  "TF_CLI_", "ANSIBLE_", "CLOUDSDK_", "KUBECTL_", "HELM_",
+];
+const NEVER_SUFFIX = ["_OPTIONS", "_OPTS", "_ASKPASS", "_EDITOR", "_PAGER", "_BROWSER", "_WRAPPER", "_COMMAND", "_SHELL", "_PROXY", "_PRELOAD", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"];
+const NEVER_WORDS = /^(GO[A-Z0-9]*|R?PS[0-9]|R?PROMPT[0-9]*|HIST[A-Z]*|TERM[A-Z]*|[GN]?VIM[A-Z]*|RUST[A-Z]*|LESS[A-Z]*|EMACS[A-Z]*)$/;
+const NEVER_EXACT = new Set(
+  `PATH CDPATH FPATH MANPATH INFOPATH CLASSPATH LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH NLSPATH LOCPATH HOSTALIASES LOCALDOMAIN
+  RESOLV_HOST_CONF TZDIR TERMINFO_DIRS IFS ENV HOME PWD OLDPWD SHELL SHELLOPTS ZDOTDIR INPUTRC EDITOR VISUAL PAGER MANPAGER BROWSER POSIXLY_CORRECT LANG LANGUAGE TMPDIR TMP TEMP
+  DISPLAY WAYLAND_DISPLAY XAUTHORITY MAKEFLAGS MAKEFILES MFLAGS GNUMAKEFLAGS CC CXX CPP LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP FC F77 LDLIBS CROSS_COMPILE HOSTCC
+  PSQLRC CURL_HOME WGETRC KUBECONFIG DOCKER_CONFIG DOCKER_HOST DOCKER_CONTEXT DOCKER_CERT_PATH DOCKER_TLS_VERIFY TERRAFORM_CONFIG TF_PLUGIN_CACHE_DIR AZURE_CONFIG_DIR
+  GNUPGHOME GPG_AGENT_INFO GEMRC GEM_HOME GEM_PATH GEM_SPEC_CACHE PHPRC TCLLIBPATH TCL_LIBRARY TK_LIBRARY MYVIMRC MYGVIMRC EXINIT VIRTUAL_ENV SSL_CERT_FILE SSL_CERT_DIR
+  CURL_CA_BUNDLE REQUESTS_CA_BUNDLE GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES HEX_MIRROR`.split(/\s+/),
+);
+const HOST_LABEL = /^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$/;
+
+/** The rule of aqmas 0.12 and earlier; every such name is still allowed by default. */
+export function legacyName(s: string): boolean {
+  if (!NAME_RE.test(s) || LEGACY_PREFIX.some((p) => s.startsWith(p))) return false;
+  return s.startsWith("APP_") || LEGACY_SUFFIX.some((x) => s.endsWith(x));
+}
+/** A Bundler gem-source credential: BUNDLE_ and a host in Bundler's spelling (BUNDLE_GEMS__EXAMPLE__COM). */
+function bundlerHost(s: string): boolean {
+  if (!s.startsWith("BUNDLE_")) return false;
+  const labels = s.slice(7).replaceAll("___", "-").split("__");
+  if (labels.length < 2 || ["MIRROR", "LOCAL", "BUILD"].includes(labels[0]!)) return false;
+  return labels.every((l) => HOST_LABEL.test(l)) && /^[A-Z]{2,24}$/.test(labels.at(-1)!);
+}
+function neverName(s: string): boolean {
+  if (NEVER_EXACT.has(s) || NEVER_WORDS.test(s)) return true;
+  if (s === "NODE_ENV") return false;
+  return NEVER_PREFIX.some((p) => s.startsWith(p)) || NEVER_SUFFIX.some((x) => s.endsWith(x));
+}
+/** envset.ClassifyName. */
+export function nameClass(s: string): NameClass {
+  if (!NAME_RE.test(s)) return "never";
+  if (legacyName(s) || bundlerHost(s) || TOOL_CREDENTIAL.test(s)) return "default";
+  if (neverName(s)) return "never";
+  if (s.startsWith("APP_") || CREDENTIAL_QUALIFIED.test(s) || CREDENTIAL_SUFFIX.some((x) => s.endsWith(x))) return "default";
+  return "approvable";
+}
+/** envset.Deliverable: a name a set may hold (allowed by default or approvable). */
+export const deliverable = (s: string): boolean => nameClass(s) !== "never";
+/** envset.Edit.OutsideDefaults: the names a save adds that are outside the default names and
+ * not in the set yet, sorted. Saving allows them for the set, so the signed text lists them. */
+export function outsideDefaults(names: string[], old: string[]): string[] {
+  return [...new Set(names.filter((n) => nameClass(n) === "approvable" && !old.includes(n)))].sort();
 }
 /** Why a key name is refused, in the owner's words (null = fine). */
 export function nameProblem(s: string): string | null {
-  if (safeName(s)) return null;
   if (!NAME_RE.test(s)) return "Use capital letters, digits and underscores, starting with a letter (at most 64).";
-  if (DENIED_PREFIX.some((p) => s.startsWith(p))) return "That name would change how a shell, loader or tool behaves; aqmas never delivers it.";
-  return "Names start with APP_ or end in _TOKEN, _KEY, _PASSWORD, _SECRET, _URL, _DSN, _USER, _USERNAME or _ID.";
+  if (nameClass(s) === "never") return "That name would change how a shell, loader or tool behaves (it could change what a command runs); aqmas never stores or delivers it, even with your approval.";
+  return null;
+}
+/** What saving does with a name outside the default names (null for a default name). */
+export function nameNote(s: string): string | null {
+  return nameClass(s) === "approvable" ? "Outside aqmas's default names (which look like credentials: …_TOKEN, …_KEY, …_SECRET, APP_…): saving allows it for this set." : null;
 }
 /** envset.Validate. Messages name keys, never values. */
 export function validateEntries(entries: Entry[]): void {
@@ -259,7 +315,7 @@ export function validateEntries(entries: Entry[]): void {
   const seen = new Set<string>();
   let size = 0;
   for (const e of entries) {
-    if (!safeName(e.name) || seen.has(e.name)) throw Error("unsupported or duplicate environment name");
+    if (!deliverable(e.name) || seen.has(e.name)) throw Error("unsupported or duplicate environment name");
     const n = utf8.encode(e.value).length;
     if (n > MAX_VALUE_BYTES || e.value.includes("\0") || !wellFormed(e.value)) throw Error(`unsupported value for ${e.name}`);
     size += e.name.length + n;
@@ -292,7 +348,7 @@ export function parseDotenv(text: string): Entry[] {
     }
     const first = s.slice(0, end);
     const eq = first.indexOf("=");
-    if (eq < 0 || !safeName(first.slice(0, eq))) throw bad();
+    if (eq < 0 || !deliverable(first.slice(0, eq))) throw bad();
     const k = first.slice(0, eq);
     const rest = first.slice(eq + 1);
     let v: string;
@@ -477,10 +533,18 @@ export async function vaultCommit(api: Api, v: SealView, set: VaultSet, edit: Ed
   if (edit.remove.length) body.remove = edit.remove;
   // The signed text names the key this page sealed to: a packet re-sealed on the way is refused.
   const { sent, recipient } = await upload(api, v, "edit", set.set_id, utf8.encode(JSON.stringify(body)));
-  const r = await review(api, v, "commit", set.set_id, { ...sent, commitment }, () => ({ ...targetFields(set), attempt_id: sent.attempt_id, operation: edit.operation, changes, commitment, result_revision: set.revision + 1, recipient }), rp);
+  // Names outside the default names that the set does not hold yet: saving allows them for
+  // the set, and the signed text lists them (only when there are some).
+  const outside = outsideDefaults(
+    edit.entries.map((e) => e.name),
+    set.names,
+  );
+  const extra = outside.length ? { outside_defaults: outside } : {};
+  const r = await review(api, v, "commit", set.set_id, { ...sent, commitment }, () => ({ ...targetFields(set), attempt_id: sent.attempt_id, operation: edit.operation, changes, commitment, result_revision: set.revision + 1, recipient, ...extra }), rp);
   return {
-    detail: `Save ${pathOf(set)}: revision ${set.revision} → ${set.revision + 1} (${edit.operation}). Changes: ${changes}`,
+    detail: `Save ${pathOf(set)}: revision ${set.revision} → ${set.revision + 1} (${edit.operation}). Changes: ${changes}${outside.length ? `. Allowed for this set from now on (outside aqmas's default names): ${outside.join(", ")}` : ""}`,
     changes,
+    outside,
     commitment,
     tap: (auth: Authenticator) => r.finish<unknown>(auth),
   };
@@ -580,11 +644,11 @@ export async function vaultSecretCreate(api: Api, v: SealView, parent: SignerPar
     "secret-create",
     set.id,
     { service_id: parent.service_id, set_slug: set.slug, set_title: set.title, note, url, ...sent, commitment },
-    () => ({ org_id: parent.org_id, org_slug: parent.org_slug, org_title: parent.org_title, service_id: parent.service_id, service_slug: parent.service_slug, service_title: parent.service_title, set_id: set.id, set_slug: set.slug, set_title: set.title, kind: "secret", revision: 0, attempt_id: sent.attempt_id, env_name: name, note, url, commitment, result_revision: 1, recipient }),
+    () => ({ org_id: parent.org_id, org_slug: parent.org_slug, org_title: parent.org_title, service_id: parent.service_id, service_slug: parent.service_slug, service_title: parent.service_title, set_id: set.id, set_slug: set.slug, set_title: set.title, kind: "secret", revision: 0, attempt_id: sent.attempt_id, env_name: name, note, url, commitment, result_revision: 1, recipient, ...(nameClass(name) === "approvable" ? { outside_defaults: [name] } : {}) }),
     rp,
   );
   return {
-    detail: `Create secret ${parent.org_slug}/${parent.service_slug}/${set.slug}, delivered as ${name}`,
+    detail: `Create secret ${parent.org_slug}/${parent.service_slug}/${set.slug}, delivered as ${name}${nameClass(name) === "approvable" ? " (outside aqmas's default names: allowed for this secret)" : ""}`,
     async tap(auth: Authenticator): Promise<SecretResult> {
       const out = await r.finish<SecretResult>(auth);
       if (out.set_id !== set.id || out.env_name !== name) throw Error("The created secret differs from the one you approved");

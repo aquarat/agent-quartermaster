@@ -89,7 +89,7 @@ func mcpTools() []mcpTool {
 				"force":                    prop("boolean", "Overwrite an existing FILE.sig."),
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpSign},
-		{Name: "aqmas_store_env", Description: "Ask the owner to store the values of a dotenv file in an env set (like `aqmas set import PATH --from FILE --why ...`). The import replaces the whole set. The file is checked on this host before anything is sent (problems are reported by line number, never by content); its values go to the broker over the mutual-TLS agent API, are sealed there on arrival and are stored only if the owner commits. The owner sees this host, the path, the key names that would be added, replaced and removed, and your why. With create, a set (and its service) that does not exist yet is created in an existing organisation. Returns the status, the Ref, the revision written and the key changes by name; never a value." + blocks,
+		{Name: "aqmas_store_env", Description: "Ask the owner to store the values of a dotenv file in an env set (like `aqmas set import PATH --from FILE --why ...`). The import replaces the whole set. The file is checked on this host before anything is sent (problems are reported by line number, never by content); its values go to the broker over the mutual-TLS agent API, are sealed there on arrival and are stored only if the owner commits. The owner sees this host, the path, the key names that would be added, replaced and removed, and your why. With create, a set (and its service) that does not exist yet is created in an existing organisation. Names outside the default credential-shaped ones (such as RAILS_ENV) are listed on the owner's card and committing allows them for the set; names that change how a program runs (PATH, LD_PRELOAD, NODE_OPTIONS, ...) are refused. Returns the status, the Ref, the revision written, the key changes by name and outside_defaults; never a value." + blocks,
 			InputSchema: schema([]string{"path", "file", "why"}, map[string]any{
 				"path":                     prop("string", "organisation/service/set of the env set to write (see aqmas_list_credentials)."),
 				"file":                     prop("string", "Absolute path of the dotenv file on this host: NAME=value lines, # comments, quoted values may span lines. It must be a regular file owned by this user and not writable by others."),
@@ -738,7 +738,12 @@ func mcpStoreEnv(ctx context.Context, e *Env, raw json.RawMessage) (string, erro
 			changes[kind] = append(changes[kind], name)
 		}
 	}
-	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService,
+	// The names the owner allowed for the set with this commit (outside the default names).
+	outside := p.OutsideDefaults
+	if outside == nil {
+		outside = []string{}
+	}
+	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService, "outside_defaults": outside,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
 }
 

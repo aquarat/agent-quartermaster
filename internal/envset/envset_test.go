@@ -38,7 +38,7 @@ func TestLiteralRefusalsDoNotEcho(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"LD_PRELOAD", "DYLD_LIBRARY_PATH", "BASH_ENV", "PROMPT_COMMAND", "AQMAS_CONFIG_DIR", "GIT_CONFIG_KEY", "ZDOTDIR"} {
-		if SafeName(k) {
+		if Deliverable(k) {
 			t.Fatalf("unsafe key %s", k)
 		}
 	}
@@ -106,7 +106,7 @@ func TestCheckFileAgreesWithParseFileAndNeverEchoes(t *testing.T) {
 		"APP_TOKEN='sentinel\nline two'\r\nAPP_ID=\n", "APP_TOKEN=\"sentinel\\n\\\"q\\\"\"  \n# c\nAPP_KEY=sentinel",
 		"PATH=sentinel", "sentinel", "SENTINEL=", "APP_TOKEN='sentinel", "APP_TOKEN=\"sentinel\\x\"", "APP_TOKEN='sentinel' trailing\nAPP_ID=ok",
 		"APP_TOKEN=\"sentinel\\", "APP_TOKEN=$(sentinel)", "APP_TOKEN=sentinel\nAPP_TOKEN=sentinel", "APP_TOKEN= sentinel", "APP_TOKEN=sentinel#x",
-		"DATABASE_HOST=sentinel\nAPP_OK=1\nnot an assignment sentinel\nAPP_OK=2\nLD_PRELOAD=sentinel\nAPP_LAST='sentinel\nsentinel'\n",
+		"SENTINEL_OPTIONS=sentinel\nAPP_OK=1\nnot an assignment sentinel\nAPP_OK=2\nLD_PRELOAD=sentinel\nAPP_LAST='sentinel\nsentinel'\n",
 		"APP_TOKEN=" + string(long), "APP_TOKEN='sentinel\x00'", many, "APP_TOKEN=\xff",
 	}
 	for i, f := range files {
@@ -144,9 +144,30 @@ func TestCheckFileAgreesWithParseFileAndNeverEchoes(t *testing.T) {
 	if len(problems) != 2 || problems[0].Line != 2 || problems[1].Line != 0 {
 		t.Fatalf("unclosed quote: %v", problems)
 	}
-	// A refused line that holds a quote may open a value that runs on: nothing
-	// after it is read, so no later line's "name" (value text) is printed.
-	for _, f := range []string{"bad_name='x\nAPP_SECRET_KEY=hunter2\n'\nAPP_ID=1\n", "APP_OK=1\nexport APP_X=\"a\nAPP_SECRET_KEY=hunter2\n\"\n", "APP_A='a' 'b\nAPP_SECRET_KEY=hunter2\n'\n", "APP_A=it's\nAPP_SECRET_KEY=hunter2\n'\n"} {
+	// A refused name whose value is quoted (Forgejo #3): the value is read exactly
+	// as it would be for an accepted name, its lines are skipped and never read
+	// as assignments, and the check goes on after it, so one run lists every problem.
+	for _, f := range []string{"bad_name='x\nAPP_SECRET_KEY=hunter2\n'\nAPP_ID=1\n", "APP_OK=1\nexport APP_X=\"a\nAPP_SECRET_KEY=hunter2\n\"\nAPP_ID=1\n", "LD_PRELOAD=\"a\\\"\nAPP_SECRET_KEY=hunter2\n\"\nAPP_ID=1\nPATH='b\nAPP_OTHER_KEY=x'\n"} {
+		names, problems := CheckFile([]byte(f))
+		if slices.Contains(names, "APP_SECRET_KEY") || slices.Contains(names, "APP_OTHER_KEY") || !slices.Contains(names, "APP_ID") || len(problems) == 0 {
+			t.Errorf("%q: names %v problems %v", f, names, problems)
+		}
+		for _, p := range problems {
+			if p.Line == 0 || bytes.Contains([]byte(p.Why), []byte("nothing after line")) {
+				t.Errorf("%q: the check stopped: %v", f, problems)
+			}
+		}
+		if _, err := ParseFile([]byte(f)); err == nil {
+			t.Errorf("%q imports", f)
+		}
+	}
+	if _, problems := CheckFile([]byte("LD_PRELOAD='a\nb'\nPATH=x\nBASH_ENV=\"c\"\n")); len(problems) != 3 || problems[0].Line != 1 || problems[1].Line != 3 || problems[2].Line != 4 {
+		t.Fatalf("every refused name is reported: %v", problems)
+	}
+	// A refused line whose quote is not where a quoted value starts, or whose quoted
+	// value never closes, may open a value that runs on: nothing after it is read, so
+	// no later line's "name" (value text) is printed.
+	for _, f := range []string{"bad_name='x\nAPP_SECRET_KEY=hunter2\n", "A'B=\"x\nAPP_SECRET_KEY=hunter2\n\"\nAPP_ID=1\n", "LD_PRELOAD=\"a\\q\nAPP_SECRET_KEY=hunter2\n\"\nAPP_ID=1\n", "APP_A='a' 'b\nAPP_SECRET_KEY=hunter2\n'\n", "APP_A=it's\nAPP_SECRET_KEY=hunter2\n'\n"} {
 		names, problems := CheckFile([]byte(f))
 		if slices.Contains(names, "APP_SECRET_KEY") || slices.Contains(names, "APP_ID") || len(problems) != 2 || problems[1].Line != 0 || !bytes.Contains([]byte(problems[1].Why), []byte("nothing after line")) {
 			t.Errorf("%q: names %v problems %v", f, names, problems)

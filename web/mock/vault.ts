@@ -9,7 +9,7 @@ import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyP
 import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
 import type { EnvProposal } from "../src/envsets";
-import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
+import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, nameClass, outsideDefaults, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
 
@@ -208,6 +208,7 @@ export class MockVault {
       enrollment: hst.enrollment, host: hst.name, class: hst.class, names: [...old], default_seconds: 3600, soft_cap_seconds: 86400, offers_indefinite: true,
       id, ref: id.slice(-6).toUpperCase(), operation, commitment: hex(sha256(JSON.stringify(["aqmas-env-edit-v1", hex(randomBytes(32)), org.id, service, set, revision, operation, entries, changes]))), changes,
       reason: opts.reason ?? "store the values the deploy just generated", address: hst.address, new_service: !svc, new_set: !s, status: "pending", created_at: now, expires_at: now + 600_000, result_revision: 0,
+      outside_defaults: operation === "unset" ? [] : outsideDefaults(keys, old),
     });
     this.proposed.set(id, values);
     return id;
@@ -710,7 +711,11 @@ export class MockVault {
         }
         facts.attempt_id = c.attempt_id;
         facts.edit = e; // mock-internal, removed before the response
-        return { meta: { ...this.target(s), attempt_id: c.attempt_id, operation: e.operation, changes, commitment, result_revision: s.revision + 1, recipient: a.recipient ?? "" }, facts };
+        const outside = outsideDefaults(
+          e.entries.map((x) => x.name),
+          s.names,
+        );
+        return { meta: { ...this.target(s), attempt_id: c.attempt_id, operation: e.operation, changes, commitment, result_revision: s.revision + 1, recipient: a.recipient ?? "", ...(outside.length ? { outside_defaults: outside } : {}) }, facts };
       }
       case "reveal": {
         const s = setOf(c.id);
@@ -838,7 +843,7 @@ export class MockVault {
         if (commitment !== a.commitment) fail(400, "bad_request", "invalid edit commitment");
         facts.attempt_id = c.attempt_id;
         facts.edit = e; // mock-internal, removed before the response
-        return { meta: { org_id: po.id, org_slug: po.slug, org_title: po.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: c.id, set_slug: c.set_slug, set_title: c.set_title, kind: "secret", revision: 0, attempt_id: c.attempt_id, env_name: e.entries[0]!.name, note: c.note, url: c.url, commitment, result_revision: 1, recipient: a.recipient ?? "" }, facts };
+        return { meta: { org_id: po.id, org_slug: po.slug, org_title: po.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: c.id, set_slug: c.set_slug, set_title: c.set_title, kind: "secret", revision: 0, attempt_id: c.attempt_id, env_name: e.entries[0]!.name, note: c.note, url: c.url, commitment, result_revision: 1, recipient: a.recipient ?? "", ...(nameClass(e.entries[0]!.name) === "approvable" ? { outside_defaults: [e.entries[0]!.name] } : {}) }, facts };
       }
       case "secret-convert": {
         const s = setOf(c.id);

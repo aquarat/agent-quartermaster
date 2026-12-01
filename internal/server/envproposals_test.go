@@ -125,7 +125,7 @@ func (v *vaultEnv) valuesOf(c *http.Client, path string) []envset.Entry {
 }
 
 var proposalKeys = []string{"path", "title", "org", "service", "set", "revision", "service_revision", "policy_revision", "admission_generation", "enrollment", "host", "class", "names", "default_seconds", "soft_cap_seconds", "offers_indefinite",
-	"id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision"}
+	"id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision", "outside_defaults"}
 
 func TestEnvProposalCommit(t *testing.T) {
 	v := newVault(t)

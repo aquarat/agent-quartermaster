@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,6 +111,9 @@ func (s *Server) envUpload(ctx context.Context, q *store.Q, r *http.Request, h *
 	if err != nil {
 		return nil, errBad(err.Error())
 	}
+	// Names outside the default names: the draft's card lists them and the commit
+	// allows them for the set.
+	x.D.OutsideDefaults = in.Edit.OutsideDefaults(b.Names)
 	// The plaintext is here and the commitment checked: seal each entry to the
 	// set's bucket now (no bucket is opened); an unset carries its name only.
 	row, err := s.ensureSetBucket(ctx, q, "env-set", b.Set, b.Org)
@@ -140,6 +144,10 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		Binding      envset.Binding
 		Mode, Reason string
 		TTL          int `json:"ttl_seconds"`
+		// NameRules is 2 from a CLI that delivers every deliverable name (0.13.0);
+		// an older CLI sends nothing and refuses, after collecting the values, any
+		// name outside the 0.12 rule.
+		NameRules int `json:"name_rules"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -150,6 +158,11 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	if !reflect.DeepEqual(b, in.Binding) || b.Revision == 0 || len(b.Names) == 0 {
 		return nil, errConflict("revision changed or empty")
+	}
+	if in.NameRules < 2 && slices.ContainsFunc(b.Names, func(n string) bool { return !envset.LegacyName(n) }) {
+		// Refused before the owner is asked: such a CLI would collect the values
+		// (using up the release) and then refuse to deliver them.
+		return nil, &apiErr{409, "upgrade_required", "this set holds names that this aqmas version does not deliver (its name rules are older than 0.13.0): upgrade aqmas on this host, then ask again"}
 	}
 	if in.Mode == "get" {
 		// `aqmas get`: one secret's value, printed by the requesting process.
@@ -735,7 +748,7 @@ func (s *Server) commitDraft(ctx context.Context, q *store.Q, x store.StagedEnv)
 		names[i] = envset.Entry{Name: r.N}
 	}
 	changes, err := envset.Edit{Op: x.D.Operation, Entries: names}.Changes(x.D.Names)
-	if err != nil || changes != x.D.Changes {
+	if err != nil || changes != x.D.Changes || !slices.Equal(envset.Edit{Op: x.D.Operation, Entries: names}.OutsideDefaults(x.D.Names), x.D.OutsideDefaults) {
 		return errConflict("edit commitment or manifest mismatch")
 	}
 	old, _, err := s.revisionRecords(ctx, q, x.D.Binding)

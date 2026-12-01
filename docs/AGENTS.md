@@ -167,8 +167,10 @@ with the values in its environment and a small inherited environment (`HOME`, `P
 `USER`, `LANG`, `TMPDIR`, `TERM`). For shell syntax, run a shell: `-- sh -c 'curl -H
 "Authorization: Bearer $TAILNET_API_KEY" https://api.example.com/devices'` (single quotes,
 so your own shell does not expand the variable first). The exit status is the command's.
-`--env NAME` renames the variable of a secret or a one-key set. aqmas refuses to replace a
-variable that is already set in your environment.
+`--env NAME` renames the variable of a secret or a one-key set, to a name allowed by default
+(such as one ending in `_TOKEN`, `_KEY` or `_SECRET`; see "Store values"). aqmas refuses to
+replace a variable that is already set in your environment. An aqmas older than 0.13.0 is
+refused a set holding names that version does not know (`upgrade_required`): upgrade aqmas.
 
 Each `run` is one approval and one delivery. If you need the value for several commands,
 put them in one script and run that. The owner can also choose "don't ask again" when
@@ -230,13 +232,46 @@ meanwhile (run it again).
   name. Without it a misspelt path fails instead of creating something new. Organisations
   are the owner's: ask them for a new one.
 - **The file format is strict, so check it first** with `aqmas set check` (the import runs
-  the same check before it sends anything). Accepted: `NAME=value` lines with upper-case
-  names, whole-line `#` comments, blank lines, single-quoted values (literal, may span
-  lines) and double-quoted values (may span lines, escapes `\n \r \t \\ \"` only). Nothing
-  is expanded. Refused: duplicate names, `export`, an inline comment, names such as `PATH`
-  that would change how a command runs, and in an unquoted value `$`, `#`, a backtick,
-  quotes, a backslash or a leading/trailing space; wrap such a value in single quotes. Real
-  `.env` files often need a fix or two.
+  the same check before it sends anything, and one check lists every problem). Accepted:
+  `NAME=value` lines with upper-case names, whole-line `#` comments, blank lines,
+  single-quoted values (literal, may span lines) and double-quoted values (may span lines,
+  escapes `\n \r \t \\ \"` only). Nothing is expanded. Refused: duplicate names, `export`, an
+  inline comment, and in an unquoted value `$`, `#`, a backtick, quotes, a backslash or a
+  leading/trailing space; wrap such a value in single quotes. Expect to edit a real app's
+  `.env` before it imports: most have `export`, inline comments or `$` somewhere, and many hold
+  settings that are better left where they are (below).
+- **Names come in three kinds**, and `set check` says which each one is:
+  - *allowed by default*: names that look like credentials: ending in `_TOKEN`, `_KEY`,
+    `_SECRET`, `_PASSWORD`, `_PASS`, `_PASSPHRASE`, `_SALT`, `_CREDENTIALS`, `_URL`, `_DSN`,
+    `_USER`, `_USERNAME` or `_ID`, or with one qualifier after the credential word
+    (`CLOUDINARY_API_KEY_TEST`, `ACME_CLIENT_SECRET_12345`); starting with `APP_`; Bundler
+    gem-source credentials (`BUNDLE_GEMS__EXAMPLE__COM`); `NPM_TOKEN`,
+    `CARGO_REGISTRY_TOKEN`;
+  - *needs the owner's approval*: any other name (`RAILS_ENV`, `PORT`, `SEKRETS`). The import
+    works; the owner's card lists these names under "outside the defaults", and committing
+    allows them for that set. Later changes to their values are not flagged again; a new name
+    is. Say in `--why` why the set needs them;
+  - *never*: names that change how a program runs (`PATH`, `HOME`, `LD_PRELOAD`, `BASH_ENV`,
+    `GIT_SSH_COMMAND`, `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
+    `BUNDLE_GEMFILE`, anything ending in `_OPTIONS` or `_COMMAND`, ...). Refused whatever the
+    owner says; the line is reported by number only.
+- **Store credentials; leave plain settings in the app's own `.env`.** A set is for secrets.
+  Settings that are not secret (`RAILS_ENV`, `PORT`, `LOG_LEVEL`, pool sizes) can stay in the
+  project's `.env` (or a `.env.config`), with the credentials moved into aqmas and removed from
+  that file. Run the app with both: `aqmas run` puts the credentials into the command's
+  environment, and the app's dotenv loader reads the file. Most loaders (Ruby's `dotenv`,
+  Node's `dotenv`) do not replace a variable that is already set, so the credentials from aqmas
+  win:
+
+  ```sh
+  aqmas set check --from .env.credentials acme/web/dev-credentials
+  aqmas set import acme/web/dev-credentials --from .env.credentials --create --why "dev stack credentials"
+  aqmas run acme/web/dev-credentials --why "start the dev server" -- bin/rails server        # dotenv-rails reads .env
+  aqmas run acme/web/dev-credentials --why "run the worker" -- dotenv -f .env.config bundle exec sidekiq
+  ```
+
+  Storing the whole `.env` as one set also works, with the owner approving the plain settings
+  once; do not rename settings to `APP_<NAME>` to get around the rules.
 - **Secrets** (single-value items) are replaced by the owner in the Vault, not from the CLI.
 - After storing, delete the plaintext file if it was only a carrier, and use the set with
   `aqmas run` from then on.
@@ -400,6 +435,8 @@ Messages you may see:
 - "refusing to replace inherited NAME": that variable is already set in your environment;
   unset it or use `--env`.
 - `rate_limited`: too many pending requests. Wait for the owner; do not add more.
+- `upgrade_required`: the set holds names this aqmas version does not deliver (it predates
+  0.13.0). Upgrade aqmas on this host (`aqmas upgrade`), then ask again.
 - `config_review` (exit 3): the bastion's configuration for that SSH target (or for
   Cloudflare) changed and the owner has not reviewed the change yet. Stop and tell the
   owner; asking again does not help until they have approved it in Settings.

@@ -38,6 +38,8 @@ import {
   editChanges,
   hexPreview,
   itemMessage,
+  nameClass,
+  nameNote,
   nameProblem,
   newSetId,
   parseDotenv,
@@ -517,8 +519,20 @@ export class VaultForms {
         summary,
         changes.map((c) => {
           const [name, kind] = c.split(":");
-          return h("li", { class: "chg-" + kind }, h("span", { class: "mono" }, vt(name)), " ", h("span", { class: "badge" }, kind === "add" ? "added" : kind === "replace" ? "replaced" : "removed"));
+          // A name outside the default names, new to the set: saving allows it for the set.
+          const note = kind === "add" ? nameNote(name ?? "") : null;
+          return h(
+            "li",
+            { class: "chg-" + kind },
+            h("span", { class: "mono" }, vt(name)),
+            " ",
+            h("span", { class: "badge" }, kind === "add" ? "added" : kind === "replace" ? "replaced" : "removed"),
+            note ? [" ", h("span", { class: "badge warn outside-defaults", title: note }, "outside the defaults")] : null,
+          );
         }),
+        changes.some((c) => c.endsWith(":add") && nameNote(c.slice(0, -4)))
+          ? h("li", { class: "hint outside-defaults-note" }, "Names marked “outside the defaults” are not credential-shaped (…_TOKEN, …_KEY, …_SECRET, APP_…). Saving allows them for this set; hosts can then propose new values for them without this note.")
+          : null,
       );
       save.disabled = changes.length === 0 || error.textContent !== "";
       for (const li of existing.children) {
@@ -576,6 +590,8 @@ export class VaultForms {
         "li",
         null,
         h("span", { class: "mono key-name" }, vt(name)),
+        // Allowed for this set when a revision holding it was committed (docs/API.md "Env names").
+        nameClass(name) === "approvable" ? h("span", { class: "badge muted allowed-here", title: "Outside aqmas's default names; allowed for this set when it was saved or committed." }, "allowed for this set") : null,
         h("span", { class: "muted key-dots", "aria-label": "value hidden" }, "••••••"),
         h("span", { class: "key-actions" }, canReveal ? btn("Reveal", "small", () => reveal([name])) : null, btn("Replace", "small", () => addRow(name).value.focus()), rm),
       );

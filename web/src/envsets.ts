@@ -30,6 +30,8 @@ interface Draft extends Binding {
   commitment: string;
   changes: string;
   expires_at: number;
+  /** Names the edit adds that are outside aqmas's default names: committing allows them for the set. */
+  outside_defaults: string[];
 }
 interface Release extends Binding {
   id: string;
@@ -72,6 +74,9 @@ export interface EnvProposal extends Binding {
   created_at: number;
   expires_at: number;
   result_revision: number;
+  /** Names the proposal adds that are outside aqmas's default names (0.13.0): committing
+   * allows them for the set. Always present, often empty. */
+  outside_defaults: string[];
 }
 export interface EnvState {
   drafts: Draft[];
@@ -137,7 +142,7 @@ export async function envReview(
   const draft = "commitment" in item;
   const keys = bindingKeys.concat(
     draft
-      ? ["id", "operation", "commitment", "changes", "expires_at"]
+      ? ["id", "operation", "commitment", "changes", "expires_at", "outside_defaults"]
       : [
           "id",
           "grant_id",
@@ -161,6 +166,7 @@ export async function envReview(
     (draft &&
       (!/^[0-9a-f]{64}$/.test(item.commitment) ||
         item.class !== "owner-device" ||
+        !outsideReadable(item.outside_defaults, item.changes) ||
         !["import", "put", "unset"].includes(item.operation))) ||
     (!draft && !MODES.includes(item.mode))
   )
@@ -199,7 +205,7 @@ export async function envReview(
     detail:
       `${action} · ${item.title} · Ref ${item.id.slice(-6)}\n` +
       (draft
-        ? `Revision ${item.revision} → ${item.revision + 1}. Changes: ${item.changes}. Compare the full commitment against the uploading CLI.`
+        ? `Revision ${item.revision} → ${item.revision + 1}. Changes: ${item.changes}.${item.outside_defaults.length ? " " + outsideWords(item.outside_defaults, item.path) : ""} Compare the full commitment against the uploading CLI.`
         : `${modeWords(item.mode, item.host, item.names)} From ${item.address}. ${action === "approve" ? (ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds${ttl > item.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : action}. Collection is once only. Copied values remain usable at the provider.${standing > 0 ? " DON'T ASK AGAIN: " + standingWords(standing, item.host, item.path, item.mode) : ""} Requester explanation (unverified): ${item.reason}`) +
       "\n" +
       JSON.stringify(JSON.parse(metadata), null, 2),
@@ -210,7 +216,18 @@ export async function envReview(
       }),
   };
 }
-const proposalKeys = bindingKeys.concat(["id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision"]);
+const proposalKeys = bindingKeys.concat(["id", "ref", "operation", "commitment", "changes", "reason", "address", "new_service", "new_set", "status", "created_at", "expires_at", "result_revision", "outside_defaults"]);
+/** The names outside the defaults, as the card says them: committing allows them for the set. */
+export function outsideWords(names: string[], path: string): string {
+  return `${names.length} name${names.length === 1 ? " is" : "s are"} outside aqmas's default names (which look like credentials: …_TOKEN, …_KEY, …_SECRET, APP_…): ${names.join(", ")}. Committing allows ${names.length === 1 ? "it" : "them"} for ${path}; later changes to ${names.length === 1 ? "it" : "them"} are not asked about again, any other new name is.`;
+}
+/** outside_defaults as the broker sends it: a sorted list of distinct well-formed names, each
+ * one a key this edit adds (so the card's "Added" list shows every one of them too). */
+function outsideReadable(list: unknown, changes: string): boolean {
+  if (!Array.isArray(list)) return false;
+  const added = proposalChanges(changes).added;
+  return list.every((n, i) => typeof n === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(n) && added.includes(n) && (i === 0 || list[i - 1] < n));
+}
 export type ProposalAction = "proposal-commit" | "proposal-discard";
 /** A proposal's `changes`, by what happens to each key. Anything that is not
  * NAME:add|replace|remove is kept as it came, so the card never hides part of the signed text. */
@@ -249,6 +266,7 @@ export function proposalWords(p: EnvProposal) {
           : `Unset: removes one key, ${one}. The other keys stay as they are.`,
     changes: c,
     revision: `${p.revision} → ${p.revision + 1}`,
+    outside: p.outside_defaults.length ? outsideWords(p.outside_defaults, p.path) : "",
     values: `The values were chosen by ${p.host}: you see their names here, never the values. Once committed they are what every later request for ${p.path} receives.`,
     compare: `Compare the commitment and Ref ${p.ref} with what the CLI printed on ${p.host}.`,
     reason: `Requester explanation (unverified): ${p.reason}`,
@@ -280,6 +298,7 @@ export function proposalReadable(p: EnvProposal): boolean {
     (p.new_service && !p.new_set) ||
     (p.new_set && (p.revision !== 0 || p.names.length !== 0 || p.operation === "unset")) ||
     p.status !== "pending" ||
+    !outsideReadable(p.outside_defaults, p.changes) ||
     !/^[0-9a-f]{64}$/.test(p.commitment) ||
     !["import", "put", "unset"].includes(p.operation)
   );
@@ -299,7 +318,7 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
   return {
     detail:
       (action === "proposal-commit"
-        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes: ${p.changes}. Revision ${w.revision}.`, w.values, `Commitment ${p.commitment}`, w.reason]
+        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes: ${p.changes}. Revision ${w.revision}.`, w.outside, w.values, `Commitment ${p.commitment}`, w.reason]
         : [`Discard · ${p.title} · Ref ${p.ref}`, `Nothing is stored; ${p.host} is told the proposal was discarded.`, w.reason]
       )
         .filter(Boolean)
@@ -406,6 +425,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
       names("Replaced", w.changes.replaced, "replaced"),
       names("Removed", w.changes.removed, "removed"),
       names("Other (as sent)", w.changes.other, "other"),
+      names("Outside the defaults", p.outside_defaults, "outside"),
       p.changes === "" ? [h("dt", null, "Changes"), h("dd", null, "None: the set stays as it is, at a new revision.")] : [],
       h("dt", null, "Revision"),
       h("dd", null, w.revision),
@@ -416,6 +436,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
       h("dt", null, "Expires in"),
       h("dd", null, left),
     ),
+    w.outside ? h("p", { class: "warn env-proposal-outside" }, visibleText(w.outside)) : null,
     h("p", { class: "env-proposal-values" }, visibleText(w.values)),
     h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),
     h("p", { class: "agent env-proposal-reason" }, visibleText(w.reason)),
@@ -535,6 +556,7 @@ export function envPanel(
         g.append(h("label", null, "Similar requests ", again), meaning);
       } else g.append(h("p", { class: "hint muted env-standing-off" }, "“Don't ask again” is off for this item (Vault → the item → More)."));
     }
+    if (draft && Array.isArray(item.outside_defaults) && item.outside_defaults.length) g.append(h("p", { class: "warn env-draft-outside" }, visibleText(outsideWords(item.outside_defaults, item.path))));
     for (const action of draft
       ? ["commit", "discard"]
       : item.status === "pending"
