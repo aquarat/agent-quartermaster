@@ -62,8 +62,14 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   kinds, key names, SSH targets; never values). It is an owner switch per organisation,
   "Hosts may list what they can ask for" under Settings, off by default; while it is off a
   host has to be told each path.
+- **Organisations.** `aqmas org ls` lists the organisations the machine is admitted to.
+  `aqmas org request ORG --why "..."` asks to be admitted to one and `aqmas org create ORG
+  --why "..."` proposes a new one; the owner decides on a card (admit, create and admit with
+  one tap, or deny). The answer to a request never tells the machine whether an organisation
+  exists; the owner can let hosts see organisation names (Settings → Organisations), off by default.
 - **MCP.** `aqmas mcp` is an MCP server on stdin/stdout with the same abilities as tools:
-  `aqmas_guide`, `aqmas_status`, `aqmas_list_credentials`, `aqmas_list_targets`, `aqmas_run`
+  `aqmas_guide`, `aqmas_status`, `aqmas_list_credentials`, `aqmas_list_targets`,
+  `aqmas_list_orgs`, `aqmas_request_org`, `aqmas_create_org`, `aqmas_run`
   (a command with a secret), `aqmas_sign`, `aqmas_with_ssh_key`, `aqmas_store_env`,
   `aqmas_with_github`, `aqmas_exec` (one bound command on a target) and the deprecated
   `aqmas_ssh_exec` (a command over an SSH login, only for targets without the exec helper; it

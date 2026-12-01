@@ -18,8 +18,10 @@ the organisation's Hosts, or together with the enrolment approval). It describes
 caller's own state. It is sent, for every "not found" answer to that host alike, on the
 routes that depend on admission: requests, grants, `ssh-ca`, `ssh-target`, bastion and setup
 requests, the Cloudflare catalogue, snapshots and proxy, env sets and signing. So it does
-not reveal whether the thing asked for exists. Routes that do not depend on admission are
-unchanged: enrolment, and the release routes (`/v1/releases/...`, whose missing asset is a
+not reveal whether the thing asked for exists. Organisation requests
+([Organisation requests](#organisation-requests-a-host-asks-for-an-organisation-0140)) do not
+depend on admission: an unadmitted host uses them to ask for one. Routes that do not depend
+on admission are unchanged: enrolment, and the release routes (`/v1/releases/...`, whose missing asset is a
 plain 404 for any enrolled host). A host that is admitted somewhere and asks for something
 it cannot see still gets `not_found`, indistinguishable from a missing object.
 The status is 404 so that clients older than the code behave as before and print it.
@@ -451,6 +453,8 @@ flagged).
   | `aqmas_sign` | `path, why`, `files[]` or `digest`, optional `force, approval_timeout_seconds` | yes |
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
+  | `aqmas_list_orgs` | none: `GET /v2/orgs` ("Organisation requests"): `organisations` (with `admitted`), `others_hidden` and a note saying whether other organisations are listed | no |
+  | `aqmas_request_org`, `aqmas_create_org` | `org, why`, optional `approval_timeout_seconds` (and `title` for create): an organisation request ("Organisation requests") | yes |
   | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |
   | `aqmas_ssh_exec` (deprecated; removed in a later release) | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds`: a login certificate and the remote login shell. Refused (usage error, pointing to `aqmas_exec`) for a target whose `GET /v1/ssh-target` answer has `exec: true`, and when the broker cannot be asked | unless a cached certificate or auto-approval covers it |
   | `aqmas_with_github` | `why, command[]`, optional `item, repositories[], access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas gh` ("GitHub proxy"); the result adds `grant {ref, until, repositories, level, caps}` | unless an open grant covers it |
@@ -517,6 +521,10 @@ v2: the common keys plus exactly `plan` (no unsigned replacements at decide).
 | `credential_set:create` | `organisation,service,set,kind,result_revision` |
 | `org_policy:replace` | `organisation,old_policy,new_policy,old_rules,new_rules,result_revision` |
 | `org_host:admit` / `remove` | `organisation,host,result_revision,auto_access,admitted_services` |
+
+A host's organisation request is decided over the same routes with object `org_request`
+(`create`, `deny`; plans in "Organisation requests" below), and every `org_host:admit` also
+answers the admitted host's pending requests for that organisation.
 
 A node contains `id,slug,title,revision`. For create, the new node has expected revision
 zero and an allocated random ID. The owner becomes the initial approver in the creation
@@ -1489,6 +1497,198 @@ only while every blocked name is dropped or renamed.
   (`changes` as committed, after the owner's drops and renames; `renamed` is `[{from, to}]`);
   never a value. A discarded, expired or superseded proposal is a tool error with the CLI's
   exit code.
+
+# Organisation requests: a host asks for an organisation (0.14.0)
+
+Until 0.14.0 a host could not ask for anything about organisations: a host admitted nowhere
+heard `not_admitted` and stopped, and `aqmas set import --create` could only create inside an
+organisation it was admitted to. An **organisation request** lets any enrolled host (admitted
+anywhere or not) ask to be admitted to an organisation, or propose a new one. The owner
+decides on a card with one passkey tap; admission stays the owner's signed decision
+(decision `261201-141827-01`, Forgejo #4).
+
+**No existence oracle.** Whatever the slug, joined or proposed, the host gets the same answer
+at submission: a pending request. The only refusals are about the host itself: 409 when it is
+already actively admitted to an organisation of that slug (it lists that one with `aqmas org
+ls` anyway), 409 when it already has a pending request for the slug, 429 when it has five
+things pending (organisation requests count with requests, env releases, signing requests,
+proposals and GitHub requests). Whether another organisation exists is revealed to the host
+only by the owner's decision (admitted or denied), or, when the owner turns it on, by the
+broker-wide "Hosts may see organisation names" (below), which changes `GET /v2/orgs` and
+nothing else. A `create` whose slug exists is not refused: the card offers the admission to
+the existing organisation instead.
+
+**Host API** (client certificate; any enrolled host, no admission needed; metadata only). 404
+`not_found` on a broker without organisations (before the cutover). A bastion before 0.14.0
+has no such routes: its router answers a plain 404, which the CLI names as "older than
+0.14.0".
+
+* `GET /v2/orgs` → `{"organisations":[{slug, title, admitted, discovery?, deny_get?}],
+  "others_hidden"}`: first the host's active admissions to organisations that are not
+  archived, sorted by slug, with `admitted: true`, `discovery` ("Hosts may list what they can
+  ask for") and `deny_get` (`aqmas get` is off). Then, only while the owner lets hosts see
+  organisation names, every other organisation that is not archived, sorted by slug, with
+  `slug`, `title` and `admitted: false` and nothing else (no switches, services, sets or
+  policy). `others_hidden` is true while the switch is off: the answer always says whether
+  other names are shown, so "not listed" never reads as "does not exist". The audience is
+  every enrolled host whose certificate is live and not revoked, admitted anywhere or not (a
+  host that hears `not_admitted` elsewhere is the one that most needs the names); a revoked
+  host (403) and an expired certificate (the handshake, or 401) are refused.
+* `POST /v2/org-requests` body `{"slug","create","title","reason"}` → an OrgRequest, status
+  `pending`. `slug` follows the catalogue's slug rules (1-63 lowercase letters, digits and
+  hyphens, starting with a letter or digit; 400 otherwise). `create` false asks to join, true
+  proposes a new organisation. `title` only with `create` (400 otherwise); empty means the
+  slug; the catalogue's title rules (1-64 letters, digits, spaces, dots, underscores and
+  hyphens). `reason` (the `--why`) is required: 1-500 characters, one line, shown as
+  unverified. Errors: 400, 409, 429 as above.
+* `GET /v2/org-requests/{id}[?wait=SECONDS]` → the OrgRequest (long-poll like env proposals:
+  it answers as soon as the request is no longer pending), only to the requesting host from
+  the address it asked from (404 otherwise), also after the request ended. A pending request
+  past `expires_at` is answered as `expired`; the sweeper (every 15 s) persists that.
+* `POST /v2/org-requests/{id}/cancel` → the OrgRequest, status `cancelled` (pending only;
+  409 afterwards).
+
+**OrgRequest** (JSON, `api.OrgRequest`, in this order): `id` (a ULID), `ref` (its last six
+characters, the Ref the CLI prints and the card shows), `host` (name), `address` (peer IP),
+`slug`, `title` (`""` for a request to join), `reason`, `create`, `status`, `created_at`,
+`expires_at` (ms; ten minutes after creation, as a proposal), `org` (the organisation's ID once
+`approved`, else `""`). Statuses: `pending`, `approved` (the host is admitted), `denied`,
+`cancelled`, `expired`, `superseded` (the host's enrolment was revoked or replaced: a trigger
+on `hosts.revoked_at`). Rows live in `org_requests` (created by the first request; an older
+binary ignores it) and are forgotten a day after they expired.
+
+**Owner side.** `GET /api/ui/org-requests` (owner session; on a sealed store the owner's
+passkey and session, as for the catalogue) → `{"requests":[...], "settings":{revision,
+hosts_see_org_names, default_policy?}}`: the settings below (revision 0 when never set) and
+the pending requests,
+oldest first, each an OrgRequest plus `host_node` (the host's row as an admission to a new
+organisation signs it: `row_id, enrollment, name, fingerprint, class, active:false,
+generation:0`; `null` once the host's enrolment ended) and `slug_archived` (an archived
+organisation holds the slug). The page reads the catalogue and draws one of these cards,
+re-derived every time it is drawn, and the broker re-derives everything again at challenge
+and inside the apply transaction (409 when stale):
+
+| The organisation | `create` | Card | Actions |
+|---|---|---|---|
+| exists | false | HOST (address) asks to join ORG | Admit…, Deny… |
+| exists | true | HOST proposes a new organisation SLUG; one with that name already exists | Admit…, Deny… |
+| does not exist | true | HOST proposes a new organisation SLUG titled T | Create and admit…, Deny… |
+| does not exist | false | HOST asks to join SLUG, which does not exist | Create and admit…, Deny… |
+| archived, or the host's enrolment ended | either | says so | Deny… |
+
+* **Admit…** is the existing `org_host:admit` for that organisation and host row: the owner
+  signs exactly what admitting from Hosts signs, including the auto-access preview. In the
+  apply transaction of every `org_host:admit` (from the card or from Hosts), the host's
+  pending requests for that organisation's slug become `approved` with its ID (audit
+  `org_request_admit`, owner, object `org_request:ID`).
+* **Create and admit…** is `org_request:create` (below): one tap creates the organisation
+  exactly as `organisation:create` does (the owner as approver, the policy chosen on the card,
+  its `discovery`/`deny_get` switches) and admits the host exactly as `org_host:admit` does,
+  and marks the request `approved`, in one immediate transaction. The card's title field
+  starts from the request's title (or the slug) and its policy form from the owner's default
+  policy for proposed organisations (below) or, when there is none, from the defaults of the
+  owner's own "Create organisation" (`NEW_ORG_POLICY`, aqmasd's `initialPolicy`): 3600 / 86400
+  seconds, "until revoked" offered, listing off, `aqmas get` allowed. The owner may edit it on
+  the card; what is signed and applied is always the policy on the card, never the stored
+  default. Refused (409) when the
+  request is no longer pending or has expired, when the host's row is not live or not the
+  signed one, when an organisation (active or archived) has the slug or the ID now, and when
+  another active organisation has the same title compared case-insensitively (titles are what
+  cards show first). After it, on a sealed store, the page says the organisation has no
+  encryption key yet, so nothing can be stored in it, and offers **Create its key…**: the
+  Vault wizard's own key step (`createScope`: create, enrol this passkey, test), skippable
+  ("Later"; Security → Buckets has it too).
+* **Deny…** is `org_request:deny`, plan = the request record; status `denied`.
+
+Every decision is an individual tap: organisation requests are never in `/api/ui/state`'s
+`pending`, which is all approval windows and batches select from, and there is no
+auto-approval. A new request sends the usual new-request notification and Web Push (kind
+`org-request`), with the host and the slug only; the reason is never in a notification, a
+push, an audit detail or signed text.
+
+**Settings** (Settings → Organisations, "Organisations hosts ask for"). One passkey-signed
+record, replaced as a whole: `hosts_see_org_names` ("Hosts may see organisation names", off by
+default; see `GET /v2/orgs`) and `default_policy` (the policy the card of a proposed
+organisation starts from; absent = the Create organisation defaults). Object
+`org_request_settings`, action `replace`, id `org-requests`, on the catalogue routes
+(`POST /api/ui/catalogue/org_request_settings/org-requests/challenge|decide`). The plan is
+`owner_id, old, new, result_revision`, each of `old` and `new` being `{hosts_see_org_names,
+default_policy?}` with `default_policy` the `organisation:create` policy record (switches
+omitted while false) and omitted when there is none. `old` must be what is stored and
+`result_revision` the stored revision plus one (409 otherwise, also between challenge and
+decide); a replacement that changes nothing, or a default below the configured minimum
+duration, is 400. Stored in `org_request_settings` (one row; created by the first replacement;
+an older binary ignores it; no table or row = names hidden, no default). Never decided by an
+approval window, a batch or auto-approval. Audit `org_request_settings` with old → new in
+words; a notification says the same. Vectors: `settings_valid` / `settings_invalid` in the
+fixture below.
+
+**Canonical text** (v2, object `org_request`, id = the request's ID, the common keys plus
+exactly `plan`; same encoding rules as the catalogue plans: Go's compact JSON in declaration
+order, `<>&` escaped). Vectors shared by the Go and TypeScript verifiers:
+`web/test/fixtures/org-request-vectors.json`.
+
+| Action | Plan fields in order |
+|---|---|
+| `create` | `owner_id, request, organisation, new_policy, result_revision, host, admission_generation, auto_access` |
+| `deny` | `owner_id, request` |
+
+`request` is `{id, ref, host, address, slug, title, create}` (the OrgRequest without its
+reason, status and times). `organisation` is the new node `{id, slug, title, revision}` with a
+fresh random 32-hex ID, the request's slug and revision 0; `result_revision` is 1.
+`new_policy` is `organisation:create`'s policy record (the six durations, then `discovery` and
+`deny_get` only while true). `host` is the host row as `org_host:admit` signs it (`row_id,
+enrollment, name, fingerprint, class, active, generation`; `active` false and `generation` 0
+for a new organisation), `admission_generation` is 1 and `auto_access` is `[]` (none: a new
+organisation has no rules).
+
+**Audit.** `org_request` (host; object `org_request:ID`; `slug=… create=… title=… from=ADDRESS`),
+`org_request_cancel` (host), `org_request_expire` (system), `org_request_create` (owner, with
+signer, nonce and the signed plan), `org_request_deny` (owner, with signer, nonce, slug and
+host), `org_request_admit` (owner, the admission that answered it), `org_request_settings`
+(owner).
+
+**CLI.**
+
+* `aqmas org ls [--json]` (also `list`): `GET /v2/orgs` as a table of the admitted
+  organisations (organisation, title, listing, get), then, while names are shown, "Other
+  organisations (not admitted; ask with aqmas org request ORG --why ...)" by name and title,
+  and a sentence saying whether other organisations are listed; `--json` prints
+  `{organisations, others_hidden, note}`.
+* `aqmas org request ORG --why R` and `aqmas org create ORG [--title T] --why R`: check the
+  name and title locally (usage error, exit 2; an upper-case name is answered with "did you
+  mean"), send the request, print the Ref and wait like `set import` proposals (the same code,
+  `internal/client/ownerwait.go`): Ctrl-C withdraws; an unreachable broker or a 5xx is retried
+  until the request would have expired, then it is withdrawn (exit 5); when the withdrawal
+  fails, stderr says the request may still be decided until HH:MM. Exit 0 admitted (stderr
+  says `aqmas org ls` and `aqmas ls` now show it, and for `create` that a new organisation has
+  no encryption key until the owner creates one), 3 denied, 4 expired or superseded, 130
+  cancelled, 1 for a 409, 5 unreachable, 2 usage. `aqmas org` and `aqmas org --help` print the
+  usage.
+* The `not_admitted` message and `aqmas guide` point at `aqmas org request ORG --why ...`.
+  `aqmas set import|put --create` (and `aqmas_store_env` with `create`) add to a `not_found`
+  for the path that the organisation may not exist or this host may not be admitted to it,
+  with `aqmas org ls`, `aqmas org request` and `aqmas org create`.
+* MCP: `aqmas_list_orgs` (no arguments), `aqmas_request_org {org, why,
+  approval_timeout_seconds?}`, `aqmas_create_org {org, title?, why, approval_timeout_seconds?}`;
+  the last two block like the other owner tools and return `{status, ref, org, admitted,
+  notes}`; a denied, expired or superseded request is a tool error with the CLI's exit code.
+
+**Not done** (decision `261201-141827-01`): creating the new organisation's scope key in the
+same tap as the organisation (key material is never created from an agent's request, and the
+key needs its own create, enrol and test ceremonies; the page offers it right after).
+
+**Mixed versions.**
+
+| CLI \ bastion | before 0.14.0 | 0.14.0 on |
+|---|---|---|
+| before 0.14.0 | as before | no `aqmas org`; `not_admitted` as before (the owner admits from Hosts); an admission still answers a pending request made by a newer CLI on the same host |
+| 0.14.0 on | `aqmas org ...` says the bastion is older than 0.14.0 (the router's plain 404) and sends nothing else; everything else as before | organisation requests |
+
+A broker rolled back to before 0.14.0 ignores `org_request_settings`: names are hidden again
+(there is no route that shows them) and nothing uses the default policy.
+
+A page served by an older broker gets 404 from `/api/ui/org-requests` and shows no cards.
 
 # Vault: web form, reveal, signer sets, SSH keys and the bin
 

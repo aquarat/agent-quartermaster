@@ -29,6 +29,14 @@ those decisions in their "owner decisions" sections.
   absolute path and never while dropped, certificate failures are failures, the pin is shown
   and confirmed, GitHub checked as root, regular files only.
 
+## Organisation requests (Forgejo #4)
+
+- `261201-141827-01-org-requests.md`: a host may ask to join an organisation or propose a new
+  one (`aqmas org request|create`, `aqmas org ls`); the same answer whatever exists; the owner
+  admits (`org_host:admit`), creates and admits with one tap (`org_request:create`) or denies;
+  the key step follows the creation; one signed settings record (`org_request_settings`) holds
+  "Hosts may see organisation names" (off by default) and the default policy the card starts from.
+
 ## Web UI
 
 - `261130-233338-01-no-confirm-modal.md`: after a confirmed action the decision sheet closes

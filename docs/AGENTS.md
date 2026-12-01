@@ -117,15 +117,17 @@ aqmas org request acme --why "build the acme web app for issue 12"
 aqmas org create acme --title "Acme Corp" --why "the acme dev stack needs its own credentials"
 ```
 
-- `aqmas org ls` lists only the organisations this host is admitted to, and whether the
-  owner turned listing on for each (`aqmas ls` shows its items) and `aqmas get` off. Other
-  organisations are never listed: a name that is missing may still exist.
+- `aqmas org ls` lists the organisations this host is admitted to, and whether the owner
+  turned listing on for each (`aqmas ls` shows its items) and `aqmas get` off. Other
+  organisations follow, by name and title only, if the owner lets hosts see organisation
+  names ("Other organisations (not admitted ...)"); otherwise `org ls` says they are not
+  listed, and a name that is missing may still exist.
 - `aqmas org request ORG` asks the owner to admit this host to an organisation;
   `aqmas org create ORG` proposes a new one (the title defaults to the name). **The owner
   decides**: on the card they admit this host to the organisation of that name, or create it
   and admit this host with one tap, or deny. The answer when you ask is the same whether or
-  not the organisation exists, so you find out only from the decision; do not ask for names
-  to find out which exist. aqmas prints a Ref and waits like any request (Ctrl-C withdraws).
+  not the organisation exists, so unless `aqmas org ls` lists it you find out only from the
+  decision; do not ask for names to find out which exist. aqmas prints a Ref and waits like any request (Ctrl-C withdraws).
   Exit 0 when this host is admitted, 3 when the owner denied, 4 when nobody decided in time
   (or this host's enrolment changed meanwhile).
 - A newly created organisation has no encryption key until the owner creates one, so
