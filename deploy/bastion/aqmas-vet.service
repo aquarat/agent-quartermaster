@@ -28,6 +28,9 @@ ExecStart=/usr/local/bin/aqmasd vet serve -config /etc/aqmas-vet/config.toml
 Sockets=aqmas-vet.socket aqmas-vet-operator.socket
 Restart=on-failure
 RestartSec=5
+# A vote at a high effort may take up to 120 s; stopping waits for running calls to finish
+# (the ChatGPT sign-in is saved on the way out), so give it longer than systemd's 90 s default.
+TimeoutStopSec=180
 
 # /var/lib/aqmas-vet holds the vetting log (vet.db, 0600) and the ChatGPT sign-in. Keep it out
 # of the bastion's backups unless you mean to keep shadow data there too.

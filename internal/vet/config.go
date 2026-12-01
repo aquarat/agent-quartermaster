@@ -328,7 +328,7 @@ func (c *Config) peerUIDs() (map[int]bool, error) {
 // handed the input over without waiting, so a slower vote never holds up a request.
 func callLimits(effort string) (maxTokens, timeoutSeconds int) {
 	switch effort {
-	case "", "high", "xhigh", "max":
+	case "", "medium", "high", "xhigh", "max":
 		return 16000, 120
 	}
 	return 4096, 30

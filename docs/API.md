@@ -2072,8 +2072,8 @@ model = "claude-sonnet-5-5"
                                       # the model's own default (the setup form's default)
 key = "anthropic.key"                 # a name in $CREDENTIALS_DIRECTORY, or an absolute path
 # max_tokens = 16000                  # default 16000 and 120 s with the model's default effort or
-# timeout_seconds = 120               # high and above (thinking counts and takes time); 4096 and
-                                      # 30 s with low or medium. An explicit value wins.
+# timeout_seconds = 120               # medium and above (thinking counts and takes time); 4096
+                                      # and 30 s with low. An explicit value wins.
 concurrency = 2
 
 [openai]
@@ -2090,7 +2090,7 @@ key = "openai.key"
                                       # or with `aqmasd vet chatgpt-login` (LLM-VETTING.md §1)
 # token_file = "/var/lib/aqmas-vet/chatgpt.json"   # auth = "chatgpt": the sign-in, rewritten on
                                       # every refresh; its directory must not be writable by others
-# timeout_seconds = 120               # (minimal, low, medium: 4096 and 30 s)
+# timeout_seconds = 120               # (minimal, low: 4096 and 30 s)
 concurrency = 2
 
 [local]

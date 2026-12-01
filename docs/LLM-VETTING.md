@@ -192,9 +192,11 @@ list when the model was picked from the list, §1) or `reasoning.effort` (OpenAI
 `low`, `medium`, `high`). An installation keeps the effort it was set up with; the form shows it.
 Since thinking counts against the token limit and takes time, the default limits follow the
 effort when the configuration sets none: 16000 tokens and 120 s for the model's default effort
-and for `high` and above, 4096 tokens and 30 s below (decision
+and for `medium` and above, 4096 tokens and 30 s for `low` and `minimal` (decision
 [`261201-100000-05`](decisions/261201-100000-05-vetting-review-fixes.md)). A slower vote holds
 nothing up: the broker hands inputs over without waiting and the service's workers make the calls.
+The service's unit sets `TimeoutStopSec=180` so that stopping it lets a running call finish;
+an installation set up before 0.13.1 gets it when "Set up LLM vetting" runs again.
 
 Each vetter answers two prompts per input, so the data can show whether reading the requester's
 own story helps or hurts:

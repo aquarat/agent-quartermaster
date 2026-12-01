@@ -17,9 +17,10 @@
    and then not count. With the bound the cost stays known and a cap can only overcount.
    Recorded in `261201-100000-02`.
 3. **Default limits follow the effort.** With the model's default effort (`high` on some models)
-   or `high` and above, a configuration without `max_tokens` / `max_output_tokens` /
-   `timeout_seconds` now gets 16000 tokens and 120 s; `low`, `medium` and `minimal` keep 4096 and
-   30 s; explicit values win (`callLimits`, `internal/vet/config.go`). Thinking counts against
+   or `medium` and above, a configuration without `max_tokens` / `max_output_tokens` /
+   `timeout_seconds` now gets 16000 tokens and 120 s (`medium` included: it is the unset
+   default on some models, and adaptive thinking at `medium` can still pass 4096); `low` and
+   `minimal` keep 4096 and 30 s; explicit values win (`callLimits`, `internal/vet/config.go`). Thinking counts against
    the token limit, so the old limits turned higher efforts into truncated or timed-out (and
    still billed) calls. Checked before relying on it: the broker's `vetEnqueue` is a
    non-blocking send, inputs are handed over with a 1 s deadline and dropped on failure, and
@@ -34,3 +35,8 @@
    the chosen ID) and back again; the `cost_unknown` migration tolerates another process adding
    the column at the same time; a partial index (`calls_cost_unknown`, rows with unknown cost)
    serves the health page's monthly count.
+
+6. **Stopping waits for a running call.** A call may now take 120 s and stopping the service
+   waits for it (the ChatGPT sign-in is saved on the way out), longer than systemd's 90 s default
+   stop timeout: `aqmas-vet.service` sets `TimeoutStopSec=180`. The unit is written by "Set up LLM
+   vetting", so an existing installation gets it when that runs again.
