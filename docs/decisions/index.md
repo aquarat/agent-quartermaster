@@ -39,6 +39,15 @@ those decisions in their "owner decisions" sections.
   focus restored without scrolling and only for keyboard focus or after a decision (to the
   next card's same button), results reported even when a page change closed the sheet.
 
+## LLM vetting setup: models, effort, prices
+
+The owner's requests (2026-12-01): the model selectable once a key is stored, the model's own
+default effort, and prices optional or automatic.
+
+- `261201-100000-01-vetting-effort-model-default.md`: the default effort is the model's own
+  (nothing sent); Anthropic offers `low` … `max`, narrowed to what a listed model supports; a
+  signed effort is kept.
+
 ## Env names (Forgejo #2, #3)
 
 The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,

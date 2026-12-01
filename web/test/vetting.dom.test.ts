@@ -211,6 +211,13 @@ describe("Shadow votes page", () => {
     type(labelled(anthropic!, "Anthropic API key"), "sk-ant-api03-TESTKEY_0123456789");
     type(labelled(openai!, "Model"), "gpt-test-1");
     expect(local!.querySelector<HTMLElement>(".vet-setup-body")!.hidden).toBe(true);
+    // The effort is not sent unless chosen: each model then uses its own default.
+    for (const [box, label] of [[anthropic!, "Effort"], [openai!, "Reasoning effort"]] as const) {
+      const sel = labelled(box, label) as unknown as HTMLSelectElement;
+      expect(sel.value).toBe("");
+      expect(sel.options[0]!.textContent).toBe("The model's default");
+    }
+    expect([...(labelled(anthropic!, "Effort") as unknown as HTMLSelectElement).options].map((o) => o.value)).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
     // A missing price is caught before anything is sent.
     type(labelled(anthropic!, "Output price"), "");
     card.querySelector<HTMLButtonElement>(".setup-go")!.click();
@@ -219,8 +226,8 @@ describe("Shadow votes page", () => {
     card.querySelector<HTMLButtonElement>(".setup-go")!.click();
     await until(() => !!card.querySelector("button.confirm"));
     expect(setupParams()).toBe(
-      `{"anthropic":{"enabled":true,"model":"claude-test-1","effort":"low","price":{"input":"3","output":"15","cache_read":"0.3","cache_write":""}},` +
-        `"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-test-1","effort":"low","price":{"input":"","output":"","cache_read":"","cache_write":""}},` +
+      `{"anthropic":{"enabled":true,"model":"claude-test-1","effort":"","price":{"input":"3","output":"15","cache_read":"0.3","cache_write":""}},` +
+        `"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-test-1","effort":"","price":{"input":"","output":"","cache_read":"","cache_write":""}},` +
         `"local":{"enabled":false,"base_url":"","model":"","tls_pin_sha256":"","model_sha256":""},"egress_proxy":"","retention_days":365,"anthropic_key":true,"openai_key":false,"local_key":false}`,
     );
     expect(card.textContent).toContain("Install LLM vetting on the bastion.");
@@ -248,7 +255,7 @@ describe("Shadow votes page", () => {
         keys: { anthropic: true, openai: false, local: false },
         params: {
           anthropic: { enabled: true, model: "claude-x", effort: "medium", price: { input: "2", output: "10", cache_read: "", cache_write: "" } },
-          openai: { enabled: true, auth: "key", model: "gpt-x", effort: "", price: { input: "8", output: "40", cache_read: "0.4", cache_write: "" } },
+          openai: { enabled: true, auth: "key", model: "gpt-x", effort: "xhigh", price: { input: "8", output: "40", cache_read: "0.4", cache_write: "" } },
           local: { enabled: false, base_url: "", model: "", tls_pin_sha256: "", model_sha256: "" },
           egress_proxy: "",
           retention_days: 90,
@@ -263,6 +270,11 @@ describe("Shadow votes page", () => {
     const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
     const [anthropic, openai] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
     expect(labelled(anthropic!, "Model").value).toBe("claude-x");
+    // The efforts signed earlier are shown, also one the list does not offer.
+    expect((labelled(anthropic!, "Effort") as unknown as HTMLSelectElement).value).toBe("medium");
+    const oEffort = labelled(openai!, "Reasoning effort") as unknown as HTMLSelectElement;
+    expect(oEffort.value).toBe("xhigh");
+    expect(oEffort.selectedOptions[0]!.textContent).toBe("xhigh (as set up)");
     expect(labelled(anthropic!, "Anthropic API key (stored)").placeholder).toContain("leave empty to keep it");
     expect(labelled(openai!, "OpenAI API key").placeholder).toBe("paste the key");
     expect(openai!.querySelector<HTMLElement>(".vet-openai-key")!.hidden).toBe(false);
@@ -275,7 +287,7 @@ describe("Shadow votes page", () => {
     plan.dispatchEvent(new win.Event("change") as unknown as Event);
     card.querySelector<HTMLButtonElement>(".setup-go")!.click();
     await until(() => !!card.querySelector("button.confirm"));
-    expect(setupParams()).toContain(`"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-x","effort":"","price":{"input":"","output":"","cache_read":"","cache_write":""}}`);
+    expect(setupParams()).toContain(`"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-x","effort":"xhigh","price":{"input":"","output":"","cache_read":"","cache_write":""}}`);
     expect(setupParams()).toContain(`"retention_days":90,"anthropic_key":false,"openai_key":false,"local_key":false}`);
     page.stop();
   });

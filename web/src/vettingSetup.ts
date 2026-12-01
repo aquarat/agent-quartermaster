@@ -64,8 +64,8 @@ export function byHandNote(): HTMLElement {
 // ---- the setup form (the "vetting" Setup tasks) ----
 
 export const DEFAULT_VETTING: VettingParams = {
-  anthropic: { enabled: true, model: "", effort: "low", price: { input: "", output: "", cache_read: "", cache_write: "" } },
-  openai: { enabled: true, auth: "chatgpt", model: "", effort: "low", price: { input: "", output: "", cache_read: "", cache_write: "" } },
+  anthropic: { enabled: true, model: "", effort: "", price: { input: "", output: "", cache_read: "", cache_write: "" } },
+  openai: { enabled: true, auth: "chatgpt", model: "", effort: "", price: { input: "", output: "", cache_read: "", cache_write: "" } },
   local: { enabled: false, base_url: "", model: "", tls_pin_sha256: "", model_sha256: "" },
   egress_proxy: "",
   retention_days: 365,
@@ -152,8 +152,11 @@ function tick(label: Child, checked: boolean): { el: HTMLInputElement; row: HTML
   return { el, row: h("label", { class: "setup-check", for: el.id }, el, h("span", null, label)) };
 }
 function choose(id: string, options: [string, string][], value: string): HTMLSelectElement {
-  const s = h("select", { class: "text", id: `vet-s${++seq}-${id}` }, options.map(([v, l]) => h("option", { value: v }, l)));
-  s.value = options.some(([v]) => v === value) ? value : options[0]![0];
+  // A value the list does not offer (an effort signed earlier) stays selected, said as such:
+  // reading the form back must never change a setting the owner did not touch.
+  const all = options.some(([v]) => v === value) ? options : [...options, [value, `${value} (as set up)`] as [string, string]];
+  const s = h("select", { class: "text", id: `vet-s${++seq}-${id}` }, all.map(([v, l]) => h("option", { value: v }, l)));
+  s.value = value;
   return s;
 }
 function link(href: string, text: string): HTMLAnchorElement {
@@ -164,8 +167,11 @@ function link(href: string, text: string): HTMLAnchorElement {
   return a;
 }
 
-const ANTHROPIC_EFFORT: [string, string][] = [["low", "low"], ["medium", "medium"], ["high", "high"], ["", "not sent (the model's default)"]];
-const OPENAI_EFFORT: [string, string][] = [["low", "low"], ["minimal", "minimal"], ["medium", "medium"], ["high", "high"], ["", "not sent (the model's default)"]];
+/** "" is not sent: the provider applies the model's own default effort (the default here). */
+export const DEFAULT_EFFORT_LABEL = "The model's default";
+export const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const ANTHROPIC_EFFORT: [string, string][] = [["", DEFAULT_EFFORT_LABEL], ...ANTHROPIC_EFFORTS.map((e): [string, string] => [e, e])];
+const OPENAI_EFFORT: [string, string][] = [["", DEFAULT_EFFORT_LABEL], ["minimal", "minimal"], ["low", "low"], ["medium", "medium"], ["high", "high"]];
 
 /** The key field of one vetter: says whether a key is stored and where to make one. */
 function keyField(label: string, stored: boolean, where: Child): { el: HTMLInputElement; row: HTMLElement } {
@@ -339,7 +345,7 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
 function setupSummary(p: VettingParams, info: VettingInfo | null | undefined): Child[] {
   const lines: Child[] = [];
   const keyNote = (now: boolean) => (now ? "a new key, sealed to the bastion's runner" : "the key stored on the bastion");
-  if (p.anthropic.enabled) lines.push(h("p", null, "Anthropic: model ", h("bdi", { class: "val" }, vt(p.anthropic.model)), `, effort ${p.anthropic.effort || "default"}, ${keyNote(p.anthropic_key)}.`));
+  if (p.anthropic.enabled) lines.push(h("p", null, "Anthropic: model ", h("bdi", { class: "val" }, vt(p.anthropic.model)), `, effort ${p.anthropic.effort || "the model's default"}, ${keyNote(p.anthropic_key)}.`));
   if (p.openai.enabled)
     lines.push(
       h(
@@ -347,7 +353,7 @@ function setupSummary(p: VettingParams, info: VettingInfo | null | undefined): C
         null,
         "OpenAI: model ",
         h("bdi", { class: "val" }, vt(p.openai.model)),
-        `, effort ${p.openai.effort || "default"}, `,
+        `, effort ${p.openai.effort || "the model's default"}, `,
         p.openai.auth === "chatgpt" ? "on your ChatGPT plan (sign in afterwards on this page)." : `${keyNote(p.openai_key)}.`,
       ),
     );

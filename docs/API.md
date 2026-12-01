@@ -2068,7 +2068,8 @@ max_queue_age_seconds = 1800
 enabled = true
 base_url = "https://api.anthropic.com"
 model = "claude-sonnet-5-5"
-effort = "low"
+# effort = "high"                     # low, medium, high, xhigh, max; absent or "" = not sent:
+                                      # the model's own default (the setup form's default)
 max_tokens = 4096
 key = "anthropic.key"                 # a name in $CREDENTIALS_DIRECTORY, or an absolute path
 timeout_seconds = 30
@@ -2078,7 +2079,8 @@ concurrency = 2
 enabled = true
 base_url = "https://api.openai.com"
 model = "gpt-6.2-astra"
-reasoning_effort = "low"              # "" = not sent
+# reasoning_effort = "low"            # minimal, low, medium, high; absent or "" = not sent:
+                                      # the model's own default (the setup form's default)
 max_output_tokens = 4096
 key = "openai.key"
 # auth = "key"                        # or "chatgpt": the owner's ChatGPT plan instead of an API
@@ -2254,7 +2256,8 @@ another error. Every attempt is its own `calls` row and counts toward spend.
 **anthropic** (raw HTTPS, so that the exact bytes are logged): `POST {base_url}/v1/messages`,
 headers `x-api-key`, `anthropic-version: 2023-06-01`, `content-type: application/json`; body
 `{"model","max_tokens","system","messages":[{"role":"user","content"}],"output_config":{"effort",
-"format":{"type":"json_schema","schema"}}}`. No sampling parameters, no fallbacks, no tools.
+"format":{"type":"json_schema","schema"}}}` (`effort` only when one is configured: absent, the
+model's own default applies). No sampling parameters, no fallbacks, no tools.
 `stop_reason` `refusal` → outcome `refusal`; `max_tokens` → `truncated`; the verdict is the first
 `text` block. Usage: `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
 `cache_creation_input_tokens`.

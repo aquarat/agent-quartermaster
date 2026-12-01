@@ -165,9 +165,17 @@ TLS peer certificate's digest per call, the returned model ID, the local model's
 
 | Vetter | Endpoint | Model (pinned in configuration) | Notes |
 |---|---|---|---|
-| `anthropic` | Messages API | `claude-sonnet-5-5`, effort `low` | JSON-schema output; no sampling parameters exist on current models; no server-side model fallback |
-| `openai` | Responses API | `gpt-6.2-astra` (the newest `gpt-*-astra` on 2026-11-30), reasoning effort `low` | `text.format` JSON schema, `strict: true`; `store: false` |
+| `anthropic` | Messages API | `claude-sonnet-5-5`; effort: the model's own default unless one is chosen (`low` … `max`) | JSON-schema output; no sampling parameters exist on current models; no server-side model fallback |
+| `openai` | Responses API | `gpt-6.2-astra` (the newest `gpt-*-astra` on 2026-11-30); reasoning effort: the model's own default unless one is chosen | `text.format` JSON schema, `strict: true`; `store: false` |
 | `local` | `llama-server` (OpenAI-compatible) | Qwen3.6-35B-A3B, thinking disabled (§9) | JSON schema via `response_format`; `temperature: 0`, fixed `seed`: the only reproducible vetter |
+
+**Effort** (decision
+[`261201-100000-01`](decisions/261201-100000-01-vetting-effort-model-default.md)): the setup form's
+default is "The model's default", which sends no effort parameter at all, so each model runs at
+the default its provider chose for it. A chosen level is sent as `output_config.effort`
+(Anthropic: `low`, `medium`, `high`, `xhigh`, `max`, and only the levels the model's capabilities
+list when the model was picked from the list, §1) or `reasoning.effort` (OpenAI: `minimal`,
+`low`, `medium`, `high`). An installation keeps the effort it was set up with; the form shows it.
 
 Each vetter answers two prompts per input, so the data can show whether reading the requester's
 own story helps or hurts:
@@ -391,7 +399,8 @@ The site's private operations notes name the machine; this is the generic part.
 ## 10. Owner decisions (2026-11-30)
 
 Recorded in the decision log; in short: the vetting service on the bastion as its own user;
-Anthropic `claude-sonnet-5-5` (low effort), OpenAI `gpt-6.2-astra`, and a local Qwen3.6-35B-A3B
+Anthropic `claude-sonnet-5-5` (low effort; since 2026-12-01 the form's default effort is the
+model's own, decision `261201-100000-01`), OpenAI `gpt-6.2-astra`, and a local Qwen3.6-35B-A3B
 whose vote is shadow-only; everything to all three for every organisation by default, with the
 narrowing mechanism kept; one year of retention outside the bastion's backups; no cost cap by
 default (optional mechanism kept); API keys the owner creates; the providers' default retention.
