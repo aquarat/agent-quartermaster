@@ -488,7 +488,11 @@ func (s *Service) execute(j *job) {
 	if v.cloud() {
 		price = s.priceOf(v, j.model)
 	}
-	if v.cloud() && v.chatgpt == nil {
+	switch {
+	case v.chatgpt != nil:
+		// On the plan: no money cost, no cap, and no model check (its token is sent to the
+		// Responses API only).
+	case v.cloud():
 		// Without a price the call's cost is unknown. That is logged as such, unless a cost
 		// limit applies (the provider's cap, a replay's maximum): a limit that cannot count
 		// the call must not let it through (decision 261201-100000-03).
@@ -503,7 +507,7 @@ func (s *Service) execute(j *job) {
 			skip("budget")
 			return
 		}
-	} else {
+	default:
 		listed, err := v.checkModel(context.Background(), j.model, now, s.opt.ModelsCheckEvery)
 		if err != nil {
 			s.noteError(j.vetter, err.Error())
@@ -593,9 +597,6 @@ func (s *Service) attempt(j *job, v *vetter, price pricing, body []byte, x excha
 		row.CostMicroUSD, known = costOf(j.vetter, price, res)
 		row.CostUnknown = !known
 		row.PriceVersion = price.version()
-		if !known && price.known() {
-			s.log.Warn("call reported tokens the built-in price cannot count: its cost is logged as unknown", "vetter", j.vetter, "model", j.model)
-		}
 	}
 	if res.verdict != nil {
 		c, _ := json.Marshal(res.verdict.Concerns)

@@ -2070,9 +2070,10 @@ base_url = "https://api.anthropic.com"
 model = "claude-sonnet-5-5"
 # effort = "high"                     # low, medium, high, xhigh, max; absent or "" = not sent:
                                       # the model's own default (the setup form's default)
-max_tokens = 4096
 key = "anthropic.key"                 # a name in $CREDENTIALS_DIRECTORY, or an absolute path
-timeout_seconds = 30
+# max_tokens = 16000                  # default 16000 and 120 s with the model's default effort or
+# timeout_seconds = 120               # high and above (thinking counts and takes time); 4096 and
+                                      # 30 s with low or medium. An explicit value wins.
 concurrency = 2
 
 [openai]
@@ -2081,7 +2082,7 @@ base_url = "https://api.openai.com"
 model = "gpt-6.2-astra"
 # reasoning_effort = "low"            # minimal, low, medium, high; absent or "" = not sent:
                                       # the model's own default (the setup form's default)
-max_output_tokens = 4096
+# max_output_tokens = 16000           # defaults as for anthropic, by reasoning_effort
 key = "openai.key"
 # auth = "key"                        # or "chatgpt": the owner's ChatGPT plan instead of an API
                                       # key (no `key` then, no price needed, base_url must be
@@ -2089,7 +2090,7 @@ key = "openai.key"
                                       # or with `aqmasd vet chatgpt-login` (LLM-VETTING.md §1)
 # token_file = "/var/lib/aqmas-vet/chatgpt.json"   # auth = "chatgpt": the sign-in, rewritten on
                                       # every refresh; its directory must not be writable by others
-timeout_seconds = 30
+# timeout_seconds = 120               # (minimal, low, medium: 4096 and 30 s)
 concurrency = 2
 
 [local]
@@ -2121,6 +2122,12 @@ cache_write = 10.0
 
 "Set up LLM vetting" (SETUP.md) writes this file from the settings the owner signs (a header says
 so; running the task again rewrites it) and sets `[vetting] socket` in the broker's.
+
+Votes never hold up a request: the broker hands an input over without waiting (1 s, dropped on
+failure) and the service's own workers make the calls, so the longer default limits of the
+model's default effort and of `high` and above (16000 tokens, 120 s, decision
+`261201-100000-05`) only make a vote slower; a call queued longer than `max_queue_age_seconds`
+is skipped as stale.
 
 A cloud call is priced by its `[prices]` entry, else by the built-in table (`vetapi.BuiltinPrices`,
 Anthropic's first-party prices as of 2026-11-03 for `claude-fable-5-2`, `claude-opus-5-5`,
@@ -2311,7 +2318,8 @@ key is never queued, and an unknown kind is refused with 400 at `POST /v1/inputs
 table (provider, day, cost) backs the caps; a purge does not reset it. Rows
 older than their scope's retention are deleted hourly; the file is vacuumed daily. A
 `cost_microusd` is computed from the price (entered, else built in) and the call's token counts;
-`cost_unknown` (0 or 1, added to older databases at start) marks a call whose model had no price:
+`cost_unknown` (0 or 1, added to older databases at start, with a partial index on the rows
+where it is 1) marks a call whose model had no price:
 its `cost_microusd` is 0 but not its cost, and it never reaches `spend`. `skip_reason` `price`:
 the cost would be unknown and a cap or a replay's cost limit applies.
 

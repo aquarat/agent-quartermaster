@@ -16,8 +16,9 @@ type BuiltinPrice struct {
 	Input  float64 `json:"input"`
 	Output float64 `json:"output"`
 	// CacheRead and CacheWrite (the 5-minute cache write) apply only when CacheKnown. The
-	// vetters send no cache_control, so their calls have no cache tokens; a call that reports
-	// some anyway while CacheKnown is false is logged with unknown cost.
+	// vetters send no cache_control, so their calls have no cache tokens; should a call report
+	// some while CacheKnown is false, they are costed at an upper bound (a read at the input
+	// price, a write at twice it), so the cost stays known and a cap can only overcount.
 	CacheRead  float64 `json:"cache_read,omitempty"`
 	CacheWrite float64 `json:"cache_write,omitempty"`
 	CacheKnown bool    `json:"cache_known"`
@@ -48,7 +49,7 @@ var BuiltinPrices = []BuiltinPrice{
 	{Vetter: VetterAnthropic, Model: "claude-sonnet-5-5", Input: 2, Output: 10, CacheRead: 0.10, CacheWrite: 2.5, CacheKnown: true,
 		Source: anthropicPricingSource, Version: anthropicPricingVersion},
 	// Haiku 5.5 is priced by prompt size (up to 100K tokens, and above); its cache prices are
-	// not known here.
+	// not known here (costed at the upper bound above).
 	{Vetter: VetterAnthropic, Model: "claude-haiku-5-5", Input: 0.10, Output: 0.50, LongPromptTokens: 100_000, LongInput: 0.50, LongOutput: 2.50,
 		Source: anthropicPricingSource, Version: anthropicPricingVersion},
 }

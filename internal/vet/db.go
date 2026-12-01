@@ -150,12 +150,29 @@ func openDB(path string) (*sql.DB, error) {
 // than 0.13.0): earlier versions never made a cloud call without a price, so every earlier row's
 // cost is known and the default 0 is right for them.
 func migrateDB(db *sql.DB) error {
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('calls') WHERE name = 'cost_unknown'`).Scan(&n); err != nil {
+	has := func() (bool, error) {
+		var n int
+		err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('calls') WHERE name = 'cost_unknown'`).Scan(&n)
+		return n > 0, err
+	}
+	if err := addCostUnknown(db, has, has); err != nil {
 		return err
 	}
-	if n == 0 {
-		if _, err := db.Exec(`ALTER TABLE calls ADD COLUMN cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK(cost_unknown IN (0,1))`); err != nil {
+	// Health counts this month's calls of unknown cost on every call: a small partial index.
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS calls_cost_unknown ON calls(vetter, started_at) WHERE cost_unknown = 1`)
+	return err
+}
+
+// addCostUnknown adds calls.cost_unknown when before says it is missing. Another process (the
+// service and an operator command opening an older log at once) may add it between the check
+// and the ALTER: a failed ALTER is an error only when after says the column is still missing.
+func addCostUnknown(db *sql.DB, before, after func() (bool, error)) error {
+	ok, err := before()
+	if err != nil || ok {
+		return err
+	}
+	if _, err := db.Exec(`ALTER TABLE calls ADD COLUMN cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK(cost_unknown IN (0,1))`); err != nil {
+		if ok, herr := after(); herr != nil || !ok {
 			return err
 		}
 	}

@@ -55,6 +55,9 @@ default effort, and prices optional or automatic.
 - `261201-100000-04-vetting-model-list.md`: the vetting service lists the models a stored key
   can use (vetapi `GET /v1/models`, broker `GET /api/ui/vetting/models`); the form offers them
   with "Other…", and Anthropic's effort levels per model; older parts degrade to a text field.
+- `261201-100000-05-vetting-review-fixes.md`: plan calls skip the model check again; unknown
+  cache prices costed at an upper bound; effort-dependent default limits (16000 tokens, 120 s);
+  no preselected model; the plan has no list; migration and index details.
 
 ## Env names (Forgejo #2, #3)
 

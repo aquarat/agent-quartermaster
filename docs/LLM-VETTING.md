@@ -190,6 +190,11 @@ the default its provider chose for it. A chosen level is sent as `output_config.
 (Anthropic: `low`, `medium`, `high`, `xhigh`, `max`, and only the levels the model's capabilities
 list when the model was picked from the list, §1) or `reasoning.effort` (OpenAI: `minimal`,
 `low`, `medium`, `high`). An installation keeps the effort it was set up with; the form shows it.
+Since thinking counts against the token limit and takes time, the default limits follow the
+effort when the configuration sets none: 16000 tokens and 120 s for the model's default effort
+and for `high` and above, 4096 tokens and 30 s below (decision
+[`261201-100000-05`](decisions/261201-100000-05-vetting-review-fixes.md)). A slower vote holds
+nothing up: the broker hands inputs over without waiting and the service's workers make the calls.
 
 Each vetter answers two prompts per input, so the data can show whether reading the requester's
 own story helps or hurts:
@@ -387,7 +392,8 @@ across both cloud vetters and both prompts.
 by the price entered in the setup ("Override prices", `[prices."<vetter>/<model>"]`) if there is
 one, else by the **built-in table** (`vetapi.BuiltinPrices`: Anthropic's first-party prices for
 `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` as of
-2026-11-03, Haiku with its price above 100K prompt tokens; no OpenAI model), and the price's
+2026-11-03, Haiku with its price above 100K prompt tokens and its unknown cache prices costed
+at an upper bound — a read at the input price, a write at twice it; no OpenAI model), and the price's
 version is logged with the call (`builtin:anthropic-2026-11-03`, or the setup's `setup-…`). A
 model in neither is still called; its calls are logged with their tokens and an **unknown
 cost** (`cost_unknown`, price version `unknown`), never as 0: the page says "+ N calls of unknown

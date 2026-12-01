@@ -29,7 +29,11 @@
    Exact model IDs only (a dated variant is not matched). Haiku's tiering is represented (a
    prompt — input plus cache tokens — above 100,000 tokens is billed at the higher pair). Its
    cache prices are not known; the vetters send no `cache_control`, so their calls carry no cache
-   tokens, and a call that reports some anyway is logged with unknown cost rather than a guess.
+   tokens. Should a call report some anyway, they are costed at an **upper bound**: a cache
+   read at the applicable input price, a cache write at twice it. (Amended on review, before
+   any release: the first version logged such a call with unknown cost, which let calls under a
+   cap run as "priced" and then not count; with the bound the cost stays known and a cap can only
+   overcount.)
    **No OpenAI model is listed**: no sourced price was at hand, and a wrong price would make a
    cap count wrongly.
 3. **Unknown cost** when neither applies: the call is still made and logged with its tokens,

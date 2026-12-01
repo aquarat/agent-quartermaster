@@ -142,7 +142,9 @@ func TestCostOf(t *testing.T) {
 		{"haiku short prompt", hp, result{inTok: 10_000, outTok: 1000}, 1500, true},   // 10000*0.1 + 1000*0.5
 		{"haiku at the limit", hp, result{inTok: 100_000, outTok: 0}, 10_000, true},   // 100K is still the lower tier
 		{"haiku long prompt", hp, result{inTok: 100_001, outTok: 1000}, 52_501, true}, // 100001*0.5 + 1000*2.5
-		{"haiku cache tokens: price unknown", hp, result{inTok: 10, cacheRead: 5}, 0, false},
+		// Unknown cache prices: an upper bound (read = input, write = 2 × input), never unknown.
+		{"haiku cache tokens: upper bound", hp, result{inTok: 1000, outTok: 100, cacheRead: 1000, cacheWrite: 1000}, 450, true}, // 100+50+100+200
+		{"haiku long prompt with cache", hp, result{inTok: 99_000, cacheRead: 2_000}, 50_500, true},                             // 99000*0.5+2000*0.5
 		{"unknown", pricing{source: vetapi.PriceUnknown}, result{inTok: 10, outTok: 10}, 0, false},
 		{"plan", pricing{source: vetapi.PricePlan}, result{inTok: 10, outTok: 10}, 0, true},
 		{"configured", pricing{source: vetapi.PriceConfigured, price: Price{Input: 3, Output: 15}}, result{inTok: 100, outTok: 10}, 450, true},
@@ -198,9 +200,43 @@ func TestCostUnknownMigration(t *testing.T) {
 	if _, err := db.Exec(`UPDATE calls SET cost_unknown = 2`); err == nil {
 		t.Error("the column takes only 0 and 1")
 	}
+	var idx int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'calls_cost_unknown'`).Scan(&idx); err != nil || idx != 1 {
+		t.Fatalf("partial index: %d %v", idx, err)
+	}
 	// Opening it again is a no-op.
 	db.Close()
 	if db, err = openDB(path); err != nil {
 		t.Fatal(err)
+	}
+	// A column another process added meanwhile is not an error: migrateDB on a log that
+	// already has it, after a failing ALTER, still succeeds.
+	if _, err := db.Exec(`ALTER TABLE calls ADD COLUMN cost_unknown INTEGER`); err == nil {
+		t.Fatal("expected duplicate column")
+	}
+	if err := migrateDB(db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two processes migrating one older log at once: the one whose check saw the column missing
+// and whose ALTER then lost the race still succeeds; a real failure is still an error.
+func TestCostUnknownMigrationRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vet.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE calls(id TEXT PRIMARY KEY, cost_unknown INTEGER NOT NULL DEFAULT 0) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	missing := func() (bool, error) { return false, nil }
+	present := func() (bool, error) { return true, nil }
+	if err := addCostUnknown(db, missing, present); err != nil {
+		t.Fatalf("lost race: %v", err)
+	}
+	if err := addCostUnknown(db, missing, missing); err == nil {
+		t.Fatal("a failed ALTER with the column still missing passed")
 	}
 }

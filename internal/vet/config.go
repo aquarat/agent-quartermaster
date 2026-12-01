@@ -180,8 +180,9 @@ func (c *Config) check() error {
 	}
 	if a := c.Anthropic; a != nil {
 		def(&a.BaseURL, "https://api.anthropic.com")
-		defInt(&a.MaxTokens, 4096)
-		defInt(&a.TimeoutSeconds, 30)
+		mt, to := callLimits(a.Effort)
+		defInt(&a.MaxTokens, mt)
+		defInt(&a.TimeoutSeconds, to)
 		defInt(&a.Concurrency, 2)
 		if err := checkVetter("anthropic", on(a.Enabled), a.AllowInsecureBaseURL, a.BaseURL, a.Model, a.TimeoutSeconds, a.Concurrency, a.MaxTokens); err != nil {
 			return err
@@ -189,8 +190,9 @@ func (c *Config) check() error {
 	}
 	if o := c.OpenAI; o != nil {
 		def(&o.BaseURL, "https://api.openai.com")
-		defInt(&o.MaxOutputTokens, 4096)
-		defInt(&o.TimeoutSeconds, 30)
+		mt, to := callLimits(o.ReasoningEffort)
+		defInt(&o.MaxOutputTokens, mt)
+		defInt(&o.TimeoutSeconds, to)
 		defInt(&o.Concurrency, 2)
 		if err := checkVetter("openai", on(o.Enabled), o.AllowInsecureBaseURL, o.BaseURL, o.Model, o.TimeoutSeconds, o.Concurrency, o.MaxOutputTokens); err != nil {
 			return err
@@ -316,6 +318,20 @@ func (c *Config) peerUIDs() (map[int]bool, error) {
 		ids[uid] = true
 	}
 	return ids, nil
+}
+
+// callLimits are a cloud vetter's default token limit and timeout for its effort, when the
+// configuration sets none (an explicit max_tokens / max_output_tokens / timeout_seconds wins).
+// Thinking counts against the token limit and takes time, so the model's own default effort
+// (none configured; high on some models) and high and above get room: 16000 tokens and 120 s.
+// Votes are shadow-only and made by the vetting service's own workers after the broker has
+// handed the input over without waiting, so a slower vote never holds up a request.
+func callLimits(effort string) (maxTokens, timeoutSeconds int) {
+	switch effort {
+	case "", "high", "xhigh", "max":
+		return 16000, 120
+	}
+	return 4096, 30
 }
 
 func def(s *string, v string) {

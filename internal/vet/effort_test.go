@@ -64,3 +64,24 @@ func TestEffortNotSentWhenUnset(t *testing.T) {
 		}
 	}
 }
+
+// Without a configured limit, the model's default effort and high and above get room for
+// thinking; lower efforts keep the small limits; explicit values win.
+func TestCallLimitsFollowEffort(t *testing.T) {
+	for _, c := range []struct {
+		effort         string
+		tokens, second int
+	}{{"", 16000, 120}, {"high", 16000, 120}, {"xhigh", 16000, 120}, {"max", 16000, 120}, {"low", 4096, 30}, {"medium", 4096, 30}, {"minimal", 4096, 30}} {
+		cfg := &Config{Anthropic: &AnthropicConfig{Model: "m", Effort: c.effort}, OpenAI: &OpenAIConfig{Model: "g", ReasoningEffort: c.effort, Key: "k"}}
+		if err := cfg.check(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Anthropic.MaxTokens != c.tokens || cfg.Anthropic.TimeoutSeconds != c.second || cfg.OpenAI.MaxOutputTokens != c.tokens || cfg.OpenAI.TimeoutSeconds != c.second {
+			t.Errorf("%q: %+v %+v", c.effort, cfg.Anthropic, cfg.OpenAI)
+		}
+	}
+	cfg := &Config{Anthropic: &AnthropicConfig{Model: "m", MaxTokens: 2048, TimeoutSeconds: 45}}
+	if err := cfg.check(); err != nil || cfg.Anthropic.MaxTokens != 2048 || cfg.Anthropic.TimeoutSeconds != 45 {
+		t.Fatalf("explicit limits: %+v %v", cfg.Anthropic, err)
+	}
+}
