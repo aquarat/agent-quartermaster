@@ -130,9 +130,16 @@ aqmas org create acme --title "Acme Corp" --why "the acme dev stack needs its ow
   decision; do not ask for names to find out which exist. aqmas prints a Ref and waits like any request (Ctrl-C withdraws).
   Exit 0 when this host is admitted, 3 when the owner denied, 4 when nobody decided in time
   (or this host's enrolment changed meanwhile).
-- An organisation the owner created for your request has no encryption key until the owner
-  creates one (the command says so), so nothing can be stored in it yet; `aqmas set import
-  --create` says so until then.
+- **Can it store values yet?** Values are stored only in an organisation whose encryption
+  key exists and has been tested once by the owner. `aqmas org ls` shows it in the SCOPE
+  column (`ready`; `untested`: the owner still has to tap Test; `no key`: the owner has to
+  create it), and `org request`/`org create` say it when they finish. When the owner creates
+  an organisation for your request, the key is made in the same tap and the approval page asks
+  for the Test right after, so it is usually `ready` within a minute. Until then a write into
+  it (`aqmas set import|put`, `aqmas_store_env`) is refused with `scope_untested` or
+  `scope_missing` (exit 1) and a message saying what the owner has to do: tell the owner
+  that, wait, and run the command again once `aqmas org ls` says `ready`. Do not retry in a
+  loop.
 - Asking about an organisation this host is already admitted to, or asking twice, is
   refused at once; a request counts against the five that may be pending, and a host may
   make at most 10 organisation requests an hour (withdrawn ones included).
@@ -481,6 +488,12 @@ Messages you may see:
 - "refusing to replace inherited NAME": that variable is already set in your environment;
   unset it or use `--env`.
 - `rate_limited`: too many pending requests. Wait for the owner; do not add more.
+- `scope_missing`: the organisation has no encryption key yet, so nothing can be stored in
+  it. The owner creates it (approval page: Security → Buckets → Create, or Create its key… on
+  the organisation's card) and taps Test; then run the command again. Exit 1.
+- `scope_untested`: the organisation's new key has not been tested yet. The owner taps Test
+  (Security → Passkeys → Test, or Test its key… on the organisation's card); then run the
+  command again. Exit 1.
 - `upgrade_required`: the set holds names this aqmas version does not deliver (it predates
   0.13.0). Upgrade aqmas on this host (`aqmas upgrade`), then ask again.
 - `config_review` (exit 3): the bastion's configuration for that SSH target (or for

@@ -42,6 +42,11 @@ those decisions in their "owner decisions" sections.
   admits (`org_host:admit`), creates and admits with one tap (`org_request:create`) or denies;
   the key step follows the creation; one signed settings record (`org_request_settings`) holds
   "Hosts may see organisation names" (off by default) and the default policy the card starts from.
+- `261201-232700-01-org-scope-key.md` (Forgejo #5): Create and admit also creates the
+  organisation's scope key in the same tap (broker-staged `skS`, salt and `pkS`, bound in the
+  plan; a scope-enrol tap); the Test is chained on the card (two taps in all); `GET /v2/orgs`
+  `scope`, `aqmas org ls` SCOPE, `scope_missing` / `scope_untested`; no "create and commit" on
+  the import card. Supersedes part of `261201-141827-01`.
 
 ## Web UI
 

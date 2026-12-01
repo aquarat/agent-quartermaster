@@ -1526,10 +1526,14 @@ the existing organisation instead.
 has no such routes: its router answers a plain 404, which the CLI names as "older than
 0.14.0".
 
-* `GET /v2/orgs` → `{"organisations":[{slug, title, admitted, discovery?, deny_get?}],
+* `GET /v2/orgs` → `{"organisations":[{slug, title, admitted, discovery?, deny_get?, scope?}],
   "others_hidden"}`: first the host's active admissions to organisations that are not
   archived, sorted by slug, with `admitted: true`, `discovery` ("Hosts may list what they can
-  ask for") and `deny_get` (`aqmas get` is off). Then, only while the owner lets hosts see
+  ask for"), `deny_get` (`aqmas get` is off) and, on a sealed store (0.15.0), `scope`: whether
+  values can be stored in it: `ready` (its scope key exists and a passkey has opened it),
+  `untested` (the key exists, no passkey has opened it yet: the owner taps Test) or `none` (no
+  key: the owner creates it). Absent on a store that is not sealed, and never given for an
+  organisation the host is not admitted to. Then, only while the owner lets hosts see
   organisation names, every other organisation that is not archived, sorted by slug, with
   `slug`, `title` and `admitted: false` and nothing else (no switches, services, sets or
   policy). `others_hidden` is true while the switch is off: the answer always says whether
@@ -1604,10 +1608,38 @@ and inside the apply transaction (409 when stale):
   separators space, dot, underscore and hyphen, with the usual ASCII look-alikes folded (I, l,
   1, i; O, 0; rn, m; vv, w; 5, S). Titles are what cards show first. The card checks the same
   before the tap. A form the owner is editing keeps its title and policy across the page's
-  redraws, until the request leaves the list. After it, on a sealed store, the page says the organisation has no
-  encryption key yet, so nothing can be stored in it, and offers **Create its key…**: the
-  Vault wizard's own key step (`createScope`: create, enrol this passkey, test), skippable
-  ("Later"; Security → Buckets has it too).
+  redraws, until the request leaves the list.
+
+  **The scope key in the same tap (0.15.0, sealed stores; decision `261201-232700-01`).** On a
+  click of Create and admit… the page asks `POST /api/ui/org-requests/{id}/scope-key`
+  `{credential_id, organisation_id}` (the signed-in passkey, the ID it chose for the new
+  organisation; owner session) → `{credential_id, salt, public}`: the broker made a fresh scope
+  key pair `(skS, pkS)`, its recovery wrap and a fresh 32-byte PRF input, and keeps them in
+  memory only, one per session and request (a new call replaces and wipes the old one), until
+  the decide, five minutes, Close all, a removed passkey or a restart, whichever comes first.
+  The page puts the three into the plan (`scope_key`), so the owner signs the passkey, the
+  salt and `pkS`. The challenge is then a scope-enrol tap (`"object":"scope-enrol"`,
+  `"purpose":"enrol"`, docs/BUCKETS.md §4.2) of exactly that passkey for the new organisation's
+  scope at that salt, bound to the plan's text; the page refuses a descriptor that names
+  another passkey, salt or scope. The finish carries the KEK packet as an enrolment does. The
+  decide verifies that passkey's assertion over the bound challenge, opens the packet, refuses
+  a stage that is not the one the plan names (409, nothing written; the stage is used once),
+  and in the same transaction as the organisation and the admission writes the scope (`pkS`,
+  recovery wrap) and the passkey's wrap of `skS` under the KEK, **untested**; `skS` and the
+  KEK are wiped. No assertion PRF result (a passkey without PRF) is 423 and nothing is
+  written. A passkey that opens buckets only from a remembered browser (§13) cannot make the
+  KEK in this tap: the page then signs the plan without `scope_key` and the organisation's key
+  step follows on the same card (Security → Buckets → Create's own ceremony: two taps, then
+  Test).
+
+  **The Test, chained.** Until a passkey has opened the new key once nothing is written into
+  the scope (the store's rule since 0.9: the wrap was made with a KEK from the page). Right
+  after the tap the card goes on to **Test its key…** (the existing test round, one tap of the
+  same passkey), started by itself; it says that until then nothing can be stored in the
+  organisation and that Security → Passkeys → Test does it later. Two passkey taps from the
+  card to an organisation that takes `set import --create`. An **Admit…** to an organisation
+  whose key is missing or untested says so on the card, and the same key step (Create its
+  key… or Test its key…) follows the admission.
 * **Deny…** is `org_request:deny`, plan = the request record; status `denied`.
 
 Every decision is an individual tap: organisation requests are never in `/api/ui/state`'s
@@ -1640,7 +1672,7 @@ order, `<>&` escaped). Vectors shared by the Go and TypeScript verifiers:
 
 | Action | Plan fields in order |
 |---|---|
-| `create` | `owner_id, request, organisation, new_policy, result_revision, host, admission_generation, auto_access` |
+| `create` | `owner_id, request, organisation, new_policy, result_revision, host, admission_generation, auto_access, scope_key?` |
 | `deny` | `owner_id, request` |
 
 `request` is `{id, ref, host, address, slug, title, create}` (the OrgRequest without its
@@ -1650,7 +1682,10 @@ fresh random 32-hex ID, the request's slug and revision 0; `result_revision` is 
 `deny_get` only while true). `host` is the host row as `org_host:admit` signs it (`row_id,
 enrollment, name, fingerprint, class, active, generation`; `active` false and `generation` 0
 for a new organisation), `admission_generation` is 1 and `auto_access` is `[]` (none: a new
-organisation has no rules).
+organisation has no rules). `scope_key` (0.15.0, omitted when the organisation is created
+without its key) is `{credential_id, salt, public}`: the raw ID of the passkey whose wrap is
+made, the 32-byte PRF input of that wrap and the 65-byte uncompressed `pkS`, canonical
+unpadded base64url, all as the broker staged them.
 
 **Audit.** `org_request` (host; object `org_request:ID`; `slug=… create=… title=… from=ADDRESS`),
 `org_request_cancel` (host), `org_request_expire` (system), `org_request_create` (owner, with
@@ -1671,22 +1706,34 @@ host), `org_request_admit` (owner, the admission that answered it), `org_request
   `internal/client/ownerwait.go`): Ctrl-C withdraws; an unreachable broker or a 5xx is retried
   until the request would have expired, then it is withdrawn (exit 5); when the withdrawal
   fails, stderr says the request may still be decided until HH:MM. Exit 0 admitted (stderr
-  says `aqmas org ls` and `aqmas ls` now show it, and, when `org_created` is true, that the new
-  organisation has no encryption key until the owner creates one), 3 denied, 4 expired or superseded, 130
+  says `aqmas org ls` and `aqmas ls` now show it, and, from `GET /v2/orgs`' `scope`, whether
+  it can store values yet and, if not, what the owner does: Security → Passkeys → Test, or
+  Security → Buckets → Create), 3 denied, 4 expired or superseded, 130
   cancelled, 1 for a 409 or a 429, 5 unreachable, 2 usage. `aqmas org` and `aqmas org --help` print the
   usage.
 * The `not_admitted` message and `aqmas guide` point at `aqmas org request ORG --why ...`.
   `aqmas set import|put --create` (and `aqmas_store_env` with `create`) add to a `not_found`
   for the path that the organisation may not exist or this host may not be admitted to it,
   with `aqmas org ls`, `aqmas org request` and `aqmas org create`.
+* `aqmas org ls` has a SCOPE column (`ready`, `untested (owner: Security → Passkeys →
+  Test)`, `no key (owner: Security → Buckets → Create)`, `-` on a store that is not sealed);
+  `--json` and `aqmas_list_orgs` carry `scope` per admitted organisation.
+* A write into an organisation whose key is missing or untested (`set import|put`, with or
+  without `--create`, the owner-device ticket upload, `aqmas_store_env`) is refused by the
+  broker with 409 and the code `scope_missing` or `scope_untested` (0.15.0; the messages are
+  unchanged, so an older CLI still sees a 409). The CLI says, naming the organisation, that
+  nothing can be stored in it yet, what the owner does (Security → Buckets → Create, or
+  Security → Passkeys → Test, or the button on the organisation's card under Approvals) and to
+  run the command again afterwards. Exit code 1, as for any other refused write.
 * MCP: `aqmas_list_orgs` (no arguments), `aqmas_request_org {org, why,
   approval_timeout_seconds?}`, `aqmas_create_org {org, title?, why, approval_timeout_seconds?}`;
   the last two block like the other owner tools and return `{status, ref, org, admitted,
-  notes}`; a denied, expired or superseded request is a tool error with the CLI's exit code.
+  scope, notes}`; a denied, expired or superseded request is a tool error with the CLI's exit code.
 
-**Not done** (decision `261201-141827-01`): creating the new organisation's scope key in the
-same tap as the organisation (key material is never created from an agent's request, and the
-key needs its own create, enrol and test ceremonies; the page offers it right after).
+Not done (decision `261201-232700-01`): the import card does not offer "create the scope and
+commit". With the key made in the Create and admit tap the only gap left is a skipped Test,
+and a proposal into an organisation without a key cannot be accepted at all (its bucket
+material is sealed to `pkS` when it arrives).
 
 **Mixed versions.**
 
@@ -1694,6 +1741,12 @@ key needs its own create, enrol and test ceremonies; the page offers it right af
 |---|---|---|
 | before 0.14.0 | as before | no `aqmas org`; `not_admitted` as before (the owner admits from Hosts); an admission still answers a pending request made by a newer CLI on the same host |
 | 0.14.0 on | `aqmas org ...` says the bastion is older than 0.14.0 (the router's plain 404) and sends nothing else; everything else as before | organisation requests |
+
+0.15.0 (the scope key in the tap) needs no negotiation: the page is part of aqmasd, so page
+and broker are the same version, and a plan without `scope_key` is still applied as before. A
+broker rolled back to 0.14 keeps the organisations, keys and wraps made by 0.15.0 (they are
+ordinary rows) but refuses a plan with `scope_key`. A CLI before 0.15.0 prints
+`server: scope_missing: …` for the new codes, still exit 1, and has no SCOPE column.
 
 A broker rolled back to before 0.14.0 ignores `org_request_settings`: names are hidden again
 (there is no route that shows them) and nothing uses the default policy.

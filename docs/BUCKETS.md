@@ -320,7 +320,17 @@ passkeys[], active_windows[]}` ([API.md](API.md#buckets)).
   enable of the signed-in passkey for that scope: one signing tap, then one enrol tap; fresh
   `skS`, wrapped for that passkey and to the recovery key). That wrap is untested, so until a
   passkey has opened the new scope once (**Test**: a third tap) no bucket is created in it: the
-  first write answers "test the new scope first".
+  first write answers "test the new scope first" (code `scope_untested`; without a key,
+  `scope_missing`). **An organisation created from a host's request** (Approvals, "Create
+  and admit", 0.15.0) gets its key in that tap instead: the broker stages `(skS, pkS)`, the
+  recovery wrap and a fresh salt for the signed-in passkey; the signed plan names the
+  passkey, the salt and `pkS`; the tap is a scope-enrol tap of that passkey at that salt bound
+  to the plan, and the apply writes the scope and the passkey's untested wrap with the
+  organisation. A brand-new scope has nothing to open, so this one assertion both signs the
+  decision and supplies the KEK; the §3.1 argument is unchanged (only the broker holds `skS`;
+  the KEK comes from that passkey's live tap). The card then chains the Test (one tap): two
+  taps instead of four. A passkey that opens only from a remembered browser (§13) gets the
+  Create ceremony above on the same card instead.
 * **Remove a passkey:** its wraps go with it (cascade), and so do its remembered browsers and
   their wraps (§13). The broker refuses to remove (or
   disable for a scope) a passkey with a wrap of a scope for which no **other** passkey has a
