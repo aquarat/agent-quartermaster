@@ -31,21 +31,27 @@ those decisions in their "owner decisions" sections.
 
 ## Env names (Forgejo #2, #3)
 
-- `261130-235314-01-env-names-three-classes.md`: names are allowed by default, approvable per
-  set, or never; a set's revisions are its allow-list, and the signed record lists the names
-  outside the defaults (`outside_defaults`).
+The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,
+drops and renames names on the card.
+
+- `261201-004306-01-env-names-blocklist-only.md`: two classes, allowed and blocked; every set
+  change is still the owner's tap on a card naming every key.
+- `261201-004306-02-blocklist.md`: the blocklist comes first, with shape rules (programs,
+  options, libraries, file locations, TLS, endpoints, package sources) and few exceptions.
+- `261201-004306-03-review-drop-rename.md`: a blocked name reaches the card; the owner drops
+  or renames any name; the passkey signs the review and its outcome; sealed values are
+  relabelled, never opened.
+- `261201-004306-04-withheld-names.md`: stored names blocked since are withheld from every
+  delivery until renamed (vault action `rename`) or dropped.
+- `261201-004306-05-env-names-mixed-versions.md`: `name_rules`, `upgrade_required`, pages,
+  rollback.
+- `261201-004306-06-set-check-blocked-names.md`: `set check` lists blocked names; only syntax is
+  a problem.
+- `261201-004306-07-run-env-any-allowed-name.md`: `run --env NAME` takes any allowed name.
 - `261130-235314-02-go-and-short-prefixes.md`: `GO`, `SHEL`, `HIST`, `TERM`, `VIM`, `RUST`,
-  `EDITOR`, `PROMPT` match the tools' own names, so `GOOGLE_API_KEY` is a credential.
-- `261130-235314-03-never-list.md`: the never list covers what becomes approvable; every name
-  0.12 accepted stays allowed by default.
-- `261130-235314-04-default-credential-names.md`: `_SALT`, `_PASS`, `_PASSPHRASE`,
-  `_CREDENTIAL(S)`, one qualifier after a credential word, Bundler host credentials (not
-  mirror/local/build), Cargo and Poetry tokens, `NPM_TOKEN`.
-- `261130-235314-05-plain-config-by-approval.md`: `RAILS_ENV`, `PORT`, `NODE_ENV` need the
-  owner's approval; no default list of config names.
-- `261130-235314-06-set-check-reports-every-problem.md`: `set check` reads past a refused name
-  whose value is quoted and reports each name's class.
-- `261130-235314-07-env-names-mixed-versions.md`: `name_rules` on release requests, 409
-  `upgrade_required` for an older CLI, and the other version pairs.
-- `261130-235314-08-run-env-rename.md`: `run --env NAME` takes a default name or the secret's
-  own.
+  `EDITOR`, `PROMPT` match the tools' own names, so `GOOGLE_API_KEY` is allowed (still holds).
+
+Superseded the same day (the first design on this branch, never released):
+`261130-235314-01` (three classes), `-03` (never list), `-04` (default credential names),
+`-05` (plain config by approval), `-06` (in part: name classes in `set check`), `-07`
+(mixed versions), `-08` (`run --env`).

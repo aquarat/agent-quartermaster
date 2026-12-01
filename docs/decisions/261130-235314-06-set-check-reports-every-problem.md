@@ -1,3 +1,4 @@
+Superseded in part by 261201-004306-06-set-check-blocked-names.md (name classes; reading past a refused name stands)
 # `aqmas set check` reads past a refused name and says what each name needs
 
 - Date: 2026-11-30

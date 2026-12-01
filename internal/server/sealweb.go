@@ -768,7 +768,7 @@ func (s *Server) rekeyBucket(ctx context.Context, q *store.Q, row store.BucketRo
 				if err1 != nil || err2 != nil {
 					return errConflict("damaged env record")
 				}
-				n, err := reseal(seal.RoleEnvEntry, entryFields(row.Ref, id, r.N), c)
+				n, err := reseal(seal.RoleEnvEntry, entryFields(row.Ref, id, r.sealedAs()), c)
 				if err != nil {
 					return err
 				}

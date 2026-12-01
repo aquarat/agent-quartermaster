@@ -313,6 +313,50 @@ type envRecord struct {
 	N string `json:"n"`
 	I string `json:"i,omitempty"`
 	C string `json:"c,omitempty"`
+	// S (0.13.0) is the name the value was sealed under, when the owner stored it under
+	// another name (N) at review or in the Vault: the ciphertext stays as sealed, bound
+	// to S, and is delivered as N. Empty when the two are the same.
+	S string `json:"s,omitempty"`
+}
+
+// sealedAs is the name the record's ciphertext is bound to.
+func (r envRecord) sealedAs() string {
+	if r.S != "" {
+		return r.S
+	}
+	return r.N
+}
+
+// relabel stores the record under name to (it keeps the name it was sealed under).
+func (r envRecord) relabel(to string) envRecord {
+	if r.S == "" {
+		r.S = r.N
+	}
+	r.N = to
+	if r.S == r.N {
+		r.S = ""
+	}
+	return r
+}
+
+// applyReview applies the owner's review to an edit's sealed records: dropped names go,
+// renamed ones are relabelled. The caller has checked the review (envset.Resolve).
+func applyReview(recs []envRecord, rv envset.Review) []envRecord {
+	out := make([]envRecord, 0, len(recs))
+	for _, r := range recs {
+		if slices.Contains(rv.Drop, r.N) {
+			continue
+		}
+		for _, m := range rv.Rename {
+			if m.From == r.N {
+				r = r.relabel(m.To)
+				break
+			}
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b envRecord) int { return strings.Compare(a.N, b.N) })
+	return out
 }
 
 func entryFields(set string, id []byte, name string) [][]byte {
@@ -345,7 +389,7 @@ func openEntries(b seal.Bucket, k *seal.Key, set string, recs []envRecord) ([]en
 		if err1 != nil || err2 != nil || len(id) != 32 {
 			return nil, errConflict("damaged env record")
 		}
-		p, err := b.Open(k, seal.RoleEnvEntry, entryFields(set, id, r.N), c)
+		p, err := b.Open(k, seal.RoleEnvEntry, entryFields(set, id, r.sealedAs()), c)
 		if err != nil {
 			return nil, errConflict("env record failed authentication")
 		}
@@ -361,7 +405,7 @@ func parseRecords(payload []byte, values bool) ([]envRecord, error) {
 		return nil, errConflict("damaged env record list")
 	}
 	for i, r := range recs {
-		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" {
+		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) {
 			return nil, errConflict("damaged env record list")
 		}
 	}
@@ -393,7 +437,7 @@ func checkRecordLimits(recs []envRecord) error {
 	seen := map[string]bool{}
 	for _, r := range recs {
 		c, err := strictB64(r.C, 8192+81+16)
-		if err != nil || len(c) < 81 || len(c)-81 > 8192 || !envset.Deliverable(r.N) || seen[r.N] {
+		if err != nil || len(c) < 81 || len(c)-81 > 8192 || !envset.ValidName(r.N) || seen[r.N] {
 			return errBad("result exceeds env-set limits")
 		}
 		seen[r.N] = true
@@ -447,7 +491,7 @@ func (s *Server) values(ctx context.Context, q *store.Q, b envset.Binding) ([]en
 	if err != nil {
 		return nil, err
 	}
-	if envset.Validate(out) != nil {
+	if envset.CheckEntries(out) != nil {
 		return nil, errConflict("damaged env revision")
 	}
 	return out, nil

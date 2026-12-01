@@ -1386,7 +1386,7 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
 * `POST /v2/env/proposals/{id}/cancel` → the Proposal, status `cancelled` (pending only; 409
   afterwards).
 
-**Proposal** (JSON; `envset.Proposal` / web `EnvProposal`; 30 keys since 0.13.0, always all of them, in this
+**Proposal** (JSON; `envset.Proposal` / web `EnvProposal`; 29 keys, always all of them, in this
 order): every field of a Binding (`path, title, org, service, set, revision, service_revision,
 policy_revision, admission_generation, enrollment, host, class, names, default_seconds,
 soft_cap_seconds, offers_indefinite`; for a new set `set` is the proposed ID, `revision` 0,
@@ -1397,9 +1397,8 @@ the proposed ID and `service_revision` 0), then `id` (a request ID like a releas
 `address` (peer IP), `new_service`, `new_set` (booleans), `status` (`pending`, `committed`,
 `discarded`, `cancelled`, `expired`, `superseded`), `created_at`, `expires_at` (ms; ten minutes
 after creation), `result_revision` (the revision written, when `committed`; else 0),
-`outside_defaults` (0.13.0: the names it adds that are outside the default names, sorted,
-`[]` when none; committing allows them for the set, "Env names"). A Draft (`POST
-/v2/env/upload`, the env state's `drafts`) ends with the same `outside_defaults` key.
+and, after a commit that dropped or renamed names (0.13.0, "Env names"), `dropped` and
+`renamed` (absent otherwise, so the record the owner signs is the one 0.11 defined).
 
 `superseded`: the host's enrolment was revoked, the set's revision, the host's admission or the organisation's policy changed
 (the triggers that delete drafts; committing one proposal supersedes the set's others), the
@@ -1429,12 +1428,12 @@ carried it, and publishes the next revision exactly as a committed draft; the CL
 
 **The card** says, in the owner's words: which host (and address) wants to store values in
 which path; whether it creates the service and/or set; the operation, with `import` stated as
-replacing the whole set; the key changes by name (added, replaced, removed); the names outside
-aqmas's default names, if any ("Outside the defaults"), and that committing allows them for the
-set; that the values were chosen by that host and become what every later request for the set
-receives; the commitment and Ref to compare with the CLI; the reason, marked unverified; when
-it expires. A page that finds `outside_defaults` missing, unsorted, or naming a key the edit
-does not add draws no tap.
+replacing the whole set; the key changes by name (added, replaced, removed); the names it
+sends that aqmas's blocklist blocks, each with the reason; for each name it sends, a box to drop it and a field
+to store it under another name, with the outcome; that the values were chosen by that host and
+may name programs, files or URLs, and become what every later request for the set receives;
+the commitment and Ref to compare with the CLI; the reason, marked unverified; when it
+expires. A commit is offered only while every blocked name is dropped or renamed.
 
 **CLI.**
 
@@ -1464,24 +1463,24 @@ does not add draws no tap.
   refused name whose value is quoted (`NAME='...'`, `export NAME="..."`) does not stop the
   check: the value is read with the import's own quoting rules, dropped, and the check goes on
   after it (0.13.0). After a quoted value that is never closed, a bad escape inside one, a
-  quote inside a bare value, or a quote after a closing quote (each may open a value that runs
-  on), nothing further is checked or named and the report says so. A name aqmas never stores is
-  a problem ("Env names"); names outside the default names are not: stderr lists them as
-  needing the owner's approval (with PATH, those the set already holds as already allowed for
-  it), and the summary counts names allowed by default, already allowed for the set and needing
-  approval. With PATH it also prints what an import would do, one `add NAME`,
+  quote before the `=` or inside a bare value, or a quote after a closing quote (each may open
+  a value that runs on), nothing further is checked or named and the report says so. Only the
+  file's syntax is a problem: a blocked name ("Env names") would import, so stderr lists the
+  blocked names with the reason for each (the owner must drop or rename them on the card), and
+  the summary counts keys and blocked names. With PATH it also prints what an import would do, one `add NAME`,
   `replace NAME` or `remove NAME` per line (from the set's metadata; for a path that does not
   exist, every key is an `add` and stderr says that `--create` would propose it). Exit 0 when
   the file would import, 1 when not. FILE must be a regular file owned by the user, not writable
   by others (as for an import).
-* `aqmas set import|put` print the names outside the defaults that the proposal (or upload)
-  asks the owner to allow, and check that the broker's record lists exactly those. A 400 from a
-  bastion before 0.13.0 for an edit with names it does not know adds a note naming them.
+* `aqmas set import|put` say which names they send are blocked (with the reason) before
+  sending, and after a commit what the owner dropped and renamed. A 400 from a bastion before
+  0.13.0 for an edit with names it does not know adds a note naming them.
 * `aqmas set`, `aqmas set OP` with `--help`, `-h` or `help` print the set usage and exit 0; a
   usage error names what is missing ("set import needs --from FILE").
 * MCP tool `aqmas_store_env` `{path, file, why, create?, title?, approval_timeout_seconds?}`:
   an import proposal of FILE (an absolute path); blocks like the other owner tools and returns
-  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, outside_defaults, notes}`;
+  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, dropped, renamed, notes}`
+  (`changes` as committed, after the owner's drops and renames; `renamed` is `[{from, to}]`);
   never a value. A discarded, expired or superseded proposal is a tool error with the CLI's
   exit code.
 
@@ -1643,11 +1642,12 @@ set_title, kind, revision`.
 
 | `action`, `id` | Choice fields | Signed metadata | Result |
 |---|---|---|---|
-| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision`, and `outside_defaults` (sorted names the save adds that are outside the default names; only when there are some, "Env names") | `{ok}`; a new immutable revision |
+| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision`; 400 when an entry has a blocked name ("Env names") | `{ok}`; a new immutable revision |
+| `rename`, set ID | `rename` (`[from, to]` pairs sorted by `from`) | target fields, `rename`, `names` (afterwards), `result_revision` | `{ok}`; a new revision, the sealed values relabelled |
 | `reveal`, set ID | `names` (sorted, unique, non-empty), `recipient` | target fields, `names, recipient` | `{enc, ciphertext}` |
 | `policy`, org ID | `allow_reveal` | `org_id, org_slug, org_title, old_allow_reveal, allow_reveal` | `{ok}` |
 | `signer-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme, source` (`generate` or `import`); for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `signer`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, result_revision` (0: a signer set stays at revision 0, its key is immutable) | `{set_id, path, scheme, public_key, public_hex, public_pem, fingerprint}` |
-| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1), and `outside_defaults` `[env_name]` when that name is outside the default names | `{set_id, path, env_name}`; the set, its marker and revision 1 |
+| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID | `standing_cap_seconds` (0 to 86400, whole minutes) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end |
 | `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures` | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]` | `{ok}` |
@@ -1770,49 +1770,72 @@ stores refuses the file.
 
 ## Env names (0.13.0)
 
-Every environment name is in one of three classes (`envset.ClassifyName`; the page's
-`nameClass`; vectors `test/vectors/envnames.json`; decisions `261130-235314-01` to `-08`).
-Syntax first: capital letters, digits and underscores, at most 64, starting with a letter.
+A name is capital letters, digits and underscores, at most 64, starting with a letter
+(`^[A-Z][A-Z0-9_]{0,63}$`; lower case is never a name, which also keeps out `http_proxy` and
+`npm_config_*`). A well-formed name is **allowed** unless the **blocklist** blocks it
+(`envset.BlockReason`, `internal/envset/names.go`; the page's copy is `web/src/envnames.ts`,
+checked against `test/vectors/envnames.json`; decisions `261201-004306-01` to `-07`). Every
+change to a set is still the owner's passkey tap on a card that lists every name.
 
-* **Allowed by default**: every name aqmas 0.12 accepted (`APP_*`, or ending in `_TOKEN`,
-  `_KEY`, `_PASSWORD`, `_SECRET`, `_URL`, `_DSN`, `_USER`, `_USERNAME`, `_ID`, outside the
-  0.12 prefix list); names ending in `_SALT`, `_PASS`, `_PASSPHRASE`, `_CREDENTIAL`,
-  `_CREDENTIALS`; a credential word with one qualifier after it (`_TOKEN_X`, `_KEY_X`,
-  `_SECRET_X`, `_PASSWORD_X`, `_PASS_X`, `_PASSPHRASE_X`, `_CREDENTIAL(S)_X`, where `X` has no
-  underscore: `CLOUDINARY_API_KEY_TEST`); Bundler gem-source credentials (`BUNDLE_` and a host
-  in Bundler's spelling, `.` as `__` and `-` as `___`, at least two labels, the last 2 to 24
-  letters, the first not `MIRROR`, `LOCAL` or `BUILD`: `BUNDLE_GEMS__EXAMPLE__COM`);
-  `CARGO_REGISTRY_TOKEN`, `CARGO_REGISTRIES_<NAME>_TOKEN`, `POETRY_PYPI_TOKEN_<NAME>`. A
-  name in the never list is not a default name, apart from the 0.12 names, Bundler host
-  credentials and the Cargo and Poetry tokens, which are checked first.
-* **Never**: names a loader, shell, interpreter, toolchain, package manager or other program
-  reads as its configuration, TLS trust and proxies, aqmas's own (`internal/envset/names.go`
-  lists them: exact names such as `PATH`, `HOME`, `IFS`, `ENV`, `CC`, `KUBECONFIG`; prefixes
-  such as `LD_`, `BASH`, `GIT_`, `SSH_`, `NODE_` (not `NODE_ENV`), `PYTHON`, `RUBY`, `PERL`,
-  `JAVA_`, `NPM_CONFIG_`, `PIP_`, `BUNDLE_`, `CARGO_`, `AQMAS_`; suffixes `_OPTIONS`, `_OPTS`,
-  `_COMMAND`, `_EDITOR`, `_PAGER`, `_ASKPASS`, `_WRAPPER`, `_SHELL`, `_PROXY`, `_PRELOAD`,
-  `CFLAGS`, `LDFLAGS`; and a tool's word followed by capitals without an underscore: `GO…`,
-  `HIST…`, `TERM…`, `VIM…`, `RUST…`, `LESS…`, `EMACS…`, `PS1`, `PROMPT`). Refused in every
-  write, whatever the owner approves, and by the CLI before it delivers.
-* **Approvable**: every other name (`RAILS_ENV`, `PORT`, `NODE_ENV`, `SEKRETS`). Stored by an
-  edit whose signed record lists it in `outside_defaults`; from then on it is one of the set's
-  names, which is what "allowed for the set" means: an edit that replaces its value lists
-  nothing, an edit that adds another such name lists that one, and removing the name ends it.
+**The blocklist** comes before everything (no exception outside its own rules). It blocks:
+exact names (`PATH`, `HOME`, `USER`, `LOGNAME`, `IFS`, `ENV`, `SHELL`, `CC`, `MAKE`,
+`KUBECONFIG`, `NETRC`, `GOOGLE_APPLICATION_CREDENTIALS`, `SSL_CERT_FILE`, `DOCKER_HOST`, ...);
+namespaces (`LD_`, `DYLD_`, `BASH`, `ZSH`, `GIT_`, `SSH_`, `SUDO_`, `PYTHON`, `PERL`, `RUBY`,
+`NODE_` except `NODE_ENV`, `JAVA_`, `DOTNET_`, `NPM_CONFIG_`, `PIP_`, `UV_`, `POETRY_` except
+`POETRY_PYPI_TOKEN_*`, `BUNDLE_` except gem-source credentials, `CARGO_` except registry tokens,
+`GEM_` except `GEM_HOST_API_KEY`, `HEX_` except `HEX_API_KEY`, `COMPOSER` except
+`COMPOSER_AUTH`, `R_`, `WINE`, `VK_`, `ANSIBLE_`, `AQMAS_`, ...); a tool's word followed by
+capitals or digits without an underscore (`GO…`, `HIST…`, `TERM…`, `VIM…`, `RUST…`, `LESS…`,
+`MAIL…`, `NPM…`, `PS1`, `PROMPT`); and shapes: suffixes `_OPTIONS`, `_OPTS`, `_ARGS`,
+`*CFLAGS`, `*LDFLAGS`, `_PRELOAD`, `_ASKPASS`, `_EDITOR`, `_PAGER`, `_BROWSER`, `_WRAPPER`,
+`_COMMAND`, `_SHELL`, `_RSH`, `_CMD`, `_PROG`, `_HELPER`, `_BIN`, `_HOOK(S)`, `_LIB(S)`,
+`_LIBRARIES`, `_MODULES`, `_LAYERS`, `_PLUGINS`, `_PATH(S)`, `_DIR(S)`, `_HOME`, `_FILE(S)`,
+`_SOCK(ET)`, `CONFIG`, `_CONF`, `RC`, `RCPATH`, `_CA_BUNDLE`, `_CA_CERT(S)`, `_PROXY`, and
+anywhere `_EXECUTABLE`, `_ROOTS`, `_ENVIRON`, `_PROFILE`, `_PLUGIN_PATH`, `_BASE_URL`,
+`_API_BASE`, `_ENDPOINT`, `MIRROR`, `_INDEX_URL`, `_EXTRA_INDEX`, `_REPOSITORIES_`. A Bundler
+gem-source credential is `BUNDLE_` and a host in Bundler's spelling (`.` as `__`, `-` as
+`___`), at least two labels, the last 2 to 24 letters, the first not `MIRROR`, `LOCAL`,
+`BUILD`, `GEM`, `PATH` or `GITHUB` (`BUNDLE_GEMS__EXAMPLE__COM`).
 
-`outside_defaults` is the sorted list of names an edit adds (an `import`, `put` or form save;
-never an `unset`) that are approvable and not among the set's names at the base revision
-(`Edit.OutsideDefaults`). It is the last key of a **Proposal** and of a **Draft** (always
-present, `[]` when empty), and an optional key of the Vault `commit` and `secret-create`
-metadata (present only when not empty). The broker computes it when the edit arrives and again
-before the owner's tap and at commit; a record whose list differs is refused with 409 (propose
-again). A record stored by an earlier version has none and is read as `[]`.
+**A blocked name in an edit** (a proposal, an owner-device draft) does not fail the request:
+the edit is stored sealed as sent, and the card marks the name blocked with the reason. The
+commit can be signed only when every blocked name is dropped or renamed (below). The owner's
+own Vault form and secret form never send one: the page refuses to save until it is renamed
+or removed, and the broker answers 400 if one arrives.
+
+**The owner's review on commit.** `proposal-commit` and draft `commit` take `drop` (sorted
+names the edit sent that are not stored) and `rename` (`[from, to]` pairs sorted by `from`:
+the value sent as `from` is stored as `to`) in the challenge body, and the signed env
+canonical always carries them (empty or not) with the outcome, as flat keys:
+`drop`, `rename`, `result_changes` (the key changes by final name, `NAME:add|replace|remove`),
+`result_names` (the set's names afterwards) and `result_withheld` (blocked names the set
+keeps because the edit did not touch them; see below). Rules (`envset.Resolve`): drops and
+renames name keys the edit sent; a new name is well-formed, not blocked, not the old one, and
+not the final name of another kept key; a rename onto a name the set holds replaces that value
+(`result_changes` says `replace`); every kept key's final name is deliverable; something must
+be left; an unset takes no review. The page computes the outcome itself and offers a tap only
+when the broker's canonical is identical; the broker recomputes it at challenge and finish and
+applies exactly that. Values stay sealed: a renamed record keeps its ciphertext, bound to the
+name it was sealed under (record field `s`), and is delivered under its new name. A committed
+proposal tells its host what happened: `dropped` and `renamed` (`[{from, to}]`) on the
+Proposal, present only after a commit that changed something; `aqmas set import|put` print
+them and `aqmas_store_env` returns them with the changes as committed.
+
+**Stored names that are blocked now** (stored before a rule covered them) are **withheld**:
+`POST /v2/grants/{id}/collect` returns the other entries and `withheld` (the names left out),
+however the release was approved (a tap or a "don't ask again" rule), and audits
+`withheld=...`. A request for a set whose every name is blocked is answered 409. The Vault
+lists such a set as "N names need rename or drop"; the vault action `rename` (metadata: target
+fields, `rename` `[from, to]` pairs sorted by `from`, `names` afterwards, `result_revision`;
+audited `vault_rename`) renames stored keys without opening the bucket, and a form save with
+`remove` drops them. The CLI withholds every name its own blocklist blocks, even if a broker
+sends it, and reports what was withheld.
 
 **Delivery and older CLIs.** `POST /v2/env/requests` takes `name_rules` (integer; this version
-sends 2). When it is below 2 and the set holds a name 0.12 refused, the request is answered 409
-`upgrade_required` before anything waits for the owner: such a CLI would collect the values and
-then refuse them. The CLI delivers only deliverable names (default or approvable), as before
-only names of the reviewed revision. `aqmas run --env NAME` accepts a name allowed by default or
-the secret's own name.
+sends 2). When it is below 2 and the set holds a name 0.12 refused or a blocked name, the
+request is answered 409 `upgrade_required` before anything waits for the owner: such a CLI
+would collect the values and then refuse them, or not expect a name withheld. `aqmas run
+--env NAME` takes any name that is not blocked.
 
 ## Signing (agent API, client certificate required)
 

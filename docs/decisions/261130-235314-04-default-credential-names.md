@@ -1,3 +1,4 @@
+Superseded by 261201-004306-01-env-names-blocklist-only.md (every name not blocked is allowed; credential shapes decide nothing)
 # More credential shapes are allowed by default
 
 - Date: 2026-11-30

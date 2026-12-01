@@ -5,6 +5,13 @@
 import type { Catalogue } from "./catalogue";
 import type { BucketInfo, SealView } from "./sealPanel";
 import type { VaultSet, VaultState } from "./vault";
+import { blockedNames } from "./envnames";
+
+/** A set holding names that are blocked now: they are withheld until renamed or dropped. */
+function needsRename(kind: string, names: string[]): string {
+  const n = kind === "env-set" || kind === "secret" ? blockedNames(names).length : 0;
+  return n ? ` · ${n === 1 ? "1 name needs" : `${n} names need`} rename or drop` : "";
+}
 
 export type ItemType = "env-set" | "secret" | "signer" | "ssh-key" | "github" | "cloudflare" | "ssh-ca" | "internal-ca" | "access";
 
@@ -89,7 +96,7 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
       orgTitle: s.org_title,
       serviceId: s.service_id,
       serviceTitle: s.service_title,
-      sub: s.kind === "github" ? `acts as ${s.login ?? "?"}${s.workflow?.digest ? " · workflow token" : ""}` : s.kind === "ssh-key" ? `${vault?.ssh_key_types?.find((x) => x.id === s.scheme)?.title ?? s.scheme ?? ""} · ${plural(s.signatures, "login")}${s.handout ? " · may be handed out" : ""}` : s.kind === "signer" ? `${scheme} · ${plural(s.signatures, "signature")}` : s.kind === "secret" ? `$${s.names[0] ?? "?"} · revision ${s.revision}` : s.names.length ? `${plural(s.names.length, "key")} · revision ${s.revision}` : "empty",
+      sub: s.kind === "github" ? `acts as ${s.login ?? "?"}${s.workflow?.digest ? " · workflow token" : ""}` : s.kind === "ssh-key" ? `${vault?.ssh_key_types?.find((x) => x.id === s.scheme)?.title ?? s.scheme ?? ""} · ${plural(s.signatures, "login")}${s.handout ? " · may be handed out" : ""}` : s.kind === "signer" ? `${scheme} · ${plural(s.signatures, "signature")}` : (s.kind === "secret" ? `$${s.names[0] ?? "?"} · revision ${s.revision}` : s.names.length ? `${plural(s.names.length, "key")} · revision ${s.revision}` : "empty") + needsRename(s.kind, s.names),
       names: s.kind === "signer" || s.kind === "ssh-key" || s.kind === "github" ? [] : s.names,
       set: s,
       bucket: takeBucket(path),

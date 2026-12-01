@@ -1,3 +1,4 @@
+Superseded by 261201-004306-05-env-names-mixed-versions.md
 # Env names across versions: an older CLI is refused a set it could not deliver
 
 - Date: 2026-11-30

@@ -1,3 +1,4 @@
+Superseded by 261201-004306-01-env-names-blocklist-only.md (plain configuration is allowed like any name that is not blocked)
 # Plain configuration (RAILS_ENV, PORT) is approvable, with no default list
 
 - Date: 2026-11-30

@@ -1,3 +1,4 @@
+Superseded by 261201-004306-01-env-names-blocklist-only.md (the owner chose two classes: allowed, and a blocklist; the owner reviews, drops and renames names on the card)
 # Env names: allowed by default, approvable per set, never
 
 - Date: 2026-11-30

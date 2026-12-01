@@ -272,9 +272,6 @@ func (v *vaultEnv) commitChallenge(edit envset.Edit, oldNames []string) (vaultRe
 	if st == 200 {
 		changes, _ := edit.Changes(oldNames)
 		meta := with(v.target, "revision", rev, "attempt_id", attempt, "operation", edit.Op, "changes", changes, "commitment", commit, "result_revision", rev+1, "recipient", v.recipient)
-		if outside := edit.OutsideDefaults(oldNames); len(outside) > 0 {
-			meta["outside_defaults"] = outside
-		}
 		v.expect(r, "commit", v.set, meta)
 	}
 	return r, st

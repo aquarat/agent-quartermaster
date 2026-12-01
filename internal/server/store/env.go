@@ -124,11 +124,6 @@ func scanEnvProposal(row interface{ Scan(...any) error }) (x StagedProposal, err
 	x.P, x.ServiceTitle, x.SetTitle = m.P, m.ServiceTitle, m.SetTitle
 	// The columns are what the triggers and decisions change.
 	x.P.Status, x.P.Result = status, result
-	// A proposal made before 0.13.0 has no outside_defaults: it could only hold
-	// default names, so the list is empty.
-	if x.P.OutsideDefaults == nil {
-		x.P.OutsideDefaults = []string{}
-	}
 	return x, nil
 }
 
@@ -153,6 +148,23 @@ func (q *Q) PendingEnvProposals(ctx context.Context, now time.Time) ([]envset.Pr
 // sealed records and bucket material in the same statement.
 func (q *Q) EndEnvProposal(ctx context.Context, id, status string, result int) error {
 	return one(q.q.ExecContext(ctx, `UPDATE env_proposals SET status=?,result_revision=?,payload=NULL,bucket=NULL WHERE id=? AND status='pending'`, status, result, id))
+}
+
+// SetProposalReview records, on a committed proposal, what the owner dropped and renamed
+// (nothing when the review changed nothing).
+func (q *Q) SetProposalReview(ctx context.Context, id string, rv envset.Review) error {
+	if len(rv.Drop)+len(rv.Rename) == 0 {
+		return nil
+	}
+	drop, err := json.Marshal(rv.Drop)
+	if err != nil {
+		return err
+	}
+	ren, err := json.Marshal(rv.Rename)
+	if err != nil {
+		return err
+	}
+	return one(q.q.ExecContext(ctx, `UPDATE env_proposals SET metadata=json_set(metadata,'$.proposal.dropped',json(?),'$.proposal.renamed',json(?)) WHERE id=?`, string(drop), string(ren), id))
 }
 
 // EnvProposalsPending counts a host's proposals that wait for the owner.
@@ -411,16 +423,7 @@ func (q *Q) envDraft(ctx context.Context, filter string, args ...any) (x StagedE
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &x.D)
 	}
-	draftDefaults(&x.D)
 	return x, notFound(err)
-}
-
-// draftDefaults: a draft staged before 0.13.0 (or a ticket not used yet) has no
-// outside_defaults; it could only hold default names, so the list is empty.
-func draftDefaults(d *envset.Draft) {
-	if d.OutsideDefaults == nil {
-		d.OutsideDefaults = []string{}
-	}
 }
 func (q *Q) EnvTicket(ctx context.Context, host int64, hash string, now time.Time) (StagedEnv, error) {
 	return q.envDraft(ctx, `ticket_hash=? AND host=? AND expires>? AND payload IS NULL`, hash, host, ms(now))
@@ -449,7 +452,6 @@ func (q *Q) Drafts(ctx context.Context, sess string, now time.Time) ([]envset.Dr
 		if err := json.Unmarshal([]byte(m), &d); err != nil {
 			return err
 		}
-		draftDefaults(&d)
 		out = append(out, d)
 		return nil
 	}, sess, ms(now))

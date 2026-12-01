@@ -1,131 +1,104 @@
 package envset
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 )
 
-// Environment names (docs/API.md "Env names"; decisions 261130-233028-01 to -04).
-// Every name is in exactly one class:
+// Environment names (docs/API.md "Env names"; decisions 261201-*). A name is
+// well-formed when it matches ^[A-Z][A-Z0-9_]{0,63}$ (upper case only, which also keeps
+// out lower-case variables such as http_proxy and npm_config_*). A well-formed name is
+// allowed unless the blocklist below blocks it. Nothing else is decided by the name:
+// every change to a set is the owner's passkey tap on a card that lists every name,
+// and at that review the owner may drop any name or store it under another one
+// (Review). A blocked name may arrive in an edit, but it is never stored under that
+// name, and a stored one that a later blocklist covers is never delivered (it is
+// withheld until the owner renames or drops it).
 //
-//   - NameDefault: stored and delivered with no more than the usual tap: names shaped
-//     like a credential, and every name aqmas 0.12 accepted (so no stored set breaks).
-//   - NameApprovable: any other well-formed name that is not in the never list. It is
-//     stored only by an edit whose approval card lists it as outside the default names
-//     (Proposal.OutsideDefaults, Draft.OutsideDefaults, the Vault form's
-//     outside_defaults); once committed it is one of the set's names, so the set's
-//     revisions are its allow-list and adding another name always takes a new tap.
-//   - NameNever: names that change how a program runs (the dynamic loader, shells,
-//     interpreters, toolchains, package managers, editors and pagers, TLS trust and
-//     proxies, aqmas itself). These are refused outright, never approvable: aqmas run
-//     puts the values into a command's environment, where such a name executes code.
-type NameClass int
+// The blocklist covers names that change how a program runs or where it reads code,
+// configuration, credentials or trust from: the dynamic loader, shells, interpreters,
+// toolchains, package managers and their sources, programs other programs start,
+// option and flag variables, file and directory locations, TLS trust, proxies and API
+// endpoints, and aqmas itself. Its rules are checked before anything else; the few
+// exceptions are written into the rule they relax (BundlerHost, Cargo and Poetry
+// tokens, NODE_ENV).
+
+// ValidName reports whether s is a well-formed environment name.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+// Deliverable reports whether aqmas stores and delivers a value under s: well-formed and
+// not blocked.
+func Deliverable(s string) bool { return ValidName(s) && BlockReason(s) == "" }
+
+// BlockReason says why a well-formed name is blocked ("" when it is not).
+func BlockReason(s string) string {
+	if neverExact[s] != "" {
+		return neverExact[s]
+	}
+	if neverWords.MatchString(s) {
+		return "a tool reads it as one of its own settings"
+	}
+	for _, r := range neverPrefixes {
+		if strings.HasPrefix(s, r.p) && (r.except == nil || !r.except(s)) {
+			return r.why
+		}
+	}
+	for _, r := range neverSuffixes {
+		if strings.HasSuffix(s, r.p) {
+			return r.why
+		}
+	}
+	for _, r := range neverParts {
+		if strings.Contains(s, r.p) {
+			return r.why
+		}
+	}
+	return ""
+}
+
+type rule struct {
+	p, why string
+	except func(string) bool
+}
 
 const (
-	NameNever NameClass = iota
-	NameApprovable
-	NameDefault
+	whyLoader   = "the dynamic loader or C library reads it"
+	whyShell    = "a shell reads it"
+	whyRuntime  = "an interpreter or runtime reads it as its configuration"
+	whyBuild    = "a compiler, build tool or toolchain reads it"
+	whyPackages = "a package manager reads it (it can change where code is installed from)"
+	whyProgram  = "it names a program that another program starts"
+	whyOptions  = "it carries options or flags a program applies"
+	whyPath     = "it names a file or directory: a host-chosen location, not a credential"
+	whyLibrary  = "it names libraries, modules or plugins a program loads"
+	whyTLS      = "it changes which certificates a program trusts"
+	whyEndpoint = "it changes which server a program talks to"
+	whyTool     = "a tool reads it as its configuration"
+	whyDesktop  = "the desktop session or a graphics or sound stack reads it"
+	whyIdentity = "programs read it as the user's identity or environment"
+	whyAqmas    = "aqmas reads it"
 )
 
-func (c NameClass) String() string {
-	switch c {
-	case NameDefault:
-		return "allowed by default"
-	case NameApprovable:
-		return "needs the owner's approval"
-	}
-	return "never allowed"
+// isOneOf is an exception for exactly these names.
+func isOneOf(names ...string) func(string) bool {
+	return func(s string) bool { return slices.Contains(names, s) }
 }
 
-// ClassifyName says which class a name is in.
-func ClassifyName(s string) NameClass {
-	switch {
-	case !nameRE.MatchString(s):
-		return NameNever
-	case LegacyName(s), bundlerHost(s), toolCredential(s):
-		return NameDefault
-	case neverName(s):
-		return NameNever
-	case credentialName(s):
-		return NameDefault
-	}
-	return NameApprovable
-}
-
-// Deliverable reports whether aqmas may store and deliver the name at all (default or
-// approvable). It is what Validate checks: a set's names were approved when its revision
-// was committed.
-func Deliverable(s string) bool { return ClassifyName(s) != NameNever }
-
-// DefaultName reports whether the name is allowed without the owner allowing it for a set.
-func DefaultName(s string) bool { return ClassifyName(s) == NameDefault }
-
-// legacyPrefixes and legacySuffixes are aqmas 0.12's SafeName, kept as LegacyName.
-var legacyPrefixes = []string{"AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"}
-var legacySuffixes = []string{"_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"}
-
-// LegacyName is the rule of aqmas 0.12 and earlier: APP_* or a credential suffix, minus a
-// prefix list. Every such name is still allowed by default. The broker uses it to keep an
-// older CLI, which refuses every other name after collecting the values, from asking for a
-// set it could not deliver.
-func LegacyName(s string) bool {
-	if !nameRE.MatchString(s) {
-		return false
-	}
-	for _, p := range legacyPrefixes {
-		if strings.HasPrefix(s, p) {
-			return false
-		}
-	}
-	if strings.HasPrefix(s, "APP_") {
-		return true
-	}
-	for _, x := range legacySuffixes {
-		if strings.HasSuffix(s, x) {
-			return true
-		}
-	}
-	return false
-}
-
-// credentialSuffixes: a name ending in one of these is allowed by default.
-var credentialSuffixes = []string{"_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID", "_SALT", "_PASS", "_PASSPHRASE", "_CREDENTIAL", "_CREDENTIALS"}
-
-// credentialQualified: a credential word followed by one qualifier, as in
-// CLOUDINARY_API_KEY_TEST or ACME_CLIENT_SECRET_12345 (an account or portal ID).
-var credentialQualified = regexp.MustCompile(`_(TOKEN|KEY|SECRET|PASSWORD|PASS|PASSPHRASE|CREDENTIALS?)_[A-Z0-9]+$`)
-
-func credentialName(s string) bool {
-	if strings.HasPrefix(s, "APP_") || credentialQualified.MatchString(s) {
-		return true
-	}
-	for _, x := range credentialSuffixes {
-		if strings.HasSuffix(s, x) {
-			return true
-		}
-	}
-	return false
-}
-
-// toolCredential: credentials a tool reads from its own namespace, which is otherwise in
-// the never list: a Cargo registry token, a Poetry PyPI token.
-var toolCredentialRE = regexp.MustCompile(`^(CARGO_REGISTRY_TOKEN|CARGO_REGISTRIES_[A-Z0-9_]+_TOKEN|POETRY_PYPI_TOKEN_[A-Z0-9_]+)$`)
-
-func toolCredential(s string) bool { return toolCredentialRE.MatchString(s) }
-
-// bundlerHost reports a Bundler gem-source credential: BUNDLE_ and a host name in
-// Bundler's spelling ("." as "__", "-" as "___"), such as BUNDLE_GEMS__EXAMPLE__COM. Every
-// other BUNDLE_ name is Bundler configuration and never allowed, notably the dotted
-// settings that look the same: mirror.* (where gems are fetched from), local.* (a local
-// checkout used instead of a gem) and build.* (options passed to a gem's native build).
-func bundlerHost(s string) bool {
+// BundlerHost reports a Bundler gem-source credential: BUNDLE_ and a host name in Bundler's
+// spelling ("." as "__", "-" as "___"), at least two labels, the last 2 to 24 letters, such
+// as BUNDLE_GEMS__EXAMPLE__COM. Bundler's dotted settings look the same and are excluded:
+// mirror.* (where gems come from), local.* (a checkout used instead of a gem), build.*
+// (native build options), gem.*, path.* and github.* (bundle gem and source settings).
+func BundlerHost(s string) bool {
 	host, ok := strings.CutPrefix(s, "BUNDLE_")
 	if !ok {
 		return false
 	}
 	labels := strings.Split(strings.ReplaceAll(host, "___", "-"), "__")
-	if len(labels) < 2 || slices.Contains([]string{"MIRROR", "LOCAL", "BUILD"}, labels[0]) {
+	if len(labels) < 2 || slices.Contains([]string{"MIRROR", "LOCAL", "BUILD", "GEM", "PATH", "GITHUB"}, labels[0]) {
 		return false
 	}
 	for _, l := range labels {
@@ -137,70 +110,107 @@ func bundlerHost(s string) bool {
 }
 
 var (
-	hostLabel = regexp.MustCompile(`^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$`)
-	tld       = regexp.MustCompile(`^[A-Z]{2,24}$`)
+	hostLabel        = regexp.MustCompile(`^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$`)
+	tld              = regexp.MustCompile(`^[A-Z]{2,24}$`)
+	cargoToken       = regexp.MustCompile(`^CARGO_(REGISTRY_TOKEN|REGISTRIES_[A-Z0-9_]+_TOKEN)$`)
+	poetryToken      = regexp.MustCompile(`^POETRY_PYPI_TOKEN_[A-Z0-9_]+$`)
+	isNodeEnv        = isOneOf("NODE_ENV")
+	neverWordsSource = `^(GO[A-Z0-9]*|R?PS[0-9]|R?PROMPT[0-9]*|HIST[A-Z]*|TERM[A-Z]*|[GN]?VIM[A-Z]*|RUST[A-Z]*|LESS[A-Z]*|EMACS[A-Z]*|MAIL[A-Z]*|NPM[A-Z]*|PYTHON[A-Z0-9]*|PERL[A-Z0-9]*|RUBY[A-Z]*|NODE[A-Z]*|JAVA[A-Z]*)$`
 )
 
-// neverPrefixes are whole namespaces a loader, shell, interpreter, toolchain, package
-// manager or system tool reads as its own configuration.
-var neverPrefixes = []string{
-	"AQMAS_",                                      // aqmas itself
-	"LD_", "DYLD_", "GCONV_", "GLIBC_", "MALLOC_", // the dynamic loader and C library
-	"BASH", "ZSH", "KSH_", "PROMPT_", "ENV_", // shells (BASH_ENV, BASH_FUNC_*, ZSH_*)
-	"GIT_", "SSH_", "SUDO_", "SYSTEMD_", "DBUS_", "KRB5", "GH_", // tools that run other programs
-	"XDG_", "LC_", "SSLKEYLOG", "OPENSSL_", "AWS_CONFIG", "AWS_SHARED",
-	"PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "DENO_", "JAVA_", "JDK_", "DOTNET_", "CORECLR_", "COMPLUS_", "MONO_",
-	"ERL_", "ELIXIR_", "MIX_", "LUA_", "R_", "PHP_", "JULIA_", "GHC_", "NIX_", "CGO_", "RUSTC_", "RUSTUP_", "RUST_",
-	"NPM_CONFIG_", "YARN_", "PNPM_", "COREPACK_", "PIP_", "PIPENV_", "UV_", "POETRY_", "CONDA_", "BUNDLE_", "CARGO_",
-	"MAVEN_", "GRADLE_", "SBT_", "PYENV_", "RBENV_", "NVM_", "VOLTA_", "ASDF_", "MISE_", "HOMEBREW_",
-	"PKG_CONFIG", "CCACHE_", "DISTCC_", "QT_", "GTK_", "GIO_", "GST_", "TERM_", "NVIM_", "PSQL_",
-	"TF_CLI_", "ANSIBLE_", "CLOUDSDK_", "KUBECTL_", "HELM_",
+// neverWords: a tool's own word followed by capitals and digits with no underscore, the way
+// those tools name their settings (GOPATH, GOFLAGS, GO111MODULE, HISTFILE, TERMINFO,
+// VIMINIT, RUSTFLAGS, LESSOPEN, PS1, PROMPT, MAILPATH, NPMRC, PERL5LIB, RUBYOPT). A vendor's
+// credential such as GOOGLE_API_KEY has an underscore after the vendor's word.
+var neverWords = regexp.MustCompile(neverWordsSource)
+
+// neverPrefixes: whole namespaces a program reads as its own configuration.
+var neverPrefixes = []rule{
+	{p: "AQMAS_", why: whyAqmas},
+	{p: "LD_", why: whyLoader}, {p: "DYLD_", why: whyLoader}, {p: "GCONV_", why: whyLoader}, {p: "GLIBC_", why: whyLoader}, {p: "MALLOC_", why: whyLoader}, {p: "RESOLV_", why: whyLoader},
+	{p: "BASH", why: whyShell}, {p: "ZSH", why: whyShell}, {p: "KSH_", why: whyShell}, {p: "FISH_", why: whyShell}, {p: "PROMPT_", why: whyShell}, {p: "ENV_", why: whyShell},
+	{p: "GIT_", why: whyTool}, {p: "SSH_", why: whyTool}, {p: "SUDO_", why: whyTool}, {p: "SYSTEMD_", why: whyTool}, {p: "DBUS_", why: whyTool}, {p: "KRB5", why: whyTool},
+	{p: "XDG_", why: whyDesktop}, {p: "LC_", why: whyIdentity}, {p: "SSLKEYLOG", why: whyTLS}, {p: "OPENSSL_", why: whyTLS}, {p: "AWS_CONFIG", why: whyTool}, {p: "AWS_SHARED", why: whyTool},
+	{p: "PYTHON", why: whyRuntime}, {p: "PERL", why: whyRuntime}, {p: "RUBY", why: whyRuntime}, {p: "NODE_", why: whyRuntime, except: isNodeEnv}, {p: "BUN_", why: whyRuntime}, {p: "DENO_", why: whyRuntime},
+	{p: "JAVA_", why: whyRuntime}, {p: "JDK_", why: whyRuntime}, {p: "DOTNET_", why: whyRuntime}, {p: "CORECLR_", why: whyRuntime}, {p: "COMPLUS_", why: whyRuntime}, {p: "MONO_", why: whyRuntime},
+	{p: "ERL_", why: whyRuntime}, {p: "ELIXIR_", why: whyRuntime}, {p: "MIX_", why: whyBuild}, {p: "HEX_", why: whyPackages, except: isOneOf("HEX_API_KEY")}, {p: "LUA_", why: whyRuntime}, {p: "R_", why: whyRuntime}, {p: "PHP_", why: whyRuntime},
+	{p: "JULIA_", why: whyRuntime}, {p: "GHC_", why: whyBuild}, {p: "NIX_", why: whyPackages}, {p: "CGO_", why: whyBuild}, {p: "RUSTC_", why: whyBuild}, {p: "RUSTUP_", why: whyBuild}, {p: "RUST_", why: whyBuild},
+	{p: "NPM_CONFIG_", why: whyPackages}, {p: "YARN_", why: whyPackages}, {p: "PNPM_", why: whyPackages}, {p: "COREPACK_", why: whyPackages}, {p: "PIP_", why: whyPackages}, {p: "PIPENV_", why: whyPackages},
+	{p: "UV_", why: whyPackages}, {p: "POETRY_", why: whyPackages, except: poetryToken.MatchString}, {p: "CONDA", why: whyPackages}, {p: "BUNDLE_", why: whyPackages, except: BundlerHost},
+	{p: "CARGO_", why: whyPackages, except: cargoToken.MatchString}, {p: "GEM_", why: whyPackages, except: isOneOf("GEM_HOST_API_KEY")}, {p: "COMPOSER", why: whyPackages, except: isOneOf("COMPOSER_AUTH")}, {p: "NUGET_", why: whyPackages},
+	{p: "MAVEN_", why: whyBuild}, {p: "GRADLE_", why: whyBuild}, {p: "SBT_", why: whyBuild}, {p: "PYENV_", why: whyRuntime}, {p: "RBENV_", why: whyRuntime}, {p: "NVM_", why: whyRuntime},
+	{p: "VOLTA_", why: whyRuntime}, {p: "ASDF_", why: whyRuntime}, {p: "MISE_", why: whyRuntime}, {p: "HOMEBREW_", why: whyPackages},
+	{p: "PKG_CONFIG", why: whyBuild}, {p: "CCACHE_", why: whyBuild}, {p: "DISTCC_", why: whyBuild}, {p: "QT_", why: whyDesktop}, {p: "GTK_", why: whyDesktop}, {p: "GTK3_", why: whyDesktop}, {p: "GIO_", why: whyDesktop},
+	{p: "GST_", why: whyDesktop}, {p: "GDK_", why: whyDesktop}, {p: "VK_", why: whyDesktop}, {p: "LIBGL_", why: whyDesktop}, {p: "VDPAU_", why: whyDesktop}, {p: "LADSPA_", why: whyDesktop}, {p: "MAGICK_", why: whyLibrary},
+	{p: "TERM_", why: whyTool}, {p: "NVIM_", why: whyTool}, {p: "PSQL_", why: whyTool}, {p: "TF_CLI_", why: whyTool}, {p: "ANSIBLE_", why: whyTool}, {p: "CLOUDSDK_", why: whyTool},
+	{p: "KUBECTL_", why: whyTool}, {p: "HELM_", why: whyTool}, {p: "CONTAINERS_", why: whyTool}, {p: "WINE", why: whyLoader}, {p: "CUDA_", why: whyLibrary}, {p: "HSA_", why: whyLibrary},
+	{p: "OMP_", why: whyLibrary}, {p: "MOZ_", why: whyLibrary}, {p: "ELECTRON_", why: whyRuntime}, {p: "PUPPETEER_", why: whyProgram}, {p: "JUPYTER_", why: whyTool}, {p: "IPYTHON", why: whyTool},
+	{p: "RCLONE_", why: whyTool}, {p: "PASSWORD_STORE_", why: whyTool}, {p: "OPENCODE_", why: whyTool},
+	{p: "GROFF_", why: whyTool}, {p: "ASAN_", why: whyLibrary}, {p: "UBSAN_", why: whyLibrary}, {p: "LSAN_", why: whyLibrary},
+	{p: "MSAN_", why: whyLibrary}, {p: "TSAN_", why: whyLibrary}, {p: "LLVM_", why: whyBuild}, {p: "GNUPG", why: whyTool},
 }
 
-// neverSuffixes: a command, a wrapper, an interpreter's options, a proxy, flags for a
-// compiler or linker.
-var neverSuffixes = []string{"_OPTIONS", "_OPTS", "_ASKPASS", "_EDITOR", "_PAGER", "_BROWSER", "_WRAPPER", "_COMMAND", "_SHELL", "_PROXY", "_PRELOAD", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"}
+// neverSuffixes: the shape of the name says what it is.
+var neverSuffixes = []rule{
+	{p: "_OPTIONS", why: whyOptions}, {p: "_OPTS", why: whyOptions}, {p: "CFLAGS", why: whyOptions}, {p: "CXXFLAGS", why: whyOptions},
+	{p: "CPPFLAGS", why: whyOptions}, {p: "LDFLAGS", why: whyOptions}, {p: "_ARGS", why: whyOptions}, {p: "_PRELOAD", why: whyLoader},
+	{p: "_ASKPASS", why: whyProgram}, {p: "_EDITOR", why: whyProgram}, {p: "_PAGER", why: whyProgram}, {p: "_BROWSER", why: whyProgram}, {p: "_WRAPPER", why: whyProgram},
+	{p: "_COMMAND", why: whyProgram}, {p: "_SHELL", why: whyProgram}, {p: "_RSH", why: whyProgram}, {p: "_CMD", why: whyProgram}, {p: "_PROG", why: whyProgram},
+	{p: "_HELPER", why: whyProgram}, {p: "_BIN", why: whyProgram}, {p: "_PASSCOMMAND", why: whyProgram},
+	{p: "_LIBRARIES", why: whyLibrary}, {p: "_LIB", why: whyLibrary}, {p: "_LIBS", why: whyLibrary}, {p: "_MODULES", why: whyLibrary}, {p: "_LAYERS", why: whyLibrary},
+	{p: "_PLUGINS", why: whyLibrary}, {p: "_HOOK", why: whyProgram}, {p: "_HOOKS", why: whyProgram},
+	{p: "_PATH", why: whyPath}, {p: "_PATHS", why: whyPath}, {p: "_DIR", why: whyPath}, {p: "_DIRS", why: whyPath}, {p: "_HOME", why: whyPath},
+	{p: "_FILE", why: whyPath}, {p: "_FILES", why: whyPath}, {p: "_FILENAMES", why: whyPath}, {p: "_SOCK", why: whyPath}, {p: "_SOCKET", why: whyPath},
+	{p: "CONFIG", why: whyTool}, {p: "_CONF", why: whyTool}, {p: "RC", why: whyTool}, {p: "RCPATH", why: whyTool},
+	{p: "_CA_BUNDLE", why: whyTLS}, {p: "_CA_CERTS", why: whyTLS}, {p: "_CA_CERT", why: whyTLS}, {p: "_CAINFO", why: whyTLS}, {p: "_CAPATH", why: whyTLS},
+	{p: "SSLROOTCERT", why: whyTLS}, {p: "_PROXY", why: whyEndpoint},
+}
 
-// neverWords: a tool's own word followed by more capitals and no underscore, the way
-// those tools name their settings (GOPATH, GOFLAGS, HISTFILE, TERMINFO, VIMINIT,
-// RUSTFLAGS, LESSOPEN, PS1, PROMPT). A vendor's credential such as GOOGLE_API_KEY has an
-// underscore after the word and is not one of them.
-var neverWords = regexp.MustCompile(`^(GO[A-Z0-9]*|R?PS[0-9]|R?PROMPT[0-9]*|HIST[A-Z]*|TERM[A-Z]*|[GN]?VIM[A-Z]*|RUST[A-Z]*|LESS[A-Z]*|EMACS[A-Z]*)$`)
+// neverParts: anywhere in the name.
+var neverParts = []rule{
+	{p: "_EXECUTABLE", why: whyProgram}, {p: "_ROOTS", why: whyTLS}, {p: "_ENVIRON", why: whyRuntime}, {p: "_PROFILE", why: whyRuntime},
+	{p: "_PLUGIN_PATH", why: whyLibrary}, {p: "_BASE_URL", why: whyEndpoint}, {p: "_API_BASE", why: whyEndpoint}, {p: "_ENDPOINT", why: whyEndpoint},
+	{p: "MIRROR", why: whyPackages}, {p: "_INDEX_URL", why: whyPackages}, {p: "_EXTRA_INDEX", why: whyPackages}, {p: "_REPOSITORIES_", why: whyPackages},
+	{p: "_SYMBOLIZER", why: whyProgram},
+}
 
-var neverExact = map[string]bool{}
+var neverExact = map[string]string{}
 
 func init() {
-	for _, n := range strings.Fields(`
-		PATH CDPATH FPATH MANPATH INFOPATH CLASSPATH LIBRARY_PATH CPATH C_INCLUDE_PATH
-		CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH NLSPATH LOCPATH HOSTALIASES LOCALDOMAIN
-		RESOLV_HOST_CONF TZDIR TERMINFO_DIRS IFS ENV HOME PWD OLDPWD SHELL SHELLOPTS ZDOTDIR INPUTRC
-		EDITOR VISUAL PAGER MANPAGER BROWSER POSIXLY_CORRECT LANG LANGUAGE TMPDIR TMP TEMP
-		DISPLAY WAYLAND_DISPLAY XAUTHORITY MAKEFLAGS MAKEFILES MFLAGS GNUMAKEFLAGS
-		CC CXX CPP LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP FC F77 LDLIBS CROSS_COMPILE HOSTCC
-		PSQLRC CURL_HOME WGETRC KUBECONFIG DOCKER_CONFIG DOCKER_HOST DOCKER_CONTEXT
-		DOCKER_CERT_PATH DOCKER_TLS_VERIFY TERRAFORM_CONFIG TF_PLUGIN_CACHE_DIR AZURE_CONFIG_DIR
-		GNUPGHOME GPG_AGENT_INFO GEMRC GEM_HOME GEM_PATH GEM_SPEC_CACHE PHPRC TCLLIBPATH
-		TCL_LIBRARY TK_LIBRARY MYVIMRC MYGVIMRC EXINIT VIRTUAL_ENV SSL_CERT_FILE SSL_CERT_DIR
-		CURL_CA_BUNDLE REQUESTS_CA_BUNDLE GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES HEX_MIRROR`) {
-		neverExact[n] = true
+	for why, names := range map[string]string{
+		whyLoader:   `NLSPATH LOCPATH HOSTALIASES LOCALDOMAIN RES_OPTIONS TZDIR`,
+		whyShell:    `PATH CDPATH FPATH MANPATH INFOPATH IFS ENV SHELL SHELLOPTS ZDOTDIR INPUTRC POSIXLY_CORRECT TMOUT FCEDIT PARALLEL HOSTFILE GLOBIGNORE FIGNORE TIMEFORMAT OPTERR`,
+		whyRuntime:  `CLASSPATH VIRTUAL_ENV TCLLIBPATH TCL_LIBRARY TK_LIBRARY PHPRC NODE_ENV_FILE`,
+		whyBuild:    `MAKE MAKEFLAGS MAKEFILES MFLAGS GNUMAKEFLAGS CC CXX CPP LD AR AS NM RANLIB STRIP OBJCOPY OBJDUMP FC F77 M4 YACC LEX BISON LDLIBS CROSS_COMPILE HOSTCC CONFIG_SITE LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH`,
+		whyProgram:  `EDITOR VISUAL PAGER MANPAGER BROWSER MANOPT HGEDITOR CHROME_BIN CHROME_PATH FIREFOX_BIN`,
+		whyTool:     `DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY CONTAINER_HOST GH_HOST GH_REPO GPG_AGENT_INFO GPG_TTY MPLBACKEND MPLCONFIGDIR PSQLRC CURL_HOME WGETRC KUBECONFIG TERRAFORM_CONFIG TF_PLUGIN_CACHE_DIR AZURE_CONFIG_DIR NETRC HGRCPATH EXINIT MYVIMRC MYGVIMRC GOOGLE_APPLICATION_CREDENTIALS GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES AWS_WEB_IDENTITY_TOKEN_FILE AZURE_FEDERATED_TOKEN_FILE AWS_PROFILE AWS_DEFAULT_PROFILE`,
+		whyTLS:      `SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE REQUESTS_CA_BUNDLE AWS_CA_BUNDLE PGSSLROOTCERT`,
+		whyDesktop:  `DISPLAY WAYLAND_DISPLAY XAUTHORITY`,
+		whyIdentity: `HOME PWD OLDPWD LANG LANGUAGE TMPDIR TMP TEMP USER LOGNAME`,
+		whyEndpoint: `ALL_PROXY NO_PROXY`,
+	} {
+		for _, n := range strings.Fields(names) {
+			neverExact[n] = why
+		}
 	}
 }
 
-// neverName reports a name in the never list. NODE_ENV is the one exception in a never
-// namespace: Node reads it only as the application's mode, so it is approvable.
-func neverName(s string) bool {
-	if neverExact[s] || neverWords.MatchString(s) {
-		return true
-	}
-	if s == "NODE_ENV" {
+// LegacyName is the rule of aqmas 0.12 and earlier (APP_* or a credential suffix, minus a
+// prefix list). A 0.12 CLI refuses, after collecting, any other name, so the broker refuses
+// such a CLI a set that holds one (docs/API.md "Env names").
+func LegacyName(s string) bool {
+	if !nameRE.MatchString(s) {
 		return false
 	}
-	for _, p := range neverPrefixes {
+	for _, p := range []string{"AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"} {
 		if strings.HasPrefix(s, p) {
-			return true
+			return false
 		}
 	}
-	for _, x := range neverSuffixes {
+	if strings.HasPrefix(s, "APP_") {
+		return true
+	}
+	for _, x := range []string{"_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"} {
 		if strings.HasSuffix(s, x) {
 			return true
 		}
@@ -208,26 +218,181 @@ func neverName(s string) bool {
 	return false
 }
 
-// OutsideDefaults lists the names an edit adds that are outside the default names and not
-// in the set already (old: its names now), sorted and never nil. Committing the edit
-// allows them for the set, so the approval card lists them and the signed record carries
-// them. An unset adds nothing.
-func (e Edit) OutsideDefaults(old []string) []string {
+// Blocked lists the names of names that are well-formed and blocked, sorted.
+func Blocked(names []string) []string {
 	out := []string{}
-	if e.Op == "unset" {
-		return out
-	}
-	for _, x := range e.Entries {
-		if ClassifyName(x.Name) == NameApprovable && !slices.Contains(old, x.Name) && !slices.Contains(out, x.Name) {
-			out = append(out, x.Name)
+	for _, n := range names {
+		if ValidName(n) && BlockReason(n) != "" && !slices.Contains(out, n) {
+			out = append(out, n)
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
-// NameRule says which names aqmas stores and delivers, for messages.
-const NameRule = "capital letters, digits and underscores (at most 64, starting with a letter). Allowed by default: APP_* and names ending in _TOKEN, _KEY, _SECRET, _PASSWORD, _PASS, _PASSPHRASE, _SALT, _CREDENTIAL(S), _URL, _DSN, _USER, _USERNAME or _ID (also with one qualifier after the credential word, such as API_KEY_TEST), and Bundler gem-source credentials (BUNDLE_GEMS__EXAMPLE__COM). Any other name is stored once the owner allows it for the set on the approval card. Never: a name a shell, loader, interpreter or tool reads as configuration (PATH, LD_*, BASH_ENV, GIT_*, NODE_OPTIONS, ...)"
+// Rename is one of the owner's choices on an edit: the value sent (or stored) under From
+// is stored under To.
+type Rename struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
 
-// NeverRule is the reason a never-allowed name is refused.
-const NeverRule = "aqmas never stores or delivers this name: a shell, the loader, an interpreter or a tool reads it as configuration, so it could change what a command runs"
+// Review is the owner's choices on the names an edit sends: names not stored at all, and
+// names stored under another name. Both sorted (Rename by From). The zero Review keeps
+// everything as sent.
+type Review struct {
+	Drop   []string `json:"drop"`
+	Rename []Rename `json:"rename"`
+}
+
+// Outcome is what committing an edit with a Review does to the set: the key changes by
+// final name, the set's names afterwards, and which of those are withheld from delivery
+// because they are blocked (names the set already held, which the edit did not touch).
+type Outcome struct {
+	Changes  string   `json:"changes"`
+	Names    []string `json:"names"`
+	Withheld []string `json:"withheld"`
+}
+
+// Resolve applies the owner's review to an edit. op is import, put or unset (a proposal or
+// a draft); sent are the names the edit sends; old the set's names at the base revision.
+// Every kept name must end up deliverable under its final name: a blocked name has to be
+// dropped or renamed. A rename may land on a name the set holds (that value is replaced;
+// the changes say so) but not on another name this edit keeps. An unset takes no review.
+func Resolve(op string, sent, old []string, rv Review) (Outcome, error) {
+	var none Outcome
+	if rv.Drop == nil {
+		rv.Drop = []string{}
+	}
+	if rv.Rename == nil {
+		rv.Rename = []Rename{}
+	}
+	if op == "unset" {
+		if len(rv.Drop)+len(rv.Rename) > 0 {
+			return none, errors.New("an unset removes a name: there is nothing to drop or rename")
+		}
+		if len(sent) != 1 || !slices.Contains(old, sent[0]) {
+			return none, errors.New("cannot unset missing key")
+		}
+		names := slices.DeleteFunc(slices.Clone(old), func(n string) bool { return n == sent[0] })
+		return Outcome{Changes: sent[0] + ":remove", Names: names, Withheld: Blocked(names)}, nil
+	}
+	if op != "import" && op != "put" {
+		return none, errors.New("unknown edit operation")
+	}
+	for i, n := range rv.Drop {
+		if !slices.Contains(sent, n) || i > 0 && rv.Drop[i-1] >= n {
+			return none, errors.New("drop names the sent keys, sorted, each once")
+		}
+	}
+	final := map[string]string{} // sent name -> stored name
+	for _, n := range sent {
+		if !slices.Contains(rv.Drop, n) {
+			final[n] = n
+		}
+	}
+	for i, r := range rv.Rename {
+		if i > 0 && rv.Rename[i-1].From >= r.From {
+			return none, errors.New("renames are sorted by the sent name, each once")
+		}
+		if _, kept := final[r.From]; !kept {
+			return none, fmt.Errorf("%s is not a kept key of this edit", r.From)
+		}
+		if !ValidName(r.To) {
+			return none, errors.New("a new name is capital letters, digits and underscores (at most 64, starting with a letter)")
+		}
+		if r.To == r.From {
+			return none, fmt.Errorf("%s is renamed to itself", r.From)
+		}
+		if why := BlockReason(r.To); why != "" {
+			return none, fmt.Errorf("%s is blocked: %s", r.To, why)
+		}
+		final[r.From] = r.To
+	}
+	stored := []string{}
+	for from, to := range final {
+		if why := BlockReason(to); why != "" {
+			return none, fmt.Errorf("%s is blocked (%s): drop it or rename it", from, why)
+		}
+		if slices.Contains(stored, to) {
+			return none, fmt.Errorf("two kept keys would both be stored as %s", to)
+		}
+		stored = append(stored, to)
+	}
+	if len(stored) == 0 {
+		return none, errors.New("every key is dropped: discard instead")
+	}
+	var ops, names []string
+	for _, n := range stored {
+		kind := "add"
+		if slices.Contains(old, n) {
+			kind = "replace"
+		}
+		ops = append(ops, n+":"+kind)
+	}
+	if op == "import" {
+		names = slices.Clone(stored)
+		for _, n := range old {
+			if !slices.Contains(stored, n) {
+				ops = append(ops, n+":remove")
+			}
+		}
+	} else {
+		names = slices.Clone(old)
+		for _, n := range stored {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	slices.Sort(ops)
+	slices.Sort(names)
+	return Outcome{Changes: strings.Join(ops, ","), Names: names, Withheld: Blocked(names)}, nil
+}
+
+// Moves returns, for each kept sent name, the name it is stored under (dropped names are
+// absent). Call after Resolve succeeded.
+func (rv Review) Moves(sent []string) map[string]string {
+	out := map[string]string{}
+	for _, n := range sent {
+		if !slices.Contains(rv.Drop, n) {
+			out[n] = n
+		}
+	}
+	for _, r := range rv.Rename {
+		if _, ok := out[r.From]; ok {
+			out[r.From] = r.To
+		}
+	}
+	return out
+}
+
+// RenameStored checks a rename of names a set already holds (the Vault's "Rename or drop"
+// on a stored key): sorted by From, each From held, each To well-formed, not blocked, not
+// held and not used twice. It returns the set's names afterwards.
+func RenameStored(old []string, renames []Rename) ([]string, error) {
+	if len(renames) == 0 {
+		return nil, errors.New("nothing to rename")
+	}
+	names := slices.Clone(old)
+	for i, r := range renames {
+		if i > 0 && renames[i-1].From >= r.From || !slices.Contains(old, r.From) {
+			return nil, errors.New("renames name the set's keys, sorted, each once")
+		}
+		if !ValidName(r.To) {
+			return nil, errors.New("a new name is capital letters, digits and underscores (at most 64, starting with a letter)")
+		}
+		if why := BlockReason(r.To); why != "" {
+			return nil, fmt.Errorf("%s is blocked: %s", r.To, why)
+		}
+		if slices.Contains(old, r.To) || slices.ContainsFunc(renames[:i], func(x Rename) bool { return x.To == r.To }) {
+			return nil, fmt.Errorf("%s is taken", r.To)
+		}
+		names[slices.Index(names, r.From)] = r.To
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// NameRule says which names aqmas stores and delivers, for messages.
+const NameRule = "capital letters, digits and underscores (at most 64, starting with a letter), except blocked names: those a shell, the loader, an interpreter, a package manager or another tool reads as its configuration (PATH, LD_*, BASH_ENV, GIT_*, NODE_OPTIONS, *_PATH, *_FILE, *_CONFIG, *_PROXY, ...)"

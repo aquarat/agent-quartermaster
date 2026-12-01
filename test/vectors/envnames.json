@@ -1,687 +1,6547 @@
 [
   {
-    "name": "GOOGLE_API_KEY",
-    "class": "default",
+    "name": "ACME_ACCESS_TOKEN_12345",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "GOOGLE_MAPS_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "GOOGLE_TAG_MANAGER_ID",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "GOPATH",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOROOT",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOFLAGS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOPROXY",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOTOOLCHAIN",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GO111MODULE",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GODEBUG",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOMAXPROCS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GOPACKAGESDRIVER",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "CGO_LDFLAGS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "SHELF_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "SHELL",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "SHELLOPTS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "HISTORY_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "HISTFILE",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "HISTCONTROL",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "TERMINAL_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "TERM",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "TERMINFO",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "TERMINFO_DIRS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "TERM_PROGRAM",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "VIMEO_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "VIMINIT",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "VIMRUNTIME",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "MYVIMRC",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "EXINIT",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUSTY_BUCKET_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "RUSTFLAGS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUSTC_WRAPPER",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUSTUP_TOOLCHAIN",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUST_LOG",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PROMPTLAYER_API_KEY",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "PROMPT_COMMAND",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PS1",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PS4",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "EDITORIAL_TOKEN",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "EDITOR",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "GIT_EDITOR",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "NPM_TOKEN",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "NPM_CONFIG_REGISTRY",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "NPM_CONFIG_SCRIPT_SHELL",
-    "class": "never",
+    "name": "ACME_PORTAL_SECRET_12345",
+    "blocked": false,
     "legacy": false
   },
   {
     "name": "ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT",
-    "class": "default",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "SMTP_PASS",
-    "class": "default",
+    "name": "ALL_PROXY",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "SIGNING_PASSPHRASE",
-    "class": "default",
+    "name": "ALL_PROXY_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "GCP_CREDENTIALS",
-    "class": "default",
-    "legacy": false
-  },
-  {
-    "name": "DEPLOY_PRIVATE_KEY",
-    "class": "default",
+    "name": "ANSIBLEX_KEY",
+    "blocked": false,
     "legacy": true
   },
   {
-    "name": "ACME_PORTAL_SECRET_12345",
-    "class": "default",
+    "name": "ANSIBLE_GALAXY_SERVER",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "ACME_ACCESS_TOKEN_12345",
-    "class": "default",
+    "name": "ANSIBLE_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "CLOUDINARY_API_KEY_TEST",
-    "class": "default",
+    "name": "ANSIBLE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "ANTHROPIC_API_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ANTHROPIC_BASE_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "APP_OPTIONS_JSON",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "APP_SECRET",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "AQMASX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "AQMAS_CONFIG_DIR",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_GEMS__EXAMPLE__COM",
-    "class": "default",
+    "name": "AQMAS_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_PKGS__EXAMPLE__CO__UK",
-    "class": "default",
+    "name": "AQMAS_X_TOKEN",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_MY___GEMS__EXAMPLE__IO",
-    "class": "default",
+    "name": "AR",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_GEMFILE",
-    "class": "never",
+    "name": "AR_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "BUNDLE_PATH",
-    "class": "never",
+    "name": "AS",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_MIRROR__RUBYGEMS__ORG",
-    "class": "never",
+    "name": "ASANX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ASAN_SYMBOLIZER_PATH",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_LOCAL__RACK__COM",
-    "class": "never",
+    "name": "ASAN_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_BUILD__NOKOGIRI__IO",
-    "class": "never",
+    "name": "ASAN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "ASDFX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ASDF_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "BUNDLE_GEMS__EXAMPLE__123",
-    "class": "never",
+    "name": "ASDF_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "AS_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "BUNDLE_FOO_BAR__COM",
-    "class": "never",
+    "name": "AWS_ACCESS_KEY_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "AWS_CA_BUNDLE",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "CARGO_REGISTRY_TOKEN",
-    "class": "default",
+    "name": "AWS_CA_BUNDLE_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "CARGO_REGISTRIES_INTERNAL_TOKEN",
-    "class": "default",
+    "name": "AWS_CONFIGX",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "CARGO_HOME",
-    "class": "never",
+    "name": "AWS_CONFIGX_KEY",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "CARGO_BUILD_RUSTC_WRAPPER",
-    "class": "never",
+    "name": "AWS_CONFIGX_TOKEN",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "SEKRETS",
-    "class": "approvable",
+    "name": "AWS_DEFAULT_PROFILE",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "RAILS_ENV",
-    "class": "approvable",
+    "name": "AWS_DEFAULT_PROFILE_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "PORT",
-    "class": "approvable",
+    "name": "AWS_PROFILE",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "TEST_DATABASE",
-    "class": "approvable",
+    "name": "AWS_PROFILE_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "SIDEKIQ_CONCURRENCY",
-    "class": "approvable",
+    "name": "AWS_SECRET_ACCESS_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "AWS_SHAREDX",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "DB_POOL",
-    "class": "approvable",
+    "name": "AWS_SHAREDX_KEY",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "LOG_LEVEL",
-    "class": "approvable",
+    "name": "AWS_SHAREDX_TOKEN",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "RAILS_MAX_THREADS",
-    "class": "approvable",
+    "name": "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "NODE_ENV",
-    "class": "approvable",
+    "name": "AWS_WEB_IDENTITY_TOKEN_FILE_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "DATABASE_HOST",
-    "class": "approvable",
+    "name": "AZURE_CONFIG_DIR",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "TZ",
-    "class": "approvable",
+    "name": "AZURE_CONFIG_DIR_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "USER",
-    "class": "approvable",
+    "name": "AZURE_FEDERATED_TOKEN_FILE",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "PATH",
-    "class": "never",
+    "name": "AZURE_FEDERATED_TOKEN_FILE_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "LD_PRELOAD",
-    "class": "never",
+    "name": "BASHX",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "LD_LIBRARY_PATH",
-    "class": "never",
+    "name": "BASHX_KEY",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "DYLD_INSERT_LIBRARIES",
-    "class": "never",
+    "name": "BASHX_TOKEN",
+    "blocked": true,
     "legacy": false
   },
   {
     "name": "BASH_ENV",
-    "class": "never",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "ENV",
-    "class": "never",
+    "name": "BAT_CONFIG_PATH",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "IFS",
-    "class": "never",
+    "name": "BISON",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "HOME",
-    "class": "never",
+    "name": "BISON_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "ZDOTDIR",
-    "class": "never",
+    "name": "BORG_PASSCOMMAND",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "CDPATH",
-    "class": "never",
+    "name": "BORG_PASSPHRASE",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "GIT_SSH_COMMAND",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "SSH_AUTH_SOCK",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "NODE_OPTIONS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "NODE_PATH",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PYTHONPATH",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PYTHONSTARTUP",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUBYOPT",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RUBYLIB",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PERL5OPT",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PERL5LIB",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "JAVA_TOOL_OPTIONS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "JDK_JAVA_OPTIONS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "CLASSPATH",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "MAVEN_OPTS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "DOTNET_STARTUP_HOOKS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "LESSOPEN",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "PAGER",
-    "class": "never",
+    "name": "BORG_RSH",
+    "blocked": true,
     "legacy": false
   },
   {
     "name": "BROWSER",
-    "class": "never",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "SUDO_ASKPASS",
-    "class": "never",
+    "name": "BROWSER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "BUNDLE_A__B",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_BUILD__NOKOGIRI__IO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_FOO_BAR__COM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMFILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMS__EXAMPLE__123",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMS__EXAMPLE__COM",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEMS__EXAMPLE__COM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GEM__COC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_GITHUB__HTTPS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_LOCAL__RACK__COM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_MIRROR__RUBYGEMS__ORG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_MY___GEMS__EXAMPLE__IO",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_PATH__SYSTEM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_PKGS__EXAMPLE__CO__UK",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNDLE_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUNX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "BUN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "BUN_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CARGOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CARGO_BUILD_RUSTC_WRAPPER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_REGISTRIES_INTERNAL_TOKEN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_REGISTRIES__TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_REGISTRY_TOKEN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CARGO_X_TOKEN",
+    "blocked": true,
     "legacy": false
   },
   {
     "name": "CC",
-    "class": "never",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CCACHEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CCACHE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CCACHE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CDPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CDPATH_X",
+    "blocked": false,
     "legacy": false
   },
   {
     "name": "CFLAGS",
-    "class": "never",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "MAKEFLAGS",
-    "class": "never",
+    "name": "CGOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CGO_LDFLAGS",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "GLIBC_TUNABLES",
-    "class": "never",
+    "name": "CGO_X",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "OPENSSL_CONF",
-    "class": "never",
+    "name": "CGO_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CHROME_BIN",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "HTTPS_PROXY",
-    "class": "never",
+    "name": "CHROME_BIN_X",
+    "blocked": false,
     "legacy": false
   },
   {
-    "name": "SSL_CERT_FILE",
-    "class": "never",
+    "name": "CHROME_PATH",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "KUBECONFIG",
-    "class": "never",
+    "name": "CHROME_PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CLASSPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CLASSPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CLAUDE_CODE_OAUTH_TOKEN",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CLAUDE_CONFIG_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CLOUDINARY_API_KEY_TEST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CLOUDSDKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CLOUDSDK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CLOUDSDK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CODEX_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "COMPLUSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "COMPLUS_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "COMPLUS_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "COMPOSER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "COMPOSERX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "COMPOSERX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "COMPOSERX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "COMPOSER_AUTH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "COMPOSER_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONDARC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONDAX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONDAX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CONDAX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CONFIG_SITE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONFIG_SITE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CONTAINERSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CONTAINERS_CONF",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONTAINERS_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONTAINERS_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CONTAINER_HOST",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CONTAINER_HOST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CORECLRX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CORECLR_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CORECLR_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "COREPACKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "COREPACK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "COREPACK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CPLUS_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CPLUS_INCLUDE_PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CPP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CPP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CROSS_COMPILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CROSS_COMPILE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CUDAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "CUDA_INJECTION64_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CUDA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CUDA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "CURL_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CURL_CA_BUNDLE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CURL_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CURL_HOME_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "CVS_RSH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CXX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "CXX_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "C_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "C_INCLUDE_PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DATABASE_HOST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DATABASE_URL",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DBUSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DBUS_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DBUS_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "DB_HOST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DB_POOL",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DENOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DENO_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DENO_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "DEPLOY_PRIVATE_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DISPLAY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DISPLAY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DISTCCX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DISTCC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DISTCC_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "DOCKER_CLI_PLUGIN_EXTRA_DIRS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_CONTEXT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_CONTEXT_X",
+    "blocked": false,
     "legacy": false
   },
   {
     "name": "DOCKER_HOST",
-    "class": "never",
+    "blocked": true,
     "legacy": false
+  },
+  {
+    "name": "DOCKER_HOST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_PASSWORD",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DOCKER_TLS_VERIFY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_TLS_VERIFY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "DOCKER_USERNAME",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DOTNETX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DOTNET_STARTUP_HOOKS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DOTNET_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DOTNET_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "DYLDX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "DYLD_INSERT_LIBRARIES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DYLD_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "DYLD_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "EDITOR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "EDITORIAL_TOKEN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "EDITOR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ELECTRONX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ELECTRON_RUN_AS_NODE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ELECTRON_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ELECTRON_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "ELIXIRX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ELIXIR_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ELIXIR_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "EMACS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "EMACS1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "EMACSX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "EMACSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "EMACS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ENV",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ENVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ENV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ENV_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ERLX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "ERL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ERL_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "EXINIT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "EXINIT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "F77",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "F77_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FCEDIT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FCEDIT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FEATURE_FLAGS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FIGNORE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FIGNORE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FIREFOX_BIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FIREFOX_BIN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "FISHX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "FISH_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FISH_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "FPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "FPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GCONVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GCONV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GCONV_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GCP_CREDENTIALS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GDKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GDK_PIXBUF_MODULE_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GDK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GDK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GEMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GEMX_KEY",
+    "blocked": false,
+    "legacy": true
   },
   {
     "name": "GEM_HOME",
-    "class": "never",
+    "blocked": true,
     "legacy": false
   },
   {
-    "name": "PIP_CONFIG_FILE",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "YARN_YARN_PATH",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "SIDEKIQ_OPTIONS",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "RELEASE_COMMAND",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "AQMAS_CONFIG_DIR",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "LANG",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "LC_ALL",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "lower_case",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "1ABC",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "A-B",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "",
-    "class": "never",
-    "legacy": false
-  },
-  {
-    "name": "APP_SECRET",
-    "class": "default",
+    "name": "GEM_HOST_API_KEY",
+    "blocked": false,
     "legacy": true
   },
   {
-    "name": "APP_OPTIONS",
-    "class": "default",
+    "name": "GEM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GEM_X_TOKEN",
+    "blocked": true,
     "legacy": true
   },
   {
-    "name": "DATABASE_URL",
-    "class": "default",
+    "name": "GHCX_KEY",
+    "blocked": false,
     "legacy": true
   },
   {
-    "name": "SENTRY_DSN",
-    "class": "default",
+    "name": "GHC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GHC_X_TOKEN",
+    "blocked": true,
     "legacy": true
   },
   {
-    "name": "SMTP_USER",
-    "class": "default",
-    "legacy": true
+    "name": "GH_HOST",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GH_HOST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GH_REPO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GH_REPO_X",
+    "blocked": false,
+    "legacy": false
   },
   {
     "name": "GH_TOKEN",
-    "class": "default",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GIOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GIO_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GIO_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GITHUB_TOKEN",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GITX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GIT_EDITOR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GIT_SSH_COMMAND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GIT_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GIT_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GLIBCX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GLIBC_TUNABLES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GLIBC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GLIBC_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GLOBIGNORE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GLOBIGNORE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GNUMAKEFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GNUMAKEFLAGS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GNUPGX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GNUPGX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GNUPGX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GO1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GO111MODULE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOAMD64",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOARCH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOARM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOBIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOCACHE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOCOVERDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GODEBUG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOENV",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOEXPERIMENT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOGC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOINSECURE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOMAXPROCS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOMEMLIMIT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOMODCACHE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GONOPROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GONOSUMDB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_APPLICATION_CREDENTIALS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_APPLICATION_CREDENTIALS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_MAPS_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GOOGLE_TAG_MANAGER_ID",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GOOS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOPACKAGESDRIVER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOPRIVATE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOPROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOROOT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOSUMDB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOTELEMETRY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOTOOLCHAIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOTRACEBACK",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOWORK",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GOX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GPG_AGENT_INFO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GPG_AGENT_INFO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GPG_PASSPHRASE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GPG_PRIVATE_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GPG_TTY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GPG_TTY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GRADLEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GRADLE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GRADLE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GROFFX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GROFF_COMMAND_PREFIX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GROFF_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GROFF_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GSTX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GST_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GST_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GTK3X_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GTK3_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GTK3_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GTKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GTK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GTK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "GUNICORN_CMD_ARGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GVIM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GVIM1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "GVIMX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "GVIMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "GVIM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HELMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "HELM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HELM_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "HEXX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "HEX_API_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "HEX_MIRROR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HEX_REPO_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "HEX_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HEX_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "HGEDITOR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HGEDITOR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HGRCPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HGRCPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HIST",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HIST1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HISTCONTROL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HISTFILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HISTORY_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HISTX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HISTX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HIST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HOMEBREWX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "HOMEBREW_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HOMEBREW_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "HOME_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HOSTALIASES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HOSTALIASES_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HOSTCC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HOSTCC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HOSTFILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HOSTFILE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HOSTNAME",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "HSAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "HSA_TOOLS_LIB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HSA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HSA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "HTTPLIB2_CA_CERTS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HTTPS_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "HTTP_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "IFS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "IFS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "INFOPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "INFOPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "INPUTRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "INPUTRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "IPYTHONDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "IPYTHONX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "IPYTHONX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "IPYTHONX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "JAVA",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JAVA1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "JAVAX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JAVAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "JAVA_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JAVA_TOOL_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JAVA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JAVA_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JDKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "JDK_JAVA_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JDK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JDK_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JULIAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "JULIA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JULIA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "JUPYTERX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "JUPYTER_CONFIG_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JUPYTER_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JUPYTER_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "JUPYTER_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "KRB5X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KRB5X_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KRB5X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KSHX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "KSH_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KSH_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "KUBECONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KUBECONFIG_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "KUBECTLX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "KUBECTL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "KUBECTL_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "LADSPAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LADSPA_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LADSPA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LADSPA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "LANG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LANGUAGE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LANGUAGE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LANG_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LCX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LC_ALL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LC_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LDLIBS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LDLIBS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LDX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LD_LIBRARY_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LD_PRELOAD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LD_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LD_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LESS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LESS1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LESSOPEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LESSX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LESSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LESS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LEX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LEX_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LIBGLX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LIBGL_DRIVERS_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LIBGL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LIBGL_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "LIBRARY_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LIBRARY_PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LLVMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LLVM_SYMBOLIZER_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LLVM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LLVM_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "LOCALDOMAIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LOCALDOMAIN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LOCPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LOCPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LOGNAME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LOGNAME_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LOG_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LOG_LEVEL",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "LSANX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LSAN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LSAN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "LUAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "LUA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "LUA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "M4",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "M4_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAGICKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MAGICK_CODER_MODULE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAGICK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAGICK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MAIL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAIL1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAILPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAILX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAILX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MAIL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAKE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAKEFILES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAKEFILES_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAKEFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAKEFLAGS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAKE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MALLOCX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MALLOC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MALLOC_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MANOPT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MANOPT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MANPAGER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MANPAGER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MANPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MANPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MAVENX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MAVEN_OPTS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAVEN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MAVEN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MFLAGS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MISEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MISE_DATA_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MISE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MISE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MIXX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MIX_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MIX_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MONOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MONO_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MONO_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MOZX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MOZ_PLUGIN_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MOZ_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MOZ_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MPLBACKEND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MPLBACKEND_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MPLCONFIGDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MPLCONFIGDIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MSANX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "MSAN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MSAN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "MYGVIMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MYGVIMRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "MYVIMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "MYVIMRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NETRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NETRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NIXX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NIX_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NIX_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "NLSPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NLSPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NODE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NODEX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NODE_ENV",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NODE_ENVX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_ENV_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_ENV_FILE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NODE_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NO_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NO_PROXY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NPM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPM1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NPMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPMX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NPM_CONFIGX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NPM_CONFIG_REGISTRY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPM_CONFIG_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPM_CONFIG_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPM_MIRROR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NPM_TOKEN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NPM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NUGETX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NUGET_PLUGIN_PATHS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NUGET_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NUGET_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "NVIM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NVIM1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "NVIMX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NVIMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NVIM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NVIM_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "NVMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "NVM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "NVM_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "OBJCOPY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OBJCOPY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "OBJC_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OBJC_INCLUDE_PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "OBJDUMP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OBJDUMP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "OLDPWD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OLDPWD_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "OMPX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "OMP_TOOL_LIBRARIES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OMP_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OMP_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "OPENAI_API_BASE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPENAI_API_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "OPENAI_BASE_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "OPENCODEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "OPENCODE_CONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPENCODE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPENCODE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "OPENSSLX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "OPENSSL_CONF",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPENSSL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPENSSL_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "OPTERR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "OPTERR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PAGER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PAGER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PARALLEL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PARALLEL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PASSWORD_STOREX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PASSWORD_STORE_EXTENSIONS_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PASSWORD_STORE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PASSWORD_STORE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PERL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERL1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERL5LIB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERL5OPT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERLX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERLX_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERLX_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PERL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PGSSLROOTCERT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PGSSLROOTCERT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PHPRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PHPRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PHPX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PHP_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PHP_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PIPENVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PIPENV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PIPENV_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PIPX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PIP_CONFIG_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PIP_EXTRA_INDEX_URL",
+    "blocked": true,
     "legacy": true
   },
   {
     "name": "PIP_INDEX_URL",
-    "class": "default",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PIP_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PIP_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PKG_CONFIGX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PKG_CONFIGX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PKG_CONFIGX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PNPMX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PNPM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PNPM_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "POETRYX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "POETRY_PYPI_TOKEN_PYPI",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "POETRY_REPOSITORIES_X_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "POETRY_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "POETRY_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PORT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "POSIXLY_CORRECT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "POSIXLY_CORRECT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PROMPT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PROMPT1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PROMPTLAYER_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PROMPTX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PROMPTX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PROMPT_COMMAND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PROMPT_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PROMPT_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PS1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PS4",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PSQLRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PSQLRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PSQLX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PSQL_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PSQL_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PSX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PUPPETEERX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PUPPETEER_EXECUTABLE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PUPPETEER_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PUPPETEER_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PWD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PWD_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "PYENVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "PYENV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYENV_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "PYTHON",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHON1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHONPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHONSTARTUP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHONX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHONX_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHONX_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "PYTHON_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "QTX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "QT_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "QT_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "RAILS_ENV",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RAILS_MAX_THREADS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RANLIB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RANLIB_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RBENVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RBENV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RBENV_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "RCLONEX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RCLONE_CONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RCLONE_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RCLONE_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "REDIS_URL",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RELEASE_COMMAND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "REQUESTS_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "REQUESTS_CA_BUNDLE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RESOLVX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RESOLV_HOST_CONF",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RESOLV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RESOLV_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "RES_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RES_OPTIONS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RIPGREP_CONFIG_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RPS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RPS1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RPSX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RPSX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RPS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RSYNC_CONNECT_PROG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RSYNC_PASSWORD",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "RSYNC_RSH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBY1",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBYLIB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBYOPT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBYX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBYX_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBYX_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUBY_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUST",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUST1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RUSTCX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RUSTC_WRAPPER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTC_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTC_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTUPX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RUSTUP_TOOLCHAIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTUP_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTUP_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUSTX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RUSTY_BUCKET_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "RUST_LOG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUST_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RUST_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "RX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "R_ENVIRON_USER",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "R_LIBS_USER",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "R_PROFILE_USER",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "R_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "R_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "S3_ENDPOINT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SBTX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SBT_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SBT_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "SEKRETS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SENTRY_DSN",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SHELF_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SHELL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SHELLOPTS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SHELLOPTS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SHELL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SIDEKIQ_CONCURRENCY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SIDEKIQ_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SIGNING_KEY_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SIGNING_PASSPHRASE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SMTP_PASS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SMTP_USER",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SOPS_AGE_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SOPS_AGE_KEY_CMD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSHX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SSH_AUTH_SOCK",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSH_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSH_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSLKEYLOGX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSLKEYLOGX_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSLKEYLOGX_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSL_CERT_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSL_CERT_DIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SSL_CERT_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SSL_CERT_FILE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SSL_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "STRIP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "STRIPE_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "STRIP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "SUDOX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SUDO_ASKPASS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SUDO_EDITOR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SUDO_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SUDO_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "SYSTEMDX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "SYSTEMD_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "SYSTEMD_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "TCLLIBPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TCLLIBPATH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TCL_LIBRARY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TCL_LIBRARY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TEMP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TEMP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TERM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERM1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TERMINAL_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TERMINFO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERMINFO_DIRS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERMX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERMX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TERM_PROGRAM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERM_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERM_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERRAFORM_CONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TERRAFORM_CONFIG_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TEST_DATABASE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TF_CLIX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "TF_CLI_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TF_CLI_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "TF_PLUGIN_CACHE_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TF_PLUGIN_CACHE_DIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TIMEFORMAT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TIMEFORMAT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TK_LIBRARY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TK_LIBRARY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TMOUT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TMOUT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TMP",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TMPDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TMPDIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TMP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TSANX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "TSAN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TSAN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "TZ",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "TZDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "TZDIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "UBSANX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "UBSAN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "UBSAN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "USER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "USER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "UVX_KEY",
+    "blocked": false,
     "legacy": true
   },
   {
     "name": "UV_INDEX_PRIVATE_PASSWORD",
-    "class": "default",
+    "blocked": true,
     "legacy": true
   },
   {
-    "name": "STRIPE_KEY",
-    "class": "default",
+    "name": "UV_INDEX_URL",
+    "blocked": true,
     "legacy": true
+  },
+  {
+    "name": "UV_INSTALLER_GITHUB_BASE_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "UV_PYTHON_DOWNLOADS_JSON_URL",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "UV_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "UV_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "VAULT_TOKEN_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VDPAUX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "VDPAU_DRIVER_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VDPAU_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VDPAU_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "VIM",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VIM1",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VIMEO_API_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VIMINIT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VIMRUNTIME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VIMX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VIMX_KEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VIM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VIRTUAL_ENV",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VIRTUAL_ENV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VISUAL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VISUAL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "VKX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "VK_ICD_FILENAMES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VK_INSTANCE_LAYERS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VK_LAYER_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VK_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VK_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "VOLTAX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "VOLTA_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "VOLTA_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "WAYLAND_DISPLAY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WAYLAND_DISPLAY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "WEBSOCKET_CLIENT_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WGETRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WGETRC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "WINEDLLOVERRIDES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WINEDLLPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WINELOADER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WINEX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "WINEX_KEY",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "WINEX_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "XAPI_BASEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XARGS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XASKPASS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XAUTHORITY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XAUTHORITY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XBASE_URLY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XBIN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XBROWSER",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCAINFO",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCAPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCA_BUNDLE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCA_CERT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCA_CERTS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XCFLAGS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XCMD",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCOMMAND",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCONF",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XCONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XCONFIG_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XCPPFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XCPPFLAGS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XCXXFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XCXXFLAGS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XDGX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XDG_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XDG_X_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XDIR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XDIRS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XEDITOR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XENDPOINTY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XENVIRONY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XEXECUTABLEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XEXTRA_INDEXY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XFILE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XFILENAMES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XFILES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XHELPER",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XHOME",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XHOOK",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XHOOKS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XINDEX_URLY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XLAYERS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XLDFLAGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XLDFLAGS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XLIB",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XLIBRARIES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XLIBS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XMIRRORY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XMIRROR_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XMODULES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XOPTIONS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XOPTS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPAGER",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPASSCOMMAND",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPATHS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPLUGINS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPLUGIN_PATHY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPRELOAD",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPROFILEY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPROG",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XPROXY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XRCPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XRCPATH_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XRC_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XREPOSITORIES_Y",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XROOTSY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XRSH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XSHELL",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XSOCK",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XSOCKET",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XSSLROOTCERT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "XSSLROOTCERT_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "XSYMBOLIZERY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "XWRAPPER",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_ALL_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_API_BASE_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_ARGS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_ARGS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_AS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_ASKPASS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_ASKPASS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_AWS_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AWS_DEFAULT_PROFILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AWS_PROFILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AWS_WEB_IDENTITY_TOKEN_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AZURE_CONFIG_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_AZURE_FEDERATED_TOKEN_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_BASE_URL_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_BIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_BIN_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_BISON",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_BROWSER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_BROWSER_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CAINFO",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CAINFO_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CAPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CAPATH_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CA_BUNDLE_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CA_CERT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CA_CERTS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CA_CERTS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CA_CERT_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CC",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CDPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CHROME_BIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CHROME_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CLASSPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CMD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CMD_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_COMMAND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_COMMAND_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CONF",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CONFIG_SITE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CONF_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_CONTAINER_HOST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CPLUS_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CPP",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CROSS_COMPILE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_CURL_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CURL_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_CXX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_C_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_DIRS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_DIRS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_DIR_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_DISPLAY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_DOCKER_CONTEXT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_DOCKER_HOST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_DOCKER_TLS_VERIFY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_EDITOR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_EDITOR_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_ENDPOINT_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_ENV",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_ENVIRON_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_EXECUTABLE_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_EXINIT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_EXTRA_INDEX_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_F77",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_FC",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_FCEDIT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_FIGNORE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_FILENAMES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_FILENAMES_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_FILES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_FILES_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_FILE_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_FIREFOX_BIN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_FPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GH_HOST",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GH_REPO",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GLOBIGNORE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GNUMAKEFLAGS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GOOGLE_APPLICATION_CREDENTIALS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_GPG_AGENT_INFO",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_GPG_TTY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_HELPER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_HELPER_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_HGEDITOR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_HGRCPATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_HOME",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_HOME_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_HOOK",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_HOOKS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_HOOKS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_HOOK_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_HOSTALIASES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_HOSTCC",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_HOSTFILE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_IFS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_INDEX_URL_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_INFOPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_INPUTRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_KUBECONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LANG",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LANGUAGE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LAYERS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LAYERS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_LD",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LDLIBS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LEX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LIB",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LIBRARIES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LIBRARIES_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_LIBRARY_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LIBS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_LIBS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_LIB_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_LOCALDOMAIN",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LOCPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_LOGNAME",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_M4",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MAKE",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MAKEFILES",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MAKEFLAGS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MANOPT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MANPAGER",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MANPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MFLAGS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MODULES",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_MODULES_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_MPLBACKEND",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MPLCONFIGDIR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_MYGVIMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_MYVIMRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_NETRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_NLSPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_NM",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_NODE_ENV_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_NO_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_OBJCOPY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_OBJC_INCLUDE_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_OBJDUMP",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_OLDPWD",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_OPTERR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_OPTIONS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_OPTS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_OPTS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PAGER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PAGER_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PARALLEL",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_PASSCOMMAND",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PASSCOMMAND_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PATHS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PATHS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PATH_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PGSSLROOTCERT",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PHPRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PLUGINS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PLUGINS_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PLUGIN_PATH_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_POSIXLY_CORRECT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_PRELOAD",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PRELOAD_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PROFILE_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PROG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PROG_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PROXY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PROXY_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_PSQLRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_PWD",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_RANLIB",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_REPOSITORIES__Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_REQUESTS_CA_BUNDLE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_RES_OPTIONS",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_ROOTS_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_RSH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_RSH_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_SHELL",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_SHELLOPTS",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_SHELL_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_SOCK",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_SOCKET",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_SOCKET_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_SOCK_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_SSL_CERT_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_SSL_CERT_FILE",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_STRIP",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_SYMBOLIZER_Y",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_TCLLIBPATH",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TCL_LIBRARY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TEMP",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TERRAFORM_CONFIG",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_TF_PLUGIN_CACHE_DIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_TIMEFORMAT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TK_LIBRARY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TMOUT",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TMP",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TMPDIR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_TZDIR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_USER",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_VIRTUAL_ENV",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_VISUAL",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_WAYLAND_DISPLAY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_WGETRC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_WRAPPER",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "X_WRAPPER_ID",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "X_XAUTHORITY",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_YACC",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "X_ZDOTDIR",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "YACC",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "YACC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "YARNX_KEY",
+    "blocked": false,
+    "legacy": true
+  },
+  {
+    "name": "YARN_X",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "YARN_X_TOKEN",
+    "blocked": true,
+    "legacy": true
+  },
+  {
+    "name": "YARN_YARN_PATH",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ZANSIBLE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZAQMAS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZASAN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZASDF_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZAWS_CONFIGX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZAWS_SHAREDX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZBASHX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZBUNDLE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZBUN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCARGO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCCACHE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCGO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCLOUDSDK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCOMPLUS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCOMPOSERX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCONDAX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCONTAINERS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCORECLR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCOREPACK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZCUDA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDBUS_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDENO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDISTCC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDOTDIR",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ZDOTDIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDOTNET_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZDYLD_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZELECTRON_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZELIXIR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZENV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZERL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZFISH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGCONV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGDK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGEM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGHC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGIO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGIT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGLIBC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGNUPGX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGRADLE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGROFF_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGTK3_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZGTK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZHELM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZHEX_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZHOMEBREW_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZHSA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZIPYTHONX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZJAVA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZJDK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZJULIA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZJUPYTER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZKRB5X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZKSH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZKUBECTL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLADSPA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLD_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLIBGL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLLVM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLSAN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZLUA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMAGICK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMALLOC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMAVEN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMISE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMIX_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMONO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMOZ_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZMSAN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNIX_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNODE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNPM_CONFIG_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNUGET_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNVIM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZNVM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZOMP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZOPENCODE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZOPENSSL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPASSWORD_STORE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPERLX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPHP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPIPENV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPIP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPKG_CONFIGX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPNPM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPOETRY_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPROMPT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPSQL_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPUPPETEER_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPYENV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZPYTHONX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZQT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRBENV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRCLONE_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRESOLV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRUBYX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRUSTC_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRUSTUP_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZRUST_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZR_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZSBT_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZSHX",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ZSHX_KEY",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ZSHX_TOKEN",
+    "blocked": true,
+    "legacy": false
+  },
+  {
+    "name": "ZSSH_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZSSLKEYLOGX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZSUDO_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZSYSTEMD_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZTERM_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZTF_CLI_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZTSAN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZUBSAN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZUV_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZVDPAU_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZVK_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZVOLTA_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZWINEX",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZXDG_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZYARN_X",
+    "blocked": false,
+    "legacy": false
+  },
+  {
+    "name": "ZZSHX",
+    "blocked": false,
+    "legacy": false
   }
 ]

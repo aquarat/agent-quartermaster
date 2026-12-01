@@ -68,9 +68,6 @@ type Draft struct {
 	Commitment string `json:"commitment"`
 	Changes    string `json:"changes"`
 	Expires    int64  `json:"expires_at"`
-	// OutsideDefaults (0.13.0) are the names the edit adds that are outside the default
-	// names (Edit.OutsideDefaults): committing allows them for the set. Never nil.
-	OutsideDefaults []string `json:"outside_defaults"`
 }
 type Release struct {
 	Binding
@@ -106,9 +103,11 @@ type Proposal struct {
 	Created    int64  `json:"created_at"`
 	Expires    int64  `json:"expires_at"`
 	Result     int    `json:"result_revision"`
-	// OutsideDefaults (0.13.0) are the names the edit adds that are outside the default
-	// names (Edit.OutsideDefaults): committing allows them for the set. Never nil.
-	OutsideDefaults []string `json:"outside_defaults"`
+	// Dropped and Renamed (0.13.0) say what the owner changed when committing: names
+	// not stored, and names stored under another name. Absent while pending (so the
+	// record the owner signs is the one 0.11 defined) and when nothing was changed.
+	Dropped []string `json:"dropped,omitempty"`
+	Renamed []Rename `json:"renamed,omitempty"`
 }
 
 // ProposalCreate asks for a set (and, with ServiceID, a service) that does
@@ -153,20 +152,36 @@ const (
 type Collection struct {
 	Release Release `json:"release"`
 	Entries []Entry `json:"entries"`
+	// Withheld (0.13.0) are the set's names that were not delivered because they are
+	// blocked (names.go); the owner can rename or drop them in the Vault.
+	Withheld []string `json:"withheld,omitempty"`
 }
 
-// Validate checks what a set may hold: at most 64 deliverable names (names.go: default
-// or approvable, never a name in the never list), each once, with UTF-8 values of at
-// most 8192 bytes without NUL, 24 KiB together. Whether an approvable name was allowed
-// for the set is the owner's tap on the edit that added it (OutsideDefaults).
+// Validate checks what a set may deliver: CheckEntries, and no blocked name.
 func Validate(entries []Entry) error {
+	if err := CheckEntries(entries); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !Deliverable(e.Name) {
+			return fmt.Errorf("%s is blocked: %s", e.Name, BlockReason(e.Name))
+		}
+	}
+	return nil
+}
+
+// CheckEntries checks what an edit may send and a revision may hold: at most 64
+// well-formed names, each once, with UTF-8 values of at most 8192 bytes without NUL, 24
+// KiB together. A blocked name passes: it reaches the owner's card, which must drop or
+// rename it (Resolve), and a stored one is withheld from delivery.
+func CheckEntries(entries []Entry) error {
 	if len(entries) > 64 {
 		return errors.New("too many keys")
 	}
 	seen := map[string]bool{}
 	size := 0
 	for _, e := range entries {
-		if !Deliverable(e.Name) || seen[e.Name] {
+		if !ValidName(e.Name) || seen[e.Name] {
 			return errors.New("unsupported or duplicate environment name")
 		}
 		if len(e.Value) > 8192 || !utf8.ValidString(e.Value) || strings.ContainsRune(e.Value, 0) {
@@ -189,7 +204,7 @@ func Names(entries []Entry) []string {
 	return n
 }
 func (e Edit) Commit(b Binding) (string, error) {
-	if len(e.Salt) != 32 || Validate(e.Entries) != nil || b.Revision < 0 || !(e.Op == "import" || e.Op == "merge" && len(e.Entries)+len(e.Remove) > 0 || e.Op == "put" && len(e.Entries) == 1 || e.Op == "unset" && len(e.Entries) == 1 && e.Entries[0].Value == "") {
+	if len(e.Salt) != 32 || CheckEntries(e.Entries) != nil || b.Revision < 0 || !(e.Op == "import" || e.Op == "merge" && len(e.Entries)+len(e.Remove) > 0 || e.Op == "put" && len(e.Entries) == 1 || e.Op == "unset" && len(e.Entries) == 1 && e.Entries[0].Value == "") {
 		return "", errors.New("invalid edit")
 	}
 	if len(e.Remove) > 0 && (e.Op != "merge" || len(e.Remove) > 64) {
@@ -281,7 +296,7 @@ func (e Edit) Apply(old []Entry) ([]Entry, error) {
 		out = append(out, Entry{k, v})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, Validate(out)
+	return out, CheckEntries(out)
 }
 
 // ParseFile reads the literal dotenv subset documented in docs/API.md
@@ -307,7 +322,7 @@ func ParseFile(b []byte) ([]Entry, error) {
 		}
 		s, line = a.rest, a.next
 	}
-	return out, Validate(out)
+	return out, CheckEntries(out)
 }
 
 // assignment is one step of the dotenv scanner: a blank line, a comment, an
@@ -358,8 +373,6 @@ func nextAssignment(s string, line int) assignment {
 		refused = "remove the word export: lines are NAME=value"
 	case !nameRE.MatchString(k):
 		refused = "a name is capital letters, digits and underscores (at most 64, starting with a letter)"
-	case !Deliverable(k):
-		refused = NeverRule
 	}
 	// A quote before the = is not where a value starts: where that line ends is not
 	// known, so (as skip does for any refused line holding a quote) nothing more is read.

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import vectors from "../../test/vectors/vault.json";
 import dotenv from "../../test/vectors/dotenv.json";
 import envnames from "../../test/vectors/envnames.json";
-import { type NameClass, canonicalJSON, deliverable, editChanges, editCommitment, legacyName, nameClass, nameNote, nameProblem, openReveal, outsideDefaults, parseDotenv, publicPem } from "../src/vault";
+import { blockReason, canonicalJSON, deliverable, editChanges, editCommitment, legacyName, nameProblem, openReveal, parseDotenv, publicPem, renameStored, resolveReview, validName } from "../src/vault";
 import { suite } from "../src/seal";
 import { createECDH, createPublicKey } from "node:crypto";
 
@@ -39,15 +39,43 @@ describe("vectors shared with Go", () => {
     expect(deliverable("LD_PRELOAD")).toBe(false);
     expect(deliverable("APP_ANYTHING")).toBe(true);
   });
-  test("environment names: the same three classes as internal/envset (Forgejo #2, #3)", () => {
-    for (const c of envnames as { name: string; class: NameClass; legacy: boolean }[]) {
-      expect({ name: c.name, class: nameClass(c.name), legacy: legacyName(c.name) }).toEqual(c);
-      expect({ name: c.name, refused: nameProblem(c.name) !== null, note: nameNote(c.name) !== null }).toEqual({ name: c.name, refused: c.class === "never", note: c.class === "approvable" });
+  test("environment names: the page's blocklist is the broker's, name for name (vectors from internal/envset)", () => {
+    const vs = envnames as { name: string; blocked: boolean; legacy: boolean }[];
+    expect(vs.length).toBeGreaterThan(600);
+    for (const c of vs) {
+      expect({ name: c.name, blocked: !deliverable(c.name), legacy: legacyName(c.name) }).toEqual(c);
+      expect({ name: c.name, refused: nameProblem(c.name) !== null }).toEqual({ name: c.name, refused: c.blocked });
     }
-    expect(outsideDefaults(["RAILS_ENV", "APP_SECRET", "PORT", "SEKRETS", "PORT"], ["SEKRETS"])).toEqual(["PORT", "RAILS_ENV"]);
-    // A refused name is still refused by the form reader; an approvable one is read.
-    expect(parseDotenv("RAILS_ENV=development\nGOOGLE_API_KEY=g\n").map((e) => e.name)).toEqual(["RAILS_ENV", "GOOGLE_API_KEY"]);
-    expect(() => parseDotenv("NODE_OPTIONS=x\n")).toThrow();
+    for (const n of ["GOOGLE_API_KEY", "RAILS_ENV", "BUNDLE_GEMS__EXAMPLE__COM", "NPM_TOKEN", "NODE_ENV"]) expect(deliverable(n)).toBe(true);
+    for (const n of ["PIP_INDEX_URL", "BUNDLE_GITHUB__HTTPS", "ANTHROPIC_BASE_URL", "R_PROFILE_USER", "SOPS_AGE_KEY_CMD", "USER", "http_proxy"]) expect(deliverable(n)).toBe(false);
+    expect(validName("http_proxy")).toBe(false);
+    expect(blockReason("NODE_OPTIONS")).toBe("an interpreter or runtime reads it as its configuration");
+    // The form reader takes blocked names (the form shows them for the owner to rename or
+    // drop); it refuses what is not a name.
+    expect(parseDotenv("RAILS_ENV=development\nNODE_OPTIONS=x\n").map((e) => e.name)).toEqual(["RAILS_ENV", "NODE_OPTIONS"]);
+    expect(() => parseDotenv("node_options=x\n")).toThrow();
+  });
+  test("the owner's review of an edit's names: envset.Resolve, rule for rule", () => {
+    const old = ["APP_TOKEN", "LD_PRELOAD", "OLD_KEY"],
+      sent = ["APP_TOKEN", "NODE_OPTIONS", "PORT", "RAILS_ENV"];
+    expect(() => resolveReview("import", sent, old, { drop: [], rename: [] })).toThrow("NODE_OPTIONS is blocked");
+    expect(resolveReview("import", sent, old, { drop: ["PORT"], rename: [["NODE_OPTIONS", "APP_NODE_SETTINGS"]] })).toEqual({ changes: "APP_NODE_SETTINGS:add,APP_TOKEN:replace,LD_PRELOAD:remove,OLD_KEY:remove,RAILS_ENV:add", names: ["APP_NODE_SETTINGS", "APP_TOKEN", "RAILS_ENV"], withheld: [] });
+    expect(resolveReview("put", ["PORT"], old, { drop: [], rename: [["PORT", "OLD_KEY"]] })).toEqual({ changes: "OLD_KEY:replace", names: old, withheld: ["LD_PRELOAD"] });
+    for (const rv of [
+      { drop: [], rename: [["PORT", "LD_AUDIT"]] },
+      { drop: ["NODE_OPTIONS"], rename: [["PORT", "RAILS_ENV"]] },
+      { drop: ["NODE_OPTIONS"], rename: [["PORT", "X_KEY"], ["RAILS_ENV", "X_KEY"]] },
+      { drop: ["NODE_OPTIONS"], rename: [["PORT", "port"]] },
+      { drop: ["NODE_OPTIONS", "PORT"], rename: [["PORT", "X_KEY"]] },
+      { drop: ["NODE_OPTIONS", "OLD_KEY"], rename: [] },
+      { drop: ["PORT", "NODE_OPTIONS"], rename: [] },
+      { drop: sent, rename: [] },
+      { drop: ["NODE_OPTIONS"], rename: [["RAILS_ENV", "A_KEY"], ["PORT", "B_KEY"]] },
+    ] as { drop: string[]; rename: [string, string][] }[])
+      expect(() => resolveReview("import", sent, old, rv)).toThrow();
+    expect(resolveReview("unset", ["LD_PRELOAD"], old, { drop: [], rename: [] }).changes).toBe("LD_PRELOAD:remove");
+    expect(renameStored(["APP_TOKEN", "PIP_INDEX_URL"], [["PIP_INDEX_URL", "PRIVATE_INDEX_CREDENTIAL"]])).toEqual(["APP_TOKEN", "PRIVATE_INDEX_CREDENTIAL"]);
+    for (const r of [[], [["PIP_INDEX_URL", "APP_TOKEN"]], [["PIP_INDEX_URL", "UV_INDEX_URL"]], [["MISSING", "X_KEY"]]] as [string, string][][]) expect(() => renameStored(["APP_TOKEN", "PIP_INDEX_URL"], r)).toThrow();
   });
   test("edit commitment and changes", async () => {
     const c = vectors.commitment;
@@ -93,7 +121,7 @@ import { createApi, type Api } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
 import { fakeAuth, jarFetch, prfAuth } from "./helpers";
-import { hexPreview, itemMessage, newSetId, vaultCommit, vaultPolicy, vaultReveal, vaultSignDecision, vaultSignerCreate, type VaultState } from "../src/vault";
+import { hexPreview, itemMessage, newSetId, vaultCommit, vaultPolicy, vaultRename, vaultReveal, vaultSignDecision, vaultSignerCreate, type VaultState } from "../src/vault";
 import type { SealView } from "../src/sealPanel";
 
 type Json = Record<string, unknown>;
@@ -155,22 +183,26 @@ describe("vault actions against the mock", () => {
     await expect(vaultReveal(api, seal, s, ["TLS_KEY"], rp)).rejects.toThrow("Canonical differs");
   });
 
-  test("a save that adds names outside the defaults signs them; a server that leaves them out is refused", async () => {
+  test("the form refuses a blocked name; a stored key is renamed with one tap, its value unchanged", async () => {
     const s = set("client-a/paas/staging");
-    const edit = { operation: "merge" as const, entries: [{ name: "RAILS_ENV", value: "development" }, { name: "PORT", value: "3000" }, { name: "GOOGLE_API_KEY", value: "g" }], remove: [] };
-    // A server that signs the save without the list (or with another) does not get a tap.
-    for (const t of [(_c: Json, meta: Json) => delete meta.outside_defaults, (_c: Json, meta: Json) => (meta.outside_defaults = ["PORT"])])
-      await expect(vaultCommit(tampering(api, t), seal, s, edit, rp)).rejects.toThrow("Canonical differs");
-    const c = await vaultCommit(api, seal, s, edit, rp);
-    expect(c.outside).toEqual(["PORT", "RAILS_ENV"]);
-    expect(c.detail).toContain("Allowed for this set from now on (outside aqmas's default names): PORT, RAILS_ENV");
+    await expect(vaultCommit(api, seal, s, { operation: "merge", entries: [{ name: "KUBECONFIG", value: "/tmp/k" }], remove: [] }, rp)).rejects.toThrow();
+    const c = await vaultCommit(api, seal, s, { operation: "merge", entries: [{ name: "RAILS_ENV", value: "development" }], remove: [] }, rp);
     await c.tap(auth);
     await refresh();
-    // Allowed for the set now: replacing one of them lists nothing.
-    const again = await vaultCommit(api, seal, set("client-a/paas/staging"), { operation: "merge", entries: [{ name: "PORT", value: "4000" }], remove: [] }, rp);
-    expect(again.outside).toEqual([]);
-    await again.tap(auth);
+    const before = set("client-a/paas/staging");
+    // A server that signs another rename (or another result) gets no tap.
+    for (const t of [(_c: Json, meta: Json) => (meta.rename = [["RAILS_ENV", "OTHER_ENV"]]), (_c: Json, meta: Json) => (meta.names = ["X"])])
+      await expect(vaultRename(tampering(api, t), seal, before, [["RAILS_ENV", "APP_RAILS_ENV"]], rp)).rejects.toThrow("Canonical differs");
+    await expect(vaultRename(api, seal, before, [["RAILS_ENV", "PATH"]], rp)).rejects.toThrow("blocked");
+    const r = await vaultRename(api, seal, before, [["RAILS_ENV", "APP_RAILS_ENV"]], rp);
+    expect(r.detail).toContain("RAILS_ENV → APP_RAILS_ENV");
+    await r.tap(auth);
     await refresh();
+    const after = set("client-a/paas/staging");
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.names).toContain("APP_RAILS_ENV");
+    expect(after.names).not.toContain("RAILS_ENV");
+    if (after.allow_reveal) expect(await (await vaultReveal(api, seal, after, ["APP_RAILS_ENV"], rp)).tap(auth)).toEqual([{ name: "APP_RAILS_ENV", value: "development" }]);
   });
 
   test("no value or private key crosses in the clear", async () => {

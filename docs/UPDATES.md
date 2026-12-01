@@ -455,12 +455,14 @@ install is unaffected. By hand:
   remove `[vetting] socket` from the broker's configuration ([LLM-VETTING.md](LLM-VETTING.md) §1).
   A ChatGPT sign-in left in `/var/lib/aqmas-vet` stays valid at OpenAI until revoked: sign out
   first if it should not outlive the rollback.
-- **Env names:** 0.12.0 accepts only its own name rule. A set that holds a name 0.13.0 added
-  (allowed by default, such as `GOOGLE_API_KEY` or `BUNDLE_GEMS__EXAMPLE__COM`, or allowed by
-  the owner for the set, such as `RAILS_ENV`) is refused by 0.12.0 when it is delivered or
-  edited (as a damaged revision or a result that does not fit), until it is imported again
-  without those names. Proposals waiting at the rollback with such names cannot be committed.
-  Nothing else is stored differently ([API.md](API.md) "Env names").
+- **Env names:** 0.12.0 accepts only its own name rule. A set that holds a name 0.13.0
+  allowed (such as `GOOGLE_API_KEY`, `RAILS_ENV` or `BUNDLE_GEMS__EXAMPLE__COM`) is refused
+  by 0.12.0 when it is delivered or edited (as a damaged revision or a result that does not
+  fit), until it is imported again without those names. A key the owner renamed at review or
+  in the Vault keeps the ciphertext it was sealed with, bound to its old name (record field
+  `s`), which 0.12.0 does not read: delivering that set fails authentication on 0.12.0 until
+  the key is stored again. Proposals waiting at the rollback with such names cannot be
+  committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
 **Vault tables (web form, reveal policy, signers):** additive tables and triggers created on a
 sealed start (`signer_keys`, `org_vault`, `sign_requests`), with no schema-version change. A
