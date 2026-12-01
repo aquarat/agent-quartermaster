@@ -1510,9 +1510,12 @@ decides on a card with one passkey tap; admission stays the owner's signed decis
 **No existence oracle.** Whatever the slug, joined or proposed, the host gets the same answer
 at submission: a pending request. The only refusals are about the host itself: 409 when it is
 already actively admitted to an organisation of that slug (it lists that one with `aqmas org
-ls` anyway), 409 when it already has a pending request for the slug, 429 when it has five
-things pending (organisation requests count with requests, env releases, signing requests,
-proposals and GitHub requests). Whether another organisation exists is revealed to the host
+ls` anyway), 409 when it already has a pending request for the slug, 429 `rate_limited` when
+it has made 10 organisation requests in the last hour, whatever became of them (every request
+notifies the owner and a withdrawal frees its pending slot, so the pending cap alone would not
+bound the notifications), and 429 when it has five things pending (organisation requests count
+with requests, env releases, signing requests, proposals and GitHub requests). Both limits
+count the host's own history only. Whether another organisation exists is revealed to the host
 only by the owner's decision (admitted or denied), or, when the owner turns it on, by the
 broker-wide "Hosts may see organisation names" (below), which changes `GET /v2/orgs` and
 nothing else. A `create` whose slug exists is not refused: the card offers the admission to
@@ -1540,7 +1543,8 @@ has no such routes: its router answers a plain 404, which the CLI names as "olde
   proposes a new organisation. `title` only with `create` (400 otherwise); empty means the
   slug; the catalogue's title rules (1-64 letters, digits, spaces, dots, underscores and
   hyphens). `reason` (the `--why`) is required: 1-500 characters, one line, shown as
-  unverified. Errors: 400, 409, 429 as above.
+  unverified. Errors: 400, 409, 429 as above (the hourly limit says "made 10 organisation
+  requests in the last hour").
 * `GET /v2/org-requests/{id}[?wait=SECONDS]` → the OrgRequest (long-poll like env proposals:
   it answers as soon as the request is no longer pending), only to the requesting host from
   the address it asked from (404 otherwise), also after the request ended. A pending request
@@ -1552,9 +1556,12 @@ has no such routes: its router answers a plain 404, which the CLI names as "olde
 characters, the Ref the CLI prints and the card shows), `host` (name), `address` (peer IP),
 `slug`, `title` (`""` for a request to join), `reason`, `create`, `status`, `created_at`,
 `expires_at` (ms; ten minutes after creation, as a proposal), `org` (the organisation's ID once
-`approved`, else `""`). Statuses: `pending`, `approved` (the host is admitted), `denied`,
-`cancelled`, `expired`, `superseded` (the host's enrolment was revoked or replaced: a trigger
-on `hosts.revoked_at`). Rows live in `org_requests` (created by the first request; an older
+`approved`, else `""`), `org_created` (true when the owner created that organisation for this
+request with "Create and admit", so it has no encryption key yet; false when the host was
+admitted to one that existed). Statuses: `pending`, `approved` (the host is admitted),
+`denied`, `cancelled`, `expired`, `superseded` (the host's enrolment was revoked or replaced, a
+trigger on `hosts.revoked_at`; or the owner's passkeys were replaced by a recovery, which ends
+all pending work). Rows live in `org_requests` (created by the first request; an older
 binary ignores it) and are forgotten a day after they expired.
 
 **Owner side.** `GET /api/ui/org-requests` (owner session; on a sealed store the owner's
@@ -1593,8 +1600,11 @@ and inside the apply transaction (409 when stale):
   default. Refused (409) when the
   request is no longer pending or has expired, when the host's row is not live or not the
   signed one, when an organisation (active or archived) has the slug or the ID now, and when
-  another active organisation has the same title compared case-insensitively (titles are what
-  cards show first). After it, on a sealed store, the page says the organisation has no
+  another active organisation's title reads the same: compared ignoring case and the
+  separators space, dot, underscore and hyphen, with the usual ASCII look-alikes folded (I, l,
+  1, i; O, 0; rn, m; vv, w; 5, S). Titles are what cards show first. The card checks the same
+  before the tap. A form the owner is editing keeps its title and policy across the page's
+  redraws, until the request leaves the list. After it, on a sealed store, the page says the organisation has no
   encryption key yet, so nothing can be stored in it, and offers **Create its key…**: the
   Vault wizard's own key step (`createScope`: create, enrol this passkey, test), skippable
   ("Later"; Security → Buckets has it too).
@@ -1661,9 +1671,9 @@ host), `org_request_admit` (owner, the admission that answered it), `org_request
   `internal/client/ownerwait.go`): Ctrl-C withdraws; an unreachable broker or a 5xx is retried
   until the request would have expired, then it is withdrawn (exit 5); when the withdrawal
   fails, stderr says the request may still be decided until HH:MM. Exit 0 admitted (stderr
-  says `aqmas org ls` and `aqmas ls` now show it, and for `create` that a new organisation has
-  no encryption key until the owner creates one), 3 denied, 4 expired or superseded, 130
-  cancelled, 1 for a 409, 5 unreachable, 2 usage. `aqmas org` and `aqmas org --help` print the
+  says `aqmas org ls` and `aqmas ls` now show it, and, when `org_created` is true, that the new
+  organisation has no encryption key until the owner creates one), 3 denied, 4 expired or superseded, 130
+  cancelled, 1 for a 409 or a 429, 5 unreachable, 2 usage. `aqmas org` and `aqmas org --help` print the
   usage.
 * The `not_admitted` message and `aqmas guide` point at `aqmas org request ORG --why ...`.
   `aqmas set import|put --create` (and `aqmas_store_env` with `create`) add to a `not_found`

@@ -130,10 +130,12 @@ aqmas org create acme --title "Acme Corp" --why "the acme dev stack needs its ow
   decision; do not ask for names to find out which exist. aqmas prints a Ref and waits like any request (Ctrl-C withdraws).
   Exit 0 when this host is admitted, 3 when the owner denied, 4 when nobody decided in time
   (or this host's enrolment changed meanwhile).
-- A newly created organisation has no encryption key until the owner creates one, so
-  nothing can be stored in it yet; `aqmas set import --create` says so until then.
+- An organisation the owner created for your request has no encryption key until the owner
+  creates one (the command says so), so nothing can be stored in it yet; `aqmas set import
+  --create` says so until then.
 - Asking about an organisation this host is already admitted to, or asking twice, is
-  refused at once; a request counts against the five that may be pending.
+  refused at once; a request counts against the five that may be pending, and a host may
+  make at most 10 organisation requests an hour (withdrawn ones included).
 
 ## Commands
 
