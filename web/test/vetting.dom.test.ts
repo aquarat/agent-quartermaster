@@ -7,7 +7,7 @@ import { createECDH, createHash } from "node:crypto";
 import type { Api } from "../src/api";
 import { encode } from "../src/b64url";
 import { secretsInfo, type SetupView, type VettingParams } from "../src/setup";
-import type { Case, CaseSummary, VettingView } from "../src/vetting";
+import type { Case, CaseSummary, ModelsView, VettingView } from "../src/vetting";
 import { NOTE_LABEL, VOTES_WITHHELD, VettingPage, renderCase } from "../src/vettingPage";
 import { canonicalJSON } from "../mock/server";
 import { openPacket } from "../mock/setup";
@@ -103,7 +103,7 @@ async function challengeFor(c: Record<string, unknown>) {
   return { challenge_id: "ch", canonical, public_key: { publicKey: { challenge: encode(digest), timeout: 60000, rpId: "localhost", userVerification: "required" } } };
 }
 
-function broker(initial: VettingView, setup: () => SetupView = setupView) {
+function broker(initial: VettingView, setup: () => SetupView = setupView, models?: (provider: string) => ModelsView) {
   let current = initial;
   const log: { method: string; path: string; body?: unknown }[] = [];
   let lastSetupParams = "";
@@ -115,6 +115,8 @@ function broker(initial: VettingView, setup: () => SetupView = setupView) {
       if (path.startsWith("/cases/")) return oneCase;
       if (path.startsWith("/cases")) return cases;
       if (path === "/runs") return [];
+      const m = /^\/models\?provider=([a-z]+)$/.exec(path);
+      if (m && models) return models(m[1]!);
       throw new Error("unexpected " + path);
     },
     async vettingPost(path: string, body: unknown) {
@@ -168,10 +170,10 @@ describe("Shadow votes page", () => {
   afterAll(() => {
     for (const k of GLOBALS) G[k] = saved[k];
   });
-  const mount = (v: VettingView, setup?: () => SetupView) => {
+  const mount = (v: VettingView, setup?: () => SetupView, models?: (provider: string) => ModelsView) => {
     const root = doc.createElement("div");
     doc.body.append(root);
-    const b = broker(v, setup);
+    const b = broker(v, setup, models);
     const page = new VettingPage(root, b.api, fakeAuth(), { signedOut: () => {}, setupIdleMs: 60_000 });
     page.start();
     return { root, page, ...b };
@@ -212,6 +214,10 @@ describe("Shadow votes page", () => {
     type(labelled(anthropic!, "Anthropic API key"), "sk-ant-api03-TESTKEY_0123456789");
     type(labelled(openai!, "Model"), "gpt-test-1");
     expect(local!.querySelector<HTMLElement>(".vet-setup-body")!.hidden).toBe(true);
+    // No key is stored yet: the model is typed, and the field says when the list comes.
+    expect(anthropic!.querySelector("[data-vet-models-note]")!.textContent).toContain("Once the vetting service runs with the key");
+    expect(anthropic!.querySelector<HTMLSelectElement>("[data-vet-models]")!.hidden).toBe(true);
+    expect(openai!.querySelector("[data-vet-models-note]")!.textContent).toContain("ChatGPT plan there is no list");
     // The effort is not sent unless chosen: each model then uses its own default.
     for (const [box, label] of [[anthropic!, "Effort"], [openai!, "Reasoning effort"]] as const) {
       const sel = labelled(box, label) as unknown as HTMLSelectElement;
@@ -314,6 +320,87 @@ describe("Shadow votes page", () => {
         },
       },
     });
+
+  test("with a key stored, the model is chosen from the key's list; efforts follow the model", async () => {
+    const list: ModelsView = {
+      provider: "anthropic",
+      available: true,
+      fetched_at: "2026-12-01T10:00:00Z",
+      models: [
+        { id: "claude-new-2", display_name: "Claude New", created_at: "2026-11-20T00:00:00Z", effort_known: true, efforts: ["low", "high"] },
+        { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5", created_at: "2026-10-01T00:00:00Z" },
+        { id: "claude-none", display_name: HOSTILE, effort_known: true },
+        { id: "not a model id" },
+      ],
+    };
+    const asked: string[] = [];
+    const { root, page, setupParams, log } = mount(
+      view(),
+      () => installedWith({ enabled: true, model: "claude-sonnet-5-5", effort: "xhigh", price: NO_PRICE }, { enabled: true, auth: "chatgpt", model: "gpt-x", effort: "", price: NO_PRICE }),
+      (p) => {
+        asked.push(p);
+        return list;
+      },
+    );
+    await until(() => !!root.querySelector<HTMLSelectElement>('[data-task="vetting-setup"] [data-vet-models]:not([hidden])'));
+    const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
+    const [anthropic, openai] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
+    expect(asked).toEqual(["anthropic"]); // not for the plan
+    expect(openai!.querySelector<HTMLSelectElement>("[data-vet-models]")!.hidden).toBe(true);
+    const sel = labelled(anthropic!, "Model") as unknown as HTMLSelectElement;
+    expect(sel.tagName).toBe("SELECT");
+    expect([...sel.options].map((o) => o.textContent)).toEqual(["Claude New (claude-new-2)", "Claude Sonnet 5.5 (claude-sonnet-5-5)", `${HOSTILE} (claude-none)`, "Other…"]);
+    expect(sel.querySelector("img")).toBeNull();
+    expect(sel.value).toBe("claude-sonnet-5-5"); // the installed model
+    const typed = anthropic!.querySelector<HTMLInputElement>('input[aria-label="Model ID (other)"]')!;
+    expect(typed.hidden).toBe(true);
+    expect(anthropic!.querySelector("[data-vet-models-note]")!.textContent).toContain("The 3 models your key can use, newest first");
+    const effort = labelled(anthropic!, "Effort") as unknown as HTMLSelectElement;
+    const values = () => [...effort.options].map((o) => o.value);
+    expect(effort.value).toBe("xhigh"); // as signed
+    const pick = (v: string) => {
+      sel.value = v;
+      sel.dispatchEvent(new win.Event("change") as unknown as Event);
+    };
+    // A model that lists its levels offers only those; an unsupported choice falls back.
+    pick("claude-new-2");
+    expect(values()).toEqual(["", "low", "high"]);
+    expect(effort.value).toBe("");
+    // Back to the installed model: what it was set up with is offered again.
+    pick("claude-sonnet-5-5");
+    expect(values()).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+    // A model without effort support: only its default.
+    pick("claude-none");
+    expect(values()).toEqual([""]);
+    expect(anthropic!.querySelector('[data-vet-effort-note="anthropic"]')!.textContent).toContain("no effort setting");
+    // Other…: a typed ID, any level.
+    pick("_other");
+    expect(typed.hidden).toBe(false);
+    typed.value = "claude-custom-9";
+    typed.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(values()).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+    effort.value = "max";
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    await until(() => !!card.querySelector("button.confirm"));
+    expect(setupParams()).toContain(`"anthropic":{"enabled":true,"model":"claude-custom-9","effort":"max",`);
+    expect(log.filter((x) => x.path.startsWith("/models")).map((x) => x.path)).toEqual(["/models?provider=anthropic"]);
+    page.stop();
+  });
+
+  test("no list: the reason is said and the model stays typed (also with an older broker)", async () => {
+    const installed = () => installedWith({ enabled: true, model: "claude-x", effort: "", price: NO_PRICE });
+    const { root, page } = mount(view(), installed, () => ({ provider: "anthropic", available: false, reason: "the anthropic vetter is switched off in the setup", models: [] }));
+    await until(() => !!root.querySelector("[data-vet-models-note]")?.textContent?.includes("No list"));
+    const note = root.querySelector("[data-vet-models-note]")!.textContent!;
+    expect(note).toBe("No list of models: the anthropic vetter is switched off in the setup. Type the model ID.");
+    expect(labelled(root.querySelector<HTMLElement>("fieldset.vet-setup-vetter")!, "Model").value).toBe("claude-x");
+    page.stop();
+    // An older broker has no such route: the form works as before.
+    const old = mount(view(), installed);
+    await until(() => !!old.root.querySelector("[data-vet-models-note]")?.textContent?.includes("not available"));
+    expect(old.root.querySelector<HTMLSelectElement>("[data-vet-models]")!.hidden).toBe(true);
+    old.page.stop();
+  });
 
   test("prices are optional: the built-in one is shown, a cap without any price is refused", async () => {
     const base = view();

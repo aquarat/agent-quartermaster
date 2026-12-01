@@ -578,6 +578,40 @@ type RecordCall struct {
 	TLSPeerSHA256     string `json:"tls_peer_sha256"`
 }
 
+// AnthropicEfforts are the effort levels the Anthropic vetter can send, lowest first.
+var AnthropicEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// ModelPattern is what a model ID must look like to be listed or configured (the runner's
+// pattern for the setup's model fields).
+const ModelPattern = `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`
+
+// MaxModels bounds a model list; a provider that lists more is cut (ModelList.Truncated).
+const MaxModels = 500
+
+// ModelInfo is one model a provider's stored credential can use (newer than 0.13.0).
+type ModelInfo struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"` // RFC 3339, UTC, when the provider says
+	// EffortKnown: the provider described the model's effort support, and Efforts lists the
+	// supported levels of AnthropicEfforts (empty: the model takes no effort parameter).
+	// Without it nothing is known and every level is offered.
+	EffortKnown bool     `json:"effort_known,omitempty"`
+	Efforts     []string `json:"efforts,omitempty"`
+}
+
+// ModelList is GET /v1/models?vetter=V: the models the vetter's stored credential can use,
+// newest first, fetched with that credential by the vetting service (newer than 0.13.0).
+type ModelList struct {
+	Vetter    string      `json:"vetter"`
+	Models    []ModelInfo `json:"models"`
+	FetchedAt string      `json:"fetched_at"`
+	// Truncated: the provider listed more than MaxModels (or more pages than are read).
+	Truncated bool `json:"truncated,omitempty"`
+	// Filtered counts models left out as not text models (OpenAI's embeddings, speech, images).
+	Filtered int `json:"filtered,omitempty"`
+}
+
 // Known is GET /v1/inputs/known: the input IDs held for inputs created since a time.
 type Known struct {
 	IDs []string `json:"ids"`

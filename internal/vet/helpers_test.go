@@ -48,15 +48,18 @@ type captured struct {
 
 // fake is a fake provider: Anthropic Messages, OpenAI Responses or llama-server.
 type fake struct {
-	name     string
-	model    string // the model it reports
-	srv      *httptest.Server
-	mu       sync.Mutex
-	reqs     []captured
-	sent     [][]byte
-	reply    func(n int, c captured) (int, string) // nil: a valid verdict
-	risk     func(objectID string) string          // nil: low
-	models   []string                              // local: what /v1/models lists
+	name   string
+	model  string // the model it reports
+	srv    *httptest.Server
+	mu     sync.Mutex
+	reqs   []captured
+	sent   [][]byte
+	reply  func(n int, c captured) (int, string) // nil: a valid verdict
+	risk   func(objectID string) string          // nil: low
+	models []string                              // local: what /v1/models lists
+	// listing, when set, answers GET /v1/models instead (the model list tests).
+	listing  func(r *http.Request) (int, string)
+	listings []*http.Request // the GET /v1/models requests listing answered
 	gate     chan struct{}
 	sleep    time.Duration
 	header   http.Header // added to every answer
@@ -94,6 +97,19 @@ func (f *fake) set(fn func(f *fake)) {
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	listing := f.listing
+	if listing != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+		f.listings = append(f.listings, r.Clone(context.Background()))
+	}
+	f.mu.Unlock()
+	if listing != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+		st, body := listing(r)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(st)
+		_, _ = io.WriteString(w, body)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
 		f.mu.Lock()
 		var data []map[string]string

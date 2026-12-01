@@ -2160,6 +2160,7 @@ retried on a request's path.
 | `POST /v1/chatgpt/start` | `{}` → `ChatGPTStart {attempt, authorize_url, expires_at}`: a ChatGPT sign-in of the OpenAI vetter (only when it runs with `auth = "chatgpt"`; else 409). Its PKCE verifier, state and nonce stay in the service; an attempt lives 15 minutes, at most four are open |
 | `POST /v1/chatgpt/finish` | `{attempt, callback}` (the address the browser was sent to) → `ChatGPTResult {signed_in, account, test, test_ok, revoked, note}`. `400 bad_callback` when the address is not this attempt's (the attempt stays open); `404 no_attempt` when it is unknown, used or expired; `409 sign_in_failed` with the reason otherwise (the attempt is spent; tokens OpenAI issued before the failure are revoked, the working sign-in stays). On success the token file is written under its lock, then the sign-in it replaced (and a renewal held only in memory) is revoked, and one test call made (not recorded) |
 | `POST /v1/chatgpt/signout` | `{}` → `ChatGPTResult` (`revoked`, or a `note` saying what failed): the tokens are removed (the client and host IDs kept) and revoked at OpenAI |
+| `GET /v1/models?vetter=V` | → `ModelList {vetter, models:[ModelInfo {id, display_name, created_at, effort_known, efforts}], fetched_at, truncated, filtered}` (newer than 0.13.0): the models the vetter's stored credential can use, newest first, fetched with that credential through the vetter's own client (egress proxy, timeouts, TLS pin). `anthropic`: `GET {base_url}/v1/models?limit=100[&after_id=]` (headers as for calls), at most 10 pages; `efforts` are the levels of `capabilities.effort` whose `supported` is true (`effort_known` with none: the model takes no effort; anything missing or of another shape: nothing known). `openai` (API key): `GET {base_url}/v1/models`, models whose ID names embeddings, speech, transcription, images, moderation, realtime or legacy completions left out (`filtered` counts them). `local`: `GET {base_url}/v1/models` (`data[].id`, `models[].model`/`name`). IDs must match the setup's model pattern; at most 500 models (`truncated`), 1 MiB per page; a list is kept 10 minutes, a failure is not. `400` unknown vetter; `409 unavailable` when the vetter is not running with a key (no key file, switched off, not configured) or is on the ChatGPT plan; `502 provider` when the provider cannot be reached or refuses (the message gives the HTTP status and the provider's error type, never its text). Nothing is written to the log |
 
 **Agreement** (used by summary, cases and compare). A verdict *passes* when its risk is `low`.
 The owner *passes* a request whose label outcome is `approved` or `committed` (with no later
@@ -2391,6 +2392,13 @@ older service sends none of them (and never calls a cloud vetter without a confi
   for a purge, `sign_in` (`ChatGPTResult`) for a sign-in or sign-out): the signed actions below.
   `callback` is the pasted address of a `sign-in` (only there); its SHA-256 must be the signed
   `callback_sha256`, else 400 and nothing reaches the vetting service.
+* `GET /api/ui/vetting/models?provider=anthropic|openai|local` → `{provider, available, reason,
+  models:[ModelInfo], fetched_at, truncated, filtered}` (newer than 0.13.0; no tap: it changes
+  nothing, and the key stays in the vetting service): the socket's `ModelList`, re-checked (IDs
+  against the model pattern, display names cut to 120 characters, only known effort levels).
+  `400` for another provider; otherwise always `200`: without a list `available` is false and
+  `reason` says why (not installed, no connection, the service's `409`/`502` message, or "older
+  than this page" when the service answers 404), so the setup form keeps a text field.
 * `POST /api/ui/vetting/chatgpt/start` `{}` → `ChatGPTStart` (no tap: it changes nothing). The
   broker answers 409 unless `authorize_url` is `https://auth.openai.com/api/accounts/authorize?…`
   (the page checks the same before opening it), and 409 without a connection to the vetting

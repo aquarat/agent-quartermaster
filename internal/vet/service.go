@@ -74,6 +74,7 @@ type Service struct {
 	dropped   int
 
 	signIns signIns // ChatGPT sign-ins started from the Shadow votes page
+	models  modelsCache
 
 	workers sync.WaitGroup
 	feeders sync.WaitGroup
@@ -133,7 +134,8 @@ func New(cfgPath string, opt Options) (*Service, error) {
 		kill:    &killSwitch{path: cfgPath, log: opt.Logger},
 		vetters: map[string]*vetter{}, queues: map[string]chan *job{}, replayQ: map[string]chan *job{},
 		lastOK: map[string]string{}, lastError: map[string]string{}, runs: map[string]*runState{},
-		stop: make(chan struct{}), unavailable: map[string]string{}}
+		stop: make(chan struct{}), unavailable: map[string]string{},
+		models: modelsCache{at: map[string]time.Time{}, list: map[string]vetapi.ModelList{}}}
 	for _, vs := range cfg.vetters() {
 		if !vs.enabled {
 			s.log.Info("vetter disabled in the configuration", "vetter", vs.name)

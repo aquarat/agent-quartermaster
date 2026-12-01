@@ -11,7 +11,24 @@ import { explainError } from "./flows";
 import { countdown, visibleText as vt } from "./format";
 import type { SetupTask, SetupView, VetPrice, VettingInfo, VettingParams } from "./setup";
 import { Invalid, SetupPage, type Collected } from "./setupPage";
-import { builtinPrice, callbackProblem, priceText, signInAction, signOutAction, startChatGPT, type BuiltinPrice, type ChatGPTStart, type Health, type VettingAction, type VettingView } from "./vetting";
+import {
+  builtinPrice,
+  callbackProblem,
+  loadModels,
+  modelEfforts,
+  modelLabel,
+  priceText,
+  signInAction,
+  signOutAction,
+  startChatGPT,
+  type BuiltinPrice,
+  type ChatGPTStart,
+  type Health,
+  type ModelInfo,
+  type ModelsView,
+  type VettingAction,
+  type VettingView,
+} from "./vetting";
 import type { Authenticator } from "./webauthn";
 
 // ---- the status words ----
@@ -267,8 +284,99 @@ export interface FormEnv {
   context(): SetupContext;
   /** Called again whenever the page's context changes. */
   listen(fn: () => void): void;
+  /** The models a vetter's stored key can use (absent: no list, the model is typed). */
+  models?(provider: string): Promise<ModelsView>;
 }
 const NO_ENV: FormEnv = { context: () => NO_CONTEXT, listen: () => {} };
+
+/** The value of the "Other…" choice: it cannot be a model ID (MODEL_RE). */
+export const OTHER_MODEL = "_other";
+
+/** The Model field: a typed ID, or — once the vetter's key is stored and the vetting service
+ * lists the models it can use — a choice among them, newest first, with "Other…" for a typed ID
+ * (decision 261201-100000-04). Whatever is chosen is still checked against MODEL_RE. */
+interface ModelChooser {
+  row: HTMLElement;
+  /** The model ID as chosen or typed. */
+  value(): string;
+  /** The listed model chosen (undefined for a typed one). */
+  chosen(): ModelInfo | undefined;
+  onChange(fn: () => void): void;
+  /** What the field says while there is no list (the list's own words win once it is there). */
+  idleNote(text: string): void;
+}
+
+function modelChooser(label: string, text: HTMLInputElement, idle: string, load?: () => Promise<ModelsView>): ModelChooser {
+  const select = h("select", { class: "text", id: `vet-s${++seq}-model`, "data-vet-models": "" });
+  select.hidden = true;
+  const lab = h("label", { for: text.id }, label);
+  const note = h("p", { class: "hint muted", "data-vet-models-note": "" });
+  const listeners: (() => void)[] = [];
+  let models: ModelInfo[] = [];
+  let listed = false;
+  let idleText = idle;
+  const fire = () => listeners.forEach((fn) => fn());
+  const otherShown = () => !listed || select.value === OTHER_MODEL;
+  const sync = () => {
+    text.hidden = !otherShown();
+    if (listed) text.setAttribute("aria-label", "Model ID (other)");
+  };
+  const say = (t: string) => (note.textContent = vt(t));
+  say(load ? "Loading the models your key can use…" : idleText);
+  select.addEventListener("change", () => {
+    sync();
+    if (select.value === OTHER_MODEL) text.focus();
+    fire();
+  });
+  text.addEventListener("input", fire);
+  const apply = (v: ModelsView) => {
+    const ms = (v.models ?? []).filter((m) => typeof m?.id === "string" && MODEL_RE.test(m.id));
+    if (!v.available || !ms.length) {
+      say(`No list of models${v.reason ? `: ${v.reason}` : " (the provider listed none)"}. Type the model ID.`);
+      return;
+    }
+    models = ms;
+    const current = text.value.trim();
+    replace(select, [...ms.map((m) => h("option", { value: m.id }, vt(modelLabel(m)))), h("option", { value: OTHER_MODEL }, "Other…")]);
+    select.value = ms.some((m) => m.id === current) ? current : current ? OTHER_MODEL : ms[0]!.id;
+    listed = true;
+    select.hidden = false;
+    lab.htmlFor = select.id;
+    sync();
+    const extra = [v.truncated ? "the list was cut" : "", v.filtered ? `${v.filtered} that are not text models left out` : ""].filter(Boolean).join("; ");
+    say(`The ${ms.length} model${ms.length === 1 ? "" : "s"} your key can use, newest first${extra ? ` (${extra})` : ""}. “Other…” takes another model ID.`);
+    fire();
+  };
+  if (load)
+    load().then(apply, () => {
+      say("The list of models is not available from this broker: type the model ID.");
+    });
+  return {
+    row: h("div", { class: "field vet-model" }, lab, select, text, note),
+    value: () => (otherShown() ? text.value.trim() : select.value),
+    chosen: () => (otherShown() ? undefined : models.find((m) => m.id === select.value)),
+    onChange: (fn) => listeners.push(fn),
+    idleNote: (t) => {
+      idleText = t;
+      if (!listed && !load) say(t);
+    },
+  };
+}
+
+/** Sets an effort select's choices to the model's default and `levels`. The current choice
+ * stays when it is offered; otherwise `keep` (the effort the installed model was set up with)
+ * stays as "(as set up)", and anything else falls back to the model's default. */
+export function fitEfforts(sel: HTMLSelectElement, levels: readonly string[], keep: string | null): void {
+  const value = sel.value;
+  const opts: [string, string][] = [["", DEFAULT_EFFORT_LABEL], ...levels.map((e): [string, string] => [e, e])];
+  let next = opts.some(([v]) => v === value) ? value : "";
+  if (!next && value && keep === value) {
+    opts.push([value, `${value} (as set up)`]);
+    next = value;
+  }
+  replace(sel, opts.map(([v, l]) => h("option", { value: v }, l)));
+  sel.value = next;
+}
 
 /** The setup form: the complete configuration, prefilled from what is installed. */
 export function setupForm(v: SetupView, label: string, run: (label: string, collect: () => Collected) => HTMLElement, env: FormEnv = NO_ENV): Child[] {
@@ -276,11 +384,23 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const cur: VettingParams = info?.params ?? DEFAULT_VETTING;
   const stored = info?.keys ?? {};
 
+  // The model list needs the key on the bastion: before it is stored, the ID is typed.
+  const listFor = (vetter: string, on: boolean) => (on && stored[vetter] && env.models ? () => env.models!(vetter) : undefined);
+  const laterNote = "Once the vetting service runs with the key (after this setup has run), the models it can use are listed here: run the setup again to choose one.";
+
   const aOn = tick("Ask Anthropic", cur.anthropic.enabled);
   const aModel = input("text", cur.anthropic.model, "e.g. claude-sonnet-5-5");
+  const aChooser = modelChooser("Model", aModel, laterNote, listFor("anthropic", true));
   const aEffort = choose("a-effort", ANTHROPIC_EFFORT, cur.anthropic.effort);
-  const aPrice = priceFields(cur.anthropic.price, true, "anthropic", env, () => aModel.value.trim());
-  aModel.addEventListener("input", aPrice.refresh);
+  const aEffortNote = h("p", { class: "hint muted", "data-vet-effort-note": "anthropic" });
+  const aPrice = priceFields(cur.anthropic.price, true, "anthropic", env, () => aChooser.value());
+  aChooser.onChange(() => {
+    // A model from the list says which effort levels it takes; a typed one may take any.
+    const levels = modelEfforts(aChooser.chosen());
+    fitEfforts(aEffort, levels ?? ANTHROPIC_EFFORTS, aChooser.value() === cur.anthropic.model ? cur.anthropic.effort : null);
+    aEffortNote.textContent = levels && !levels.length ? "This model takes no effort setting: its own default applies." : "";
+    aPrice.refresh();
+  });
   const aKey = keyField("Anthropic API key", !!stored["anthropic"], ["Create one in the Anthropic Console: ", link("https://console.anthropic.com/settings/keys", "console.anthropic.com → Settings → API keys"), ". A workspace of its own with a spending limit is a good idea."]);
 
   const oOn = tick("Ask OpenAI", cur.openai.enabled);
@@ -291,9 +411,11 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   oKeyAuth.value = "key";
   (cur.openai.auth === "key" ? oKeyAuth : oPlan).checked = true;
   const oModel = input("text", cur.openai.model, "e.g. gpt-6.2-astra");
+  const planNote = "On the ChatGPT plan there is no list of models: type the model ID.";
+  const oChooser = modelChooser("Model", oModel, cur.openai.auth === "key" ? laterNote : planNote, listFor("openai", cur.openai.auth === "key"));
   const oEffort = choose("o-effort", OPENAI_EFFORT, cur.openai.effort);
-  const oPrice = priceFields(cur.openai.price, false, "openai", env, () => oModel.value.trim());
-  oModel.addEventListener("input", oPrice.refresh);
+  const oPrice = priceFields(cur.openai.price, false, "openai", env, () => oChooser.value());
+  oChooser.onChange(oPrice.refresh);
   const oKey = keyField("OpenAI API key", !!stored["openai"], ["Create one on the OpenAI platform: ", link("https://platform.openai.com/api-keys", "platform.openai.com → API keys"), "."]);
   const keyPart = h("div", { class: "vet-openai-key" }, oPrice.row, oKey.row);
   const planPart = h(
@@ -304,6 +426,7 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const authChanged = () => {
     keyPart.hidden = !oKeyAuth.checked;
     planPart.hidden = !oPlan.checked;
+    oChooser.idleNote(oKeyAuth.checked ? laterNote : planNote);
   };
   oPlan.addEventListener("change", authChanged);
   oKeyAuth.addEventListener("change", authChanged);
@@ -312,6 +435,7 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const lOn = tick("Ask the local model (llama-server on your network)", cur.local.enabled);
   const lURL = input("text", cur.local.base_url, "https://192.0.2.30:8443");
   const lModel = input("text", cur.local.model, "the id GET /v1/models reports");
+  const lChooser = modelChooser("Model ID", lModel, "Once the server's key is stored on the bastion, the models the server lists appear here.", listFor("local", cur.local.enabled));
   const lPin = input("text", cur.local.tls_pin_sha256, "64 hex digits, or empty");
   const lDigest = input("text", cur.local.model_sha256, "64 hex digits, or empty");
   const lKey = keyField("Local server key", !!stored["local"], ["The key llama-server was started with (", h("code", null, "--api-key"), "); docs/LLM-VETTING.md §9 shows how to serve the model."]);
@@ -331,18 +455,18 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const keys = [aKey.el, oKey.el, lKey.el];
   const collect = (): Collected => {
     const p: VettingParams = {
-      anthropic: { enabled: aOn.el.checked, model: aModel.value.trim(), effort: aEffort.value, price: aOn.el.checked || aModel.value.trim() ? aPrice.read("Anthropic") : { input: "", output: "", cache_read: "", cache_write: "" } },
+      anthropic: { enabled: aOn.el.checked, model: aChooser.value(), effort: aEffort.value, price: aOn.el.checked || aChooser.value() ? aPrice.read("Anthropic") : { input: "", output: "", cache_read: "", cache_write: "" } },
       openai: {
         enabled: oOn.el.checked,
         auth: oKeyAuth.checked ? "key" : "chatgpt",
-        model: oModel.value.trim(),
+        model: oChooser.value(),
         effort: oEffort.value,
-        price: oKeyAuth.checked && (oOn.el.checked || oModel.value.trim()) ? oPrice.read("OpenAI") : { input: "", output: "", cache_read: "", cache_write: "" },
+        price: oKeyAuth.checked && (oOn.el.checked || oChooser.value()) ? oPrice.read("OpenAI") : { input: "", output: "", cache_read: "", cache_write: "" },
       },
       local: {
         enabled: lOn.el.checked,
         base_url: lURL.value.trim(),
-        model: lModel.value.trim(),
+        model: lChooser.value(),
         tls_pin_sha256: lPin.value.trim().toLowerCase().replace(/^sha256:/, "").replace(/:/g, ""),
         model_sha256: lDigest.value.trim().toLowerCase(),
       },
@@ -373,7 +497,7 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   };
 
   const form: Child[] = [
-    section("Anthropic", aOn, field("Model", aModel), field("Effort", aEffort), aPrice.row, aKey.row),
+    section("Anthropic", aOn, aChooser.row, h("div", { class: "field" }, h("label", { for: aEffort.id }, "Effort"), aEffort, aEffortNote), aPrice.row, aKey.row),
     section(
       "OpenAI",
       oOn,
@@ -383,12 +507,12 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
         h("label", { class: "setup-check", for: oPlan.id }, oPlan, h("span", null, "My ChatGPT plan (Sign in with ChatGPT)")),
         h("label", { class: "setup-check", for: oKeyAuth.id }, oKeyAuth, h("span", null, "An API key (billed per call)")),
       ),
-      field("Model", oModel),
+      oChooser.row,
       field("Reasoning effort", oEffort),
       planPart,
       keyPart,
     ),
-    section("Local model", lOn, field("Address", lURL), field("Model ID", lModel), field("Certificate pin (SHA-256)", lPin, "Then only that certificate is accepted (llama-server's is usually self-signed)."), field("Model file digest (SHA-256)", lDigest, "Logged with every call, so that the data says which model answered."), lKey.row),
+    section("Local model", lOn, field("Address", lURL), lChooser.row, field("Certificate pin (SHA-256)", lPin, "Then only that certificate is accepted (llama-server's is usually self-signed)."), field("Model file digest (SHA-256)", lDigest, "Logged with every call, so that the data says which model answered."), lKey.row),
     h(
       "details",
       { class: "setup-more", "data-keep": "vet-more" },
@@ -460,6 +584,7 @@ export class VettingSetupPanel {
     const env: FormEnv = {
       context: () => hooks.context?.() ?? NO_CONTEXT,
       listen: (fn) => this.listeners.push(fn),
+      models: (provider) => loadModels(api, provider),
     };
     this.page = new SetupPage(this.el, api, auth, {
       openMigration: () => {},

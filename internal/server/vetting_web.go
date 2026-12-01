@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -67,6 +68,82 @@ func (s *Server) vettingRoutes(m *http.ServeMux) {
 	m.Handle("POST /api/ui/vetting/challenge", s.requireSession(s.vetChallenge))
 	m.Handle("POST /api/ui/vetting/decide", s.requireSession(s.vetDecide))
 	m.Handle("POST /api/ui/vetting/chatgpt/start", s.requireSession(s.vetChatGPTStart))
+	m.Handle("GET /api/ui/vetting/models", s.requireSession(s.vetModels))
+}
+
+// vetModelsView is GET /api/ui/vetting/models?provider=V: the models the vetter's stored key can
+// use, as the vetting service fetched them (decision 261201-100000-04). It always answers 200
+// for a known provider: when there is no list, Available is false and Reason says why, and the
+// setup form keeps its text field.
+type vetModelsView struct {
+	Provider  string             `json:"provider"`
+	Available bool               `json:"available"`
+	Reason    string             `json:"reason,omitempty"`
+	Models    []vetapi.ModelInfo `json:"models"`
+	FetchedAt string             `json:"fetched_at,omitempty"`
+	Truncated bool               `json:"truncated,omitempty"`
+	Filtered  int                `json:"filtered,omitempty"`
+}
+
+var vetModelRE = regexp.MustCompile(vetapi.ModelPattern)
+
+// vetModels asks the vetting service for a vetter's model list. Read-only and no passkey: it
+// changes nothing, and the key never leaves the vetting service.
+func (s *Server) vetModels(w http.ResponseWriter, r *http.Request, _ string) {
+	p := r.URL.Query().Get("provider")
+	if !slices.Contains(vetapi.Vetters, p) {
+		s.writeErr(w, r, errBad("unknown provider"))
+		return
+	}
+	out := vetModelsView{Provider: p, Models: []vetapi.ModelInfo{}}
+	switch {
+	case s.vet == nil:
+		out.Reason = "LLM vetting is not installed yet: once the key is stored, the models it can use are listed here"
+	case s.vet.api == nil:
+		out.Reason = vetNoService
+	default:
+		l, err := s.vet.api.Models(r.Context(), p)
+		var ae *vetapi.APIError
+		switch {
+		case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
+			// An older vetting service (no model list): not an error for the page.
+			out.Reason = "the vetting service is older than this page and does not list models: type the model ID"
+		case errors.As(err, &ae):
+			out.Reason = clip(ae.Message, 300)
+		case err != nil:
+			out.Reason = "the vetting service does not answer"
+		default:
+			out.Available, out.FetchedAt, out.Truncated, out.Filtered = true, l.FetchedAt, l.Truncated, max(l.Filtered, 0)
+			for _, m := range l.Models {
+				if len(out.Models) == vetapi.MaxModels {
+					out.Truncated = true
+					break
+				}
+				// Only what the form could sign, and only effort levels it knows.
+				if !vetModelRE.MatchString(m.ID) {
+					continue
+				}
+				m.DisplayName = clip(m.DisplayName, 120)
+				var eff []string
+				for _, e := range m.Efforts {
+					if slices.Contains(vetapi.AnthropicEfforts, e) && !slices.Contains(eff, e) {
+						eff = append(eff, e)
+					}
+				}
+				m.Efforts = eff // effort_known with no efforts: the model takes no effort parameter
+				out.Models = append(out.Models, m)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// clip cuts s to n runes.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
 
 // vetChatGPTStart starts a ChatGPT sign-in in the vetting service: the owner gets the address

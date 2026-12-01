@@ -52,6 +52,9 @@ default effort, and prices optional or automatic.
   unknown, never as 0.
 - `261201-100000-03-vetting-cap-needs-a-price.md`: a cap and an unknown price are refused
   together (broker, setup, replays); the service makes no call a cap cannot count.
+- `261201-100000-04-vetting-model-list.md`: the vetting service lists the models a stored key
+  can use (vetapi `GET /v1/models`, broker `GET /api/ui/vetting/models`); the form offers them
+  with "Other…", and Anthropic's effort levels per model; older parts degrade to a text field.
 
 ## Env names (Forgejo #2, #3)
 

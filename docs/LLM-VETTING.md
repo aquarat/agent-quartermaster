@@ -76,6 +76,20 @@ vetting code (`internal/vet`), and the vetting code never touches the broker's s
   `aqmas-vet` in the broker's group) is converged. **Remove LLM vetting** undoes it, and run again
   finishes an interrupted removal or deletes votes kept earlier. Running the setup again changes
   the settings; it owns the configuration file and the units.
+* **Choosing the model** (decision
+  [`261201-100000-04`](decisions/261201-100000-04-vetting-model-list.md)). Once a vetter's key is
+  stored on the bastion, the form's Model field is a choice among the models that key can use,
+  newest first ("Display name (id)"), preselecting the installed model, with "Other…" for a
+  typed ID. The broker asks the vetting service (`GET /api/ui/vetting/models?provider=…`, a
+  read-only session route, no passkey); the service fetches the list with the key it holds,
+  through the same egress proxy, timeouts and (for the local server) certificate pin as its
+  calls: Anthropic's `GET /v1/models` page by page (with each model's effort levels, so the
+  Effort select offers only those the model takes), OpenAI's `GET /v1/models` (embedding,
+  speech, image and moderation models left out), llama-server's `GET /v1/models`. There is no
+  list on the ChatGPT plan, before the key is stored (first setup: type the ID, and run the setup
+  again to choose from the list), or from an older vetting service; the field then stays a text
+  field and says why. Lists are bounded (pages, models, bytes) and kept ten minutes; the key is
+  never in an answer or a log line.
 * **By hand** (the fallback when the page cannot be used): create the `aqmas-vet` system account
   (`useradd --system --user-group`, no other group), `/etc/aqmas-vet` root:aqmas-vet 0750 with
   `config.toml` 0640 (API.md, "Vetting service configuration"; `socket_users = ["aqmas"]`,

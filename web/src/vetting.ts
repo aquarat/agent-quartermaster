@@ -429,6 +429,45 @@ export function priceWords(p: PriceInfo | undefined, capUSD: number): string {
   return "–";
 }
 
+/** One model a vetter's stored key can use (vetapi.ModelInfo). */
+export interface ModelInfo {
+  id: string;
+  display_name?: string;
+  created_at?: string;
+  /** The provider said which effort levels the model takes: `efforts` (absent or empty: none). */
+  effort_known?: boolean;
+  efforts?: string[] | null;
+}
+
+/** GET /api/ui/vetting/models?provider=V (newer than 0.13.0). */
+export interface ModelsView {
+  provider: string;
+  available: boolean;
+  reason?: string;
+  models: ModelInfo[] | null;
+  fetched_at?: string;
+  truncated?: boolean;
+  filtered?: number;
+}
+
+/** Asks the broker for a vetter's model list. Rejects when the broker has no such route. */
+export async function loadModels(api: Api, provider: string): Promise<ModelsView> {
+  if (!api.vettingGet) throw new ApiError(404, "not_found", "no vetting routes");
+  return api.vettingGet<ModelsView>(`/models?provider=${encodeURIComponent(provider)}`);
+}
+
+/** "Claude Sonnet 5.5 (claude-sonnet-5-5)", or the ID alone. */
+export function modelLabel(m: ModelInfo): string {
+  const name = (m.display_name ?? "").trim();
+  return name && name !== m.id ? `${name} (${m.id})` : m.id;
+}
+
+/** The effort levels a listed model takes, or null when that is not known (every level). */
+export function modelEfforts(m: ModelInfo | undefined): string[] | null {
+  if (!m?.effort_known) return null;
+  return (m.efforts ?? []).filter((e) => typeof e === "string");
+}
+
 /** The built-in price of a vetter's model, if the table has one. */
 export function builtinPrice(table: readonly BuiltinPrice[] | null | undefined, vetter: string, model: string): BuiltinPrice | undefined {
   return (table ?? []).find((p) => p.vetter === vetter && p.model === model);

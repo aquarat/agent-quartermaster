@@ -228,6 +228,17 @@ func (c *Client) ChatGPTSignOut(ctx context.Context) (ChatGPTResult, error) {
 	return out, err
 }
 
+// modelsWait bounds a model list: the vetting service reads a few pages from the provider.
+const modelsWait = 30 * time.Second
+
+// Models lists the models a vetter's stored credential can use (GET /v1/models?vetter=V). An
+// older service answers 404 (an *APIError with Status 404).
+func (c *Client) Models(ctx context.Context, vetter string) (ModelList, error) {
+	var out ModelList
+	err := c.do(ctx, http.MethodGet, "/v1/models?vetter="+url.QueryEscape(vetter), modelsWait, nil, &out)
+	return out, err
+}
+
 // Purge deletes shadow data (POST /v1/purge).
 func (c *Client) Purge(ctx context.Context, p PurgeRequest) (PurgeResult, error) {
 	var out PurgeResult
