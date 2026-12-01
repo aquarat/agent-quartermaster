@@ -167,8 +167,12 @@ with the values in its environment and a small inherited environment (`HOME`, `P
 `USER`, `LANG`, `TMPDIR`, `TERM`). For shell syntax, run a shell: `-- sh -c 'curl -H
 "Authorization: Bearer $TAILNET_API_KEY" https://api.example.com/devices'` (single quotes,
 so your own shell does not expand the variable first). The exit status is the command's.
-`--env NAME` renames the variable of a secret or a one-key set. aqmas refuses to replace a
-variable that is already set in your environment.
+`--env NAME` renames the variable of a secret or a one-key set (to any name that is not
+blocked; see "Store values"). aqmas refuses to replace a variable that is already set in your
+environment. A set that holds a name blocked since it was stored delivers the other names
+and says which one was withheld; the owner renames or drops it in the Vault. An aqmas older
+than 0.13.0 is refused a set holding names that version does not know (`upgrade_required`):
+upgrade aqmas.
 
 Each `run` is one approval and one delivery. If you need the value for several commands,
 put them in one script and run that. The owner can also choose "don't ask again" when
@@ -217,8 +221,9 @@ aqmas set unset acme/infra/deploy-env OLD_TOKEN --why "token retired at the prov
 
 Each of these asks the owner like any request: aqmas prints a **Ref**, a commitment and
 the key changes (names only), and waits. The owner's card shows the same Ref, the keys
-added, replaced and removed, and that the values come from this host; one tap commits the
-new revision, and from then on every request for the set gets these values. Exit 0 when
+added, replaced and removed, and that the values come from this host and may name programs,
+files or URLs; the owner may drop or rename names, and one tap commits the new revision,
+from then on what every request for the set gets. Exit 0 when
 committed, 3 when the owner discarded it, 4 when nobody decided in time or the set changed
 meanwhile (run it again).
 
@@ -230,13 +235,52 @@ meanwhile (run it again).
   name. Without it a misspelt path fails instead of creating something new. Organisations
   are the owner's: ask them for a new one.
 - **The file format is strict, so check it first** with `aqmas set check` (the import runs
-  the same check before it sends anything). Accepted: `NAME=value` lines with upper-case
-  names, whole-line `#` comments, blank lines, single-quoted values (literal, may span
-  lines) and double-quoted values (may span lines, escapes `\n \r \t \\ \"` only). Nothing
-  is expanded. Refused: duplicate names, `export`, an inline comment, names such as `PATH`
-  that would change how a command runs, and in an unquoted value `$`, `#`, a backtick,
-  quotes, a backslash or a leading/trailing space; wrap such a value in single quotes. Real
-  `.env` files often need a fix or two.
+  the same check before it sends anything, and one check lists every problem). Accepted:
+  `NAME=value` lines with upper-case names, whole-line `#` comments, blank lines,
+  single-quoted values (literal, may span lines) and double-quoted values (may span lines,
+  escapes `\n \r \t \\ \"` only). Nothing is expanded. Refused: duplicate names, `export`, an
+  inline comment, and in an unquoted value `$`, `#`, a backtick, quotes, a backslash or a
+  leading/trailing space; wrap such a value in single quotes. Expect to edit a real app's
+  `.env` before it imports: most have `export`, inline comments or `$` somewhere, and many hold
+  settings that are better left where they are (below).
+- **Any name is allowed except blocked ones.** A name is capital letters, digits and
+  underscores (`RAILS_ENV`, `GOOGLE_API_KEY`, `SEKRETS` are all fine). Blocked are names a
+  shell, the loader, an interpreter, a package manager or another tool reads as its own
+  configuration, because the values go into a command's environment: `PATH`, `HOME`, `USER`,
+  `LD_PRELOAD`, `BASH_ENV`, `GIT_SSH_COMMAND`, `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT`,
+  `JAVA_TOOL_OPTIONS`, `BUNDLE_GEMFILE`, `PIP_INDEX_URL`, `ANTHROPIC_BASE_URL`, and names shaped
+  like settings or locations: ending in `_OPTIONS`, `_OPTS`, `_COMMAND`, `_CMD`, `_PATH`,
+  `_DIR`, `_HOME`, `_FILE`, `_CONFIG`, `_PROXY`, `RC`, `_LIB`, `_BIN`, ... `set check` lists the
+  blocked names in a file with the reason for each.
+- **Settings are flagged on the card.** No list of names can be complete (any program can
+  read any variable), so the owner's card lists every name that is not shaped like a credential
+  (`_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`, `_SALT`, `_CREDENTIALS`, `_DSN`, `_USER`,
+  `_ID`, `APP_…`) apart, warning that a setting like `DB_HOST` or `API_URL` can change where a
+  command sends credentials or what it runs. Expect the owner to question them; `set check`
+  lists them too. Keep settings in the app's `.env` unless the set really needs them.
+- **A blocked name does not stop the import.** It reaches the owner's card marked blocked, and
+  the owner must drop it or store its value under another name before committing. The owner
+  can also drop or rename any other name. When the command finishes it says what the owner
+  dropped and renamed (`aqmas_store_env` returns `dropped` and `renamed`): use the new names
+  from then on. Better: rename or leave out blocked names yourself before importing.
+- **Store credentials; leave plain settings in the app's own `.env`.** A set is for secrets.
+  Settings that are not secret (`RAILS_ENV`, `PORT`, `LOG_LEVEL`, pool sizes) can stay in the
+  project's `.env` (or a `.env.config`), with the credentials moved into aqmas and removed from
+  that file. Run the app with both: `aqmas run` puts the credentials into the command's
+  environment, and the app's dotenv loader reads the file. Most loaders (Ruby's `dotenv`,
+  Node's `dotenv`) do not replace a variable that is already set, so the credentials from aqmas
+  win:
+
+  ```sh
+  aqmas set check --from .env.credentials acme/web/dev-credentials
+  aqmas set import acme/web/dev-credentials --from .env.credentials --create --why "dev stack credentials"
+  aqmas run acme/web/dev-credentials --why "start the dev server" -- bin/rails server        # dotenv-rails reads .env
+  aqmas run acme/web/dev-credentials --why "run the worker" -- dotenv -f .env.config bundle exec sidekiq
+  ```
+
+  Storing the whole `.env` as one set also works (the owner sees every name on the card).
+  Do not rename a blocked setting to get around the blocklist: a blocked name is one a
+  program acts on, and storing it under another name only hides that from the owner.
 - **Secrets** (single-value items) are replaced by the owner in the Vault, not from the CLI.
 - After storing, delete the plaintext file if it was only a carrier, and use the set with
   `aqmas run` from then on.
@@ -400,6 +444,8 @@ Messages you may see:
 - "refusing to replace inherited NAME": that variable is already set in your environment;
   unset it or use `--env`.
 - `rate_limited`: too many pending requests. Wait for the owner; do not add more.
+- `upgrade_required`: the set holds names this aqmas version does not deliver (it predates
+  0.13.0). Upgrade aqmas on this host (`aqmas upgrade`), then ask again.
 - `config_review` (exit 3): the bastion's configuration for that SSH target (or for
   Cloudflare) changed and the owner has not reviewed the change yet. Stop and tell the
   owner; asking again does not help until they have approved it in Settings.

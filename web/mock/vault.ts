@@ -8,7 +8,8 @@
 import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
-import type { EnvProposal } from "../src/envsets";
+import { sentNames, type EnvProposal } from "../src/envsets";
+import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
@@ -254,7 +255,7 @@ export class MockVault {
   }
   /** Commit: creates the service and set when asked, then writes the next revision exactly
    * as a committed draft does. */
-  private commitProposal(p: EnvProposal): void {
+  private commitProposal(p: EnvProposal, rv: NameReview = { drop: [], rename: [] }): void {
     const [o, v, slug] = p.path.split("/") as [string, string, string];
     const org = this.orgs.find((x) => x.id === p.org)!;
     if (p.new_service) this.services.push({ id: p.service, org_id: org.id, slug: v, title: v });
@@ -264,7 +265,9 @@ export class MockVault {
       this.values.set(p.set, new Map());
     }
     const s = this.sets.find((x) => x.set_id === p.set)!;
-    const sent = this.proposed.get(p.id)!;
+    // The owner's review: dropped names are not stored, renamed ones under their new name.
+    const sent: Record<string, string> = {};
+    for (const [name, value] of Object.entries(this.proposed.get(p.id)!)) if (!rv.drop.includes(name)) sent[rv.rename.find((r) => r[0] === name)?.[1] ?? name] = value;
     const values = p.operation === "import" ? new Map<string, string>() : this.values.get(s.set_id)!;
     for (const [name, value] of Object.entries(sent)) p.operation === "unset" ? values.delete(name) : values.set(name, value);
     this.values.set(s.set_id, values);
@@ -445,6 +448,7 @@ export class MockVault {
       if (ttl !== 0 || standing !== 0) fail(400, "bad_request", "a proposal takes no duration");
       const p = this.proposals.find((x) => x.id === c.id) ?? fail(404, "not_found", "not found");
       if (!this.pendingProposals().includes(p)) fail(409, "conflict", p.status === "superseded" ? "the set changed since this was proposed; the host must propose again" : "decision no longer available");
+      if (c.action === "proposal-discard" && ((c.drop as unknown[] | undefined)?.length || (c.rename as unknown[] | undefined)?.length)) fail(400, "bad_request", "only a commit drops or renames names");
       return JSON.stringify({ ...p, reason: "" });
     }
     const r = this.releases.find((x) => x.id === c.id) ?? fail(404, "not_found", "not found");
@@ -462,6 +466,18 @@ export class MockVault {
       const standing = Number(body.standing_seconds ?? 0);
       const canonical: Record<string, unknown> = { v: 3, object: "env", action: body.action, id: body.id, installation: this.installation, epoch: this.epoch, issued_at: nowISO(), nonce: b64url(randomBytes(32)), metadata: this.envMeta(body), ttl_seconds: Number(body.ttl_seconds ?? 0) };
       if (standing > 0) canonical.standing_seconds = standing;
+      if (body.action === "proposal-commit") {
+        // As aqmasd: the owner's review and its outcome are signed with every commit.
+        const rv: NameReview = { drop: (body.drop as string[] | undefined) ?? [], rename: (body.rename as [string, string][] | undefined) ?? [] };
+        const p = this.proposals.find((x) => x.id === body.id)!;
+        let out;
+        try {
+          out = resolveReview(p.operation, sentNames(p.operation, p.changes), p.names, rv);
+        } catch (e) {
+          return fail(400, "bad_request", (e as Error).message);
+        }
+        Object.assign(canonical, { drop: rv.drop, rename: rv.rename, result_changes: out.changes, result_names: out.names, result_withheld: out.withheld });
+      }
       const text = canonicalJSON(canonical);
       const ch = this.deps.issue(text, { ...canonical, text }, session);
       return { canonical: text, challenge_id: ch.id, public_key: this.deps.requestOptions(req, ch.challenge) };
@@ -471,7 +487,7 @@ export class MockVault {
     if (c.object !== "env") fail(409, "conflict", "wrong ceremony");
     if (this.envMeta(c) !== c.metadata) fail(409, "conflict", "env proposal changed; review again");
     if (c.action === "standing-revoke") this.standing = this.standing.filter((x) => x.id !== c.id);
-    else if (c.action === "proposal-commit") this.commitProposal(this.proposals.find((x) => x.id === c.id)!);
+    else if (c.action === "proposal-commit") this.commitProposal(this.proposals.find((x) => x.id === c.id)!, { drop: (c.drop as string[]) ?? [], rename: (c.rename as [string, string][]) ?? [] });
     else if (c.action === "proposal-discard") this.endProposal(this.proposals.find((x) => x.id === c.id)!, "discarded");
     else {
       const r = this.releases.find((x) => x.id === c.id)!;
@@ -702,6 +718,7 @@ export class MockVault {
           fail(400, "bad_request", (err as Error).message);
         }
         if (commitment !== a.commitment) fail(400, "bad_request", "invalid edit commitment");
+        for (const x of e.entries) if (blockReason(x.name)) fail(400, "bad_request", `${x.name} is blocked (${blockReason(x.name)}): rename it or drop it`);
         if (s.kind === "secret") {
           const after = new Set(e.operation === "import" ? [] : s.names);
           for (const x of e.entries) after.add(x.name);
@@ -711,6 +728,18 @@ export class MockVault {
         facts.attempt_id = c.attempt_id;
         facts.edit = e; // mock-internal, removed before the response
         return { meta: { ...this.target(s), attempt_id: c.attempt_id, operation: e.operation, changes, commitment, result_revision: s.revision + 1, recipient: a.recipient ?? "" }, facts };
+      }
+      case "rename": {
+        const s = setOf(c.id);
+        if (s.kind !== "env-set" && s.kind !== "secret") fail(400, "bad_request", "not an env set");
+        const rename = (c.rename as [string, string][] | undefined) ?? [];
+        let names: string[] = [];
+        try {
+          names = renameStored(s.names, rename);
+        } catch (e) {
+          fail(400, "bad_request", (e as Error).message);
+        }
+        return { meta: { ...this.target(s), rename, names, result_revision: s.revision + 1 }, facts };
       }
       case "reveal": {
         const s = setOf(c.id);
@@ -836,6 +865,7 @@ export class MockVault {
           fail(400, "bad_request", (err as Error).message);
         }
         if (commitment !== a.commitment) fail(400, "bad_request", "invalid edit commitment");
+        if (blockReason(e.entries[0]!.name)) fail(400, "bad_request", `${e.entries[0]!.name} is blocked: rename it or drop it`);
         facts.attempt_id = c.attempt_id;
         facts.edit = e; // mock-internal, removed before the response
         return { meta: { org_id: po.id, org_slug: po.slug, org_title: po.title, service_id: svc.id, service_slug: svc.slug, service_title: svc.title, set_id: c.id, set_slug: c.set_slug, set_title: c.set_title, kind: "secret", revision: 0, attempt_id: c.attempt_id, env_name: e.entries[0]!.name, note: c.note, url: c.url, commitment, result_revision: 1, recipient: a.recipient ?? "" }, facts };
@@ -1002,7 +1032,7 @@ export class MockVault {
       const c = this.buckets?.enabled ? (await this.buckets.finish(body, session)).canonical : this.deps.redeem(body.challenge_id, body.assertion, session);
       if (c.object !== "vault") fail(409, "conflict", "wrong ceremony");
       const signed = JSON.parse(c.metadata as string) as Record<string, unknown>;
-      const choice: Record<string, unknown> = { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
+      const choice: Record<string, unknown> = { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
       let reviewed: Awaited<ReturnType<MockVault["review"]>>;
       try {
         reviewed = await this.review(session, choice, false);
@@ -1027,6 +1057,18 @@ export class MockVault {
           s.revision++;
           s.names = [...values.keys()].sort();
           this.note(s.set_id, "vault_commit", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=${s.revision} changes=${signed.changes}`);
+          return { ok: true };
+        }
+        case "rename": {
+          const s = this.sets.find((x) => x.set_id === c.id)!;
+          const values = this.values.get(s.set_id)!;
+          for (const [from, to] of signed.rename as [string, string][]) {
+            values.set(to, values.get(from)!);
+            values.delete(from);
+          }
+          s.revision++;
+          s.names = [...values.keys()].sort();
+          this.note(s.set_id, "vault_rename", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=${s.revision}`);
           return { ok: true };
         }
         case "reveal": {

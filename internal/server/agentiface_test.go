@@ -95,7 +95,7 @@ func (v *vaultEnv) askTTL(c *http.Client, path, mode string, ttl int) (envset.Re
 	var b envset.Binding
 	mustStatus(v.t, "binding", v.host(c, "GET", "/v2/env/set?path="+path, nil, &b), 200)
 	var rel envset.Release
-	st := v.host(c, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": "use the API key", "ttl_seconds": ttl}, &rel)
+	st := v.host(c, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": "use the API key", "ttl_seconds": ttl, "name_rules": 2}, &rel)
 	return rel, st
 }
 

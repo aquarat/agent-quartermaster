@@ -1399,7 +1399,9 @@ the proposed ID and `service_revision` 0), then `id` (a request ID like a releas
 `changes` (as a draft: `NAME:add`, `NAME:replace`, `NAME:remove`, comma-separated), `reason`,
 `address` (peer IP), `new_service`, `new_set` (booleans), `status` (`pending`, `committed`,
 `discarded`, `cancelled`, `expired`, `superseded`), `created_at`, `expires_at` (ms; ten minutes
-after creation), `result_revision` (the revision written, when `committed`; else 0).
+after creation), `result_revision` (the revision written, when `committed`; else 0),
+and, after a commit that dropped or renamed names (0.13.0, "Env names"), `dropped` and
+`renamed` (absent otherwise, so the record the owner signs is the one 0.11 defined).
 
 `superseded`: the host's enrolment was revoked, the set's revision, the host's admission or the organisation's policy changed
 (the triggers that delete drafts; committing one proposal supersedes the set's others), the
@@ -1429,9 +1431,15 @@ carried it, and publishes the next revision exactly as a committed draft; the CL
 
 **The card** says, in the owner's words: which host (and address) wants to store values in
 which path; whether it creates the service and/or set; the operation, with `import` stated as
-replacing the whole set; the key changes by name (added, replaced, removed); that the values
-were chosen by that host and become what every later request for the set receives; the
-commitment and Ref to compare with the CLI; the reason, marked unverified; when it expires.
+replacing the whole set; the key changes by name (added, replaced, removed); the names it
+sends that aqmas's blocklist blocks, each with the reason; for each name it sends, a box to drop it and a field
+to store it under another name, with the outcome; that the values were chosen by that host and
+may name programs, files or URLs, and become what every later request for the set receives;
+the commitment and Ref to compare with the CLI; the reason, marked unverified; when it
+expires. Names that are not credential-shaped are grouped apart, under a warning that the host
+set them and that a setting like this can change where a command sends credentials or what it
+runs; a renamed key says "value chosen by the host, sent as ORIGINAL". A commit is offered
+only while every blocked name is dropped or renamed.
 
 **CLI.**
 
@@ -1457,19 +1465,28 @@ commitment and Ref to compare with the CLI; the reason, marked unverified; when 
 * `aqmas set check --from FILE [PATH]`: validates FILE against the import rules locally and
   prints the key names of the lines that would import to stdout, one per line, and each problem
   to stderr as `line N: reason` (the reason is fixed text; neither a value nor the name on a
-  refused line is printed, because what looks like a name there may be part of a value). After a
-  quoted value that is never closed, a bad escape inside one, or any refused line that holds a
-  quote character (it may open a value that runs on), nothing further is checked or named and
-  the report says so. With PATH it also prints what an import would do, one `add NAME`,
+  refused line is printed, because what looks like a name there may be part of a value). A
+  refused name whose value is quoted (`NAME='...'`, `export NAME="..."`) does not stop the
+  check: the value is read with the import's own quoting rules, dropped, and the check goes on
+  after it (0.13.0). After a quoted value that is never closed, a bad escape inside one, a
+  quote before the `=` or inside a bare value, or a quote after a closing quote (each may open
+  a value that runs on), nothing further is checked or named and the report says so. Only the
+  file's syntax is a problem: a blocked name ("Env names") would import, so stderr lists the
+  blocked names with the reason for each (the owner must drop or rename them on the card), and
+  the summary counts keys and blocked names. With PATH it also prints what an import would do, one `add NAME`,
   `replace NAME` or `remove NAME` per line (from the set's metadata; for a path that does not
   exist, every key is an `add` and stderr says that `--create` would propose it). Exit 0 when
   the file would import, 1 when not. FILE must be a regular file owned by the user, not writable
   by others (as for an import).
+* `aqmas set import|put` say which names they send are blocked (with the reason) before
+  sending, and after a commit what the owner dropped and renamed. A 400 from a bastion before
+  0.13.0 for an edit with names it does not know adds a note naming them.
 * `aqmas set`, `aqmas set OP` with `--help`, `-h` or `help` print the set usage and exit 0; a
   usage error names what is missing ("set import needs --from FILE").
 * MCP tool `aqmas_store_env` `{path, file, why, create?, title?, approval_timeout_seconds?}`:
   an import proposal of FILE (an absolute path); blocks like the other owner tools and returns
-  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, notes}`;
+  `{status, ref, path, revision, changes: {add, replace, remove}, new_set, new_service, dropped, renamed, notes}`
+  (`changes` as committed, after the owner's drops and renames; `renamed` is `[{from, to}]`);
   never a value. A discarded, expired or superseded proposal is a tool error with the CLI's
   exit code.
 
@@ -1631,11 +1648,12 @@ set_title, kind, revision`.
 
 | `action`, `id` | Choice fields | Signed metadata | Result |
 |---|---|---|---|
-| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision` | `{ok}`; a new immutable revision |
+| `commit`, set ID | `attempt_id, enc, ciphertext, commitment` | target fields, `attempt_id, recipient, operation, changes, commitment, result_revision`; 400 when an entry has a blocked name ("Env names") | `{ok}`; a new immutable revision |
+| `rename`, set ID | `rename` (`[from, to]` pairs sorted by `from`) | target fields, `rename`, `names` (afterwards), `result_revision` | `{ok}`; a new revision, the sealed values relabelled |
 | `reveal`, set ID | `names` (sorted, unique, non-empty), `recipient` | target fields, `names, recipient` | `{enc, ciphertext}` |
 | `policy`, org ID | `allow_reveal` | `org_id, org_slug, org_title, old_allow_reveal, allow_reveal` | `{ok}` |
 | `signer-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme, source` (`generate` or `import`); for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `signer`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, result_revision` (0: a signer set stays at revision 0, its key is immutable) | `{set_id, path, scheme, public_key, public_hex, public_pem, fingerprint}` |
-| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1) | `{set_id, path, env_name}`; the set, its marker and revision 1 |
+| `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID | `standing_cap_seconds` (0 to 86400, whole minutes) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end |
 | `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures` | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]` | `{ok}` |
@@ -1753,7 +1771,102 @@ backtick, `#` or surrounding space), single-quoted (literal, may span lines)
 or double-quoted (may span lines; exactly the escapes `\n \r \t \\ \"`).
 Nothing is expanded; only space or tab may follow a closing quote; CRLF is
 read as LF. Errors name the line, never its content. Vectors:
-`test/vectors/dotenv.json`.
+`test/vectors/dotenv.json`. Names follow "Env names" (next section): a name aqmas never
+stores refuses the file.
+
+## Env names (0.13.0)
+
+A name is capital letters, digits and underscores, at most 64, starting with a letter
+(`^[A-Z][A-Z0-9_]{0,63}$`; lower case is never a name, which also keeps out `http_proxy` and
+`npm_config_*`). A well-formed name is **allowed** unless the **blocklist** blocks it
+(`envset.BlockReason`, `internal/envset/names.go`; the page's copy is `web/src/envnames.ts`,
+checked against `test/vectors/envnames.json`; decisions `261201-004306-01` to `-07` and
+`261201-011454-01` to `-03`). Every change to a set is still the owner's passkey tap on a card
+that lists every name.
+
+**The blocklist cannot be complete.** Any program can read any variable (a Makefile's `?=`,
+MSBuild properties, an application's own `API_HOST`), so the list removes the well-known names
+and shapes, and the card is the real barrier: every name an edit adds or replaces that is not
+**credential-shaped** (ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_PASS`,
+`_PASSPHRASE`, `_SALT`, `_CREDENTIAL(S)`, `_DSN`, `_USER`, `_USERNAME` or `_ID`, also with one
+qualifier after the credential word; `APP_*`; a Bundler gem-source credential; a Cargo or
+Poetry token: `envset.CredentialShaped`, the page's `credentialShaped`) is listed apart as a
+setting chosen by the host that can change where a command sends credentials or what it runs.
+That is display only, computed by the page; nothing is signed or enforced by it.
+
+**The blocklist** comes before everything (no exception outside its own rules). It blocks:
+exact names (`PATH`, `HOME`, `USER`, `LOGNAME`, `IFS`, `ENV`, `SHELL`, `CC`, `MAKE`,
+`KUBECONFIG`, `NETRC`, `GOOGLE_APPLICATION_CREDENTIALS`, `SSL_CERT_FILE`, `DOCKER_HOST`, ...);
+namespaces (`LD_`, `DYLD_`, `BASH`, `ZSH`, `GIT_`, `SSH_`, `SUDO_`, `PYTHON`, `PERL`, `RUBY`,
+`NODE_` except `NODE_ENV`, `JAVA_`, `DOTNET_`, `NPM_CONFIG_`, `PIP_`, `UV_`, `POETRY_` except
+`POETRY_PYPI_TOKEN_*`, `BUNDLE_` except gem-source credentials, `CARGO_` except registry tokens,
+`GEM_` except `GEM_HOST_API_KEY`, `HEX_` except `HEX_API_KEY`, `COMPOSER` except
+`COMPOSER_AUTH`, `R_`, `WINE`, `VK_`, `ANSIBLE_`, `AQMAS_`, ...); a tool's word followed by
+capitals or digits without an underscore (`GO…`, `HIST…`, `TERM…`, `VIM…`, `RUST…`, `LESS…`,
+`MAIL…`, `NPM…`, `PS1`, `PROMPT`); libpq's `PG…` settings (not `PGPASSWORD`, `PGUSER`);
+`VAULT_` except `VAULT_TOKEN`; `TWINE_` except `TWINE_USERNAME`, `TWINE_PASSWORD`;
+`ANTHROPIC_` except `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`; `CLAUDE_`, `CMAKE`, `SOCKS`,
+`TMUX`, ...; and shapes: suffixes `_OPTIONS`, `_OPTS`, `_ARGS`, `FLAGS`, `ADDOPTS`, `_PRELOAD`,
+`_ASKPASS`, `_EDITOR`, `_PAGER`, `_BROWSER`, `_WRAPPER`, `_COMMAND`, `_SHELL`, `_RSH`, `CMD`,
+`_PROG`, `_HELPER`, `_BIN`, `_HOOK(S)`, `_CC`, `_CXX`, `_LD`, `_AR`, `_LINKER`, `_LAUNCHER`,
+`_COMPILER`, `_TRANSPILER`, `_EMULATOR`, `_PYTHON`, `_INTERPRETER`, `_BINARY`, `_LIB(S)`, `LIB`,
+`_LIBRARY`, `_LIBRARIES`, `_PLUGIN(S)`, `_MODULE(S)`, `_LAYERS`, `PATH(S)`, `DIR(S)`, `HOME`,
+`_PREFIX`, `_ROOT`, `_RUNTIME`, `_FILE(S)`, `_SOCK(ET)`, `CONFIG`, `_CONF`, `_CFG`, `RC`,
+`RCPATH`, `INPUTS`, `TARGETS`, `PROPS`, `_SSH`, `_CA_BUNDLE`, `_CA_CERT(S)`, `_CACERT`,
+`_SKIP_VERIFY`, `_SSLMODE`, `_ADDR`, `_PROXY`, `_CDNURL`, `_BINARY_SITE`, `_DOWNLOAD_HOST`,
+`_HOSTED_URL`, `_REPOSITORIES`, and anywhere `_EXECUTABLE`, `_ROOTS`, `_ENVIRON`, `_PROFILE`,
+`_PLUGIN_PATH`, `_BASE_URL`, `_API_BASE`, `_ENDPOINT`, `MIRROR`, `_INDEX_URL`,
+`_EXTRA_INDEX`, `_REPOSITORIES_`, `_INSECURE`, `_AUTHORITY_HOST`, `_METADATA_`,
+`_EMULATOR_HOST`, `_REPOSITORY_URL`, `_SERVICE_HOST`. A plain `_HOST` (`DB_HOST`) is allowed
+and marked on the card as a setting. A Bundler gem-source credential is `BUNDLE_` and a host
+in Bundler's spelling (`.` as `__`, `-` as `___`), at least two labels, the last 2 to 24
+letters, the first not `MIRROR`, `LOCAL`, `BUILD`, `GEM`, `PATH` or `GIT`, and not
+`BUNDLE_GITHUB__HTTPS` (`BUNDLE_GEMS__EXAMPLE__COM`, `BUNDLE_GITHUB__COM`). `COMPOSER_AUTH`
+is allowed; Composer versions differ in which keys of that JSON they take (decision
+`261201-011454-01`).
+
+**A blocked name in an edit** (a proposal, an owner-device draft) does not fail the request:
+the edit is stored sealed as sent, and the card marks the name blocked with the reason. The
+commit can be signed only when every blocked name is dropped or renamed (below). The owner's
+own Vault form and secret form never send one: the page refuses to save until it is renamed
+or removed, and the broker answers 400 if one arrives.
+
+**The owner's review on commit.** `proposal-commit` and draft `commit` take `drop` (sorted
+names the edit sent that are not stored) and `rename` (`[from, to]` pairs sorted by `from`:
+the value sent as `from` is stored as `to`) in the challenge body, and the signed env
+canonical always carries them (empty or not) with the outcome, as flat keys:
+`drop`, `rename`, `result_changes` (the key changes by final name, `NAME:add|replace|remove`),
+`result_names` (the set's names afterwards) and `result_withheld` (blocked names the set
+keeps because the edit did not touch them; see below). Rules (`envset.Resolve`): drops and
+renames name keys the edit sent; a new name is well-formed, not blocked, not the old one, and
+not the final name of another kept key; a rename onto a name the set holds replaces that value
+(`result_changes` says `replace`); every kept key's final name is deliverable; something must
+be left; an unset takes no review. The page computes the outcome itself and offers a tap only
+when the broker's canonical is identical; the broker recomputes it at challenge and finish and
+applies exactly that. Values stay sealed: a renamed record keeps its ciphertext, bound to the
+name it was sealed under (record field `s`), and is delivered under its new name; the next
+delivery or reveal, with the bucket open, seals it again under the new name and drops `s`
+(audited `env_reseal`). Every write ends in one check: a record new or newly named in that
+revision must have a name that is not blocked. A committed
+proposal tells its host what happened: `dropped` and `renamed` (`[{from, to}]`) on the
+Proposal, present only after a commit that changed something; `aqmas set import|put` print
+them and `aqmas_store_env` returns them with the changes as committed.
+
+**Stored names that are blocked now** (stored before a rule covered them) are **withheld**:
+`POST /v2/grants/{id}/collect` returns the other entries and `withheld` (the names left out),
+however the release was approved (a tap or a "don't ask again" rule), and audits
+`withheld=...`. A request for a set whose every name is blocked is answered 409. The Vault
+lists such a set as "N names need rename or drop"; the vault action `rename` (metadata: target
+fields, `rename` `[from, to]` pairs sorted by `from`, `names` afterwards, `result_revision`;
+audited `vault_rename`) renames stored keys without opening the bucket, and a form save with
+`remove` drops them. The CLI withholds every name its own blocklist blocks, even if a broker
+sends it, and reports what was withheld.
+
+**Delivery and older CLIs.** `POST /v2/env/requests` takes `name_rules` (integer; this version
+sends 2). When it is below 2 and the set holds a name 0.12 refused or a blocked name, the
+request is answered 409 `upgrade_required` before anything waits for the owner: such a CLI
+would collect the values and then refuse them, or not expect a name withheld. `aqmas run
+--env NAME` takes any name that is not blocked.
 
 ## Signing (agent API, client certificate required)
 

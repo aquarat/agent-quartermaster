@@ -271,7 +271,8 @@ func (v *vaultEnv) commitChallenge(edit envset.Edit, oldNames []string) (vaultRe
 	st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "commit", "id": v.set, "attempt_id": attempt, "enc": enc, "ciphertext": ct, "commitment": commit}, &r)
 	if st == 200 {
 		changes, _ := edit.Changes(oldNames)
-		v.expect(r, "commit", v.set, with(v.target, "revision", rev, "attempt_id", attempt, "operation", edit.Op, "changes", changes, "commitment", commit, "result_revision", rev+1, "recipient", v.recipient))
+		meta := with(v.target, "revision", rev, "attempt_id", attempt, "operation", edit.Op, "changes", changes, "commitment", commit, "result_revision", rev+1, "recipient", v.recipient)
+		v.expect(r, "commit", v.set, meta)
 	}
 	return r, st
 }

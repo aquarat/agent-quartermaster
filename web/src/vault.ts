@@ -9,6 +9,7 @@ import { checkTap, type Review } from "./review";
 import { suite, tuple } from "./seal";
 import { type SealView } from "./sealPanel";
 import { type Authenticator } from "./webauthn";
+import { blockReason, deliverable, renameStored } from "./envnames";
 
 const utf8 = new TextEncoder();
 
@@ -235,31 +236,32 @@ function wellFormed(s: string): boolean {
 }
 
 const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
-const DENIED_PREFIX = ["AQMAS_", "LD_", "DYLD_", "BASH", "ZSH", "SHEL", "PROMPT", "PS4", "GIT_", "SSH_", "GCONV_", "PYTHON", "PERL", "RUBY", "NODE_", "BUN_", "NPM_", "GO", "CARGO_", "RUST", "HIST", "XDG_", "LC_", "SSLKEYLOG", "ENV_", "JAVA_", "JDK_", "KRB5", "BUNDLE_", "VIM", "EDITOR", "TERM", "AWS_CONFIG", "AWS_SHARED"];
-const ALLOWED_SUFFIX = ["_TOKEN", "_KEY", "_PASSWORD", "_SECRET", "_URL", "_DSN", "_USER", "_USERNAME", "_ID"];
 export const MAX_KEYS = 64;
 export const MAX_VALUE_BYTES = 8192;
 export const MAX_SET_BYTES = 24 << 10;
 
-/** envset.SafeName: APP_* or a credential-like suffix, never loader, shell or tool settings. */
-export function safeName(s: string): boolean {
-  if (!NAME_RE.test(s) || DENIED_PREFIX.some((p) => s.startsWith(p))) return false;
-  return s.startsWith("APP_") || ALLOWED_SUFFIX.some((x) => s.endsWith(x));
-}
+export { blockReason, blockedNames, credentialShaped, deliverable, legacyName, renameStored, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
+
 /** Why a key name is refused, in the owner's words (null = fine). */
 export function nameProblem(s: string): string | null {
-  if (safeName(s)) return null;
   if (!NAME_RE.test(s)) return "Use capital letters, digits and underscores, starting with a letter (at most 64).";
-  if (DENIED_PREFIX.some((p) => s.startsWith(p))) return "That name would change how a shell, loader or tool behaves; aqmas never delivers it.";
-  return "Names start with APP_ or end in _TOKEN, _KEY, _PASSWORD, _SECRET, _URL, _DSN, _USER, _USERNAME or _ID.";
+  const why = blockReason(s);
+  if (why) return `That name would change how a shell, loader or tool behaves (blocked: ${why}); aqmas never stores or delivers a value under it: rename it, drop it, or keep it in the app's own .env.`;
+  return null;
 }
-/** envset.Validate. Messages name keys, never values. */
+/** envset.Validate: what the owner's form may store (no blocked name). Messages name keys, never values. */
 export function validateEntries(entries: Entry[]): void {
+  checkEntries(entries);
+  for (const e of entries) if (!deliverable(e.name)) throw Error("unsupported or duplicate environment name");
+}
+/** envset.CheckEntries: well-formed names, each once, and the value limits. A blocked name
+ * passes: the form shows it, and the owner renames or drops it before saving. */
+export function checkEntries(entries: Entry[]): void {
   if (entries.length > MAX_KEYS) throw Error("too many keys");
   const seen = new Set<string>();
   let size = 0;
   for (const e of entries) {
-    if (!safeName(e.name) || seen.has(e.name)) throw Error("unsupported or duplicate environment name");
+    if (!NAME_RE.test(e.name) || seen.has(e.name)) throw Error("unsupported or duplicate environment name");
     const n = utf8.encode(e.value).length;
     if (n > MAX_VALUE_BYTES || e.value.includes("\0") || !wellFormed(e.value)) throw Error(`unsupported value for ${e.name}`);
     size += e.name.length + n;
@@ -292,7 +294,7 @@ export function parseDotenv(text: string): Entry[] {
     }
     const first = s.slice(0, end);
     const eq = first.indexOf("=");
-    if (eq < 0 || !safeName(first.slice(0, eq))) throw bad();
+    if (eq < 0 || !NAME_RE.test(first.slice(0, eq))) throw bad();
     const k = first.slice(0, eq);
     const rest = first.slice(eq + 1);
     let v: string;
@@ -329,7 +331,7 @@ export function parseDotenv(text: string): Entry[] {
     }
     out.push({ name: k, value: v });
   }
-  validateEntries(out);
+  checkEntries(out);
   return out;
 }
 
@@ -482,6 +484,20 @@ export async function vaultCommit(api: Api, v: SealView, set: VaultSet, edit: Ed
     detail: `Save ${pathOf(set)}: revision ${set.revision} → ${set.revision + 1} (${edit.operation}). Changes: ${changes}`,
     changes,
     commitment,
+    tap: (auth: Authenticator) => r.finish<unknown>(auth),
+  };
+}
+
+/** Rename stored keys (the Vault's way to rename a name that is blocked now, or any other):
+ * the sealed values stay as they are and are delivered under the new names. One tap. */
+export async function vaultRename(api: Api, v: SealView, set: VaultSet, renames: [string, string][], rp: string) {
+  if (set.kind !== "env-set" && set.kind !== "secret") throw Error("Not an env set");
+  const sorted = [...renames].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const names = renameStored(set.names, sorted);
+  const r = await review(api, v, "rename", set.set_id, { rename: sorted }, () => ({ ...targetFields(set), rename: sorted, names, result_revision: set.revision + 1 }), rp);
+  return {
+    detail: `Rename in ${pathOf(set)}: ${sorted.map(([a, b]) => `${a} → ${b}`).join(", ")}. Revision ${set.revision} → ${set.revision + 1}; the values are not changed or shown.`,
+    names,
     tap: (auth: Authenticator) => r.finish<unknown>(auth),
   };
 }

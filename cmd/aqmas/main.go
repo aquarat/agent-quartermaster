@@ -80,14 +80,22 @@ Usage:
       a terminal), unset removes one. Prints the Ref, the commitment and the key changes
       (names only), then waits for the owner to commit or discard; Ctrl-C withdraws.
       --create also creates a missing set (and service) in an existing organisation.
+      Any NAME of capital letters, digits and underscores is allowed except blocked ones
+      (those a shell, loader, interpreter or tool reads: PATH, LD_*, BASH_ENV, NODE_OPTIONS,
+      *_PATH, *_FILE, *_CONFIG, *_PROXY, ...). A blocked name reaches the card marked
+      blocked; the owner drops or renames it (and may drop or rename any name). The result
+      says what the owner dropped and renamed: use the new names.
       An owner device with an upload ticket from the Vault adds --ticket (hidden prompt)
       or --ticket-fd FD instead of --why: the edit is then staged for the Vault.
   aqmas set check --from FILE [PATH]
-      Check FILE against the import rules, sending nothing: key names on stdout, each
+      Check FILE against the import rules, sending nothing: key names on stdout, every
       problem with its line number on stderr, never a value; exit 1 if it would not
-      import. With PATH also what an import would add, replace and remove.
+      import. Stderr also lists blocked names with the reason (they import; the owner
+      must drop or rename them). With PATH also what an import would add, replace and
+      remove.
   aqmas run PATH --why REASON [--ttl 10m] [--env NAME] -- COMMAND...
       Run COMMAND with a secret or env set in its environment. --env renames a secret's variable.
+      A blocked name the set holds is withheld (not delivered) and reported.
   aqmas get PATH --why REASON [--ttl 10m]
       Print one secret's value to stdout. Prefer run: with get the value has left aqmas.
   aqmas checkout|co PATH --why REASON [--file .env]; aqmas checkin|ci PATH

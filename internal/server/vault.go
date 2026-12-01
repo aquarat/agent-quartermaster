@@ -311,7 +311,7 @@ func (s *Server) vaultHistory(ctx context.Context, r *http.Request, sess string)
 		}
 		for _, e := range rows {
 			switch {
-			case out.LastChanged == 0 && (e.Action == "vault_commit" || e.Action == "vault_signer_create" || e.Action == "vault_ssh_key_create" || e.Action == "vault_secret_create" || e.Action == "vault_restore" || e.Action == "env_commit" || e.Action == "env_proposal_commit" || e.Action == "vault_github_create" || e.Action == "vault_github_replace" || e.Action == "vault_github_bounds"):
+			case out.LastChanged == 0 && (e.Action == "vault_commit" || e.Action == "vault_rename" || e.Action == "vault_signer_create" || e.Action == "vault_ssh_key_create" || e.Action == "vault_secret_create" || e.Action == "vault_restore" || e.Action == "env_commit" || e.Action == "env_proposal_commit" || e.Action == "vault_github_create" || e.Action == "vault_github_replace" || e.Action == "vault_github_bounds"):
 				out.LastChanged = e.At.UnixMilli()
 			case out.LastUsed == 0 && (e.Action == "sign" || e.Action == "ssh_key_collect" || e.Action == "github_write" || strings.HasPrefix(e.Action, "env_collect_")):
 				out.LastUsed = e.At.UnixMilli()
@@ -347,6 +347,8 @@ type vaultChoice struct {
 	Enc        string `json:"enc,omitempty"`
 	Ciphertext string `json:"ciphertext,omitempty"`
 	Commitment string `json:"commitment,omitempty"`
+	// rename: [from, to] pairs, sorted by from
+	Rename [][2]string `json:"rename,omitempty"`
 	// reveal
 	Names     []string `json:"names,omitempty"`
 	Recipient string   `json:"recipient,omitempty"`
@@ -383,6 +385,26 @@ type vaultChoice struct {
 
 func targetFields(t store.VaultTarget) map[string]any {
 	return map[string]any{"org_id": t.OrgID, "org_slug": t.OrgSlug, "org_title": t.OrgTitle, "service_id": t.ServiceID, "service_slug": t.ServiceSlug, "service_title": t.ServiceTitle, "set_id": t.SetID, "set_slug": t.SetSlug, "set_title": t.SetTitle, "kind": t.Kind, "revision": t.Revision}
+}
+
+// blockedEntries refuses an owner's form edit that writes a blocked name: the page
+// renames or drops it first.
+func blockedEntries(entries []envset.Entry) error {
+	for _, e := range entries {
+		if why := envset.BlockReason(e.Name); why != "" {
+			return errBad(e.Name + " is blocked (" + why + "): rename it or drop it")
+		}
+	}
+	return nil
+}
+
+// pairRenames reads [from, to] pairs.
+func pairRenames(pairs [][2]string) []envset.Rename {
+	out := []envset.Rename{}
+	for _, p := range pairs {
+		out = append(out, envset.Rename{From: p[0], To: p[1]})
+	}
+	return out
 }
 
 // openEdit decrypts a submitted form packet. The caller clears the values.
@@ -519,9 +541,37 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if t.Kind == "secret" && len(namesAfter(t.Names, edit)) != 1 {
 			return "", nil, errBad("a secret holds exactly one value: replace it, or keep several values in an env set")
 		}
+		// The form is the owner's own: a blocked name is renamed or dropped there before
+		// anything is sealed (names it does not touch stay as they are, withheld).
+		if err := blockedEntries(edit.Entries); err != nil {
+			return "", nil, err
+		}
 		m = targetFields(t)
 		m["attempt_id"], m["operation"], m["changes"], m["commitment"], m["result_revision"] = c.Attempt, edit.Op, changes, p.commit, t.Revision+1
 		m["recipient"] = encodeID(p.recipient.Public())
+	case "rename":
+		// Rename stored keys (0.13.0): the sealed values stay as they are and are
+		// delivered under the new names. A stored name that is now blocked is renamed or
+		// dropped this way (a drop is a commit with remove).
+		t, err := q.VaultSet(ctx, c.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		if err = owner(t.OrgID); err != nil {
+			return "", nil, err
+		}
+		if t.Kind != "env-set" && t.Kind != "secret" {
+			return "", nil, errBad("not an env set")
+		}
+		if err = s.canWrite(ctx, q, "env-set", t.SetID, t.OrgID); err != nil {
+			return "", nil, err
+		}
+		names, err := envset.RenameStored(t.Names, pairRenames(c.Rename))
+		if err != nil {
+			return "", nil, errBad(err.Error())
+		}
+		m = targetFields(t)
+		m["rename"], m["names"], m["result_revision"] = renamePairs(pairRenames(c.Rename)), names, t.Revision+1
 	case "reveal":
 		t, err := q.VaultSet(ctx, c.ID)
 		if err != nil {
@@ -670,6 +720,9 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		m = targetFields(t)
 		m["attempt_id"], m["env_name"], m["note"], m["url"], m["commitment"], m["result_revision"] = c.Attempt, name, c.Note, c.URL, p.commit, 1
 		m["recipient"] = encodeID(p.recipient.Public())
+		if err := blockedEntries(edit.Entries); err != nil {
+			return "", nil, err
+		}
 	case "standing-cap":
 		t, err := q.VaultSet(ctx, c.ID)
 		if err != nil {
@@ -975,26 +1028,27 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	}
 	// Rebuild the choice from the signed metadata alone.
 	var f struct {
-		Attempt     string   `json:"attempt_id"`
-		Names       []string `json:"names"`
-		Recipient   string   `json:"recipient"`
-		AllowReveal *bool    `json:"allow_reveal"`
-		Service     string   `json:"service_id"`
-		Slug        string   `json:"set_slug"`
-		Title       string   `json:"set_title"`
-		Scheme      string   `json:"scheme"`
-		Source      string   `json:"source"`
-		TTL         int      `json:"ttl_seconds"`
-		Max         int      `json:"max_signatures"`
-		Changes     string   `json:"changes"`
-		PublicKey   string   `json:"public_key"`
-		Note        string   `json:"note"`
-		URL         string   `json:"url"`
-		EnvName     string   `json:"env_name"`
-		StandingCap *int     `json:"standing_cap_seconds"`
-		Comment     string   `json:"comment"`
-		Handout     *bool    `json:"handout"`
-		Revision    *int     `json:"revision"`
+		Attempt     string      `json:"attempt_id"`
+		Names       []string    `json:"names"`
+		Recipient   string      `json:"recipient"`
+		AllowReveal *bool       `json:"allow_reveal"`
+		Service     string      `json:"service_id"`
+		Slug        string      `json:"set_slug"`
+		Title       string      `json:"set_title"`
+		Scheme      string      `json:"scheme"`
+		Source      string      `json:"source"`
+		TTL         int         `json:"ttl_seconds"`
+		Max         int         `json:"max_signatures"`
+		Changes     string      `json:"changes"`
+		PublicKey   string      `json:"public_key"`
+		Note        string      `json:"note"`
+		URL         string      `json:"url"`
+		EnvName     string      `json:"env_name"`
+		StandingCap *int        `json:"standing_cap_seconds"`
+		Comment     string      `json:"comment"`
+		Handout     *bool       `json:"handout"`
+		Revision    *int        `json:"revision"`
+		Rename      [][2]string `json:"rename"`
 	}
 	if json.Unmarshal([]byte(m.Metadata), &f) != nil {
 		err = errBad("invalid vault decision")
@@ -1014,6 +1068,8 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 		choice.AllowReveal = f.AllowReveal
 	case "reveal":
 		choice.Names, choice.Recipient = f.Names, f.Recipient
+	case "rename":
+		choice.Rename = f.Rename
 	case "signer-create":
 		choice.Service, choice.Slug, choice.Title, choice.Scheme, choice.Source = f.Service, f.Slug, f.Title, f.Scheme, f.Source
 	case "secret-create":
@@ -1060,6 +1116,36 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 				return err
 			}
 			auditObject, detail, note = "org:"+o.ID, fmt.Sprintf("org=%s allow_reveal=%t", o.Slug, *f.AllowReveal), fmt.Sprintf("Reveal policy for %s set to %t", o.Slug, *f.AllowReveal)
+		case "rename":
+			t, err := q.VaultSet(ctx, m.ID)
+			if err != nil {
+				return err
+			}
+			b := t.Binding()
+			old, row, err := s.revisionRecords(ctx, q, b)
+			if err != nil || row == nil {
+				return errConflict("the set changed; review again")
+			}
+			recs := make([]envRecord, 0, len(old))
+			for _, r := range old {
+				for _, x := range f.Rename {
+					if x[0] == r.N {
+						r = r.relabel(x[1])
+						break
+					}
+				}
+				recs = append(recs, r)
+			}
+			slices.SortFunc(recs, func(a, b envRecord) int { return strings.Compare(a.N, b.N) })
+			if err = s.writeRevision(ctx, q, b, *row, recs); err != nil {
+				return err
+			}
+			path := t.OrgSlug + "/" + t.ServiceSlug + "/" + t.SetSlug
+			var pairs []string
+			for _, x := range f.Rename {
+				pairs = append(pairs, x[0]+">"+x[1])
+			}
+			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s revision=%d rename=%s", path, b.Revision+1, strings.Join(pairs, ",")), fmt.Sprintf("Renamed keys of %s (revision %d)", path, b.Revision+1)
 		case "commit":
 			t, err := q.VaultSet(ctx, m.ID)
 			if err != nil {

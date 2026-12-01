@@ -116,9 +116,14 @@
     ]
   },
   {
-    "name": "bad: unsafe name",
+    "name": "blocked name: reaches the card",
     "input": "PATH=/tmp\n",
-    "error_line": 1
+    "entries": [
+      {
+        "name": "PATH",
+        "value": "/tmp"
+      }
+    ]
   },
   {
     "name": "bad: lower-case name",

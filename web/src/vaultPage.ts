@@ -38,12 +38,15 @@ import {
   editChanges,
   hexPreview,
   itemMessage,
+  blockReason,
+  blockedNames,
   nameProblem,
   newSetId,
   parseDotenv,
   validateEntries,
   vaultCommit,
   vaultPolicy,
+  vaultRename,
   vaultReveal,
   vaultSignDecision,
   vaultSignerCreate,
@@ -566,6 +569,28 @@ export class VaultForms {
     const reveal = this.revealer(set, slot, revealBox);
     const existing = h("ul", { class: "vault-keys" });
     for (const name of set.names) {
+      // Rename a stored key: its sealed value is delivered under the new name (one tap). A
+      // name that is blocked now is withheld from every delivery until renamed or removed.
+      const why = blockReason(name);
+      const renameTo = h("input", { type: "text", class: "text mono key-rename", placeholder: "NEW_NAME", maxlength: "64", autocomplete: "off", spellcheck: "false", "aria-label": `New name for ${name}` });
+      renameTo.addEventListener("input", () => (renameTo.value = renameTo.value.toUpperCase()));
+      const renameBox = h("span", { class: "key-rename-box", hidden: true });
+      renameBox.append(
+        renameTo,
+        btn("Review rename…", "small approve", () =>
+          ceremony(
+            slot,
+            this.host.auth,
+            "Rename with passkey",
+            "approve",
+            () => vaultRename(this.host.api, this.seal!, set, [[name, renameTo.value.trim()]], location.hostname),
+            (detail) => [h("p", null, vt(detail))],
+            () => this.host.changed(),
+            refresh,
+            card,
+          ),
+        ),
+      );
       const rm = btn("Remove", "small", () => {
         if (removed.has(name)) removed.delete(name);
         else removed.add(name);
@@ -576,9 +601,12 @@ export class VaultForms {
         "li",
         null,
         h("span", { class: "mono key-name" }, vt(name)),
+        why ? h("span", { class: "badge warn key-blocked", title: `Blocked: ${why}` }, "blocked: not delivered") : null,
         h("span", { class: "muted key-dots", "aria-label": "value hidden" }, "••••••"),
-        h("span", { class: "key-actions" }, canReveal ? btn("Reveal", "small", () => reveal([name])) : null, btn("Replace", "small", () => addRow(name).value.focus()), rm),
+        h("span", { class: "key-actions" }, canReveal ? btn("Reveal", "small", () => reveal([name])) : null, btn("Replace", "small", () => addRow(name).value.focus()), btn("Rename…", "small", () => (renameBox.hidden = !renameBox.hidden)), rm),
+        renameBox,
       );
+      if (why) li.classList.add("blocked");
       li.setAttribute("data-name", name);
       existing.append(li);
     }
@@ -665,6 +693,9 @@ export class VaultForms {
     append(card, [
       scopeHeading(set.org_title, set.service_title, set.set_title),
       h("p", { class: "muted" }, h("span", { class: "mono" }, vt(pathOf(set))), " · revision ", String(set.revision), " · ", set.names.length === 1 ? "1 key" : `${set.names.length} keys`),
+      blockedNames(set.names).length
+        ? h("p", { class: "warn vault-blocked" }, vt(`${blockedNames(set.names).length === 1 ? "1 name needs" : `${blockedNames(set.names).length} names need`} rename or drop: ${blockedNames(set.names).map((n) => `${n} (${blockReason(n)})`).join("; ")}. aqmas does not deliver a value under a blocked name.`))
+        : null,
       set.names.length
         ? [
             existing,

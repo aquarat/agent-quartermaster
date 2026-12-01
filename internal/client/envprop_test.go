@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,12 @@ type fakeProps struct {
 	tamper     bool
 	pollFail   int
 	cancelFail bool
-	ttl        time.Duration
+	// older answers as a broker before 0.13.0: 400 for a name outside the 0.12 rule,
+	// and no outside_defaults.
+	older bool
+	// review is what the owner drops and renames when committing.
+	review envset.Review
+	ttl    time.Duration
 }
 
 // proposalBase: organisation "acme" exists with the service "billing".
@@ -77,7 +83,7 @@ func (f *fakeServer) setupProposals(mux *http.ServeMux) {
 			return
 		}
 		commit, err := in.Edit.Commit(b)
-		if err != nil || commit != in.Commitment {
+		if err != nil || commit != in.Commitment || f.prop.older && slices.ContainsFunc(in.Edit.Entries, func(x envset.Entry) bool { return !envset.LegacyName(x.Name) }) {
 			apiErr(w, 400, "bad_request", "invalid edit commitment")
 			return
 		}
@@ -122,6 +128,9 @@ func (f *fakeServer) setupProposals(mux *http.ServeMux) {
 			case "pending":
 			case "", "committed":
 				p.Status, p.Result = "committed", p.Revision+1
+				if len(f.prop.review.Drop)+len(f.prop.review.Rename) > 0 {
+					p.Dropped, p.Renamed = f.prop.review.Drop, f.prop.review.Rename
+				}
 			default:
 				p.Status = f.prop.decision
 			}
@@ -249,10 +258,10 @@ func TestSetProposeChecksBeforeSending(t *testing.T) {
 		return len(f.prop.posts)
 	}
 	// A file that would not import: every problem by line, nothing sent, no text of the file.
-	file := writeEnvFile(t, "APP_TOKEN=sentinel-a\nDATABASE_HOST=sentinel-b\nAPP_URL=has space sentinel-c\n")
+	file := writeEnvFile(t, "APP_TOKEN=sentinel-a\nsentinel_options=sentinel-b\nAPP_URL=has space sentinel-c\n")
 	_, err := e.SetPropose(context.Background(), SetOptions{Op: "import", Path: propSet, From: file, Why: "x"})
 	out := e.stderr.String()
-	if err == nil || ExitCode(err) != ExitError || sent() != 0 || !strings.Contains(out, "line 2: ") || strings.Contains(out, "line 1: ") || strings.Contains(out, "sentinel") || strings.Contains(out, "DATABASE") || !strings.Contains(err.Error(), "nothing was sent") {
+	if err == nil || ExitCode(err) != ExitError || sent() != 0 || !strings.Contains(out, "line 2: ") || strings.Contains(out, "line 1: ") || strings.Contains(out, "sentinel") || strings.Contains(out, "SENTINEL") || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Fatalf("bad file: %v\n%s", err, out)
 	}
 	// Usage mistakes.
@@ -263,7 +272,7 @@ func TestSetProposeChecksBeforeSending(t *testing.T) {
 		"title without create": {Op: "import", Path: propSet, From: good, Why: "x", Title: "T"},
 		"bad title":            {Op: "import", Path: propSet, From: good, Why: "x", Create: true, Title: "<b>"},
 		"create with unset":    {Op: "unset", Path: propSet, Key: "APP_TOKEN", Why: "x", Create: true},
-		"unsafe key":           {Op: "put", Path: propSet, Key: "LD_PRELOAD", Why: "x"},
+		"not a name":           {Op: "put", Path: propSet, Key: "ld_preload", Why: "x"},
 	} {
 		if _, err := e.SetPropose(context.Background(), o); ExitCode(err) != ExitUsage {
 			t.Errorf("%s: %v", name, err)

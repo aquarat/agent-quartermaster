@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -140,6 +141,10 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		Binding      envset.Binding
 		Mode, Reason string
 		TTL          int `json:"ttl_seconds"`
+		// NameRules is 2 from a CLI that delivers every deliverable name (0.13.0);
+		// an older CLI sends nothing and refuses, after collecting the values, any
+		// name outside the 0.12 rule.
+		NameRules int `json:"name_rules"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -150,6 +155,14 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	if !reflect.DeepEqual(b, in.Binding) || b.Revision == 0 || len(b.Names) == 0 {
 		return nil, errConflict("revision changed or empty")
+	}
+	if in.NameRules < 2 && slices.ContainsFunc(b.Names, func(n string) bool { return !envset.LegacyName(n) || !envset.Deliverable(n) }) {
+		// Refused before the owner is asked: such a CLI would collect the values
+		// (using up the release) and then refuse them, or not expect some to be withheld.
+		return nil, &apiErr{409, "upgrade_required", "this set holds names that this aqmas version does not deliver (its name rules are older than 0.13.0): upgrade aqmas on this host, then ask again"}
+	}
+	if !slices.ContainsFunc(b.Names, envset.Deliverable) {
+		return nil, errConflict("every name of this set is blocked, so nothing would be delivered: the owner can rename or drop them in the Vault")
 	}
 	if in.Mode == "get" {
 		// `aqmas get`: one secret's value, printed by the requesting process.
@@ -349,16 +362,32 @@ func (s *Server) envCollect(ctx context.Context, q *store.Q, r *http.Request, h 
 	if v.Status != "approved" || v.Consumed {
 		return nil, errConflict("grant expired, revoked or already collected")
 	}
-	entries, err := s.values(ctx, q, v.Binding)
+	all, err := s.values(ctx, q, v.Binding)
 	if err != nil {
 		return nil, err
 	}
+	// A blocked name is never delivered, whatever approved the release (a tap or a
+	// "don't ask again" rule): it is withheld until the owner renames or drops it.
+	entries, withheld := []envset.Entry{}, []string{}
+	for _, e := range all {
+		if envset.Deliverable(e.Name) {
+			entries = append(entries, e)
+		} else {
+			withheld = append(withheld, e.Name)
+			e.Value = ""
+		}
+	}
+	clear(all)
 	if err = q.ConsumeEnv(ctx, v.Grant, s.now()); err != nil {
 		return nil, errConflict("grant no longer collectible")
 	}
 	v.Consumed = true
 	s.releaseAfter(ctx, "env:"+v.ID)
-	return envset.Collection{Release: v, Entries: entries}, q.Audit(ctx, s.now(), "host:"+h.Name, "env_collect_"+v.Mode, "grant:"+v.Grant, fmt.Sprintf("%s revision=%d enrollment=%s", v.Path, v.Revision, v.Enrollment))
+	detail := fmt.Sprintf("%s revision=%d enrollment=%s", v.Path, v.Revision, v.Enrollment)
+	if len(withheld) > 0 {
+		detail += " withheld=" + strings.Join(withheld, ",")
+	}
+	return envset.Collection{Release: v, Entries: entries, Withheld: withheld}, q.Audit(ctx, s.now(), "host:"+h.Name, "env_collect_"+v.Mode, "grant:"+v.Grant, detail)
 }
 
 func (s *Server) envWebRoutes(m *http.ServeMux) {
@@ -452,6 +481,55 @@ type envChoice struct {
 	// Standing ("don't ask again for ...") rides an approval; it is in the
 	// signed text only when chosen, so an approval without it reads as before.
 	Standing int `json:"standing_seconds,omitempty"`
+	// Drop and Rename (0.13.0) are the owner's choices on the names a proposal or a draft
+	// sends (envset.Review). A commit always signs them, empty or not, with the outcome
+	// they give (result_changes, result_names, result_withheld); no other decision takes
+	// them. Flat keys and arrays only: the page checks the canonical with a key list.
+	Drop   []string    `json:"drop,omitempty"`
+	Rename [][2]string `json:"rename,omitempty"`
+}
+
+// review is the choice's envset.Review, never nil.
+func (in envChoice) review() envset.Review {
+	rv := envset.Review{Drop: in.Drop, Rename: []envset.Rename{}}
+	if rv.Drop == nil {
+		rv.Drop = []string{}
+	}
+	for _, r := range in.Rename {
+		rv.Rename = append(rv.Rename, envset.Rename{From: r[0], To: r[1]})
+	}
+	return rv
+}
+
+// renamePairs is a review's renames as the signed text has them: [from, to] pairs.
+func renamePairs(rs []envset.Rename) [][2]string {
+	out := [][2]string{}
+	for _, r := range rs {
+		out = append(out, [2]string{r.From, r.To})
+	}
+	return out
+}
+
+// committing reports a decision that writes a revision from a proposal or a draft.
+func (in envChoice) committing() bool { return in.Action == "proposal-commit" || in.Action == "commit" }
+
+// envOutcome is what a commit with the owner's review does to the set (envset.Resolve),
+// checked against the store as it is now. Only for committing decisions.
+func (s *Server) envOutcome(ctx context.Context, q *store.Q, sess string, in envChoice) (envset.Outcome, error) {
+	if in.Action == "proposal-commit" {
+		x, err := q.EnvProposal(ctx, in.ID)
+		if err != nil {
+			return envset.Outcome{}, err
+		}
+		p, err := s.planCommit(ctx, q, x, in.review())
+		return p.out, err
+	}
+	x, err := q.EnvDraft(ctx, sess, in.ID, s.now())
+	if err != nil {
+		return envset.Outcome{}, err
+	}
+	p, err := s.planDraft(ctx, q, x, in.review())
+	return p.out, err
 }
 
 func (s *Server) envReview(ctx context.Context, q *store.Q, sess string, pk int64, in envChoice) (string, error) {
@@ -463,6 +541,9 @@ func (s *Server) envReview(ctx context.Context, q *store.Q, sess string, pk int6
 	}
 	if in.Standing != 0 && in.Action != "approve" {
 		return "", errBad("unexpected standing duration")
+	}
+	if !in.committing() && len(in.Drop)+len(in.Rename) > 0 {
+		return "", errBad("only a commit drops or renames names")
 	}
 	switch in.Action {
 	case "standing-revoke":
@@ -539,6 +620,7 @@ func (s *Server) envChallenge(ctx context.Context, r *http.Request, sess string)
 		return nil, err
 	}
 	var meta string
+	var outcome envset.Outcome
 	var needs []bucketNeed
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
@@ -547,6 +629,12 @@ func (s *Server) envChallenge(ctx context.Context, r *http.Request, sess string)
 		}
 		if meta, err = s.envReview(ctx, q, sess, pk, in); err != nil {
 			return err
+		}
+		if in.committing() {
+			// Everything the commit checks, with the owner's review, before the tap.
+			if outcome, err = s.envOutcome(ctx, q, sess, in); err != nil {
+				return err
+			}
 		}
 		if in.Action == "approve" {
 			// The set's bucket stays open until the release is collected,
@@ -584,6 +672,10 @@ func (s *Server) envChallenge(ctx context.Context, r *http.Request, sess string)
 	}
 	m := s.reviewFields("env", in.Action, in.ID)
 	m["metadata"], m["ttl_seconds"] = meta, in.TTL
+	if in.committing() {
+		m["drop"], m["rename"] = in.review().Drop, renamePairs(in.review().Rename)
+		m["result_changes"], m["result_names"], m["result_withheld"] = outcome.Changes, outcome.Names, outcome.Withheld
+	}
 	if in.Standing > 0 {
 		m["standing_seconds"] = in.Standing
 	}
@@ -605,6 +697,9 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 		Metadata     string
 		Epoch        seal.ID
 		Installation seal.ID
+		Changes      *string  `json:"result_changes"`
+		Names        []string `json:"result_names"`
+		Withheld     []string `json:"result_withheld"`
 	}
 	if json.Unmarshal([]byte(c.Canonical), &m) != nil || m.Epoch != s.seal.opens.Epoch() || m.Installation != s.seal.installation {
 		err = errBad("invalid env decision")
@@ -615,9 +710,18 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 		if err != nil || meta != m.Metadata {
 			return errConflict("env proposal changed; review again")
 		}
+		if m.committing() {
+			// The signed outcome is the one the commit gives now.
+			got, err := s.envOutcome(ctx, q, sess, m.envChoice)
+			if err != nil || m.Changes == nil || got.Changes != *m.Changes || !slices.Equal(got.Names, m.Names) || !slices.Equal(got.Withheld, m.Withheld) {
+				return errConflict("env proposal changed; review again")
+			}
+		} else if m.Changes != nil || m.Names != nil || m.Withheld != nil {
+			return errBad("invalid env decision")
+		}
 		switch m.Action {
 		case "proposal-commit":
-			if err = s.commitProposal(ctx, q, m.ID); err == nil {
+			if err = s.commitProposal(ctx, q, m.ID, m.review()); err == nil {
 				// Proposals to create what this one just created end now, not
 				// at the next sweep: their hosts are waiting.
 				err = q.SweepEnv(ctx, s.now())
@@ -633,7 +737,7 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 			if err2 != nil {
 				return err2
 			}
-			err = s.commitDraft(ctx, q, x)
+			err = s.commitDraft(ctx, q, x, m.review())
 		case "approve":
 			until := untilRevoked
 			if m.TTL > 0 {
@@ -709,26 +813,45 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 // commitDraft merges a CLI draft into the next revision without opening the
 // bucket: the draft's entries were sealed at upload (where the commitment was
 // checked against the plaintext); unchanged entries keep their ciphertext.
-func (s *Server) commitDraft(ctx context.Context, q *store.Q, x store.StagedEnv) error {
-	row, err := s.setRow(ctx, q, "env-set", x.D.Set)
+func (s *Server) commitDraft(ctx context.Context, q *store.Q, x store.StagedEnv, rv envset.Review) error {
+	p, err := s.planDraft(ctx, q, x, rv)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(x.Record.Wrap, row.ID) {
-		return errConflict("the draft was sealed to another key; upload it again")
+	return s.writeRevision(ctx, q, x.D.Binding, p.row, p.recs)
+}
+
+// draftPlan is a draft commit that would succeed now, with the owner's review applied.
+type draftPlan struct {
+	row  store.BucketRow
+	recs []envRecord
+	out  envset.Outcome
+}
+
+// planDraft runs every check of a draft commit without writing (the review before the
+// tap and the commit both use it): the sealed records are the reviewed edit, the review
+// leaves every kept name deliverable (envset.Resolve), and the result fits an env set.
+func (s *Server) planDraft(ctx context.Context, q *store.Q, x store.StagedEnv, rv envset.Review) (draftPlan, error) {
+	var p draftPlan
+	var err error
+	if p.row, err = s.setRow(ctx, q, "env-set", x.D.Set); err != nil {
+		return p, err
+	}
+	if !bytes.Equal(x.Record.Wrap, p.row.ID) {
+		return p, errConflict("the draft was sealed to another key; upload it again")
 	}
 	if secret, err := q.IsSecret(ctx, x.D.Set); err != nil {
-		return err
+		return p, err
 	} else if secret {
-		return errConflict("a secret is replaced in the Vault, not from the CLI")
+		return p, errConflict("a secret is replaced in the Vault, not from the CLI")
 	}
 	unset := x.D.Operation == "unset"
 	recs, err := parseRecords(x.Record.Payload, !unset)
 	if err != nil {
-		return err
+		return p, err
 	}
 	if (x.D.Operation == "put" || unset) && len(recs) != 1 {
-		return errConflict("edit commitment or manifest mismatch")
+		return p, errConflict("edit commitment or manifest mismatch")
 	}
 	names := make([]envset.Entry, len(recs))
 	for i, r := range recs {
@@ -736,11 +859,21 @@ func (s *Server) commitDraft(ctx context.Context, q *store.Q, x store.StagedEnv)
 	}
 	changes, err := envset.Edit{Op: x.D.Operation, Entries: names}.Changes(x.D.Names)
 	if err != nil || changes != x.D.Changes {
-		return errConflict("edit commitment or manifest mismatch")
+		return p, errConflict("edit commitment or manifest mismatch")
+	}
+	if p.out, err = envset.Resolve(x.D.Operation, recordNames(recs), x.D.Names, rv); err != nil {
+		return p, errBad(err.Error())
 	}
 	old, _, err := s.revisionRecords(ctx, q, x.D.Binding)
 	if err != nil {
-		return err
+		return p, err
 	}
-	return s.writeRevision(ctx, q, x.D.Binding, row, mergeRecords(old, x.D.Operation, recs, nil))
+	p.recs = mergeRecords(old, x.D.Operation, applyReview(recs, rv), nil)
+	if err = checkRecordLimits(p.recs); err != nil {
+		return p, err
+	}
+	if !slices.Equal(recordNames(p.recs), p.out.Names) {
+		return p, errConflict("edit commitment or manifest mismatch")
+	}
+	return p, nil
 }

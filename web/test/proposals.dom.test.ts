@@ -91,13 +91,16 @@ describe("env proposal card in a DOM", () => {
     const left = card.querySelector<HTMLElement>("time.countdown")!;
     expect(left.dataset["until"]).toBe(String(p.expires_at)); // ticks with the page's other countdowns
     expect(left.textContent).toMatch(/^9:\d\d$/);
-    expect(text(card, ".env-proposal-values")).toBe(`The values were chosen by build-1: you see their names here, never the values. Once committed they are what every later request for ${STAGING} receives.`);
+    expect(text(card, ".env-proposal-values")).toBe(`The values were chosen by build-1 and may name programs, files or URLs: you see their names here, never the values. Once committed they are what every later request for ${STAGING} receives.`);
     expect(text(card, ".env-proposal-compare")).toBe(`Compare the commitment and Ref ${p.ref} with what the CLI printed on build-1.`);
     expect(text(card, ".env-proposal-reason")).toBe("Requester explanation (unverified): rotate the staging credentials after the provider's key roll");
     expect(card.querySelector(".env-proposal-reason")!.classList.contains("agent")).toBe(true); // the untrusted fence
     expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Commit", "Discard"]);
-    // Decided alone: nothing to select it by, no duration, no "don't ask again".
-    expect(card.querySelectorAll("input, select").length).toBe(0);
+    // Decided alone: nothing to select it by, no duration, no "don't ask again". The only
+    // inputs are the owner's review of the names (keep or drop, store as).
+    expect(card.querySelectorAll("select, input[type=number]").length).toBe(0);
+    expect([...card.querySelectorAll("input")].every((i) => !!i.closest(".env-names"))).toBe(true);
+    expect(card.querySelectorAll(".env-names li").length).toBe(4);
     expect(card.textContent).not.toContain("Don't ask again");
     expect(card.textContent).not.toContain("mock-rotated"); // names only, never a value
     panel.remove();
@@ -119,9 +122,64 @@ describe("env proposal card in a DOM", () => {
     const u = cardOf(panel, unset);
     expect(text(u, ".env-mode")).toBe("Unset: removes one key, TLS_KEY. The other keys stay as they are.");
     expect(text(u, ".env-proposal-changes")).toContain("RemovedTLS_KEY");
+    // No blocked name: nothing is said about one; every name may still be dropped or renamed.
+    expect(c.querySelector(".env-proposal-blocked")).toBeNull();
+    expect(c.querySelectorAll(".env-names li").length).toBe(1);
+    expect(u.querySelector(".env-names")).toBeNull(); // an unset sends no value
     panel.remove();
     vault.cancelProposal(created);
     vault.cancelProposal(unset);
+  });
+
+  test("a blocked name is marked; the commit waits until it is dropped or renamed, and stores the owner's choice (Forgejo #3)", async () => {
+    const path = "client-a/billing/dev";
+    const id = vault.addProposal(path, "import", { STRIPE_KEY: "mock", NODE_OPTIONS: "mock", PORT: "mock" }, { create: true, title: "Dev env" });
+    const panel = await draw();
+    const c = cardOf(panel, id);
+    const said = c.querySelector(".env-proposal-blocked")!;
+    expect(said.classList.contains("warn")).toBe(true);
+    expect(said.textContent).toContain("NODE_OPTIONS: an interpreter or runtime reads it as its configuration.");
+    expect(text(c, ".env-proposal-values")).toContain("may name programs, files or URLs");
+    const row = (n: string) => c.querySelector<HTMLElement>(`.env-names li[data-name="${n}"]`)!;
+    // Settings (not credential-shaped) are grouped apart under the warning; credentials apart.
+    expect(text(c, ".env-proposal-settings")).toContain("a setting like this can change where a command sends credentials or what it runs — approve only if you expected it. NODE_OPTIONS, PORT.".replace("NODE_OPTIONS, ", ""));
+    const settings = c.querySelector(".env-names-group.settings")!, creds = c.querySelector(".env-names-group.credentials")!;
+    expect(text(settings, ".env-names-settings")).toContain("set by the host; a setting like this can change where a command sends credentials or what it runs — approve only if you expected it");
+    expect([...settings.querySelectorAll("li")].map((li) => li.getAttribute("data-name"))).toEqual(["NODE_OPTIONS", "PORT"]);
+    expect([...creds.querySelectorAll("li")].map((li) => li.getAttribute("data-name"))).toEqual(["STRIPE_KEY"]);
+    expect(row("PORT").classList.contains("setting")).toBe(true);
+    expect(row("STRIPE_KEY").classList.contains("setting")).toBe(false);
+    expect(row("NODE_OPTIONS").classList.contains("blocked")).toBe(true);
+    expect(text(row("NODE_OPTIONS"), ".env-name-note")).toContain("blocked:");
+    expect(text(c, ".env-names-outcome")).toContain("Cannot commit yet: NODE_OPTIONS is blocked");
+    // Commit is refused by the page itself: nothing is asked of the broker or signed.
+    const taps = auth.gets.length;
+    click(c, "Commit");
+    await until(() => !!c.querySelector("[role=status] .error"));
+    expect(c.querySelector("[role=status] button.confirm")).toBeNull();
+    expect(auth.gets.length).toBe(taps);
+    // Drop PORT, store NODE_OPTIONS as APP_NODE_SETTINGS: the outcome is shown, then signed.
+    const keep = row("PORT").querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    keep.checked = false;
+    keep.dispatchEvent(new win.Event("change") as unknown as Event);
+    const as = row("NODE_OPTIONS").querySelector<HTMLInputElement>("input.env-name-as")!;
+    as.value = "app_node_settings";
+    as.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(as.value).toBe("APP_NODE_SETTINGS");
+    expect(text(row("PORT"), ".env-name-note")).toBe("dropped: not stored");
+    // A renamed value says whose it is and what it was sent as.
+    expect(text(row("NODE_OPTIONS"), ".env-name-note")).toBe("new name; value chosen by the host, sent as NODE_OPTIONS");
+    expect(text(c, ".env-names-outcome")).toBe("Committing stores: APP_NODE_SETTINGS:add,STRIPE_KEY:add.");
+    click(c, "Commit");
+    await until(() => !!c.querySelector("[role=status] button.confirm"));
+    const signed = text(c, "[role=status] pre");
+    expect(signed).toContain("Dropped (not stored): PORT. Renamed: APP_NODE_SETTINGS (value chosen by the host, sent as NODE_OPTIONS).");
+    click(c, "Commit with passkey");
+    await until(() => text(c, "[role=status]") === "Committed.");
+    expect(vault.sets.find((s) => s.set_slug === "dev")!.names).toEqual(["APP_NODE_SETTINGS", "STRIPE_KEY"]);
+    expect(c.textContent).not.toContain("mock");
+    panel.remove();
+    refreshed = 0;
   });
 
   test("a hostile reason and key name are text, with invisible characters spelled out", async () => {

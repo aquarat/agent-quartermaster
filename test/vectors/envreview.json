@@ -1,0 +1,499 @@
+[
+  {
+    "name": "blocked name kept",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [],
+    "rename": []
+  },
+  {
+    "name": "drop and rename",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "PORT"
+    ],
+    "rename": [
+      [
+        "NODE_OPTIONS",
+        "APP_NODE_SETTINGS"
+      ]
+    ],
+    "outcome": {
+      "changes": "APP_NODE_SETTINGS:add,APP_TOKEN:replace,LD_PRELOAD:remove,OLD_KEY:remove,RAILS_ENV:add",
+      "names": [
+        "APP_NODE_SETTINGS",
+        "APP_TOKEN",
+        "RAILS_ENV"
+      ],
+      "withheld": []
+    }
+  },
+  {
+    "name": "put renamed onto a held name",
+    "op": "put",
+    "sent": [
+      "PORT"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [],
+    "rename": [
+      [
+        "PORT",
+        "OLD_KEY"
+      ]
+    ],
+    "outcome": {
+      "changes": "OLD_KEY:replace",
+      "names": [
+        "APP_TOKEN",
+        "LD_PRELOAD",
+        "OLD_KEY"
+      ],
+      "withheld": [
+        "LD_PRELOAD"
+      ]
+    }
+  },
+  {
+    "name": "swap",
+    "op": "import",
+    "sent": [
+      "A_KEY",
+      "B_KEY"
+    ],
+    "old": [
+      "A_KEY",
+      "B_KEY"
+    ],
+    "drop": [],
+    "rename": [
+      [
+        "A_KEY",
+        "B_KEY"
+      ],
+      [
+        "B_KEY",
+        "A_KEY"
+      ]
+    ],
+    "outcome": {
+      "changes": "A_KEY:replace,B_KEY:replace",
+      "names": [
+        "A_KEY",
+        "B_KEY"
+      ],
+      "withheld": []
+    }
+  },
+  {
+    "name": "cycle",
+    "op": "import",
+    "sent": [
+      "A_KEY",
+      "B_KEY",
+      "C_KEY"
+    ],
+    "old": [],
+    "drop": [],
+    "rename": [
+      [
+        "A_KEY",
+        "B_KEY"
+      ],
+      [
+        "B_KEY",
+        "C_KEY"
+      ],
+      [
+        "C_KEY",
+        "A_KEY"
+      ]
+    ],
+    "outcome": {
+      "changes": "A_KEY:add,B_KEY:add,C_KEY:add",
+      "names": [
+        "A_KEY",
+        "B_KEY",
+        "C_KEY"
+      ],
+      "withheld": []
+    }
+  },
+  {
+    "name": "rename onto a dropped name",
+    "op": "import",
+    "sent": [
+      "A_KEY",
+      "B_KEY"
+    ],
+    "old": [
+      "B_KEY"
+    ],
+    "drop": [
+      "B_KEY"
+    ],
+    "rename": [
+      [
+        "A_KEY",
+        "B_KEY"
+      ]
+    ],
+    "outcome": {
+      "changes": "B_KEY:replace",
+      "names": [
+        "B_KEY"
+      ],
+      "withheld": []
+    }
+  },
+  {
+    "name": "put onto a set with a withheld name",
+    "op": "put",
+    "sent": [
+      "X_TOKEN"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [],
+    "rename": [],
+    "outcome": {
+      "changes": "X_TOKEN:add",
+      "names": [
+        "APP_TOKEN",
+        "LD_PRELOAD",
+        "OLD_KEY",
+        "X_TOKEN"
+      ],
+      "withheld": [
+        "LD_PRELOAD"
+      ]
+    }
+  },
+  {
+    "name": "unset of a blocked name",
+    "op": "unset",
+    "sent": [
+      "LD_PRELOAD"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [],
+    "rename": [],
+    "outcome": {
+      "changes": "LD_PRELOAD:remove",
+      "names": [
+        "APP_TOKEN",
+        "OLD_KEY"
+      ],
+      "withheld": []
+    }
+  },
+  {
+    "name": "rename into a blocked name",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [],
+    "rename": [
+      [
+        "NODE_OPTIONS",
+        "VAULT_ADDR"
+      ]
+    ]
+  },
+  {
+    "name": "rename into another kept name",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "PORT",
+        "RAILS_ENV"
+      ]
+    ]
+  },
+  {
+    "name": "two renames into one name",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "PORT",
+        "X_KEY"
+      ],
+      [
+        "RAILS_ENV",
+        "X_KEY"
+      ]
+    ]
+  },
+  {
+    "name": "rename to itself",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "PORT",
+        "PORT"
+      ]
+    ]
+  },
+  {
+    "name": "rename to a lower-case name",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "PORT",
+        "port"
+      ]
+    ]
+  },
+  {
+    "name": "rename a dropped name",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS",
+      "PORT"
+    ],
+    "rename": [
+      [
+        "PORT",
+        "X_KEY"
+      ]
+    ]
+  },
+  {
+    "name": "rename a name not sent",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "OLD_KEY",
+        "X_KEY"
+      ]
+    ]
+  },
+  {
+    "name": "drop a name not sent",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS",
+      "OLD_KEY"
+    ],
+    "rename": []
+  },
+  {
+    "name": "drop unsorted",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "PORT",
+      "NODE_OPTIONS"
+    ],
+    "rename": []
+  },
+  {
+    "name": "drop everything",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "rename": []
+  },
+  {
+    "name": "renames unsorted",
+    "op": "import",
+    "sent": [
+      "APP_TOKEN",
+      "NODE_OPTIONS",
+      "PORT",
+      "RAILS_ENV"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "NODE_OPTIONS"
+    ],
+    "rename": [
+      [
+        "RAILS_ENV",
+        "A_KEY"
+      ],
+      [
+        "PORT",
+        "B_KEY"
+      ]
+    ]
+  },
+  {
+    "name": "review on an unset",
+    "op": "unset",
+    "sent": [
+      "LD_PRELOAD"
+    ],
+    "old": [
+      "APP_TOKEN",
+      "LD_PRELOAD",
+      "OLD_KEY"
+    ],
+    "drop": [
+      "LD_PRELOAD"
+    ],
+    "rename": []
+  }
+]

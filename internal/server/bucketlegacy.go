@@ -226,7 +226,7 @@ func (s *Server) buildLegacy(ctx context.Context, st *sealStage, mk *seal.Key) e
 		var names []string
 		err = json.Unmarshal(p, &entries)
 		clear(p)
-		if err != nil || json.Unmarshal([]byte(r.names), &names) != nil || envset.Validate(entries) != nil || !slices.Equal(envset.Names(entries), names) {
+		if err != nil || json.Unmarshal([]byte(r.names), &names) != nil || envset.CheckEntries(entries) != nil || !slices.Equal(envset.Names(entries), names) {
 			wipeEntries(entries)
 			return errors.New("damaged format-1 env revision")
 		}

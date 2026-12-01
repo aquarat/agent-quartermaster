@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -252,12 +253,22 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	id := ids.New()
 	x.Record = store.CipherRecord{Payload: payload, Wrap: row.ID}
+	// Blocked names arrive like any other; the owner drops or renames them on the card
+	// before the commit can be signed (envset.Resolve).
+	var sent []string
+	for _, e := range in.Edit.Entries {
+		sent = append(sent, e.Name)
+	}
+	blocked := envset.Blocked(sent)
+	if op == "unset" {
+		blocked = []string{}
+	}
 	x.P = envset.Proposal{Binding: b, ID: id, Ref: ref(id), Operation: op, Commitment: commit, Changes: changes, Reason: in.Reason, Peer: peer,
 		NewService: t.newService, NewSet: t.newSet, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(ProposalTTL).UnixMilli()}
 	if err = q.NewEnvProposal(ctx, x); err != nil {
 		return nil, err
 	}
-	if err = q.Audit(ctx, now, "host:"+h.Name, "env_proposal", "proposal:"+id, fmt.Sprintf("%s operation=%s set=%s new_service=%t new_set=%t commitment=%s changes=%s from=%s", b.Path, op, b.Set, t.newService, t.newSet, commit, changes, peer)); err != nil {
+	if err = q.Audit(ctx, now, "host:"+h.Name, "env_proposal", "proposal:"+id, fmt.Sprintf("%s operation=%s set=%s new_service=%t new_set=%t commitment=%s changes=%s blocked=%s from=%s", b.Path, op, b.Set, t.newService, t.newSet, commit, changes, strings.Join(blocked, ","), peer)); err != nil {
 		return nil, err
 	}
 	// Only after commit: the page refreshes and the owner is told.
@@ -266,9 +277,13 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 		if t.newSet {
 			what = "create"
 		}
+		extra := ""
+		if len(blocked) > 0 {
+			extra = fmt.Sprintf(" (%d blocked name(s) to drop or rename)", len(blocked))
+		}
 		c.after = func() {
 			s.bcast.notify()
-			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to %s %s [ref %s]", h.Name, what, b.Path, ref(id)), URL: s.cfg.PublicBaseURL + "/",
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to %s %s%s [ref %s]", h.Name, what, b.Path, extra, ref(id)), URL: s.cfg.PublicBaseURL + "/",
 				ID: id, Host: h.Name, Kind: pkEnvProposal})
 		}
 	}
@@ -358,7 +373,7 @@ func (s *Server) reviewProposal(ctx context.Context, q *store.Q, sess string, pk
 	}
 	if in.Action == "proposal-commit" {
 		// Everything the commit will check, before the owner is asked to tap.
-		if _, err = s.planCommit(ctx, q, x); err != nil {
+		if _, err = s.planCommit(ctx, q, x, in.review()); err != nil {
 			return "", err
 		}
 	}
@@ -397,6 +412,7 @@ type commitPlan struct {
 	row    store.BucketRow
 	insert bool
 	recs   []envRecord
+	out    envset.Outcome
 }
 
 // planCommit runs every check of a commit without writing: the binding is
@@ -405,7 +421,7 @@ type commitPlan struct {
 // and the scope key is the one the proposal's bucket was wrapped to), and the
 // result fits an env set. The owner's review and the commit both use it, so a
 // commit that would fail is refused before the tap.
-func (s *Server) planCommit(ctx context.Context, q *store.Q, x store.StagedProposal) (commitPlan, error) {
+func (s *Server) planCommit(ctx context.Context, q *store.Q, x store.StagedProposal, rv envset.Review) (commitPlan, error) {
 	var p commitPlan
 	var err error
 	if p.b, p.t, err = s.currentProposal(ctx, q, x); err != nil {
@@ -428,6 +444,11 @@ func (s *Server) planCommit(ctx context.Context, q *store.Q, x store.StagedPropo
 	if err != nil || changes != x.P.Changes {
 		return p, errConflict("edit commitment or manifest mismatch")
 	}
+	// The owner's review: every kept name stored under a deliverable name.
+	if p.out, err = envset.Resolve(x.P.Operation, recordNames(recs), p.b.Names, rv); err != nil {
+		return p, errBad(err.Error())
+	}
+	recs = applyReview(recs, rv)
 	if x.Bucket != "" {
 		var pb pendingBucket
 		if json.Unmarshal([]byte(x.Bucket), &pb) != nil || !bytes.Equal(pb.ID, x.Record.Wrap) {
@@ -466,18 +487,21 @@ func (s *Server) planCommit(ctx context.Context, q *store.Q, x store.StagedPropo
 		}
 		return p, err
 	}
+	if !slices.Equal(recordNames(p.recs), p.out.Names) {
+		return p, errConflict("edit commitment or manifest mismatch")
+	}
 	return p, nil
 }
 
 // commitProposal publishes a proposal as the set's next revision, creating
 // the service, the set and the set's bucket first when the proposal asked
 // for them. No bucket is opened: the entries were sealed when they arrived.
-func (s *Server) commitProposal(ctx context.Context, q *store.Q, id string) error {
+func (s *Server) commitProposal(ctx context.Context, q *store.Q, id string, rv envset.Review) error {
 	x, err := q.EnvProposal(ctx, id)
 	if err != nil {
 		return err
 	}
-	p, err := s.planCommit(ctx, q, x)
+	p, err := s.planCommit(ctx, q, x, rv)
 	if err != nil {
 		return err
 	}
@@ -485,6 +509,10 @@ func (s *Server) commitProposal(ctx context.Context, q *store.Q, id string) erro
 	// trigger on it supersedes every proposal of the set still pending.
 	if err = q.EndEnvProposal(ctx, x.P.ID, "committed", p.b.Revision+1); err != nil {
 		return errConflict("decision no longer available")
+	}
+	// The host learns what the owner dropped and renamed when it reads the outcome.
+	if err = q.SetProposalReview(ctx, x.P.ID, rv); err != nil {
+		return err
 	}
 	exists := errConflict("a service or set with that name or ID exists now: discard this and have the host propose again")
 	if p.t.newService {

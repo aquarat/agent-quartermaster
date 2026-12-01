@@ -25,6 +25,7 @@ type fakeIface struct {
 	releases  map[string]*envset.Release
 	modes     []string
 	reasons   []string
+	checkins  []string // grant IDs checked in
 }
 
 func (f *fakeServer) setupIface(mux *http.ServeMux) {
@@ -77,8 +78,15 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			Mode    string
 			Reason  string
 			TTL     int `json:"ttl_seconds"`
+			Rules   int `json:"name_rules"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		// Like aqmasd 0.13.0 for a set with names an older CLI would not deliver; this
+		// fake asks it of every request, so each test checks that the CLI says it.
+		if in.Rules != 2 {
+			apiErr(w, 409, "upgrade_required", "name rules older than 0.13.0")
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		id := fmt.Sprintf("ENV%04d", len(f.iface.releases)+1)
@@ -114,6 +122,15 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			rel.Status = "cancelled"
 		}
 		writeJSON(w, 200, api.OK{OK: true})
+	})
+	mux.HandleFunc("POST /v2/env/grants/{id}/checkin", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := f.host(w, r); !ok {
+			return
+		}
+		f.mu.Lock()
+		f.iface.checkins = append(f.iface.checkins, r.PathValue("id"))
+		f.mu.Unlock()
+		writeJSON(w, 200, map[string]any{})
 	})
 	mux.HandleFunc("POST /v2/grants/{id}/collect", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {

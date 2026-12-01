@@ -26,7 +26,7 @@ describe("proposal wording", () => {
     expect(w.who).toBe("build-1 (agent), from 192.0.2.14, wants to store values in client-a/billing/live (Client A / billing / Live).");
     expect(w.creates).toBe("Committing creates the service billing and creates the set live: neither exists yet.");
     expect(w.operation).toBe("Import: REPLACES the whole set. Afterwards client-a/billing/live holds exactly the 2 keys build-1 sent.");
-    expect(w.values).toContain("The values were chosen by build-1");
+    expect(w.values).toContain("The values were chosen by build-1 and may name programs, files or URLs");
     expect(w.values).toContain("what every later request for client-a/billing/live receives");
     expect(w.reason).toBe("Requester explanation (unverified): why");
     expect(proposalWords({ ...base, new_service: false }).creates).toBe("Committing creates the set live: it does not exist yet.");
@@ -69,6 +69,40 @@ describe("env proposals against the mock", () => {
     expect(JSON.stringify(await api.envState!())).not.toContain("sentinel-value");
     vault.cancelProposal(id);
     expect(await pending()).toEqual([]);
+  });
+
+  test("a blocked name arrives; the commit signs the owner's drops and renames and their outcome, and stores exactly that", async () => {
+    const id = vault.addProposal("client-a/paas/names-review", "import", { APP_SECRET: "a", NODE_OPTIONS: "--require x", PORT: "3000", RAILS_ENV: "development" }, { reason: "store the dev stack", create: true });
+    const p = await listed(id);
+    const w = proposalWords(p);
+    expect(w.blocked).toContain("1 name is blocked");
+    expect(w.blocked).toContain("NODE_OPTIONS: an interpreter or runtime reads it as its configuration.");
+    // Nothing is asked of the broker while the page itself says the commit cannot be signed.
+    await expect(envProposalReview(api, seal, p, "proposal-commit", rp)).rejects.toThrow("NODE_OPTIONS is blocked");
+    await expect(envProposalReview(api, seal, p, "proposal-commit", rp, { drop: [], rename: [["NODE_OPTIONS", "NODE_PATH"]] })).rejects.toThrow("blocked");
+    await expect(envProposalReview(api, seal, p, "proposal-discard", rp, { drop: ["PORT"], rename: [] })).rejects.toThrow("Only a commit");
+    const rv = { drop: ["PORT"], rename: [["NODE_OPTIONS", "APP_NODE_SETTINGS"]] as [string, string][] };
+    // A broker whose outcome differs from the page's gets no tap.
+    for (const change of [(_m: Json, c: Json) => (c.result_names = ["APP_SECRET"]), (_m: Json, c: Json) => (c.drop = []), (_m: Json, c: Json) => (c.rename = [["NODE_OPTIONS", "OTHER"]]), (_m: Json, c: Json) => (c.result_withheld = ["X"])]) {
+      const t: Api = {
+        ...api,
+        envPost: async <T>(path: "ticket" | "challenge" | "finish", body: unknown) => {
+          const res = (await api.envPost!<Json>(path, body)) as Json;
+          if (path === "challenge") {
+            const c = JSON.parse(res.canonical as string) as Json;
+            change({}, c);
+            res.canonical = canonicalJSON(c);
+          }
+          return res as T;
+        },
+      };
+      await expect(envProposalReview(t, seal, p, "proposal-commit", rp, rv)).rejects.toThrow();
+    }
+    const r = await envProposalReview(api, seal, p, "proposal-commit", rp, rv);
+    expect(r.detail).toContain("Stored as: APP_NODE_SETTINGS:add,APP_SECRET:add,RAILS_ENV:add.");
+    expect(r.detail).toContain("Dropped (not stored): PORT. Renamed: APP_NODE_SETTINGS (value chosen by the host, sent as NODE_OPTIONS).");
+    await r.tap(auth);
+    expect(setOf("client-a/paas/names-review")!.names).toEqual(["APP_NODE_SETTINGS", "APP_SECRET", "RAILS_ENV"]);
   });
 
   test("commit is one fresh tap, signs the proposal with the reason blank, and writes the next revision", async () => {

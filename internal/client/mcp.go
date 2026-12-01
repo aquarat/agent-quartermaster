@@ -89,7 +89,7 @@ func mcpTools() []mcpTool {
 				"force":                    prop("boolean", "Overwrite an existing FILE.sig."),
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpSign},
-		{Name: "aqmas_store_env", Description: "Ask the owner to store the values of a dotenv file in an env set (like `aqmas set import PATH --from FILE --why ...`). The import replaces the whole set. The file is checked on this host before anything is sent (problems are reported by line number, never by content); its values go to the broker over the mutual-TLS agent API, are sealed there on arrival and are stored only if the owner commits. The owner sees this host, the path, the key names that would be added, replaced and removed, and your why. With create, a set (and its service) that does not exist yet is created in an existing organisation. Returns the status, the Ref, the revision written and the key changes by name; never a value." + blocks,
+		{Name: "aqmas_store_env", Description: "Ask the owner to store the values of a dotenv file in an env set (like `aqmas set import PATH --from FILE --why ...`). The import replaces the whole set. The file is checked on this host before anything is sent (problems are reported by line number, never by content); its values go to the broker over the mutual-TLS agent API, are sealed there on arrival and are stored only if the owner commits. The owner sees this host, the path, the key names that would be added, replaced and removed, and your why. With create, a set (and its service) that does not exist yet is created in an existing organisation. Blocked names (those a shell, the loader, an interpreter or another tool reads as configuration: PATH, LD_PRELOAD, NODE_OPTIONS, *_PATH, *_FILE, ...) reach the card marked blocked; the owner drops or renames them, and may drop or rename any other name too. Returns the status, the Ref, the revision written, the key changes by name as committed, and the names the owner dropped and renamed (use the new names); never a value." + blocks,
 			InputSchema: schema([]string{"path", "file", "why"}, map[string]any{
 				"path":                     prop("string", "organisation/service/set of the env set to write (see aqmas_list_credentials)."),
 				"file":                     prop("string", "Absolute path of the dotenv file on this host: NAME=value lines, # comments, quoted values may span lines. It must be a regular file owned by this user and not writable by others."),
@@ -732,13 +732,34 @@ func mcpStoreEnv(ctx context.Context, e *Env, raw json.RawMessage) (string, erro
 	if err != nil {
 		return "", err
 	}
+	// What the commit did: the changes as sent, or, when the owner dropped or renamed
+	// names on the card, the changes that gives.
+	dropped, renamed := p.Dropped, p.Renamed
+	if dropped == nil {
+		dropped = []string{}
+	}
+	if renamed == nil {
+		renamed = []envset.Rename{}
+	}
+	final := p.Changes
+	if len(dropped)+len(renamed) > 0 {
+		var sent []string
+		for _, c := range strings.Split(p.Changes, ",") {
+			if name, kind, ok := strings.Cut(c, ":"); ok && kind != "remove" {
+				sent = append(sent, name)
+			}
+		}
+		if out, err := envset.Resolve(p.Operation, sent, p.Names, envset.Review{Drop: dropped, Rename: renamed}); err == nil {
+			final = out.Changes
+		}
+	}
 	changes := map[string][]string{"add": {}, "replace": {}, "remove": {}}
-	for _, c := range strings.Split(p.Changes, ",") {
+	for _, c := range strings.Split(final, ",") {
 		if name, kind, ok := strings.Cut(c, ":"); ok {
 			changes[kind] = append(changes[kind], name)
 		}
 	}
-	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService,
+	return resultJSON(map[string]any{"status": p.Status, "ref": p.Ref, "path": p.Path, "revision": p.Result, "changes": changes, "new_set": p.NewSet, "new_service": p.NewService, "dropped": dropped, "renamed": renamed,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
 }
 

@@ -80,8 +80,8 @@ func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
 			return edit, err
 		}
 	case "put", "unset":
-		if !envset.SafeName(key) {
-			return edit, &UsageError{Msg: "aqmas does not deliver under the name " + sanitize(key) + ": use " + envset.NameRule}
+		if !envset.ValidName(key) {
+			return edit, &UsageError{Msg: "not an environment name: " + sanitize(key) + " (capital letters, digits and underscores, at most 64, starting with a letter)"}
 		}
 		if op == "unset" {
 			edit.Entries = []envset.Entry{{Name: key}}
@@ -101,7 +101,7 @@ func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
 			return edit, errors.New("could not read value")
 		}
 		edit.Entries = []envset.Entry{{Name: key, Value: string(raw)}}
-		if err = envset.Validate(edit.Entries); err != nil {
+		if err = envset.CheckEntries(edit.Entries); err != nil {
 			return edit, errors.New("the value is not valid UTF-8 text without NUL bytes, or is longer than 8192 bytes")
 		}
 	default:
@@ -174,13 +174,64 @@ func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD 
 	var draft envset.Draft
 	err = c.do(ctx, "POST", "/v2/env/upload", envset.Upload{Ticket: strings.TrimSpace(string(ticket)), Edit: edit, Commitment: digest}, &draft)
 	if err != nil {
-		return err
+		return olderBroker(err, edit)
 	}
 	if !reflect.DeepEqual(b, draft.Binding) || digest != draft.Commitment || draft.Operation != op || draft.Changes != changes {
 		return errors.New("draft differs from submitted edit")
 	}
+	e.blockedNotice(op, edit)
 	e.logf("staged %s revision %d · Ref %s · %s · compare commitment %s before signing in Admin", path, b.Revision, RefCode(draft.ID), changes, digest)
 	return nil
+}
+
+// blockedNotice says which names the edit sends that are blocked: the owner must drop
+// them or store them under another name on the card before the commit can be signed.
+func (e *Env) blockedNotice(op string, edit envset.Edit) {
+	if op == "unset" {
+		return
+	}
+	var list []string
+	for _, n := range envset.Blocked(envset.Names(edit.Entries)) {
+		list = append(list, n+" ("+envset.BlockReason(n)+")")
+	}
+	if len(list) > 0 {
+		e.logf("%d name(s) are blocked: aqmas never delivers a value under them, so the owner must drop each one or rename it on the card before committing: %s", len(list), strings.Join(list, "; "))
+	}
+}
+
+// reviewWords says what the owner changed when committing: names dropped and renamed.
+func reviewWords(p envset.Proposal) string {
+	var parts []string
+	if len(p.Dropped) > 0 {
+		parts = append(parts, "dropped (not stored): "+strings.Join(p.Dropped, ", "))
+	}
+	if len(p.Renamed) > 0 {
+		var r []string
+		for _, x := range p.Renamed {
+			r = append(r, x.From+" -> "+x.To)
+		}
+		parts = append(parts, "renamed (use the new names): "+strings.Join(r, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// olderBroker explains a 400 from a broker that predates 0.13.0's name rules: it refuses
+// every name outside the 0.12 rule as an invalid edit.
+func olderBroker(err error, edit envset.Edit) error {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.HTTPStatus != 400 {
+		return err
+	}
+	var newer []string
+	for _, x := range edit.Entries {
+		if !envset.LegacyName(x.Name) {
+			newer = append(newer, x.Name)
+		}
+	}
+	if len(newer) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (if the bastion runs aqmas before 0.13.0, it refuses these names, which this CLI accepts: %s; upgrade the bastion, or leave them out)", err, strings.Join(newer, ", "))
 }
 
 func wipe(entries []envset.Entry) {
@@ -295,9 +346,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	if changes == "" {
 		return none, errors.New("the edit changes nothing")
 	}
+	e.blockedNotice(o.Op, edit)
 	var p envset.Proposal
 	if err = c.do(ctx, "POST", "/v2/env/proposals", req, &p); err != nil {
-		return none, err
+		return none, olderBroker(err, edit)
 	}
 	// From here the broker holds a proposal the owner can commit: every way out
 	// either withdraws it or says plainly that it may still be committed.
@@ -344,7 +396,7 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	}
 	b.Title = p.Title // a new set's title is composed by the broker
 	if !reflect.DeepEqual(b, p.Binding) || p.Commitment != req.Commitment || p.Operation != o.Op || p.Changes != changes || p.Status != "pending" || p.Ref != refCode ||
-		p.NewSet != (req.Create != nil) || p.NewService != (req.Create != nil && req.Create.ServiceID != "") {
+		p.NewSet != (req.Create != nil) || p.NewService != (req.Create != nil && req.Create.ServiceID != "") || len(p.Dropped)+len(p.Renamed) > 0 {
 		return none, giveUp(errors.New("the broker's proposal differs from the submitted edit"))
 	}
 	what := o.Op + " into " + o.Path
@@ -409,6 +461,9 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 	switch p.Status {
 	case "committed":
 		e.logf("committed: %s is at revision %d", o.Path, p.Result)
+		if w := reviewWords(p); w != "" {
+			e.logf("the owner changed the names before committing: %s", w)
+		}
 		return p, nil
 	case "discarded":
 		return p, &DecisionError{Status: "denied", What: "proposal " + p.Ref, Note: "the owner discarded it; nothing was stored"}
@@ -425,7 +480,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 // SetCheck is `aqmas set check --from FILE [PATH]`: the import rules applied
 // here, nothing sent. Key names go to stdout, one per line; with a path, also
 // what an import would add, replace and remove ("add NAME" ...). Problems go
-// to stderr with their line number. Never a value.
+// to stderr with their line number (only the file's syntax: a line whose name is
+// not a well-formed name is one, by number only). Blocked names are not problems:
+// they would reach the owner's card, which drops or renames them; stderr lists them
+// with the reason. Never a value.
 func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	if path != "" && !envset.ValidPath(path) {
 		return &UsageError{Msg: "expected an exact org/service/set path"}
@@ -442,11 +500,31 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	for _, p := range problems {
 		e.logf("%s: %s", from, p)
 	}
+	// Blocked names import (the owner drops or renames each one on the card); say so.
+	blocked := envset.Blocked(names)
+	var said []string
+	for _, n := range blocked {
+		said = append(said, n+" ("+envset.BlockReason(n)+")")
+	}
+	if len(blocked) > 0 {
+		e.logf("%s: %d name(s) are blocked: aqmas never delivers a value under them; the owner must drop each one or rename it on the card (or leave it out, or keep it in the app's own .env): %s", from, len(blocked), strings.Join(said, "; "))
+	}
+	// Not credential-shaped: the card lists these apart, with a warning (decision 261201-011454-03).
+	var settings []string
+	for _, n := range names {
+		if envset.Deliverable(n) && !envset.CredentialShaped(n) {
+			settings = append(settings, n)
+		}
+	}
+	if len(settings) > 0 {
+		e.logf("%s: %d setting(s), not credential-shaped: the owner's card lists them apart, as values that can change where a command sends credentials or what it runs; keep them in the app's own .env unless the set needs them: %s", from, len(settings), strings.Join(settings, ", "))
+	}
+	counts := fmt.Sprintf("%d key(s), %d blocked, %d setting(s)", len(names), len(blocked), len(settings))
 	if len(problems) > 0 {
-		return fmt.Errorf("%s would not import: %d problem(s)", from, len(problems))
+		return fmt.Errorf("%s would not import: %d problem(s); %s", from, len(problems), counts)
 	}
 	if path == "" {
-		e.logf("%s would import: %d key(s)", from, len(names))
+		e.logf("%s would import: %s", from, counts)
 		return nil
 	}
 	_, c, err := e.authedClient()
@@ -477,7 +555,7 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 			fmt.Fprintln(e.Stdout, kind, name)
 		}
 	}
-	e.logf("%s would import into %s: %s", from, path, cmp.Or(changeWords(changes), "no keys"))
+	e.logf("%s would import into %s: %s; %s", from, path, cmp.Or(changeWords(changes), "no keys"), counts)
 	return nil
 }
 func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int) (envset.Collection, error) {
@@ -487,7 +565,9 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 		return empty, err
 	}
 	var v envset.Release
-	if err = c.do(ctx, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl}, &v); err != nil {
+	// name_rules 2: this CLI delivers every name a set may hold (0.13.0); without it a
+	// broker refuses a set with names an older CLI would not deliver.
+	if err = c.do(ctx, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl, "name_rules": 2}, &v); err != nil {
 		return empty, err
 	}
 	if !reflect.DeepEqual(v.Binding, b) || v.Mode != mode || v.Status != "pending" || !safeID(v.ID) {
@@ -542,8 +622,29 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 			return empty, err
 		}
 		v.Consumed = true
-		if !reflect.DeepEqual(out.Release, v) || envset.Validate(out.Entries) != nil || !slices.Equal(envset.Names(out.Entries), b.Names) {
+		// Every delivered name is one of the reviewed revision's, each once. A name this CLI
+		// blocks is never handed over, whatever the broker sent; a name the broker withheld
+		// (its rules may be newer) must say so.
+		got := envset.Names(out.Entries)
+		if !reflect.DeepEqual(out.Release, v) || envset.CheckEntries(out.Entries) != nil || slices.ContainsFunc(got, func(n string) bool { return !slices.Contains(b.Names, n) }) {
+			wipe(out.Entries)
 			return empty, errors.New("collected env release does not match the reviewed revision")
+		}
+		withheld := envset.Blocked(b.Names)
+		for _, n := range b.Names {
+			if !slices.Contains(got, n) && !slices.Contains(withheld, n) {
+				if !slices.Contains(out.Withheld, n) {
+					wipe(out.Entries)
+					return empty, errors.New("collected env release does not match the reviewed revision")
+				}
+				withheld = append(withheld, n)
+			}
+		}
+		out.Entries = slices.DeleteFunc(out.Entries, func(x envset.Entry) bool { return slices.Contains(withheld, x.Name) })
+		slices.Sort(withheld)
+		out.Withheld = withheld
+		if len(out.Entries) == 0 {
+			return empty, errors.New("nothing was delivered: every name of the set is withheld (blocked)")
 		}
 		return out, nil
 	}
@@ -594,8 +695,9 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if o.EnvName != "" && mode != "process" {
 		return &UsageError{Msg: "--env renames the variable for aqmas run only"}
 	}
-	if o.EnvName != "" && !envset.SafeName(o.EnvName) {
-		return &UsageError{Msg: "--env: aqmas does not deliver under that name (use capital letters, digits and underscores, starting with APP_ or ending in _TOKEN, _KEY, _PASSWORD, _SECRET, _URL, _DSN, _USER, _USERNAME or _ID; never a name a shell, loader or tool reads as configuration)"}
+	// --env chooses the variable on this host: any name aqmas delivers under.
+	if o.EnvName != "" && !envset.Deliverable(o.EnvName) {
+		return &UsageError{Msg: "--env: aqmas does not deliver under that name: names are " + envset.NameRule}
 	}
 	cfg, c, err := e.authedClient()
 	if err != nil {
@@ -610,6 +712,15 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return &UsageError{Msg: fmt.Sprintf("aqmas get prints one secret; %s holds %d values: use aqmas run %s --why \"...\" -- COMMAND", path, len(b.Names), path)}
 		}
 		return &UsageError{Msg: fmt.Sprintf("--env renames the variable of a secret; %s holds %d values", path, len(b.Names))}
+	}
+	// A blocked name stored in the set (it was blocked after it was stored) is withheld:
+	// never delivered, under it or under --env, until the owner renames or drops it.
+	withheld := envset.Blocked(b.Names)
+	if len(withheld) == len(b.Names) {
+		return fmt.Errorf("every name of %s is blocked, so nothing would be delivered (%s): ask the owner to rename or drop them in the Vault", path, withheldWords(withheld))
+	}
+	if len(withheld) > 0 {
+		e.logf("withheld, not delivered: %s; the owner can rename or drop them in the Vault", withheldWords(withheld))
 	}
 	var exe string
 	switch mode {
@@ -637,8 +748,8 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		return errors.New("unknown env mode")
 	}
 	for _, n := range b.Names {
-		if !envset.SafeName(n) {
-			return errors.New("unsafe env name")
+		if slices.Contains(withheld, n) {
+			continue
 		}
 		if o.EnvName != "" {
 			n = o.EnvName
@@ -650,6 +761,9 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	out, err := e.envRelease(ctx, c, b, mode, why, ttl)
 	if err != nil {
 		return err
+	}
+	if extra := slices.DeleteFunc(slices.Clone(out.Withheld), func(n string) bool { return slices.Contains(withheld, n) }); len(extra) > 0 {
+		e.logf("withheld by the broker, not delivered (its name rules are newer than this CLI's): %s; the owner can rename or drop them in the Vault", strings.Join(extra, ", "))
 	}
 	if mode == "get" {
 		// The one value and a newline, nothing else: `$(aqmas get ...)` drops the newline.
@@ -679,7 +793,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if err != nil {
 		return err
 	}
-	r := checkoutRecord{Path: path, Mode: mode, Grant: out.Release.Grant, Names: b.Names, Until: out.Release.Until}
+	r := checkoutRecord{Path: path, Mode: mode, Grant: out.Release.Grant, Names: envset.Names(out.Entries), Until: out.Release.Until}
 	if mode == "file" {
 		return e.fileCheckout(slot, file, r, out.Entries)
 	}
@@ -692,6 +806,16 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	}
 	return err
 }
+
+// withheldWords lists blocked names with the reason for each.
+func withheldWords(names []string) string {
+	var out []string
+	for _, n := range names {
+		out = append(out, n+" (blocked: "+envset.BlockReason(n)+")")
+	}
+	return strings.Join(out, "; ")
+}
+
 func shellExports(entries []envset.Entry) string {
 	var buf strings.Builder
 	buf.WriteString("if [ -z \"${BASH_VERSION-}\" ]; then printf '%s\\n' 'aqmas: shell checkout requires Bash' >&2; false\nelif ")
@@ -770,7 +894,8 @@ func (e *Env) EnvCheckin(ctx context.Context, path, mode string) error {
 				return errors.New("wrong shell record")
 			}
 			for _, n := range r.Names {
-				if !envset.SafeName(n) {
+				// Any name: a checkout from before a name was blocked must still be checked in.
+				if !envset.ValidName(n) {
 					return errors.New("unsafe shell record")
 				}
 			}

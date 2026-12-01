@@ -38,3 +38,37 @@ those decisions in their "owner decisions" sections.
   warnings assertive and kept until dismissed, also over a sign-in), above the phone tab bar,
   focus restored without scrolling and only for keyboard focus or after a decision (to the
   next card's same button), results reported even when a page change closed the sheet.
+
+## Env names (Forgejo #2, #3)
+
+The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,
+drops and renames names on the card.
+
+- `261201-004306-01-env-names-blocklist-only.md`: two classes, allowed and blocked; every set
+  change is still the owner's tap on a card naming every key.
+- `261201-004306-02-blocklist.md`: the blocklist comes first, with shape rules (programs,
+  options, libraries, file locations, TLS, endpoints, package sources) and few exceptions.
+- `261201-004306-03-review-drop-rename.md`: a blocked name reaches the card; the owner drops
+  or renames any name; the passkey signs the review and its outcome; sealed values are
+  relabelled, never opened.
+- `261201-004306-04-withheld-names.md`: stored names blocked since are withheld from every
+  delivery until renamed (vault action `rename`) or dropped.
+- `261201-004306-05-env-names-mixed-versions.md`: `name_rules`, `upgrade_required`, pages,
+  rollback.
+- `261201-004306-06-set-check-blocked-names.md`: `set check` lists blocked names; only syntax is
+  a problem.
+- `261201-004306-07-run-env-any-allowed-name.md`: `run --env NAME` takes any allowed name.
+- `261201-011454-01-blocklist-redirects-and-code.md`: redirect names (`VAULT_ADDR`, `PG…`, `_ADDR`,
+  `_INSECURE`, …) and what a build runs (`FLAGS`, `_CC`, `_COMPILER`, `CMD`, …); exact
+  `BUNDLE_GITHUB__HTTPS`; the `COMPOSER_AUTH` caveat.
+- `261201-011454-02-relabelled-records-sealed-again.md`: a renamed record is sealed again under its
+  name at the next delivery; one name check in `writeRevision`; the residual.
+- `261201-011454-03-card-marks-settings.md`: the blocklist cannot be complete; the card lists
+  every name that is not credential-shaped apart, with a warning.
+- `261130-235314-02-go-and-short-prefixes.md`: `GO`, `SHEL`, `HIST`, `TERM`, `VIM`, `RUST`,
+  `EDITOR`, `PROMPT` match the tools' own names, so `GOOGLE_API_KEY` is allowed (still holds).
+
+Superseded the same day (the first design on this branch, never released):
+`261130-235314-01` (three classes), `-03` (never list), `-04` (default credential names),
+`-05` (plain config by approval), `-06` (in part: name classes in `set check`), `-07`
+(mixed versions), `-08` (`run --env`).

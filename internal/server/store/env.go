@@ -150,6 +150,23 @@ func (q *Q) EndEnvProposal(ctx context.Context, id, status string, result int) e
 	return one(q.q.ExecContext(ctx, `UPDATE env_proposals SET status=?,result_revision=?,payload=NULL,bucket=NULL WHERE id=? AND status='pending'`, status, result, id))
 }
 
+// SetProposalReview records, on a committed proposal, what the owner dropped and renamed
+// (nothing when the review changed nothing).
+func (q *Q) SetProposalReview(ctx context.Context, id string, rv envset.Review) error {
+	if len(rv.Drop)+len(rv.Rename) == 0 {
+		return nil
+	}
+	drop, err := json.Marshal(rv.Drop)
+	if err != nil {
+		return err
+	}
+	ren, err := json.Marshal(rv.Rename)
+	if err != nil {
+		return err
+	}
+	return one(q.q.ExecContext(ctx, `UPDATE env_proposals SET metadata=json_set(metadata,'$.proposal.dropped',json(?),'$.proposal.renamed',json(?)) WHERE id=?`, string(drop), string(ren), id))
+}
+
 // EnvProposalsPending counts a host's proposals that wait for the owner.
 func (q *Q) EnvProposalsPending(ctx context.Context, host int64, now time.Time) (int, error) {
 	var n int

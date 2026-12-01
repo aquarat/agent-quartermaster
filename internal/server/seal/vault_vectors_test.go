@@ -156,7 +156,7 @@ func TestDotenvVectors(t *testing.T) {
 		{"dollar is literal inside quotes", "APP_SECRET=\"${HOME} $(id) `id`\"\n"},
 		{"unicode", "APP_SECRET='pässwörd ✓'\n"},
 		{"no newline at end", "APP_TOKEN=abc"},
-		{"bad: unsafe name", "PATH=/tmp\n"},
+		{"blocked name: reaches the card", "PATH=/tmp\n"},
 		{"bad: lower-case name", "APP_TOKEN=a\napp_secret=b\n"},
 		{"bad: bare dollar", "APP_TOKEN=a\nAPP_SECRET=$HOME\n"},
 		{"bad: bare inline comment", "APP_TOKEN=a #x\n"},
