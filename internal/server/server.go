@@ -450,6 +450,13 @@ func (s *Server) sweeper(ctx context.Context) {
 				s.refreshNoticeTopic(ctx)
 				s.ghExpirySweep(ctx) // GitHub tokens near or past their expiry (github_guide.go)
 			}
+			if q := s.store.Q(); q.Scoped() {
+				if n, err := q.SweepOrgRequests(ctx, s.now()); err != nil {
+					s.log.Warn("organisation request sweep failed", "error", err)
+				} else if n > 0 {
+					s.bcast.notify()
+				}
+			}
 			n, err := s.store.Q().ExpireStale(ctx, s.now())
 			if err != nil {
 				s.log.Warn("expiry sweep failed", "error", err)

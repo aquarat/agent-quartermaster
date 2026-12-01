@@ -120,7 +120,7 @@ type PendingNote struct {
 // time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','org_requests')`)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +166,10 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	if have["gh_requests"] {
 		// GitHub proxy grant requests (docs/GITHUB.md); exec requests are rows of requests.
 		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'github',r.created,'' FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, t)
+	}
+	if have["org_requests"] {
+		parts = append(parts, `SELECT id,host_name,'org-request',created,'' FROM org_requests WHERE status='pending' AND expires>?`)
 		args = append(args, t)
 	}
 	if len(parts) == 0 {

@@ -1,0 +1,409 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
+)
+
+// Organisation requests (docs/API.md "Organisation requests"): any enrolled host, admitted
+// anywhere or not, may ask to be admitted to an organisation or propose a new one. The
+// owner decides on a card: admitting to an organisation that exists is the ordinary signed
+// org_host:admit; creating one and admitting the host is one tap over org_request:create;
+// a denial is org_request:deny. Nothing the host sends here tells it whether an
+// organisation exists: every submission gets the same pending answer, except for what the
+// host may know anyway (its own admissions, its own pending requests, its own cap).
+
+// OrgRequestTTL is how long an organisation request waits for the owner (as a proposal).
+const OrgRequestTTL = ProposalTTL
+
+func (s *Server) orgAgentRoutes(m *http.ServeMux) {
+	route := func(pattern string, f func(context.Context, *store.Q, *http.Request, *store.Host) (any, error)) {
+		m.Handle(pattern, s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
+			// No network read inside BEGIN IMMEDIATE.
+			if r.Method == http.MethodPost {
+				b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+				if err != nil {
+					s.writeErr(w, r, errBad("body too large or unreadable"))
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(b))
+			}
+			ctx := r.Context()
+			var out any
+			call := &signCall{}
+			err := s.store.Tx(ctx, func(q *store.Q) error {
+				if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
+					return err
+				}
+				if !q.Scoped() {
+					return errNotFound()
+				}
+				if _, err := q.SweepOrgRequests(ctx, s.now()); err != nil {
+					return err
+				}
+				var err error
+				out, err = f(context.WithValue(ctx, signCallKey{}, call), q, r, h)
+				return err
+			})
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if call.after != nil {
+				call.after()
+			}
+			writeJSON(w, 200, out)
+		}))
+	}
+	route("GET /v2/orgs", s.hostOrgs)
+	route("POST /v2/org-requests", s.orgRequest)
+	m.Handle("GET /v2/org-requests/{id}", s.requireHost(s.orgRequestPoll))
+	route("POST /v2/org-requests/{id}/cancel", s.orgRequestCancel)
+}
+
+// hostOrgs is GET /v2/orgs: the organisations this host is admitted to. Never another one.
+func (s *Server) hostOrgs(ctx context.Context, q *store.Q, _ *http.Request, h *store.Host) (any, error) {
+	orgs, err := q.HostOrgs(ctx, h.ID)
+	return api.HostOrgs{Orgs: orgs, OthersHidden: true}, err
+}
+
+// orgRequest is POST /v2/org-requests.
+func (s *Server) orgRequest(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
+	var in api.OrgRequestBody
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	if !config.ValidName(in.Slug) {
+		return nil, errBad("an organisation name is 1 to 63 lowercase letters, digits and hyphens, starting with a letter or digit")
+	}
+	title := in.Title
+	if !in.Create && title != "" {
+		return nil, errBad("a title goes with a proposal of a new organisation (create)")
+	}
+	if in.Create && title == "" {
+		title = in.Slug
+	}
+	if in.Create && (!catalogueTitle.MatchString(title) || strings.TrimSpace(title) != title) {
+		return nil, errBad("a title is 1 to 64 letters, digits, spaces, dots, underscores and hyphens")
+	}
+	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the organisation is for")
+	}
+	peer := peerIP(r)
+	if net.ParseIP(peer) == nil {
+		return nil, errBad("missing source address")
+	}
+	if err := q.EnsureOrgRequests(ctx); err != nil {
+		return nil, err
+	}
+	now := s.now()
+	// The two answers about the host itself: what it is admitted to it can list anyway, and
+	// what it already asked it knows.
+	if admitted, err := q.AdmittedTo(ctx, h.ID, in.Slug); err != nil {
+		return nil, err
+	} else if admitted {
+		return nil, errConflict("this host is already admitted to that organisation (aqmas org ls lists it)")
+	}
+	if dup, err := q.PendingOrgRequestFor(ctx, h.ID, in.Slug, now); err != nil {
+		return nil, err
+	} else if dup {
+		return nil, errConflict("this host already asked about that organisation: wait for the owner's decision")
+	}
+	if n, err := s.allPending(ctx, q, h.ID, now); err != nil {
+		return nil, err
+	} else if n >= MaxPendingPerHost {
+		return nil, &apiErr{429, "rate_limited", "too many pending requests"}
+	}
+	id := ids.New()
+	out := api.OrgRequest{ID: id, Ref: ref(id), Host: h.Name, Address: peer, Slug: in.Slug, Title: title, Reason: in.Reason, Create: in.Create,
+		Status: api.OrgRequestPending, Created: now.UnixMilli(), Expires: now.Add(OrgRequestTTL).UnixMilli()}
+	if !in.Create {
+		out.Title = ""
+	}
+	if err := q.NewOrgRequest(ctx, h.ID, out); err != nil {
+		return nil, err
+	}
+	if err := q.Audit(ctx, now, "host:"+h.Name, "org_request", "org_request:"+id, fmt.Sprintf("slug=%s create=%t title=%s from=%s", in.Slug, in.Create, out.Title, peer)); err != nil {
+		return nil, err
+	}
+	// Only after commit: the page refreshes and the owner is told (host and slug only).
+	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
+		what := "asks to join the organisation " + in.Slug
+		if in.Create {
+			what = "proposes a new organisation " + in.Slug
+		}
+		c.after = func() {
+			s.bcast.notify()
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s %s [ref %s]", h.Name, what, ref(id)), URL: s.cfg.PublicBaseURL + "/",
+				ID: id, Host: h.Name, Kind: pkOrgRequest})
+		}
+	}
+	return out, nil
+}
+
+// visibleOrgRequest is a request as its own host sees it, from the address it was made
+// from; anything else is not found.
+func (s *Server) visibleOrgRequest(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (store.OrgRequestRow, error) {
+	x, err := q.OrgRequest(ctx, r.PathValue("id"))
+	if err != nil || x.Host != h.ID || x.R.Address != peerIP(r) {
+		return x, errNotFound()
+	}
+	return x, nil
+}
+
+// orgRequestCancel is POST /v2/org-requests/{id}/cancel.
+func (s *Server) orgRequestCancel(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
+	x, err := s.visibleOrgRequest(ctx, q, r, h)
+	if err != nil {
+		return nil, err
+	}
+	if err = q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestCancelled, "", s.now()); err != nil {
+		return nil, errConflict("request no longer pending")
+	}
+	x.R.Status = api.OrgRequestCancelled
+	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
+		c.after = s.bcast.notify
+	}
+	return x.R, q.Audit(ctx, s.now(), "host:"+h.Name, "org_request_cancel", "org_request:"+x.R.ID, "slug="+x.R.Slug)
+}
+
+// orgRequestPoll is GET /v2/org-requests/{id}[?wait=SECONDS]: it returns as soon as the
+// request is no longer pending, like GET /v2/env/proposals/{id}. Readable after it ended,
+// also by a host whose admissions changed meanwhile.
+func (s *Server) orgRequestPoll(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	ctx := r.Context()
+	if !s.store.Q().Scoped() {
+		s.writeErr(w, r, errNotFound())
+		return
+	}
+	// Reads only: expiry is applied in memory here; the sweeper persists it.
+	var out api.OrgRequest
+	err := s.longPoll(ctx, parseWait(r.URL.Query().Get("wait")), func() (bool, error) {
+		q := s.store.Q()
+		if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
+			return false, err
+		}
+		x, err := s.visibleOrgRequest(ctx, q, r, h)
+		if err != nil {
+			return false, err
+		}
+		out = x.R
+		if out.Status == api.OrgRequestPending && s.now().UnixMilli() >= out.Expires {
+			out.Status = api.OrgRequestExpired
+		}
+		return out.Status != api.OrgRequestPending, nil
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// ---- owner side ----
+
+// ownerOrgRequests is GET /api/ui/org-requests: the pending requests, oldest first, each
+// with the host row an admission would sign and whether an archived organisation holds the
+// slug. Whether an active organisation has it the page reads from the catalogue.
+func (s *Server) ownerOrgRequests(w http.ResponseWriter, r *http.Request, sess string) {
+	ctx := r.Context()
+	out := api.OwnerOrgRequests{Requests: []api.OwnerOrgRequest{}}
+	if !s.store.Q().Scoped() || s.maintenance {
+		writeJSON(w, 200, out)
+		return
+	}
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		pk, err := q.SessionPasskeyID(ctx, sess)
+		if err != nil {
+			return err
+		}
+		if _, err := s.ownerCatalogue(ctx, q, sess, pk); err != nil {
+			return err
+		}
+		now := s.now()
+		rows, err := q.PendingOrgRequests(ctx, now)
+		if err != nil {
+			return err
+		}
+		for _, x := range rows {
+			o := api.OwnerOrgRequest{OrgRequest: x.R}
+			if hn, err := q.OrgRequestHost(ctx, x.Host, now); err == nil {
+				o.HostNode = &hn
+			} else if !isNotFound(err) {
+				return err
+			}
+			st, _, err := q.OrgSlug(ctx, x.R.Slug)
+			if err != nil {
+				return err
+			}
+			o.Archived = st == "archived"
+			out.Requests = append(out.Requests, o)
+		}
+		return nil
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, store.ErrNotFound)
+}
+
+// orgRequestChallenge checks a proposed org_request decision before the owner is asked to tap.
+func (s *Server) orgRequestChallenge(ctx context.Context, sess, id string, in api.ChallengeRequest) (canon.Action, error) {
+	a := canon.Action{Object: canon.ObjectOrgRequest, Action: in.Action, ID: id, Plan: in.Plan}
+	if in.Action != "create" && in.Action != canon.ActionDeny || in.TTLSeconds != 0 || in.StandingHours != 0 || in.StandingSeconds != 0 || in.Nickname != "" || in.Indefinite || in.StandingIndefinite || in.CloseBuckets != nil {
+		return a, errBad("invalid organisation request decision")
+	}
+	if !s.store.Q().Scoped() || s.maintenance {
+		return a, errNotFound()
+	}
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		pk, err := q.SessionPasskeyID(ctx, sess)
+		if err != nil {
+			return err
+		}
+		_, _, err = s.orgRequestCheck(ctx, q, sess, pk, in.Action, id, in.Plan)
+		return err
+	})
+	return a, err
+}
+
+// orgRequestCheck re-derives a decision from the store: the request is still pending and
+// unexpired, the plan names exactly it (and the signing owner), and for create the host row
+// is live and unchanged, and the slug, the ID and the title are still free.
+func (s *Server) orgRequestCheck(ctx context.Context, q *store.Q, sess string, pk int64, action, id, plan string) (store.OrgRequestRow, *api.OrgRequestCreatePlan, error) {
+	cat, err := s.ownerCatalogue(ctx, q, sess, pk)
+	if err != nil {
+		return store.OrgRequestRow{}, nil, err
+	}
+	x, err := q.OrgRequest(ctx, id)
+	if err != nil {
+		return x, nil, errNotFound()
+	}
+	now := s.now()
+	if x.R.Status != api.OrgRequestPending || now.UnixMilli() >= x.R.Expires {
+		return x, nil, errConflict("this request is no longer waiting (decided, withdrawn, expired or its host's enrolment ended)")
+	}
+	stale := errConflict("the request or the catalogue changed; reload and review again")
+	if action == canon.ActionDeny {
+		var p api.OrgRequestDenyPlan
+		if json.Unmarshal([]byte(plan), &p) != nil || p.Owner != cat.OwnerID || p.Request != x.R.Record() {
+			return x, nil, stale
+		}
+		return x, nil, nil
+	}
+	var p api.OrgRequestCreatePlan
+	if json.Unmarshal([]byte(plan), &p) != nil || p.Owner != cat.OwnerID || p.Request != x.R.Record() {
+		return x, nil, stale
+	}
+	hn, err := q.OrgRequestHost(ctx, x.Host, now)
+	if err != nil {
+		return x, nil, errConflict("the host's enrolment ended or was replaced: deny this request")
+	}
+	if p.Host != hn || p.Generation != 1 || p.Auto == nil || len(p.Auto) != 0 || p.ResultRevision != 1 {
+		return x, nil, stale
+	}
+	if !catalogueID.MatchString(p.Org.ID) || p.Org.Slug != x.R.Slug || p.Org.Revision != 0 || !catalogueTitle.MatchString(p.Org.Title) || strings.TrimSpace(p.Org.Title) != p.Org.Title {
+		return x, nil, stale
+	}
+	pol := p.Policy
+	if pol.Default < s.cfg.TTL.MinSeconds || pol.Default > pol.Soft || pol.Soft > 315360000 || pol.StandingDefault < 0 || pol.StandingDefault > pol.StandingSoft || pol.StandingSoft > 315360000 {
+		return x, nil, errBad("invalid policy duration")
+	}
+	switch st, _, err := q.OrgSlug(ctx, x.R.Slug); {
+	case err != nil:
+		return x, nil, err
+	case st == "active":
+		return x, nil, errConflict("an organisation named " + x.R.Slug + " exists now: admit the host to it instead")
+	case st == "archived":
+		return x, nil, errConflict("an archived organisation has the name " + x.R.Slug + ": it cannot be created again")
+	}
+	if free, err := q.OrgIDFree(ctx, p.Org.ID); err != nil {
+		return x, nil, err
+	} else if !free {
+		return x, nil, stale
+	}
+	// A title is what cards show first: one that reads like another organisation's would
+	// make that organisation's cards ambiguous.
+	titles, err := q.OrgTitles(ctx)
+	if err != nil {
+		return x, nil, err
+	}
+	for _, t := range titles {
+		if strings.EqualFold(t, p.Org.Title) {
+			return x, nil, errConflict("another organisation is titled " + t + ": choose another title")
+		}
+	}
+	return x, &p, nil
+}
+
+// orgRequestApply applies a signed org_request decision in one immediate transaction.
+func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg canon.Signed) error {
+	if sg.V != 2 || sg.Object != canon.ObjectOrgRequest {
+		return errBad("invalid organisation request signature")
+	}
+	return s.store.Tx(ctx, func(q *store.Q) error {
+		x, p, err := s.orgRequestCheck(ctx, q, sess, pk, sg.Action.Action, sg.ID, sg.Plan)
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		if sg.Action.Action == canon.ActionDeny {
+			if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestDenied, "", now); err != nil {
+				return errConflict("decision no longer available")
+			}
+			return q.Audit(ctx, now, "owner", "org_request_deny", "org_request:"+x.R.ID, fmt.Sprintf("signer=%d nonce=%s slug=%s create=%t host=%s", pk, sg.Nonce, x.R.Slug, x.R.Create, x.R.Host))
+		}
+		// Exactly what organisation:create and org_host:admit write, in one transaction.
+		org := api.CatalogueChange{Owner: p.Owner, Org: p.Org, Policy: &p.Policy, ResultRevision: p.ResultRevision}
+		if err := q.WriteCatalogue(ctx, "organisation", "create", org, now); err != nil {
+			return errConflict("an organisation with that name or ID exists now")
+		}
+		host := p.Host
+		admit := api.CatalogueChange{Owner: p.Owner, Org: api.CatalogueNode{ID: p.Org.ID, Slug: p.Org.Slug, Title: p.Org.Title, Revision: p.ResultRevision}, Host: &host, ResultRevision: p.Generation}
+		if err := q.WriteCatalogue(ctx, "org_host", "admit", admit, now); err != nil {
+			return err
+		}
+		if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestApproved, p.Org.ID, now); err != nil {
+			return errConflict("decision no longer available")
+		}
+		if err := q.MarkPolicySchema(ctx); err != nil {
+			return err
+		}
+		return q.Audit(ctx, now, "owner", "org_request_create", "org_request:"+x.R.ID, fmt.Sprintf("signer=%d nonce=%s change=%s", pk, sg.Nonce, sg.Plan))
+	})
+}
+
+// resolveOrgRequests is part of an org_host:admit: the host's pending requests about that
+// organisation are answered by it, whichever card or page the owner admitted it from.
+func (s *Server) resolveOrgRequests(ctx context.Context, q *store.Q, c api.CatalogueChange, pk int64, nonce string, now time.Time) error {
+	done, err := q.ResolveOrgRequests(ctx, c.Host.ID, c.Org.ID, now)
+	if err != nil {
+		return err
+	}
+	for _, id := range done {
+		if err := q.Audit(ctx, now, "owner", "org_request_admit", "org_request:"+id, fmt.Sprintf("signer=%d nonce=%s organisation=%s host=%s generation=%d", pk, nonce, c.Org.Slug, c.Host.Name, c.ResultRevision)); err != nil {
+			return err
+		}
+	}
+	return nil
+}

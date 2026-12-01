@@ -791,6 +791,14 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 
 func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now time.Time) (int, error) {
 	n, err := q.CountPendingRequests(ctx, host, now)
+	if q.Scoped() && err == nil {
+		// Organisation requests (orgrequests.go) count with everything else.
+		o, err := q.OrgRequestsPending(ctx, host, now)
+		if err != nil {
+			return 0, err
+		}
+		n += o
+	}
 	if s.seal != nil && err == nil {
 		e, err := q.EnvPending(ctx, host, now)
 		if err != nil {

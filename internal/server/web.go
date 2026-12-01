@@ -52,6 +52,9 @@ func (s *Server) WebHandler() http.Handler {
 		api.Handle("POST "+base+"challenge", s.requireSession(s.challengeHandler(object)))
 		api.Handle("POST "+base+"decide", s.requireSession(s.decideHandler(object)))
 	}
+	api.Handle("GET /api/ui/org-requests", s.requireSession(s.ownerOrgRequests))
+	api.Handle("POST /api/ui/catalogue/"+canon.ObjectOrgRequest+"/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectOrgRequest)))
+	api.Handle("POST /api/ui/catalogue/"+canon.ObjectOrgRequest+"/{id}/decide", s.requireSession(s.decideHandler(canon.ObjectOrgRequest)))
 	api.Handle("GET /api/ui/exec-templates", s.requireSession(s.handleExecTemplates))
 	api.Handle("POST /api/ui/catalogue/"+canon.ObjectExecTemplates+"/{id}/challenge", s.requireSession(s.challengeHandler(canon.ObjectExecTemplates)))
 	api.Handle("POST /api/ui/catalogue/"+canon.ObjectExecTemplates+"/{id}/decide", s.requireSession(s.decideHandler(canon.ObjectExecTemplates)))
@@ -866,6 +869,17 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 		var c api.ExecTemplatesChange
 		_ = json.Unmarshal([]byte(a.Plan), &c)
 		text = fmt.Sprintf("aqmas: %s: command templates replaced (revision %d, %d templates)", c.Org.Slug, c.ResultRevision, len(c.New))
+	case canon.ObjectOrgRequest:
+		// Host and slug only: the host's reason is never in a notice.
+		if a.Action == canon.ActionDeny {
+			var p api.OrgRequestDenyPlan
+			_ = json.Unmarshal([]byte(a.Plan), &p)
+			text = fmt.Sprintf("aqmas: deny %s's organisation request (%s)", p.Request.Host, p.Request.Slug)
+		} else {
+			var p api.OrgRequestCreatePlan
+			_ = json.Unmarshal([]byte(a.Plan), &p)
+			text = fmt.Sprintf("aqmas: create organisation %s and admit %s", p.Org.Slug, p.Host.Name)
+		}
 	case canon.ObjectEnrollment:
 		text = fmt.Sprintf("aqmas: %s enrollment of %s (%s, replaces existing: %t)", a.Action, a.RequestingHost, a.Class, a.Replaces)
 	case canon.ObjectHost:
@@ -929,6 +943,8 @@ func (s *Server) challengeHandler(object string) func(http.ResponseWriter, *http
 			a, err = s.catalogueChallenge(ctx, sess, object, id, in)
 		} else if object == canon.ObjectExecTemplates {
 			a, err = s.execTemplatesChallenge(ctx, sess, id, in)
+		} else if object == canon.ObjectOrgRequest {
+			a, err = s.orgRequestChallenge(ctx, sess, id, in)
 		} else {
 			a, err = s.buildAction(ctx, object, id, in)
 		}
@@ -1047,6 +1063,16 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 				return
 			}
 			s.reconcileHolds(ctx) // a policy or admission change ends rules and releases: their holds go
+			s.bcast.notify()
+			s.notifyDecision(sg)
+			writeJSON(w, 200, api.OK{OK: true})
+			return
+		}
+		if object == canon.ObjectOrgRequest {
+			if err := s.orgRequestApply(ctx, sess, pkID, sg); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
 			s.bcast.notify()
 			s.notifyDecision(sg)
 			writeJSON(w, 200, api.OK{OK: true})

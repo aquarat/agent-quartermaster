@@ -294,6 +294,11 @@ func (s *Server) catalogueApply(ctx context.Context, sess string, pk int64, sg c
 		if err := q.WriteCatalogue(ctx, sg.Object, sg.Action.Action, c, s.now()); err != nil {
 			return err
 		}
+		if sg.Object == "org_host" && sg.Action.Action == "admit" {
+			if err := s.resolveOrgRequests(ctx, q, c, pk, sg.Nonce, s.now()); err != nil {
+				return err
+			}
+		}
 		if err := q.MarkPolicySchema(ctx); err != nil {
 			return err
 		}

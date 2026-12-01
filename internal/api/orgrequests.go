@@ -1,0 +1,113 @@
+package api
+
+// Organisation requests (docs/API.md "Organisation requests"): a host asks to be admitted to
+// an organisation, or proposes a new one; the owner decides on a card with one passkey tap.
+
+// HostOrg is one organisation the calling host is admitted to (GET /v2/orgs).
+type HostOrg struct {
+	Slug  string `json:"slug"`
+	Title string `json:"title"`
+	// Discovery: "Hosts may list what they can ask for" is on (aqmas ls lists it).
+	Discovery bool `json:"discovery"`
+	// DenyGet: `aqmas get` is turned off for its secrets.
+	DenyGet bool `json:"deny_get"`
+}
+
+// HostOrgs is GET /v2/orgs: the host's active admissions only. OthersHidden is always
+// true: organisations the host is not admitted to are never listed, so a name missing
+// here may still exist.
+type HostOrgs struct {
+	Orgs         []HostOrg `json:"organisations"`
+	OthersHidden bool      `json:"others_hidden"`
+}
+
+// OrgRequestBody is POST /v2/org-requests.
+type OrgRequestBody struct {
+	Slug string `json:"slug"`
+	// Create: propose a new organisation (true) or ask to join one (false).
+	Create bool `json:"create"`
+	// Title of the proposed organisation (create only; default: the slug).
+	Title  string `json:"title"`
+	Reason string `json:"reason"`
+}
+
+// Organisation request statuses.
+const (
+	OrgRequestPending    = "pending"
+	OrgRequestApproved   = "approved" // the host is admitted (to an organisation created for it, or one that existed)
+	OrgRequestDenied     = "denied"
+	OrgRequestCancelled  = "cancelled"
+	OrgRequestExpired    = "expired"
+	OrgRequestSuperseded = "superseded" // the host's enrolment was revoked or replaced
+)
+
+// OrgRequest is one organisation request as the host and the owner's page see it. The
+// answer at submission is the same whether or not an organisation with that slug exists.
+type OrgRequest struct {
+	ID      string `json:"id"`
+	Ref     string `json:"ref"`
+	Host    string `json:"host"`
+	Address string `json:"address"`
+	Slug    string `json:"slug"`
+	Title   string `json:"title"` // "" for a request to join
+	Reason  string `json:"reason"`
+	Create  bool   `json:"create"`
+	Status  string `json:"status"`
+	Created int64  `json:"created_at"` // ms
+	Expires int64  `json:"expires_at"` // ms
+	// Org is the organisation's ID once the host was admitted ("" otherwise).
+	Org string `json:"org"`
+}
+
+// Record is the part of a request the owner's passkey signs: never the reason.
+func (r OrgRequest) Record() OrgRequestRecord {
+	return OrgRequestRecord{ID: r.ID, Ref: r.Ref, Host: r.Host, Address: r.Address, Slug: r.Slug, Title: r.Title, Create: r.Create}
+}
+
+// OwnerOrgRequest is a pending request as GET /api/ui/org-requests lists it: the request,
+// the requesting host's row as an admission would sign it for a new organisation (nil when
+// the host can no longer be admitted), and whether an archived organisation holds the slug
+// (it can then be neither joined nor created).
+type OwnerOrgRequest struct {
+	OrgRequest
+	HostNode *CatalogueHost `json:"host_node"`
+	Archived bool           `json:"slug_archived"`
+}
+
+// OwnerOrgRequests is GET /api/ui/org-requests.
+type OwnerOrgRequests struct {
+	Requests []OwnerOrgRequest `json:"requests"`
+}
+
+// OrgRequestRecord is the request inside a signed plan, in this field order.
+type OrgRequestRecord struct {
+	ID      string `json:"id"`
+	Ref     string `json:"ref"`
+	Host    string `json:"host"`
+	Address string `json:"address"`
+	Slug    string `json:"slug"`
+	Title   string `json:"title"`
+	Create  bool   `json:"create"`
+}
+
+// OrgRequestCreatePlan is the plan of org_request:create ("Create and admit"): the
+// request, the new organisation exactly as organisation:create signs it (node at revision
+// 0, policy, result revision 1) and the requesting host exactly as org_host:admit signs it
+// (row, prior generation, the generation it gets, and the accesses granted without a tap,
+// always none for a new organisation).
+type OrgRequestCreatePlan struct {
+	Owner          string           `json:"owner_id"`
+	Request        OrgRequestRecord `json:"request"`
+	Org            CatalogueNode    `json:"organisation"`
+	Policy         DurationPolicy   `json:"new_policy"`
+	ResultRevision int              `json:"result_revision"`
+	Host           CatalogueHost    `json:"host"`
+	Generation     int              `json:"admission_generation"`
+	Auto           []AutoAccess     `json:"auto_access"`
+}
+
+// OrgRequestDenyPlan is the plan of org_request:deny.
+type OrgRequestDenyPlan struct {
+	Owner   string           `json:"owner_id"`
+	Request OrgRequestRecord `json:"request"`
+}
