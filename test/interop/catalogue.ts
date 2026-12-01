@@ -1,5 +1,6 @@
 // Real owner-side catalogue ceremonies, using exactly the browser's verifier.
-import { admissionProposal, planString, policyWire, type Catalogue } from "../../web/src/catalogue";
+import { NEW_ORG_POLICY, admissionProposal, planString, policyWire, type Catalogue } from "../../web/src/catalogue";
+import { createProposal, denyProposal, situation, type OrgRequest } from "../../web/src/orgRequests";
 import type { Api } from "../../web/src/api";
 import type { Authenticator } from "../../web/src/webauthn";
 import { completeAction, prepareAction, type ActionChoice, type ActionTarget } from "../../web/src/flows";
@@ -62,6 +63,33 @@ export async function exerciseCatalogue(api: Api, auth: Authenticator, mode: str
     if (!host || host.active) throw Error("host is not listed as unadmitted");
     const p = admissionProposal(now, parent, host);
     await completeAction(api, auth, await prepareAction(api, p.target, p.choice));
+    return;
+  }
+  if (mode.startsWith("org-request:")) {
+    // org-request:SLUG:admit|create|deny: decides a host's organisation request with the
+    // card's own functions (web/src/orgRequests.ts), from the catalogue as it is now.
+    const [slug, what] = mode.slice(12).split(":");
+    let r: OrgRequest | undefined;
+    for (let i = 0; i < 200 && !r; i++) {
+      r = (await api.orgRequests!()).requests.find((x) => x.slug === slug);
+      if (!r) await Bun.sleep(100);
+    }
+    if (!r) throw Error("no organisation request for " + slug);
+    const now = await read();
+    const s = situation(r, now);
+    let p;
+    if (what === "admit") {
+      if (s.kind !== "join" && s.kind !== "propose-existing") throw Error("the card offers no admission: " + s.kind);
+      p = admissionProposal(now, s.org, s.host);
+    } else if (what === "create") {
+      if (s.kind !== "create" && s.kind !== "join-missing") throw Error("the card offers no creation: " + s.kind);
+      p = createProposal(now, r, { id: crypto.randomUUID().replaceAll("-", ""), title: r.title || r.slug }, { ...NEW_ORG_POLICY });
+    } else if (what === "deny") p = denyProposal(now, r);
+    else throw Error("unknown decision " + what);
+    const prepared = await prepareAction(api, p.target, p.choice);
+    if (prepared.canonicalText.includes(r.reason)) throw Error("the host's reason is in the signed text");
+    if (what === "create" && !prepared.description.warnings.join(" ").includes("no encryption key")) throw Error("the confirmation does not say the organisation has no key");
+    await completeAction(api, auth, prepared);
     return;
   }
   if (mode.startsWith("policy:")) {

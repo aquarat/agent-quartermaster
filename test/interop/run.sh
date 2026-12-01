@@ -458,10 +458,26 @@ ok 'signed catalogue creation, identical sibling paths and remove/re-admit isola
   wait $LPID || { cat "$T/late-enroll.err"; fail "late enroll exited $?"; }
   if "$AQMAS" ssh testhost --why "not admitted yet" -- echo ok </dev/null >"$T/late.out" 2>"$T/late.err"; then fail 'an unadmitted host got access'; fi
   grep -q 'enrolled but not admitted to an organisation' "$T/late.err" && ! grep -q 'not_found' "$T/late.err" || fail "unadmitted host message: $(cat "$T/late.err")"
+  grep -q 'aqmas org request ORG' "$T/late.err" || fail "the unadmitted host is not told how to ask: $(cat "$T/late.err")"
   owner catalogue admit-host:personal:late-host || fail 'admitting the late host'
   "$AQMAS" list >"$T/late-list.out" 2>&1 || fail "admitted late host still refused: $(cat "$T/late-list.out")"
+
+  # Organisation requests: proposed by the host's CLI, decided on the card with one tap each.
+  "$AQMAS" org create acme --title "Acme Corp" --why "interop: a new organisation" </dev/null >"$T/org-create.out" 2>"$T/org-create.err" &
+  OPID=$!
+  owner catalogue org-request:acme:create || fail 'creating the organisation from the request'
+  wait $OPID || fail "aqmas org create: $(cat "$T/org-create.err")"
+  grep -q 'admitted: this host may now ask for credentials of acme' "$T/org-create.err" || fail "org create output: $(cat "$T/org-create.err")"
+  "$AQMAS" org ls --json | bun -e 'const o=await Bun.stdin.json(); if(!o.others_hidden||!o.organisations.some(x=>x.slug==="acme"&&x.title==="Acme Corp")||!o.organisations.some(x=>x.slug==="personal"))process.exit(1)' || fail 'aqmas org ls after the creation'
+  "$AQMAS" org request no-such-org --why "interop: a request the owner denies" </dev/null >"$T/org-deny.out" 2>"$T/org-deny.err" &
+  OPID=$!
+  owner catalogue org-request:no-such-org:deny || fail 'denying an organisation request'
+  rc=0; wait $OPID || rc=$?
+  [[ $rc == 3 ]] || fail "a denied organisation request: exit $rc: $(cat "$T/org-deny.err")"
+  rc=0; "$AQMAS" org request personal --why "interop: already admitted" </dev/null >/dev/null 2>"$T/org-dup.err" || rc=$?
+  [[ $rc == 1 ]] && grep -q 'already admitted' "$T/org-dup.err" || fail "asking for an organisation it is admitted to: exit $rc: $(cat "$T/org-dup.err")"
 ) || exit 1
-ok 'a host enrolled after the cutover hears "not admitted"; the admission proposed after its enrolment approval lets it in'
+ok 'a host enrolled after the cutover hears "not admitted"; the admission proposed after its enrolment approval lets it in; it proposes an organisation (created and admitted with one tap) and is denied another'
 
 source "$ROOT/test/interop/seal.sh"
 seal_cutover
