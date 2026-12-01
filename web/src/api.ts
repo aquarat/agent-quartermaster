@@ -28,6 +28,7 @@ export const OBJECT_PATHS = {
   organisation:{path:'catalogue/organisation',apply:'decide'},service:{path:'catalogue/service',apply:'decide'},credential_set:{path:'catalogue/credential_set',apply:'decide'},org_host:{path:'catalogue/org_host',apply:'decide'},org_policy:{path:'catalogue/org_policy',apply:'decide'},
   exec_templates:{path:'catalogue/exec_templates',apply:'decide'},
   org_request:{path:'catalogue/org_request',apply:'decide'},
+  org_request_settings:{path:'catalogue/org_request_settings',apply:'decide'},
   migration:{path:'migrations',apply:'activate'},
   host: {path:'hosts', apply:'revoke'},
   update: {path:'updates', apply:'decide'},
@@ -87,7 +88,7 @@ export interface Api {
   ntfyTest?(): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
-  orgRequests?(): Promise<{ requests: import('./orgRequests').OrgRequest[] }>;
+  orgRequests?(): Promise<{ requests: import('./orgRequests').OrgRequest[]; settings?: import('./orgRequests').SettingsView }>;
   /** Settings → Configuration changed: the waiting review (null when none). */
   configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;

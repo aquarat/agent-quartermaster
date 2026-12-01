@@ -80,7 +80,7 @@ import { SearchBox } from './search';
 import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
-import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, type OrgRequest } from './orgRequests';
+import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, type OrgRequest, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
@@ -224,6 +224,8 @@ export class App {
   private catalogue?: Catalogue|null;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
   private orgRequests: OrgRequest[] = [];
+  /** Their broker-wide settings (undefined: this broker has none). */
+  private orgReqSettings?: SettingsView;
   /** Organisations made by "Create and admit" on this page whose key step is still offered. */
   private newOrgs: { id: string; title: string; host: string }[] = [];
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
@@ -330,7 +332,8 @@ export class App {
       this.envState=serving(this.seal)?await this.api.envState!():undefined;
       this.vaultState=serving(this.seal)&&s.catalogue_enabled&&this.api.vaultState?await this.api.vaultState().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       // Organisation requests (404: a broker without them, or before the switch to organisations).
-      this.orgRequests=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().then((x)=>x.requests??[],(e)=>{if(e instanceof ApiError&&e.status===404)return [];throw e;}):[];
+      const orq=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
+      this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='hosts') this.hosts=await this.api.hosts();
@@ -869,7 +872,7 @@ export class App {
         this.section('config',[this.configView,seal?.epoch],()=>{const v=this.configView;return v?[configPinSummary(v),v.review&&configReviewCard(v.review,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()})]:[];},!this.configView,!!this.root.querySelector('#sec-config button:disabled'),0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
-        this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch,this.execTemplates],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm, #sec-orgs .exec-editor'),this.catalogue?.organisations.length??0);
+        this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch,this.execTemplates,this.orgReqSettings],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm, #sec-orgs .exec-editor'),this.catalogue?.organisations.length??0);
         this.section('vetting',!!this.api.vettingGet,()=>[h('article',{class:'card'},h('p',null,'What three LLM vetters say about each request, recorded for study only: the votes never decide anything and are never shown on approval cards.'),h('p',{class:'muted'},'Status, agreement with your decisions, cases, replays, and which organisations take part. Stopping all vetting needs no passkey.'),h('div',{class:'actions'},(()=>{const a=nav('Open Shadow votes','#/vetting','Shadow votes');a.className='btn';return a;})()))],false,false,0);
         break;
       case "help":
@@ -934,6 +937,7 @@ export class App {
     const forms = this.vaultState && this.seal ? (this.vaultView ??= new VaultView(this.vaultHost())).forms : undefined;
     return [
       h("p", { class: "muted" }, "Create organisations, services and items from Vault → Add item; admit hosts under Hosts."),
+      this.orgReqSettings ? h("article", { class: "card org-card" }, orgRequestSettingsPanel(cat, this.orgReqSettings, (t, c) => this.sheet.openCatalogue(t, c))) : null,
       ...cat.organisations.map((o) => {
         const vo = this.vaultState?.organisations.find((x) => x.id === o.id);
         const sets = o.services.reduce((n, v) => n + v.sets.filter((x) => !x.archived).length, 0);
@@ -1009,10 +1013,10 @@ export class App {
       };
       this.section(
         "orgreq",
-        [reqs, cat, keys],
+        [reqs, cat, keys, this.orgReqSettings?.default_policy],
         () => [
           ...keys.map((o) => orgKeyStep(o, this.vaultHost().createScope, () => later(o.id))),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c)) : orgRequestPlaceholder(r))),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,
@@ -2435,6 +2439,7 @@ class Sheet {
       this.app.orgCreated({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
     }
     else if (c.object === "org_request") lines.push("The host is told it was denied; nothing was created.");
+    else if (c.object === "org_request_settings") lines.push("The new settings apply from now on.");
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {

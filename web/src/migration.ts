@@ -30,6 +30,10 @@ const orgRequestShapes:Record<string,Shape>={
  create:{owner_id:'s',request:orgRequestRecord,organisation:node,new_policy:pol,result_revision:'n',host:{row_id:'n',enrollment:'s',name:'s',fingerprint:'s',class:'s',active:'b',generation:'n'},admission_generation:'n',auto_access:'[auto]'},
  deny:{owner_id:'s',request:orgRequestRecord},
 };
+// The settings of organisation requests (object org_request_settings): api.OrgRequestSettingsPlan.
+const orgRequestSettings={hosts_see_org_names:'b','default_policy?':pol};
+/** The rows of an org_request_settings plan; throws unless it is exactly that record, as Go encodes it. */
+export function orgRequestSettingsRows(text:string){return typedRows(text,{owner_id:'s',old:orgRequestSettings,new:orgRequestSettings,result_revision:'n'});}
 /** The rows of an org_request plan; throws unless it has exactly the action's fields, in order, encoded as Go encodes them. */
 export function orgRequestRows(text:string,action:string){if(!Object.hasOwn(orgRequestShapes,action))throw Error('unknown organisation request action');return typedRows(text,orgRequestShapes[action]!);}
 export function catalogueRows(text:string,object:string){if(!Object.hasOwn(changeShapes,object))throw Error('unknown catalogue object');return typedRows(text,object==='org_host'?{...(changeShapes.org_host as Record<string,Shape>),admitted_services:'[adminService]'}:changeShapes[object]!);}

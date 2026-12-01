@@ -7,8 +7,8 @@ import { Window } from "happy-dom";
 import { describe as describeAction, mismatches, parseCanonical } from "../src/canonical";
 import { NEW_ORG_POLICY, type Catalogue, type CatHost, type Org } from "../src/catalogue";
 import type { ActionChoice, ActionTarget } from "../src/flows";
-import { createProposal, denyProposal, orgKeyStep, orgRequestCard, requestRecord, situation, type OrgRequest } from "../src/orgRequests";
-import { parseOrgRequestPlan } from "../src/orgplan";
+import { createProposal, denyProposal, orgKeyStep, orgRequestCard, orgRequestSettingsPanel, requestRecord, settingsProposal, situation, type OrgRequest } from "../src/orgRequests";
+import { parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "../src/orgplan";
 import vectors from "./fixtures/org-request-vectors.json";
 
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
@@ -208,5 +208,79 @@ describe("the key step after Create and admit", () => {
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Create its key…")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(el.querySelector(".error")!.textContent).toContain("Security → Buckets");
+  });
+});
+
+describe("organisation request settings", () => {
+  test("shared vectors: valid parse and are described, invalid are refused", () => {
+    for (const v of vectors.settings_valid) {
+      const c = parseCanonical(v.text);
+      expect(c.object).toBe("org_request_settings");
+      expect(describeAction(c).headline).toStartWith("Organisation requests: replace the settings");
+    }
+    expect(describeAction(parseCanonical(vectors.settings_valid[0]!.text)).warnings.join(" ")).toContain("Organisation names ON: every enrolled host, admitted anywhere or not");
+    expect(vectors.settings_invalid.length).toBeGreaterThanOrEqual(10);
+    for (const v of vectors.settings_invalid) expect(() => parseCanonical(v.text), v.why).toThrow();
+  });
+  test("the page encodes a replacement exactly as aqmasd signs it (the vectors' plans)", () => {
+    const cat = catalogue();
+    const on = settingsProposal(cat, { revision: 0, hosts_see_org_names: false }, { hosts_see_org_names: true });
+    expect(on.target.facts.plan).toBe(JSON.parse(vectors.settings_valid[0]!.text).plan);
+    expect(on.target).toMatchObject({ object: "org_request_settings", id: "org-requests" });
+    expect(on.choice).toEqual({ action: "replace" });
+    const pol = { ...NEW_ORG_POLICY, default_seconds: 1800, discovery: true, deny_get: false };
+    const two = settingsProposal(cat, { revision: 1, hosts_see_org_names: true }, { hosts_see_org_names: true, default_policy: pol });
+    expect(two.target.facts.plan).toBe(JSON.parse(vectors.settings_valid[1]!.text).plan);
+    parseOrgRequestSettingsPlan(String(two.target.facts.plan), "org-requests");
+  });
+
+  const signed: { t: ActionTarget; c: ActionChoice }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice) => signed.push({ t, c });
+  const press = (root: Element, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+  test("the panel: the switch says who sees what, and one review signs both", () => {
+    const el = orgRequestSettingsPanel(catalogue(), { revision: 2, hosts_see_org_names: false }, sign);
+    expect(el.textContent).toContain("every enrolled host, admitted to an organisation or not, can list the name and title of every organisation that is not archived");
+    const names = el.querySelector<HTMLInputElement>('[data-setting="names"]')!;
+    const use = el.querySelector<HTMLInputElement>('[data-setting="default"]')!;
+    expect(names.checked).toBe(false);
+    expect(use.checked).toBe(false);
+    expect(el.querySelector<HTMLElement>(".org-request-default")!.hidden).toBe(true);
+    signed.length = 0;
+    press(el, "Review settings…");
+    expect(signed.length).toBe(0);
+    expect(el.querySelector(".error")!.textContent).toBe("Nothing changes.");
+    names.checked = true;
+    use.checked = true;
+    use.dispatchEvent(new win.Event("change") as unknown as Event);
+    const field = (k: string) => el.querySelector<HTMLInputElement>(`.org-request-default [data-policy="${k}"]`)!;
+    expect(field("default_seconds").value).toBe(String(NEW_ORG_POLICY.default_seconds));
+    field("default_seconds").value = "900";
+    field("default_seconds").dispatchEvent(new win.Event("input") as unknown as Event);
+    field("discovery").checked = true;
+    field("discovery").dispatchEvent(new win.Event("change") as unknown as Event);
+    press(el, "Review settings…");
+    const { plan } = parseOrgRequestSettingsPlan(String(signed[0]!.t.facts.plan), signed[0]!.t.id);
+    expect(plan).toEqual({ owner_id: OWNER, old: { hosts_see_org_names: false }, new: { hosts_see_org_names: true, default_policy: { ...NEW_ORG_POLICY, default_seconds: 900, discovery: true } }, result_revision: 3 });
+  });
+  test("the card of a proposed organisation starts from the default policy; the card's policy is signed", () => {
+    const template = { ...NEW_ORG_POLICY, default_seconds: 900, soft_cap_seconds: 7200, discovery: true, deny_get: true };
+    const el = orgRequestCard(req(), catalogue(), sign, template);
+    const field = (k: string) => el.querySelector<HTMLInputElement>(`[data-policy="${k}"]`)!;
+    expect(field("default_seconds").value).toBe("900");
+    expect(field("soft_cap_seconds").value).toBe("7200");
+    expect(field("discovery").checked).toBe(true);
+    expect(field("get").checked).toBe(false);
+    signed.length = 0;
+    press(el, "Create and admit…");
+    expect(parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", signed[0]!.t.id).plan).toMatchObject({ new_policy: { default_seconds: 900, soft_cap_seconds: 7200, discovery: true, deny_get: true } });
+    // Edited on the card: the card's policy is what is signed, not the template.
+    const el2 = orgRequestCard(req(), catalogue(), sign, template);
+    const d = el2.querySelector<HTMLInputElement>('[data-policy="default_seconds"]')!;
+    d.value = "600";
+    d.dispatchEvent(new win.Event("input") as unknown as Event);
+    signed.length = 0;
+    press(el2, "Create and admit…");
+    expect(parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", signed[0]!.t.id).plan).toMatchObject({ new_policy: { default_seconds: 600 } });
+    expect(template.default_seconds).toBe(900);
   });
 });

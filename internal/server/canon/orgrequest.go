@@ -16,8 +16,44 @@ import (
 // JSON. Admitting a host to an organisation that exists is the ordinary org_host:admit.
 const ObjectOrgRequest = "org_request"
 
+// ObjectOrgRequestSettings is the broker-wide settings of organisation requests: action
+// "replace", id OrgRequestSettingsID, key "plan" = api.OrgRequestSettingsPlan as compact JSON.
+const (
+	ObjectOrgRequestSettings = "org_request_settings"
+	OrgRequestSettingsID     = "org-requests"
+)
+
 func init() {
 	objectActions[ObjectOrgRequest] = []string{"create", ActionDeny}
+	objectActions[ObjectOrgRequestSettings] = []string{"replace"}
+}
+
+// validPolicy is the policy record's own bounds (aqmasd adds the configured minimum).
+func validPolicy(p api.DurationPolicy) bool {
+	return p.Default > 0 && p.Default <= p.Soft && p.Soft <= 315360000 && p.StandingDefault >= 0 && p.StandingDefault <= p.StandingSoft && p.StandingSoft <= 315360000
+}
+
+// validateOrgRequestSettings checks a signed settings replacement: the exact encoding, the
+// fixed id, and each default policy's bounds. Whether old and the revision are current is
+// checked at challenge and inside the apply transaction.
+func validateOrgRequestSettings(a Action) error {
+	var p api.OrgRequestSettingsPlan
+	if len(a.Plan) > 8<<10 || json.Unmarshal([]byte(a.Plan), &p) != nil {
+		return errors.New("invalid organisation request settings")
+	}
+	b, err := json.Marshal(p)
+	if err != nil || string(b) != a.Plan {
+		return errors.New("noncanonical organisation request settings")
+	}
+	if a.Action != "replace" || a.ID != OrgRequestSettingsID || !lowerHex(p.Owner, 32) || p.ResultRevision < 1 {
+		return errors.New("invalid organisation request settings binding")
+	}
+	for _, s := range []api.OrgRequestSettings{p.Old, p.New} {
+		if s.DefaultPolicy != nil && !validPolicy(*s.DefaultPolicy) {
+			return errors.New("invalid default policy")
+		}
+	}
+	return nil
 }
 
 var (
@@ -61,8 +97,7 @@ func validateOrgRequest(a Action) error {
 		if h.ID <= 0 || h.Enrollment == "" || h.Name != p.Request.Host || h.Fingerprint == "" || (h.Class != "agent" && h.Class != "owner-device") || h.Active || h.Generation != 0 || p.Generation != 1 || len(p.Auto) != 0 {
 			return errors.New("invalid organisation request admission")
 		}
-		pol := p.Policy
-		if pol.Default <= 0 || pol.Default > pol.Soft || pol.Soft > 315360000 || pol.StandingDefault < 0 || pol.StandingDefault > pol.StandingSoft || pol.StandingSoft > 315360000 {
+		if !validPolicy(p.Policy) {
 			return errors.New("invalid organisation request policy")
 		}
 	case ActionDeny:

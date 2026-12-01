@@ -15,8 +15,9 @@ import (
 // fakeOrgs is the broker's side of organisation requests: the host's admissions and the
 // requests, answered with the configured decision.
 type fakeOrgs struct {
-	absent    bool   // a bastion before organisation requests: its router's plain 404
-	decision  string // approved (default), denied, expired, superseded, pending
+	absent    bool          // a bastion before organisation requests: its router's plain 404
+	others    []api.HostOrg // shown while the owner lets hosts see organisation names (nil: hidden)
+	decision  string        // approved (default), denied, expired, superseded, pending
 	admitted  []api.HostOrg
 	posts     []api.OrgRequestBody
 	requests  map[string]*api.OrgRequest
@@ -42,7 +43,7 @@ func (f *fakeServer) setupOrgs(mux *http.ServeMux) {
 		if plain(w) {
 			return
 		}
-		writeJSON(w, 200, api.HostOrgs{Orgs: f.orgs.admitted, OthersHidden: true})
+		writeJSON(w, 200, api.HostOrgs{Orgs: append(append([]api.HostOrg{}, f.orgs.admitted...), f.orgs.others...), OthersHidden: f.orgs.others == nil})
 	})
 	mux.HandleFunc("POST /v2/org-requests", func(w http.ResponseWriter, r *http.Request) {
 		host, ok := f.host(w, r)
@@ -127,12 +128,13 @@ func orgEnv(t *testing.T) (*fakeServer, *testEnv) {
 
 func TestOrgLs(t *testing.T) {
 	f, e := orgEnv(t)
-	f.orgs.admitted = []api.HostOrg{{Slug: "acme", Title: "Acme Corp", Discovery: true}, {Slug: "club", Title: "Club", DenyGet: true}}
+	on, off := true, false
+	f.orgs.admitted = []api.HostOrg{{Slug: "acme", Title: "Acme Corp", Admitted: true, Discovery: &on, DenyGet: &off}, {Slug: "club", Title: "Club", Admitted: true, Discovery: &off, DenyGet: &on}}
 	if err := e.OrgLs(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	out := e.stdout.String()
-	for _, want := range []string{"ORGANISATION", "acme", "Acme Corp", "on (aqmas ls)", "club", "off (use aqmas run)", "never listed: a name missing here may still exist", "aqmas org request ORG"} {
+	for _, want := range []string{"ORGANISATION", "acme", "Acme Corp", "on (aqmas ls)", "club", "off (use aqmas run)", "are not listed", "a name missing here may still exist", "aqmas org request ORG"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("org ls lacks %q:\n%s", want, out)
 		}
@@ -149,6 +151,26 @@ func TestOrgLs(t *testing.T) {
 	if err := json.Unmarshal(e.stdout.Bytes(), &j); err != nil || len(j.Orgs) != 2 || !j.OthersHidden || j.Note == "" {
 		t.Fatalf("json: %v %s", err, e.stdout)
 	}
+	if strings.Contains(out, "Other organisations") {
+		t.Errorf("others shown while hidden:\n%s", out)
+	}
+	// The owner lets hosts see organisation names: the others follow, by name only.
+	f.orgs.others = []api.HostOrg{{Slug: "client-b", Title: "Client B"}}
+	e.stdout.Reset()
+	if err := e.OrgLs(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	out = e.stdout.String()
+	for _, want := range []string{"Other organisations (not admitted; ask with aqmas org request", "client-b", "Client B", "Every organisation is listed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("org ls with names shown lacks %q:\n%s", want, out)
+		}
+	}
+	e.stdout.Reset()
+	if err := e.OrgLs(context.Background(), true); err != nil || !strings.Contains(e.stdout.String(), `"others_hidden": false`) || !strings.Contains(e.stdout.String(), `"admitted": false`) {
+		t.Fatalf("json with names shown: %v %s", err, e.stdout)
+	}
+	f.orgs.others = nil
 	// Admitted nowhere: said so, still with the note.
 	f.orgs.admitted = nil
 	e.stdout.Reset()
@@ -249,7 +271,7 @@ func TestOrgAskChecksAndRefusals(t *testing.T) {
 
 func TestMCPOrgTools(t *testing.T) {
 	f, e := orgEnv(t)
-	f.orgs.admitted = []api.HostOrg{{Slug: "acme", Title: "Acme Corp"}}
+	f.orgs.admitted = []api.HostOrg{{Slug: "acme", Title: "Acme Corp", Admitted: true}}
 	s := startMCP(t, e.Env)
 	s.request("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "0"}})
 	text, isErr := s.tool("aqmas_list_orgs", map[string]any{})

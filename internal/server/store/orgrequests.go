@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -206,13 +207,72 @@ func (q *Q) HostOrgs(ctx context.Context, host int64) ([]api.HostOrg, error) {
 	}
 	out := []api.HostOrg{}
 	for _, r := range rows {
-		var err error
-		if r.o.Discovery, r.o.DenyGet, err = q.OrgFlags(ctx, r.id, r.rev); err != nil {
+		discovery, denyGet, err := q.OrgFlags(ctx, r.id, r.rev)
+		if err != nil {
 			return nil, err
 		}
+		r.o.Admitted, r.o.Discovery, r.o.DenyGet = true, &discovery, &denyGet
 		out = append(out, r.o)
 	}
 	return out, nil
+}
+
+// OtherOrgs lists, by slug and title only, the organisations that are not archived and that
+// the host is not actively admitted to.
+func (q *Q) OtherOrgs(ctx context.Context, host int64) ([]api.HostOrg, error) {
+	out := []api.HostOrg{}
+	err := q.rows(ctx, `SELECT o.slug,o.title FROM organisations o WHERE o.archived=0 AND NOT EXISTS(SELECT 1 FROM org_hosts a WHERE a.org_id=o.id AND a.host_id=? AND a.active=1) ORDER BY o.slug`, func(rs *sql.Rows) error {
+		var o api.HostOrg
+		err := rs.Scan(&o.Slug, &o.Title)
+		out = append(out, o)
+		return err
+	}, host)
+	return out, err
+}
+
+// orgRequestSettingsDDL (0.14.0): the broker-wide settings of organisation requests, one row,
+// created by the first replacement. An older binary ignores the table; a missing table or row
+// means names hidden and no default policy.
+const orgRequestSettingsDDL = `CREATE TABLE IF NOT EXISTS org_request_settings(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>0),hosts_see_names INTEGER NOT NULL CHECK(hosts_see_names IN (0,1)),default_policy TEXT) STRICT`
+
+// OrgRequestSettings reads the settings (revision 0 and the zero value when never set).
+func (q *Q) OrgRequestSettings(ctx context.Context) (api.OrgRequestSettingsView, error) {
+	var v api.OrgRequestSettingsView
+	if !q.HasTable(ctx, "org_request_settings") {
+		return v, nil
+	}
+	var pol sql.NullString
+	err := q.q.QueryRowContext(ctx, `SELECT revision,hosts_see_names,default_policy FROM org_request_settings WHERE singleton=1`).Scan(&v.Revision, &v.HostsSeeNames, &pol)
+	if errors.Is(err, sql.ErrNoRows) {
+		return api.OrgRequestSettingsView{}, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	if pol.Valid {
+		var p api.DurationPolicy
+		if err := json.Unmarshal([]byte(pol.String), &p); err != nil {
+			return v, err
+		}
+		v.DefaultPolicy = &p
+	}
+	return v, nil
+}
+
+// PutOrgRequestSettings stores a replacement at revision rev (the caller checked rev-1).
+func (q *Q) PutOrgRequestSettings(ctx context.Context, rev int, s api.OrgRequestSettings) error {
+	if _, err := q.q.ExecContext(ctx, orgRequestSettingsDDL); err != nil {
+		return err
+	}
+	var pol any
+	if s.DefaultPolicy != nil {
+		b, err := json.Marshal(s.DefaultPolicy)
+		if err != nil {
+			return err
+		}
+		pol = string(b)
+	}
+	return one(q.q.ExecContext(ctx, `INSERT INTO org_request_settings VALUES(1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,hosts_see_names=excluded.hosts_see_names,default_policy=excluded.default_policy WHERE org_request_settings.revision=?`, rev, s.HostsSeeNames, pol, rev-1))
 }
 
 // OrgRequestHost is the host row as an admission to a new organisation signs it (not admitted,

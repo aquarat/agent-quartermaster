@@ -1,6 +1,6 @@
 // Real owner-side catalogue ceremonies, using exactly the browser's verifier.
 import { NEW_ORG_POLICY, admissionProposal, planString, policyWire, type Catalogue } from "../../web/src/catalogue";
-import { createProposal, denyProposal, situation, type OrgRequest } from "../../web/src/orgRequests";
+import { createProposal, denyProposal, settingsProposal, situation, type OrgRequest } from "../../web/src/orgRequests";
 import type { Api } from "../../web/src/api";
 import type { Authenticator } from "../../web/src/webauthn";
 import { completeAction, prepareAction, type ActionChoice, type ActionTarget } from "../../web/src/flows";
@@ -89,6 +89,15 @@ export async function exerciseCatalogue(api: Api, auth: Authenticator, mode: str
     const prepared = await prepareAction(api, p.target, p.choice);
     if (prepared.canonicalText.includes(r.reason)) throw Error("the host's reason is in the signed text");
     if (what === "create" && !prepared.description.warnings.join(" ").includes("no encryption key")) throw Error("the confirmation does not say the organisation has no key");
+    await completeAction(api, auth, prepared);
+    return;
+  }
+  if (mode.startsWith("org-names:")) {
+    // org-names:on|off: Settings → Organisations, "Hosts may see organisation names".
+    const cur = (await api.orgRequests!()).settings!;
+    const p = settingsProposal(await read(), cur, { ...cur, hosts_see_org_names: mode.slice(10) === "on" });
+    const prepared = await prepareAction(api, p.target, p.choice);
+    if (mode.endsWith(":on") && !prepared.description.warnings.join(" ").includes("Organisation names ON")) throw Error("the confirmation does not say what the switch reveals");
     await completeAction(api, auth, prepared);
     return;
   }

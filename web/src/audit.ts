@@ -89,6 +89,7 @@ const KNOWN: Record<string, EventInfo> = {
   org_request_deny: { kind: "deny", label: "Organisation request denied", groups: ["decisions"] },
   org_request_cancel: { kind: "system", label: "Organisation request withdrawn by the host", groups: ["requests"] },
   org_request_expire: { kind: "system", label: "Organisation request expired", groups: ["requests"] },
+  org_request_settings: { kind: "passkey", label: "Organisation request settings replaced", groups: ["decisions"] },
   env_collect_run: { kind: "token", label: "Values delivered", groups: ["requests"] },
   env_collect_process: { kind: "token", label: "Values delivered (run)", groups: ["requests"] },
   env_collect_file: { kind: "token", label: "Values delivered (file)", groups: ["requests"] },
@@ -197,6 +198,7 @@ const TYPE_WORDS: Record<string, string> = {
   host: "host",
   enroll_code: "enroll code",
   org_request: "organisation request",
+  org_request_settings: "organisation request settings",
 };
 
 export function objectRef(o: string): ObjectRef {

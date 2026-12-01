@@ -469,6 +469,10 @@ ok 'signed catalogue creation, identical sibling paths and remove/re-admit isola
   wait $OPID || fail "aqmas org create: $(cat "$T/org-create.err")"
   grep -q 'admitted: this host may now ask for credentials of acme' "$T/org-create.err" || fail "org create output: $(cat "$T/org-create.err")"
   "$AQMAS" org ls --json | bun -e 'const o=await Bun.stdin.json(); if(!o.others_hidden||!o.organisations.some(x=>x.slug==="acme"&&x.title==="Acme Corp")||!o.organisations.some(x=>x.slug==="personal"))process.exit(1)' || fail 'aqmas org ls after the creation'
+  owner catalogue org-names:on || fail 'letting hosts see organisation names'
+  "$AQMAS" org ls --json | bun -e 'const o=await Bun.stdin.json(); if(o.others_hidden||!o.organisations.some(x=>x.slug==="client-a"&&!x.admitted&&x.discovery===undefined)||!o.organisations.some(x=>x.slug==="acme"&&x.admitted))process.exit(1)' || fail 'aqmas org ls with organisation names shown'
+  owner catalogue org-names:off || fail 'hiding organisation names again'
+  "$AQMAS" org ls --json | bun -e 'const o=await Bun.stdin.json(); if(!o.others_hidden||o.organisations.some(x=>!x.admitted))process.exit(1)' || fail 'aqmas org ls with organisation names hidden'
   "$AQMAS" org request no-such-org --why "interop: a request the owner denies" </dev/null >"$T/org-deny.out" 2>"$T/org-deny.err" &
   OPID=$!
   owner catalogue org-request:no-such-org:deny || fail 'denying an organisation request'

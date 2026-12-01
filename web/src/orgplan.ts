@@ -1,7 +1,7 @@
 // The signed plans of organisation requests (docs/API.md "Organisation requests"), without the
 // DOM: parsed and checked as canon.validateOrgRequest checks them, and described in the
 // owner's words from the signed fields only.
-import { orgRequestRows } from "./migration";
+import { orgRequestRows, orgRequestSettingsRows } from "./migration";
 import { duration } from "./format";
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -44,8 +44,7 @@ export function parseOrgRequestPlan(text: string, action: string, id: string): {
     throw Error("invalid organisation request admission");
   if (pol.default_seconds <= 0 || pol.default_seconds > pol.soft_cap_seconds || pol.soft_cap_seconds > 315360000 || pol.standing_default_seconds < 0 || pol.standing_default_seconds > pol.standing_soft_cap_seconds || pol.standing_soft_cap_seconds > 315360000)
     throw Error("invalid organisation request policy");
-  // A switch is encoded only while it is on (as aqmasd encodes it).
-  if ((Object.hasOwn(pol, "discovery") && pol.discovery !== true) || (Object.hasOwn(pol, "deny_get") && pol.deny_get !== true)) throw Error("noncanonical organisation request policy");
+  if (!canonicalSwitches(pol)) throw Error("noncanonical organisation request policy");
   return { plan: p, rows };
 }
 
@@ -67,4 +66,48 @@ export function describeOrgRequest(text: string, action: string, id: string): { 
     "The new organisation has no encryption key yet: nothing can be stored in it until you create one.",
   ];
   return { headline: `Create the organisation ${p.organisation.title} (${p.organisation.slug}) and admit ${p.host.name}.`, warnings, rows };
+}
+
+/** A switch is encoded only while it is on (as aqmasd encodes it). */
+function canonicalSwitches(p: Policy): boolean {
+  return !((Object.hasOwn(p, "discovery") && p.discovery !== true) || (Object.hasOwn(p, "deny_get") && p.deny_get !== true));
+}
+
+function validPolicy(p: Policy): boolean {
+  return p.default_seconds > 0 && p.default_seconds <= p.soft_cap_seconds && p.soft_cap_seconds <= 315360000 && p.standing_default_seconds >= 0 && p.standing_default_seconds <= p.standing_soft_cap_seconds && p.standing_soft_cap_seconds <= 315360000 && canonicalSwitches(p);
+}
+
+/** The broker-wide settings of organisation requests (api.OrgRequestSettings). */
+export type OrgRequestSettings = { hosts_see_org_names: boolean; default_policy?: Policy };
+export type SettingsPlan = { owner_id: string; old: OrgRequestSettings; new: OrgRequestSettings; result_revision: number };
+export const ORG_REQUEST_SETTINGS_ID = "org-requests";
+
+/** Parses an org_request_settings plan as the broker checks it; throws on anything else. */
+export function parseOrgRequestSettingsPlan(text: string, id: string): { plan: SettingsPlan; rows: Array<[string, string]> } {
+  if (new TextEncoder().encode(text).length > 8192) throw Error("oversize organisation request settings");
+  const rows = orgRequestSettingsRows(text);
+  const p = JSON.parse(text) as SettingsPlan;
+  if (id !== ORG_REQUEST_SETTINGS_ID || !HEX32.test(p.owner_id) || !Number.isSafeInteger(p.result_revision) || p.result_revision < 1) throw Error("invalid organisation request settings binding");
+  for (const s of [p.old, p.new]) if (s.default_policy && !validPolicy(s.default_policy)) throw Error("invalid default policy");
+  return { plan: p, rows };
+}
+
+function policyWords(p: Policy | undefined): string {
+  if (!p) return "none: the card starts from the defaults of Create organisation";
+  return `grants ${duration(p.default_seconds)} by default, at most ${duration(p.soft_cap_seconds)}${p.indefinite ? ", “until revoked” offered" : ""}; auto-approval ${duration(p.standing_default_seconds)} by default, at most ${duration(p.standing_soft_cap_seconds)}${p.standing_indefinite ? ", “until revoked” offered" : ""}; listing ${p.discovery ? "ON" : "off"}; aqmas get ${p.deny_get ? "OFF" : "allowed"}`;
+}
+
+/** The confirmation of a settings replacement, from the signed plan only. */
+export function describeOrgRequestSettings(text: string, id: string): { headline: string; warnings: string[]; rows: Array<[string, string]> } {
+  const { plan, rows } = parseOrgRequestSettingsPlan(text, id);
+  const warnings: string[] = [];
+  if (plan.old.hosts_see_org_names !== plan.new.hosts_see_org_names)
+    warnings.push(
+      plan.new.hosts_see_org_names
+        ? "Organisation names ON: every enrolled host, admitted anywhere or not, can list the name and title of every organisation that is not archived (aqmas org ls). Nothing else about an organisation it is not admitted to is shown."
+        : "Organisation names OFF: a host lists only the organisations it is admitted to.",
+    );
+  if (JSON.stringify(plan.old.default_policy ?? null) !== JSON.stringify(plan.new.default_policy ?? null))
+    warnings.push(`Policy that the card of a proposed organisation starts from: ${policyWords(plan.new.default_policy)} (was: ${policyWords(plan.old.default_policy)}). What you sign on each card is the policy on that card.`);
+  return { headline: `Organisation requests: replace the settings (revision ${plan.result_revision}).`, warnings, rows };
 }

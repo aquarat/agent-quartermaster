@@ -19,8 +19,10 @@ func TestOrgRequestVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var v struct {
-		Valid   []struct{ Action, Note, Text string }
-		Invalid []struct{ Why, Text string }
+		Valid           []struct{ Action, Note, Text string }
+		Invalid         []struct{ Why, Text string }
+		SettingsValid   []struct{ Note, Text string } `json:"settings_valid"`
+		SettingsInvalid []struct{ Why, Text string }  `json:"settings_invalid"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
@@ -44,6 +46,24 @@ func TestOrgRequestVectors(t *testing.T) {
 	for _, c := range v.Invalid {
 		if _, err := Parse(c.Text); err == nil {
 			t.Errorf("invalid vector accepted (%s): %s", c.Why, c.Text)
+		}
+	}
+	if len(v.SettingsValid) < 2 || len(v.SettingsInvalid) < 10 {
+		t.Fatalf("settings vectors missing: %d valid, %d invalid", len(v.SettingsValid), len(v.SettingsInvalid))
+	}
+	for _, c := range v.SettingsValid {
+		sg, err := Parse(c.Text)
+		if err != nil || sg.Object != ObjectOrgRequestSettings || sg.ID != OrgRequestSettingsID || sg.V != 2 {
+			t.Errorf("valid settings vector %s: %v", c.Note, err)
+			continue
+		}
+		if again, err := Build(sg.Action, sg.Nonce, sg.IssuedAt); err != nil || again != c.Text {
+			t.Errorf("round trip: %v\n%s\n%s", err, c.Text, again)
+		}
+	}
+	for _, c := range v.SettingsInvalid {
+		if _, err := Parse(c.Text); err == nil {
+			t.Errorf("invalid settings vector accepted (%s): %s", c.Why, c.Text)
 		}
 	}
 }

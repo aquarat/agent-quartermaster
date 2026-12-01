@@ -99,7 +99,7 @@ func mcpTools() []mcpTool {
 				"title":                    prop("string", "With create: the new set's title (default: its name)."),
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpStoreEnv},
-		{Name: "aqmas_list_orgs", Description: "The organisations this host is admitted to (like `aqmas org ls`): name, title, whether the owner turned listing on (aqmas_list_credentials then shows its items) and whether `aqmas get` is allowed. Organisations this host is not admitted to are never listed, so a name missing here may still exist. Needs no approval.",
+		{Name: "aqmas_list_orgs", Description: "The organisations this host is admitted to (like `aqmas org ls`): name, title, admitted: true, whether the owner turned listing on (aqmas_list_credentials then shows its items) and whether `aqmas get` is allowed. Only when the owner lets hosts see organisation names (others_hidden false) the others follow with name and title and admitted: false; otherwise they are not listed, so a name missing here may still exist. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpListOrgs},
 		{Name: "aqmas_request_org", Description: "Ask the owner to admit this host to an organisation (like `aqmas org request ORG --why ...`). The answer is the same whether or not the organisation exists; the owner's card says which, and the owner admits this host, or denies. Returns the status, the Ref and the organisation." + blocks,
 			InputSchema: schema([]string{"org", "why"}, map[string]any{
@@ -784,7 +784,7 @@ func mcpListOrgs(ctx context.Context, e *Env, _ json.RawMessage) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return resultJSON(map[string]any{"organisations": o.Orgs, "others_hidden": true, "note": OthersHidden})
+	return resultJSON(map[string]any{"organisations": o.Orgs, "others_hidden": o.OthersHidden, "note": orgsNote(o)})
 }
 
 // mcpOrgRequest is aqmas_request_org (create false) and aqmas_create_org (create true).

@@ -13,6 +13,10 @@ import type { ActionChoice, ActionTarget } from "./flows";
 import { visibleText as vt } from "./format";
 import { NEW_ORG_POLICY, POLICY_WORDS, admissionProposal, planString, policyWire, type CatHost, type Catalogue, type Duration, type Org, type Policy } from "./catalogue";
 import { newSetId } from "./vault";
+import { ORG_REQUEST_SETTINGS_ID, type OrgRequestSettings } from "./orgplan";
+
+/** The broker-wide settings as GET /api/ui/org-requests gives them (revision 0: never set). */
+export type SettingsView = OrgRequestSettings & { revision: number };
 
 /** A pending request as GET /api/ui/org-requests lists it. */
 export type OrgRequest = {
@@ -105,12 +109,9 @@ export function requestWords(r: OrgRequest, s: Situation): { headline: string; n
   }
 }
 
-/** The new organisation's title and policy, prefilled as "Create organisation" starts. */
-function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement) {
-  const policy: Policy = { ...NEW_ORG_POLICY };
-  const title = h("input", { type: "text", class: "text", id: `orgreq-title-${r.id}`, maxlength: "64", autocomplete: "off" });
-  title.value = r.title || r.slug;
-  const fields = (Object.keys(POLICY_WORDS) as Duration[]).map((key) => {
+/** The durations and switches of a policy as form fields that edit `policy` in place. */
+function policyFields(policy: Policy, prefix: string): { durations: HTMLElement[]; switches: HTMLElement } {
+  const durations = (Object.keys(POLICY_WORDS) as Duration[]).map((key) => {
     const v = policy[key];
     const field = h("input", { type: typeof v === "boolean" ? "checkbox" : "number", class: typeof v === "boolean" ? undefined : "text num", "data-policy": key });
     if (typeof v === "boolean") {
@@ -122,24 +123,44 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement) {
     field.oninput = () => Object.assign(policy, { [key]: field.valueAsNumber });
     return h("label", { class: "policy-num" }, POLICY_WORDS[key], " ", field);
   });
-  const list = h("input", { type: "checkbox", id: `orgreq-discovery-${r.id}`, "data-policy": "discovery" });
+  const list = h("input", { type: "checkbox", id: `${prefix}-discovery`, "data-policy": "discovery" });
+  list.checked = !!policy.discovery;
   list.onchange = () => (policy.discovery = list.checked);
-  const get = h("input", { type: "checkbox", id: `orgreq-get-${r.id}`, "data-policy": "get" });
-  get.checked = true;
+  const get = h("input", { type: "checkbox", id: `${prefix}-get`, "data-policy": "get" });
+  get.checked = !policy.deny_get;
   get.onchange = () => (policy.deny_get = !get.checked);
+  const switches = h(
+    "div",
+    { class: "policy-switches" },
+    h("label", { class: "check", for: list.id }, list, " Hosts may list what they can ask for"),
+    h("label", { class: "check", for: get.id }, get, " Hosts may ask for a secret's value itself (aqmas get)"),
+  );
+  return { durations, switches };
+}
+
+/** A policy's numbers are whole seconds, the defaults within their caps; else the problem. */
+function policyProblem(policy: Policy): string | null {
+  const nums = [policy.default_seconds, policy.soft_cap_seconds, policy.standing_default_seconds, policy.standing_soft_cap_seconds];
+  if (nums.some((n) => !Number.isSafeInteger(n) || n < 0) || policy.default_seconds <= 0 || policy.default_seconds > policy.soft_cap_seconds || policy.standing_default_seconds > policy.standing_soft_cap_seconds)
+    return "Each default must be a whole number of seconds, above zero for grants, and no longer than its longest duration.";
+  return null;
+}
+
+/** The new organisation's title and policy, prefilled from the owner's default policy for
+ * proposed organisations, or as "Create organisation" starts when there is none. */
+function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?: Policy) {
+  const policy: Policy = { ...(template ?? NEW_ORG_POLICY) };
+  const title = h("input", { type: "text", class: "text", id: `orgreq-title-${r.id}`, maxlength: "64", autocomplete: "off" });
+  title.value = r.title || r.slug;
+  const { durations: fields, switches } = policyFields(policy, `orgreq-${r.id}`);
   const el = h(
     "details",
     { class: "policy-form org-request-form", open: true },
     h("summary", null, "The new organisation"),
     h("label", { class: "policy-num", for: title.id }, "Title ", title),
-    h("p", { class: "hint muted" }, "Its name is ", h("span", { class: "mono" }, vt(r.slug)), ", as the host asked; the title is what cards show first. Indefinite is never preselected for a grant you approve."),
+    h("p", { class: "hint muted" }, "Its name is ", h("span", { class: "mono" }, vt(r.slug)), ", as the host asked; the title is what cards show first. ", template ? "The policy starts from your default for proposed organisations (Settings → Organisations); what you sign is what is shown here." : "Indefinite is never preselected for a grant you approve."),
     h("div", { class: "policy-fields" }, fields),
-    h(
-      "div",
-      { class: "policy-switches" },
-      h("label", { class: "check", for: list.id }, list, " Hosts may list what they can ask for"),
-      h("label", { class: "check", for: get.id }, get, " Hosts may ask for a secret's value itself (aqmas get)"),
-    ),
+    switches,
   );
   /** The chosen organisation, or null with the problem said. */
   const read = (): { org: { id: string; title: string }; policy: Policy } | null => {
@@ -154,9 +175,9 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement) {
       error.textContent = `Another organisation is titled ${clash.title}: choose another title, so their cards cannot be confused.`;
       return null;
     }
-    const nums = [policy.default_seconds, policy.soft_cap_seconds, policy.standing_default_seconds, policy.standing_soft_cap_seconds];
-    if (nums.some((n) => !Number.isSafeInteger(n) || n < 0) || policy.default_seconds <= 0 || policy.default_seconds > policy.soft_cap_seconds || policy.standing_default_seconds > policy.standing_soft_cap_seconds) {
-      error.textContent = "Each default must be a whole number of seconds, above zero for grants, and no longer than its longest duration.";
+    const problem = policyProblem(policy);
+    if (problem) {
+      error.textContent = problem;
       return null;
     }
     return { org: { id: newSetId(), title: t }, policy: { ...policy } };
@@ -167,7 +188,7 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement) {
 const btn = (text: string, cls: string, click: () => void) => h("button", { class: `btn ${cls}`, type: "button", on: { click } }, text);
 
 /** One request's card. */
-export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign): HTMLElement {
+export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, template?: Policy): HTMLElement {
   const s = situation(r, cat);
   const w = requestWords(r, s);
   const error = h("p", { class: "error", role: "alert" });
@@ -181,7 +202,7 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign): HTMLE
       }),
     );
   } else if (s.kind === "create" || s.kind === "join-missing") {
-    const f = createForm(cat, r, error);
+    const f = createForm(cat, r, error, template);
     form = f.el;
     actions.push(
       btn("Create and admit…", "approve", () => {
@@ -259,5 +280,67 @@ export function orgKeyStep(org: { id: string; title: string; host: string }, cre
       btn("Later", "", later),
     ),
     review,
+  );
+}
+
+/** The settings as the broker encodes them: the default policy only when there is one. */
+function settingsWire(s: OrgRequestSettings): OrgRequestSettings {
+  return s.default_policy ? { hosts_see_org_names: s.hosts_see_org_names, default_policy: policyWire(s.default_policy) } : { hosts_see_org_names: s.hosts_see_org_names };
+}
+
+/** The signed replacement of the settings: old as read, new as chosen, the next revision. */
+export function settingsProposal(cat: Catalogue, cur: SettingsView, next: OrgRequestSettings): { target: ActionTarget; choice: ActionChoice } {
+  const plan = { owner_id: cat.owner_id, old: settingsWire(cur), new: settingsWire(next), result_revision: cur.revision + 1 };
+  return { target: { object: "org_request_settings", id: ORG_REQUEST_SETTINGS_ID, facts: { plan: planString(plan) } }, choice: { action: "replace" } };
+}
+
+/** Settings → Organisations: whether hosts may see organisation names, and the policy the card
+ * of a proposed organisation starts from. One passkey tap over the shown text saves both. */
+export function orgRequestSettingsPanel(cat: Catalogue, cur: SettingsView, sign: Sign): HTMLElement {
+  const error = h("p", { class: "error", role: "alert" });
+  const names = h("input", { type: "checkbox", id: "orgreq-settings-names", "data-setting": "names" });
+  names.checked = cur.hosts_see_org_names;
+  const policy: Policy = { ...(cur.default_policy ?? NEW_ORG_POLICY) };
+  const use = h("input", { type: "checkbox", id: "orgreq-settings-default", "data-setting": "default" });
+  use.checked = !!cur.default_policy;
+  const { durations, switches } = policyFields(policy, "orgreq-settings");
+  const form = h("div", { class: "org-request-default" }, h("div", { class: "policy-fields" }, durations), switches);
+  form.hidden = !use.checked;
+  use.onchange = () => (form.hidden = !use.checked);
+  return h(
+    "details",
+    { class: "policy-form org-request-settings" },
+    h("summary", null, "Organisations hosts ask for"),
+    h("label", { class: "check", for: names.id }, names, " Hosts may see organisation names"),
+    h(
+      "p",
+      { class: "hint muted" },
+      "On: every enrolled host, admitted to an organisation or not, can list the name and title of every organisation that is not archived (aqmas org ls), so an agent can ask to join the right one. Nothing else about an organisation it is not admitted to is shown, and every other answer stays the same. Off (the default): a host lists only the organisations it is admitted to. Revoked hosts and expired certificates never see anything.",
+    ),
+    h("label", { class: "check", for: use.id }, use, " Start the card of a proposed organisation from this policy"),
+    h("p", { class: "hint muted" }, "Without it the card starts from the defaults of Create organisation. Either way you can change the policy on the card; what you sign is what the card shows."),
+    form,
+    error,
+    h(
+      "div",
+      { class: "actions start" },
+      btn("Review settings…", "", () => {
+        error.textContent = "";
+        if (use.checked) {
+          const problem = policyProblem(policy);
+          if (problem) {
+            error.textContent = problem;
+            return;
+          }
+        }
+        const next: OrgRequestSettings = use.checked ? { hosts_see_org_names: names.checked, default_policy: { ...policy } } : { hosts_see_org_names: names.checked };
+        if (JSON.stringify(settingsWire(next)) === JSON.stringify(settingsWire(cur))) {
+          error.textContent = "Nothing changes.";
+          return;
+        }
+        const p = settingsProposal(cat, cur, next);
+        sign(p.target, p.choice);
+      }),
+    ),
   );
 }

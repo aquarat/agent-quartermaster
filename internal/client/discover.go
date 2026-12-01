@@ -208,7 +208,7 @@ func GuideJSON() GuideSummary {
 			{"ls", "aqmas ls [--json]", "credential sets this host may ask for: path, kind, key names (never values); empty when the owner has listing off", "none"},
 			{"targets", "aqmas targets [--json]", "SSH targets this host may use: name, address, port, users", "none"},
 			{"list", "aqmas list [--json]", "this host's active grants", "none"},
-			{"org ls", "aqmas org ls [--json]", "the organisations this host is admitted to, with whether listing is on and whether aqmas get is allowed; others are never listed, so a missing name may still exist", "none"},
+			{"org ls", "aqmas org ls [--json]", "the organisations this host is admitted to, with whether listing is on and whether aqmas get is allowed; the names of the others only if the owner lets hosts see them (others_hidden false), otherwise a missing name may still exist", "none"},
 			{"org request", "aqmas org request ORG --why TEXT", "ask the owner to admit this host to an organisation; the answer is the same whether or not it exists; exit 0 admitted, 3 denied, 4 expired or superseded", "owner"},
 			{"org create", "aqmas org create ORG [--title TITLE] --why TEXT", "propose a new organisation; the owner sets its policy and creates it and admits this host with one tap, or admits this host to an existing one of that name, or denies; exit 0 admitted, 3 denied, 4 expired or superseded", "owner"},
 			{"exec", "aqmas exec [USER@]HOST --why TEXT [--cwd DIR] [--env NAME=VALUE] [--stdin FILE|-] -- COMMAND ARGS...", "run exactly one command on an SSH target, once, without a shell; the owner approves the command itself, or a command template does", "sometimes"},

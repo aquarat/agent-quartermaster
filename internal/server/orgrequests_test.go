@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -351,7 +352,7 @@ func TestOrgRequestCreateAndAdmit(t *testing.T) {
 		t.Fatalf("host sees %d %+v", st, got)
 	}
 	var orgs api.HostOrgs
-	if st, _ := agentDo(t, x.late, "GET", x.agent.URL+"/v2/orgs", nil, &orgs); st != 200 || !orgs.OthersHidden || len(orgs.Orgs) != 1 || orgs.Orgs[0] != (api.HostOrg{Slug: "acme", Title: "Acme Corp", Discovery: true}) {
+	if st, _ := agentDo(t, x.late, "GET", x.agent.URL+"/v2/orgs", nil, &orgs); st != 200 || !orgs.OthersHidden || len(orgs.Orgs) != 1 || orgs.Orgs[0].Slug != "acme" || orgs.Orgs[0].Title != "Acme Corp" || !orgs.Orgs[0].Admitted || !*orgs.Orgs[0].Discovery || *orgs.Orgs[0].DenyGet {
 		t.Fatalf("org ls %+v", orgs)
 	}
 	if got := x.audits("org_request_create"); len(got) != 1 || !strings.Contains(got[0], "org_request:"+r.ID) {
@@ -535,4 +536,149 @@ func TestOrgRequestUnscoped(t *testing.T) {
 		t.Fatalf("owner list: %d %+v", st, out)
 	}
 	_ = store.ErrNotFound
+}
+
+// settings replaces the organisation request settings through the signed flow, from what the
+// owner's page reads; it returns the challenge and decide statuses.
+func (x *orgReqEnv) settings(change func(*api.OrgRequestSettings)) (int, int, string) {
+	x.t.Helper()
+	var cur api.OwnerOrgRequests
+	mustStatus(x.t, "org requests", x.webDo("GET", "/api/ui/org-requests", nil, &cur), 200)
+	next := cur.Settings.OrgRequestSettings
+	if next.DefaultPolicy != nil {
+		p := *next.DefaultPolicy
+		next.DefaultPolicy = &p
+	}
+	change(&next)
+	plan := api.OrgRequestSettingsPlan{Owner: x.catalogue().OwnerID, Old: cur.Settings.OrgRequestSettings, New: next, ResultRevision: cur.Settings.Revision + 1}
+	return x.decideOrg(canon.ObjectOrgRequestSettings, canon.OrgRequestSettingsID, "replace", plan, nil)
+}
+
+func (x *orgReqEnv) orgs(c *http.Client) (api.HostOrgs, string) {
+	x.t.Helper()
+	resp, err := c.Get(x.agent.URL + "/v2/orgs")
+	requireNoError(x.t, err)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	mustStatus(x.t, "orgs", resp.StatusCode, 200)
+	var out api.HostOrgs
+	requireNoError(x.t, json.Unmarshal(b, &out))
+	return out, string(b)
+}
+
+// "Hosts may see organisation names": off, a host lists only its admissions; on, every live
+// host (admitted anywhere or not) also gets the slug and title of every other organisation
+// that is not archived, and nothing else about it. No other answer changes.
+func TestOrgNamesSwitch(t *testing.T) {
+	x := newOrgReqEnv(t)
+	_, err := x.s.store.DB().Exec(`INSERT INTO organisations(id,slug,title,revision,archived) VALUES(?,?,?,1,1)`, strings.Repeat("7", 32), "old-co", "Old Co")
+	requireNoError(t, err)
+	slugs := func(o api.HostOrgs) string {
+		var out []string
+		for _, x := range o.Orgs {
+			out = append(out, fmt.Sprintf("%s:%t", x.Slug, x.Admitted))
+		}
+		return strings.Join(out, ",")
+	}
+	// Off (no settings yet).
+	if o, _ := x.orgs(x.late); !o.OthersHidden || len(o.Orgs) != 0 {
+		t.Fatalf("late, off: %+v", o)
+	}
+	if o, _ := x.orgs(x.first); !o.OthersHidden || slugs(o) != "personal:true" {
+		t.Fatalf("first, off: %+v", o)
+	}
+	// On.
+	if cst, dst, text := x.settings(func(s *api.OrgRequestSettings) { s.HostsSeeNames = true }); cst != 200 || dst != 200 || !strings.Contains(text, `\"hosts_see_org_names\":true`) {
+		t.Fatalf("switch on: %d %d %s", cst, dst, text)
+	}
+	o, raw := x.orgs(x.late)
+	if o.OthersHidden || slugs(o) != "client-a:false,personal:false" {
+		t.Fatalf("late, on: %s", raw)
+	}
+	if strings.Contains(raw, "discovery") || strings.Contains(raw, "deny_get") || strings.Contains(raw, "old-co") {
+		t.Fatalf("more than names: %s", raw)
+	}
+	if o, _ = x.orgs(x.first); o.OthersHidden || slugs(o) != "personal:true,client-a:false" || o.Orgs[0].Discovery == nil || o.Orgs[1].Discovery != nil {
+		t.Fatalf("first, on: %+v", o)
+	}
+	// The other routes are unchanged: the unadmitted host still hears not_admitted, and a
+	// request about any name gets the same pending answer.
+	if st, e := agentErr(t, x.late, "GET", x.agent.URL+"/v1/grants", nil); st != 404 || e.Code != api.ErrNotAdmitted {
+		t.Fatalf("grants: %d %s", st, e.Code)
+	}
+	for _, slug := range []string{"client-a", "old-co", "never"} {
+		if st, r, _ := x.ask(x.late, slug, false, "", orgReason); st != 200 || r.Status != "pending" {
+			t.Fatalf("%s: %d", slug, st)
+		}
+	}
+	// A revoked host sees nothing.
+	requireNoError(t, x.s.store.Q().RevokeHost(t.Context(), x.lateRow, x.s.now()))
+	if st, _ := agentErr(t, x.late, "GET", x.agent.URL+"/v2/orgs", nil); st != 403 && st != 401 {
+		t.Fatalf("revoked: %d", st)
+	}
+	// Off again.
+	if _, dst, _ := x.settings(func(s *api.OrgRequestSettings) { s.HostsSeeNames = false }); dst != 200 {
+		t.Fatalf("switch off: %d", dst)
+	}
+	if o, _ := x.orgs(x.first); !o.OthersHidden || slugs(o) != "personal:true" {
+		t.Fatalf("first, off again: %+v", o)
+	}
+}
+
+// The settings are one signed record with a revision: a stale page is refused, a no-op is
+// refused, the default policy is what the owner's page reads (it prefills the card), and the
+// audit says old -> new in words.
+func TestOrgRequestSettingsReplace(t *testing.T) {
+	x := newOrgReqEnv(t)
+	pol := initialPolicy
+	pol.Default, pol.Discovery = 1800, true
+	cst, dst, text := x.settings(func(s *api.OrgRequestSettings) { s.DefaultPolicy = &pol })
+	if cst != 200 || dst != 200 {
+		t.Fatalf("replace: %d %d", cst, dst)
+	}
+	sg, err := canon.Parse(text)
+	requireNoError(t, err)
+	if sg.Object != canon.ObjectOrgRequestSettings || sg.ID != canon.OrgRequestSettingsID || sg.Action.Action != "replace" {
+		t.Fatalf("signed %+v", sg.Action)
+	}
+	var cur api.OwnerOrgRequests
+	mustStatus(t, "read", x.webDo("GET", "/api/ui/org-requests", nil, &cur), 200)
+	if cur.Settings.Revision != 1 || cur.Settings.HostsSeeNames || cur.Settings.DefaultPolicy == nil || *cur.Settings.DefaultPolicy != pol {
+		t.Fatalf("settings %+v", cur.Settings)
+	}
+	// A plan made against revision 0 is stale now.
+	stale := api.OrgRequestSettingsPlan{Owner: x.catalogue().OwnerID, New: api.OrgRequestSettings{HostsSeeNames: true}, ResultRevision: 1}
+	if cst, _, _ := x.decideOrg(canon.ObjectOrgRequestSettings, canon.OrgRequestSettingsID, "replace", stale, nil); cst != 409 {
+		t.Fatalf("stale: %d", cst)
+	}
+	// Stale between challenge and decide.
+	cst, dst, _ = x.settings(func(s *api.OrgRequestSettings) { s.HostsSeeNames = true })
+	if cst != 200 || dst != 200 {
+		t.Fatalf("second: %d %d", cst, dst)
+	}
+	raw, _ := json.Marshal(api.OrgRequestSettingsPlan{Owner: x.catalogue().OwnerID, Old: api.OrgRequestSettings{HostsSeeNames: true, DefaultPolicy: &pol}, New: api.OrgRequestSettings{HostsSeeNames: true}, ResultRevision: 3})
+	var cr challengeResp
+	mustStatus(t, "challenge", x.webDo("POST", "/api/ui/catalogue/org_request_settings/org-requests/challenge", api.ChallengeRequest{Action: "replace", Plan: string(raw)}, &cr), 200)
+	if _, dst, _ := x.settings(func(s *api.OrgRequestSettings) { s.HostsSeeNames = false }); dst != 200 {
+		t.Fatal("third")
+	}
+	if st := x.decide("/api/ui/catalogue/org_request_settings/org-requests", "decide", cr, nil); st != 409 {
+		t.Fatalf("stale at decide: %d", st)
+	}
+	// Nothing changes; a default below the configured minimum; another id.
+	if cst, _, _ := x.settings(func(*api.OrgRequestSettings) {}); cst != 400 {
+		t.Fatalf("no-op: %d", cst)
+	}
+	low := initialPolicy
+	low.Default, low.Soft = 1, 1
+	if cst, _, _ := x.settings(func(s *api.OrgRequestSettings) { s.DefaultPolicy = &low }); cst != 400 {
+		t.Fatalf("below the minimum: %d", cst)
+	}
+	if st := x.webDo("POST", "/api/ui/catalogue/org_request_settings/other/challenge", api.ChallengeRequest{Action: "replace", Plan: string(raw)}, nil); st != 400 {
+		t.Fatalf("another id: %d", st)
+	}
+	got := x.audits("org_request_settings")
+	if len(got) != 3 || !strings.Contains(got[0], "hosts see organisation names: off -> off; default policy for proposed organisations: none (the Create organisation defaults) -> grants 1800s..86400s") || !strings.Contains(got[1], "names: off -> on") {
+		t.Fatalf("audit %q", got)
+	}
 }

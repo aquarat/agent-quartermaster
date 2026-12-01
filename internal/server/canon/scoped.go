@@ -34,7 +34,7 @@ func init() {
 }
 
 func (a Action) version() int {
-	if a.Object == Migration || a.Object == ObjectExecTemplates || a.Object == ObjectOrgRequest || a.OrgID != "" || CatalogueActions[a.Object] != nil {
+	if a.Object == Migration || a.Object == ObjectExecTemplates || a.Object == ObjectOrgRequest || a.Object == ObjectOrgRequestSettings || a.OrgID != "" || CatalogueActions[a.Object] != nil {
 		return 2
 	}
 	return Version
@@ -52,7 +52,7 @@ func actionKeys(v int, object, kind string) ([]string, bool) {
 	if object == Migration {
 		return []string{"plan", "recovery_sha256"}, true
 	}
-	if object == ObjectExecTemplates || object == ObjectOrgRequest {
+	if object == ObjectExecTemplates || object == ObjectOrgRequest || object == ObjectOrgRequestSettings {
 		return []string{"plan"}, kind == ""
 	}
 	if !slices.Contains([]string{ObjectRequest, ObjectGrant, ObjectStanding}, object) {
@@ -102,6 +102,9 @@ func validateV2(a Action, nonce string) error {
 	}
 	if a.Object == ObjectOrgRequest {
 		return validateOrgRequest(a)
+	}
+	if a.Object == ObjectOrgRequestSettings {
+		return validateOrgRequestSettings(a)
 	}
 	if a.Object == Migration {
 		var p organisations.Plan

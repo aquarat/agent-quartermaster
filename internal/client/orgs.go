@@ -18,10 +18,23 @@ import (
 // owner's to decide on a card, like every other; the broker gives the same answer whether or
 // not an organisation of that name exists.
 
-// OthersHidden is what `aqmas org ls` and aqmas_list_orgs say about organisations this host
-// is not admitted to.
-const OthersHidden = "Organisations this host is not admitted to are never listed: a name missing here may still exist. " +
-	"To ask to be admitted to one: aqmas org request ORG --why \"...\"; to propose a new one: aqmas org create ORG --why \"...\". The owner decides."
+// OthersHidden and OthersShown are what `aqmas org ls` and aqmas_list_orgs say about
+// organisations this host is not admitted to, as the owner's "Hosts may see organisation
+// names" switch is off or on.
+const (
+	OthersHidden = "Organisations this host is not admitted to are not listed (the owner has not let hosts see organisation names): a name missing here may still exist. " +
+		"To ask to be admitted to one: aqmas org request ORG --why \"...\"; to propose a new one: aqmas org create ORG --why \"...\". The owner decides."
+	OthersShown = "Every organisation is listed (the owner lets hosts see organisation names); admitted false means this host may ask for nothing in it yet. " +
+		"To ask to be admitted: aqmas org request ORG --why \"...\"; to propose a new one: aqmas org create ORG --why \"...\". The owner decides."
+)
+
+// orgsNote is the sentence for a listing.
+func orgsNote(o *api.HostOrgs) string {
+	if o.OthersHidden {
+		return OthersHidden
+	}
+	return OthersShown
+}
 
 // OrgOptions is `aqmas org request` (Create false) or `aqmas org create` (Create true).
 type OrgOptions struct {
@@ -71,19 +84,27 @@ func (e *Env) OrgLs(ctx context.Context, asJSON bool) error {
 			Orgs         []api.HostOrg `json:"organisations"`
 			OthersHidden bool          `json:"others_hidden"`
 			Note         string        `json:"note"`
-		}{o.Orgs, true, OthersHidden})
+		}{o.Orgs, o.OthersHidden, orgsNote(o)})
 	}
-	if len(o.Orgs) == 0 {
+	var in, out []api.HostOrg
+	for _, x := range o.Orgs {
+		if x.Admitted {
+			in = append(in, x)
+		} else {
+			out = append(out, x)
+		}
+	}
+	if len(in) == 0 {
 		fmt.Fprintln(e.Stdout, "this host is not admitted to any organisation, so it can ask for nothing yet")
 	} else {
 		tw := tabwriter.NewWriter(e.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "ORGANISATION\tTITLE\tLISTING\tGET")
-		for _, x := range o.Orgs {
+		for _, x := range in {
 			listing, get := "off (aqmas ls shows nothing of it)", "allowed"
-			if x.Discovery {
+			if x.Discovery != nil && *x.Discovery {
 				listing = "on (aqmas ls)"
 			}
-			if x.DenyGet {
+			if x.DenyGet != nil && *x.DenyGet {
 				get = "off (use aqmas run)"
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sanitize(x.Slug), sanitize(x.Title), listing, get)
@@ -92,7 +113,20 @@ func (e *Env) OrgLs(ctx context.Context, asJSON bool) error {
 			return err
 		}
 	}
-	fmt.Fprintln(e.Stdout, "\n"+OthersHidden)
+	if !o.OthersHidden {
+		fmt.Fprintln(e.Stdout, "\nOther organisations (not admitted; ask with aqmas org request ORG --why \"...\"):")
+		if len(out) == 0 {
+			fmt.Fprintln(e.Stdout, "  none")
+		}
+		tw := tabwriter.NewWriter(e.Stdout, 0, 4, 2, ' ', 0)
+		for _, x := range out {
+			fmt.Fprintf(tw, "  %s\t%s\n", sanitize(x.Slug), sanitize(x.Title))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(e.Stdout, "\n"+orgsNote(o))
 	return nil
 }
 

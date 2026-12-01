@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -76,10 +77,22 @@ func (s *Server) orgAgentRoutes(m *http.ServeMux) {
 	route("POST /v2/org-requests/{id}/cancel", s.orgRequestCancel)
 }
 
-// hostOrgs is GET /v2/orgs: the organisations this host is admitted to. Never another one.
+// hostOrgs is GET /v2/orgs: the organisations this host is admitted to and, only while the
+// owner lets hosts see organisation names, the slug and title of every other one that is not
+// archived. The audience is every live enrolled host, admitted anywhere or not (a revoked
+// host is refused before this; an expired certificate never gets here). Nothing else about
+// another organisation is shown, and no other route changes with the switch.
 func (s *Server) hostOrgs(ctx context.Context, q *store.Q, _ *http.Request, h *store.Host) (any, error) {
 	orgs, err := q.HostOrgs(ctx, h.ID)
-	return api.HostOrgs{Orgs: orgs, OthersHidden: true}, err
+	if err != nil {
+		return nil, err
+	}
+	set, err := q.OrgRequestSettings(ctx)
+	if err != nil || !set.HostsSeeNames {
+		return api.HostOrgs{Orgs: orgs, OthersHidden: true}, err
+	}
+	others, err := q.OtherOrgs(ctx, h.ID)
+	return api.HostOrgs{Orgs: append(orgs, others...), OthersHidden: false}, err
 }
 
 // orgRequest is POST /v2/org-requests.
@@ -233,6 +246,9 @@ func (s *Server) ownerOrgRequests(w http.ResponseWriter, r *http.Request, sess s
 			return err
 		}
 		if _, err := s.ownerCatalogue(ctx, q, sess, pk); err != nil {
+			return err
+		}
+		if out.Settings, err = q.OrgRequestSettings(ctx); err != nil {
 			return err
 		}
 		now := s.now()
@@ -391,6 +407,85 @@ func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg 
 		}
 		return q.Audit(ctx, now, "owner", "org_request_create", "org_request:"+x.R.ID, fmt.Sprintf("signer=%d nonce=%s change=%s", pk, sg.Nonce, sg.Plan))
 	})
+}
+
+// orgRequestSettingsCheck re-derives a settings replacement: the signing owner, old is what
+// is stored and the revision is the next one (409 otherwise), the new default policy fits the
+// configured minimum, and something changes.
+func (s *Server) orgRequestSettingsCheck(ctx context.Context, q *store.Q, sess string, pk int64, plan string) (api.OrgRequestSettingsPlan, error) {
+	var p api.OrgRequestSettingsPlan
+	cat, err := s.ownerCatalogue(ctx, q, sess, pk)
+	if err != nil {
+		return p, err
+	}
+	cur, err := q.OrgRequestSettings(ctx)
+	if err != nil {
+		return p, err
+	}
+	if json.Unmarshal([]byte(plan), &p) != nil || p.Owner != cat.OwnerID || !reflect.DeepEqual(p.Old, cur.OrgRequestSettings) || p.ResultRevision != cur.Revision+1 {
+		return p, errConflict("the settings changed since this page read them; reload and review again")
+	}
+	if reflect.DeepEqual(p.Old, p.New) {
+		return p, errBad("nothing changes")
+	}
+	if d := p.New.DefaultPolicy; d != nil && d.Default < s.cfg.TTL.MinSeconds {
+		return p, errBad("invalid policy duration")
+	}
+	return p, nil
+}
+
+func (s *Server) orgRequestSettingsChallenge(ctx context.Context, sess, id string, in api.ChallengeRequest) (canon.Action, error) {
+	a := canon.Action{Object: canon.ObjectOrgRequestSettings, Action: in.Action, ID: id, Plan: in.Plan}
+	if in.Action != "replace" || id != canon.OrgRequestSettingsID || in.TTLSeconds != 0 || in.StandingHours != 0 || in.StandingSeconds != 0 || in.Nickname != "" || in.Indefinite || in.StandingIndefinite || in.CloseBuckets != nil {
+		return a, errBad("invalid organisation request settings")
+	}
+	if !s.store.Q().Scoped() || s.maintenance {
+		return a, errNotFound()
+	}
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		pk, err := q.SessionPasskeyID(ctx, sess)
+		if err != nil {
+			return err
+		}
+		_, err = s.orgRequestSettingsCheck(ctx, q, sess, pk, in.Plan)
+		return err
+	})
+	return a, err
+}
+
+func (s *Server) orgRequestSettingsApply(ctx context.Context, sess string, pk int64, sg canon.Signed) error {
+	if sg.V != 2 || sg.Object != canon.ObjectOrgRequestSettings {
+		return errBad("invalid organisation request settings signature")
+	}
+	return s.store.Tx(ctx, func(q *store.Q) error {
+		p, err := s.orgRequestSettingsCheck(ctx, q, sess, pk, sg.Plan)
+		if err != nil {
+			return err
+		}
+		if err := q.PutOrgRequestSettings(ctx, p.ResultRevision, p.New); err != nil {
+			return errConflict("the settings changed meanwhile; reload and review again")
+		}
+		return q.Audit(ctx, s.now(), "owner", "org_request_settings", "org_request_settings:"+canon.OrgRequestSettingsID,
+			fmt.Sprintf("signer=%d nonce=%s revision=%d %s", pk, sg.Nonce, p.ResultRevision, settingsWords(p.Old, p.New)))
+	})
+}
+
+// settingsWords says what a settings replacement changes, old -> new, in words.
+func settingsWords(old, new api.OrgRequestSettings) string {
+	onOff := func(b bool) string {
+		if b {
+			return "on"
+		}
+		return "off"
+	}
+	pol := func(p *api.DurationPolicy) string {
+		if p == nil {
+			return "none (the Create organisation defaults)"
+		}
+		w := fmt.Sprintf("grants %ds..%ds indefinite=%t, auto-approval %ds..%ds indefinite=%t, listing %s, get %s", p.Default, p.Soft, p.Indefinite, p.StandingDefault, p.StandingSoft, p.StandingIndefinite, onOff(p.Discovery), onOff(!p.DenyGet))
+		return w
+	}
+	return fmt.Sprintf("hosts see organisation names: %s -> %s; default policy for proposed organisations: %s -> %s", onOff(old.HostsSeeNames), onOff(new.HostsSeeNames), pol(old.DefaultPolicy), pol(new.DefaultPolicy))
 }
 
 // resolveOrgRequests is part of an org_host:admit: the host's pending requests about that
