@@ -32,6 +32,12 @@ import (
 // OrgRequestTTL is how long an organisation request waits for the owner (as a proposal).
 const OrgRequestTTL = ProposalTTL
 
+// OrgRequestsPerHour is how many organisation requests one host may make in an hour, whatever
+// became of them: every request notifies the owner, and withdrawing one frees its pending
+// slot, so the pending cap alone does not bound the notifications. It counts the host's own
+// history only, so it tells the host nothing about any organisation.
+const OrgRequestsPerHour = 10
+
 func (s *Server) orgAgentRoutes(m *http.ServeMux) {
 	route := func(pattern string, f func(context.Context, *store.Q, *http.Request, *store.Host) (any, error)) {
 		m.Handle(pattern, s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
@@ -71,7 +77,24 @@ func (s *Server) orgAgentRoutes(m *http.ServeMux) {
 			writeJSON(w, 200, out)
 		}))
 	}
-	route("GET /v2/orgs", s.hostOrgs)
+	// A read: no write transaction and no sweep (the sweeper persists expiry).
+	m.Handle("GET /v2/orgs", s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
+		ctx := r.Context()
+		q := s.store.Q()
+		err := requireActiveIdentity(ctx, q, h.ID)
+		if err == nil && !q.Scoped() {
+			err = errNotFound()
+		}
+		var out any
+		if err == nil {
+			out, err = s.hostOrgs(ctx, q, r, h)
+		}
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	}))
 	route("POST /v2/org-requests", s.orgRequest)
 	m.Handle("GET /v2/org-requests/{id}", s.requireHost(s.orgRequestPoll))
 	route("POST /v2/org-requests/{id}/cancel", s.orgRequestCancel)
@@ -137,6 +160,11 @@ func (s *Server) orgRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	} else if dup {
 		return nil, errConflict("this host already asked about that organisation: wait for the owner's decision")
 	}
+	if n, err := q.OrgRequestsSince(ctx, h.ID, now.Add(-time.Hour)); err != nil {
+		return nil, err
+	} else if n >= OrgRequestsPerHour {
+		return nil, &apiErr{429, "rate_limited", fmt.Sprintf("this host made %d organisation requests in the last hour: wait for the owner's decisions, or ask the owner directly", OrgRequestsPerHour)}
+	}
 	if n, err := s.allPending(ctx, q, h.ID, now); err != nil {
 		return nil, err
 	} else if n >= MaxPendingPerHost {
@@ -185,8 +213,8 @@ func (s *Server) orgRequestCancel(ctx context.Context, q *store.Q, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	if err = q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestCancelled, "", s.now()); err != nil {
-		return nil, errConflict("request no longer pending")
+	if err = q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestCancelled, "", false, s.now()); err != nil {
+		return nil, conflictOr(err, "request no longer pending")
 	}
 	x.R.Status = api.OrgRequestCancelled
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
@@ -240,7 +268,8 @@ func (s *Server) ownerOrgRequests(w http.ResponseWriter, r *http.Request, sess s
 		writeJSON(w, 200, out)
 		return
 	}
-	err := s.store.Tx(ctx, func(q *store.Q) error {
+	// A read: no write transaction (as GET /api/ui/state).
+	err := func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
 		if err != nil {
 			return err
@@ -271,7 +300,7 @@ func (s *Server) ownerOrgRequests(w http.ResponseWriter, r *http.Request, sess s
 			out.Requests = append(out.Requests, o)
 		}
 		return nil
-	})
+	}(s.store.Q())
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -281,6 +310,34 @@ func (s *Server) ownerOrgRequests(w http.ResponseWriter, r *http.Request, sess s
 
 func isNotFound(err error) bool {
 	return errors.Is(err, store.ErrNotFound)
+}
+
+// conflictOr is a 409 with msg for a write that found the row gone, taken or changed (a
+// uniqueness constraint, no row updated); any other error stays what it is (500).
+func conflictOr(err error, msg string) error {
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrNotFound) || strings.Contains(err.Error(), "UNIQUE constraint") {
+		return errConflict(msg)
+	}
+	return err
+}
+
+// titleSkeleton is a title as it reads: case and separators (space . _ -) ignored, and the
+// usual ASCII look-alikes folded (I, l, 1, i; O, 0; rn and m; vv and w; 5 and S). Titles are
+// ASCII by their rule, so this covers what a title can hold.
+func titleSkeleton(t string) string {
+	t = strings.ToLower(t)
+	t = strings.NewReplacer(" ", "", ".", "", "_", "", "-", "", "rn", "m", "vv", "w").Replace(t)
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '1', 'i':
+			return 'l'
+		case '0':
+			return 'o'
+		case '5':
+			return 's'
+		}
+		return r
+	}, t)
 }
 
 // orgRequestChallenge checks a proposed org_request decision before the owner is asked to tap.
@@ -365,8 +422,8 @@ func (s *Server) orgRequestCheck(ctx context.Context, q *store.Q, sess string, p
 		return x, nil, err
 	}
 	for _, t := range titles {
-		if strings.EqualFold(t, p.Org.Title) {
-			return x, nil, errConflict("another organisation is titled " + t + ": choose another title")
+		if titleSkeleton(t) == titleSkeleton(p.Org.Title) {
+			return x, nil, errConflict("another organisation is titled " + t + ", which reads the same: choose another title")
 		}
 	}
 	return x, &p, nil
@@ -384,23 +441,23 @@ func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg 
 		}
 		now := s.now()
 		if sg.Action.Action == canon.ActionDeny {
-			if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestDenied, "", now); err != nil {
-				return errConflict("decision no longer available")
+			if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestDenied, "", false, now); err != nil {
+				return conflictOr(err, "decision no longer available")
 			}
 			return q.Audit(ctx, now, "owner", "org_request_deny", "org_request:"+x.R.ID, fmt.Sprintf("signer=%d nonce=%s slug=%s create=%t host=%s", pk, sg.Nonce, x.R.Slug, x.R.Create, x.R.Host))
 		}
 		// Exactly what organisation:create and org_host:admit write, in one transaction.
 		org := api.CatalogueChange{Owner: p.Owner, Org: p.Org, Policy: &p.Policy, ResultRevision: p.ResultRevision}
 		if err := q.WriteCatalogue(ctx, "organisation", "create", org, now); err != nil {
-			return errConflict("an organisation with that name or ID exists now")
+			return conflictOr(err, "an organisation with that name or ID exists now")
 		}
 		host := p.Host
 		admit := api.CatalogueChange{Owner: p.Owner, Org: api.CatalogueNode{ID: p.Org.ID, Slug: p.Org.Slug, Title: p.Org.Title, Revision: p.ResultRevision}, Host: &host, ResultRevision: p.Generation}
 		if err := q.WriteCatalogue(ctx, "org_host", "admit", admit, now); err != nil {
-			return err
+			return conflictOr(err, "the host's admission changed meanwhile")
 		}
-		if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestApproved, p.Org.ID, now); err != nil {
-			return errConflict("decision no longer available")
+		if err := q.EndOrgRequest(ctx, x.R.ID, api.OrgRequestApproved, p.Org.ID, true, now); err != nil {
+			return conflictOr(err, "decision no longer available")
 		}
 		if err := q.MarkPolicySchema(ctx); err != nil {
 			return err

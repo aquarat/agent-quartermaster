@@ -205,8 +205,8 @@ func (e *Env) OrgAsk(ctx context.Context, o OrgOptions) (api.OrgRequest, error) 
 	switch r.Status {
 	case api.OrgRequestApproved:
 		e.logf("admitted: this host may now ask for credentials of %s. `aqmas org ls` lists it; `aqmas ls` lists its items if the owner turned listing on for it", o.Org)
-		if o.Create {
-			e.logf("a newly created organisation has no encryption key until the owner creates one, so nothing can be stored in it yet: aqmas set import --create says so until then")
+		if r.OrgCreated {
+			e.logf("the owner created %s for this request: it has no encryption key until the owner creates one, so nothing can be stored in it yet (aqmas set import --create says so until then)", o.Org)
 		}
 		return r, nil
 	case api.OrgRequestDenied:

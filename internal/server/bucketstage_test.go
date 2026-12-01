@@ -755,6 +755,10 @@ func TestSealRecoverBuckets(t *testing.T) {
 	if n, _ := res.RowsAffected(); n != 1 {
 		t.Fatal("no host to propose from")
 	}
+	// And an organisation request.
+	requireNoError(t, v.s.store.Q().EnsureOrgRequests(t.Context()))
+	_, err = v.s.store.DB().Exec(`INSERT INTO org_requests(id,host,host_name,peer,slug,title,reason,create_org,status,created,expires) SELECT 'waiting-org-request',min(id),'h','192.0.2.1','acme','','why',0,'pending',?,? FROM hosts`, v.clock.Now().UnixMilli(), v.clock.Now().Add(time.Hour).UnixMilli())
+	requireNoError(t, err)
 	// A standalone backup restored into a private directory.
 	dir := t.TempDir()
 	requireNoError(t, os.Mkdir(filepath.Join(dir, "ca"), 0700))
@@ -855,6 +859,10 @@ func TestSealRecoverBuckets(t *testing.T) {
 	requireNoError(t, s.store.DB().QueryRow(`SELECT count(*) FROM env_proposals WHERE id='waiting-proposal' AND status='superseded' AND payload IS NULL AND bucket IS NULL`).Scan(&ended))
 	if ended != 1 {
 		t.Fatal("a pending proposal survived recovery")
+	}
+	requireNoError(t, s.store.DB().QueryRow(`SELECT count(*) FROM org_requests WHERE id='waiting-org-request' AND status='superseded'`).Scan(&ended))
+	if ended != 1 {
+		t.Fatal("a pending organisation request survived recovery")
 	}
 	next, err := os.ReadFile(filepath.Join(sock, "replacement-manifest.json"))
 	var nm BucketManifest

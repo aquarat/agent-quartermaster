@@ -80,7 +80,7 @@ import { SearchBox } from './search';
 import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
-import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, type OrgRequest, type SettingsView } from './orgRequests';
+import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, settingsDraft, type CardDraft, type OrgRequest, type SettingsDraft, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
@@ -226,6 +226,10 @@ export class App {
   private orgRequests: OrgRequest[] = [];
   /** Their broker-wide settings (undefined: this broker has none). */
   private orgReqSettings?: SettingsView;
+  /** What the owner typed on "Create and admit" cards, by request ID, kept across redraws. */
+  private orgReqDrafts = new Map<string, CardDraft>();
+  /** What the owner changed in the settings panel (and whether it is open), across redraws. */
+  private orgSettingsDraft?: SettingsDraft;
   /** Organisations made by "Create and admit" on this page whose key step is still offered. */
   private newOrgs: { id: string; title: string; host: string }[] = [];
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
@@ -937,7 +941,7 @@ export class App {
     const forms = this.vaultState && this.seal ? (this.vaultView ??= new VaultView(this.vaultHost())).forms : undefined;
     return [
       h("p", { class: "muted" }, "Create organisations, services and items from Vault → Add item; admit hosts under Hosts."),
-      this.orgReqSettings ? h("article", { class: "card org-card" }, orgRequestSettingsPanel(cat, this.orgReqSettings, (t, c) => this.sheet.openCatalogue(t, c))) : null,
+      this.orgReqSettings ? h("article", { class: "card org-card" }, orgRequestSettingsPanel(cat, this.orgReqSettings, (t, c) => this.sheet.openCatalogue(t, c), (this.orgSettingsDraft = settingsDraft(this.orgReqSettings, this.orgSettingsDraft)))) : null,
       ...cat.organisations.map((o) => {
         const vo = this.vaultState?.organisations.find((x) => x.id === o.id);
         const sets = o.services.reduce((n, v) => n + v.sets.filter((x) => !x.archived).length, 0);
@@ -1001,6 +1005,8 @@ export class App {
       // Organisation requests: drawn from the catalogue as it is now; never in `pending`, so no
       // approval window or batch can select one. Then the key step of what was just created.
       const reqs = this.orgRequests, cat = this.catalogue;
+      // A card's draft lives as long as its request is listed.
+      for (const id of this.orgReqDrafts.keys()) if (!reqs.some((r) => r.id === id)) this.orgReqDrafts.delete(id);
       // A key step goes once the key exists (as the Vault wizard's own step does); one waiting for
       // its tap, or a form being typed in, is left alone.
       this.newOrgs = this.newOrgs.filter((o) => !this.seal?.scopes?.some((x) => x.scope === o.id && x.has_key));
@@ -1016,7 +1022,7 @@ export class App {
         [reqs, cat, keys, this.orgReqSettings?.default_policy],
         () => [
           ...keys.map((o) => orgKeyStep(o, this.vaultHost().createScope, () => later(o.id))),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy) : orgRequestPlaceholder(r))),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy, this.orgReqDrafts) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,

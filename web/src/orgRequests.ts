@@ -32,6 +32,8 @@ export type OrgRequest = {
   created_at: number;
   expires_at: number;
   org: string;
+  /** The organisation was created for this request (never for a pending one). */
+  org_created: boolean;
   /** The host's row as an admission to a new organisation signs it; null once the host's
    * enrolment ended or was replaced. */
   host_node: CatHost | null;
@@ -48,6 +50,7 @@ export type Situation =
   | { kind: "create" } // proposes one that does not exist
   | { kind: "join-missing" } // asks to join one that does not exist
   | { kind: "archived" }
+  | { kind: "already"; org: Org } // the host is admitted there already
   | { kind: "gone" }; // the host can no longer be admitted
 
 export function situation(r: OrgRequest, cat: Catalogue): Situation {
@@ -56,7 +59,8 @@ export function situation(r: OrgRequest, cat: Catalogue): Situation {
   if (!r.host_node) return { kind: "gone" };
   if (org) {
     const host = org.hosts.find((x) => x.row_id === r.host_node!.row_id && x.enrollment === r.host_node!.enrollment);
-    if (!host || host.active) return { kind: "gone" };
+    if (!host) return { kind: "gone" };
+    if (host.active) return { kind: "already", org };
     return { kind: r.create ? "propose-existing" : "join", org, host };
   }
   return { kind: r.create ? "create" : "join-missing" };
@@ -104,6 +108,8 @@ export function requestWords(r: OrgRequest, s: Situation): { headline: string; n
       return { headline: `${who} asks to join ${r.slug}, which does not exist.`, note: "You can create it and admit this host with one passkey tap, or deny (which tells the host nothing about whether it exists)." };
     case "archived":
       return { headline: `${who} asks ${r.create ? "for a new organisation" : "to join"} ${r.slug}; an archived organisation has that name.`, note: "It can be neither joined nor created again. Deny it." };
+    case "already":
+      return { headline: `${who} asks ${r.create ? "for a new organisation" : "to join"} ${r.slug}; it is already admitted to ${s.org.title}.`, note: "Nothing to admit. Deny it, or let it expire." };
     case "gone":
       return { headline: `${who} asked about the organisation ${r.slug}, but its enrolment has ended or was replaced.`, note: "It can no longer be admitted. Deny it (it expires by itself too)." };
   }
@@ -146,19 +152,43 @@ function policyProblem(policy: Policy): string | null {
   return null;
 }
 
+/** What the owner typed on a card, kept across redraws (keyed by request ID by the page). */
+export type CardDraft = { title: string; policy: Policy };
+
+/** A title as it reads: case and separators ignored, the usual ASCII look-alikes folded (as
+ * aqmasd's titleSkeleton). */
+export function titleSkeleton(t: string): string {
+  return t
+    .toLowerCase()
+    .replace(/[ ._-]/g, "")
+    .replace(/rn/g, "m")
+    .replace(/vv/g, "w")
+    .replace(/[1i]/g, "l")
+    .replace(/0/g, "o")
+    .replace(/5/g, "s");
+}
+
 /** The new organisation's title and policy, prefilled from the owner's default policy for
- * proposed organisations, or as "Create organisation" starts when there is none. */
-function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?: Policy) {
-  const policy: Policy = { ...(template ?? NEW_ORG_POLICY) };
+ * proposed organisations, or as "Create organisation" starts when there is none; or from the
+ * draft the owner left on this card. */
+function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?: Policy, drafts?: Map<string, CardDraft>) {
+  let d = drafts?.get(r.id);
+  if (!d) {
+    d = { title: r.title || r.slug, policy: { ...(template ?? NEW_ORG_POLICY) } };
+    drafts?.set(r.id, d);
+  }
+  const draft = d;
+  const policy = d.policy;
   const title = h("input", { type: "text", class: "text", id: `orgreq-title-${r.id}`, maxlength: "64", autocomplete: "off" });
-  title.value = r.title || r.slug;
+  title.value = d.title;
+  title.oninput = () => (draft.title = title.value);
   const { durations: fields, switches } = policyFields(policy, `orgreq-${r.id}`);
   const el = h(
     "details",
     { class: "policy-form org-request-form", open: true },
     h("summary", null, "The new organisation"),
     h("label", { class: "policy-num", for: title.id }, "Title ", title),
-    h("p", { class: "hint muted" }, "Its name is ", h("span", { class: "mono" }, vt(r.slug)), ", as the host asked; the title is what cards show first. ", template ? "The policy starts from your default for proposed organisations (Settings → Organisations); what you sign is what is shown here." : "Indefinite is never preselected for a grant you approve."),
+    h("p", { class: "hint muted" }, "Its name is ", h("span", { class: "mono" }, vt(r.slug)), ", as the host asked; the title is what cards show first. ", template ? "The policy starts from your default for proposed organisations (Settings → Organisations); what you sign is what is shown here." : "The policy starts from the defaults of Create organisation; what you sign is what is shown here."),
     h("div", { class: "policy-fields" }, fields),
     switches,
   );
@@ -170,9 +200,9 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?
       error.textContent = "A title is 1 to 64 letters, digits, spaces, dots, underscores and hyphens.";
       return null;
     }
-    const clash = cat.organisations.find((o) => o.title.toLowerCase() === t.toLowerCase());
+    const clash = cat.organisations.find((o) => titleSkeleton(o.title) === titleSkeleton(t));
     if (clash) {
-      error.textContent = `Another organisation is titled ${clash.title}: choose another title, so their cards cannot be confused.`;
+      error.textContent = `Another organisation is titled ${clash.title}, which reads the same: choose another title, so their cards cannot be confused.`;
       return null;
     }
     const problem = policyProblem(policy);
@@ -188,7 +218,7 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?
 const btn = (text: string, cls: string, click: () => void) => h("button", { class: `btn ${cls}`, type: "button", on: { click } }, text);
 
 /** One request's card. */
-export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, template?: Policy): HTMLElement {
+export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, template?: Policy, drafts?: Map<string, CardDraft>): HTMLElement {
   const s = situation(r, cat);
   const w = requestWords(r, s);
   const error = h("p", { class: "error", role: "alert" });
@@ -202,7 +232,7 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
       }),
     );
   } else if (s.kind === "create" || s.kind === "join-missing") {
-    const f = createForm(cat, r, error, template);
+    const f = createForm(cat, r, error, template, drafts);
     form = f.el;
     actions.push(
       btn("Create and admit…", "approve", () => {
@@ -296,20 +326,33 @@ export function settingsProposal(cat: Catalogue, cur: SettingsView, next: OrgReq
 
 /** Settings → Organisations: whether hosts may see organisation names, and the policy the card
  * of a proposed organisation starts from. One passkey tap over the shown text saves both. */
-export function orgRequestSettingsPanel(cat: Catalogue, cur: SettingsView, sign: Sign): HTMLElement {
+/** What the owner changed in the settings panel, kept across redraws while the stored
+ * settings are still the revision it started from. */
+export type SettingsDraft = { revision: number; names: boolean; use: boolean; policy: Policy; open: boolean };
+
+export function settingsDraft(cur: SettingsView, old?: SettingsDraft): SettingsDraft {
+  if (old && old.revision === cur.revision) return old;
+  return { revision: cur.revision, names: cur.hosts_see_org_names, use: !!cur.default_policy, policy: { ...(cur.default_policy ?? NEW_ORG_POLICY) }, open: old?.open ?? false };
+}
+
+export function orgRequestSettingsPanel(cat: Catalogue, cur: SettingsView, sign: Sign, draft: SettingsDraft = settingsDraft(cur)): HTMLElement {
   const error = h("p", { class: "error", role: "alert" });
   const names = h("input", { type: "checkbox", id: "orgreq-settings-names", "data-setting": "names" });
-  names.checked = cur.hosts_see_org_names;
-  const policy: Policy = { ...(cur.default_policy ?? NEW_ORG_POLICY) };
+  names.checked = draft.names;
+  names.onchange = () => (draft.names = names.checked);
+  const policy = draft.policy;
   const use = h("input", { type: "checkbox", id: "orgreq-settings-default", "data-setting": "default" });
-  use.checked = !!cur.default_policy;
+  use.checked = draft.use;
   const { durations, switches } = policyFields(policy, "orgreq-settings");
   const form = h("div", { class: "org-request-default" }, h("div", { class: "policy-fields" }, durations), switches);
   form.hidden = !use.checked;
-  use.onchange = () => (form.hidden = !use.checked);
-  return h(
+  use.onchange = () => {
+    draft.use = use.checked;
+    form.hidden = !use.checked;
+  };
+  const panel = h(
     "details",
-    { class: "policy-form org-request-settings" },
+    { class: "policy-form org-request-settings", open: draft.open },
     h("summary", null, "Organisations hosts ask for"),
     h("label", { class: "check", for: names.id }, names, " Hosts may see organisation names"),
     h(
@@ -343,4 +386,6 @@ export function orgRequestSettingsPanel(cat: Catalogue, cur: SettingsView, sign:
       }),
     ),
   );
+  panel.addEventListener("toggle", () => (draft.open = panel.open));
+  return panel;
 }

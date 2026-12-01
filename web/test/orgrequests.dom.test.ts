@@ -7,7 +7,7 @@ import { Window } from "happy-dom";
 import { describe as describeAction, mismatches, parseCanonical } from "../src/canonical";
 import { NEW_ORG_POLICY, type Catalogue, type CatHost, type Org } from "../src/catalogue";
 import type { ActionChoice, ActionTarget } from "../src/flows";
-import { createProposal, denyProposal, orgKeyStep, orgRequestCard, orgRequestSettingsPanel, requestRecord, settingsProposal, situation, type OrgRequest } from "../src/orgRequests";
+import { createProposal, denyProposal, orgKeyStep, orgRequestCard, orgRequestSettingsPanel, requestRecord, settingsDraft, settingsProposal, situation, titleSkeleton, type CardDraft, type OrgRequest } from "../src/orgRequests";
 import { parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "../src/orgplan";
 import vectors from "./fixtures/org-request-vectors.json";
 
@@ -41,6 +41,7 @@ const req = (over: Partial<OrgRequest> = {}): OrgRequest => ({
   created_at: Date.now(),
   expires_at: Date.now() + 600_000,
   org: "",
+  org_created: false,
   host_node: { ...hostRow },
   slug_archived: false,
   ...over,
@@ -282,5 +283,91 @@ describe("organisation request settings", () => {
     press(el2, "Create and admit…");
     expect(parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", signed[0]!.t.id).plan).toMatchObject({ new_policy: { default_seconds: 600 } });
     expect(template.default_seconds).toBe(900);
+  });
+});
+
+describe("review fixes", () => {
+  const signed: { t: ActionTarget; c: ActionChoice }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice) => signed.push({ t, c });
+  const press = (root: Element, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+  const fire = (el: Element, type: string) => el.dispatchEvent(new win.Event(type) as unknown as Event);
+
+  test("a host already admitted there is said so, not that its enrolment ended", () => {
+    const cat = catalogue(org("client-a", "Client A", [{ ...hostRow, active: true, generation: 1 }]));
+    const el = orgRequestCard(req({ slug: "client-a", title: "", create: false }), cat, sign);
+    expect(el.dataset["situation"]).toBe("already");
+    expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) asks to join client-a; it is already admitted to Client A.");
+    expect(el.textContent).not.toContain("enrolment");
+    expect([...el.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Deny…"]);
+  });
+  test("the hint matches the prefilled form: no claim that indefinite is never preselected", () => {
+    const el = orgRequestCard(req(), catalogue(), sign);
+    expect(el.textContent).not.toContain("never preselected");
+    expect(el.textContent).toContain("The policy starts from the defaults of Create organisation");
+    expect(el.querySelector<HTMLInputElement>('[data-policy="indefinite"]')!.checked).toBe(NEW_ORG_POLICY.indefinite);
+  });
+  test("a title that reads like another organisation's is refused before the tap", () => {
+    expect(titleSkeleton("C1ient-A")).toBe(titleSkeleton("Client A"));
+    expect(titleSkeleton("PERS0NAL")).toBe(titleSkeleton("Personal"));
+    expect(titleSkeleton("Acme")).not.toBe(titleSkeleton("Acne"));
+    const el = orgRequestCard(req(), catalogue(org("client-a", "Client A", [])), sign);
+    const title = el.querySelector<HTMLInputElement>("input[type=text]")!;
+    title.value = "C1ient-A";
+    fire(title, "input");
+    signed.length = 0;
+    press(el, "Create and admit…");
+    expect(signed.length).toBe(0);
+    expect(el.querySelector(".error")!.textContent).toContain("reads the same");
+  });
+  test("the owner's edits on a card survive a redraw (by request ID)", () => {
+    const drafts = new Map<string, CardDraft>();
+    const r = req();
+    const first = orgRequestCard(r, catalogue(), sign, undefined, drafts);
+    const title = first.querySelector<HTMLInputElement>("input[type=text]")!;
+    title.value = "Acme Holdings";
+    fire(title, "input");
+    const d = first.querySelector<HTMLInputElement>('[data-policy="default_seconds"]')!;
+    d.value = "1200";
+    fire(d, "input");
+    const lst = first.querySelector<HTMLInputElement>('[data-policy="discovery"]')!;
+    lst.checked = true;
+    fire(lst, "change");
+    // Redrawn (a poll, another card arriving), even with a template now set.
+    const again = orgRequestCard(r, catalogue(), sign, { ...NEW_ORG_POLICY, default_seconds: 60 }, drafts);
+    expect(again.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("Acme Holdings");
+    expect(again.querySelector<HTMLInputElement>('[data-policy="default_seconds"]')!.value).toBe("1200");
+    expect(again.querySelector<HTMLInputElement>('[data-policy="discovery"]')!.checked).toBe(true);
+    signed.length = 0;
+    press(again, "Create and admit…");
+    expect(parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", r.id).plan).toMatchObject({ organisation: { title: "Acme Holdings" }, new_policy: { default_seconds: 1200, discovery: true } });
+    // Another request starts from its own defaults.
+    const other = orgRequestCard(req({ id: "01KB2F8Z6S0N4J6C1R9V7Y3QWY", ref: "7Y3QWY", title: "Beta" }), catalogue(), sign, undefined, drafts);
+    expect(other.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("Beta");
+  });
+  test("the settings panel keeps its edits and stays open across redraws until the settings change", () => {
+    const cur = { revision: 4, hosts_see_org_names: false };
+    let draft = settingsDraft(cur);
+    const first = orgRequestSettingsPanel(catalogue(), cur, sign, draft);
+    (first as HTMLDetailsElement).open = true;
+    fire(first, "toggle");
+    const names = first.querySelector<HTMLInputElement>('[data-setting="names"]')!;
+    names.checked = true;
+    fire(names, "change");
+    const use = first.querySelector<HTMLInputElement>('[data-setting="default"]')!;
+    use.checked = true;
+    fire(use, "change");
+    const d = first.querySelector<HTMLInputElement>('.org-request-default [data-policy="default_seconds"]')!;
+    d.value = "600";
+    fire(d, "input");
+    draft = settingsDraft(cur, draft);
+    const again = orgRequestSettingsPanel(catalogue(), cur, sign, draft) as HTMLDetailsElement;
+    expect(again.open).toBe(true);
+    expect(again.querySelector<HTMLInputElement>('[data-setting="names"]')!.checked).toBe(true);
+    expect(again.querySelector<HTMLInputElement>('[data-setting="default"]')!.checked).toBe(true);
+    expect(again.querySelector<HTMLElement>(".org-request-default")!.hidden).toBe(false);
+    expect(again.querySelector<HTMLInputElement>('.org-request-default [data-policy="default_seconds"]')!.value).toBe("600");
+    // Saved (a new revision): the draft starts again from what is stored, still open.
+    const fresh = settingsDraft({ revision: 5, hosts_see_org_names: true }, draft);
+    expect(fresh).toMatchObject({ revision: 5, names: true, use: false, open: true });
   });
 });

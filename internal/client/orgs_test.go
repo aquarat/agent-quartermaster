@@ -24,6 +24,7 @@ type fakeOrgs struct {
 	polls     int
 	cancelled []string
 	conflict  string // answer POST with 409 and this message
+	existing  bool   // a proposal is answered by admitting the host to an organisation that existed
 }
 
 func (f *fakeServer) setupOrgs(mux *http.ServeMux) {
@@ -92,7 +93,8 @@ func (f *fakeServer) setupOrgs(mux *http.ServeMux) {
 			switch f.orgs.decision {
 			case "pending":
 			case "", "approved":
-				q.Status, q.Org = "approved", strings.Repeat("a", 32)
+				// A proposal is answered by a new organisation, a join by an existing one.
+				q.Status, q.Org, q.OrgCreated = "approved", strings.Repeat("a", 32), q.Create && !f.orgs.existing
 			default:
 				q.Status = f.orgs.decision
 			}
@@ -211,6 +213,13 @@ func TestOrgAskOutcomes(t *testing.T) {
 	}
 	if f.orgs.posts[0].Create || f.orgs.posts[0].Title != "" {
 		t.Fatalf("join posted %+v", f.orgs.posts[0])
+	}
+	// A proposal the owner answered by admitting the host to the organisation that existed:
+	// nothing was created, so nothing about keys.
+	f, e = orgEnv(t)
+	f.orgs.existing = true
+	if r, err := e.OrgAsk(context.Background(), OrgOptions{Org: "acme", Create: true, Why: "x"}); err != nil || r.OrgCreated || strings.Contains(e.stderr.String(), "encryption key") {
+		t.Fatalf("admitted to an existing organisation: %v %s", err, e.stderr)
 	}
 
 	// Ctrl-C while waiting withdraws the request: exit 130.

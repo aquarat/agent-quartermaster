@@ -504,6 +504,17 @@ func (f *recoveryFlow) commit(ctx context.Context, text string, assertion []byte
 				return err
 			}
 		}
+		// So do organisation requests: their cards were for the lost passkeys (the table
+		// exists once a host has made one).
+		var orgRequests int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='org_requests'`).Scan(&orgRequests); err != nil {
+			return err
+		}
+		if orgRequests > 0 {
+			if _, err = tx.ExecContext(ctx, `UPDATE org_requests SET status='superseded' WHERE status='pending'`); err != nil {
+				return err
+			}
+		}
 		// Rekey every scope (§10): the retired passkeys' wraps, and copies of
 		// them in old backups, open only the old scope keys. Every bucket gets
 		// a new key pair under the new scope key and every record is

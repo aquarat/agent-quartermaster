@@ -19,7 +19,7 @@ import (
 // readers treat a missing table as "no requests". The trigger ends a host's pending
 // requests when its enrolment is revoked or replaced (both set revoked_at). A previous
 // binary ignores the table; the trigger only writes to it.
-const orgRequestDDL = `CREATE TABLE IF NOT EXISTS org_requests(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,peer TEXT NOT NULL,slug TEXT NOT NULL CHECK(length(slug) BETWEEN 1 AND 63 AND slug GLOB '[a-z0-9]*' AND slug NOT GLOB '*[^a-z0-9-]*'),title TEXT NOT NULL,reason TEXT NOT NULL,create_org INTEGER NOT NULL CHECK(create_org IN (0,1)),status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','cancelled','expired','superseded')),created INTEGER NOT NULL,expires INTEGER NOT NULL,org_id TEXT) STRICT;
+const orgRequestDDL = `CREATE TABLE IF NOT EXISTS org_requests(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,peer TEXT NOT NULL,slug TEXT NOT NULL CHECK(length(slug) BETWEEN 1 AND 63 AND slug GLOB '[a-z0-9]*' AND slug NOT GLOB '*[^a-z0-9-]*'),title TEXT NOT NULL,reason TEXT NOT NULL,create_org INTEGER NOT NULL CHECK(create_org IN (0,1)),status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','cancelled','expired','superseded')),created INTEGER NOT NULL,expires INTEGER NOT NULL,org_id TEXT,org_created INTEGER NOT NULL DEFAULT 0 CHECK(org_created IN (0,1))) STRICT;
 CREATE INDEX IF NOT EXISTS org_requests_by_host ON org_requests(host,status);
 CREATE TRIGGER IF NOT EXISTS org_request_end_host AFTER UPDATE OF revoked_at ON hosts WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL BEGIN UPDATE org_requests SET status='superseded' WHERE status='pending' AND host=NEW.id;END;`
 
@@ -35,12 +35,12 @@ type OrgRequestRow struct {
 	Host int64
 }
 
-const orgRequestCols = `id,host,host_name,peer,slug,title,reason,create_org,status,created,expires,coalesce(org_id,'') FROM org_requests`
+const orgRequestCols = `id,host,host_name,peer,slug,title,reason,create_org,status,created,expires,coalesce(org_id,''),org_created FROM org_requests`
 
 func scanOrgRequest(row interface{ Scan(...any) error }) (OrgRequestRow, error) {
 	var x OrgRequestRow
 	r := &x.R
-	err := row.Scan(&r.ID, &x.Host, &r.Host, &r.Address, &r.Slug, &r.Title, &r.Reason, &r.Create, &r.Status, &r.Created, &r.Expires, &r.Org)
+	err := row.Scan(&r.ID, &x.Host, &r.Host, &r.Address, &r.Slug, &r.Title, &r.Reason, &r.Create, &r.Status, &r.Created, &r.Expires, &r.Org, &r.OrgCreated)
 	if len(r.ID) > 6 {
 		r.Ref = r.ID[len(r.ID)-6:]
 	}
@@ -94,13 +94,22 @@ func (q *Q) PendingOrgRequestFor(ctx context.Context, host int64, slug string, n
 }
 
 // EndOrgRequest moves a pending request to its final state (org: the organisation the host
-// was admitted to, for approved). ErrNotFound when it is no longer pending.
-func (q *Q) EndOrgRequest(ctx context.Context, id, status, org string, now time.Time) error {
+// was admitted to, for approved; created: that organisation was created for this request).
+// ErrConflict when it is no longer pending.
+func (q *Q) EndOrgRequest(ctx context.Context, id, status, org string, created bool, now time.Time) error {
 	var o any
 	if org != "" {
 		o = org
 	}
-	return one(q.q.ExecContext(ctx, `UPDATE org_requests SET status=?,org_id=? WHERE id=? AND status='pending' AND expires>?`, status, o, id, ms(now)))
+	return one(q.q.ExecContext(ctx, `UPDATE org_requests SET status=?,org_id=?,org_created=? WHERE id=? AND status='pending' AND expires>?`, status, o, created, id, ms(now)))
+}
+
+// OrgRequestsSince counts the requests a host made since t, whatever became of them (ended
+// rows are kept for a day after they expired).
+func (q *Q) OrgRequestsSince(ctx context.Context, host int64, t time.Time) (int, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM org_requests WHERE host=? AND created>?`, host, ms(t)).Scan(&n)
+	return n, err
 }
 
 // ResolveOrgRequests marks the host's pending requests for the organisation's slug approved:

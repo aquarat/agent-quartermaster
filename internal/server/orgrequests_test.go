@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -348,7 +349,7 @@ func TestOrgRequestCreateAndAdmit(t *testing.T) {
 	if approver != 1 {
 		t.Fatal("the owner is not the new organisation's approver")
 	}
-	if st, got := x.poll(x.late, r.ID); st != 200 || got.Status != "approved" || got.Org != orgID {
+	if st, got := x.poll(x.late, r.ID); st != 200 || got.Status != "approved" || got.Org != orgID || !got.OrgCreated {
 		t.Fatalf("host sees %d %+v", st, got)
 	}
 	var orgs api.HostOrgs
@@ -379,6 +380,7 @@ func TestOrgRequestCreateStale(t *testing.T) {
 	for name, change := range map[string]func(*api.OrgRequestCreatePlan){
 		"fingerprint": func(p *api.OrgRequestCreatePlan) { p.Host.Fingerprint = strings.Repeat("0", 64) },
 		"title clash": func(p *api.OrgRequestCreatePlan) { p.Org.Title = "CLIENT a" },
+		"look-alike":  func(p *api.OrgRequestCreatePlan) { p.Org.Title = "C1ient-A" },
 		"slug":        func(p *api.OrgRequestCreatePlan) { p.Org.Slug = "gamma" },
 		"record":      func(p *api.OrgRequestCreatePlan) { p.Request.Address = "192.0.2.1" },
 		"owner":       func(p *api.OrgRequestCreatePlan) { p.Owner = strings.Repeat("f", 32) },
@@ -477,7 +479,7 @@ func TestOrgRequestAdmitResolves(t *testing.T) {
 	if cst, dst, _ := x.decideOrg("org_host", plan.Host.Enrollment, "admit", plan, nil); cst != 200 || dst != 200 {
 		t.Fatalf("admit: %d %d", cst, dst)
 	}
-	if st, got := x.poll(x.late, r.ID); st != 200 || got.Status != "approved" || got.Org != vOrg {
+	if st, got := x.poll(x.late, r.ID); st != 200 || got.Status != "approved" || got.Org != vOrg || got.OrgCreated {
 		t.Fatalf("request after the admission: %d %+v", st, got)
 	}
 	if st, got := x.poll(x.late, other.ID); st != 200 || got.Status != "pending" {
@@ -680,5 +682,62 @@ func TestOrgRequestSettingsReplace(t *testing.T) {
 	got := x.audits("org_request_settings")
 	if len(got) != 3 || !strings.Contains(got[0], "hosts see organisation names: off -> off; default policy for proposed organisations: none (the Create organisation defaults) -> grants 1800s..86400s") || !strings.Contains(got[1], "names: off -> on") {
 		t.Fatalf("audit %q", got)
+	}
+}
+
+// Every request notifies the owner and a withdrawal frees its pending slot, so a host may make
+// OrgRequestsPerHour requests an hour, whatever became of them; the limit is its own history.
+func TestOrgRequestRateLimit(t *testing.T) {
+	x := newOrgReqEnv(t)
+	for i := range OrgRequestsPerHour {
+		st, r, _ := x.ask(x.late, fmt.Sprintf("org-%d", i), i%2 == 0, "", orgReason)
+		if st != 200 {
+			t.Fatalf("request %d: %d", i, st)
+		}
+		if st, _ := agentDo(t, x.late, "POST", x.agent.URL+"/v2/org-requests/"+r.ID+"/cancel", struct{}{}, nil); st != 200 {
+			t.Fatalf("cancel %d: %d", i, st)
+		}
+	}
+	st, body := x.post(x.late, "/v2/org-requests", api.OrgRequestBody{Slug: "client-a", Reason: orgReason})
+	var e api.Error
+	_ = json.Unmarshal(body, &e)
+	if st != 429 || e.Code != "rate_limited" || !strings.Contains(e.Message, "in the last hour") {
+		t.Fatalf("over the limit: %d %s", st, body)
+	}
+	// The same answer for a name that does not exist: it is about the host only.
+	if st, _, code := x.ask(x.late, "never-heard-of", true, "", orgReason); st != 429 || code != "rate_limited" {
+		t.Fatalf("over the limit, unknown name: %d %s", st, code)
+	}
+	// Another host is not limited by it; an hour later the host may ask again.
+	if st, _, _ := x.ask(x.first, "client-a", false, "", orgReason); st != 200 {
+		t.Fatalf("another host: %d", st)
+	}
+	x.clock.Advance(time.Hour + time.Second)
+	if st, _, _ := x.ask(x.late, "client-a", false, "", orgReason); st != 200 {
+		t.Fatalf("an hour later: %d", st)
+	}
+}
+
+func TestTitleSkeleton(t *testing.T) {
+	for _, c := range [][2]string{{"Client A", "client-a"}, {"Personal", "PERS0NAL"}, {"Acme", "ACME"}, {"Bill", "B1II"}, {"Morn", "rnorn"}, {"Swiss", "5wiss"}} {
+		if titleSkeleton(c[0]) != titleSkeleton(c[1]) {
+			t.Errorf("%q and %q read differently", c[0], c[1])
+		}
+	}
+	if titleSkeleton("Acme") == titleSkeleton("Acne") {
+		t.Error("different titles fold together")
+	}
+}
+
+func TestConflictOr(t *testing.T) {
+	for _, err := range []error{store.ErrConflict, store.ErrNotFound, fmt.Errorf("x: %w", errors.New("UNIQUE constraint failed: organisations.slug"))} {
+		var ae *apiErr
+		if !errors.As(conflictOr(err, "m"), &ae) || ae.status != 409 {
+			t.Errorf("%v: not a conflict", err)
+		}
+	}
+	other := errors.New("disk I/O error")
+	if conflictOr(other, "m") != other {
+		t.Error("another error became a conflict")
 	}
 }

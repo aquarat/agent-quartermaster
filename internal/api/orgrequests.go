@@ -82,8 +82,11 @@ type OrgRequest struct {
 	Status  string `json:"status"`
 	Created int64  `json:"created_at"` // ms
 	Expires int64  `json:"expires_at"` // ms
-	// Org is the organisation's ID once the host was admitted ("" otherwise).
-	Org string `json:"org"`
+	// Org is the organisation's ID once the host was admitted ("" otherwise); OrgCreated
+	// says the owner created that organisation for this request ("Create and admit"), so it
+	// has no encryption key yet. False when the host was admitted to one that existed.
+	Org        string `json:"org"`
+	OrgCreated bool   `json:"org_created"`
 }
 
 // Record is the part of a request the owner's passkey signs: never the reason.
