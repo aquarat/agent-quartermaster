@@ -286,7 +286,8 @@ broker backup; and it can be wiped without touching anything that matters for se
 
 Every input (exact bytes and digest), every call (exact request and response bodies, provider
 request ID, requested and returned model, parameters, local model digest, TLS peer digest,
-latency, token counts, cost and the price table version), every label, and every run. Table
+latency, token counts, cost or the mark that it is unknown, and the price's version), every
+label, and every run. Table
 layout and export format: [API.md](API.md#vetting-log-varlibaqmas-vetvetdb).
 
 **Retention: one year** (365 days, the owner's choice), per scope; an hourly purge and a daily
@@ -346,7 +347,8 @@ The page (Settings → Shadow votes) shows **no vote on any approval card**: a v
 would influence the owner's decision, which is the label the votes are measured against.
 
 * **Health**: on/off, each vetter's pinned model, last success and error, queue, dropped events,
-  spend against any cap.
+  spend against any cap (with the calls of unknown cost counted apart), and how each cloud
+  vetter's model is priced (entered, built in, unknown).
 * **Summary** per kind × vetter × prompt: inputs, calls, errors, risk distribution, agreement with
   the owner, false low (the model said low, the owner denied or revoked), fast-path candidates
   (low, and the owner approved by a tap), tripwire candidates (a silent approval the model called
@@ -364,6 +366,24 @@ logged anyway. A monthly cap per cloud provider can be set (no tap) and, once se
 removed with a passkey; with a cap the daily limit is a tenth of it, and calls over it are
 recorded as `skipped: budget`. At published prices a request costs roughly one to five US cents
 across both cloud vetters and both prompts.
+
+**Prices are optional** (decisions
+[`261201-100000-02`](decisions/261201-100000-02-vetting-prices-optional.md) and
+[`261201-100000-03`](decisions/261201-100000-03-vetting-cap-needs-a-price.md)). A call is priced
+by the price entered in the setup ("Override prices", `[prices."<vetter>/<model>"]`) if there is
+one, else by the **built-in table** (`vetapi.BuiltinPrices`: Anthropic's first-party prices for
+`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5` as of
+2026-11-03, Haiku with its price above 100K prompt tokens; no OpenAI model), and the price's
+version is logged with the call (`builtin:anthropic-2026-11-03`, or the setup's `setup-…`). A
+model in neither is still called; its calls are logged with their tokens and an **unknown
+cost** (`cost_unknown`, price version `unknown`), never as 0: the page says "+ N calls of unknown
+cost" next to a sum and "unknown" for a call, and neither the spend behind a cap nor a summary
+adds them. **A cap needs a price**: a cap cannot count calls of unknown cost, so that combination
+is refused everywhere: the broker refuses to set a cap for a provider whose model has no price,
+"Set up LLM vetting" refuses a model without a price for a provider with a cap (the form says
+so first), a replay with a cost limit is refused, and should a cap and an unknown price meet
+anyway (a cap set while the service was unreachable), the service makes no such call
+(`skipped: price`) and the page says why. Calls on the ChatGPT plan cost 0 and need no price.
 
 **Kill switch**: **Stop all vetting** on the page (no tap: it only stops data leaving; the
 service is told at once); turning it back on is signed. Root's switch `enabled = false` in

@@ -26,6 +26,9 @@ import {
   scopeChanged,
   signVetting,
   summaryCells,
+  costWords,
+  priceWords,
+  builtinPrice,
   turnOnAction,
   usd,
   widens,
@@ -116,6 +119,24 @@ describe("words and numbers", () => {
     expect(outcomeWords("timeout")).toBe("timed out");
     expect(outcomeWords("toString")).toBe("unknown outcome");
   });
+  const summaryRow = () => ({
+    kind: "exec",
+    vetter: "openai",
+    prompt: "action/1",
+    inputs: 10,
+    calls: 11,
+    errors: 1,
+    risk: null,
+    labeled: 0,
+    agree: 0,
+    disagree: 0,
+    false_low: 0,
+    fast_path_candidates: 0,
+    tripwire_candidates: 0,
+    latency_p50_ms: 0,
+    latency_p95_ms: 0,
+    cost_microusd: 0,
+  });
   test("summary rows", () => {
     const cells = summaryCells({
       kind: "exec",
@@ -141,6 +162,23 @@ describe("words and numbers", () => {
     expect(riskDistribution(null)).toBe("–");
     expect(usd(0)).toBe("USD 0");
     expect(usd(2_500_000)).toBe("USD 2.50");
+  });
+  test("unknown cost is never shown as 0", () => {
+    const row = { ...summaryRow(), calls: 4, cost_microusd: 12_345, cost_unknown_calls: 3 };
+    expect(summaryCells(row).at(-1)).toBe("USD 0.0123 + 3 calls of unknown cost");
+    expect(summaryCells({ ...row, cost_microusd: 0, cost_unknown_calls: 4 }).at(-1)).toBe("unknown (4 calls)");
+    expect(costWords(0, 1, 1)).toBe("unknown (1 call)");
+    expect(costWords(0, 0)).toBe("USD 0");
+    expect(costWords(500, Number.NaN)).toBe("USD 0.0005");
+    expect(priceWords({ source: "built-in", version: "b", input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 }, 0)).toBe(
+      "built-in: input 2 · output 10 · cached input 0.1 · cache write 2.5 USD per million tokens",
+    );
+    expect(priceWords({ source: "configured", input: 3, output: 15 }, 0)).toBe("entered in the setup: input 3 · output 15 USD per million tokens");
+    expect(priceWords({ source: "unknown" }, 0)).toContain("unknown cost");
+    expect(priceWords({ source: "unknown" }, 5)).toContain("no call is made while the cap is set");
+    expect(priceWords(undefined, 0)).toBe("–");
+    expect(builtinPrice([{ vetter: "anthropic", model: "m", input: 1, output: 2, cache_known: true, source: "s", version: "v" }], "anthropic", "m")?.input).toBe(1);
+    expect(builtinPrice(null, "anthropic", "m")).toBeUndefined();
   });
   test("period, query and export link", () => {
     const now = new Date(2026, 10, 30, 12).getTime();

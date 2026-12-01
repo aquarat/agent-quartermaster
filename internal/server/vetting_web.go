@@ -47,6 +47,9 @@ type vetView struct {
 	Purged     *vetapi.PurgeResult `json:"purged,omitempty"`
 	// SignIn answers a ChatGPT sign-in's finish or a sign-out (no token).
 	SignIn *vetapi.ChatGPTResult `json:"sign_in,omitempty"`
+	// BuiltinPrices is the vetting service's compiled-in price table (the same binary's), for
+	// the setup form: the price a model is billed at when the owner enters none.
+	BuiltinPrices []vetapi.BuiltinPrice `json:"builtin_prices"`
 }
 
 func (s *Server) vettingRoutes(m *http.ServeMux) {
@@ -118,7 +121,8 @@ func (s *Server) vetConfigured(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) buildVetView(ctx context.Context) (vetView, error) {
-	v := vetView{Configured: s.vet != nil, Groups: vetapi.Groups, Vetters: vetapi.Vetters, Kinds: vetapi.Kinds, Scopes: []vetScopeView{}, Caps: map[string]int{}}
+	v := vetView{Configured: s.vet != nil, Groups: vetapi.Groups, Vetters: vetapi.Vetters, Kinds: vetapi.Kinds, Scopes: []vetScopeView{}, Caps: map[string]int{},
+		BuiltinPrices: vetapi.BuiltinPrices}
 	if s.vet == nil {
 		return v, nil
 	}
@@ -361,6 +365,27 @@ func (s *Server) vetNarrow(w http.ResponseWriter, r *http.Request, _ string) {
 
 func vetProvider(p string) bool { return p == vetapi.VetterAnthropic || p == vetapi.VetterOpenAI }
 
+// vetCapNeedsPrice refuses a cap for a provider whose model has no known price, as the vetting
+// service reports it: a cap cannot count calls of unknown cost (decision 261201-100000-03).
+// Removing a cap (0) is always allowed. When the service does not answer, or is older and does
+// not report prices (it never calls a cloud vetter without a configured price), nothing is
+// refused here: the service itself makes no call a cap cannot count.
+func (s *Server) vetCapNeedsPrice(ctx context.Context, provider string, usd int) error {
+	if usd <= 0 || s.vet == nil || s.vet.api == nil {
+		return nil
+	}
+	hctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	h, err := s.vet.api.Health(hctx)
+	if err != nil {
+		return nil
+	}
+	if p, ok := h.Prices[provider]; ok && p.Source == vetapi.PriceUnknown {
+		return errConflict(fmt.Sprintf("no price is known for the %s vetter's model %s, so a spending cap cannot count its calls: enter the model's price in the setup (Override prices) first", provider, h.Models[provider]))
+	}
+	return nil
+}
+
 // vetCapNarrows: setting a cap where there was none, or lowering one.
 func vetCapNarrows(old, nw int) bool { return nw > 0 && (old == 0 || nw < old) }
 
@@ -388,6 +413,10 @@ func (s *Server) vetCapLower(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	if !vetCapNarrows(caps[in.Provider], in.MonthUSD) {
 		s.writeErr(w, r, errConflict("raising or removing a cap needs a passkey"))
+		return
+	}
+	if err := s.vetCapNeedsPrice(ctx, in.Provider, in.MonthUSD); err != nil {
+		s.writeErr(w, r, err)
 		return
 	}
 	if err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -445,6 +474,9 @@ func (s *Server) vetSigned(ctx context.Context, action, id string, raw json.RawM
 		}
 		if err := strictJSON(raw, &p); err != nil || !vetProvider(id) || p.MonthUSD < 0 || p.MonthUSD > vetapi.MaxMonthUSD {
 			return "", errBad("invalid cap")
+		}
+		if err := s.vetCapNeedsPrice(ctx, id, p.MonthUSD); err != nil {
+			return "", err
 		}
 		return canonicalJSON(map[string]any{"month_usd": p.MonthUSD}), nil
 	case canon.ActionPurge:
@@ -661,6 +693,9 @@ func (s *Server) vetDecide(w http.ResponseWriter, r *http.Request, sess string) 
 			MonthUSD int `json:"month_usd"`
 		}
 		if err = json.Unmarshal([]byte(sg.Params), &p); err == nil {
+			err = s.vetCapNeedsPrice(ctx, sg.ID, p.MonthUSD)
+		}
+		if err == nil {
 			err = s.store.Tx(ctx, func(q *store.Q) error {
 				if s.seal != nil {
 					if err := s.sealOwner(ctx, q, sess, pkID); err != nil {

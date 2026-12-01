@@ -11,7 +11,7 @@ import { explainError } from "./flows";
 import { countdown, visibleText as vt } from "./format";
 import type { SetupTask, SetupView, VetPrice, VettingInfo, VettingParams } from "./setup";
 import { Invalid, SetupPage, type Collected } from "./setupPage";
-import { callbackProblem, signInAction, signOutAction, startChatGPT, type ChatGPTStart, type Health, type VettingAction, type VettingView } from "./vetting";
+import { builtinPrice, callbackProblem, priceText, signInAction, signOutAction, startChatGPT, type BuiltinPrice, type ChatGPTStart, type Health, type VettingAction, type VettingView } from "./vetting";
 import type { Authenticator } from "./webauthn";
 
 // ---- the status words ----
@@ -110,16 +110,39 @@ export function keySecrets(keys: Record<string, string>): Record<string, string>
   return out;
 }
 
+/** What the Shadow votes page knows that the setup form checks against: the spending caps and
+ * the built-in price table. */
+export interface SetupContext {
+  caps: Record<string, number>;
+  builtin: readonly BuiltinPrice[] | null;
+}
+const NO_CONTEXT: SetupContext = { caps: {}, builtin: null };
+
+const emptyPrice = (pr: VetPrice) => !pr.input && !pr.output && !pr.cache_read && !pr.cache_write;
+
+/** A vetter on an API key with a monthly cap but no price to count with (none entered, none
+ * built in): the runner refuses it (decision 261201-100000-03). "" when there is none. */
+export function capProblem(p: VettingParams, ctx: SetupContext): string {
+  const one = (vetter: string, who: string, on: boolean, model: string, pr: VetPrice): string => {
+    const cap = ctx.caps[vetter] ?? 0;
+    if (!on || !(cap > 0) || !emptyPrice(pr) || builtinPrice(ctx.builtin, vetter, model)) return "";
+    return `${who}: a monthly spending cap of USD ${cap} is set, and no price is known for the model ${model} (it is not in the built-in table): enter its price under “Override prices”, or remove the cap under Settings below first.`;
+  };
+  return one("anthropic", "Anthropic", p.anthropic.enabled, p.anthropic.model, p.anthropic.price) || one("openai", "OpenAI", p.openai.enabled && p.openai.auth === "key", p.openai.model, p.openai.price);
+}
+
 /** Checks of the complete parameters, in the runner's words where it would refuse. */
-export function vettingProblem(p: VettingParams, stored: Record<string, boolean>, newKeys: Record<string, boolean>): string {
+export function vettingProblem(p: VettingParams, stored: Record<string, boolean>, newKeys: Record<string, boolean>, ctx: SetupContext = NO_CONTEXT): string {
   const a = p.anthropic, o = p.openai, l = p.local;
   if (!a.enabled && !o.enabled && !l.enabled) return "Turn on at least one vetter (or remove LLM vetting below).";
   for (const [n, m, on] of [["Anthropic", a.model, a.enabled], ["OpenAI", o.model, o.enabled], ["Local", l.model, l.enabled]] as const) {
     if ((on || m) && !MODEL_RE.test(m)) return `${n}: enter the model ID (letters, digits and . _ : / @ + -).`;
   }
   if (!EFFORT_RE.test(a.effort) || !EFFORT_RE.test(o.effort)) return "The effort is one lowercase word.";
-  const price = (n: string, pr: VetPrice, need: boolean) => (need && (!pr.input || !pr.output) ? `${n}: enter the input and output price, so that each call's cost is logged.` : "");
-  const pp = price("Anthropic", a.price, a.enabled) || (o.auth === "key" ? price("OpenAI", o.price, o.enabled) : "");
+  // Prices are optional (the built-in one, or the cost is logged as unknown); one entered needs
+  // at least the input and output price.
+  const price = (n: string, pr: VetPrice) => (!emptyPrice(pr) && (!pr.input || !pr.output) ? `${n}: an entered price needs at least the input and output price; leave every price empty to use the built-in one.` : "");
+  const pp = price("Anthropic", a.price) || (o.auth === "key" ? price("OpenAI", o.price) : "") || capProblem(p, ctx);
   if (pp) return pp;
   if (l.enabled || l.base_url) {
     if (!LOCAL_RE.test(l.base_url)) return "Local: the address is https://host:port of the llama-server.";
@@ -187,33 +210,68 @@ function keyField(label: string, stored: boolean, where: Child): { el: HTMLInput
   };
 }
 
-/** One vetter's price fields. */
-function priceFields(p: VetPrice, cacheWrite: boolean) {
+/** What the form says about a model's built-in price (and a cap that needs one). */
+export function builtinWords(ctx: SetupContext, vetter: string, model: string): string {
+  if (!model) return "Enter the model to see its built-in price.";
+  const b = builtinPrice(ctx.builtin, vetter, model);
+  if (b) {
+    const long = b.long_prompt_tokens ? ` (prompts above ${b.long_prompt_tokens.toLocaleString("en")} tokens: input ${b.long_input} · output ${b.long_output})` : "";
+    return `Built-in price for ${model}: ${priceText(b)}${long}; ${b.source}. Leave these fields empty to use it.`;
+  }
+  const cap = ctx.caps[vetter] ?? 0;
+  return cap > 0
+    ? `No built-in price for ${model}, and a monthly cap of USD ${cap} is set: enter the price here, or the setup is refused (a cap cannot count calls of unknown cost).`
+    : `No built-in price for ${model}: without one entered here, each call is logged with its tokens and an unknown cost (not 0).`;
+}
+
+/** One vetter's price fields, folded under "Override prices" with the built-in price shown. */
+function priceFields(p: VetPrice, cacheWrite: boolean, vetter: string, env: FormEnv, model: () => string) {
   const input_ = input("text", p.input, "e.g. 3");
   const output = input("text", p.output, "e.g. 15");
   const read = input("text", p.cache_read, "none");
   const write = input("text", p.cache_write, "none");
   for (const el of [input_, output, read, write]) el.inputMode = "decimal";
+  const builtin = h("p", { class: "hint muted", "data-vet-builtin": vetter });
+  const refresh = () => (builtin.textContent = vt(builtinWords(env.context(), vetter, model())));
+  refresh();
+  env.listen(refresh);
   const row = h(
-    "div",
-    { class: "vet-prices" },
-    field("Input price", input_),
-    field("Output price", output),
-    field("Cached input price", read),
-    cacheWrite ? field("Cache write price", write) : null,
-    h("p", { class: "hint muted" }, "US dollars per million tokens, from the provider's pricing page. Each call's cost is logged with it; spending caps count it."),
+    "details",
+    { class: "setup-more vet-price-override", "data-vet-prices": vetter },
+    h("summary", null, "Override prices"),
+    builtin,
+    h(
+      "div",
+      { class: "vet-prices" },
+      field("Input price", input_),
+      field("Output price", output),
+      field("Cached input price", read),
+      cacheWrite ? field("Cache write price", write) : null,
+      h("p", { class: "hint muted" }, "US dollars per million tokens, from the provider's pricing page. Optional: an entered price replaces the built-in one. Each call's cost is logged with it; spending caps count it."),
+    ),
   );
+  // Open when a price was entered before, so that what will be signed is in view.
+  (row as HTMLDetailsElement).open = !emptyPrice(p);
   const read_ = (who: string): VetPrice => ({
     input: normalPrice(input_.value, `${who} input price`),
     output: normalPrice(output.value, `${who} output price`),
     cache_read: normalPrice(read.value, `${who} cached input price`, true),
     cache_write: cacheWrite ? normalPrice(write.value, `${who} cache write price`, true) : "",
   });
-  return { row, read: read_ };
+  return { row, read: read_, refresh };
 }
 
+/** What the form needs from the page around it. */
+export interface FormEnv {
+  /** The caps and the built-in prices as the page last loaded them. */
+  context(): SetupContext;
+  /** Called again whenever the page's context changes. */
+  listen(fn: () => void): void;
+}
+const NO_ENV: FormEnv = { context: () => NO_CONTEXT, listen: () => {} };
+
 /** The setup form: the complete configuration, prefilled from what is installed. */
-export function setupForm(v: SetupView, label: string, run: (label: string, collect: () => Collected) => HTMLElement): Child[] {
+export function setupForm(v: SetupView, label: string, run: (label: string, collect: () => Collected) => HTMLElement, env: FormEnv = NO_ENV): Child[] {
   const info: VettingInfo | null | undefined = v.vetting;
   const cur: VettingParams = info?.params ?? DEFAULT_VETTING;
   const stored = info?.keys ?? {};
@@ -221,7 +279,8 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   const aOn = tick("Ask Anthropic", cur.anthropic.enabled);
   const aModel = input("text", cur.anthropic.model, "e.g. claude-sonnet-5-5");
   const aEffort = choose("a-effort", ANTHROPIC_EFFORT, cur.anthropic.effort);
-  const aPrice = priceFields(cur.anthropic.price, true);
+  const aPrice = priceFields(cur.anthropic.price, true, "anthropic", env, () => aModel.value.trim());
+  aModel.addEventListener("input", aPrice.refresh);
   const aKey = keyField("Anthropic API key", !!stored["anthropic"], ["Create one in the Anthropic Console: ", link("https://console.anthropic.com/settings/keys", "console.anthropic.com → Settings → API keys"), ". A workspace of its own with a spending limit is a good idea."]);
 
   const oOn = tick("Ask OpenAI", cur.openai.enabled);
@@ -233,7 +292,8 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
   (cur.openai.auth === "key" ? oKeyAuth : oPlan).checked = true;
   const oModel = input("text", cur.openai.model, "e.g. gpt-6.2-astra");
   const oEffort = choose("o-effort", OPENAI_EFFORT, cur.openai.effort);
-  const oPrice = priceFields(cur.openai.price, false);
+  const oPrice = priceFields(cur.openai.price, false, "openai", env, () => oModel.value.trim());
+  oModel.addEventListener("input", oPrice.refresh);
   const oKey = keyField("OpenAI API key", !!stored["openai"], ["Create one on the OpenAI platform: ", link("https://platform.openai.com/api-keys", "platform.openai.com → API keys"), "."]);
   const keyPart = h("div", { class: "vet-openai-key" }, oPrice.row, oKey.row);
   const planPart = h(
@@ -302,7 +362,7 @@ export function setupForm(v: SetupView, label: string, run: (label: string, coll
     p.anthropic_key = "anthropic_key" in secrets;
     p.openai_key = "openai_key" in secrets;
     p.local_key = "local_key" in secrets;
-    const problem = vettingProblem(p, stored, { anthropic: p.anthropic_key, openai: p.openai_key, local: p.local_key });
+    const problem = vettingProblem(p, stored, { anthropic: p.anthropic_key, openai: p.openai_key, local: p.local_key }, env.context());
     if (problem) throw new Invalid(problem);
     return {
       params: p as unknown as Record<string, unknown>,
@@ -389,8 +449,18 @@ function removeForm(v: SetupView, label: string, run: (label: string, collect: (
 export class VettingSetupPanel {
   readonly el = h("div", { class: "setup vet-setup-tasks", "data-vet": "setup-tasks" });
   private page: SetupPage;
+  /** The current setup form's refreshers (a new form replaces them). */
+  private listeners: (() => void)[] = [];
 
-  constructor(api: Api, auth: Authenticator, hooks: { signedOut(): void; changed?(): void; pollMs?: number; idleMs?: number }) {
+  constructor(
+    api: Api,
+    auth: Authenticator,
+    hooks: { signedOut(): void; changed?(): void; pollMs?: number; idleMs?: number; context?(): SetupContext },
+  ) {
+    const env: FormEnv = {
+      context: () => hooks.context?.() ?? NO_CONTEXT,
+      listen: (fn) => this.listeners.push(fn),
+    };
     this.page = new SetupPage(this.el, api, auth, {
       openMigration: () => {},
       openUpdate: () => {},
@@ -403,13 +473,19 @@ export class VettingSetupPanel {
       form: (t: SetupTask, v: SetupView, can: boolean, label: string, run) => {
         if (!can) return [];
         if (t.id === "vetting-setup") {
-          const f = setupForm(v, label, run);
+          this.listeners = [];
+          const f = setupForm(v, label, run, env);
           return t.state === "done" ? [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Change the setup"), f)] : f;
         }
         if (t.id === "vetting-remove") return [h("details", { class: "setup-more", "data-keep": "again" }, h("summary", null, "Remove…"), removeForm(v, "Remove…", run))];
         return undefined;
       },
     });
+  }
+
+  /** The page's caps or price table changed: the form's notes follow. */
+  contextChanged(): void {
+    for (const fn of this.listeners) fn();
   }
 
   start(): void {

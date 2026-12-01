@@ -2103,6 +2103,7 @@ timeout_seconds = 60
 concurrency = 1
 max_tokens = 512
 
+# Optional: a price overrides the built-in one (vetapi.BuiltinPrices) for that model.
 [prices."anthropic/claude-sonnet-5-5"]  # USD per million tokens
 version = "2026-11-30"
 input = 2.0
@@ -2110,8 +2111,8 @@ output = 10.0
 cache_read = 0.10
 cache_write = 2.50
 
-[prices."openai/gpt-6.2-astra"]
-version = "2026-11-30"
+[prices."openai/gpt-6.2-astra"]           # no OpenAI model is built in: without this the
+version = "2026-11-30"                    # cost of its calls is logged as unknown
 input = 8.0
 output = 40.0
 cache_read = 0.40
@@ -2121,8 +2122,12 @@ cache_write = 10.0
 "Set up LLM vetting" (SETUP.md) writes this file from the settings the owner signs (a header says
 so; running the task again rewrites it) and sets `[vetting] socket` in the broker's.
 
-A cloud vetter whose model has no price is not called (`skipped: price`) rather than logging a
-cost of 0; the local vetter costs 0. A vetter with `enabled = false` or no key is not called. A
+A cloud call is priced by its `[prices]` entry, else by the built-in table (`vetapi.BuiltinPrices`,
+Anthropic's first-party prices as of 2026-11-03 for `claude-fable-5-2`, `claude-opus-5-5`,
+`claude-sonnet-5-5` and `claude-haiku-5-5`; exact model IDs only), else its cost is **unknown**:
+the call is made and logged with its tokens, `cost_unknown = 1` and `price_version = "unknown"`,
+and never counted as 0. A call whose cost would be unknown while the provider has a cap (or a
+replay has a cost limit) is not made (`skipped: price`). The local vetter costs 0. A vetter with `enabled = false` or no key is not called. A
 `base_url` must be `https://` unless the section sets `allow_insecure_base_url = true`, which is
 for tests against fake providers only. The configuration snapshot stored with each run holds no
 key and no credentials of `egress_proxy`.
@@ -2292,7 +2297,7 @@ inputs(id PK, schema, builder, kind, event, object_id, scope, scope_label, creat
 calls(id PK, input_id, run_id, vetter, prompt, prompt_sha256, queued_at, started_at,
       latency_ms, model_requested, model_returned, model_digest, params_json, request_json,
       response_json, http_status, provider_request_id, input_tokens, output_tokens,
-      cache_read_tokens, cache_write_tokens, cost_microusd, price_version, stop_reason,
+      cache_read_tokens, cache_write_tokens, cost_microusd, cost_unknown, price_version, stop_reason,
       outcome, skip_reason, risk, concerns_json, story, note, tls_peer_sha256)
 labels(object_kind, object_id, outcome, decided_by, ttl_granted_seconds, decided_at, source,
        PRIMARY KEY(object_kind, object_id, outcome))
@@ -2304,7 +2309,10 @@ timeout, http, skipped` (`skip_reason`: `disabled, budget, price, stale`; a vett
 key is never queued, and an unknown kind is refused with 400 at `POST /v1/inputs`). A `spend`
 table (provider, day, cost) backs the caps; a purge does not reset it. Rows
 older than their scope's retention are deleted hourly; the file is vacuumed daily. A
-`cost_microusd` is computed from the price table and the call's token counts.
+`cost_microusd` is computed from the price (entered, else built in) and the call's token counts;
+`cost_unknown` (0 or 1, added to older databases at start) marks a call whose model had no price:
+its `cost_microusd` is 0 but not its cost, and it never reaches `spend`. `skip_reason` `price`:
+the cost would be unknown and a cap or a replay's cost limit applies.
 
 ## Operator commands (on the bastion, as the vetting service's user)
 
@@ -2342,6 +2350,8 @@ client and host IDs, so that the next sign-in reuses the issued client) and revo
 prints "Signed out: the sign-in is revoked at OpenAI …" only when everything live was revoked and
 "Not signed in." when there was nothing, and fails when the service is there but does not answer.
 `chatgpt-status` reads the file. The `aqmasd vet` commands make themselves non-dumpable first.
+A replay of a cloud vetter whose model has no price (entered or built in) is refused with
+`409 no_price` when it has a cost limit (`--max-cost`, or the page's) or the provider has a cap.
 `chatgpt-login` and `chatgpt-logout` refuse to run as root. `Health` (0.13.0+) also carries `auth` (per running cloud
 vetter: `key` or `chatgpt`), `unavailable` (configured vetters not called because a credential is
 missing — no key file, or not signed in to ChatGPT — and why), `disabled` (vetters switched off
@@ -2349,10 +2359,18 @@ in the configuration) and `chatgpt` (`signed_in` — false also when OpenAI refu
 `account`, `signed_in_at`, `expires_at`, `refreshed_at`, `error`; never a token). A plan vetter
 that is not signed in is not called at all: no call is queued and no row is written.
 
+Newer than 0.13.0: `Health.prices` gives each running cloud vetter's `PriceInfo` (`source`
+`configured`, `built-in`, `unknown` or `plan`, `version`, and the prices in USD per million
+tokens); `Spend.unknown_cost_calls` counts this month's calls of unknown cost (not in
+`month_usd`); `SummaryRow.cost_unknown_calls` the row's calls of unknown cost (not in
+`cost_microusd`); `CallDetail.cost_unknown` and an export's `cost_unknown` mark one call. An
+older service sends none of them (and never calls a cloud vetter without a configured price).
+
 ## Web API (owner session)
 
 * `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
-  "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped}`. `configured` is
+  "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped, builtin_prices}`
+  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form). `configured` is
   false without `[vetting] socket`; then every other route answers 409. Archived organisations
   are listed (and pushed to the service) with `archived: true`: their data keeps its retention
   and can be purged.
@@ -2364,7 +2382,10 @@ that is not signed in is not called at all: no call is queued and no row is writ
   expected_revision}` → the view: applies a change that only narrows (no tap); a change that
   widens anything answers 409 "needs a passkey".
 * `POST /api/ui/vetting/cap` `{provider, month_usd}` → the view: sets a cap where there was none
-  or lowers one (no tap); raising or removing a cap needs a passkey.
+  or lowers one (no tap); raising or removing a cap needs a passkey. A cap above 0 (here, in the
+  `cap` challenge and again at its decide) answers 409 while the vetting service reports the
+  provider's model price as `unknown`: a cap cannot count calls of unknown cost. Removing a cap
+  is always possible.
 * `POST /api/ui/vetting/challenge` `{action, id, params}` → `ChallengeResponse` and
   `POST /api/ui/vetting/decide` `{challenge_id, assertion, callback?}` → the view (and `purged`
   for a purge, `sign_in` (`ChatGPTResult`) for a sign-in or sign-out): the signed actions below.

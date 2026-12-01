@@ -616,12 +616,14 @@ func TestBudgetPriceAndKeys(t *testing.T) {
 		}
 	})
 	t.Run("price", func(t *testing.T) {
+		// No price for the model, no cap: the call is made and logged with unknown cost (the
+		// rest is TestPrices).
 		h := start(t, setup{vetters: []string{"anthropic", "local"}, noPrice: "anthropic"})
 		h.push(true, nil, shadowScope("org-a"))
 		h.postInput(mkInput(inputSpec{object: "a"}))
 		h.waitCalls(2)
 		r := h.rows("vetter = 'anthropic'")
-		if len(r) != 1 || r[0].outcome != "skipped" || r[0].skip != "price" || len(h.fakes["anthropic"].requests()) != 0 {
+		if len(r) != 1 || r[0].outcome != "ok" || r[0].cost != 0 || r[0].inTok != 1000 || len(h.fakes["anthropic"].requests()) != 1 {
 			t.Fatalf("%+v", r)
 		}
 		if r := h.rows("vetter = 'local'"); r[0].outcome != "ok" || r[0].cost != 0 {

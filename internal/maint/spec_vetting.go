@@ -2,9 +2,12 @@ package maint
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
+
+	"github.com/aquarat/agent-quartermaster/internal/vetapi"
 )
 
 // LLM vetting from the web UI (docs/LLM-VETTING.md §1, docs/SETUP.md): the runner installs, changes
@@ -42,8 +45,10 @@ var VettingSpecs = []Spec{
 
 func init() { Specs = append(Specs, VettingSpecs...) }
 
-// VetPrice is a cloud vetter's price, US dollars per million tokens, as decimal text ("" = 0;
-// input and output are required for a vetter on an API key).
+// VetPrice is a cloud vetter's price, US dollars per million tokens, as decimal text ("" =
+// none). It is optional (decision 261201-100000-02): empty, the vetting service uses its
+// built-in price for the model (vetapi.BuiltinPrices) or logs the cost as unknown; entered, it
+// overrides the built-in one and needs at least the input and output price.
 type VetPrice struct {
 	Input      string `json:"input"`
 	Output     string `json:"output"`
@@ -123,7 +128,7 @@ func portOK(s string) bool {
 
 func (p VetPrice) empty() bool { return p == VetPrice{} }
 
-func (p VetPrice) check(who, model string, required bool) error {
+func (p VetPrice) check(who, model string) error {
 	for _, v := range []string{p.Input, p.Output, p.CacheRead, p.CacheWrite} {
 		if v != "" && !vetPriceRE.MatchString(v) {
 			return errors.New(who + ": a price is a decimal number of US dollars per million tokens, like 2 or 0.25 (no trailing zeros)")
@@ -132,8 +137,8 @@ func (p VetPrice) check(who, model string, required bool) error {
 	if p.CacheRead == "0" || p.CacheWrite == "0" {
 		return errors.New(who + ": leave a cache price empty for none")
 	}
-	if (required || !p.empty()) && (p.Input == "" || p.Output == "") {
-		return errors.New(who + ": calls on an API key are logged with their cost: enter at least the input and output price (US dollars per million tokens)")
+	if !p.empty() && (p.Input == "" || p.Output == "") {
+		return errors.New(who + ": an entered price needs at least the input and output price (US dollars per million tokens); leave every price empty to use the built-in one")
 	}
 	if model == "" && !p.empty() {
 		return errors.New(who + ": a price belongs to a model: enter the model too")
@@ -162,12 +167,12 @@ func (p VettingParams) validate() error {
 	if !vetEffortRE.MatchString(a.Effort) || !vetEffortRE.MatchString(o.Effort) {
 		return errors.New("the effort is one lowercase word, or empty")
 	}
-	if err := a.Price.check("anthropic", a.Model, a.Enabled); err != nil {
+	if err := a.Price.check("anthropic", a.Model); err != nil {
 		return err
 	}
 	switch o.Auth {
 	case "key":
-		if err := o.Price.check("openai", o.Model, o.Enabled); err != nil {
+		if err := o.Price.check("openai", o.Model); err != nil {
 			return err
 		}
 	case "chatgpt":
@@ -209,6 +214,26 @@ func (p VettingParams) validate() error {
 		return errors.New("a local key for a vetter that is not enabled")
 	}
 	return nil
+}
+
+// capWithoutPrice says which enabled API-key vetter has a monthly spending cap (caps: the
+// broker's, USD per month by provider) but no price to count with: none entered and none
+// built in for its model. A cap cannot apply to calls of unknown cost, so that combination is
+// refused (decision 261201-100000-03). "" when there is none.
+func capWithoutPrice(p VettingParams, caps map[string]int) string {
+	check := func(vetter, who, model string, price VetPrice, on bool) string {
+		if !on || caps[vetter] <= 0 || !price.empty() {
+			return ""
+		}
+		if _, ok := vetapi.LookupBuiltinPrice(vetter, model); ok {
+			return ""
+		}
+		return fmt.Sprintf("%s: a monthly spending cap of USD %d is set, and no price is known for the model %s (it is not in the built-in table): enter its price under “Override prices”, or remove the cap on the Shadow votes page first", who, caps[vetter], model)
+	}
+	if m := check(vetapi.VetterAnthropic, "Anthropic", p.Anthropic.Model, p.Anthropic.Price, p.Anthropic.Enabled); m != "" {
+		return m
+	}
+	return check(vetapi.VetterOpenAI, "OpenAI", p.OpenAI.Model, p.OpenAI.Price, p.OpenAI.Enabled && p.OpenAI.Auth == "key")
 }
 
 // vettingSecretNames are the keys a VettingParams carries, sorted.

@@ -35,6 +35,7 @@ import {
   outcomeWords,
   parseUSD,
   prepareVetting,
+  priceWords,
   purgeAction,
   query,
   replayRequest,
@@ -176,7 +177,13 @@ export class VettingPage {
     private auth: Authenticator,
     private hooks: VettingHooks,
   ) {
-    this.setupPanel = new VettingSetupPanel(api, auth, { signedOut: () => this.signedOut(), changed: () => void this.load(true), pollMs: hooks.pollMs, idleMs: hooks.setupIdleMs });
+    this.setupPanel = new VettingSetupPanel(api, auth, {
+      signedOut: () => this.signedOut(),
+      changed: () => void this.load(true),
+      pollMs: hooks.pollMs,
+      idleMs: hooks.setupIdleMs,
+      context: () => ({ caps: this.view?.caps ?? {}, builtin: this.view?.builtin_prices ?? null }),
+    });
     this.chatgpt = new ChatGPTPanel(api, {
       sign: (box, a, back, done, after) => this.signPanel(box, a, back, done, after),
       failed: (e) => this.failed(e),
@@ -259,6 +266,7 @@ export class VettingPage {
   /** Show a new view: the status always, the settings when `all` (after a change). */
   private setView(v: VettingView, all = true): void {
     this.view = { ...v, scopes: v.scopes ?? [], caps: v.caps ?? {}, groups: v.groups ?? [], vetters: v.vetters ?? [], kinds: v.kinds ?? [] };
+    this.setupPanel.contextChanged();
     if (!v.configured) {
       this.built = false;
       this.banner.hidden = false;
@@ -337,12 +345,21 @@ export class VettingPage {
       out.push(
         table(
           "Spending (cloud vetters)",
-          ["Provider", "This month", "Monthly cap", "Today", "Daily cap"],
+          ["Provider", "This month", "Monthly cap", "Today", "Daily cap", "Price"],
           CLOUD_VETTERS.map((p) => {
-            if (onPlan(hl, p)) return [p, "ChatGPT plan (its usage limits, no API spend)", "–", "–", "–"];
+            if (onPlan(hl, p)) return [p, "ChatGPT plan (its usage limits, no API spend)", "–", "–", "–", "–"];
             const s = hl.spend?.[p];
             const cap = v.caps[p] ?? s?.cap_usd ?? 0;
-            return [p, s ? dollars(s.month_usd) : "–", cap > 0 ? dollars(cap) : "no cap", s ? dollars(s.day_usd) : "–", cap > 0 ? dollars(s?.day_cap_usd || cap / 10) : "no cap"];
+            const unknown = s?.unknown_cost_calls ?? 0;
+            const month = s ? (unknown > 0 ? `${dollars(s.month_usd)} + ${unknown} call${unknown === 1 ? "" : "s"} of unknown cost` : dollars(s.month_usd)) : "–";
+            return [
+              p,
+              h("span", { "data-vet-month": p }, month),
+              cap > 0 ? dollars(cap) : "no cap",
+              s ? dollars(s.day_usd) : "–",
+              cap > 0 ? dollars(s?.day_cap_usd || cap / 10) : "no cap",
+              h("span", { "data-vet-price": p, class: hl.prices?.[p]?.source === "unknown" && cap > 0 ? "warn" : "" }, vt(priceWords(hl.prices?.[p], cap))),
+            ];
           }),
         ),
       );
@@ -790,6 +807,12 @@ export class VettingPage {
         out.textContent = "Nothing changed.";
         return;
       }
+      // A cap counts each call's cost: without a price for the model it cannot (the broker
+      // refuses it too).
+      if (n > 0 && this.view?.health?.prices?.[provider]?.source === "unknown") {
+        out.textContent = `No price is known for the ${provider} vetter's model, so a cap cannot count its calls. Enter the model's price in the setup (Override prices) first.`;
+        return;
+      }
       const signed = () => this.signPanel(box, capAction(provider, n), idle, () => "Saved.");
       if (route === "signed") {
         signed();
@@ -917,7 +940,7 @@ function renderCall(x: CallDetail): HTMLElement {
       h("dt", null, "Latency"),
       h("dd", null, ms(x.latency_ms)),
       h("dt", null, "Cost"),
-      h("dd", null, usd(x.cost_microusd)),
+      h("dd", { "data-vet-cost": x.id }, x.cost_unknown ? "unknown (no price for the model)" : usd(x.cost_microusd)),
     ),
     v && v.note ? h("details", { class: "vet-note" }, h("summary", null, NOTE_LABEL), note) : null,
   );

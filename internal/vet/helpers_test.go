@@ -247,6 +247,7 @@ type setup struct {
 	concurrency int      // default 2
 	timeout     int      // seconds, default 5
 	noPrice     string   // a vetter whose price is left out
+	model       string   // the Anthropic vetter's model (default modelAnthropic)
 	pin         string   // local pin override
 	noKey       string   // a vetter whose key file is missing
 	maxQueueAge int
@@ -380,6 +381,10 @@ func (h *harness) writeConfig(enabled bool) {
 		}
 		return false
 	}
+	aModel := su.model
+	if aModel == "" {
+		aModel = modelAnthropic
+	}
 	pin := su.pin
 	if pin == "" {
 		pin = h.fakes[vetapi.VetterLocal].pin()
@@ -388,7 +393,7 @@ func (h *harness) writeConfig(enabled bool) {
 	fmt.Fprintf(&b, "enabled = %v\nsocket = %q\nsocket_group = \"\"\ndb = %q\nretention_days = %d\negress_proxy = \"\"\nmax_queue_age_seconds = %d\n\n",
 		enabled, h.socket, filepath.Join(h.dir, "vet.db"), ret, age)
 	fmt.Fprintf(&b, "[anthropic]\nenabled = %v\nbase_url = %q\nmodel = %q\neffort = \"low\"\nmax_tokens = 1024\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
-		has("anthropic"), h.fakes["anthropic"].srv.URL, modelAnthropic, filepath.Join(h.dir, "anthropic.key"), timeout, conc)
+		has("anthropic"), h.fakes["anthropic"].srv.URL, aModel, filepath.Join(h.dir, "anthropic.key"), timeout, conc)
 	if su.chatgpt != "" {
 		fmt.Fprintf(&b, "[openai]\nenabled = %v\nbase_url = %q\nmodel = %q\nreasoning_effort = \"low\"\nmax_output_tokens = 2048\nauth = \"chatgpt\"\ntoken_file = %q\nauth_url = %q\ntimeout_seconds = %d\nconcurrency = %d\nallow_insecure_base_url = true\n\n",
 			has("openai"), h.fakes["openai"].srv.URL, modelOpenAI, h.tokenFile(), su.chatgpt, timeout, conc)
@@ -399,7 +404,7 @@ func (h *harness) writeConfig(enabled bool) {
 	fmt.Fprintf(&b, "[local]\nenabled = %v\nbase_url = %q\nmodel = %q\nmodel_sha256 = \"d1g3st\"\ntls_pin_sha256 = %q\nkey = %q\ntimeout_seconds = %d\nconcurrency = %d\nmax_tokens = 512\n\n",
 		has("local"), h.fakes["local"].srv.URL, modelLocal, pin, filepath.Join(h.dir, "local.key"), timeout, conc)
 	if su.noPrice != "anthropic" {
-		fmt.Fprintf(&b, "[prices.%q]\nversion = \"p-anthropic\"\ninput = 2.0\noutput = 10.0\ncache_read = 0.10\ncache_write = 2.50\n\n", "anthropic/"+modelAnthropic)
+		fmt.Fprintf(&b, "[prices.%q]\nversion = \"p-anthropic\"\ninput = 2.0\noutput = 10.0\ncache_read = 0.10\ncache_write = 2.50\n\n", "anthropic/"+aModel)
 	}
 	if su.noPrice != "openai" {
 		fmt.Fprintf(&b, "[prices.%q]\nversion = \"p-openai\"\ninput = 8.0\noutput = 40.0\ncache_read = 0.40\ncache_write = 10.0\n", "openai/"+modelOpenAI)
@@ -546,12 +551,15 @@ type row struct {
 	cost                                                                                              int64
 	status                                                                                            int
 	inTok, outTok, cacheRead                                                                          int
+	costUnknown                                                                                       bool
+	priceVersion                                                                                      string
 }
 
 func (h *harness) rows(where string, args ...any) []row {
 	h.t.Helper()
 	q := `SELECT vetter, prompt, outcome, skip_reason, risk, model_returned, request_json, response_json, tls_peer_sha256, run_id,
-		params_json, provider_request_id, stop_reason, cost_microusd, http_status, input_tokens, output_tokens, cache_read_tokens FROM calls`
+		params_json, provider_request_id, stop_reason, cost_microusd, http_status, input_tokens, output_tokens, cache_read_tokens,
+		cost_unknown, price_version FROM calls`
 	if where != "" {
 		q += " WHERE " + where
 	}
@@ -564,7 +572,7 @@ func (h *harness) rows(where string, args ...any) []row {
 	for rs.Next() {
 		var r row
 		if err := rs.Scan(&r.vetter, &r.prompt, &r.outcome, &r.skip, &r.risk, &r.model, &r.request, &r.response, &r.tlsPeer, &r.run,
-			&r.params, &r.provID, &r.stop, &r.cost, &r.status, &r.inTok, &r.outTok, &r.cacheRead); err != nil {
+			&r.params, &r.provID, &r.stop, &r.cost, &r.status, &r.inTok, &r.outTok, &r.cacheRead, &r.costUnknown, &r.priceVersion); err != nil {
 			h.t.Fatal(err)
 		}
 		out = append(out, r)

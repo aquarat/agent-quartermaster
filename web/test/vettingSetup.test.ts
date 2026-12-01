@@ -6,7 +6,7 @@ import { FlowError } from "../src/flows";
 import { canonicalParams, secretNames } from "../src/setup";
 import type { Api } from "../src/api";
 import { callbackProblem, chatgptAuthorizeURL, signInAction, signOutAction, startChatGPT } from "../src/vetting";
-import { DEFAULT_VETTING, credentialWords, keySecrets, needsSetup, needsSignIn, normalPrice, vettingProblem } from "../src/vettingSetup";
+import { DEFAULT_VETTING, builtinWords, capProblem, credentialWords, keySecrets, needsSetup, needsSignIn, normalPrice, vettingProblem } from "../src/vettingSetup";
 import { Invalid } from "../src/setupPage";
 import { canonicalJSON } from "../mock/server";
 import { encode } from "../src/b64url";
@@ -69,7 +69,25 @@ describe("the vetting Setup tasks' parameters", () => {
     expect(vettingProblem(p, stored, { anthropic: true })).toBe("");
     expect(vettingProblem(p, stored, {})).toContain("Paste the Anthropic key");
     expect(vettingProblem(p, { ...stored, anthropic: true }, {})).toBe("");
-    expect(vettingProblem({ ...p, anthropic: { ...p.anthropic, price: { input: "", output: "", cache_read: "", cache_write: "" } } }, stored, { anthropic: true })).toContain("input and output price");
+    // Prices are optional; one entered needs input and output.
+    const noPrice = { ...p, anthropic: { ...p.anthropic, price: { input: "", output: "", cache_read: "", cache_write: "" } } };
+    expect(vettingProblem(noPrice, stored, { anthropic: true })).toBe("");
+    expect(vettingProblem({ ...p, anthropic: { ...p.anthropic, price: { input: "3", output: "", cache_read: "", cache_write: "" } } }, stored, { anthropic: true })).toContain("input and output price");
+    expect(vettingProblem({ ...p, anthropic: { ...p.anthropic, price: { input: "", output: "", cache_read: "0.3", cache_write: "" } } }, stored, { anthropic: true })).toContain("input and output price");
+    const keyed = { ...noPrice, openai: { ...noPrice.openai, auth: "key" } };
+    expect(vettingProblem(keyed, stored, { anthropic: true, openai: true })).toBe("");
+    // A cap needs a price to count with: entered or built in.
+    const builtin = [{ vetter: "anthropic", model: "claude-sonnet-5-5", input: 2, output: 10, cache_read: 0.1, cache_write: 2.5, cache_known: true, source: "Anthropic pricing", version: "b" }];
+    const capped = { caps: { anthropic: 5 }, builtin };
+    expect(vettingProblem(noPrice, stored, { anthropic: true }, capped)).toContain("monthly spending cap of USD 5");
+    expect(capProblem(noPrice, capped)).toContain("Override prices");
+    expect(capProblem({ ...noPrice, anthropic: { ...noPrice.anthropic, model: "claude-sonnet-5-5" } }, capped)).toBe("");
+    expect(capProblem(p, capped)).toBe(""); // a price was entered
+    expect(capProblem(noPrice, { caps: { openai: 5 }, builtin })).toBe(""); // the plan has no money cost
+    expect(capProblem(keyed, { caps: { openai: 5 }, builtin })).toContain("OpenAI: a monthly spending cap");
+    expect(builtinWords(capped, "anthropic", "claude-sonnet-5-5")).toContain("input 2 · output 10 · cached input 0.1 · cache write 2.5 USD per million tokens");
+    expect(builtinWords(capped, "anthropic", "claude-x")).toContain("a monthly cap of USD 5 is set");
+    expect(builtinWords({ caps: {}, builtin }, "anthropic", "claude-x")).toContain("unknown cost (not 0)");
     expect(vettingProblem({ ...p, local: { enabled: true, base_url: "http://x:1", model: "q", tls_pin_sha256: "", model_sha256: "" } }, stored, { anthropic: true, local: true })).toContain("https://host:port");
     expect(vettingProblem({ ...p, egress_proxy: "http://u:p@proxy:3128" }, stored, { anthropic: true })).toContain("egress proxy");
     expect(vettingProblem({ ...p, anthropic: { ...p.anthropic, enabled: false }, openai: { ...p.openai, enabled: false } }, stored, {})).toContain("at least one vetter");

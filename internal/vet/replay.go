@@ -98,6 +98,15 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	if set := s.currentSettings(); set == nil || !set.Enabled || !s.kill.Enabled() {
 		return "", &clientError{http.StatusConflict, "disabled", "vetting is off"}
 	}
+	var price pricing
+	if v.cloud() {
+		price = s.priceOf(v, model)
+		// A cost limit cannot count calls of unknown cost: refused here rather than every call
+		// skipped (decision 261201-100000-03).
+		if !price.known() && (req.MaxCostUSD > 0 || s.capOf(req.Vetter) > 0) {
+			return "", &clientError{http.StatusConflict, "no_price", fmt.Sprintf("no price is known for %s model %s (it is not in the built-in table and none was entered), so a cost limit or spending cap cannot apply: enter its price in the setup (Override prices)", req.Vetter, model)}
+		}
+	}
 	prompts := req.Prompts
 	if len(prompts) == 0 {
 		prompts = slices.Clone(vetapi.Prompts)
@@ -161,10 +170,11 @@ func (s *Service) startRun(ctx context.Context, req replayWire) (string, error) 
 	}
 	snap := map[string]any{"vetter": req.Vetter, "model": model, "base_url": stripURL(v.baseURL), "params": params, "prompts": refs,
 		"repeat": req.Repeat, "max_cost_usd": req.MaxCostUSD, "filter": req.Filter, "inputs": len(ids)}
-	if v.chatgpt != nil {
+	switch {
+	case v.chatgpt != nil:
 		snap["auth"] = AuthChatGPT // on the plan: no price applies
-	} else if p, ok := s.cfg.Prices[req.Vetter+"/"+model]; ok {
-		snap["price"] = p
+	case v.cloud():
+		snap["price"] = price.info()
 	}
 	if v.modelDigest != "" {
 		snap["model_sha256"] = v.modelDigest

@@ -480,6 +480,65 @@ func TestVettingFailures(t *testing.T) {
 	}
 }
 
+// A spending cap needs a price to count with: entered or built in (decision 261201-100000-03).
+func TestVettingCapNeedsPrice(t *testing.T) {
+	p := vetParams()
+	p.Anthropic.Price = VetPrice{}
+	caps := map[string]int{"anthropic": 5}
+	if m := capWithoutPrice(p, caps); !strings.Contains(m, "USD 5") || !strings.Contains(m, "claude-test-1") || !strings.Contains(m, "Override prices") {
+		t.Fatalf("anthropic without a price under a cap: %q", m)
+	}
+	for name, edit := range map[string]func(p *VettingParams){
+		"no cap":           func(p *VettingParams) {},
+		"entered price":    func(p *VettingParams) { p.Anthropic.Price = VetPrice{Input: "2", Output: "10"} },
+		"built-in price":   func(p *VettingParams) { p.Anthropic.Model = "claude-sonnet-5-5" },
+		"vetter off":       func(p *VettingParams) { p.Anthropic.Enabled = false },
+		"openai plan only": func(p *VettingParams) { p.Anthropic.Price = VetPrice{Input: "2", Output: "10"} },
+	} {
+		q := p
+		edit(&q)
+		c := caps
+		if name == "no cap" {
+			c = map[string]int{"anthropic": 0}
+		}
+		if name == "openai plan only" {
+			c = map[string]int{"openai": 5} // the plan has no money cost: nothing to count
+		}
+		if m := capWithoutPrice(q, c); m != "" {
+			t.Errorf("%s: %q", name, m)
+		}
+	}
+	q := p
+	q.Anthropic.Price = VetPrice{Input: "2", Output: "10"}
+	q.OpenAI.Auth, q.OpenAI.Model = "key", "gpt-test-1"
+	if m := capWithoutPrice(q, map[string]int{"openai": 3}); !strings.HasPrefix(m, "OpenAI: a monthly spending cap of USD 3") {
+		t.Fatalf("openai on a key: %q", m)
+	}
+
+	// The runner refuses it before anything changes, from the broker's facts; with a built-in
+	// price the same settings install.
+	b := newVetLab(t)
+	b.facts.VetCaps = caps
+	b.setFacts(b.facts.Schema, b.facts.Manifest)
+	before := b.read("etc", "config.toml")
+	secrets := map[string]string{"anthropic_key": keyAnthropic, "local_key": keyLocal}
+	st, err := b.run(TaskVetting, p, secrets)
+	if err == nil || !strings.Contains(st.Message, "spending cap") || b.read("etc", "config.toml") != before {
+		t.Fatalf("capped without a price: %v %+v", err, st)
+	}
+	if _, err := os.Stat(b.path("sysroot", "etc", "aqmas-vet", "config.toml")); err == nil {
+		t.Fatal("a configuration was written")
+	}
+	p.Anthropic.Model = "claude-sonnet-5-5"
+	if st, err = b.run(TaskVetting, p, secrets); err != nil || st.State != "done" {
+		t.Fatalf("built-in price: %v %+v", err, st)
+	}
+	cfg, err := vet.LoadConfig(b.path("sysroot", "etc", "aqmas-vet", "config.toml"))
+	if err != nil || len(cfg.Prices) != 0 || cfg.Anthropic.Effort != "low" {
+		t.Fatalf("config: %+v %v", cfg, err)
+	}
+}
+
 func TestVettingParams(t *testing.T) {
 	ok := vetParams()
 	if _, err := Canonical(TaskVetting, ok); err != nil {
@@ -504,7 +563,8 @@ func TestVettingParams(t *testing.T) {
 			p.Anthropic.Enabled, p.OpenAI.Enabled, p.Local.Enabled, p.AnthropicKey, p.LocalKey = false, false, false, false, false
 		},
 		"trailing zero":       func(p *VettingParams) { p.Anthropic.Price.Input = "2.50" },
-		"no price":            func(p *VettingParams) { p.Anthropic.Price = VetPrice{} },
+		"half a price":        func(p *VettingParams) { p.Anthropic.Price = VetPrice{Input: "2"} },
+		"cache price only":    func(p *VettingParams) { p.Anthropic.Price = VetPrice{CacheRead: "0.1"} },
 		"zero cache":          func(p *VettingParams) { p.Anthropic.Price.CacheRead = "0" },
 		"plan with a price":   func(p *VettingParams) { p.OpenAI.Price.Input = "1" },
 		"unknown auth":        func(p *VettingParams) { p.OpenAI.Auth = "sso" },
@@ -526,6 +586,20 @@ func TestVettingParams(t *testing.T) {
 		edit(&p)
 		if _, err := Canonical(TaskVetting, p); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Prices are optional (the built-in table or unknown cost), also for OpenAI on a key.
+	for name, edit := range map[string]func(p *VettingParams){
+		"no anthropic price": func(p *VettingParams) { p.Anthropic.Price = VetPrice{} },
+		"openai key, no price": func(p *VettingParams) {
+			p.OpenAI.Auth, p.OpenAIKey, p.OpenAI.Price = "key", true, VetPrice{}
+		},
+		"default effort": func(p *VettingParams) { p.Anthropic.Effort, p.OpenAI.Effort = "", "" },
+	} {
+		p := vetParams()
+		edit(&p)
+		if _, err := Canonical(TaskVetting, p); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// Another key order or an unknown key is refused.

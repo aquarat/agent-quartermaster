@@ -75,6 +75,20 @@ func SetupFacts(dataDir string) (maint.Facts, error) {
 			f.Vetting = &vf
 		}
 	}
+	// The owner's spending caps (absent before the vetting tables exist).
+	if rows, err := db.Query(`SELECT provider, month_usd FROM vet_caps WHERE month_usd > 0 AND length(provider) <= 32 LIMIT 16`); err == nil {
+		for rows.Next() {
+			var p string
+			var n int
+			if rows.Scan(&p, &n) == nil {
+				if f.VetCaps == nil {
+					f.VetCaps = map[string]int{}
+				}
+				f.VetCaps[p] = n
+			}
+		}
+		rows.Close()
+	}
 	if f.Schema == 8 || f.Schema == store.SchemaBuckets {
 		// The manifest and the owner's signed activation, for root to verify against its pins.
 		var m string

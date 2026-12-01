@@ -259,12 +259,36 @@ type Settings struct {
 	Caps    map[string]int `json:"caps"`
 }
 
-// Spend is one cloud provider's spending against its caps (CapUSD 0: no cap).
+// Spend is one cloud provider's spending against its caps (CapUSD 0: no cap). MonthUSD and
+// DayUSD sum only calls whose cost is known; UnknownCostCalls counts this month's calls whose
+// model had no price (their tokens are logged, their cost is not 0 but unknown).
 type Spend struct {
-	MonthUSD  float64 `json:"month_usd"`
-	CapUSD    float64 `json:"cap_usd"`
-	DayUSD    float64 `json:"day_usd"`
-	DayCapUSD float64 `json:"day_cap_usd"`
+	MonthUSD         float64 `json:"month_usd"`
+	CapUSD           float64 `json:"cap_usd"`
+	DayUSD           float64 `json:"day_usd"`
+	DayCapUSD        float64 `json:"day_cap_usd"`
+	UnknownCostCalls int     `json:"unknown_cost_calls,omitempty"`
+}
+
+// How a cloud vetter's calls are priced (PriceInfo.Source).
+const (
+	PriceConfigured = "configured" // a [prices."<vetter>/<model>"] table: the owner's override
+	PriceBuiltin    = "built-in"   // BuiltinPrices
+	PriceUnknown    = "unknown"    // neither: calls are logged with unknown cost
+	PricePlan       = "plan"       // the ChatGPT plan: calls cost nothing in money
+)
+
+// PriceInfo is the price a running cloud vetter's configured model is billed at, USD per
+// million tokens (Health.Prices). With Source PriceUnknown the numbers are absent: a monthly cap
+// cannot apply then, so calls under a cap are not made (skipped: price) and the broker refuses
+// to set one.
+type PriceInfo struct {
+	Source     string  `json:"source"`
+	Version    string  `json:"version,omitempty"`
+	Input      float64 `json:"input,omitempty"`
+	Output     float64 `json:"output,omitempty"`
+	CacheRead  float64 `json:"cache_read,omitempty"`
+	CacheWrite float64 `json:"cache_write,omitempty"`
 }
 
 // Health is GET /v1/health.
@@ -288,6 +312,9 @@ type Health struct {
 	Disabled []string `json:"disabled,omitempty"`
 	// ChatGPT is the OpenAI vetter's ChatGPT sign-in, when it uses one (0.13.0+). No token.
 	ChatGPT *ChatGPTSignIn `json:"chatgpt,omitempty"`
+	// Prices says how each running cloud vetter's model is priced (newer than 0.13.0; absent
+	// from an older service, which never calls a cloud vetter without a configured price).
+	Prices map[string]PriceInfo `json:"prices,omitempty"`
 }
 
 // ChatGPTSignIn describes the ChatGPT sign-in without any token. Times are RFC 3339.
@@ -351,7 +378,10 @@ type SummaryRow struct {
 	Tripwire     int            `json:"tripwire_candidates"`
 	LatencyP50MS int            `json:"latency_p50_ms"`
 	LatencyP95MS int            `json:"latency_p95_ms"`
-	CostMicroUSD int64          `json:"cost_microusd"`
+	CostMicroUSD int64          `json:"cost_microusd"` // the calls whose cost is known
+	// CostUnknownCalls counts the calls whose cost is unknown (no price for the model): they
+	// are not in CostMicroUSD, which is then a lower bound.
+	CostUnknownCalls int `json:"cost_unknown_calls,omitempty"`
 }
 
 // AgreementRow says how often the vetters agreed with each other on one (kind, prompt).
@@ -421,6 +451,7 @@ type CallDetail struct {
 	StartedAt     string   `json:"started_at"`
 	LatencyMS     int      `json:"latency_ms"`
 	CostMicroUSD  int64    `json:"cost_microusd"`
+	CostUnknown   bool     `json:"cost_unknown,omitempty"` // no price for the model: CostMicroUSD is not the cost
 	Outcome       string   `json:"outcome"`
 	SkipReason    string   `json:"skip_reason,omitempty"`
 	Verdict       *Verdict `json:"verdict,omitempty"`
@@ -528,6 +559,7 @@ type RecordCall struct {
 	InputTokens   int               `json:"input_tokens"`
 	OutputTokens  int               `json:"output_tokens"`
 	CostMicroUSD  int64             `json:"cost_microusd"`
+	CostUnknown   bool              `json:"cost_unknown,omitempty"` // no price for the model: the cost is not known (not 0)
 	Outcome       string            `json:"outcome"`
 	Verdict       *Verdict          `json:"verdict,omitempty"`
 	Request       string            `json:"request"`

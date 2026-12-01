@@ -51,10 +51,40 @@ export interface ScopeView extends ScopeSetting {
 }
 
 export interface Spend {
+  /** The calls whose cost is known (unknown cost is never counted as 0). */
   month_usd: number;
   cap_usd: number;
   day_usd: number;
   day_cap_usd: number;
+  /** This month's calls whose model had no price (newer than 0.13.0). */
+  unknown_cost_calls?: number;
+}
+
+/** How a running cloud vetter's model is priced (vetapi.PriceInfo; newer than 0.13.0). */
+export interface PriceInfo {
+  /** "configured" (entered in the setup), "built-in", "unknown" or "plan" (the ChatGPT plan). */
+  source: string;
+  version?: string;
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
+/** One entry of the vetting service's built-in price table (vetapi.BuiltinPrice). */
+export interface BuiltinPrice {
+  vetter: string;
+  model: string;
+  input: number;
+  output: number;
+  cache_read?: number;
+  cache_write?: number;
+  cache_known: boolean;
+  long_prompt_tokens?: number;
+  long_input?: number;
+  long_output?: number;
+  source: string;
+  version: string;
 }
 
 export interface Health {
@@ -76,6 +106,8 @@ export interface Health {
   disabled?: string[];
   /** 0.13.0+: the OpenAI vetter's ChatGPT sign-in, when it uses one. */
   chatgpt?: ChatGPTSignIn;
+  /** How each running cloud vetter's model is priced (newer than 0.13.0). */
+  prices?: Record<string, PriceInfo>;
 }
 
 export interface ChatGPTSignIn {
@@ -123,6 +155,8 @@ export interface VettingView {
   purged?: { inputs: number; calls: number; labels: number };
   /** decide of a ChatGPT sign-in or sign-out. */
   sign_in?: ChatGPTResult;
+  /** The vetting service's built-in price table (newer than 0.13.0). */
+  builtin_prices?: BuiltinPrice[] | null;
 }
 
 export interface SummaryRow {
@@ -142,6 +176,8 @@ export interface SummaryRow {
   latency_p50_ms: number;
   latency_p95_ms: number;
   cost_microusd: number;
+  /** Calls whose cost is unknown (no price for the model): not in cost_microusd. */
+  cost_unknown_calls?: number;
 }
 export interface AgreementRow {
   kind: string;
@@ -198,6 +234,8 @@ export interface CallDetail {
   started_at: string;
   latency_ms: number;
   cost_microusd: number;
+  /** No price for the model: cost_microusd is not the call's cost. */
+  cost_unknown?: boolean;
   outcome: string;
   skip_reason?: string;
   verdict?: Verdict | null;
@@ -300,7 +338,7 @@ export function outcomeWords(o: unknown): string {
 const SKIP_WORDS: Record<string, string> = {
   disabled: "vetting off",
   budget: "spending cap reached",
-  price: "no price for the model",
+  price: "no price for the model, and a spending cap or cost limit applies",
   stale: "queued too long",
   "no-key": "no API key",
   kind: "kind not vetted",
@@ -350,6 +388,52 @@ export function usd(micro: number): string {
   return `USD ${Math.abs(d) < 1 ? d.toFixed(4) : d.toFixed(2)}`;
 }
 
+/** A cost that may be partly unknown: "USD 0.0042", "USD 0.0042 + 3 calls of unknown cost",
+ * "unknown (2 calls)". Unknown cost is never shown as 0. */
+export function costWords(micro: number, unknownCalls = 0, calls = Infinity): string {
+  const n = Number.isFinite(unknownCalls) && unknownCalls > 0 ? Math.floor(unknownCalls) : 0;
+  if (!n) return usd(micro);
+  const of = `${n} call${n === 1 ? "" : "s"}`;
+  if (micro === 0 && n >= calls) return `unknown (${of})`;
+  return `${usd(micro)} + ${of} of unknown cost`;
+}
+
+/** USD per million tokens: "2", "0.1". */
+function perM(n: number | undefined): string {
+  return n === undefined || !Number.isFinite(n) ? "–" : String(Number(n.toFixed(6)));
+}
+
+/** A price as "input 2 · output 10 · cached input 0.1 · cache write 2.5 USD per million tokens". */
+export function priceText(p: { input?: number; output?: number; cache_read?: number; cache_write?: number }): string {
+  const parts = [`input ${perM(p.input)}`, `output ${perM(p.output)}`];
+  if (p.cache_read) parts.push(`cached input ${perM(p.cache_read)}`);
+  if (p.cache_write) parts.push(`cache write ${perM(p.cache_write)}`);
+  return `${parts.join(" · ")} USD per million tokens`;
+}
+
+/** How a cloud vetter is priced, in words, for the spending table. */
+export function priceWords(p: PriceInfo | undefined, capUSD: number): string {
+  if (!p) return "–";
+  switch (p.source) {
+    case "configured":
+      return `entered in the setup: ${priceText(p)}`;
+    case "built-in":
+      return `built-in: ${priceText(p)}`;
+    case "plan":
+      return "ChatGPT plan: no API price";
+    case "unknown":
+      return capUSD > 0
+        ? "unknown: no call is made while the cap is set (enter the model's price in the setup, or remove the cap)"
+        : "unknown: calls are logged with their tokens and an unknown cost (enter the model's price in the setup to count it)";
+  }
+  return "–";
+}
+
+/** The built-in price of a vetter's model, if the table has one. */
+export function builtinPrice(table: readonly BuiltinPrice[] | null | undefined, vetter: string, model: string): BuiltinPrice | undefined {
+  return (table ?? []).find((p) => p.vetter === vetter && p.model === model);
+}
+
 /** Dollars (a float, as Spend carries them): "USD 3.10". */
 export function dollars(d: number): string {
   if (!Number.isFinite(d)) return "?";
@@ -395,7 +479,7 @@ export function summaryCells(r: SummaryRow): string[] {
     String(r.tripwire_candidates),
     ms(r.latency_p50_ms),
     ms(r.latency_p95_ms),
-    usd(r.cost_microusd),
+    costWords(r.cost_microusd, r.cost_unknown_calls, r.calls),
   ];
 }
 

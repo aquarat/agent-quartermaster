@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { createECDH, createHash } from "node:crypto";
 import type { Api } from "../src/api";
 import { encode } from "../src/b64url";
-import { secretsInfo, type SetupView } from "../src/setup";
+import { secretsInfo, type SetupView, type VettingParams } from "../src/setup";
 import type { Case, CaseSummary, VettingView } from "../src/vetting";
 import { NOTE_LABEL, VOTES_WITHHELD, VettingPage, renderCase } from "../src/vettingPage";
 import { canonicalJSON } from "../mock/server";
@@ -95,6 +95,7 @@ function setupView(over: Partial<SetupView> = {}): SetupView {
 }
 
 const ATTEMPT = "AbCdEfGhIjKlMnOpQrStUvWx";
+const NO_PRICE = { input: "", output: "", cache_read: "", cache_write: "" };
 
 async function challengeFor(c: Record<string, unknown>) {
   const canonical = canonicalJSON({ ...c, nonce: encode(new Uint8Array(32).fill(1)), issued_at: "2026-11-30T10:00:00Z", v: 1 });
@@ -290,6 +291,80 @@ describe("Shadow votes page", () => {
     expect(setupParams()).toContain(`"openai":{"enabled":true,"auth":"chatgpt","model":"gpt-x","effort":"xhigh","price":{"input":"","output":"","cache_read":"","cache_write":""}}`);
     expect(setupParams()).toContain(`"retention_days":90,"anthropic_key":false,"openai_key":false,"local_key":false}`);
     page.stop();
+  });
+
+  const installedWith = (anthropic: VettingParams["anthropic"], openai?: VettingParams["openai"]) =>
+    setupView({
+      tasks: [
+        { id: "vetting-setup", title: "Set up LLM vetting", summary: "s", steps: [], reversible: "r", state: "available", group: "vetting", rerunnable: true },
+        { id: "vetting-remove", title: "Remove LLM vetting", summary: "s", steps: [], reversible: "r", state: "available", group: "vetting", rerunnable: true },
+      ],
+      vetting: {
+        installed: true,
+        keys: { anthropic: true, openai: true, local: false },
+        params: {
+          anthropic,
+          openai: openai ?? { enabled: false, auth: "chatgpt", model: "", effort: "", price: NO_PRICE },
+          local: { enabled: false, base_url: "", model: "", tls_pin_sha256: "", model_sha256: "" },
+          egress_proxy: "",
+          retention_days: 365,
+          anthropic_key: false,
+          openai_key: false,
+          local_key: false,
+        },
+      },
+    });
+
+  test("prices are optional: the built-in one is shown, a cap without any price is refused", async () => {
+    const base = view();
+    const v = view({
+      caps: { anthropic: 5 },
+      builtin_prices: [{ vetter: "anthropic", model: "claude-sonnet-5-5", input: 2, output: 10, cache_read: 0.1, cache_write: 2.5, cache_known: true, source: "Anthropic pricing (first-party API), as of 2026-11-03", version: "builtin:anthropic-2026-11-03" }],
+      health: { ...base.health!, prices: { anthropic: { source: "unknown", version: "unknown" } }, spend: { anthropic: { month_usd: 1.5, cap_usd: 5, day_usd: 0.1, day_cap_usd: 0.5, unknown_cost_calls: 2 } } },
+    });
+    const { root, page, setupParams } = mount(v, () => installedWith({ enabled: true, model: "claude-x", effort: "", price: NO_PRICE }));
+    await until(() => !!root.querySelector('[data-task="vetting-setup"] fieldset') && !!root.querySelector('[data-vet-month="anthropic"]'));
+    // The spending table: unknown cost is said, never added as 0; the price says why.
+    expect(root.querySelector('[data-vet-month="anthropic"]')!.textContent).toBe("USD 1.50 + 2 calls of unknown cost");
+    expect(root.querySelector('[data-vet-price="anthropic"]')!.textContent).toContain("no call is made while the cap is set");
+    const card = root.querySelector<HTMLElement>('[data-task="vetting-setup"]')!;
+    const [anthropic] = [...card.querySelectorAll<HTMLElement>("fieldset.vet-setup-vetter")];
+    const prices = anthropic!.querySelector<HTMLDetailsElement>('[data-vet-prices="anthropic"]')!;
+    expect(prices.open).toBe(false); // nothing entered: folded away
+    expect(prices.querySelector("summary")!.textContent).toBe("Override prices");
+    const note = () => anthropic!.querySelector('[data-vet-builtin="anthropic"]')!.textContent!;
+    await until(() => note().includes("a monthly cap of USD 5 is set"));
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    expect(card.querySelector(".setup-run .error")!.textContent).toContain("monthly spending cap of USD 5");
+    // A model with a built-in price: shown, and the setup goes through without one entered.
+    const model = labelled(anthropic!, "Model");
+    type(model, "claude-sonnet-5-5");
+    model.dispatchEvent(new win.Event("input") as unknown as Event);
+    expect(note()).toContain("Built-in price for claude-sonnet-5-5: input 2 · output 10 · cached input 0.1 · cache write 2.5 USD per million tokens");
+    card.querySelector<HTMLButtonElement>(".setup-go")!.click();
+    await until(() => !!card.querySelector("button.confirm"));
+    expect(setupParams()).toContain(`"anthropic":{"enabled":true,"model":"claude-sonnet-5-5","effort":"","price":{"input":"","output":"","cache_read":"","cache_write":""}}`);
+    page.stop();
+
+    // A price entered earlier is in view.
+    const m = mount(view(), () => installedWith({ enabled: true, model: "claude-x", effort: "", price: { input: "3", output: "15", cache_read: "", cache_write: "" } }));
+    await until(() => !!m.root.querySelector('[data-vet-prices="anthropic"]'));
+    expect(m.root.querySelector<HTMLDetailsElement>('[data-vet-prices="anthropic"]')!.open).toBe(true);
+    m.page.stop();
+  });
+
+  test("a cap is refused before it is sent while the model has no price; a call of unknown cost says so", async () => {
+    const base = view();
+    const { root, page, log } = mount(view({ health: { ...base.health!, prices: { anthropic: { source: "unknown" }, openai: { source: "built-in", input: 1, output: 2 } } } }));
+    await until(() => !!root.querySelector('[data-vet-cap="anthropic"]'));
+    const cap = root.querySelector<HTMLElement>('[data-vet-cap="anthropic"]')!;
+    type(cap.querySelector<HTMLInputElement>("input")!, "10");
+    button(cap, "cap-anthropic").click();
+    expect(cap.querySelector(".error")!.textContent).toContain("No price is known for the anthropic vetter's model");
+    expect(log.some((x) => x.path === "/cap")).toBe(false);
+    page.stop();
+    const el = renderCase("exec:created:01JX", { ...oneCase, calls: [{ ...oneCase.calls![0]!, cost_microusd: 0, cost_unknown: true }] }, view());
+    expect(el.querySelector('[data-vet-cost="c1"]')!.textContent).toBe("unknown (no price for the model)");
   });
 
   test("credentials: a key, the ChatGPT plan, a missing one opens the setup, a switched-off one does not", async () => {

@@ -553,6 +553,13 @@ func (r *Runner) vettingSetup(ctx context.Context, p VettingParams, secrets map[
 			return "", errors.New(n + " is enabled but has no key: paste one (none is stored on this machine)")
 		}
 	}
+	// The broker's spending caps, from its own facts. Should they not be readable, the vetting
+	// service still makes no call a cap cannot count (skipped: price).
+	if f, err := r.l.facts(ctx); err == nil {
+		if m := capWithoutPrice(p, f.VetCaps); m != "" {
+			return "", errors.New(m)
+		}
+	}
 	text, err := r.provedVetConfig(p)
 	if err != nil {
 		return "", err

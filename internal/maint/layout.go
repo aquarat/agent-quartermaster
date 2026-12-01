@@ -241,6 +241,9 @@ type Facts struct {
 	// Vetting is whether the serving broker reached the vetting service's socket, as the broker
 	// process itself last recorded it (its first try after a start, and every change).
 	Vetting *VetSocketFact `json:"vetting_socket,omitempty"`
+	// VetCaps are the owner's monthly spending caps per cloud vetter, USD (absent: none set, or a
+	// broker older than this field). "Set up LLM vetting" refuses a capped vetter without a price.
+	VetCaps map[string]int `json:"vetting_caps,omitempty"`
 }
 
 // VetSocketFact is the broker's own record of reaching the vetting socket. State is "ok" (the

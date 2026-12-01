@@ -482,17 +482,18 @@ func (s *Service) execute(j *job) {
 		skip("budget")
 		return
 	}
-	var price Price
-	if v.chatgpt != nil {
-		// On the plan a call costs nothing in money; it counts against the plan's limits.
-		price = Price{Version: "chatgpt-plan"}
-	} else if v.cloud() {
-		p, ok := s.cfg.Prices[j.vetter+"/"+j.model]
-		if !ok {
+	var price pricing
+	if v.cloud() {
+		price = s.priceOf(v, j.model)
+	}
+	if v.cloud() && v.chatgpt == nil {
+		// Without a price the call's cost is unknown. That is logged as such, unless a cost
+		// limit applies (the provider's cap, a replay's maximum): a limit that cannot count
+		// the call must not let it through (decision 261201-100000-03).
+		if !price.known() && (s.capOf(j.vetter) > 0 || (j.rs != nil && j.rs.maxCost > 0)) {
 			skip("price")
 			return
 		}
-		price = p
 		if s.overBudget(j.vetter, now) {
 			if j.rs != nil {
 				j.rs.stopped.Store(true)
@@ -560,7 +561,7 @@ func (s *Service) execute(j *job) {
 
 // attempt records one HTTP attempt as a row (exact bytes, usage and cost when the answer
 // carries them) and counts its cost against the run.
-func (s *Service) attempt(j *job, v *vetter, price Price, body []byte, x exchange, start, startedAt time.Time) result {
+func (s *Service) attempt(j *job, v *vetter, price pricing, body []byte, x exchange, start, startedAt time.Time) result {
 	row := &callRow{RequestJSON: string(body), ResponseJSON: string(x.body), HTTPStatus: x.status, TLSPeerSHA256: x.tlsPeer,
 		LatencyMS: int(time.Since(start) / time.Millisecond)}
 	var res result
@@ -586,8 +587,13 @@ func (s *Service) attempt(j *job, v *vetter, price Price, body []byte, x exchang
 	row.ModelReturned, row.ProviderRequestID, row.StopReason = res.modelReturned, res.providerID, res.stopReason
 	row.InputTokens, row.OutputTokens, row.CacheReadTokens, row.CacheWriteTokens = res.inTok, res.outTok, res.cacheRead, res.cacheWrite
 	if v.cloud() {
-		row.CostMicroUSD = cost(j.vetter, price, res)
-		row.PriceVersion = price.Version
+		var known bool
+		row.CostMicroUSD, known = costOf(j.vetter, price, res)
+		row.CostUnknown = !known
+		row.PriceVersion = price.version()
+		if !known && price.known() {
+			s.log.Warn("call reported tokens the built-in price cannot count: its cost is logged as unknown", "vetter", j.vetter, "model", j.model)
+		}
 	}
 	if res.verdict != nil {
 		c, _ := json.Marshal(res.verdict.Concerns)
@@ -616,14 +622,23 @@ func (s *Service) noteError(vetterName, text string) {
 	s.mu.Unlock()
 }
 
+// capOf is a cloud provider's monthly cap in USD as last pushed (0: none).
+func (s *Service) capOf(vetterName string) int {
+	set := s.currentSettings()
+	if set == nil {
+		return 0
+	}
+	return max(set.Caps[vetterName], 0)
+}
+
 // overBudget reports whether a cloud provider has reached its cap this month or a tenth of it
 // today. Caps are optional; 0 or absent is none.
 func (s *Service) overBudget(vetterName string, now time.Time) bool {
-	set := s.currentSettings()
-	if set == nil || set.Caps[vetterName] <= 0 {
+	c := s.capOf(vetterName)
+	if c <= 0 {
 		return false
 	}
-	capMicro := int64(set.Caps[vetterName]) * 1_000_000
+	capMicro := int64(c) * 1_000_000
 	month, day, err := spendMicro(context.Background(), s.db, vetterName, now)
 	if err != nil {
 		s.log.Warn("spend query failed: provider treated as over budget", "vetter", vetterName, "err", err)
@@ -727,12 +742,13 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 		h.Models[name] = v.model
 		if v.cloud() {
 			if h.Auth == nil {
-				h.Auth = map[string]string{}
+				h.Auth, h.Prices = map[string]string{}, map[string]vetapi.PriceInfo{}
 			}
 			h.Auth[name] = AuthKey
 			if v.chatgpt != nil {
 				h.Auth[name] = AuthChatGPT
 			}
+			h.Prices[name] = s.priceOf(v, v.model).info()
 		}
 	}
 	if len(s.unavailable) > 0 {
@@ -759,8 +775,12 @@ func (s *Service) health(ctx context.Context) (vetapi.Health, error) {
 		if err != nil {
 			return h, err
 		}
+		unknown, err := unknownCostCalls(ctx, s.db, p, now)
+		if err != nil {
+			return h, err
+		}
 		c := float64(max(caps[p], 0))
-		h.Spend[p] = vetapi.Spend{MonthUSD: float64(month) / 1e6, CapUSD: c, DayUSD: float64(day) / 1e6, DayCapUSD: c / 10}
+		h.Spend[p] = vetapi.Spend{MonthUSD: float64(month) / 1e6, CapUSD: c, DayUSD: float64(day) / 1e6, DayCapUSD: c / 10, UnknownCostCalls: unknown}
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM inputs), (SELECT COUNT(*) FROM calls)`).Scan(&h.Inputs, &h.Calls); err != nil {
 		return h, err

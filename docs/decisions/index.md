@@ -47,6 +47,11 @@ default effort, and prices optional or automatic.
 - `261201-100000-01-vetting-effort-model-default.md`: the default effort is the model's own
   (nothing sent); Anthropic offers `low` … `max`, narrowed to what a listed model supports; a
   signed effort is kept.
+- `261201-100000-02-vetting-prices-optional.md`: prices are optional; an entered price wins,
+  else the built-in table (Anthropic, 2026-11-03; no OpenAI), else the cost is logged as
+  unknown, never as 0.
+- `261201-100000-03-vetting-cap-needs-a-price.md`: a cap and an unknown price are refused
+  together (broker, setup, replays); the service makes no call a cap cannot count.
 
 ## Env names (Forgejo #2, #3)
 

@@ -141,6 +141,7 @@ type vote struct {
 	concerns                                        []string
 	latency                                         int
 	cost                                            int64
+	costUnknown                                     bool
 	queuedAt                                        string
 }
 
@@ -149,7 +150,7 @@ const decisionPath = `COALESCE(CAST(json_extract(i.input_json, '$.facts.decision
 // shadowVotes loads the shadow-run calls of the inputs a filter selects.
 func (s *Service) shadowVotes(ctx context.Context, where string, args []any) ([]vote, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT c.input_id, i.kind, i.object_id, i.scope, i.created_at, `+decisionPath+`,
-		c.vetter, c.prompt, c.outcome, c.risk, c.concerns_json, c.latency_ms, c.cost_microusd, c.queued_at
+		c.vetter, c.prompt, c.outcome, c.risk, c.concerns_json, c.latency_ms, c.cost_microusd, c.cost_unknown, c.queued_at
 		FROM calls c JOIN inputs i ON i.id = c.input_id JOIN runs r ON r.id = c.run_id
 		WHERE r.kind = 'shadow' AND `+where+` ORDER BY i.created_at, c.queued_at`, args...)
 	if err != nil {
@@ -161,7 +162,7 @@ func (s *Service) shadowVotes(ctx context.Context, where string, args []any) ([]
 		var v vote
 		var concerns string
 		if err := rows.Scan(&v.inputID, &v.kind, &v.objectID, &v.scope, &v.createdAt, &v.path, &v.vetter, &v.prompt, &v.outcome,
-			&v.risk, &concerns, &v.latency, &v.cost, &v.queuedAt); err != nil {
+			&v.risk, &concerns, &v.latency, &v.cost, &v.costUnknown, &v.queuedAt); err != nil {
 			return nil, err
 		}
 		if concerns != "" {
@@ -216,7 +217,11 @@ func (s *Service) summary(ctx context.Context, from, to string, scopes []string)
 		}
 		inputs[k][v.inputID] = true
 		r.Calls++
-		r.CostMicroUSD += v.cost
+		if v.costUnknown {
+			r.CostUnknownCalls++ // never summed as 0
+		} else {
+			r.CostMicroUSD += v.cost
+		}
 		ak := agreeKey{v.kind, v.prompt, v.inputID}
 		if byInput[ak] == nil {
 			byInput[ak] = map[string]vote{}
@@ -454,7 +459,7 @@ func (s *Service) caseDetail(ctx context.Context, id string) (vetapi.Case, error
 		return c, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, run_id, vetter, prompt, model_returned, started_at, latency_ms, cost_microusd,
-		outcome, skip_reason, risk, concerns_json, story, note FROM calls WHERE input_id = ? ORDER BY queued_at, started_at`, id)
+		cost_unknown, outcome, skip_reason, risk, concerns_json, story, note FROM calls WHERE input_id = ? ORDER BY queued_at, started_at`, id)
 	if err != nil {
 		return c, err
 	}
@@ -464,7 +469,7 @@ func (s *Service) caseDetail(ctx context.Context, id string) (vetapi.Case, error
 		var d vetapi.CallDetail
 		var risk, concerns, story, note string
 		if err := rows.Scan(&d.ID, &d.Run, &d.Vetter, &d.Prompt, &d.ModelReturned, &d.StartedAt, &d.LatencyMS, &d.CostMicroUSD,
-			&d.Outcome, &d.SkipReason, &risk, &concerns, &story, &note); err != nil {
+			&d.CostUnknown, &d.Outcome, &d.SkipReason, &risk, &concerns, &story, &note); err != nil {
 			return c, err
 		}
 		if d.Outcome == "ok" {
@@ -717,7 +722,7 @@ func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 			return err
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT run_id, vetter, prompt, prompt_sha256, model_returned, model_digest, params_json,
-			started_at, latency_ms, input_tokens, output_tokens, cost_microusd, outcome, risk, concerns_json, story, note,
+			started_at, latency_ms, input_tokens, output_tokens, cost_microusd, cost_unknown, outcome, risk, concerns_json, story, note,
 			request_json, response_json, id, queued_at, model_requested, http_status, provider_request_id, cache_read_tokens,
 			cache_write_tokens, price_version, stop_reason, skip_reason, tls_peer_sha256
 			FROM calls WHERE input_id = ? ORDER BY queued_at, started_at`, id)
@@ -728,7 +733,7 @@ func (s *Service) export(ctx context.Context, ids []string, w io.Writer) error {
 			var c vetapi.RecordCall
 			var params, risk, concerns, story, note string
 			if err := rows.Scan(&c.Run, &c.Vetter, &c.Prompt, &c.PromptSHA256, &c.ModelReturned, &c.ModelDigest, &params,
-				&c.StartedAt, &c.LatencyMS, &c.InputTokens, &c.OutputTokens, &c.CostMicroUSD, &c.Outcome, &risk, &concerns,
+				&c.StartedAt, &c.LatencyMS, &c.InputTokens, &c.OutputTokens, &c.CostMicroUSD, &c.CostUnknown, &c.Outcome, &risk, &concerns,
 				&story, &note, &c.Request, &c.Response, &c.ID, &c.QueuedAt, &c.ModelRequested, &c.HTTPStatus, &c.ProviderRequestID,
 				&c.CacheReadTokens, &c.CacheWriteTokens, &c.PriceVersion, &c.StopReason, &c.SkipReason, &c.TLSPeerSHA256); err != nil {
 				rows.Close()

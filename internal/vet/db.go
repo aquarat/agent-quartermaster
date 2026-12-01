@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS calls(
 	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 	cost_microusd INTEGER NOT NULL DEFAULT 0,
+	cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK(cost_unknown IN (0,1)),
 	price_version TEXT NOT NULL DEFAULT '',
 	stop_reason TEXT NOT NULL DEFAULT '',
 	outcome TEXT NOT NULL CHECK(outcome IN ('ok','refusal','schema','truncated','model-mismatch','timeout','http','skipped')),
@@ -128,6 +129,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("vet db schema: %w", err)
 	}
+	if err := migrateDB(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("vet db schema: %w", err)
+	}
 	var sd int
 	if err := db.QueryRow("PRAGMA secure_delete").Scan(&sd); err != nil || sd != 1 {
 		db.Close()
@@ -139,6 +144,22 @@ func openDB(path string) (*sql.DB, error) {
 		}
 	}
 	return db, nil
+}
+
+// migrateDB adds what a database made by an earlier version lacks. calls.cost_unknown (newer
+// than 0.13.0): earlier versions never made a cloud call without a price, so every earlier row's
+// cost is known and the default 0 is right for them.
+func migrateDB(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('calls') WHERE name = 'cost_unknown'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := db.Exec(`ALTER TABLE calls ADD COLUMN cost_unknown INTEGER NOT NULL DEFAULT 0 CHECK(cost_unknown IN (0,1))`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func newID() string {
@@ -165,6 +186,7 @@ type callRow struct {
 	InputTokens, OutputTokens                        int
 	CacheReadTokens, CacheWriteTokens                int
 	CostMicroUSD                                     int64
+	CostUnknown                                      bool // no price: CostMicroUSD is not the cost and is never summed
 	PriceVersion, StopReason, Outcome, SkipReason    string
 	Risk, ConcernsJSON, Story, Note, TLSPeerSHA256   string
 }
@@ -177,17 +199,17 @@ func insertCall(ctx context.Context, db *sql.DB, c *callRow) error {
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO calls(id, input_id, run_id, vetter, prompt, prompt_sha256, queued_at, started_at,
 		latency_ms, model_requested, model_returned, model_digest, params_json, request_json, response_json, http_status,
-		provider_request_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_microusd, price_version,
+		provider_request_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_microusd, cost_unknown, price_version,
 		stop_reason, outcome, skip_reason, risk, concerns_json, story, note, tls_peer_sha256)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.ID, c.InputID, c.RunID, c.Vetter, c.Prompt, c.PromptSHA256, c.QueuedAt, c.StartedAt,
 		c.LatencyMS, c.ModelRequested, c.ModelReturned, c.ModelDigest, c.ParamsJSON, c.RequestJSON, c.ResponseJSON, c.HTTPStatus,
-		c.ProviderRequestID, c.InputTokens, c.OutputTokens, c.CacheReadTokens, c.CacheWriteTokens, c.CostMicroUSD, c.PriceVersion,
+		c.ProviderRequestID, c.InputTokens, c.OutputTokens, c.CacheReadTokens, c.CacheWriteTokens, c.CostMicroUSD, c.CostUnknown, c.PriceVersion,
 		c.StopReason, c.Outcome, c.SkipReason, c.Risk, c.ConcernsJSON, c.Story, c.Note, c.TLSPeerSHA256)
 	if err != nil {
 		return err
 	}
-	if c.CostMicroUSD > 0 {
+	if c.CostMicroUSD > 0 && !c.CostUnknown {
 		_, err = tx.ExecContext(ctx, `INSERT INTO spend(vetter, day, cost_microusd) VALUES(?,?,?)
 			ON CONFLICT(vetter, day) DO UPDATE SET cost_microusd = cost_microusd + excluded.cost_microusd`,
 			c.Vetter, c.StartedAt[:10], c.CostMicroUSD)
@@ -204,4 +226,13 @@ func spendMicro(ctx context.Context, db *sql.DB, vetter string, now time.Time) (
 	err = db.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_microusd),0), COALESCE(SUM(CASE WHEN day = ? THEN cost_microusd END),0)
 		FROM spend WHERE vetter = ? AND day >= ?`, now.Format("2006-01-02"), vetter, now.Format("2006-01")+"-01").Scan(&month, &day)
 	return
+}
+
+// unknownCostCalls counts a provider's calls this calendar month (UTC) whose cost is unknown.
+// A purge removes them from this count (unlike spend, which no unknown cost ever reaches).
+func unknownCostCalls(ctx context.Context, db *sql.DB, vetter string, now time.Time) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM calls WHERE vetter = ? AND cost_unknown = 1 AND started_at >= ?`,
+		vetter, now.UTC().Format("2006-01")+"-01").Scan(&n)
+	return n, err
 }
