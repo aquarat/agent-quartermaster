@@ -393,7 +393,22 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
   const challenge = pk["challenge"];
   if (typeof challenge !== "string") throw new FlowError("Not signing: the server sent no WebAuthn challenge.");
   let tap: Tap | undefined;
-  if (r.open !== undefined && r.open !== null) {
+  // "Create and admit" that also creates the organisation's scope key (docs/BUCKETS.md §7): the
+  // challenge is a scope-enrol tap of exactly the passkey, salt and scope the signed plan names.
+  const scopeKey = canonical.object === "org_request" && canonical.action === "create" ? (JSON.parse(String(canonical.plan)) as { organisation: { id: string }; scope_key?: { credential_id: string; salt: string } }) : undefined;
+  if (scopeKey?.scope_key) {
+    const k = scopeKey.scope_key;
+    if (r.open === undefined || r.open === null) throw new FlowError("Not signing: the plan creates the organisation's key but the server offered no key tap.");
+    const rp = typeof location !== "undefined" && location.hostname ? location.hostname : String(pk["rpId"] ?? "");
+    try {
+      tap = await prepareTap(r, rp, { object: "scope-enrol", purposes: ["enrol"], selected: k.credential_id, requireOpen: true });
+    } catch (e) {
+      throw new FlowError(`Not signing: ${(e as Error).message}.`);
+    }
+    const d = tap.open!.descriptor;
+    if (d.credential_id !== k.credential_id || d.scopes.length !== 1 || d.scopes[0] !== scopeKey.organisation.id || d.salts?.[0] !== k.salt)
+      throw new FlowError("Not signing: the key tap is not the one the signed plan names.");
+  } else if (r.open !== undefined && r.open !== null) {
     // Format 2: the challenge binds the action AND the buckets the tap opens (docs/BUCKETS.md §4.2).
     if (choice.action !== "approve" || (target.object !== "request" && target.object !== "enrollment")) throw new FlowError("Not signing: only an approval can open a bucket.");
     const rp = typeof location !== "undefined" && location.hostname ? location.hostname : String(pk["rpId"] ?? "");

@@ -3,6 +3,7 @@
 // owner's words from the signed fields only.
 import { orgRequestRows, orgRequestSettingsRows } from "./migration";
 import { duration } from "./format";
+import { decode, encode } from "./b64url";
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -22,7 +23,26 @@ type Policy = {
   deny_get?: boolean;
 };
 type Host = { row_id: number; enrollment: string; name: string; fingerprint: string; class: string; active: boolean; generation: number };
-export type CreatePlan = { owner_id: string; request: OrgRequestRecord; organisation: Node; new_policy: Policy; result_revision: number; host: Host; admission_generation: number; auto_access: unknown[] };
+/** The scope key created in the same tap (0.15.0): the wrapping passkey, the PRF input and the
+ * scope's public key, chosen by the broker before the plan is signed. Raw base64url. */
+export type OrgScopeKey = { credential_id: string; salt: string; public: string };
+export type CreatePlan = { owner_id: string; request: OrgRequestRecord; organisation: Node; new_policy: Policy; result_revision: number; host: Host; admission_generation: number; auto_access: unknown[]; scope_key?: OrgScopeKey };
+
+/** Canonical unpadded base64url of min..max bytes; the bytes, or null. */
+function rawB64(s: unknown, min: number, max: number): Uint8Array | null {
+  if (typeof s !== "string" || !/^[A-Za-z0-9_-]*$/.test(s)) return null;
+  try {
+    const b = new Uint8Array(decode(s));
+    return encode(b) === s && b.length >= min && b.length <= max ? b : null;
+  } catch {
+    return null;
+  }
+}
+/** A scope key binding as aqmasd checks it. */
+export function validScopeKey(k: OrgScopeKey): boolean {
+  const pub = rawB64(k.public, 65, 65);
+  return !!rawB64(k.credential_id, 1, 1023) && !!rawB64(k.salt, 32, 32) && !!pub && pub[0] === 4;
+}
 export type DenyPlan = { owner_id: string; request: OrgRequestRecord };
 
 function validRecord(r: OrgRequestRecord, id: string): boolean {
@@ -45,6 +65,7 @@ export function parseOrgRequestPlan(text: string, action: string, id: string): {
   if (pol.default_seconds <= 0 || pol.default_seconds > pol.soft_cap_seconds || pol.soft_cap_seconds > 315360000 || pol.standing_default_seconds < 0 || pol.standing_default_seconds > pol.standing_soft_cap_seconds || pol.standing_soft_cap_seconds > 315360000)
     throw Error("invalid organisation request policy");
   if (!canonicalSwitches(pol)) throw Error("noncanonical organisation request policy");
+  if (p.scope_key && !validScopeKey(p.scope_key)) throw Error("invalid organisation scope key binding");
   return { plan: p, rows };
 }
 
@@ -63,7 +84,9 @@ export function describeOrgRequest(text: string, action: string, id: string): { 
     `Grants default to ${duration(pol.default_seconds)}, at most ${duration(pol.soft_cap_seconds)}${pol.indefinite ? ", “until revoked” offered" : ""}.`,
     pol.discovery ? "Listing ON: every host admitted to this organisation can list the names of its items, their key names and its SSH targets. Values are never listed." : "Listing off: admitted hosts have to be told each path.",
     pol.deny_get ? "aqmas get OFF: this organisation's secrets are only delivered into a command's environment (aqmas run)." : "aqmas get allowed: a host may ask for a secret's value itself; each request still needs your approval.",
-    "The new organisation has no encryption key yet: nothing can be stored in it until you create one.",
+    p.scope_key
+      ? "This tap also creates the organisation's encryption key, wrapped for this passkey and to the recovery key. One more tap right after (Test) lets values be stored in it."
+      : "The new organisation has no encryption key yet: nothing can be stored in it until you create one.",
   ];
   return { headline: `Create the organisation ${p.organisation.title} (${p.organisation.slug}) and admit ${p.host.name}.`, warnings, rows };
 }

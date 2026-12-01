@@ -88,6 +88,8 @@ export interface Api {
   ntfyTest?(): Promise<unknown>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
+  /** Stages a new organisation's scope key for "Create and admit" (docs/API.md "Organisation requests"). */
+  orgScopeKey?(id: string, body: { credential_id: string; organisation_id: string }): Promise<import('./orgplan').OrgScopeKey>;
   orgRequests?(): Promise<{ requests: import('./orgRequests').OrgRequest[]; settings?: import('./orgRequests').SettingsView }>;
   /** Settings → Configuration changed: the waiting review (null when none). */
   configReview?(): Promise<import('./configReview').ConfigView | null>;
@@ -190,6 +192,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),
     orgRequests: () => call('GET','/api/ui/org-requests'),
+    orgScopeKey: (id, body) => call('POST', `/api/ui/org-requests/${seg(id)}/scope-key`, body),
     configReview: () => call('GET','/api/ui/config/review'),
     configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
     execTemplates: () => call('GET','/api/ui/exec-templates'),

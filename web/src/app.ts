@@ -61,7 +61,7 @@ import type { SetupView } from './setup';
 import { helpPage, type HelpConfig } from './help';
 import { admissionButton, admissionProposal, admitOffer, policyForm, type Catalogue } from './catalogue';
 import { bucketsPanel, sealBanner, serving, type SealView } from './sealPanel';
-import { capabilityForm, createScope, howItOpens, testAfterRekey, type BrowserContext } from './capabilities';
+import { capabilityForm, createScope, howItOpens, testAfterRekey, testScope, type BrowserContext } from './capabilities';
 import { BrowserKeys } from './browserKey';
 import { browserPath, type BrowserOpener } from './buckets';
 import { recoveryPanel } from './recoveryPanel';
@@ -80,7 +80,7 @@ import { SearchBox } from './search';
 import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
-import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, settingsDraft, type CardDraft, type OrgRequest, type SettingsDraft, type SettingsView } from './orgRequests';
+import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, scopeStateOf, settingsDraft, type CardDraft, type OrgRequest, type ScopeDeps, type SettingsDraft, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
@@ -231,7 +231,7 @@ export class App {
   /** What the owner changed in the settings panel (and whether it is open), across redraws. */
   private orgSettingsDraft?: SettingsDraft;
   /** Organisations made by "Create and admit" on this page whose key step is still offered. */
-  private newOrgs: { id: string; title: string; host: string }[] = [];
+  private newOrgs: { id: string; title: string; host: string; auto: boolean }[] = [];
   /** Settings → Configuration changed: the waiting review (loaded on Settings). */
   private configView?: ConfigView | null;
   /** Settings: every organisation's command templates (null = this broker has none). */
@@ -812,8 +812,34 @@ export class App {
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
    * sealed store only: elsewhere there are no keys). */
   orgCreated(o: { id: string; title: string; host: string }): void {
-    if (this.seal && !this.newOrgs.some((x) => x.id === o.id)) this.newOrgs.push(o);
+    // The card goes straight on to the key's next step (the Test, or creating it).
+    if (this.seal && !this.newOrgs.some((x) => x.id === o.id)) this.newOrgs.push({ ...o, auto: true });
     this.changed();
+  }
+
+  /** An admission to an organisation whose key is missing or untested: offer its key step. */
+  orgAdmitted(o: { id: string; title: string; host: string }): void {
+    const st = scopeStateOf({ scopes: this.seal?.scopes }, o.id);
+    if (this.seal && (st === "none" || st === "untested") && !this.newOrgs.some((x) => x.id === o.id)) this.newOrgs.push({ ...o, auto: false });
+    this.changed();
+  }
+
+  /** The card's view of the scope keys, and how "Create and admit" stages a new one. */
+  private scopeDeps(): ScopeDeps | undefined {
+    const seal = this.seal;
+    if (!seal) return undefined;
+    return {
+      scopes: seal.scopes,
+      stage: async (r, orgId) => {
+        const me = (this.state?.passkeys ?? []).find((p) => p.current);
+        const status = (seal.passkeys ?? []).find((p) => p.id === me?.id);
+        // A passkey that opens buckets only from a remembered browser (or has no PRF at all)
+        // cannot make the KEK in this tap: the organisation is created without a key and its
+        // key step follows (as Security → Buckets → Create does it).
+        if (!me?.raw_id || !status || status.mode === "browser" || !(status.prf || status.mode === "prf") || !this.api.orgScopeKey) return null;
+        return this.api.orgScopeKey(r.id, { credential_id: me.raw_id, organisation_id: orgId });
+      },
+    };
   }
 
   /** One line for the tray and the Vault's empty pane when some passkey opens too little. */
@@ -1009,8 +1035,9 @@ export class App {
       for (const id of this.orgReqDrafts.keys()) if (!reqs.some((r) => r.id === id)) this.orgReqDrafts.delete(id);
       // A key step goes once the key exists (as the Vault wizard's own step does); one waiting for
       // its tap, or a form being typed in, is left alone.
-      this.newOrgs = this.newOrgs.filter((o) => !this.seal?.scopes?.some((x) => x.scope === o.id && x.has_key));
-      const keys = this.newOrgs.filter((o) => this.seal?.scopes?.some((x) => x.scope === o.id));
+      const deps = this.scopeDeps();
+      this.newOrgs = this.newOrgs.filter((o) => scopeStateOf(deps, o.id) !== "ready");
+      const keys = this.newOrgs.filter((o) => this.seal?.scopes?.some((x) => x.scope === o.id)).map((o) => ({ ...o, state: scopeStateOf(deps, o.id) as "none" | "untested" }));
       const busy = !!this.root.querySelector("#sec-orgreq button.confirm, #sec-orgreq .vault-confirm, #sec-orgreq input:focus");
       const later = (id: string) => {
         this.newOrgs = this.newOrgs.filter((x) => x.id !== id);
@@ -1019,10 +1046,15 @@ export class App {
       };
       this.section(
         "orgreq",
-        [reqs, cat, keys, this.orgReqSettings?.default_policy],
+        [reqs, cat, keys.map((k) => [k.id, k.state]), this.orgReqSettings?.default_policy, deps?.scopes],
         () => [
-          ...keys.map((o) => orgKeyStep(o, this.vaultHost().createScope, () => later(o.id))),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy, this.orgReqDrafts) : orgRequestPlaceholder(r))),
+          ...keys.map((o) => {
+            const step = orgKeyStep(o, o.state, { create: this.vaultHost().createScope, test: (scope, review) => testScope(this.api, this.auth, this.seal!, this.state?.passkeys ?? [], scope, review, () => this.changed(), this.browser) }, () => later(o.id), o.auto);
+            // Started once; a redraw shows the button again.
+            for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
+            return step;
+          }),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,
@@ -2441,10 +2473,20 @@ class Sheet {
     else if (c.object === "org_request" && c.action === "create") {
       const plan = JSON.parse(String(c.plan)) as { organisation: { id: string; title: string }; host: { name: string } };
       lines.push(h("span", null, h("bdi", null, vt(plan.host.name)), " is admitted to ", h("bdi", null, vt(plan.organisation.title)), ": it can now ask for that organisation's credentials once there are any."));
-      if (this.app.sealed()) lines.push("It has no encryption key yet, so nothing can be stored in it: Create its key… is on the Approvals page, or later under Security → Buckets.");
+      const keyed = !!(plan as { scope_key?: unknown }).scope_key;
+      if (this.app.sealed())
+        lines.push(
+          keyed
+            ? "Its encryption key was created in the same tap. One more tap: Test its key, on the Approvals page (or later: Security → Passkeys → Test). Nothing can be stored in it until then."
+            : "It has no encryption key yet, so nothing can be stored in it: its key step is on the Approvals page, or later under Security → Buckets → Create.",
+        );
       this.app.orgCreated({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
     }
     else if (c.object === "org_request") lines.push("The host is told it was denied; nothing was created.");
+    else if (c.object === "org_host" && c.action === "admit" && !chain) {
+      const plan = JSON.parse(String(c.plan)) as { organisation: { id: string; title: string }; host: { name: string } };
+      this.app.orgAdmitted({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
+    }
     else if (c.object === "org_request_settings") lines.push("The new settings apply from now on.");
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");

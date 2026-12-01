@@ -10,6 +10,12 @@ import type { ActionChoice, ActionTarget } from "../src/flows";
 import { createProposal, denyProposal, orgKeyStep, orgRequestCard, orgRequestSettingsPanel, requestRecord, settingsDraft, settingsProposal, situation, titleSkeleton, type CardDraft, type OrgRequest } from "../src/orgRequests";
 import { parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "../src/orgplan";
 import vectors from "./fixtures/org-request-vectors.json";
+import { createECDH } from "node:crypto";
+import type { Api } from "../src/api";
+import { canonicalJSON, openChallenge } from "../src/buckets";
+import { encode } from "../src/b64url";
+import { prepareAction } from "../src/flows";
+import { prfAuth, rnd } from "./helpers";
 
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
 const win = new Window({ url: "https://aqmas.example.net/" });
@@ -70,7 +76,7 @@ describe("shared vectors (web/test/fixtures/org-request-vectors.json; internal/s
       expect(d.fields.length).toBeGreaterThan(5);
       if (v.action === "create") {
         expect(d.headline).toBe("Create the organisation Acme Corp (acme) and admit build-1.");
-        expect(d.warnings.join(" ")).toContain("no encryption key yet");
+        expect(d.warnings.join(" ")).toContain(v.text.includes("scope_key") ? "also creates the organisation's encryption key" : "no encryption key yet");
       } else expect(d.headline).toStartWith("Deny build-1's");
     }
   });
@@ -191,24 +197,118 @@ describe("the card", () => {
 });
 
 describe("the key step after Create and admit", () => {
-  test("offers Create its key… (the Vault wizard's own ceremony) and Later", async () => {
+  const ORG = { id: "d".repeat(32), title: "Acme Corp", host: "build-1" };
+  test("the key was made in the create tap: the card goes straight to the Test (one tap) and says why", async () => {
     const calls: string[] = [];
     let later = 0;
-    const el = orgKeyStep({ id: "d".repeat(32), title: "Acme Corp", host: "build-1" }, async (scope) => void calls.push(scope), () => later++);
-    expect(el.querySelector("h3")!.textContent).toBe("Acme Corp is created and build-1 is admitted.");
-    expect(el.textContent).toContain("has no encryption key yet, so nothing can be stored in it");
-    expect(el.textContent).toContain("later under Security → Buckets");
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Create its key…")!.click();
-    await Promise.resolve();
-    expect(calls).toEqual(["d".repeat(32)]);
+    const el = orgKeyStep(ORG, "untested", { test: async (scope) => void calls.push("test " + scope), create: async (scope) => void calls.push("create " + scope) }, () => later++, true);
+    expect(el.querySelector("h3")!.textContent).toBe("Acme Corp: build-1 is admitted.");
+    expect(el.textContent).toContain("One more tap: test Acme Corp's new encryption key");
+    expect(el.textContent).toContain("nothing can be stored in Acme Corp");
+    // The skip text: what happens and where to do it later.
+    expect(el.textContent).toContain("If you skip it, nothing can be stored there until you do it: Security → Passkeys → Test, or this button.");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual(["test " + ORG.id]); // started by itself: no extra click before the passkey prompt
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Later")!.click();
     expect(later).toBe(1);
   });
-  test("without a way to create keys here it says where", async () => {
-    const el = orgKeyStep({ id: "d".repeat(32), title: "Acme Corp", host: "build-1" }, undefined, () => {});
+  test("no key yet (a remembered-browser passkey, or an admission to a keyless organisation): Create its key…", async () => {
+    const calls: string[] = [];
+    const el = orgKeyStep(ORG, "none", { create: async (scope) => void calls.push(scope) }, () => {});
+    expect(el.textContent).toContain("has no encryption key yet, so nothing can be stored in it");
+    expect(el.textContent).toContain("Security → Buckets → Create, or this button");
+    expect(calls).toEqual([]); // not started by itself unless asked
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Create its key…")!.click();
+    await Promise.resolve();
+    expect(calls).toEqual([ORG.id]);
+  });
+  test("without a way to do it here it says where", async () => {
+    const el = orgKeyStep(ORG, "untested", {}, () => {});
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Test its key…")!.click();
     await new Promise((r) => setTimeout(r, 0));
-    expect(el.querySelector(".error")!.textContent).toContain("Security → Buckets");
+    expect(el.querySelector(".error")!.textContent).toContain("Security → Passkeys → Test");
+  });
+});
+
+describe("Create and admit creates the scope key in the same tap", () => {
+  const RP = "aqmas.example.net";
+  const signed: { t: ActionTarget; c: ActionChoice }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice) => signed.push({ t, c });
+  const key = (cred: string) => ({ credential_id: cred, salt: encode(rnd(32)), public: encode(new Uint8Array([4, ...rnd(64)])) });
+  test("the card stages the key and puts it into the plan; a browser-key passkey gets none", async () => {
+    const staged: string[] = [];
+    const k = key(encode(rnd(16)));
+    const el = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async (r, org) => (staged.push(r.id + " " + org), k) });
+    expect(el.textContent).toContain("Your passkey also creates its encryption key in this tap; one more tap right after (Test) lets values be stored in it. Two taps in all.");
+    signed.length = 0;
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    const { plan } = parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", signed[0]!.t.id);
+    expect((plan as { scope_key?: unknown }).scope_key).toEqual(k);
+    expect(staged).toEqual([req().id + " " + (plan as { organisation: { id: string } }).organisation.id]);
+    // The remembered-browser path: no key in the plan (it is created right after, as Security → Buckets does).
+    const el2 = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async () => null });
+    signed.length = 0;
+    [...el2.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(String(signed[0]!.t.facts.plan)).not.toContain("scope_key");
+    // A failed staging is said on the card; nothing is signed.
+    const el3 = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async () => Promise.reject(Error("too many organisations being created at once")) });
+    signed.length = 0;
+    [...el3.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(signed.length).toBe(0);
+    expect(el3.querySelector(".error")!.textContent).toContain("Could not prepare the organisation's key");
+  });
+  test("admitting to an organisation without a key, or with an untested one, says so", () => {
+    for (const [scopes, want] of [
+      [[], "has no encryption key yet"],
+      [[{ scope: "c".repeat(32), has_key: true, tested: false }], "encryption key has not been tested yet"],
+    ] as const) {
+      const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
+      const el = orgRequestCard(req({ slug: "client-a", title: "", create: false }), cat, sign, undefined, undefined, { scopes: [...scopes] });
+      expect(el.querySelector(".org-request-key")!.textContent).toContain(want);
+    }
+    const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
+    const ready = orgRequestCard(req({ slug: "client-a", title: "", create: false }), cat, sign, undefined, undefined, { scopes: [{ scope: "c".repeat(32), has_key: true, tested: true }] });
+    expect(ready.querySelector(".org-request-key")).toBeNull();
+  });
+  // The page's pre-signing checks (flows.ts prepareAction): the challenge must be a scope-enrol
+  // tap of exactly the passkey, salt and organisation the plan names; the tap carries the KEK.
+  async function offerTap(auth: ReturnType<typeof prfAuth>, mut: (d: Record<string, unknown>) => Record<string, unknown> = (d) => d) {
+    const k = key(auth.id);
+    const p = createProposal(catalogue(), req(), { id: "e".repeat(32), title: "Acme Corp" }, { ...NEW_ORG_POLICY }, k);
+    const canonical = canonicalJSON({ action: "create", id: req().id, issued_at: "2026-12-02T10:00:00Z", nonce: encode(rnd(32)), object: "org_request", plan: p.target.facts.plan, v: 2 });
+    const e = createECDH("prime256v1");
+    e.generateKeys();
+    const d = mut({ attempt_id: encode(rnd(32)), buckets: [], credential_id: k.credential_id, epoch: encode(rnd(32)), installation: encode(rnd(32)), object: "scope-enrol", purpose: "enrol", recipient: encode(new Uint8Array(e.getPublicKey())), salts: [k.salt], scopes: ["e".repeat(32)], v: 1 });
+    const text = canonicalJSON(d);
+    const ch = await openChallenge(canonical, text);
+    const res = { challenge_id: "c1", canonical, public_key: { publicKey: { challenge: encode(ch), rpId: RP, userVerification: "required", allowCredentials: [{ type: "public-key", id: auth.id }], extensions: { prf: { eval: { first: k.salt } } } } }, open: { descriptor: text } };
+    const api = { challenge: async () => res } as unknown as Api;
+    return { p, api };
+  }
+  test("one tap signs the plan and evaluates PRF at the plan's salt; the KEK goes in the packet", async () => {
+    const auth = prfAuth(`https://${RP}`);
+    const { p, api } = await offerTap(auth);
+    const prepared = await prepareAction(api, p.target, p.choice);
+    expect(prepared.description.warnings.join(" ")).toContain("also creates the organisation's encryption key");
+    const out = await prepared.tap!.sign(auth);
+    expect(out.open).toBeDefined();
+    expect(auth.gets.length).toBe(1);
+  });
+  test("refused: a tap for another salt, passkey or organisation than the plan names", async () => {
+    const auth = prfAuth(`https://${RP}`);
+    for (const mut of [
+      (d: Record<string, unknown>) => ({ ...d, salts: [encode(rnd(32))] }),
+      (d: Record<string, unknown>) => ({ ...d, scopes: ["f".repeat(32)] }),
+    ]) {
+      const { p, api } = await offerTap(auth, mut);
+      await expect(prepareAction(api, p.target, p.choice)).rejects.toThrow(/Not signing/);
+    }
+    const other = prfAuth(`https://${RP}`);
+    const { p, api } = await offerTap(auth, (d) => ({ ...d, credential_id: other.id }));
+    await expect(prepareAction(api, p.target, p.choice)).rejects.toThrow(/Not signing/);
   });
 });
 

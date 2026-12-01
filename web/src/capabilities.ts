@@ -406,6 +406,17 @@ export async function testAfterRekey(api: Api, auth: Authenticator, v: SealView,
   }) }, refresh);
 }
 
+/** Right after "Create and admit" made an organisation's key in the same tap: the signed-in
+ * passkey tests it (one tap). Until a passkey has opened the new key once, nothing is stored in
+ * the organisation. */
+export async function testScope(api: Api, auth: Authenticator, v: SealView, pks: PasskeyInfo[], scope: string, review: HTMLElement, refresh: () => void, browser?: BrowserContext): Promise<void> {
+  const me = pks.find((p) => p.current);
+  if (!me?.raw_id) throw Error("Sign in with the passkey that created the key, then Security → Passkeys → Test");
+  const { key } = await mine(v, me, browser);
+  const step = await startCapability(api, v, { action: "test", capability: "unlock", nickname: me.nickname, credential_id: me.raw_id, scopes: [scope], ...(key ? { browser_key: key.public } : {}) }, location.hostname);
+  runSteps(review, auth, { ...step, title: `Test ${me.nickname}'s new key for ${titleOf(v, scope)}` }, refresh);
+}
+
 /** Security → Buckets "Create": the signed-in passkey creates an organisation's scope key, then
  * tests it (three taps): the broker writes nothing into a scope no passkey has opened yet. */
 export async function createScope(api: Api, auth: Authenticator, v: SealView, pks: PasskeyInfo[], scope: string, review: HTMLElement, refresh: () => void, browser?: BrowserContext): Promise<void> {

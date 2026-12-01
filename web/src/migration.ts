@@ -27,7 +27,7 @@ const changeShapes:Record<string,Shape>={organisation:{owner_id:'s',organisation
 // the plan of each action, in the declaration order of api.OrgRequestRecord and its plans.
 const orgRequestRecord={id:'s',ref:'s',host:'s',address:'s',slug:'s',title:'s',create:'b'};
 const orgRequestShapes:Record<string,Shape>={
- create:{owner_id:'s',request:orgRequestRecord,organisation:node,new_policy:pol,result_revision:'n',host:{row_id:'n',enrollment:'s',name:'s',fingerprint:'s',class:'s',active:'b',generation:'n'},admission_generation:'n',auto_access:'[auto]'},
+ create:{owner_id:'s',request:orgRequestRecord,organisation:node,new_policy:pol,result_revision:'n',host:{row_id:'n',enrollment:'s',name:'s',fingerprint:'s',class:'s',active:'b',generation:'n'},admission_generation:'n',auto_access:'[auto]','scope_key?':{credential_id:'s',salt:'s',public:'s'}},
  deny:{owner_id:'s',request:orgRequestRecord},
 };
 // The settings of organisation requests (object org_request_settings): api.OrgRequestSettingsPlan.

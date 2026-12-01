@@ -13,7 +13,24 @@ import type { ActionChoice, ActionTarget } from "./flows";
 import { visibleText as vt } from "./format";
 import { NEW_ORG_POLICY, POLICY_WORDS, admissionProposal, planString, policyWire, type CatHost, type Catalogue, type Duration, type Org, type Policy } from "./catalogue";
 import { newSetId } from "./vault";
-import { ORG_REQUEST_SETTINGS_ID, type OrgRequestSettings } from "./orgplan";
+import { ORG_REQUEST_SETTINGS_ID, type OrgRequestSettings, type OrgScopeKey } from "./orgplan";
+
+/** What the card knows about the organisations' scope keys and how it stages a new one. */
+export type ScopeDeps = {
+  /** The seal's scopes (absent: a store that is not sealed, nothing to say). */
+  scopes?: { scope: string; has_key: boolean; tested?: boolean }[];
+  /** Stages the new organisation's scope key for the signed-in passkey (null: create it
+   * without, e.g. a passkey that opens only from a remembered browser). */
+  stage?(r: OrgRequest, orgId: string): Promise<OrgScopeKey | null>;
+};
+
+/** "none", "untested" or "ready" for an organisation of a sealed store; undefined otherwise. */
+export function scopeStateOf(deps: ScopeDeps | undefined, org: string): "none" | "untested" | "ready" | undefined {
+  if (!deps?.scopes) return undefined;
+  const s = deps.scopes.find((x) => x.scope === org);
+  if (!s || !s.has_key) return "none";
+  return s.tested ? "ready" : "untested";
+}
 
 /** The broker-wide settings as GET /api/ui/org-requests gives them (revision 0: never set). */
 export type SettingsView = OrgRequestSettings & { revision: number };
@@ -73,7 +90,7 @@ export function requestRecord(r: OrgRequest) {
 
 /** "Create and admit": the new organisation as organisation:create signs it and the host as
  * org_host:admit signs it, with no access granted without asking (a new organisation has none). */
-export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string; title: string }, policy: Policy): { target: ActionTarget; choice: ActionChoice } {
+export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string; title: string }, policy: Policy, scopeKey?: OrgScopeKey | null): { target: ActionTarget; choice: ActionChoice } {
   const h0 = r.host_node!;
   const plan = {
     owner_id: cat.owner_id,
@@ -84,6 +101,10 @@ export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string;
     host: { row_id: h0.row_id, enrollment: h0.enrollment, name: h0.name, fingerprint: h0.fingerprint, class: h0.class, active: false, generation: 0 },
     admission_generation: 1,
     auto_access: [],
+    // The organisation's scope key, created in the same tap (credential, salt, public key as
+    // the broker staged them), or nothing (a store that is not sealed; a passkey that opens
+    // only from a remembered browser: its key is then created right after, as before).
+    ...(scopeKey ? { scope_key: { credential_id: scopeKey.credential_id, salt: scopeKey.salt, public: scopeKey.public } } : {}),
   };
   return { target: { object: "org_request", id: r.id, facts: { plan: planString(plan) } }, choice: { action: "create" } };
 }
@@ -218,13 +239,23 @@ function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?
 const btn = (text: string, cls: string, click: () => void) => h("button", { class: `btn ${cls}`, type: "button", on: { click } }, text);
 
 /** One request's card. */
-export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, template?: Policy, drafts?: Map<string, CardDraft>): HTMLElement {
+export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, template?: Policy, drafts?: Map<string, CardDraft>, deps?: ScopeDeps): HTMLElement {
   const s = situation(r, cat);
   const w = requestWords(r, s);
   const error = h("p", { class: "error", role: "alert" });
   const actions: Child[] = [];
   let form: Child = null;
+  let keyNote: Child = null;
   if (s.kind === "join" || s.kind === "propose-existing") {
+    const st = scopeStateOf(deps, s.org.id);
+    if (st === "none" || st === "untested")
+      keyNote = h(
+        "p",
+        { class: "warn org-request-key" },
+        st === "none"
+          ? [h("bdi", null, vt(s.org.title)), " has no encryption key yet, so nothing can be stored in it. After admitting, this page offers Create its key… (or Security → Buckets → Create)."]
+          : [h("bdi", null, vt(s.org.title)), "'s encryption key has not been tested yet, so nothing can be stored in it. After admitting, this page offers Test its key… (one tap; or Security → Passkeys → Test)."],
+      );
     actions.push(
       btn("Admit…", "approve", () => {
         const p = admissionProposal(cat, s.org, s.host);
@@ -234,14 +265,29 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
   } else if (s.kind === "create" || s.kind === "join-missing") {
     const f = createForm(cat, r, error, template, drafts);
     form = f.el;
-    actions.push(
-      btn("Create and admit…", "approve", () => {
-        const got = f.read();
-        if (!got) return;
+    if (deps?.scopes)
+      keyNote = h("p", { class: "hint muted org-request-key" }, "Your passkey also creates its encryption key in this tap; one more tap right after (Test) lets values be stored in it. Two taps in all.");
+    const go = btn("Create and admit…", "approve", () => {
+      const got = f.read();
+      if (!got) return;
+      if (!deps?.stage) {
         const p = createProposal(cat, r, got.org, got.policy);
-        sign(p.target, p.choice);
-      }),
-    );
+        return sign(p.target, p.choice);
+      }
+      go.disabled = true;
+      deps.stage(r, got.org.id).then(
+        (key) => {
+          go.disabled = false;
+          const p = createProposal(cat, r, got.org, got.policy, key);
+          sign(p.target, p.choice);
+        },
+        (e: unknown) => {
+          go.disabled = false;
+          error.textContent = `Could not prepare the organisation's key: ${(e as Error).message}`;
+        },
+      );
+    });
+    actions.push(go);
   }
   actions.push(
     btn("Deny…", "deny", () => {
@@ -258,6 +304,7 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
     h("p", { class: "muted org-request-note" }, vt(w.note)),
     h("p", { class: "agent org-request-reason" }, "Requester's explanation (unverified): “", vt(r.reason), "”"),
     form,
+    keyNote,
     error,
     h("p", { class: "muted" }, "Expires ", h("time", { datetime: Number.isFinite(until.getTime()) ? until.toISOString() : "" }, Number.isFinite(until.getTime()) ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "?"), ". Never approved by an approval window or a batch: each decision is its own tap."),
     h("div", { class: "actions" }, actions),
@@ -275,42 +322,42 @@ export function orgRequestPlaceholder(r: OrgRequest): HTMLElement {
   );
 }
 
-/** After "Create and admit": the new organisation has no encryption key yet. Creating it is the
- * Vault wizard's own step (three taps: create, enrol this passkey, test); it can wait. */
-export function orgKeyStep(org: { id: string; title: string; host: string }, createScope: ((scope: string, review: HTMLElement) => Promise<void>) | undefined, later: () => void): HTMLElement {
+/** What a key step does: "untested" chains the Test of the new key (one tap); "none" runs
+ * the Vault wizard's own key step (create, enrol, test). */
+export type KeyStepActions = {
+  test?(scope: string, review: HTMLElement): Promise<void>;
+  create?(scope: string, review: HTMLElement): Promise<void>;
+};
+
+/** After "Create and admit" (or an admission to an organisation without a tested key): the
+ * step that makes the organisation able to store values, on the same page. `auto` starts it at
+ * once (the passkey prompt still needs its own tap). */
+export function orgKeyStep(org: { id: string; title: string; host: string }, state: "none" | "untested", actions: KeyStepActions, later: () => void, auto = false): HTMLElement {
   const review = h("div", { role: "status", class: "wizard-step" });
   const error = (e: unknown) => h("p", { class: "error", role: "alert" }, vt((e as Error).message));
-  return h(
+  const testing = state === "untested";
+  const run = (b?: HTMLButtonElement) => {
+    if (b) b.disabled = true;
+    const f = testing ? actions.test : actions.create;
+    (f?.(org.id, review) ?? Promise.reject(Error(testing ? "Test it under Security → Passkeys → Test." : "Create the key under Security → Buckets."))).catch((e: unknown) => {
+      if (b) b.disabled = false;
+      review.replaceChildren(error(e));
+    });
+  };
+  const go = h("button", { class: "btn approve", type: "button", on: { click: (ev: Event) => run(ev.currentTarget as HTMLButtonElement) } }, testing ? "Test its key…" : "Create its key…");
+  const el = h(
     "article",
-    { class: "card org-key-step", "data-id": "key-" + org.id, "data-org-key": org.id },
-    h("h3", null, vt(`${org.title} is created and ${org.host} is admitted.`)),
-    h("p", { class: "warn" }, h("bdi", null, vt(org.title)), " has no encryption key yet, so nothing can be stored in it. Your signed-in passkey creates it and becomes the first that can open its items; enable your other passkeys afterwards under Security."),
-    h("p", { class: "hint muted" }, "You can also do this later under Security → Buckets."),
-    h(
-      "div",
-      { class: "actions start" },
-      h(
-        "button",
-        {
-          class: "btn approve",
-          type: "button",
-          on: {
-            click: (ev: Event) => {
-              const b = ev.currentTarget as HTMLButtonElement;
-              b.disabled = true;
-              (createScope?.(org.id, review) ?? Promise.reject(Error("Create the key under Security → Buckets."))).catch((e: unknown) => {
-                b.disabled = false;
-                review.replaceChildren(error(e));
-              });
-            },
-          },
-        },
-        "Create its key…",
-      ),
-      btn("Later", "", later),
-    ),
+    { class: "card org-key-step", "data-id": "key-" + org.id, "data-org-key": org.id, "data-key-state": state },
+    h("h3", null, vt(`${org.title}: ${org.host} is admitted.`)),
+    testing
+      ? h("p", { class: "warn" }, "One more tap: test ", h("bdi", null, vt(org.title)), "'s new encryption key. Your passkey made it in the last tap; until a passkey has opened it once, nothing can be stored in ", h("bdi", null, vt(org.title)), " (agents hear scope_untested).")
+      : h("p", { class: "warn" }, h("bdi", null, vt(org.title)), " has no encryption key yet, so nothing can be stored in it (agents hear scope_missing). Your signed-in passkey creates it and becomes the first that can open its items, then tests it."),
+    h("p", { class: "hint muted" }, testing ? "If you skip it, nothing can be stored there until you do it: Security → Passkeys → Test, or this button." : "If you skip it, nothing can be stored there until you do it: Security → Buckets → Create, or this button."),
+    h("div", { class: "actions start" }, go, btn("Later", "", later)),
     review,
   );
+  if (auto) queueMicrotask(() => run(go));
+  return el;
 }
 
 /** The settings as the broker encodes them: the default policy only when there is one. */
