@@ -41,8 +41,12 @@ func TestAutoUpgradeUsage(t *testing.T) {
 			t.Errorf("%v: exit %d, want %d", args, got, client.ExitUsage)
 		}
 	}
-	// Removing a timer resolves nobody's enrolment: nothing installed, nothing to do.
-	if got := run([]string{"autoupgrade", "disable"}); got != 0 {
+	// Removing a timer resolves nobody's enrolment: nothing installed, nothing to do. A host
+	// that has a real system timer (a developer machine opted in) answers "run it with sudo"
+	// instead, which is right there and not what this checks.
+	if _, err := os.Stat("/etc/systemd/system/aqmas-autoupgrade.service"); err == nil {
+		t.Log("this host has a system timer: the disable-without-a-timer check is skipped")
+	} else if got := run([]string{"autoupgrade", "disable"}); got != 0 {
 		t.Errorf("disable without a timer: exit %d", got)
 	}
 }
