@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +24,9 @@ const GitHubAPI = "https://api.github.com/repos/aquarat/agent-quartermaster"
 const GitHubRepo = "https://github.com/aquarat/agent-quartermaster.git"
 
 var ErrOffline = errors.New("release source unreachable")
+
+// errNotFound is a 404 from a public download address (no such release or attachment).
+var errNotFound = errors.New("release download: not found")
 
 // ErrNoAsset is a release that has no attachment of the name asked for.
 var ErrNoAsset = errors.New("missing release checksum asset")
@@ -111,8 +115,12 @@ func DownloadBase(githubAPI, version string) string {
 	if m == nil || !ValidVersion(version) {
 		return ""
 	}
-	return "https://github.com/" + strings.TrimSuffix(m[1], ".git") + "/releases/download/v" + version
+	return githubWeb + "/" + strings.TrimSuffix(m[1], ".git") + "/releases/download/v" + version
 }
+
+// githubWeb is GitHub's web origin, where public release downloads are served. Tests point it
+// at a loopback server.
+var githubWeb = "https://github.com"
 
 // Sources are the published release sources an installation compares: GitHub always, and a
 // second, independent builder (a Forgejo/Gitea-compatible forge) only when configured.
@@ -249,7 +257,7 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 		if e != nil {
 			return nil, e
 		}
-		if req.URL.Host != origin.Host || req.URL.Scheme != origin.Scheme {
+		if u, _ := url.Parse(githubWeb); !(req.URL.Host == origin.Host && req.URL.Scheme == origin.Scheme) && !(token == "" && req.URL.Host == u.Host && req.URL.Scheme == u.Scheme) {
 			return nil, errors.New("unexpected release asset origin")
 		}
 		req.Header.Set("Accept", accept)
@@ -269,9 +277,33 @@ func (s Source) Asset(ctx context.Context, version, name string, github bool, li
 			if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
 				return nil, ErrOffline
 			}
+			if resp.StatusCode == 404 && token == "" && req.URL.Host != origin.Host {
+				return nil, errNotFound
+			}
+			if (resp.StatusCode == 403 || resp.StatusCode == 429) && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+				msg := "release API: rate limit used up (GitHub allows 60 calls an hour without a token, shared by every machine behind this address)"
+				if r, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil && r > 0 {
+					msg += " until " + time.Unix(r, 0).UTC().Format("15:04") + " UTC"
+				}
+				return nil, errors.New(msg)
+			}
 			return nil, fmt.Errorf("release API: HTTP %d", resp.StatusCode)
 		}
 		return ReadLimit(resp.Body, limit)
+	}
+	// A public GitHub repository without a token: the public download address, which serves
+	// a published release's attachments without the REST API. The API allows 60 anonymous
+	// calls an hour per address, shared by every machine behind it, and a check costs two per
+	// attachment; the downloads are not counted against it. A draft or a missing release or
+	// attachment is 404 there, as the API path refuses a draft.
+	if github && token == "" {
+		if dl := DownloadBase(base, version); dl != "" {
+			b, e := get(dl+"/"+name, "application/octet-stream", limit)
+			if errors.Is(e, errNotFound) {
+				return nil, ErrNoAsset
+			}
+			return b, e
+		}
 	}
 	b, e := get(base+"/releases/tags/v"+version, "application/json", 1<<20)
 	if e != nil {

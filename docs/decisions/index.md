@@ -29,6 +29,12 @@ those decisions in their "owner decisions" sections.
   absolute path and never while dropped, certificate failures are failures, the pin is shown
   and confirmed, GitHub checked as root, regular files only.
 
+## Release checks
+
+- `261201-155838-01-release-checks-without-the-api.md`: without a token, GitHub release
+  checksums and binaries come from the public download address, not the rate-limited REST API (no
+  minted token: GitHub cannot mint one from a personal access token); a used-up limit is named.
+
 ## Organisation requests (Forgejo #4)
 
 - `261201-141827-01-org-requests.md`: a host may ask to join an organisation or propose a new
