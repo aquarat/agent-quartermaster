@@ -115,6 +115,19 @@ checks; queue notifications after commit. Audit one signed list plus each exact 
 outcome and batch ID. The owner still signed every action's contents; a crowded screen makes
 omissions easier for a human, hence the limit.
 
+**Env releases in a Batch (0.15.0).** Separately raised env release cards of one host and one
+organisation may be decided in one Batch tap when they are ordinary: approve with a finite
+duration within what the host asked and the set's soft cap, or deny; never `aqmas get` (one
+secret printed and gone), never an indefinite request, never a "don't ask again". The window
+exclusion of env releases stays: its reason is that a window click is not a signature, and
+that does not apply to a Batch, where each env item is the complete v3 `env` text the
+release's own card signs (metadata: the reviewed release with the reason blank) and the
+outer tap signs the list. The broker re-reviews every item against the store at finish and
+applies all or none; collection stays once only per release. One host per batch keeps the
+signed list a picture of one machine's stack. The single-request way for a stack is the
+multi-set request ([API.md](API.md#multi-set-env-releases-0150)): one card, one tap, the
+union of the sets' buckets of one organisation.
+
 ### Window: delegate clicks, not signatures
 
 In **Security → Buckets → approval windows** (per organisation), a fresh signed policy change sets off or an absolute
@@ -254,7 +267,7 @@ and counter policy, owner authority, expiry and current state on apply.
 
 | Profile | Fields committed beyond the common action/object/id/time/nonce/version |
 |---|---|
-| Batch decide | Installation, org ID/label, epoch, count and a scalar `items` string: canonical JSON array of strings, each string one complete independently parseable scoped request canonical, in bytewise request-ID order. Same JSON string escaping as the outer canonical; exact round trip in both languages. No duplicate IDs, nested batches, mixed orgs, unknown item versions or reusable inner challenge records. Only the outer hash is a challenge. |
+| Batch decide | Installation, org ID/label, epoch, count and a scalar `items` string: canonical JSON array of strings, each string one complete independently parseable scoped request canonical (or, since 0.15.0, a complete v3 `env` release review), in bytewise request-ID order. Same JSON string escaping as the outer canonical; exact round trip in both languages. No duplicate IDs, nested batches, mixed orgs, unknown item versions or reusable inner challenge records. Only the outer hash is a challenge. |
 | Window open | Installation, epoch and the terms: org ID/label, policy version, explicit eligible set IDs, allowed kinds/scopes/verbs, per-grant TTL ceilings and exclusions, absolute duration, idle limit, public window ID, the opener credential ID (sole allowed credential) and tab public key. Show the delegation, not just “verify identity”. Server times start at successful apply, capped by session expiry. |
 
 **Window capability.** On open the tab generates an ephemeral non-exportable WebCrypto P-256

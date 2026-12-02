@@ -48,6 +48,15 @@ those decisions in their "owner decisions" sections.
   `scope`, `aqmas org ls` SCOPE, `scope_missing` / `scope_untested`; no "create and commit" on
   the import card. Supersedes part of `261201-141827-01`.
 
+## Env sets: one request for a stack (Forgejo #7)
+
+- `261202-003000-01-env-groups.md`: several env sets of one organisation in one request
+  (paths, globs, an anchored regex; the organisation literal), resolved by the broker, no
+  existence oracle while listing is off, one `env-group` card and tap naming the approved set
+  IDs and revisions, one release per set, "don't ask again" per set (all members or one card);
+  Batch takes ordinary env releases of one host; owner-named groups not done; one approval card
+  builder for every kind.
+
 ## Web UI
 
 - `261130-233338-01-no-confirm-modal.md`: after a confirmed action the decision sheet closes

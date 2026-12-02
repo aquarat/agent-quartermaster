@@ -1183,6 +1183,20 @@ high risk, not a target with `source_address = false`), ordinary-tier exec reque
 stdin, and low-risk proxy requests (`cf.read`, `cf.cache.purge`) qualify; the same rule
 (`ordinaryRisk`) decides what an approval window may confirm. Individual taps remain available.
 
+**Env releases in a Batch (0.15.0).** The challenge also takes `env: [{id, action,
+ttl_seconds}]`: env releases of **one host** and the batch's organisation, at ordinary risk
+only: approve with a finite duration no longer than the request's and the set's soft cap, or
+deny; never `aqmas get` (`mode: "get"`), an indefinite request or a "don't ask again" (the
+choice has no field for it). Each such item in `items` is the complete v3 `env` text that
+release's own card signs (`v,object:"env",action,id,installation,epoch,issued_at,nonce,
+metadata,ttl_seconds`, metadata with the reason blank); requests and env releases are sorted
+together by ID. Finish re-resolves every item against the store (`envOrdinaryItem`) and
+compares it but for nonce and time; any changed member fails the whole batch. The page checks
+each env item against the card it was ticked on (`checkEnvItem`). An env release is still
+never confirmed under an approval window (a window click is not a signature; a Batch item is
+signed). A broker before 0.15.0 refuses the `env` field (unknown field), and the page offers
+env releases in a Batch only from 0.15.0.
+
 `/api/ui/seal/windows/policy/{challenge,finish}` signs a `window-policy/replace`
 profile with the org as id, `installation,epoch,old,new`; old is the complete
 reviewed profile and new the settings JSON. Limits: 5–60 minutes absolute,
@@ -1332,6 +1346,79 @@ and the public WebAuthn verification fields when signed authenticator data
 has no extensions. When it carries extensions, audit records that the opener
 was verified live; the assertion cannot later be independently reverified
 from the audit alone. No PRF/KEK or decrypted finish packet is persisted.
+
+# Multi-set env releases (0.15.0)
+
+One request names several env sets of **one organisation**, so one tap opens only that
+organisation's scope (decision `261202-003000-01-env-groups`).
+
+`POST /v2/env/groups` `{paths, globs, regex, mode, reason, ttl_seconds, name_rules: 2}`:
+`paths` exact `ORG/SERVICE/SET`; `globs` `ORG/SERVICE/SET` patterns with `*` and `?` inside the
+service and set segments only (the organisation is literal; a wildcard never crosses `/`);
+`regex` one RE2 expression (Go `regexp`), at most 256 bytes, matched against the **whole**
+path (it is anchored), which must start with the literal `ORG/`. At most 16 paths and globs.
+Every selector must name the same organisation (400 otherwise, a syntax check: no oracle).
+`mode` is `process`, `file` or `shell` (never `get`). The organisation is resolved like a
+single path: one this host is not admitted to answers `not_found` / `not_admitted`.
+
+The broker resolves the selectors at request time to the env sets the host may ask for
+(admitted organisation, not archived, an env set, something deliverable in the mode: one
+function, `deliverableAs`, which #6's per-revision metadata can back) and records each match's
+exact binding (set ID, revision, admission) as `members`.
+
+- **Listing off** (the organisation does not let hosts list): the answer is the same pending
+  group whatever matched — `id`, `ref`, the selectors as sent, `members: []` — and the CLI
+  says only "a request for N selector(s)" and the Ref. Nothing matched, more than 16, or key
+  names that two sets share (run and checkout-shell put every set into one environment) reach
+  only the owner's card, who denies. An exact-path list gets the same uniform answer
+  (`GET /v2/env/set` for one path is unchanged).
+- **Listing on**: those three are refused at once (400 no match / too many, 409 clash, by key
+  and the sets that hold it), and `members` lists the matches; the CLI prints them.
+
+`GET /v2/env/groups/{id}` polls (only the requesting host and address); `POST
+/v2/env/groups/{id}/cancel` withdraws. Statuses `pending`, `approved`, `denied`, `cancelled`,
+`expired`. After an approval `releases` lists one ordinary approved release per approved set
+(the env release record, with its `grant_id`): each is collected once with `POST
+/v2/grants/{grant}/collect`, audited per set, and checked by the CLI as a single release is.
+A group counts against the host's pending limit.
+
+The group record, in signed order: `id, ref, org (the slug as named), host, enrollment, address,
+selectors {paths, globs, regex}, mode, reason, ttl_seconds, members [bindings], over_limit,
+clash, listed, status, created_at, deadline, releases`.
+
+**The owner's decision.** `/api/ui/seal/env/state` gains `groups` (pending), and
+`standing_caps` covers their members. `POST /api/ui/seal/env/group/challenge` `{id, action:
+approve|deny, sets, ttl_seconds, standing_seconds?}` → a v3 `env-group` review: the common
+keys plus `metadata` (the group as made, reason blank, `releases: []`), `sets` (the approved
+set IDs, a non-empty subset of the members in the card's order; `[]` for a denial),
+`ttl_seconds`, and `standing_seconds` only when chosen. Revisions are bound through the
+metadata: a member whose set, revision, admission or policy changed is refused at challenge
+and again at finish (409, nothing applied); the owner may untick it and approve the rest.
+The tap opens the union of the approved sets' buckets (one scope) with one env hold per
+release. `POST .../group/finish` creates the releases (approved, the host's reason kept on
+each), one "don't ask again" rule per set when chosen (each within its set's limit), and
+audits `env_approve` per set and `env_group_approve` with the canonical. A deny ends the
+group. Go and the page agree on the canonical through
+`web/test/fixtures/env-group-vectors.json`.
+
+**Don't ask again.** A request whose every member has a matching live rule (mode, address,
+binding, within each rule's limits) is approved without a tap, member by member; if any
+member lacks one, the whole request is one card (simpler than a card for the remainder, and
+the owner sees the stack as asked).
+
+**CLI and MCP.** `aqmas run --set P [--set P ...] [--set-regex RE] -- CMD` (a positional path
+counts as a selector; a single exact path is the classic single-set request);
+`aqmas checkout P P ... [--set-regex RE] [--file-dir DIR]` writes one RAM file per set,
+`SET.env` (`SERVICE-SET.env` when two sets share a name), in DIR or the working directory under
+the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
+takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set its
+selectors do not match, two organisations, or a mode it did not ask for; for run and
+checkout-shell it refuses key names two sets share before collecting. MCP `aqmas_run` takes
+`sets` and/or `set_regex` instead of `path`.
+
+**Mixed versions.** A broker before 0.15.0 answers `POST /v2/env/groups` with 404: the CLI says
+so (one path at a time still works). A CLI before 0.15.0 never sends a group. The page shows
+groups only from a broker that lists them.
 
 # Env proposals: a host asks to store values (0.11.0)
 

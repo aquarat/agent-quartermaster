@@ -221,6 +221,32 @@ it is in force: run the command the same way each time, with an honest `--why`; 
 returns at once or waits for the owner. A rule covers one kind of use, so `aqmas get` after
 an approved `aqmas run` asks again.
 
+### Start a stack with one request
+
+```sh
+aqmas run --set 'acme/stack/*-credentials' --why "start the dev stack" -- docker compose up
+aqmas run --set acme/stack/web-credentials --set acme/stack/worker-credentials --why "..." -- make dev
+aqmas run --set-regex '^acme/stack/(web|worker)-credentials$' --why "..." -- make dev
+aqmas checkout acme/stack/web-credentials acme/stack/worker-credentials --file-dir .envs --why "..."
+```
+
+When a program needs several env sets of one organisation (a whole stack on a development
+machine), ask for them together: one request, one card for the owner, one tap. Name them by
+exact paths, by globs (`*` and `?` match inside one segment, the organisation is written out:
+`acme/*/*-credentials`), or by one regex that matches whole paths and starts with the
+organisation (`^acme/...`). All of them must be in one organisation; ask once per
+organisation otherwise. `run` puts every set into one environment, so it refuses sets that
+share a key name and says which; `checkout` writes one RAM-backed file per set, named after
+the set (`web-credentials.env`), in `--file-dir` or the working directory, and `aqmas checkin`
+takes each path. With MCP, `aqmas_run` takes `sets` and `set_regex`.
+
+What you learn before the owner decides depends on the organisation: if it lets hosts list
+(`aqmas org ls`), aqmas prints the sets your selectors matched, and refuses at once when
+they match nothing or more than 16; if not, you see only the Ref, and the owner's card shows
+what matched (the owner denies a request that matched nothing). Either way you get exactly
+the sets the owner approved, which may be fewer than asked: the owner can untick some.
+aqmas refuses anything it did not ask for. A broker older than 0.15.0 takes one path at a time.
+
 ### Get a secret's value
 
 ```sh
