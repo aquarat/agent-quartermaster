@@ -22,6 +22,8 @@ export type ScopeDeps = {
   /** Stages the new organisation's scope key for the signed-in passkey (null: create it
    * without, e.g. a passkey that opens only from a remembered browser). */
   stage?(r: OrgRequest, orgId: string): Promise<OrgScopeKey | null>;
+  /** The installation and epoch the key tap's descriptor must name. */
+  seal?: { installation: string; epoch: string };
 };
 
 /** "none", "untested" or "ready" for an organisation of a sealed store; undefined otherwise. */
@@ -58,7 +60,9 @@ export type OrgRequest = {
   slug_archived: boolean;
 };
 
-export type Sign = (t: ActionTarget, c: ActionChoice) => void;
+/** Opens the confirmation. `fallback` is what to sign instead when this passkey cannot do
+ * the first (a keyed "Create and admit" whose passkey returns no PRF result here). */
+export type Sign = (t: ActionTarget, c: ActionChoice, fallback?: { target: ActionTarget; choice: ActionChoice }) => void;
 
 /** What the card offers, from the catalogue as it is now. */
 export type Situation =
@@ -90,7 +94,7 @@ export function requestRecord(r: OrgRequest) {
 
 /** "Create and admit": the new organisation as organisation:create signs it and the host as
  * org_host:admit signs it, with no access granted without asking (a new organisation has none). */
-export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string; title: string }, policy: Policy, scopeKey?: OrgScopeKey | null): { target: ActionTarget; choice: ActionChoice } {
+export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string; title: string }, policy: Policy, scopeKey?: OrgScopeKey | null, seal?: { installation: string; epoch: string }): { target: ActionTarget; choice: ActionChoice } {
   const h0 = r.host_node!;
   const plan = {
     owner_id: cat.owner_id,
@@ -106,7 +110,7 @@ export function createProposal(cat: Catalogue, r: OrgRequest, org: { id: string;
     // only from a remembered browser: its key is then created right after, as before).
     ...(scopeKey ? { scope_key: { credential_id: scopeKey.credential_id, salt: scopeKey.salt, public: scopeKey.public } } : {}),
   };
-  return { target: { object: "org_request", id: r.id, facts: { plan: planString(plan) } }, choice: { action: "create" } };
+  return { target: { object: "org_request", id: r.id, facts: { plan: planString(plan) }, ...(scopeKey && seal ? { seal } : {}) }, choice: { action: "create" } };
 }
 
 export function denyProposal(cat: Catalogue, r: OrgRequest): { target: ActionTarget; choice: ActionChoice } {
@@ -275,15 +279,21 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
         return sign(p.target, p.choice);
       }
       go.disabled = true;
+      error.textContent = "";
+      // Without the key (a passkey that returns no PRF result here, or a key that could not be
+      // prepared) the organisation is created as before and its key step follows.
+      const keyless = createProposal(cat, r, got.org, got.policy);
       deps.stage(r, got.org.id).then(
         (key) => {
           go.disabled = false;
-          const p = createProposal(cat, r, got.org, got.policy, key);
-          sign(p.target, p.choice);
+          const p = createProposal(cat, r, got.org, got.policy, key, deps.seal);
+          if (key) sign(p.target, p.choice, keyless);
+          else sign(p.target, p.choice);
         },
         (e: unknown) => {
           go.disabled = false;
-          error.textContent = `Could not prepare the organisation's key: ${(e as Error).message}`;
+          error.textContent = `Could not prepare the organisation's key (${(e as Error).message}): it is created without one, and its key step follows.`;
+          sign(keyless.target, keyless.choice);
         },
       );
     });

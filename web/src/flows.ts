@@ -9,7 +9,7 @@ import { ApiError, type Api, type ObjectKind } from "./api";
 import { challengeCommitsTo, describe, mismatches, parseCanonical, type Canonical, type Description, type ExecExpect, type Expectation } from "./canonical";
 import { decode } from "./b64url";
 import type { BastionDecision, BeginResponse, GrantSummary, PasskeyInfo, PendingItem, StandingApproval } from "./types";
-import { prepareTap, type PreparedOpen, type Tap } from "./buckets";
+import { NoPrfError, prepareTap, type PreparedOpen, type Tap } from "./buckets";
 import {
   decodeCreationOptions,
   decodeRequestOptions,
@@ -104,6 +104,9 @@ export interface ActionTarget {
   /** Kind "exec": the stdin bytes the card showed (standard base64). Their size and SHA-256
    * are recomputed here before anything is signed. */
   stdin?: string;
+  /** A tap bound to the seal (the scope key of "Create and admit"): the installation and
+   * epoch its descriptor must name. */
+  seal?: { installation: string; epoch: string };
 }
 
 /** The command as an exec card showed it (from api.PendingExec). */
@@ -401,7 +404,7 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
     if (r.open === undefined || r.open === null) throw new FlowError("Not signing: the plan creates the organisation's key but the server offered no key tap.");
     const rp = typeof location !== "undefined" && location.hostname ? location.hostname : String(pk["rpId"] ?? "");
     try {
-      tap = await prepareTap(r, rp, { object: "scope-enrol", purposes: ["enrol"], selected: k.credential_id, requireOpen: true });
+      tap = await prepareTap(r, rp, { ...(target.seal ?? {}), object: "scope-enrol", purposes: ["enrol"], selected: k.credential_id, requireOpen: true });
     } catch (e) {
       throw new FlowError(`Not signing: ${(e as Error).message}.`);
     }
@@ -522,4 +525,10 @@ export function explainError(e: unknown): string {
     return e.message;
   }
   return String(e);
+}
+
+/** The passkey answered but returned no PRF result: here (the tap refused to go on), or as
+ * the broker saw it (423). A keyed "Create and admit" then signs its keyless fallback. */
+export function noPrfHere(e: unknown): boolean {
+  return e instanceof NoPrfError || (e instanceof ApiError && e.status === 423);
 }

@@ -11,10 +11,10 @@ import { createProposal, denyProposal, orgKeyStep, orgRequestCard, orgRequestSet
 import { parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "../src/orgplan";
 import vectors from "./fixtures/org-request-vectors.json";
 import { createECDH } from "node:crypto";
-import type { Api } from "../src/api";
-import { canonicalJSON, openChallenge } from "../src/buckets";
+import { ApiError, type Api } from "../src/api";
+import { canonicalJSON, NoPrfError, openChallenge } from "../src/buckets";
 import { encode } from "../src/b64url";
-import { prepareAction } from "../src/flows";
+import { noPrfHere, prepareAction } from "../src/flows";
 import { prfAuth, rnd } from "./helpers";
 
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
@@ -232,13 +232,14 @@ describe("the key step after Create and admit", () => {
 
 describe("Create and admit creates the scope key in the same tap", () => {
   const RP = "aqmas.example.net";
-  const signed: { t: ActionTarget; c: ActionChoice }[] = [];
-  const sign = (t: ActionTarget, c: ActionChoice) => signed.push({ t, c });
+  const signed: { t: ActionTarget; c: ActionChoice; f?: { target: ActionTarget; choice: ActionChoice } }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice, f?: { target: ActionTarget; choice: ActionChoice }) => signed.push({ t, c, f });
+  const SEAL = { installation: encode(rnd(32)), epoch: encode(rnd(32)) };
   const key = (cred: string) => ({ credential_id: cred, salt: encode(rnd(32)), public: encode(new Uint8Array([4, ...rnd(64)])) });
   test("the card stages the key and puts it into the plan; a browser-key passkey gets none", async () => {
     const staged: string[] = [];
     const k = key(encode(rnd(16)));
-    const el = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async (r, org) => (staged.push(r.id + " " + org), k) });
+    const el = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], seal: SEAL, stage: async (r, org) => (staged.push(r.id + " " + org), k) });
     expect(el.textContent).toContain("Your passkey also creates its encryption key in this tap; one more tap right after (Test) lets values be stored in it. Two taps in all.");
     signed.length = 0;
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
@@ -246,19 +247,30 @@ describe("Create and admit creates the scope key in the same tap", () => {
     const { plan } = parseOrgRequestPlan(String(signed[0]!.t.facts.plan), "create", signed[0]!.t.id);
     expect((plan as { scope_key?: unknown }).scope_key).toEqual(k);
     expect(staged).toEqual([req().id + " " + (plan as { organisation: { id: string } }).organisation.id]);
+    // The key tap must name this installation and epoch.
+    expect(signed[0]!.t.seal).toEqual(SEAL);
+    // The fallback, for a passkey that returns no PRF result here: the same organisation, no key.
+    const fb = signed[0]!.f!;
+    expect(fb).toBeDefined();
+    expect(String(fb.target.facts.plan)).not.toContain("scope_key");
+    expect(String(fb.target.facts.plan)).toBe(String(signed[0]!.t.facts.plan).replace(/,"scope_key":\{[^}]*\}/, ""));
+    expect(fb.target.seal).toBeUndefined();
     // The remembered-browser path: no key in the plan (it is created right after, as Security → Buckets does).
     const el2 = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async () => null });
     signed.length = 0;
     [...el2.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(String(signed[0]!.t.facts.plan)).not.toContain("scope_key");
-    // A failed staging is said on the card; nothing is signed.
+    // A failed staging (e.g. 409 staging in progress) is no dead end: the card says so and
+    // signs the organisation without its key; its key step follows.
     const el3 = orgRequestCard(req(), catalogue(), sign, undefined, undefined, { scopes: [], stage: async () => Promise.reject(Error("too many organisations being created at once")) });
     signed.length = 0;
     [...el3.querySelectorAll("button")].find((b) => b.textContent === "Create and admit…")!.click();
     await new Promise((r) => setTimeout(r, 0));
-    expect(signed.length).toBe(0);
-    expect(el3.querySelector(".error")!.textContent).toContain("Could not prepare the organisation's key");
+    expect(signed.length).toBe(1);
+    expect(String(signed[0]!.t.facts.plan)).not.toContain("scope_key");
+    expect(signed[0]!.f).toBeUndefined();
+    expect(el3.querySelector(".error")!.textContent).toContain("Could not prepare the organisation's key (too many organisations being created at once): it is created without one, and its key step follows.");
   });
   test("admitting to an organisation without a key, or with an untested one, says so", () => {
     for (const [scopes, want] of [
@@ -275,13 +287,13 @@ describe("Create and admit creates the scope key in the same tap", () => {
   });
   // The page's pre-signing checks (flows.ts prepareAction): the challenge must be a scope-enrol
   // tap of exactly the passkey, salt and organisation the plan names; the tap carries the KEK.
-  async function offerTap(auth: ReturnType<typeof prfAuth>, mut: (d: Record<string, unknown>) => Record<string, unknown> = (d) => d) {
+  async function offerTap(auth: ReturnType<typeof prfAuth>, mut: (d: Record<string, unknown>) => Record<string, unknown> = (d) => d, seal?: { installation: string; epoch: string }) {
     const k = key(auth.id);
-    const p = createProposal(catalogue(), req(), { id: "e".repeat(32), title: "Acme Corp" }, { ...NEW_ORG_POLICY }, k);
+    const p = createProposal(catalogue(), req(), { id: "e".repeat(32), title: "Acme Corp" }, { ...NEW_ORG_POLICY }, k, seal);
     const canonical = canonicalJSON({ action: "create", id: req().id, issued_at: "2026-12-02T10:00:00Z", nonce: encode(rnd(32)), object: "org_request", plan: p.target.facts.plan, v: 2 });
     const e = createECDH("prime256v1");
     e.generateKeys();
-    const d = mut({ attempt_id: encode(rnd(32)), buckets: [], credential_id: k.credential_id, epoch: encode(rnd(32)), installation: encode(rnd(32)), object: "scope-enrol", purpose: "enrol", recipient: encode(new Uint8Array(e.getPublicKey())), salts: [k.salt], scopes: ["e".repeat(32)], v: 1 });
+    const d = mut({ attempt_id: encode(rnd(32)), buckets: [], credential_id: k.credential_id, epoch: SEAL.epoch, installation: SEAL.installation, object: "scope-enrol", purpose: "enrol", recipient: encode(new Uint8Array(e.getPublicKey())), salts: [k.salt], scopes: ["e".repeat(32)], v: 1 });
     const text = canonicalJSON(d);
     const ch = await openChallenge(canonical, text);
     const res = { challenge_id: "c1", canonical, public_key: { publicKey: { challenge: encode(ch), rpId: RP, userVerification: "required", allowCredentials: [{ type: "public-key", id: auth.id }], extensions: { prf: { eval: { first: k.salt } } } } }, open: { descriptor: text } };
@@ -309,6 +321,30 @@ describe("Create and admit creates the scope key in the same tap", () => {
     const other = prfAuth(`https://${RP}`);
     const { p, api } = await offerTap(auth, (d) => ({ ...d, credential_id: other.id }));
     await expect(prepareAction(api, p.target, p.choice)).rejects.toThrow(/Not signing/);
+    // Bound to this installation and epoch: a descriptor for another is refused, this one passes.
+    for (const seal of [{ ...SEAL, installation: encode(rnd(32)) }, { ...SEAL, epoch: encode(rnd(32)) }]) {
+      const x = await offerTap(auth, undefined, seal);
+      await expect(prepareAction(x.api, x.p.target, x.p.choice)).rejects.toThrow(/Not signing/);
+    }
+    const ok = await offerTap(auth, undefined, SEAL);
+    expect((await prepareAction(ok.api, ok.p.target, ok.p.choice)).tap).toBeDefined();
+  });
+  test("a passkey that returns no PRF result here: the tap stops before anything is sent, and the page signs the keyless fallback", async () => {
+    const auth = prfAuth(`https://${RP}`, { prf: false });
+    const { p, api } = await offerTap(auth, undefined, SEAL);
+    const prepared = await prepareAction(api, p.target, p.choice);
+    let err: unknown;
+    try {
+      await prepared.tap!.sign(auth);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(NoPrfError);
+    expect(noPrfHere(err)).toBe(true);
+    // The broker's answer for the same case (a decide without the KEK packet).
+    expect(noPrfHere(new ApiError(423, "locked", "this passkey returned no PRF result"))).toBe(true);
+    expect(noPrfHere(new ApiError(409, "conflict", "review again"))).toBe(false);
+    expect(noPrfHere(Error("cancelled"))).toBe(false);
   });
 });
 

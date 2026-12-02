@@ -22,6 +22,7 @@ import {
   explainError,
   nicknameProblem,
   nothingChanged,
+  noPrfHere,
   prepareAction,
   prepareLogin,
   prepareRegistrationWithCode,
@@ -830,6 +831,7 @@ export class App {
     if (!seal) return undefined;
     return {
       scopes: seal.scopes,
+      seal: { installation: seal.installation, epoch: seal.epoch },
       stage: async (r, orgId) => {
         const me = (this.state?.passkeys ?? []).find((p) => p.current);
         const status = (seal.passkeys ?? []).find((p) => p.id === me?.id);
@@ -1054,7 +1056,7 @@ export class App {
             for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
             return step;
           }),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c) => this.sheet.openCatalogue(t, c), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c, f) => this.sheet.openCatalogue(t, c, f), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,
@@ -1836,6 +1838,8 @@ function statusMismatch(p: PreparedAction, res: unknown): { status: string; want
   return want && status && status !== want ? { status, want } : null;
 }
 
+type Fallback = { target: ActionTarget; choice: ActionChoice };
+
 class Sheet {
   private dlg: HTMLDialogElement;
   private body: HTMLElement;
@@ -1850,6 +1854,10 @@ class Sheet {
   /** Set while that admission (the second confirmation) is in the sheet: the enrolment has
    * already been approved, which every later screen of the flow says. */
   private chain: AdmitAfter | null = null;
+  /** What to sign instead when this passkey cannot sign the prepared action (see Sign). */
+  private fallback: Fallback | null = null;
+  /** Said above the confirmation: why this is not what was first prepared. */
+  private note: string | null = null;
   /** Bumped whenever a flow starts or the sheet closes; async results for an older flow are
    * dropped so they can never draw over (or act in) a different flow. */
   private seq = 0;
@@ -1897,6 +1905,8 @@ class Sheet {
     this.prepared = null;
     this.retry = null;
     this.admitAfter = null;
+    this.fallback = null;
+    this.note = null;
     if (!chained) this.chain = null;
     if (!this.dlg.open) {
       this.from = focusMark(document.activeElement);
@@ -2188,7 +2198,11 @@ class Sheet {
     void this.prepare(this.begin(target),target,{action:'approve'});
   }
   openMigration(target:ActionTarget):void{void this.prepare(this.begin(target),target,{action:'activate'});}
-  openCatalogue(target:ActionTarget,choice:ActionChoice):void{void this.prepare(this.begin(target),target,choice);}
+  openCatalogue(target: ActionTarget, choice: ActionChoice, fallback?: Fallback): void {
+    const seq = this.begin(target);
+    this.fallback = fallback ?? null;
+    void this.prepare(seq, target, choice);
+  }
 
   openAddPasskey(): void {
     const target: ActionTarget = { ...PASSKEY_TARGET };
@@ -2304,6 +2318,7 @@ class Sheet {
     const rootActive = !!p.open && this.app.rootUntil() > 0;
     this.render(
       h("h2", { id: "sheet-title" }, rootFacts ? "Root on the bastion: check, then confirm" : loud ? "Break-glass: check, then confirm" : "Check, then confirm"),
+      this.note ? h("p", { class: "warn sheet-note", role: "note" }, vt(this.note)) : null,
       this.chain && p.canonical.object === "org_host" ? [this.chainNote(this.chain), admissionSummary(typeof p.canonical.plan === "string" ? p.canonical.plan : undefined)] : null,
       this.admitAfter && p.canonical.object === "enrollment" ? h("p", { class: "chain-note" }, "Step 1 of 2: let it join. Step 2 follows as its own confirmation: admit ", h("bdi", null, vt(this.admitAfter.host)), " to ", h("bdi", null, vt(this.admitAfter.org.title)), ".") : null,
       rootBlock,
@@ -2347,6 +2362,7 @@ class Sheet {
     // while the passkey is still out, and the result is still reported.
     const chain = this.chain;
     const admitAfter = this.admitAfter;
+    const fallback = this.fallback;
     run.then(
       (res) => {
         if (this.step === "signing") this.step = "done";
@@ -2372,6 +2388,13 @@ class Sheet {
         if (this.step === "signing") this.step = "error";
         if (!this.current(seq)) {
           this.reportError(p, e);
+          return;
+        }
+        if (fallback && noPrfHere(e)) {
+          // Nothing was created: sign the fallback instead (its own text, its own tap).
+          const next = this.begin(fallback.target);
+          this.note = "This passkey returned no PRF result here, so it cannot hold the organisation's key in this tap. The organisation is created without one; its key step follows.";
+          void this.prepare(next, fallback.target, fallback.choice);
           return;
         }
         this.showError(e);
