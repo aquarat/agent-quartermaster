@@ -26,7 +26,7 @@ describe("fileDeliveryWords", () => {
     const d: FileDelivery = { quote: ["APP_NAME"], process: [], unknown: ["APP_OLD"] };
     for (const mode of ["process", "shell", "get"]) expect(fileDeliveryWords(d, mode)).toEqual([]);
     expect(fileDeliveryWords(d, "file")).toEqual([
-      ["Written single-quoted (the host asked with --quote): APP_NAME.", false],
+      ["Written single-quoted (NAME='value'): APP_NAME. Dotenv libraries and docker compose read that; docker run --env-file does not.", false],
       ["Not checked before your approval: APP_OLD (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it.", true],
     ]);
     expect(fileDeliveryWords({ ...none, process: ["APP_PEM"] }, "file")[0]).toEqual(["aqmas checkout --file cannot deliver APP_PEM: if you approve, the checkout fails after collecting the values; aqmas run can deliver them.", true]);
@@ -93,7 +93,7 @@ describe("checkout files on the env cards", () => {
     (win.document.body as unknown as HTMLElement).append(panel);
     const card = panel.querySelector<HTMLElement>(`[data-release="${rel}"]`)!;
     const lines = [...card.querySelectorAll(".env-file")].map((l) => l.textContent);
-    expect(lines).toEqual([`Written single-quoted (the host asked with --quote): ${HOSTILE}.`, "Not checked before your approval: APP_OLD (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it."]);
+    expect(lines).toEqual([`Written single-quoted (NAME='value'): ${HOSTILE}. Dotenv libraries and docker compose read that; docker run --env-file does not.`, "Not checked before your approval: APP_OLD (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it."]);
     expect(card.querySelector("b")).toBeNull(); // the name is text, not markup
     // A run release has nothing to say about files.
     expect(panel.querySelector(`[data-release="${run}"] .env-file`)).toBeNull();

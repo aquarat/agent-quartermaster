@@ -230,3 +230,37 @@ func TestFileDeliveryUnknownForOldRevisions(t *testing.T) {
 		t.Fatalf("collected %d entries", len(out.Entries))
 	}
 }
+
+// An unrecognised class (a newer broker wrote it, or the row was edited) is "unknown": it
+// never stops a delivery, a file checkout up front, or a rekey.
+func TestFileDeliveryUnrecognisedClassIsUnknown(t *testing.T) {
+	v := newVault(t)
+	p := v.propose(v.agent, propPath, "import", []envset.Entry{{Name: "APP_ID", Value: "42"}, {Name: "APP_NAME", Value: "my app"}}, false)
+	mustStatus(t, "commit", v.decideProposal(p.ID, "commit"), 200)
+	var payload []byte
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT payload FROM env_revisions WHERE set_id=? AND revision=1`, vSet).Scan(&payload))
+	var recs []map[string]any
+	requireNoError(t, json.Unmarshal(payload, &recs))
+	for _, r := range recs {
+		r["f"] = "multiline-ok"
+	}
+	odd, _ := json.Marshal(recs)
+	_, err := v.s.store.DB().Exec(`UPDATE env_revisions SET payload=? WHERE set_id=? AND revision=1`, odd, vSet)
+	requireNoError(t, err)
+	if s := v.setFiles(propPath); !sameDelivery(*s.FileDelivery, []string{}, []string{}, []string{"APP_ID", "APP_NAME"}) {
+		t.Fatalf("odd classes: %+v", s.FileDelivery)
+	}
+	// aqmas run still gets the values; a file checkout is asked for (and checked after).
+	if got := v.valuesOf(v.agent, propPath); len(got) != 2 || got[1].Value != "my app" {
+		t.Fatalf("delivered %d values", len(got))
+	}
+	if _, st, body := v.askFile(propPath, false); st != 200 {
+		t.Fatalf("file checkout: %d %s", st, body)
+	}
+	// A put onto it keeps the other record (now without the odd class) and records its own.
+	p = v.propose(v.agent, propPath, "put", []envset.Entry{{Name: "APP_ID", Value: "43"}}, false)
+	mustStatus(t, "commit put", v.decideProposal(p.ID, "commit"), 200)
+	if s := v.setFiles(propPath); !sameDelivery(*s.FileDelivery, []string{}, []string{}, []string{"APP_NAME"}) {
+		t.Fatalf("after put: %+v", s.FileDelivery)
+	}
+}

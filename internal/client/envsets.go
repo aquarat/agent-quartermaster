@@ -762,6 +762,9 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		// after the approval, with the release used up (the broker refuses it too).
 		if files != nil {
 			d := files.Without(withheld)
+			// The broker's lists name keys of this set only: anything else is not
+			// printed or acted on.
+			d = d.Without(slices.DeleteFunc(slices.Concat(d.Quote, d.Process, d.Unknown), func(n string) bool { return slices.Contains(b.Names, n) && envset.ValidName(n) }))
 			if err = d.Refusal(o.Quote); err != nil {
 				return err
 			}

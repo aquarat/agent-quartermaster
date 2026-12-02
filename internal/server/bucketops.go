@@ -442,8 +442,14 @@ func parseRecords(payload []byte, values bool) ([]envRecord, error) {
 		return nil, errConflict("damaged env record list")
 	}
 	for i, r := range recs {
-		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) || !slices.Contains([]string{"", envset.FileBare, envset.FileQuote, envset.FileProcess}, r.F) {
+		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) {
 			return nil, errConflict("damaged env record list")
+		}
+		// The file class is advisory: one this broker does not know (a newer broker wrote
+		// it, or the row was edited) is "unknown", never a reason to refuse a delivery, a
+		// release or a rekey.
+		if !slices.Contains([]string{envset.FileBare, envset.FileQuote, envset.FileProcess}, r.F) {
+			recs[i].F = ""
 		}
 	}
 	return recs, nil

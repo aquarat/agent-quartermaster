@@ -339,12 +339,17 @@ apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
 | `POST /api/ui/notifications/ntfy/reveal/challenge` (0.15.0) | `{host}`: the `ntfy.host` the page shows | `{challenge_id, canonical, public_key}`; 409 `conflict` without a topic or when the topic's host is another; 403 for a session that is not the owner's |
 | `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
 
-- `ntfy.host` is the host (with a port, if the URL has one) of the topic URL only: the URL
-  is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap (decision
-  `261201-234500-03`). The signed text is a v3 review: `{"v":3,"object":"notifications",
-  "action":"ntfy-reveal","id":"ntfy","host":HOST,"issued_at","nonce"}`, plus `installation` and
-  `epoch` on a sealed broker; the page checks it against the host it shows before offering the
-  tap. It opens no bucket and is never part of a window or batch. Each reveal is audited
+- `ntfy.host` is the host name of the topic URL only (without a port, as the URL writes it):
+  the URL is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap
+  (decisions `261201-234500-03`, `261202-001254-01`). The challenge takes this same string and
+  the signed text and the finish check use it too (one helper on the broker). The signed text
+  is a v3 review: `{"v":3,"object":"notifications","action":"ntfy-reveal","id":"ntfy",
+  "host":HOST,"topic_sha256":HEX,"issued_at","nonce"}`, plus `installation` and `epoch` on a
+  sealed broker; `topic_sha256` is the SHA-256 of the whole topic URL, so a topic changed on
+  the same host since the challenge (`aqmasd notice-topic`) is refused at finish (409). The
+  page checks the text against the host it shows (taking `topic_sha256` as 64 hex characters)
+  before offering the tap, and the URL it receives against `topic_sha256` afterwards; it keeps
+  the result for the `host` the finish answered. It opens no bucket and is never part of a window or batch. Each reveal is audited
   (`ntfy_reveal`, object `ntfy`, detail `host=… passkey=…`) and announced on ntfy and to every
   enabled browser with the client address and time, like a browser added. Before organisations
   every passkey is the owner's; with them the signer must be the owner. `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
@@ -1358,7 +1363,8 @@ proposal arriving, an owner-device ticket upload, the Vault form, a secret, the 
 staging), as field `f` (`bare`, `quote`, `process`) of the value's record in the revision's
 record list, beside its name and outside what is sealed. It is a fact about the characters
 of the value, never the value; a rename keeps it. A record sealed before 0.15.0 has none:
-its name is `unknown`, and a file checkout of such a revision is not refused up front; the
+its name is `unknown` (and so is a record whose `f` this broker does not recognise: the class
+is advisory and never refuses a delivery, a release or a rekey), and a file checkout of such a revision is not refused up front; the
 CLI still checks after collecting, exactly as before, and the release card says that the
 check comes after the approval. Re-storing the value (any edit that sends it) records it.
 

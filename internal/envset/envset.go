@@ -623,7 +623,7 @@ func (e *FileRefusal) Error() string {
 	if e.Process {
 		return fmt.Sprintf("checkout --file cannot deliver %s: no .env file carries the value the same way to every program that reads it (it holds a line break, a single quote, a backslash, a $ or a control character); aqmas run can (or aqmas checkout-shell, for Bash)", strings.Join(e.Names, ", "))
 	}
-	return fmt.Sprintf("checkout --file writes %s only single-quoted (NAME='value'): add --quote if the program reading the file parses dotenv quotes (%s), or use aqmas run", strings.Join(e.Names, ", "), QuoteReaders)
+	return fmt.Sprintf("checkout --file writes %s only single-quoted (NAME='value'): add --quote (aqmas 0.15.0 or later: upgrade an older aqmas on this host first) if the program reading the file parses dotenv quotes (%s), or use aqmas run", strings.Join(e.Names, ", "), QuoteReaders)
 }
 
 // FileNote is one importable line's file class (FileClass), by name. Never a value.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -41,28 +42,31 @@ func printJSON(e *Env, v any) error {
 	return enc.Encode(v)
 }
 
-// fileWords says what aqmas checkout --file cannot do with a set ("" when it writes every
-// value bare, or the broker does not say).
-func fileWords(d *envset.FileDelivery) string {
+// fileWords says what aqmas checkout --file cannot do with a set whose keys are names ("" when
+// it writes every value bare, or the broker does not say).
+func fileWords(d *envset.FileDelivery, names []string) string {
 	if d == nil {
 		return ""
 	}
+	// Names only: anything that is not a well-formed name is left out, the rest sanitised.
 	clean := func(l []string) string {
-		out := make([]string, len(l))
-		for i, n := range l {
-			out[i] = sanitize(n)
+		var out []string
+		for _, n := range l {
+			if envset.ValidName(n) && slices.Contains(names, n) {
+				out = append(out, sanitize(n))
+			}
 		}
 		return strings.Join(out, ", ")
 	}
 	var parts []string
-	if len(d.Process) > 0 {
-		parts = append(parts, "checkout --file cannot deliver "+clean(d.Process)+" (aqmas run can)")
+	if l := clean(d.Process); l != "" {
+		parts = append(parts, "checkout --file cannot deliver "+l+" (aqmas run can)")
 	}
-	if len(d.Quote) > 0 {
-		parts = append(parts, "checkout --file needs --quote for "+clean(d.Quote))
+	if l := clean(d.Quote); l != "" {
+		parts = append(parts, "checkout --file needs --quote for "+l)
 	}
-	if len(d.Unknown) > 0 {
-		parts = append(parts, "not known whether a checkout file can hold "+clean(d.Unknown)+" (stored before the broker recorded it)")
+	if l := clean(d.Unknown); l != "" {
+		parts = append(parts, "not known whether a checkout file can hold "+l+" (stored before the broker recorded it)")
 	}
 	return strings.Join(parts, "; ")
 }
@@ -118,7 +122,7 @@ func (e *Env) Ls(ctx context.Context, asJSON bool) error {
 			return err
 		}
 		for _, c := range cat.Credentials {
-			if w := fileWords(c.FileDelivery); w != "" {
+			if w := fileWords(c.FileDelivery, append(slices.Clone(c.Names), c.Env)); w != "" {
 				fmt.Fprintf(e.Stdout, "%s: %s\n", sanitize(c.Path), w)
 			}
 		}

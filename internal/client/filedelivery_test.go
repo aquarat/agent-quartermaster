@@ -134,3 +134,25 @@ func TestLsSaysWhatAFileCanCarry(t *testing.T) {
 		t.Fatalf("ls --json:\n%s", e.stdout)
 	}
 }
+
+// What the broker says about checkout files names keys of the set only: anything else (not a
+// key of the set, not a name at all) is neither printed nor acted on.
+func TestFileDeliveryNamesAreTheSets(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	f.iface.files = map[string]*envset.FileDelivery{}
+	f.iface.sets["acme/app/dev"] = []envset.Entry{{Name: "APP_NAME", Value: "my app"}}
+	f.iface.files["acme/app/dev"] = &envset.FileDelivery{Quote: []string{"APP_NAME"}, Process: []string{"OTHER_KEY", "X\x1b[31m"}, Unknown: []string{"\x1b]0;t\x07"}}
+	err := e.EnvDeliver(context.Background(), EnvOptions{Path: "acme/app/dev", Mode: "file", Why: "x", File: "sub/.env"})
+	var fr *envset.FileRefusal
+	if !errors.As(err, &fr) || fr.Process || !strings.Contains(err.Error(), "APP_NAME") || strings.Contains(err.Error(), "OTHER_KEY") || strings.Contains(err.Error()+e.stderr.String(), "\x1b") {
+		t.Fatalf("refusal: %v\n%q", err, e.stderr)
+	}
+	if !strings.Contains(err.Error(), "aqmas 0.15.0 or later") {
+		t.Fatalf("an older CLI is not told to upgrade: %v", err)
+	}
+	if w := fileWords(f.iface.files["acme/app/dev"], []string{"APP_NAME", "X\x1b[31m"}); w != "checkout --file needs --quote for APP_NAME" {
+		t.Fatalf("ls words %q", w)
+	}
+}

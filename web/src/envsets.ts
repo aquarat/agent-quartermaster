@@ -111,7 +111,7 @@ export function fileDeliveryWords(d: FileDelivery | undefined, on: "sent" | stri
   }
   if (on !== "file") return [];
   if (process.length) out.push([`aqmas checkout --file cannot deliver ${process.join(", ")}: if you approve, the checkout fails after collecting the values; aqmas run can deliver them.`, true]);
-  if (quote.length) out.push([`Written single-quoted (the host asked with --quote): ${quote.join(", ")}.`, false]);
+  if (quote.length) out.push([`Written single-quoted (NAME='value'): ${quote.join(", ")}. Dotenv libraries and docker compose read that; docker run --env-file does not.`, false]);
   if (unknown.length) out.push([`Not checked before your approval: ${unknown.join(", ")} (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it.`, true]);
   return out;
 }
