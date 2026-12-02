@@ -45,9 +45,13 @@ type orgScopeStage struct {
 	public, recovery      []byte
 	expires               time.Time
 	timer                 *time.Timer
+	// live: the stage still holds its key (set by put, cleared by wipe, both under the
+	// registry's lock while registered; a copy from peek carries it without the key).
+	live bool
 }
 
 func (st *orgScopeStage) wipe() {
+	st.live = false
 	if st.timer != nil {
 		st.timer.Stop()
 	}
@@ -85,35 +89,53 @@ func (p *orgScopeStages) put(st *orgScopeStage) error {
 		return errConflict("too many organisations being created at once; try again shortly")
 	}
 	p.m[k] = st
+	st.live = true
 	st.timer = time.AfterFunc(time.Until(st.expires), func() { p.drop(st) })
 	return nil
 }
 
-// peek returns the session's stage for the request without removing it.
+// peek returns a copy of the session's stage for the request, read under the lock, without
+// removing it. The copy never holds the key (live says whether the stage still does).
 func (p *orgScopeStages) peek(sess, request string) *orgScopeStage {
 	p.Lock()
 	defer p.Unlock()
-	return p.m[orgScopeStageKey(sess, request)]
+	st := p.m[orgScopeStageKey(sess, request)]
+	if st == nil {
+		return nil
+	}
+	c := *st
+	c.key, c.timer = nil, nil
+	return &c
 }
 
-// take removes and returns the stage: it is used once, whatever the outcome.
-func (p *orgScopeStages) take(sess, request string) *orgScopeStage {
+// takeIf removes and returns the stage only when match accepts it (under the lock): a stale
+// tab cannot wipe a fresh stage. The stage's timer is stopped, so once taken only the
+// caller wipes it.
+func (p *orgScopeStages) takeIf(sess, request string, match func(*orgScopeStage) bool) *orgScopeStage {
 	p.Lock()
 	defer p.Unlock()
 	k := orgScopeStageKey(sess, request)
 	st := p.m[k]
+	if st == nil || !st.live || !match(st) {
+		return nil
+	}
+	if st.timer != nil {
+		st.timer.Stop()
+	}
 	delete(p.m, k)
 	return st
 }
 
+// drop is the stage's timer: it wipes the stage only while it is still the registered one
+// (a taken stage belongs to its decide).
 func (p *orgScopeStages) drop(st *orgScopeStage) {
 	p.Lock()
 	defer p.Unlock()
 	k := orgScopeStageKey(st.session, st.request)
 	if p.m[k] == st {
 		delete(p.m, k)
+		st.wipe()
 	}
-	st.wipe()
 }
 
 func (p *orgScopeStages) expire(now time.Time) {
@@ -170,6 +192,12 @@ func (s *Server) stageOrgScope(ctx context.Context, r *http.Request, sess string
 	}
 	if _, err := s.ownerCatalogue(ctx, q, sess, pk); err != nil {
 		return none, err
+	}
+	// The key is wrapped for the passkey this session signed in with, and no other.
+	if signed, err := s.passkeyRow(ctx, pk); err != nil {
+		return none, err
+	} else if !bytes.Equal(signed.CredentialID, raw) {
+		return none, errBad("the organisation's key is made for the passkey you signed in with")
 	}
 	x, err := q.OrgRequest(ctx, r.PathValue("id"))
 	if err != nil {
@@ -235,7 +263,7 @@ func (s *Server) checkOrgScopeStage(sess string, st *orgScopeStage, request, org
 	if s.seal == nil {
 		return errBad("this broker has no sealed store: an organisation is created without a scope key")
 	}
-	if st == nil || st.session != sess || st.request != request || st.org != org || !s.now().Before(st.expires) || st.key == nil || st.binding() != *k {
+	if st == nil || st.session != sess || st.request != request || st.org != org || !s.now().Before(st.expires) || !st.live || st.binding() != *k {
 		return errConflict("the organisation's new key was prepared for another tap, or too long ago; review again")
 	}
 	return nil
@@ -274,7 +302,7 @@ func (s *Server) orgScopeKEK(ctx context.Context, sess string, t *tapOpen, canon
 		return 0, nil, err
 	}
 	if in.Open == nil {
-		return 0, nil, &apiErr{423, "locked", "this passkey returned no PRF result, so it cannot hold the organisation's key: create the organisation without it, then create its key from a remembered browser (Security → Buckets)"}
+		return 0, nil, &apiErr{http.StatusLocked, "locked", "this passkey returned no PRF result, so it cannot hold the organisation's key: create the organisation without it (the page offers that next), then create its key from a remembered browser (Security → Buckets)"}
 	}
 	keks, err := s.enrolKEKs(t, sess, canonical, in.Open)
 	if err != nil {
@@ -305,9 +333,9 @@ func (s *Server) writeOrgScope(ctx context.Context, q *store.Q, st *orgScopeStag
 }
 
 // scopeState is what GET /v2/orgs says about an organisation's scope key: ready, untested
-// or none ("" on a store that is not sealed).
+// or none ("" on a store that is not sealed, or not serving buckets yet: no scope tables).
 func (s *Server) scopeState(ctx context.Context, q *store.Q, org string) (string, error) {
-	if s.seal == nil {
+	if !s.sealServing() {
 		return "", nil
 	}
 	if _, err := q.Scope(ctx, org); isStoreNotFound(err) {
@@ -349,20 +377,29 @@ func (s *Server) decideOrgScope(w http.ResponseWriter, r *http.Request, sess, id
 			return err
 		}
 		t := s.seal.taps.take(c.ID)
-		// The stage is used once, whatever happens next; its key is wiped on the way out.
-		st := s.seal.orgScopes.take(sess, id)
-		if st != nil {
-			defer st.wipe()
+		// Compared before it is taken, so a stale tab cannot wipe a fresh stage; once taken
+		// it is used once, whatever happens next, and its key is wiped on the way out.
+		mine := func(st *orgScopeStage) bool {
+			return t != nil && len(t.scopes) == 1 && t.scopes[0] == st.org && t.salts[0] == st.salt && bytes.Equal(t.cred, st.cred)
 		}
 		row, kek, err := s.orgScopeKEK(ctx, sess, t, c.Canonical, in)
+		var ae *apiErr
+		if errors.As(err, &ae) && ae.status == http.StatusLocked {
+			// The passkey returned no PRF result: this stage can never be used (the page
+			// creates the organisation without a key instead).
+			if st := s.seal.orgScopes.takeIf(sess, id, mine); st != nil {
+				st.wipe()
+			}
+		}
 		if err != nil {
 			return err
 		}
-		if st == nil || t.scopes[0] != st.org || t.salts[0] != st.salt || !bytes.Equal(t.cred, st.cred) {
-			kek.Destroy()
+		defer kek.Destroy()
+		st := s.seal.orgScopes.takeIf(sess, id, mine)
+		if st == nil {
 			return errConflict("the organisation's new key was prepared for another tap; review again")
 		}
-		defer kek.Destroy()
+		defer st.wipe()
 		signer, err := s.passkeyRow(ctx, row)
 		if err != nil {
 			return err

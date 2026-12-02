@@ -403,7 +403,13 @@ func (f *recoveryFlow) step(r *http.Request, step string) (any, error) {
 		if err := f.verify(in.Assertion, canon.Challenge(text), protocol.AuthenticationExtensions{}); err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, f.commit(ctx, text, in.Assertion)
+		err := f.commit(ctx, text, in.Assertion)
+		if err == nil {
+			// Nothing staged for the old passkeys survives them.
+			f.s.seal.capabilities.wipe()
+			f.s.seal.orgScopes.wipe()
+		}
+		return map[string]bool{"ok": true}, err
 	default:
 		return nil, errNotFound()
 	}

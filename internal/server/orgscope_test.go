@@ -14,6 +14,8 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
@@ -92,6 +94,12 @@ func (o *orgScope) decide(r tapResp, withPacket bool) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+// peek is the server's stage for this request and the signed-in session (keyed by the
+// session's hash).
+func (o *orgScope) peek() *orgScopeStage {
+	return o.v.s.seal.orgScopes.peek(ids.Hash(o.v.sess), o.req.ID)
+}
+
 func (o *orgScope) keyed() api.OrgRequestCreatePlan {
 	p := o.plan
 	k := o.staged
@@ -163,7 +171,7 @@ func TestOrgScopeCreatedInTheSameTap(t *testing.T) {
 	if encodeID(sc.Public) != o.staged.Public || len(sc.Recovery) == 0 || len(wraps) != 1 || wraps[0].Tested != nil || tested || encodeID(wraps[0].Salt) != o.staged.Salt {
 		t.Fatalf("scope %+v wraps %+v tested %v", sc, wraps, tested)
 	}
-	if v.s.seal.orgScopes.peek(v.sess, o.req.ID) != nil {
+	if o.peek() != nil {
 		t.Fatal("the stage outlived its tap")
 	}
 	if got := scopeIn(v.hostOrgs(), "acme"); got != "untested" {
@@ -230,7 +238,7 @@ func TestOrgScopeBindingRefused(t *testing.T) {
 	if st, _ := o.decide(r, false); st != 423 {
 		t.Fatalf("no packet: %d", st)
 	}
-	if _, _, _ = orgScopeOf(t, v, o.orgID); v.s.seal.orgScopes.peek(v.sess, o.req.ID) != nil {
+	if _, _, _ = orgScopeOf(t, v, o.orgID); o.peek() != nil {
 		t.Fatal("the stage outlived a failed tap")
 	}
 	var n int
@@ -256,13 +264,17 @@ func TestOrgScopeBindingRefused(t *testing.T) {
 	if st, _ := o.decide(r, true); st != 409 {
 		t.Fatalf("restaged meanwhile: %d", st)
 	}
+	// The stale tab's decide leaves the fresh stage alone.
+	if p := o.peek(); p == nil || !p.live || encodeID(p.salt[:]) != o.staged.Salt {
+		t.Fatalf("a stale tap wiped the fresh stage: %+v %s", p, o.staged.Salt)
+	}
 	if _, err := v.s.store.Q().Scope(t.Context(), o.orgID); !isStoreNotFound(err) {
 		t.Fatal("a stale tap created the scope")
 	}
 	// Close all wipes stages.
 	mustStatus(t, "stage", o.stage(), 200)
 	v.s.closeAll()
-	if v.s.seal.orgScopes.peek(v.sess, o.req.ID) != nil {
+	if o.peek() != nil {
 		t.Fatal("Close all kept a stage")
 	}
 }
@@ -292,4 +304,55 @@ func TestOrgScopeWithoutKey(t *testing.T) {
 	if got := scopeIn(v.hostOrgs(), "client-a"); got != "ready" {
 		t.Fatalf("client-a scope %q", got)
 	}
+}
+
+// The stage's timer never wipes a stage its decide has taken, and only the registered
+// stage is wiped by it.
+func TestOrgScopeStageTimer(t *testing.T) {
+	var p orgScopeStages
+	k, pub, err := seal.NewKeyPair()
+	requireNoError(t, err)
+	st := &orgScopeStage{session: "s", request: "r", org: "o", key: k, public: pub, expires: time.Now().Add(20 * time.Millisecond)}
+	requireNoError(t, p.put(st))
+	if c := p.peek("s", "r"); c == nil || !c.live || c.key != nil || c.timer != nil {
+		t.Fatalf("peek %+v", c)
+	}
+	if p.takeIf("s", "r", func(*orgScopeStage) bool { return false }) != nil || p.peek("s", "r") == nil {
+		t.Fatal("a mismatch took the stage")
+	}
+	got := p.takeIf("s", "r", func(*orgScopeStage) bool { return true })
+	if got != st {
+		t.Fatal("take")
+	}
+	time.Sleep(60 * time.Millisecond)
+	p.drop(st) // as a timer that fired anyway
+	if st.key == nil {
+		t.Fatal("the timer wiped a taken stage")
+	}
+	st.wipe()
+	// A registered stage is wiped by its timer.
+	k2, pub2, err := seal.NewKeyPair()
+	requireNoError(t, err)
+	st2 := &orgScopeStage{session: "s", request: "r", org: "o", key: k2, public: pub2, expires: time.Now().Add(10 * time.Millisecond)}
+	requireNoError(t, p.put(st2))
+	deadline := time.Now().Add(2 * time.Second)
+	for p.peek("s", "r") != nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p.peek("s", "r") != nil {
+		t.Fatal("the timer left the stage")
+	}
+}
+
+// The key is staged only for the passkey this session signed in with.
+func TestOrgScopeStageSignedInPasskey(t *testing.T) {
+	v := newVault(t)
+	o := newOrgScope(t, v, "acme")
+	spare := v.registerSpare("approve-only", []string{}, nil)
+	var out api.OrgScopeKey
+	st := v.web("POST", "/api/ui/org-requests/"+o.req.ID+"/scope-key", api.OrgScopeKeyRequest{Credential: encodeID(spare.CredID), Org: o.orgID}, &out)
+	if st != 400 || o.peek() != nil {
+		t.Fatalf("another owner passkey: %d", st)
+	}
+	mustStatus(t, "signed-in passkey", o.stage(), 200)
 }

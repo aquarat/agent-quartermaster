@@ -495,6 +495,12 @@ func TestBucketMigration(t *testing.T) {
 	if st := v.stageState(); st.Mode != modeMigration || st.Stage != nil {
 		t.Fatalf("serve on format 1: %+v", st)
 	}
+	// The host's organisation list works without the scope tables (no scope state).
+	var orgs api.HostOrgs
+	mustStatus(t, "orgs", v.host(v.agent, "GET", "/v2/orgs", nil, &orgs), 200)
+	if len(orgs.Orgs) == 0 || orgs.Orgs[0].Scope != "" {
+		t.Fatalf("orgs in migration mode: %+v", orgs)
+	}
 	var setup setupView
 	mustStatus(t, "setup", v.web("GET", "/api/ui/setup", nil, &setup), 200)
 	for _, task := range setup.Tasks {
@@ -852,8 +858,15 @@ func TestSealRecoverBuckets(t *testing.T) {
 	if c["manifest_sha256"] != v.cfg.Seal.Manifest || c["credential_id"] != encodeID(repl.CredID) || !strings.Contains(c["retire_credentials"].(string), encodeID(v.auth.CredID)) {
 		t.Fatalf("replacement canonical %s", final.Canonical)
 	}
+	// A scope key staged for an old passkey's tap does not outlive the replacement.
+	sk, spub, err := seal.NewKeyPair()
+	requireNoError(t, err)
+	requireNoError(t, s.seal.orgScopes.put(&orgScopeStage{session: "old", request: "req", org: "org", key: sk, public: spub, expires: time.Now().Add(time.Minute)}))
 	call("replace", begin.Session, map[string]any{"assertion": repl.Assert(sha256Bytes(final.Canonical))}, nil)
 	requireNoError(t, <-done)
+	if s.seal.orgScopes.peek("old", "req") != nil {
+		t.Fatal("recovery kept a staged scope key")
+	}
 	// Recovery ends it and erases what it had sealed to the replaced keys.
 	var ended int
 	requireNoError(t, s.store.DB().QueryRow(`SELECT count(*) FROM env_proposals WHERE id='waiting-proposal' AND status='superseded' AND payload IS NULL AND bucket IS NULL`).Scan(&ended))

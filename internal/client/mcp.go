@@ -814,9 +814,13 @@ func mcpOrgRequest(create bool) func(context.Context, *Env, json.RawMessage) (st
 		if err != nil {
 			return "", err
 		}
-		scope := e.OrgScope(ctx, r.Slug)
-		return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "org": r.Slug, "admitted": r.Status == api.OrgRequestApproved, "scope": scope,
-			"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
+		out := map[string]any{"status": r.Status, "ref": r.Ref, "org": r.Slug, "admitted": r.Status == api.OrgRequestApproved,
+			"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())}
+		// Omitted when unknown (not admitted, or an older broker).
+		if scope := e.OrgScope(ctx, r.Slug); scope != "" {
+			out["scope"] = scope
+		}
+		return resultJSON(out)
 	}
 }
 
