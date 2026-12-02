@@ -234,7 +234,7 @@ describe("SSH keys and the bin in a DOM", () => {
     expect(extra.textContent).toContain("Requests and grants for this SSH key");
     const card = extra.querySelector<HTMLElement>(".ssh-card")!;
     expect(card.classList.contains("key-leaves")).toBe(false);
-    expect(card.querySelector(".badge")!.textContent).toBe("SSH key request");
+    expect(card.querySelector(".card-top .kind")!.textContent).toBe("SSH key request");
     expect(card.textContent).toContain("Host build-1 asks to log in over SSH with key Deploy key");
     expect(card.textContent).toContain("SSH logins with key Deploy key from host build-1 for 1 hour: at most 20 logins");
     expect(card.textContent).toContain(setOf(KEY)!.fingerprint!);
@@ -259,7 +259,7 @@ describe("SSH keys and the bin in a DOM", () => {
     await until(() => state.requests.some((r) => r.use === "ssh-agent" && r.status === "approved"));
     await settled();
     const live = page.el.querySelector<HTMLElement>(".vault-extra .ssh-card")!;
-    expect(live.querySelector(".badge")!.textContent).toBe("SSH login grant");
+    expect(live.querySelector(".card-top .kind")!.textContent).toBe("SSH login grant");
     expect(live.textContent).toContain("0 of 3 logins used");
     expect(state.requests.find((r) => r.use === "ssh-agent")).toMatchObject({ ttl_seconds: 600, max_signatures: 3 });
   });
@@ -271,7 +271,7 @@ describe("SSH keys and the bin in a DOM", () => {
     const card = page.el.querySelector<HTMLElement>(".vault-extra .ssh-card")!;
     expect(card.classList.contains("key-leaves")).toBe(true);
     expect(card.querySelector(".root-band")!.textContent).toBe("THE PRIVATE KEY LEAVES AQMAS");
-    expect(card.querySelector(".badge")!.textContent).toBe("Private key hand-out request");
+    expect(card.querySelector(".card-top .kind")!.textContent).toBe("Private key hand-out request");
     expect(card.textContent).toContain("Host web-1 asks for the private key of Pasted key itself");
     expect(card.textContent).toContain("cannot be recalled");
     expect(card.querySelector("input")).toBeNull(); // nothing to tune: once, or not at all
@@ -288,7 +288,7 @@ describe("SSH keys and the bin in a DOM", () => {
     // Deny works like for signing.
     m.store.vault.addSshRequest(PASTED, "ssh-handout", "build-1");
     await refresh();
-    const pending = [...page.el.querySelectorAll<HTMLElement>(".vault-extra .ssh-card")].find((c) => c.querySelector(".badge")!.textContent === "Private key hand-out request")!;
+    const pending = [...page.el.querySelectorAll<HTMLElement>(".vault-extra .ssh-card")].find((c) => c.querySelector(".card-top .kind")!.textContent === "Private key hand-out request")!;
     click(pending, "Deny…");
     await until(() => !!pending.querySelector(".vault-confirm .confirm"));
     click(pending, "Deny with passkey");

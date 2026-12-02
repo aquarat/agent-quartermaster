@@ -74,7 +74,9 @@ describe("Cloudflare cards", () => {
     expect(facts).toContainEqual(["Only DNS names", "*.example.net"]);
     expect(facts).toContainEqual(["Mode", "Through the aqmas proxy (no secret leaves aqmas)"]);
     expect(facts).toContainEqual(["Scope", "cf.dns.edit"]);
-    expect(facts.find(([k]) => k === "Ref")![1]).toBe("000009");
+    // The Ref and the host are on the top line, as on every card.
+    expect(c.querySelector(".card-top .card-ref")!.textContent).toBe("Ref 000009");
+    expect(c.querySelector(".card-top .card-from .host-name")).not.toBeNull();
     expect(c.querySelector(".agent")!.textContent).toContain("Add a CNAME");
     expect(c.classList.contains("cf-admin")).toBe(false);
     expect(c.querySelector(".scope-details")!.textContent).toContain("Cannot:");

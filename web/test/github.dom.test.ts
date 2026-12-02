@@ -282,7 +282,8 @@ describe("GitHub in a DOM", () => {
     box.append(...githubCards(host, seal, state));
     const card = box.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
     expect(card.classList.contains("high")).toBe(true);
-    expect(card.querySelector(".root-band")!.textContent).toBe("HIGH RISK");
+    // The same high-risk marking as every card: red, and the words on the top line.
+    expect(card.querySelector(".card-top .risk")!.textContent).toBe("High risk");
     expect(card.textContent).toContain("Pushes start workflows");
     expect(card.textContent).toContain("acts as you".replace("acts", "Acts"));
     expect([...card.querySelectorAll(".gh-repo")].map((x) => x.textContent)).toEqual(["acme-dev/docs", "acme-dev/web"]);

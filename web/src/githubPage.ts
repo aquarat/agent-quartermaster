@@ -5,6 +5,7 @@
 // Pasted tokens live in password inputs and are cleared as soon as they are sealed, on Cancel
 // and when the form is dropped.
 import { ApiError } from "./api";
+import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import { ago, absoluteTime, countdown, duration, visibleText as vt } from "./format";
 import { type Bounds, CAPABILITIES, CAP_WORKFLOWS, HIGH_RISK_MAX_SECONDS, LEVELS, MAX_REPOSITORIES, accessHighRisk, boundsProblem, defaultBounds, isHighRisk, isWildcard, levelRank, lookupCap, normalise, sortedSet, validPattern } from "./ghaccess";
@@ -664,52 +665,60 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
   const live = req.status === "approved";
   const slot = h("div", { class: "vault-slot" });
   const high = live ? (req.grant_caps ?? []).some(isHighRisk) : req.caps.some(isHighRisk);
-  const el = h("article", { class: "card request github-card" + (high ? " high key-leaves" : "") });
-  el.setAttribute("data-id", req.id);
-  const badge = live ? (req.standing_until ? "GitHub grant · don't ask again" : "GitHub grant") : "GitHub request";
-  el.append(h("div", { class: "card-top" }, h("span", { class: "badge" }, badge), h("span", { class: "muted" }, "Ref ", h("span", { class: "mono" }, vt(req.id.slice(-6).toUpperCase())))));
-  if (high) el.append(h("p", { class: "root-band" }, "HIGH RISK"));
-  if (!set || set.kind !== "github") {
-    el.append(h("p", { class: "mono" }, vt(req.path)), h("p", { class: "error" }, "This page does not know that GitHub item. Reload; do not approve."));
-    return el;
-  }
+  const kind = live ? (req.standing_until ? "GitHub grant · don't ask again" : "GitHub grant") : "GitHub request";
+  const base = {
+    kind,
+    high: high ? "High risk" : undefined,
+    host: req.host,
+    address: req.address,
+    ref: req.id.slice(-6).toUpperCase(),
+    className: "github-card" + (high ? " key-leaves" : ""),
+    attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
+  };
+  if (!set || set.kind !== "github")
+    return approvalCard({ ...base, what: h("p", { class: "target mono" }, vt(req.path)), warnings: [h("p", { class: "error" }, "This page does not know that GitHub item. Reload; do not approve.")], actions: [] });
   const mismatch = catalogueMismatch(state.capabilities);
-  el.append(heading(set.org_title, set.service_title, set.set_title), h("p", { class: "mono" }, vt(pathOf(set))));
-  if (mismatch) {
-    el.append(h("p", { class: "error" }, mismatch));
-    return el;
-  }
+  const above = [heading(set.org_title, set.service_title, set.set_title)];
+  if (mismatch) return approvalCard({ ...base, above, what: h("p", { class: "target mono" }, vt(pathOf(set))), warnings: [h("p", { class: "error" }, mismatch)], actions: [] });
   const level = live ? (req.grant_level ?? "") : req.level;
   const repos = live ? (req.grant_repositories ?? []) : req.repositories;
   const caps = live ? (req.grant_caps ?? []) : req.caps;
-  append(el, [
-    h("p", { class: "gh-acts" }, "Acts as you: ", h("strong", null, vt(set.login ?? "?")), " on GitHub. Pushes, pull requests, comments and approvals show your account."),
-    h(
-      "dl",
-      { class: "facts" },
-      h("dt", null, "From"),
-      h("dd", null, h("bdi", null, vt(req.host)), h("span", { class: "muted" }, ` · ${req.class} · `, h("span", { class: "mono" }, vt(req.address)))),
-      h("dt", null, "Level"),
-      h("dd", { class: level === "write" ? "warn" : "" }, level === "write" ? "write (and read)" : "read"),
-      h("dt", null, "Duration"),
-      h("dd", null, live && req.until ? ["ends in ", countdown(req.until)] : duration(req.ttl_seconds)),
-    ),
+  above.push(h("p", { class: "mono" }, vt(pathOf(set))));
+  const what = h("p", { class: "target gh-acts" }, "Acts as you: ", h("strong", null, vt(set.login ?? "?")), " on GitHub. Pushes, pull requests, comments and approvals show your account.");
+  const facts = [
+    fact("Class", vt(req.class)),
+    h("dt", null, "Level"),
+    h("dd", { class: level === "write" ? "warn" : "" }, level === "write" ? "write (and read)" : "read"),
+    fact("Duration", live && req.until ? ["ends in ", countdown(req.until)] : duration(req.ttl_seconds)),
+  ];
+  const more = [
     h("h4", null, repos.length === 1 ? "Repository" : `${repos.length} repositories`),
     repos.length ? h("ul", { class: "gh-repos" }, repos.map(repoLine)) : h("p", { class: "muted" }, "none (account-level capabilities only)"),
     caps.length ? [h("h4", null, "Capabilities"), h("ul", { class: "gh-caps-list" }, caps.map(capLine))] : null,
     level === "write" ? h("p", { class: "warn gh-write-warn" }, "Pushes start workflows, which may use the repository's secrets.", req.main_has_workflow_scope ? " The main token has the workflow scope: at write, workflow files can be changed too." : "") : null,
     h("p", { class: "hint muted" }, "The token stays on the bastion; revoking stops the next call."),
-    h("p", { class: "agent-says" }, h("span", { class: "muted" }, "Requester's explanation (unverified): "), h("bdi", null, vt(req.reason))),
-  ]);
+  ];
   const decide = (action: GHDecision, choice: GHChoice | undefined, text: string, cls: string, label: string) =>
-    ceremony(slot, host.auth, label, cls, () => githubDecision(host.api, seal, set, req, action, choice, location.hostname), (detail) => [h("p", { class: action === "github-approve" && accessHighRisk({ caps: choice?.caps ?? [] }) ? "bad" : "warn" }, vt(detail)), text ? h("p", { class: "hint muted" }, vt(text)) : null], () => host.changed(), () => (actions.hidden = false), el);
-  const actions = h("div", { class: "actions" });
+    ceremony(slot, host.auth, label, cls, () => githubDecision(host.api, seal, set, req, action, choice, location.hostname), (detail) => [h("p", { class: action === "github-approve" && accessHighRisk({ caps: choice?.caps ?? [] }) ? "bad" : "warn" }, vt(detail)), text ? h("p", { class: "hint muted" }, vt(text)) : null], () => host.changed(), () => (el.querySelector<HTMLElement>(".actions")!.hidden = false), el);
+  const hide = () => (el.querySelector<HTMLElement>(".actions")!.hidden = true);
+  let el: HTMLElement;
   if (live) {
-    el.append(h("p", { class: "muted" }, `${req.calls} call${req.calls === 1 ? "" : "s"}, ${req.writes} write${req.writes === 1 ? "" : "s"} so far.`, req.rule ? " Approved by a “don't ask again” rule." : ""));
-    actions.append(btn("Revoke…", "deny", () => ((actions.hidden = true), decide("github-revoke", undefined, "", "deny", "Revoke with passkey"))));
-    if (req.standing_until) actions.append(btn("Stop don't ask again…", "deny", () => ((actions.hidden = true), decide("github-standing-revoke", undefined, "", "deny", "Stop with passkey"))));
-    if (req.standing_until) el.append(h("p", { class: "warn" }, "“Don't ask again” for this host until ", new Date(req.standing_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), "."));
-    el.append(actions, slot);
+    const actions = [btn("Revoke…", "deny", () => (hide(), decide("github-revoke", undefined, "", "deny", "Revoke with passkey")))];
+    if (req.standing_until) actions.push(btn("Stop don't ask again…", "deny", () => (hide(), decide("github-standing-revoke", undefined, "", "deny", "Stop with passkey"))));
+    el = approvalCard({
+      ...base,
+      above,
+      what,
+      facts,
+      more: [
+        ...more,
+        h("p", { class: "muted" }, `${req.calls} call${req.calls === 1 ? "" : "s"}, ${req.writes} write${req.writes === 1 ? "" : "s"} so far.`, req.rule ? " Approved by a “don't ask again” rule." : ""),
+        req.standing_until ? h("p", { class: "warn" }, "“Don't ask again” for this host until ", new Date(req.standing_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), ".") : null,
+      ],
+      reason: reasonBox(req.reason),
+      actions,
+      after: [slot],
+    });
     return el;
   }
   // Pending: narrowing controls, nothing preselected beyond what was asked; "don't ask again" off.
@@ -758,32 +767,41 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
   for (const x of [lvl, minutes, st]) x.addEventListener("input", draw);
   lvl.addEventListener("change", draw);
   st.addEventListener("change", draw);
-  el.append(
-    h(
-      "details",
-      { class: "gh-narrow" },
-      h("summary", null, "Approve less"),
-      repoBoxes.length ? h("fieldset", null, h("legend", null, "Repositories"), repoBoxes.map((x) => h("label", { class: "check", for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
-      capBoxes.length ? h("fieldset", null, h("legend", null, "Capabilities"), capBoxes.map((x) => h("label", { class: "check" + (isHighRisk(x.value) ? " bad" : ""), for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
-      h("div", { class: "sign-limits" }, h("label", { for: lvl.id }, "Level ", lvl), h("label", { for: minutes.id }, "Minutes (at most ", String(maxMin), ") ", minutes)),
-    ),
-    h("div", { class: "sign-limits" }, h("label", { for: st.id }, "Don't ask again ", st)),
-  );
+  el = approvalCard({
+    ...base,
+    above,
+    what,
+    facts,
+    more,
+    reason: reasonBox(req.reason),
+    controls: [
+      h(
+        "details",
+        { class: "gh-narrow" },
+        h("summary", null, "Approve less"),
+        repoBoxes.length ? h("fieldset", null, h("legend", null, "Repositories"), repoBoxes.map((x) => h("label", { class: "check", for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
+        capBoxes.length ? h("fieldset", null, h("legend", null, "Capabilities"), capBoxes.map((x) => h("label", { class: "check" + (isHighRisk(x.value) ? " bad" : ""), for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
+        h("div", { class: "sign-limits" }, h("label", { for: lvl.id }, "Level ", lvl), h("label", { for: minutes.id }, "Minutes (at most ", String(maxMin), ") ", minutes)),
+      ),
+      h("div", { class: "sign-limits" }, h("label", { for: st.id }, "Don't ask again ", st)),
+      blunt,
+    ],
+    actions: [
+      btn("Deny…", "deny", () => (hide(), decide("github-deny", undefined, "", "deny", "Deny with passkey"))),
+      btn("Approve…", high ? "deny" : "approve", () => {
+        const c = choice();
+        const p = choiceProblem(req, c);
+        if (p) {
+          replace(slot, h("p", { class: "error", role: "alert" }, "Not possible: ", vt(p), "."));
+          return;
+        }
+        hide();
+        decide("github-approve", c, "", accessHighRisk(c) ? "deny" : "approve", "Approve with passkey");
+      }),
+    ],
+    after: [slot],
+  });
   draw();
-  actions.append(
-    btn("Deny…", "deny", () => ((actions.hidden = true), decide("github-deny", undefined, "", "deny", "Deny with passkey"))),
-    btn("Approve…", high ? "deny" : "approve", () => {
-      const c = choice();
-      const p = choiceProblem(req, c);
-      if (p) {
-        replace(slot, h("p", { class: "error", role: "alert" }, "Not possible: ", vt(p), "."));
-        return;
-      }
-      actions.hidden = true;
-      decide("github-approve", c, "", accessHighRisk(c) ? "deny" : "approve", "Approve with passkey");
-    }),
-  );
-  el.append(blunt, actions, slot);
   return el;
 }
 

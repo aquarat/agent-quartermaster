@@ -378,6 +378,30 @@ input[type="text"] {
   margin-left: auto;
   color: var(--muted);
 }
+/* Every approval card's top line (card.ts): the host and its address, then the Ref. */
+.card-from .addr {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.card-ref {
+  white-space: nowrap;
+}
+/* Duration, "don't ask again" and ticks sit just above the buttons on every card. */
+.card-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.env-group-members {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.env-group-members p {
+  margin: 0 0 0 1.75rem;
+}
 
 .target {
   font-size: 1.75rem;

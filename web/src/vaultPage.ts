@@ -4,6 +4,7 @@
 // visibleText; values the owner types or reveals live in form controls and <pre> text nodes
 // and are dropped on hide, save, navigation and pagehide.
 import { type Api } from "./api";
+import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import type { ActionChoice, ActionTarget } from "./flows";
 import { countdown, duration, visibleText as vt } from "./format";
@@ -183,50 +184,45 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
   const handout = req.use === "ssh-handout";
   const live = req.status === "approved";
   const slot = h("div", { class: "vault-slot" });
-  const card = h("article", { class: "card request sign-card ssh-card" + (handout ? " key-leaves" : " high") });
-  card.setAttribute("data-id", req.id);
   const [orgTitle = "?", serviceTitle = "?", setTitle = "?"] = set ? [set.org_title, set.service_title, set.set_title] : req.title.split(" / ");
-  append(card, [
-    h("div", { class: "card-top" }, h("span", { class: "badge" }, handout ? (live ? "Private key hand-out approved" : "Private key hand-out request") : live ? "SSH login grant" : "SSH key request"), h("span", { class: "muted" }, "Ref ", h("span", { class: "mono" }, vt(req.id.slice(-6).toUpperCase())))),
-    handout ? h("p", { class: "root-band" }, "THE PRIVATE KEY LEAVES AQMAS") : null,
-    scopeHeading(orgTitle, serviceTitle, setTitle),
-    h("p", { class: "mono" }, vt(req.path)),
-  ]);
-  if (!set || set.kind !== "ssh-key" || (req.use !== "ssh-agent" && req.use !== "ssh-handout")) {
-    card.append(h("p", { class: "error" }, "This page does not know that SSH key or kind of request. Reload; do not approve."));
-    return card;
-  }
+  const base = {
+    kind: handout ? (live ? "Private key hand-out approved" : "Private key hand-out request") : live ? "SSH login grant" : "SSH key request",
+    high: handout ? "The private key leaves aqmas" : "High risk",
+    host: req.host,
+    address: req.address,
+    ref: req.id.slice(-6).toUpperCase(),
+    className: "sign-card ssh-card" + (handout ? " key-leaves" : ""),
+    attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
+    above: [handout ? h("p", { class: "root-band" }, "THE PRIVATE KEY LEAVES AQMAS") : null, scopeHeading(orgTitle, serviceTitle, setTitle), h("p", { class: "mono" }, vt(req.path))],
+  };
+  if (!set || set.kind !== "ssh-key" || (req.use !== "ssh-agent" && req.use !== "ssh-handout"))
+    return approvalCard({ ...base, what: h("p", { class: "target error" }, "This page does not know that SSH key or kind of request. Reload; do not approve."), actions: [] });
   const keyName = () => h("bdi", null, vt(set.set_title));
   const hostName = () => h("bdi", null, vt(req.host));
-  card.append(
-    handout
-      ? h("p", { class: "ssh-ask bad" }, "Host ", hostName(), " asks for the private key of ", keyName(), " itself. Once delivered it is a file on that host: it cannot be recalled, and logins with it no longer pass through aqmas.")
-      : h("p", { class: "ssh-ask" }, "Host ", hostName(), " asks to log in over SSH with key ", keyName(), ". The key stays in aqmas, which answers each login."),
-    h(
-      "dl",
-      { class: "facts" },
-      h("dt", null, "Key"),
-      h("dd", null, h("span", { class: "mono" }, vt(set.fingerprint ?? "")), set.comment ? h("span", { class: "muted" }, " · ", h("bdi", null, vt(set.comment))) : null),
-      h("dt", null, "From"),
-      h("dd", null, hostName(), h("span", { class: "muted" }, " at ", h("span", { class: "mono" }, vt(req.address)))),
-    ),
-    h("p", { class: "agent-says" }, h("span", { class: "muted" }, "Requester's explanation (unverified): "), h("bdi", null, vt(req.reason))),
-  );
+  const what = handout
+    ? h("p", { class: "target ssh-ask bad" }, "Host ", hostName(), " asks for the private key of ", keyName(), " itself. Once delivered it is a file on that host: it cannot be recalled, and logins with it no longer pass through aqmas.")
+    : h("p", { class: "target ssh-ask" }, "Host ", hostName(), " asks to log in over SSH with key ", keyName(), ". The key stays in aqmas, which answers each login.");
+  const facts = [fact("Key", h("span", { class: "mono" }, vt(set.fingerprint ?? "")), set.comment ? h("span", { class: "muted" }, " · ", h("bdi", null, vt(set.comment))) : null)];
+  const reason = reasonBox(req.reason);
   const revoke = (text: string) => btn("Revoke…", "deny", () => ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSignDecision(host.api, seal, set, req, "sign-revoke", 0, 0, location.hostname), () => [h("p", null, text)], () => host.changed()));
-  if (live) {
-    card.append(
-      h(
-        "p",
-        { class: "warn" },
-        handout ? "Approved: the host can collect the private key, once. Ends in " : `${req.used} of ${req.max_signatures} logins used. Until it ends, this host can log in with this key wherever its public line is installed. Ends in `,
-        h("span", null, countdown(req.not_after)),
-        ".",
-      ),
-      h("div", { class: "actions" }, revoke(handout ? "Withdraws the approval if the key was not collected yet. A key already collected stays with the host." : "Ends this grant now. Sessions already open stay open.")),
-      slot,
-    );
-    return card;
-  }
+  if (live)
+    return approvalCard({
+      ...base,
+      what,
+      facts,
+      reason,
+      more: [
+        h(
+          "p",
+          { class: "warn" },
+          handout ? "Approved: the host can collect the private key, once. Ends in " : `${req.used} of ${req.max_signatures} logins used. Until it ends, this host can log in with this key wherever its public line is installed. Ends in `,
+          h("span", null, countdown(req.not_after)),
+          ".",
+        ),
+      ],
+      actions: [revoke(handout ? "Withdraws the approval if the key was not collected yet. A key already collected stays with the host." : "Ends this grant now. Sessions already open stay open.")],
+      after: [slot],
+    });
   const minutes = h("input", { type: "number", class: "text num", id: `sg-min-${req.id}`, inputmode: "numeric" });
   const count = h("input", { type: "number", class: "text num", id: `sg-max-${req.id}`, inputmode: "numeric" });
   const blunt = h("p", { class: handout ? "bad" : "warn" });
@@ -236,6 +232,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
       ? `Hand out the private key of ${set.set_title} to ${req.host}, once. It leaves aqmas and cannot be recalled; to end its use, remove its public line wherever it is installed.`
       : `SSH logins with key ${set.set_title} from host ${req.host} for ${duration(c.ttl)}: at most ${c.max} login${c.max === 1 ? "" : "s"}, to any server that accepts its public line. Each one is logged.${c.ttl > req.soft_cap_seconds ? " BEYOND SOFT CAP." : ""}`;
   const describe = () => (blunt.textContent = grantText(choice()));
+  const controls: Child[] = [];
   if (!handout) {
     const maxMin = Math.max(1, Math.floor(req.ttl_seconds / 60));
     minutes.value = String(maxMin);
@@ -245,17 +242,19 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
     count.min = "1";
     count.max = String(req.max_signatures);
     for (const el of [minutes, count]) el.addEventListener("input", describe);
-    card.append(h("div", { class: "sign-limits" }, h("label", { for: minutes.id }, "Minutes (at most ", String(maxMin), ") ", minutes), h("label", { for: count.id }, "Logins (at most ", String(req.max_signatures), ") ", count)));
+    controls.push(h("div", { class: "sign-limits" }, h("label", { for: minutes.id }, "Minutes (at most ", String(maxMin), ") ", minutes), h("label", { for: count.id }, "Logins (at most ", String(req.max_signatures), ") ", count)));
   }
   describe();
-  const actions = h("div", { class: "actions" });
+  controls.push(blunt);
+  let card: HTMLElement;
+  const actionsOf = () => card.querySelector<HTMLElement>(".actions")!;
   const decide = (action: "sign-approve" | "sign-deny") => {
     const c = action === "sign-approve" ? choice() : { ttl: 0, max: 0 };
     if (action === "sign-approve" && !handout && !(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) {
       replace(slot, h("p", { class: "error", role: "alert" }, "Choose limits within what was asked for."));
       return;
     }
-    actions.hidden = true;
+    actionsOf().hidden = true;
     const text = action === "sign-approve" ? grantText(c) : "Deny this request. The key is not used.";
     ceremony(
       slot,
@@ -265,12 +264,19 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
       () => vaultSignDecision(host.api, seal, set, req, action, c.ttl, c.max, location.hostname),
       () => [h("p", { class: action === "sign-deny" ? "muted" : handout ? "bad" : "warn" }, vt(text))],
       () => host.changed(),
-      () => (actions.hidden = false),
+      () => (actionsOf().hidden = false),
       card,
     );
   };
-  actions.append(btn("Deny…", "deny", () => decide("sign-deny")), btn(handout ? "Hand out the private key…" : "Approve…", handout ? "deny" : "approve", () => decide("sign-approve")));
-  card.append(blunt, actions, slot);
+  card = approvalCard({
+    ...base,
+    what,
+    facts,
+    reason,
+    controls,
+    actions: [btn("Deny…", "deny", () => decide("sign-deny")), btn(handout ? "Hand out the private key…" : "Approve…", handout ? "deny" : "approve", () => decide("sign-approve"))],
+    after: [slot],
+  });
   return card;
 }
 
@@ -281,18 +287,18 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
   const timed = req.ttl_seconds > 0;
   const live = req.status === "approved";
   const slot = h("div", { class: "vault-slot" });
-  const card = h("article", { class: "card request sign-card" + (timed ? " high" : "") });
-  card.setAttribute("data-id", req.id);
   const [orgTitle = "?", serviceTitle = "?", setTitle = "?"] = set ? [set.org_title, set.service_title, set.set_title] : req.title.split(" / ");
-  card.append(
-    h("div", { class: "card-top" }, h("span", { class: "badge" }, live ? "Signing grant" : "Signature request"), h("span", { class: "muted" }, "Ref ", h("span", { class: "mono" }, vt(req.id.slice(-6).toUpperCase())))),
-    scopeHeading(orgTitle, serviceTitle, setTitle),
-    h("p", { class: "mono" }, vt(req.path)),
-  );
-  if (!set || !scheme) {
-    card.append(h("p", { class: "error" }, "This page does not know that signer or scheme. Reload; do not approve."));
-    return card;
-  }
+  const base = {
+    kind: live ? "Signing grant" : "Signature request",
+    high: timed ? "Signs anything for a while" : undefined,
+    host: req.host,
+    address: req.address,
+    ref: req.id.slice(-6).toUpperCase(),
+    className: "sign-card",
+    attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
+    above: [scopeHeading(orgTitle, serviceTitle, setTitle), h("p", { class: "mono" }, vt(req.path))],
+  };
+  if (!set || !scheme) return approvalCard({ ...base, what: h("p", { class: "target error" }, "This page does not know that signer or scheme. Reload; do not approve."), actions: [] });
   const items = h("ol", { class: "sign-items" });
   for (const it of req.items) {
     const li = h(
@@ -321,38 +327,32 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     }
     items.append(li);
   }
-  card.append(
-    h(
-      "dl",
-      { class: "facts" },
-      h("dt", null, "Scheme"),
-      h("dd", null, vt(scheme.title), h("span", { class: "muted" }, " · signs ", vt(scheme.signed))),
-      h("dt", null, "Key"),
-      h("dd", null, digest(set.fingerprint ?? "")),
-      h("dt", null, "From"),
-      h("dd", null, h("bdi", null, vt(req.host)), h("span", { class: "muted" }, " at ", h("span", { class: "mono" }, vt(req.address)))),
-    ),
-    h("p", { class: "sign-count" }, live ? "Asked for with:" : req.items.length === 1 ? "One artifact:" : `${req.items.length} artifacts:`),
-    items,
-    h("p", { class: "agent-says" }, h("span", { class: "muted" }, "Requester's explanation (unverified): "), h("bdi", null, vt(req.reason))),
-  );
-
+  const what = h("p", { class: "target sign-ask" }, "Host ", h("bdi", null, vt(req.host)), " asks aqmas to sign with ", h("bdi", null, vt(set.set_title)), ".");
+  const facts = [fact("Scheme", vt(scheme.title), h("span", { class: "muted" }, " · signs ", vt(scheme.signed))), fact("Key", digest(set.fingerprint ?? ""))];
+  const more = [h("p", { class: "sign-count" }, live ? "Asked for with:" : req.items.length === 1 ? "One artifact:" : `${req.items.length} artifacts:`), items];
+  const reason = reasonBox(req.reason);
   if (live) {
     const left = h("span", null, countdown(req.not_after));
-    card.append(
-      h(
-        "p",
-        { class: timed ? "warn" : "muted" },
-        timed
-          ? `${req.used} of ${req.max_signatures} signatures used. Until it ends, this host can have anything signed with this key. Ends in `
-          : "Approved for exactly these artifacts, once. Waiting for the host to collect; ends in ",
-        left,
-        ".",
-      ),
-      h("div", { class: "actions" }, btn("Revoke…", "deny", () => ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSignDecision(host.api, seal, set, req, "sign-revoke", 0, 0, location.hostname), () => [h("p", null, "Ends this signing grant now. Signatures already made stay valid.")], () => host.changed()))),
-      slot,
-    );
-    return card;
+    return approvalCard({
+      ...base,
+      what,
+      facts,
+      more: [
+        ...more,
+        h(
+          "p",
+          { class: timed ? "warn" : "muted" },
+          timed
+            ? `${req.used} of ${req.max_signatures} signatures used. Until it ends, this host can have anything signed with this key. Ends in `
+            : "Approved for exactly these artifacts, once. Waiting for the host to collect; ends in ",
+          left,
+          ".",
+        ),
+      ],
+      reason,
+      actions: [btn("Revoke…", "deny", () => ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSignDecision(host.api, seal, set, req, "sign-revoke", 0, 0, location.hostname), () => [h("p", null, "Ends this signing grant now. Signatures already made stay valid.")], () => host.changed()))],
+      after: [slot],
+    });
   }
 
   // Pending: what approving would allow, with limits that can only be lowered.
@@ -374,6 +374,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     blunt.className = c.ttl === 0 ? "muted" : "warn";
     blunt.textContent = grantText(c);
   };
+  const controls: Child[] = [];
   if (timed) {
     const maxMin = Math.max(1, Math.floor(req.ttl_seconds / 60));
     minutes.value = String(maxMin);
@@ -383,7 +384,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     count.min = "1";
     count.max = String(req.max_signatures);
     for (const el of [minutes, count, once]) el.addEventListener("input", describe);
-    card.append(
+    controls.push(
       h(
         "div",
         { class: "sign-limits" },
@@ -394,14 +395,16 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     );
   }
   describe();
-  const actions = h("div", { class: "actions" });
+  controls.push(blunt);
+  let card: HTMLElement;
+  const actionsOf = () => card.querySelector<HTMLElement>(".actions")!;
   const decide = (action: "sign-approve" | "sign-deny") => {
     const c = action === "sign-approve" ? choice() : { ttl: 0, max: 0 };
     if (action === "sign-approve" && c.ttl !== 0 && !(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) {
       replace(slot, h("p", { class: "error", role: "alert" }, "Choose limits within what was asked for."));
       return;
     }
-    actions.hidden = true;
+    actionsOf().hidden = true;
     // The panel states the choice captured at this click (c), which is what gets signed.
     const text = action === "sign-approve" ? grantText(c) : "Deny this request. Nothing is signed.";
     ceremony(
@@ -412,12 +415,20 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       () => vaultSignDecision(host.api, seal, set, req, action, c.ttl, c.max, location.hostname),
       () => [h("p", { class: action === "sign-approve" && c.ttl !== 0 ? "warn" : "muted" }, vt(text))],
       () => host.changed(),
-      () => (actions.hidden = false),
+      () => (actionsOf().hidden = false),
       card,
     );
   };
-  actions.append(btn("Deny…", "deny", () => decide("sign-deny")), btn("Approve…", "approve", () => decide("sign-approve")));
-  card.append(blunt, actions, slot);
+  card = approvalCard({
+    ...base,
+    what,
+    facts,
+    more,
+    reason,
+    controls,
+    actions: [btn("Deny…", "deny", () => decide("sign-deny")), btn("Approve…", "approve", () => decide("sign-approve"))],
+    after: [slot],
+  });
   return card;
 }
 

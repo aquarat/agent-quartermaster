@@ -4,6 +4,7 @@
 // in canonical.ts, flows.ts and setup.ts, and the confirmation is always drawn from the
 // signed text.
 
+import { approvalCard, fact } from "./card";
 import { ApiError, type Api } from "./api";
 import { type BastionFacts, BASTION_ROOT_MAX_SECONDS, INSPECT_NOTE, ROOT_ALERT, ROOT_CLOSE_LABEL, ROOT_CONSEQUENCES, ROOT_NO_ALERT, ROOT_TITLE, ROOT_UNSEALED } from "./canonical";
 import { h, replace, type Child } from "./dom";
@@ -51,61 +52,60 @@ export function bastionCard(p: PendingItem, k: BastionCardHooks): HTMLElement {
   const root = level === "root";
   const known = root || level === "inspect";
   const odd = !isPlainName(p.requesting_host) || (b && (!isPlainName(b.login_user) || !isPlainName(b.target)));
-  const facts = h(
-    "dl",
-    { class: "facts" },
-    h("dt", null, "From"),
-    h("dd", null, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
-    h("dt", null, "Asks for"),
-    h("dd", null, duration(p.ttl_requested), root ? h("span", { class: "muted" }, ` (a root session lasts at most ${duration(BASTION_ROOT_MAX_SECONDS)})`) : null),
-    b ? [h("dt", null, "Address"), h("dd", null, h("bdi", null, vt(b.target_address)), ` · port ${b.target_port}`)] : null,
-    b ? [h("dt", null, "Principal"), h("dd", null, h("bdi", null, vt(b.principal)))] : null,
-    b ? [h("dt", null, "Key"), h("dd", null, h("span", { class: "mono" }, vt(b.key_fingerprint)))] : null,
-    p.similar_recent > 0 ? [h("dt", null, "Similar"), h("dd", null, p.similar_recent === 1 ? "1 similar request recently" : `${p.similar_recent} similar requests recently`)] : null,
-    h("dt", null, "Asked"),
-    h("dd", null, k.since(p.created_at)),
-    h("dt", null, "Ref"),
-    h("dd", null, h("span", { class: "mono" }, vt(k.ref(p.id)))),
-  );
+  const facts = [
+    fact("Asks for", duration(p.ttl_requested), root ? h("span", { class: "muted" }, ` (a root session lasts at most ${duration(BASTION_ROOT_MAX_SECONDS)})`) : null),
+    b ? fact("Address", h("bdi", null, vt(b.target_address)), ` · port ${b.target_port}`) : null,
+    b ? fact("Principal", h("bdi", null, vt(b.principal))) : null,
+    b ? fact("Key", h("span", { class: "mono" }, vt(b.key_fingerprint))) : null,
+    p.similar_recent > 0 ? fact("Similar", p.similar_recent === 1 ? "1 similar request recently" : `${p.similar_recent} similar requests recently`) : null,
+    fact("Asked", k.since(p.created_at)),
+  ];
   const who = h("h3", { class: "target" }, h("bdi", { class: "user" }, vt(b?.login_user ?? "?")), h("span", { class: "at" }, "@"), h("bdi", { class: "host" }, vt(b?.target ?? "?")));
-  const actions = h(
-    "div",
-    { class: "actions" },
+  const top = { host: p.requesting_host, address: p.requesting_address, ref: k.ref(p.id), expires: k.until(p.expires_at) };
+  const actions = [
     h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
     h(
       "button",
       { class: `btn approve${root ? " root" : ""}`, type: "button", disabled: !known, title: known ? undefined : "Access to the bastion is no longer installed: this can only be denied", on: { click: () => k.approve(p) } },
       root ? "Approve root session…" : "Approve…",
     ),
-  );
+  ];
   if (root) {
-    return h(
-      "article",
-      { class: "card request bastion bastion-root", "data-id": p.id, "data-level": "root", "aria-label": `Root on the bastion requested by ${vt(p.requesting_host)}` },
-      rootBand(),
-      h("div", { class: "card-top" }, h("span", { class: "kind" }, "Bastion"), h("span", { class: "risk" }, "Root"), h("span", { class: "expires" }, "Expires in ", k.until(p.expires_at))),
-      h("p", { class: "root-ask" }, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " asks to log in to ", h("bdi", null, vt(b?.target ?? "?")), " as ", h("bdi", null, vt(b?.login_user ?? "?")), ` (your admin account, sudo) for ${duration(p.ttl_requested)}.`),
-      h("p", { class: "root-consequences" }, ROOT_CONSEQUENCES),
-      openBucketsBlock(b?.sealed === true, b?.open_buckets ?? []),
-      b?.sealed ? h("p", { class: "muted" }, "You choose on the next step whether to close them first (the default).") : null,
-      alertLine(b?.alert_channel === true),
-      odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+    return approvalCard({
+      kind: "Bastion",
+      high: "Root",
+      ...top,
+      className: "bastion bastion-root",
+      attrs: { "data-id": p.id, "data-level": "root", "aria-label": `Root on the bastion requested by ${vt(p.requesting_host)}` },
+      above: [rootBand()],
+      what: h("p", { class: "target root-ask" }, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " asks to log in to ", h("bdi", null, vt(b?.target ?? "?")), " as ", h("bdi", null, vt(b?.login_user ?? "?")), ` (your admin account, sudo) for ${duration(p.ttl_requested)}.`),
+      warnings: [
+        h("p", { class: "root-consequences" }, ROOT_CONSEQUENCES),
+        openBucketsBlock(b?.sealed === true, b?.open_buckets ?? []),
+        b?.sealed ? h("p", { class: "muted" }, "You choose on the next step whether to close them first (the default).") : null,
+        alertLine(b?.alert_channel === true),
+        odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+      ],
       facts,
-      k.agentSays(p),
+      reason: k.agentSays(p),
       actions,
-    );
+    });
   }
-  return h(
-    "article",
-    { class: "card request bastion bastion-inspect", "data-id": p.id, "data-level": vt(level), "aria-label": `Bastion inspect request from ${vt(p.requesting_host)}` },
-    h("div", { class: "card-top" }, h("span", { class: "kind" }, "Bastion"), h("span", { class: "badge" }, known ? "Inspect (read-only)" : "Unknown level"), h("span", { class: "expires" }, "Expires in ", k.until(p.expires_at))),
-    who,
-    known ? h("p", null, INSPECT_NOTE) : h("p", { class: "warn" }, "Access to the bastion is no longer installed, or this page does not know this level. It can only be denied."),
-    odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+  return approvalCard({
+    kind: "Bastion",
+    badges: [h("span", { class: "badge" }, known ? "Inspect (read-only)" : "Unknown level")],
+    ...top,
+    className: "bastion bastion-inspect",
+    attrs: { "data-id": p.id, "data-level": vt(level), "aria-label": `Bastion inspect request from ${vt(p.requesting_host)}` },
+    what: who,
+    warnings: [
+      known ? h("p", null, INSPECT_NOTE) : h("p", { class: "warn" }, "Access to the bastion is no longer installed, or this page does not know this level. It can only be denied."),
+      odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+    ],
     facts,
-    k.agentSays(p),
+    reason: k.agentSays(p),
     actions,
-  );
+  });
 }
 
 /** What happened to an approved bastion decision (the server's BastionDecision). */
@@ -320,26 +320,32 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
     sign.focus();
   };
   idle();
-  return h(
-    "article",
-    { class: "card request queued-task", "data-id": p.id, "data-task": vt(s?.task ?? ""), "aria-label": `Maintenance task requested by ${vt(p.requesting_host)}` },
-    h("div", { class: "card-top" }, h("span", { class: "kind" }, "Maintenance"), h("span", { class: "expires" }, "Expires in ", k.until(p.expires_at))),
-    h("h3", { class: "target" }, vt(s?.title ?? "Unknown task")),
-    h("p", null, vt(s?.summary ?? "")),
-    read?.lines.length ? h("ul", { class: "queued-params" }, read.lines.map((l) => h("li", null, vt(l)))) : null,
-    s?.warning ? h("p", { class: "warn setup-warning" }, vt(s.warning)) : null,
-    h(
-      "details",
-      { class: "setup-more" },
-      h("summary", null, `What happens (${steps.length} step${steps.length === 1 ? "" : "s"})`),
-      h("ol", { class: "setup-steps" }, steps.map((x) => h("li", null, vt(x)))),
-      h("p", { class: "muted" }, h("strong", null, "Can it be undone? "), vt(s?.reversible ?? "")),
-    ),
-    h("dl", { class: "facts" }, h("dt", null, "From"), h("dd", null, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))), h("dt", null, "Ref"), h("dd", null, h("span", { class: "mono" }, vt(k.ref(p.id))))),
-    k.agentSays(p),
-    h("p", { class: "muted" }, "Nothing runs unless you approve. The host and its reason are context: your signature covers the task and its parameters."),
-    box,
-  );
+  // The task's own two-step confirmation lives in `box`, where the button row goes.
+  return approvalCard({
+    kind: "Maintenance",
+    host: p.requesting_host,
+    address: p.requesting_address,
+    ref: k.ref(p.id),
+    expires: k.until(p.expires_at),
+    className: "queued-task",
+    attrs: { "data-id": p.id, "data-task": vt(s?.task ?? ""), "aria-label": `Maintenance task requested by ${vt(p.requesting_host)}` },
+    what: vt(s?.title ?? "Unknown task"),
+    warnings: [h("p", null, vt(s?.summary ?? "")), s?.warning ? h("p", { class: "warn setup-warning" }, vt(s.warning)) : null],
+    more: [
+      read?.lines.length ? h("ul", { class: "queued-params" }, read.lines.map((l) => h("li", null, vt(l)))) : null,
+      h(
+        "details",
+        { class: "setup-more" },
+        h("summary", null, `What happens (${steps.length} step${steps.length === 1 ? "" : "s"})`),
+        h("ol", { class: "setup-steps" }, steps.map((x) => h("li", null, vt(x)))),
+        h("p", { class: "muted" }, h("strong", null, "Can it be undone? "), vt(s?.reversible ?? "")),
+      ),
+    ],
+    reason: k.agentSays(p),
+    controls: [h("p", { class: "muted" }, "Nothing runs unless you approve. The host and its reason are context: your signature covers the task and its parameters.")],
+    actions: [],
+    after: [box],
+  });
 }
 
 // ---- Settings → Bastion access ----

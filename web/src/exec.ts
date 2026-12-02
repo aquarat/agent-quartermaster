@@ -2,6 +2,7 @@
 // summary and choice on the decision sheet, and the confirmation block drawn from the signed
 // text. Rendering only: what is signed is checked in canonical.ts and flows.ts.
 
+import { approvalCard, fact } from "./card";
 import { EXEC_ONCE, type ExecFacts } from "./canonical";
 import { h, type Child } from "./dom";
 import { MAX_STDIN, flagSentence, isHigh } from "./execspec";
@@ -70,12 +71,18 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
   const flags = x?.exec_flags ?? [];
   const high = p.risk === "high" || x?.tier === "high" || isHigh(flags);
   const odd = !isPlainName(p.requesting_host) || (x && (!isPlainName(x.login_user) || !isPlainName(x.target_host)));
-  return h(
-    "article",
-    { class: `card request exec${high ? " high" : ""}`, "data-id": p.id, "data-tier": high ? "high" : "ordinary", "aria-label": `Command request from ${vt(p.requesting_host)}` },
-    k.heading(p),
-    h("div", { class: "card-top" }, h("span", { class: "kind" }, "Command"), high ? h("span", { class: "risk" }, "High risk") : null, h("span", { class: "expires" }, "Expires in ", k.until(p.expires_at))),
-    h("h3", { class: "target" }, "On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))),
+  return approvalCard({
+    kind: "Command",
+    high: high ? "High risk" : undefined,
+    host: p.requesting_host,
+    address: p.requesting_address,
+    ref: k.ref(p.id),
+    expires: k.until(p.expires_at),
+    className: "exec",
+    attrs: { "data-id": p.id, "data-tier": high ? "high" : "ordinary", "aria-label": `Command request from ${vt(p.requesting_host)}` },
+    above: [k.heading(p)],
+    what: ["On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))],
+    warnings: [
     commandWords(x?.argv ?? []),
     x?.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(x.cwd))) : null,
     (x?.env ?? []).length ? h("ul", { class: "exec-env" }, (x?.env ?? []).map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
@@ -85,28 +92,20 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     templateLine(p),
     odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
     h("p", { class: "muted" }, "Output goes to ", h("bdi", { class: "host-name" }, vt(p.requesting_host)), `. ${EXEC_ONCE}`),
-    h(
-      "dl",
-      { class: "facts" },
-      h("dt", null, "From"),
-      h("dd", null, h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
-      x ? [h("dt", null, "Address"), h("dd", null, h("bdi", null, vt(x.target_address)), ` · port ${x.target_port}`)] : null,
-      x ? [h("dt", null, "Principal"), h("dd", null, h("bdi", null, vt(x.principal)))] : null,
-      x ? [h("dt", null, "Key"), h("dd", null, h("span", { class: "mono" }, vt(x.key_fingerprint)))] : null,
-      p.similar_recent > 0 ? [h("dt", null, "Similar"), h("dd", null, p.similar_recent === 1 ? "this command once before (7 days)" : `this command ${p.similar_recent} times before (7 days)`)] : null,
-      h("dt", null, "Asked"),
-      h("dd", null, k.since(p.created_at)),
-      h("dt", null, "Ref"),
-      h("dd", null, h("span", { class: "mono" }, vt(k.ref(p.id)))),
-    ),
-    k.agentSays(p),
-    h(
-      "div",
-      { class: "actions" },
+    ],
+    facts: [
+      x ? fact("Address", h("bdi", null, vt(x.target_address)), ` · port ${x.target_port}`) : null,
+      x ? fact("Principal", h("bdi", null, vt(x.principal))) : null,
+      x ? fact("Key", h("span", { class: "mono" }, vt(x.key_fingerprint))) : null,
+      p.similar_recent > 0 ? fact("Similar", p.similar_recent === 1 ? "this command once before (7 days)" : `this command ${p.similar_recent} times before (7 days)`) : null,
+      fact("Asked", k.since(p.created_at)),
+    ],
+    reason: k.agentSays(p),
+    actions: [
       h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
       h("button", { class: "btn approve", type: "button", disabled: !x, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
-    ),
-  );
+    ],
+  });
 }
 
 /** The decision sheet's summary of a pending command. */

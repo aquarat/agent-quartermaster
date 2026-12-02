@@ -13,6 +13,7 @@ import type { ActionChoice, ActionTarget } from "./flows";
 import { visibleText as vt } from "./format";
 import { NEW_ORG_POLICY, POLICY_WORDS, admissionProposal, planString, policyWire, type CatHost, type Catalogue, type Duration, type Org, type Policy } from "./catalogue";
 import { newSetId } from "./vault";
+import { approvalCard, reasonBox } from "./card";
 import { ORG_REQUEST_SETTINGS_ID, type OrgRequestSettings, type OrgScopeKey } from "./orgplan";
 
 /** What the card knows about the organisations' scope keys and how it stages a new one. */
@@ -299,26 +300,28 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
     });
     actions.push(go);
   }
-  actions.push(
+  // Deny… first and the approval last, as on every card.
+  actions.unshift(
     btn("Deny…", "deny", () => {
       const p = denyProposal(cat, r);
       sign(p.target, p.choice);
     }),
   );
   const until = new Date(r.expires_at);
-  return h(
-    "article",
-    { class: "card org-request", "data-id": r.id, "data-org-request": r.id, "data-situation": s.kind },
-    h("p", { class: "card-top" }, h("span", { class: "kind" }, r.create ? "New organisation" : "Join organisation"), " ", h("span", { class: "mono" }, `Ref ${vt(r.ref)}`)),
-    h("h3", { class: "org-request-headline" }, vt(w.headline)),
-    h("p", { class: "muted org-request-note" }, vt(w.note)),
-    h("p", { class: "agent org-request-reason" }, "Requester's explanation (unverified): “", vt(r.reason), "”"),
-    form,
-    keyNote,
-    error,
-    h("p", { class: "muted" }, "Expires ", h("time", { datetime: Number.isFinite(until.getTime()) ? until.toISOString() : "" }, Number.isFinite(until.getTime()) ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "?"), ". Never approved by an approval window or a batch: each decision is its own tap."),
-    h("div", { class: "actions" }, actions),
-  );
+  return approvalCard({
+    kind: r.create ? "New organisation" : "Join organisation",
+    host: r.host,
+    address: r.address,
+    ref: r.ref,
+    expires: h("time", { datetime: Number.isFinite(until.getTime()) ? until.toISOString() : "" }, Number.isFinite(until.getTime()) ? until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "?"),
+    className: "org-request",
+    attrs: { "data-id": r.id, "data-org-request": r.id, "data-situation": s.kind },
+    what: h("h3", { class: "target org-request-headline" }, vt(w.headline)),
+    warnings: [h("p", { class: "muted org-request-note" }, vt(w.note))],
+    reason: reasonBox(r.reason),
+    controls: [form, keyNote, error, h("p", { class: "muted" }, "Never approved by an approval window or a batch: each decision is its own tap.")],
+    actions,
+  });
 }
 
 /** A request is waiting but the catalogue is not loaded (or could not be): the card says so

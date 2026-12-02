@@ -127,7 +127,7 @@ describe("the card", () => {
     expect(situation(r, cat).kind).toBe("join");
     const el = orgRequestCard(r, cat, sign);
     expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) asks to join Client A (client-a).");
-    expect(buttons(el)).toEqual(["Admit…", "Deny…"]);
+    expect(buttons(el)).toEqual(["Deny…", "Admit…"]);
     expect(el.querySelector("input")).toBeNull();
     signed.length = 0;
     click(el, "Admit…");
@@ -140,14 +140,14 @@ describe("the card", () => {
     const el = orgRequestCard(req(), cat, sign);
     expect(el.dataset["situation"]).toBe("propose-existing");
     expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) proposes a new organisation acme; one with that name already exists: Acme Industries.");
-    expect(buttons(el)).toEqual(["Admit…", "Deny…"]);
+    expect(buttons(el)).toEqual(["Deny…", "Admit…"]);
   });
   test("proposal of a new organisation: the policy form starts from Create organisation's defaults", () => {
     const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
     const el = orgRequestCard(req(), cat, sign);
     expect(el.dataset["situation"]).toBe("create");
     expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) proposes a new organisation acme titled “Acme Corp”.");
-    expect(buttons(el)).toEqual(["Create and admit…", "Deny…"]);
+    expect(buttons(el)).toEqual(["Deny…", "Create and admit…"]);
     const field = (k: string) => el.querySelector<HTMLInputElement>(`[data-policy="${k}"]`)!;
     expect(field("default_seconds").value).toBe(String(NEW_ORG_POLICY.default_seconds));
     expect(field("soft_cap_seconds").value).toBe(String(NEW_ORG_POLICY.soft_cap_seconds));
@@ -168,7 +168,7 @@ describe("the card", () => {
     const el = orgRequestCard(req({ slug: "nope", title: "", create: false }), catalogue(), sign);
     expect(el.dataset["situation"]).toBe("join-missing");
     expect(el.querySelector("h3")!.textContent).toBe("build-1 (192.0.2.21) asks to join nope, which does not exist.");
-    expect(buttons(el)).toEqual(["Create and admit…", "Deny…"]);
+    expect(buttons(el)).toEqual(["Deny…", "Create and admit…"]);
     // The title starts as the name (a join carries none); a title like another organisation's is refused here.
     const cat = catalogue(org("client-a", "Client A", [{ ...hostRow }]));
     const el2 = orgRequestCard(req({ slug: "nope", title: "", create: false }), cat, sign);
@@ -191,8 +191,9 @@ describe("the card", () => {
   test("the reason is text, marked unverified", () => {
     const el = orgRequestCard(req(), catalogue(), sign);
     expect(el.querySelector("img")).toBeNull();
-    expect(text(el.querySelector(".org-request-reason")!)).toContain("Requester's explanation (unverified)");
-    expect(text(el.querySelector(".org-request-reason")!)).toContain("<img");
+    // The same unverified box as every card.
+    expect(text(el.querySelector(".agent")!)).toContain("Agent says, unverified");
+    expect(text(el.querySelector(".agent .reason")!)).toContain("<img");
   });
 });
 
