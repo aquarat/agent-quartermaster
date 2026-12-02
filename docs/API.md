@@ -1532,7 +1532,8 @@ has no such routes: its router answers a plain 404, which the CLI names as "olde
   ask for"), `deny_get` (`aqmas get` is off) and, on a sealed store (0.15.0), `scope`: whether
   values can be stored in it: `ready` (its scope key exists and a passkey has opened it),
   `untested` (the key exists, no passkey has opened it yet: the owner taps Test) or `none` (no
-  key: the owner creates it). Absent on a store that is not sealed, and never given for an
+  key: the owner creates it). Absent on a store that is not sealed or not yet migrated to
+  buckets (migration required), and never given for an
   organisation the host is not admitted to. Then, only while the owner lets hosts see
   organisation names, every other organisation that is not archived, sorted by slug, with
   `slug`, `title` and `admitted: false` and nothing else (no switches, services, sets or
@@ -1613,24 +1614,30 @@ and inside the apply transaction (409 when stale):
   **The scope key in the same tap (0.15.0, sealed stores; decision `261201-232700-01`).** On a
   click of Create and admit… the page asks `POST /api/ui/org-requests/{id}/scope-key`
   `{credential_id, organisation_id}` (the signed-in passkey, the ID it chose for the new
-  organisation; owner session) → `{credential_id, salt, public}`: the broker made a fresh scope
+  organisation; owner session; any other passkey is 400) → `{credential_id, salt, public}`: the broker made a fresh scope
   key pair `(skS, pkS)`, its recovery wrap and a fresh 32-byte PRF input, and keeps them in
   memory only, one per session and request (a new call replaces and wipes the old one), until
-  the decide, five minutes, Close all, a removed passkey or a restart, whichever comes first.
+  the decide, five minutes, Close all, a removed passkey, a recovery replacement or a restart,
+  whichever comes first.
   The page puts the three into the plan (`scope_key`), so the owner signs the passkey, the
   salt and `pkS`. The challenge is then a scope-enrol tap (`"object":"scope-enrol"`,
   `"purpose":"enrol"`, docs/BUCKETS.md §4.2) of exactly that passkey for the new organisation's
   scope at that salt, bound to the plan's text; the page refuses a descriptor that names
   another passkey, salt or scope. The finish carries the KEK packet as an enrolment does. The
   decide verifies that passkey's assertion over the bound challenge, opens the packet, refuses
-  a stage that is not the one the plan names (409, nothing written; the stage is used once),
+  a stage that is not the one the plan names (409, nothing written; it is compared before it
+  is taken, so a stale tab's decide leaves a newer stage alone; a matching one is used once),
   and in the same transaction as the organisation and the admission writes the scope (`pkS`,
   recovery wrap) and the passkey's wrap of `skS` under the KEK, **untested**; `skS` and the
-  KEK are wiped. No assertion PRF result (a passkey without PRF) is 423 and nothing is
-  written. A passkey that opens buckets only from a remembered browser (§13) cannot make the
-  KEK in this tap: the page then signs the plan without `scope_key` and the organisation's key
-  step follows on the same card (Security → Buckets → Create's own ceremony: two taps, then
-  Test).
+  KEK are wiped. No assertion PRF result (a passkey without PRF) is 423, the stage is wiped
+  and nothing is written. A passkey that opens buckets only from a remembered browser (§13)
+  cannot make the KEK in this tap: the page then signs the plan without `scope_key` and the
+  organisation's key step follows on the same card (Security → Buckets → Create's own
+  ceremony: two taps, then Test). The page does the same, with a note in the confirmation,
+  when a passkey marked PRF returns no PRF result in this browser (an older browser, a phone
+  tap, some security keys: the page stops before sending, or the broker answers 423) and when
+  staging fails (e.g. 409 while another organisation is being created): the keyless plan is
+  its own confirmation and its own tap, never a dead end.
 
   **The Test, chained.** Until a passkey has opened the new key once nothing is written into
   the scope (the store's rule since 0.9: the wrap was made with a KEK from the page). Right
@@ -1717,7 +1724,8 @@ host), `org_request_admit` (owner, the admission that answered it), `org_request
   with `aqmas org ls`, `aqmas org request` and `aqmas org create`.
 * `aqmas org ls` has a SCOPE column (`ready`, `untested (owner: Security → Passkeys →
   Test)`, `no key (owner: Security → Buckets → Create)`, `-` on a store that is not sealed);
-  `--json` and `aqmas_list_orgs` carry `scope` per admitted organisation.
+  `--json` and `aqmas_list_orgs` carry `scope` per admitted organisation; `aqmas_request_org`
+  and `aqmas_create_org` carry it once admitted, and leave it out when it is unknown.
 * A write into an organisation whose key is missing or untested (`set import|put`, with or
   without `--create`, the owner-device ticket upload, `aqmas_store_env`) is refused by the
   broker with 409 and the code `scope_missing` or `scope_untested` (0.15.0; the messages are
