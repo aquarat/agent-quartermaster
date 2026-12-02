@@ -206,6 +206,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		}
 		var fr *envset.FileRefusal
 		if err = d.Refusal(in.FileQuote); errors.As(err, &fr) {
+			fr.Broker = true // the asking CLI may predate --quote
 			code := "needs_process_delivery"
 			if !fr.Process {
 				code = "needs_quote"

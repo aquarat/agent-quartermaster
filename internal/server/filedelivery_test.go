@@ -99,7 +99,8 @@ func TestFileDeliveryFromAProposal(t *testing.T) {
 	// Without the process-only values only --quote is needed.
 	p = v.propose(v.agent, propPath, "import", []envset.Entry{{Name: "APP_ID", Value: "42"}, {Name: "APP_URL", Value: "https://example.net/x?a=b c"}}, false)
 	mustStatus(t, "commit", v.decideProposal(p.ID, "commit"), 200)
-	if _, st, body := v.askFile(propPath, false); st != 409 || !strings.Contains(body, "needs_quote") || !strings.Contains(body, "--quote") || !strings.Contains(body, "APP_URL") {
+	// The broker cannot tell whether the CLI has --quote: its message says to upgrade first.
+	if _, st, body := v.askFile(propPath, false); st != 409 || !strings.Contains(body, "needs_quote") || !strings.Contains(body, "--quote (aqmas 0.15.0 or later") || !strings.Contains(body, "APP_URL") {
 		t.Fatalf("file checkout without --quote: %d %s", st, body)
 	}
 	rel, st, body := v.askFile(propPath, true)

@@ -149,8 +149,9 @@ func TestFileDeliveryNamesAreTheSets(t *testing.T) {
 	if !errors.As(err, &fr) || fr.Process || !strings.Contains(err.Error(), "APP_NAME") || strings.Contains(err.Error(), "OTHER_KEY") || strings.Contains(err.Error()+e.stderr.String(), "\x1b") {
 		t.Fatalf("refusal: %v\n%q", err, e.stderr)
 	}
-	if !strings.Contains(err.Error(), "aqmas 0.15.0 or later") {
-		t.Fatalf("an older CLI is not told to upgrade: %v", err)
+	// This CLI has --quote: the hint to upgrade first is the broker's, for older CLIs.
+	if strings.Contains(err.Error(), "0.15.0 or later") {
+		t.Fatalf("the CLI's own refusal tells it to upgrade: %v", err)
 	}
 	if w := fileWords(f.iface.files["acme/app/dev"], []string{"APP_NAME", "X\x1b[31m"}); w != "checkout --file needs --quote for APP_NAME" {
 		t.Fatalf("ls words %q", w)

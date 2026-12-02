@@ -617,13 +617,20 @@ func (d FileDelivery) Refusal(quote bool) error {
 type FileRefusal struct {
 	Process bool
 	Names   []string
+	// Broker: the broker refused the request, so the CLI may be older than --quote; the
+	// message then says to upgrade first. The CLI's own refusal (it has --quote) does not.
+	Broker bool
 }
 
 func (e *FileRefusal) Error() string {
 	if e.Process {
 		return fmt.Sprintf("checkout --file cannot deliver %s: no .env file carries the value the same way to every program that reads it (it holds a line break, a single quote, a backslash, a $ or a control character); aqmas run can (or aqmas checkout-shell, for Bash)", strings.Join(e.Names, ", "))
 	}
-	return fmt.Sprintf("checkout --file writes %s only single-quoted (NAME='value'): add --quote (aqmas 0.15.0 or later: upgrade an older aqmas on this host first) if the program reading the file parses dotenv quotes (%s), or use aqmas run", strings.Join(e.Names, ", "), QuoteReaders)
+	upgrade := ""
+	if e.Broker {
+		upgrade = " (aqmas 0.15.0 or later: upgrade an older aqmas on this host first)"
+	}
+	return fmt.Sprintf("checkout --file writes %s only single-quoted (NAME='value'): add --quote%s if the program reading the file parses dotenv quotes (%s), or use aqmas run", strings.Join(e.Names, ", "), upgrade, QuoteReaders)
 }
 
 // FileNote is one importable line's file class (FileClass), by name. Never a value.
