@@ -74,6 +74,9 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 	m.Handle("GET /v2/env/proposals/{id}", s.requireHost(s.envProposalPoll))
 	route("POST /v2/env/proposals/{id}/cancel", false, s.envProposalCancel)
 	route("POST /v2/env/requests", false, s.envRequest)
+	route("POST /v2/env/groups", false, s.envGroupRequest)
+	route("GET /v2/env/groups/{id}", false, s.envGroupPoll)
+	route("POST /v2/env/groups/{id}/cancel", false, s.envGroupCancel)
 	route("GET /v2/env/requests/{id}", false, func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 		return q.VisibleEnvRelease(ctx, h.ID, peerIP(r), r.PathValue("id"), false, s.now())
 	})
@@ -392,7 +395,8 @@ func (s *Server) envCollect(ctx context.Context, q *store.Q, r *http.Request, h 
 
 func (s *Server) envWebRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/env/ticket", s.envTicket)
-	for path, fn := range map[string]capHandler{"GET /api/ui/seal/env/state": s.envState, "POST /api/ui/seal/env/challenge": s.envChallenge, "POST /api/ui/seal/env/finish": s.envFinish} {
+	for path, fn := range map[string]capHandler{"GET /api/ui/seal/env/state": s.envState, "POST /api/ui/seal/env/challenge": s.envChallenge, "POST /api/ui/seal/env/finish": s.envFinish,
+		"POST /api/ui/seal/env/group/challenge": s.envGroupChallenge, "POST /api/ui/seal/env/group/finish": s.envGroupFinish} {
 		s.sealedEndpoint(m, path, fn)
 	}
 }
@@ -438,6 +442,7 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 	var releases []envset.Release
 	var standing []envset.Standing
 	var proposals []envset.Proposal
+	var groups []envset.Group
 	caps := map[string]int{}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
@@ -463,6 +468,16 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 		if proposals, err = q.PendingEnvProposals(ctx, s.now()); err != nil {
 			return err
 		}
+		if groups, err = q.PendingEnvGroups(ctx, s.now()); err != nil {
+			return err
+		}
+		for _, g := range groups {
+			for _, b := range g.Members {
+				if caps[b.Set], err = q.StandingCap(ctx, b.Set); err != nil {
+					return err
+				}
+			}
+		}
 		// What each waiting card may offer: its set's "longest don't-ask-again".
 		for _, r := range releases {
 			if caps[r.Set], err = q.StandingCap(ctx, r.Set); err != nil {
@@ -471,7 +486,7 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 		}
 		return nil
 	})
-	return map[string]any{"drafts": drafts, "releases": releases, "standing": standing, "standing_caps": caps, "proposals": proposals}, err
+	return map[string]any{"drafts": drafts, "releases": releases, "standing": standing, "standing_caps": caps, "proposals": proposals, "groups": groups}, err
 }
 
 type envChoice struct {
@@ -637,39 +652,48 @@ func (s *Server) envChallenge(ctx context.Context, r *http.Request, sess string)
 			}
 		}
 		if in.Action == "approve" {
-			// The set's bucket stays open until the release is collected,
-			// revoked or ten minutes pass (§5).
-			v, _, err := q.EnvRelease(ctx, in.ID, false)
-			if err != nil {
-				return err
-			}
-			row, err := s.setRow(ctx, q, "env-set", v.Set)
-			if err != nil {
-				return err
-			}
-			until := int64(0)
-			if in.TTL > 0 {
-				until = s.now().Add(secs(in.TTL)).UnixMilli()
-			}
-			holds := []bucketHold{s.envHold(in.ID, until)}
-			if in.Standing > 0 {
-				holds = append(holds, envStandingHold(envset.Standing{ID: in.ID, Binding: v.Binding, Expires: s.now().Add(secs(in.Standing)).UnixMilli()}))
-			}
-			// A tap that opens the bucket re-arms the set's rules that were waiting for it.
-			rules, err := q.ActiveEnvStanding(ctx, 0, v.Set, s.now())
-			if err != nil {
-				return err
-			}
-			for _, st := range rules {
-				holds = append(holds, envStandingHold(st))
-			}
-			needs = []bucketNeed{s.need(row, holds...)}
+			needs, err = s.envApproveNeeds(ctx, q, in)
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	text, _ := s.envText(in, meta, outcome)
+	return s.beginTap(ctx, sess, "env", in.Action, text, needs, nil)
+}
+
+// envApproveNeeds: the set's bucket stays open until the release is collected, revoked or
+// ten minutes pass (§5), and the tap re-arms the set's rules that were waiting for it.
+func (s *Server) envApproveNeeds(ctx context.Context, q *store.Q, in envChoice) ([]bucketNeed, error) {
+	v, _, err := q.EnvRelease(ctx, in.ID, false)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.setRow(ctx, q, "env-set", v.Set)
+	if err != nil {
+		return nil, err
+	}
+	until := int64(0)
+	if in.TTL > 0 {
+		until = s.now().Add(secs(in.TTL)).UnixMilli()
+	}
+	holds := []bucketHold{s.envHold(in.ID, until)}
+	if in.Standing > 0 {
+		holds = append(holds, envStandingHold(envset.Standing{ID: in.ID, Binding: v.Binding, Expires: s.now().Add(secs(in.Standing)).UnixMilli()}))
+	}
+	rules, err := q.ActiveEnvStanding(ctx, 0, v.Set, s.now())
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range rules {
+		holds = append(holds, envStandingHold(st))
+	}
+	return []bucketNeed{s.need(row, holds...)}, nil
+}
+
+// envText is the signed text of an env decision (v3 review object "env").
+func (s *Server) envText(in envChoice, meta string, outcome envset.Outcome) (string, error) {
 	m := s.reviewFields("env", in.Action, in.ID)
 	m["metadata"], m["ttl_seconds"] = meta, in.TTL
 	if in.committing() {
@@ -679,8 +703,7 @@ func (s *Server) envChallenge(ctx context.Context, r *http.Request, sess string)
 	if in.Standing > 0 {
 		m["standing_seconds"] = in.Standing
 	}
-	text, _ := reviewJSON(m)
-	return s.beginTap(ctx, sess, "env", in.Action, text, needs, nil)
+	return reviewJSON(m)
 }
 func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (any, error) {
 	var in api.DecideRequest
@@ -812,6 +835,11 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 		if err != nil {
 			return 0, err
 		}
+		gr, err := q.EnvGroupsPending(ctx, host, now)
+		if err != nil {
+			return 0, err
+		}
+		p += gr
 		gh, err := q.GHPending(ctx, host, now)
 		return n + e + g + p + gh, err
 	}

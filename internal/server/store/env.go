@@ -35,6 +35,9 @@ CREATE TRIGGER IF NOT EXISTS env_end_revision AFTER UPDATE ON credential_sets BE
 	if _, err = s.db.ExecContext(ctx, envProposalDDL); err != nil {
 		return err
 	}
+	if _, err = s.db.ExecContext(ctx, envGroupDDL); err != nil {
+		return err
+	}
 	// standing: the "don't ask again" rule that approved a release without a tap, if any.
 	for col, ddl := range map[string]string{"delivery": `TEXT CHECK(delivery IS NULL OR delivery='get')`, "standing": `TEXT`} {
 		var has int
@@ -391,6 +394,9 @@ func (q *Q) SweepEnv(ctx context.Context, now time.Time) error {
 	if _, err := q.q.ExecContext(ctx, `UPDATE env_releases SET status='expired' WHERE (status='pending' AND deadline<=?1) OR (status='approved' AND until_ms<=?1)`, ms(now)); err != nil {
 		return err
 	}
+	if err := q.sweepEnvGroups(ctx, now); err != nil {
+		return err
+	}
 	return q.sweepEnvProposals(ctx, now)
 }
 func (q *Q) EnvBinding(ctx context.Context, host int64, path string, now time.Time) (envset.Binding, error) {
@@ -550,4 +556,113 @@ func (q *Q) EnvHost(ctx context.Context, enrollment string) (int64, error) {
 	var host int64
 	err := q.q.QueryRowContext(ctx, `SELECT id FROM hosts WHERE enrollment_id=? AND revoked_at IS NULL`, enrollment).Scan(&host)
 	return host, notFound(err)
+}
+
+// envGroupDDL (0.15.0): multi-set release requests (docs/API.md "Multi-set env
+// releases"). metadata is the envset.Group as made (members included, never shown to the
+// host while the organisation's listing is off); member_ids are the release IDs the
+// approved members get (fixed at request time so a tap's holds can name them); releases
+// are the IDs actually created. A previous binary ignores the table.
+const envGroupDDL = `CREATE TABLE IF NOT EXISTS env_groups(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),org_id TEXT NOT NULL,peer TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','cancelled','expired')),deadline INTEGER NOT NULL,metadata TEXT NOT NULL,member_ids TEXT NOT NULL,releases TEXT NOT NULL DEFAULT '[]') STRICT;
+CREATE INDEX IF NOT EXISTS env_groups_by_host ON env_groups(host,status);`
+
+// StoredGroup is a group with what only the broker reads.
+type StoredGroup struct {
+	G         envset.Group
+	Host      int64
+	OrgID     string
+	MemberIDs []string
+	Releases  []string
+}
+
+func (q *Q) NewEnvGroup(ctx context.Context, host int64, orgID string, g envset.Group, memberIDs []string) error {
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	ids, err := json.Marshal(memberIDs)
+	if err != nil {
+		return err
+	}
+	return one(q.q.ExecContext(ctx, `INSERT INTO env_groups(id,host,org_id,peer,status,deadline,metadata,member_ids) VALUES(?,?,?,?,'pending',?,?,?)`, g.ID, host, orgID, g.Peer, g.Deadline, string(raw), string(ids)))
+}
+
+// EnvGroup loads one group in any state; Status is the column's.
+func (q *Q) EnvGroup(ctx context.Context, id string) (StoredGroup, error) {
+	var x StoredGroup
+	var raw, ids, rel, status string
+	err := q.q.QueryRowContext(ctx, `SELECT host,org_id,status,metadata,member_ids,releases FROM env_groups WHERE id=?`, id).Scan(&x.Host, &x.OrgID, &status, &raw, &ids, &rel)
+	if err != nil {
+		return x, notFound(err)
+	}
+	if err = json.Unmarshal([]byte(raw), &x.G); err == nil {
+		if err = json.Unmarshal([]byte(ids), &x.MemberIDs); err == nil {
+			err = json.Unmarshal([]byte(rel), &x.Releases)
+		}
+	}
+	x.G.Status = status
+	return x, err
+}
+
+// PendingEnvGroups lists what waits for the owner, oldest first.
+func (q *Q) PendingEnvGroups(ctx context.Context, now time.Time) ([]envset.Group, error) {
+	out := []envset.Group{}
+	var ids []string
+	if err := q.rows(ctx, `SELECT id FROM env_groups WHERE status='pending' AND deadline>? ORDER BY id`, func(rs *sql.Rows) error {
+		var id string
+		err := rs.Scan(&id)
+		ids = append(ids, id)
+		return err
+	}, ms(now)); err != nil {
+		return out, err
+	}
+	for _, id := range ids {
+		x, err := q.EnvGroup(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, x.G)
+	}
+	return out, nil
+}
+
+// EndEnvGroup moves a pending group to its final state, with the releases it created.
+func (q *Q) EndEnvGroup(ctx context.Context, id, status string, releases []string, now time.Time) error {
+	if releases == nil {
+		releases = []string{}
+	}
+	raw, err := json.Marshal(releases)
+	if err != nil {
+		return err
+	}
+	return one(q.q.ExecContext(ctx, `UPDATE env_groups SET status=?,releases=? WHERE id=? AND status='pending' AND deadline>?`, status, string(raw), id, ms(now)))
+}
+
+// EnvGroupsPending counts a host's groups that wait for the owner.
+func (q *Q) EnvGroupsPending(ctx context.Context, host int64, now time.Time) (int, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM env_groups WHERE host=? AND status='pending' AND deadline>?`, host, ms(now)).Scan(&n)
+	return n, err
+}
+
+// sweepEnvGroups expires groups nobody decided and forgets ended ones after a day.
+func (q *Q) sweepEnvGroups(ctx context.Context, now time.Time) error {
+	if _, err := q.q.ExecContext(ctx, `UPDATE env_groups SET status='expired' WHERE status='pending' AND deadline<=?`, ms(now)); err != nil {
+		return err
+	}
+	_, err := q.q.ExecContext(ctx, `DELETE FROM env_groups WHERE status!='pending' AND deadline<=?`, ms(now.Add(-24*time.Hour)))
+	return err
+}
+
+// OrgEnvPaths lists the paths of the env sets (and secrets) of one organisation that
+// the host is admitted to, as EnvBinding would resolve them; nothing for any other.
+func (q *Q) OrgEnvPaths(ctx context.Context, host int64, org string, now time.Time) ([]string, error) {
+	out := []string{}
+	err := q.rows(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id WHERE h.id=? AND o.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND s.kind='env-set' AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id) ORDER BY 1`, func(rs *sql.Rows) error {
+		var p string
+		err := rs.Scan(&p)
+		out = append(out, p)
+		return err
+	}, host, org, ms(now))
+	return out, err
 }

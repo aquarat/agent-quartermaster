@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"net/http"
 	"slices"
@@ -81,18 +83,35 @@ func (s *Server) approvalRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/batch/finish", s.batchFinish)
 	s.windowRoutes(m)
 }
+
+// batchItem is one selected decision: a request (v2 canonical item) or, since 0.15.0, an
+// env release (v3 "env" review item; decision 261202-003000-01-env-groups).
+type batchItem struct {
+	ordinaryChoice
+	env bool
+}
+
 func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (any, error) {
 	var in struct {
 		Items []ordinaryChoice `json:"items"`
+		Env   []ordinaryChoice `json:"env"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	if len(in.Items) < 1 || len(in.Items) > 10 {
+	all := make([]batchItem, 0, len(in.Items)+len(in.Env))
+	for _, c := range in.Items {
+		all = append(all, batchItem{c, false})
+	}
+	for _, c := range in.Env {
+		all = append(all, batchItem{c, true})
+	}
+	if len(all) < 1 || len(all) > 10 {
 		return nil, errBad("select one to ten requests")
 	}
-	slices.SortFunc(in.Items, func(a, b ordinaryChoice) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(all, func(a, b batchItem) int { return strings.Compare(a.ID, b.ID) })
 	var org, title string
+	host := int64(-1)
 	items := []string{}
 	var needs []bucketNeed
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -100,24 +119,42 @@ func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (
 		if err != nil {
 			return err
 		}
-		for i, c := range in.Items {
-			a, err := s.ordinary(ctx, q, sess, pk, c)
-			if err != nil {
-				return err
+		for i, c := range all {
+			var text, o, t string
+			var n []bucketNeed
+			if c.env {
+				var h int64
+				if text, o, h, n, err = s.envOrdinaryItem(ctx, q, sess, pk, c.ordinaryChoice); err != nil {
+					return err
+				}
+				// Env releases of one host only: a batch is "this host's stack", not a sweep.
+				if host >= 0 && h != host {
+					return errBad("env releases of one host per batch")
+				}
+				host = h
+				vo, err := q.VaultOrg(ctx, o)
+				if err != nil {
+					return err
+				}
+				t = vo.Title
+			} else {
+				a, err := s.ordinary(ctx, q, sess, pk, c.ordinaryChoice)
+				if err != nil {
+					return err
+				}
+				o, t = a.OrgID, a.OrgTitle
+				if n, err = s.decisionNeeds(ctx, q, a); err != nil {
+					return err
+				}
+				if text, err = canon.Build(a, canon.NewNonce(), s.now()); err != nil {
+					return err
+				}
 			}
-			if i > 0 && (in.Items[i-1].ID == c.ID || a.OrgID != org) {
+			if i > 0 && (all[i-1].ID == c.ID || o != org) {
 				return errBad("duplicate or mixed-organisation selection")
 			}
-			org, title = a.OrgID, a.OrgTitle
-			n, err := s.decisionNeeds(ctx, q, a)
-			if err != nil {
-				return err
-			}
+			org, title = o, t
 			needs = append(needs, n...)
-			text, err := canon.Build(a, canon.NewNonce(), s.now())
-			if err != nil {
-				return err
-			}
 			items = append(items, text)
 		}
 		return nil
@@ -165,13 +202,26 @@ func (s *Server) batchFinish(ctx context.Context, r *http.Request, sess string) 
 			return err
 		}
 		last := ""
+		who := fmt.Sprintf("batch=%s signed by %s", b.ID, s.passkeyRef(ctx, q, pk))
+		host := int64(-1)
 		for _, text := range items {
+			if isEnvItem(text) {
+				id, org, h, err := s.applyEnvOrdinary(ctx, q, sess, pk, text, who)
+				if err != nil {
+					return err
+				}
+				if org != b.Org || id <= last || host >= 0 && h != host {
+					return errBad("invalid batch member")
+				}
+				last, host = id, h
+				continue
+			}
 			sg, err := canon.Parse(text)
 			if err != nil || sg.OrgID != b.Org || sg.ID <= last {
 				return errBad("invalid batch member")
 			}
 			last = sg.ID
-			if err = s.applyOrdinary(ctx, q, sess, pk, text, fmt.Sprintf("batch=%s signed by %s", b.ID, s.passkeyRef(ctx, q, pk))); err != nil {
+			if err = s.applyOrdinary(ctx, q, sess, pk, text, who); err != nil {
 				return err
 			}
 		}
@@ -183,4 +233,83 @@ func (s *Server) batchFinish(ctx context.Context, r *http.Request, sess string) 
 	s.bcast.notify()
 	s.notify.Send("aqmas: batch", fmt.Sprintf("Applied %d reviewed decisions [ref %s]", b.Count, ref(b.ID)), s.cfg.PublicBaseURL+"/")
 	return api.OK{OK: true}, nil
+}
+
+// envOrdinaryItem is an env release decision a Batch may carry: approve with a finite
+// duration no longer than the request's and the set's soft cap, no "don't ask again", or
+// deny; never `aqmas get` (one secret printed) nor an indefinite request. It returns the
+// signed item (the same v3 "env" text an individual card signs), the organisation, the
+// host and the buckets the approval opens.
+func (s *Server) envOrdinaryItem(ctx context.Context, q *store.Q, sess string, pk int64, c ordinaryChoice) (string, string, int64, []bucketNeed, error) {
+	in, meta, v, host, err := s.envOrdinary(ctx, q, sess, pk, c)
+	if err != nil {
+		return "", "", 0, nil, err
+	}
+	var needs []bucketNeed
+	if in.Action == "approve" {
+		if needs, err = s.envApproveNeeds(ctx, q, in); err != nil {
+			return "", "", 0, nil, err
+		}
+	}
+	text, err := s.envText(in, meta, envset.Outcome{})
+	return text, v.Org, host, needs, err
+}
+
+func (s *Server) envOrdinary(ctx context.Context, q *store.Q, sess string, pk int64, c ordinaryChoice) (envChoice, string, envset.Release, int64, error) {
+	in := envChoice{ID: c.ID, Action: c.Action, TTL: c.TTL}
+	var none envset.Release
+	if c.Action != "approve" && c.Action != "deny" || c.Action == "deny" && c.TTL != 0 || c.Action == "approve" && c.TTL < 1 {
+		return in, "", none, 0, errBad("expected a finite approval or denial")
+	}
+	meta, err := s.envReview(ctx, q, sess, pk, in)
+	if err != nil {
+		return in, "", none, 0, err
+	}
+	v, host, err := q.EnvRelease(ctx, c.ID, false)
+	if err != nil {
+		return in, "", none, 0, err
+	}
+	if v.Mode == "get" || v.TTL <= 0 || c.Action == "approve" && v.Soft > 0 && c.TTL > v.Soft {
+		return in, "", none, 0, errConflict("this decision requires an individual passkey tap")
+	}
+	return in, meta, v, host, nil
+}
+
+// isEnvItem: a batch item that is a v3 env review (a request item is a v2 canonical).
+func isEnvItem(text string) bool {
+	var m struct {
+		V      int    `json:"v"`
+		Object string `json:"object"`
+	}
+	return json.Unmarshal([]byte(text), &m) == nil && m.V == 3 && m.Object == "env"
+}
+
+// applyEnvOrdinary applies one signed env item of a batch, after checking it is exactly
+// what the store gives now.
+func (s *Server) applyEnvOrdinary(ctx context.Context, q *store.Q, sess string, pk int64, text, who string) (string, string, int64, error) {
+	var m struct {
+		envChoice
+		Metadata     string
+		Epoch        seal.ID
+		Installation seal.ID
+	}
+	if json.Unmarshal([]byte(text), &m) != nil || m.Epoch != s.seal.opens.Epoch() || m.Installation != s.seal.installation || m.Standing != 0 || m.Drop != nil || m.Rename != nil {
+		return "", "", 0, errBad("invalid env batch member")
+	}
+	in, meta, v, host, err := s.envOrdinary(ctx, q, sess, pk, ordinaryChoice{m.ID, m.Action, m.TTL})
+	if err != nil {
+		return "", "", 0, err
+	}
+	if want, err := s.envText(in, meta, envset.Outcome{}); err != nil || meta != m.Metadata || !sameReview(want, text) {
+		return "", "", 0, errConflict("env release changed; review again")
+	}
+	if in.Action == "approve" {
+		err = q.DecideEnv(ctx, in.ID, "approved", ids.New(), in.TTL, s.now().Add(secs(in.TTL)).UnixMilli())
+	} else {
+		err = q.DecideEnv(ctx, in.ID, "denied", "", 0, 0)
+	}
+	if err != nil {
+		return "", "", 0, errConflict("decision no longer available")
+	}
+	return in.ID, v.Org, host, q.Audit(ctx, s.now(), "owner", "env_"+in.Action, "env:"+in.ID, who+" canonical="+text)
 }

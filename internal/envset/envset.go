@@ -517,3 +517,196 @@ func FileBytes(e []Entry) ([]byte, error) {
 	}
 	return b.Bytes(), nil
 }
+
+// MaxGroupSets is the most env sets one multi-set request may release; MaxSelectors the
+// most paths and globs it may name, MaxRegex the longest regular expression.
+const (
+	MaxGroupSets = 16
+	MaxSelectors = 16
+	MaxRegex     = 256
+)
+
+// Selectors name the env sets of one organisation a multi-set request asks for
+// (docs/API.md "Multi-set env releases"): exact paths, globs (`*` and `?` within one
+// path segment; the organisation segment is literal) and at most one regular expression
+// (RE2, matched against the whole path; it must start with the literal "ORG/").
+type Selectors struct {
+	Paths []string `json:"paths"`
+	Globs []string `json:"globs"`
+	Regex string   `json:"regex"`
+}
+
+// GroupRequest is the body of POST /v2/env/groups.
+type GroupRequest struct {
+	Selectors
+	Mode      string `json:"mode"`
+	Reason    string `json:"reason"`
+	TTL       int    `json:"ttl_seconds"`
+	NameRules int    `json:"name_rules"`
+}
+
+// Group is a multi-set release request: what the host asked for and, for the owner, the
+// sets it matched when it was made. The host sees Members only when the organisation lets
+// hosts list (Listed); otherwise it learns what matched only from the owner's decision,
+// when Releases names the sets approved (one release each, collected one by one). The
+// field order is the signed order (Releases is empty in what is signed).
+type Group struct {
+	ID         string    `json:"id"`
+	Ref        string    `json:"ref"`
+	Org        string    `json:"org"`
+	Host       string    `json:"host"`
+	Enrollment string    `json:"enrollment"`
+	Peer       string    `json:"address"`
+	Selectors  Selectors `json:"selectors"`
+	Mode       string    `json:"mode"`
+	Reason     string    `json:"reason"`
+	TTL        int       `json:"ttl_seconds"`
+	Members    []Binding `json:"members"`
+	// Over: more than MaxGroupSets sets matched; none is listed and nothing can be approved.
+	Over bool `json:"over_limit"`
+	// Clash: key names two or more members hold (run puts every set into one environment).
+	Clash    []string  `json:"clash"`
+	Listed   bool      `json:"listed"`
+	Status   string    `json:"status"`
+	Created  int64     `json:"created_at"`
+	Deadline int64     `json:"deadline"`
+	Releases []Release `json:"releases"`
+}
+
+// Valid checks the selectors' syntax and returns the one organisation they name.
+func (s Selectors) Valid() (string, error) {
+	if len(s.Paths)+len(s.Globs) > MaxSelectors || len(s.Paths)+len(s.Globs) == 0 && s.Regex == "" {
+		return "", fmt.Errorf("name 1 to %d paths or globs, or a regex", MaxSelectors)
+	}
+	org := ""
+	same := func(o string) error {
+		if org != "" && o != org {
+			return errors.New("one request releases sets of one organisation: every path, glob and the regex must name the same organisation literally")
+		}
+		org = o
+		return nil
+	}
+	for _, p := range s.Paths {
+		if !ValidPath(p) {
+			return "", fmt.Errorf("not an org/service/set path: %q", p)
+		}
+		if err := same(strings.SplitN(p, "/", 2)[0]); err != nil {
+			return "", err
+		}
+	}
+	for _, g := range s.Globs {
+		seg := strings.Split(g, "/")
+		if len(seg) != 3 || !slug.MatchString(seg[0]) || !globSeg.MatchString(seg[1]) || !globSeg.MatchString(seg[2]) {
+			return "", fmt.Errorf("a glob is ORG/SERVICE/SET with * and ? only in the service and set (the organisation is literal): %q", g)
+		}
+		if err := same(seg[0]); err != nil {
+			return "", err
+		}
+	}
+	if s.Regex != "" {
+		re, err := s.Compile()
+		if err != nil {
+			return "", err
+		}
+		prefix, _ := re.LiteralPrefix()
+		o, _, ok := strings.Cut(prefix, "/")
+		if !ok || !slug.MatchString(o) {
+			return "", errors.New("the regex must start with the literal organisation and a slash, e.g. ^acme/web/.*-credentials$")
+		}
+		if err := same(o); err != nil {
+			return "", err
+		}
+	}
+	return org, nil
+}
+
+var globSeg = regexp.MustCompile(`^[a-z0-9*?][a-z0-9*?-]{0,62}$`)
+
+// Compile is the regex anchored at both ends (it matches whole paths only).
+func (s Selectors) Compile() (*regexp.Regexp, error) {
+	if len(s.Regex) > MaxRegex || !utf8.ValidString(s.Regex) {
+		return nil, fmt.Errorf("the regex is longer than %d bytes", MaxRegex)
+	}
+	re, err := regexp.Compile(`^(?:` + strings.TrimSuffix(strings.TrimPrefix(s.Regex, "^"), "$") + `)$`)
+	if err != nil {
+		return nil, errors.New("not a valid (RE2) regular expression")
+	}
+	return re, nil
+}
+
+// Match reports whether a path is named by the selectors (which Valid accepted).
+func (s Selectors) Match(path string) bool {
+	if slices.Contains(s.Paths, path) {
+		return true
+	}
+	for _, g := range s.Globs {
+		if ok, _ := pathMatch(g, path); ok {
+			return true
+		}
+	}
+	if s.Regex != "" {
+		if re, err := s.Compile(); err == nil && re.MatchString(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathMatch matches a glob segment by segment: * and ? never cross a slash.
+func pathMatch(glob, path string) (bool, error) {
+	g, p := strings.Split(glob, "/"), strings.Split(path, "/")
+	if len(g) != len(p) {
+		return false, nil
+	}
+	for i := range g {
+		ok, err := filepathMatch(g[i], p[i])
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// filepathMatch is path.Match for one segment (no character classes: the glob rule
+// allows only letters, digits, hyphens, * and ?).
+func filepathMatch(pattern, name string) (bool, error) {
+	if pattern == "" {
+		return name == "", nil
+	}
+	switch pattern[0] {
+	case '*':
+		for i := 0; i <= len(name); i++ {
+			if ok, _ := filepathMatch(pattern[1:], name[i:]); ok {
+				return true, nil
+			}
+		}
+		return false, nil
+	case '?':
+		if name == "" {
+			return false, nil
+		}
+		return filepathMatch(pattern[1:], name[1:])
+	}
+	if name == "" || name[0] != pattern[0] {
+		return false, nil
+	}
+	return filepathMatch(pattern[1:], name[1:])
+}
+
+// Clashes are the key names held by more than one of the bindings, sorted.
+func Clashes(members []Binding) []string {
+	seen := map[string]int{}
+	for _, b := range members {
+		for _, n := range b.Names {
+			seen[n]++
+		}
+	}
+	out := []string{}
+	for n, c := range seen {
+		if c > 1 {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
