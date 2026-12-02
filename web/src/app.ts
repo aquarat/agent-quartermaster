@@ -22,7 +22,8 @@ import {
   explainError,
   nicknameProblem,
   nothingChanged,
-  noPrfHere,
+  afterFailure,
+  type Fallback,
   prepareAction,
   prepareLogin,
   prepareRegistrationWithCode,
@@ -1057,7 +1058,7 @@ export class App {
             for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
             return step;
           }),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c, f) => this.sheet.openCatalogue(t, c, f), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
+          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,
@@ -1826,7 +1827,6 @@ function statusMismatch(p: PreparedAction, res: unknown): { status: string; want
   return want && status && status !== want ? { status, want } : null;
 }
 
-type Fallback = { target: ActionTarget; choice: ActionChoice };
 
 class Sheet {
   private dlg: HTMLDialogElement;
@@ -2186,10 +2186,14 @@ class Sheet {
     void this.prepare(this.begin(target),target,{action:'approve'});
   }
   openMigration(target:ActionTarget):void{void this.prepare(this.begin(target),target,{action:'activate'});}
-  openCatalogue(target: ActionTarget, choice: ActionChoice, fallback?: Fallback): void {
+  /** `fallback` goes with every retry of this flow ("Start again" after a dismissed prompt,
+   * an expired confirmation or a 409), so the keyless way out is never lost; `note` is said
+   * above the confirmation. */
+  openCatalogue(target: ActionTarget, choice: ActionChoice, fallback?: Fallback, note?: string): void {
     const seq = this.begin(target);
     this.fallback = fallback ?? null;
-    void this.prepare(seq, target, choice);
+    this.note = note ?? null;
+    void this.prepare(seq, target, choice, () => this.openCatalogue(target, choice, fallback, note));
   }
 
   openAddPasskey(): void {
@@ -2378,11 +2382,10 @@ class Sheet {
           this.reportError(p, e);
           return;
         }
-        if (fallback && noPrfHere(e)) {
+        const then = afterFailure(fallback, e);
+        if (then) {
           // Nothing was created: sign the fallback instead (its own text, its own tap).
-          const next = this.begin(fallback.target);
-          this.note = "This passkey returned no PRF result here, so it cannot hold the organisation's key in this tap. The organisation is created without one; its key step follows.";
-          void this.prepare(next, fallback.target, fallback.choice);
+          this.openCatalogue(then.next.target, then.next.choice, undefined, then.note);
           return;
         }
         this.showError(e);

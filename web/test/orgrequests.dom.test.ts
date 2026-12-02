@@ -14,7 +14,7 @@ import { createECDH } from "node:crypto";
 import { ApiError, type Api } from "../src/api";
 import { canonicalJSON, NoPrfError, openChallenge } from "../src/buckets";
 import { encode } from "../src/b64url";
-import { noPrfHere, prepareAction } from "../src/flows";
+import { afterFailure, NO_PRF_NOTE, noPrfHere, prepareAction } from "../src/flows";
 import { prfAuth, rnd } from "./helpers";
 
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
@@ -233,8 +233,8 @@ describe("the key step after Create and admit", () => {
 
 describe("Create and admit creates the scope key in the same tap", () => {
   const RP = "aqmas.example.net";
-  const signed: { t: ActionTarget; c: ActionChoice; f?: { target: ActionTarget; choice: ActionChoice } }[] = [];
-  const sign = (t: ActionTarget, c: ActionChoice, f?: { target: ActionTarget; choice: ActionChoice }) => signed.push({ t, c, f });
+  const signed: { t: ActionTarget; c: ActionChoice; f?: { target: ActionTarget; choice: ActionChoice }; n?: string }[] = [];
+  const sign = (t: ActionTarget, c: ActionChoice, f?: { target: ActionTarget; choice: ActionChoice }, n?: string) => signed.push({ t, c, f, n });
   const SEAL = { installation: encode(rnd(32)), epoch: encode(rnd(32)) };
   const key = (cred: string) => ({ credential_id: cred, salt: encode(rnd(32)), public: encode(new Uint8Array([4, ...rnd(64)])) });
   test("the card stages the key and puts it into the plan; a browser-key passkey gets none", async () => {
@@ -271,6 +271,8 @@ describe("Create and admit creates the scope key in the same tap", () => {
     expect(signed.length).toBe(1);
     expect(String(signed[0]!.t.facts.plan)).not.toContain("scope_key");
     expect(signed[0]!.f).toBeUndefined();
+    // The note goes to the sheet too, not only to the card behind it.
+    expect(signed[0]!.n).toContain("Could not prepare the organisation's key (too many organisations being created at once)");
     expect(el3.querySelector(".error")!.textContent).toContain("Could not prepare the organisation's key (too many organisations being created at once): it is created without one, and its key step follows.");
   });
   test("admitting to an organisation without a key, or with an untested one, says so", () => {
@@ -343,7 +345,15 @@ describe("Create and admit creates the scope key in the same tap", () => {
     expect(err).toBeInstanceOf(NoPrfError);
     expect(noPrfHere(err)).toBe(true);
     // The broker's answer for the same case (a decide without the KEK packet).
-    expect(noPrfHere(new ApiError(423, "locked", "this passkey returned no PRF result"))).toBe(true);
+    expect(noPrfHere(new ApiError(423, "prf_missing", "this passkey returned no PRF result"))).toBe(true);
+    // Only the broker's no-PRF answer: a closed bucket (423 locked) is not a reason to go keyless.
+    expect(noPrfHere(new ApiError(423, "locked", "client-a is closed"))).toBe(false);
+    // The sheet's next step: the keyless fallback with its note, and only for no PRF result.
+    const fb = { target: { ...p.target, facts: { plan: "{}" } }, choice: p.choice };
+    expect(afterFailure(fb, err)).toEqual({ next: fb, note: NO_PRF_NOTE });
+    expect(afterFailure(fb, new ApiError(423, "prf_missing", "x"))!.next).toBe(fb);
+    expect(afterFailure(fb, new ApiError(409, "conflict", "review again"))).toBeNull();
+    expect(afterFailure(null, err)).toBeNull();
     expect(noPrfHere(new ApiError(409, "conflict", "review again"))).toBe(false);
     expect(noPrfHere(Error("cancelled"))).toBe(false);
   });

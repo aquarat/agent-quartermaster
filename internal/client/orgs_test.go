@@ -296,6 +296,10 @@ func TestMCPOrgTools(t *testing.T) {
 	if isErr || json.Unmarshal([]byte(text), &out) != nil || out.Status != "approved" || !out.Admitted || out.Org != "beta" || len(out.Ref) != 6 {
 		t.Fatalf("create: %s", text)
 	}
+	// The broker says nothing about beta's key (an older broker, or not listed): no "scope".
+	if strings.Contains(text, `"scope"`) {
+		t.Fatalf("an unknown scope was reported: %s", text)
+	}
 	f.mu.Lock()
 	f.orgs.decision = "denied"
 	f.mu.Unlock()

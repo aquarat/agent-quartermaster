@@ -1629,15 +1629,19 @@ and inside the apply transaction (409 when stale):
   is taken, so a stale tab's decide leaves a newer stage alone; a matching one is used once),
   and in the same transaction as the organisation and the admission writes the scope (`pkS`,
   recovery wrap) and the passkey's wrap of `skS` under the KEK, **untested**; `skS` and the
-  KEK are wiped. No assertion PRF result (a passkey without PRF) is 423, the stage is wiped
-  and nothing is written. A passkey that opens buckets only from a remembered browser (§13)
+  KEK are wiped. No assertion PRF result (a passkey without PRF) is 423 with code
+  `prf_missing` (0.15.0; a closed bucket stays `locked`), and nothing is written. A decide that
+  fails for any reason wipes the stage its tap was for, and once the request is decided (with
+  or without the key, or denied) no stage for it survives in any session. A passkey that opens buckets only from a remembered browser (§13)
   cannot make the KEK in this tap: the page then signs the plan without `scope_key` and the
   organisation's key step follows on the same card (Security → Buckets → Create's own
   ceremony: two taps, then Test). The page does the same, with a note in the confirmation,
   when a passkey marked PRF returns no PRF result in this browser (an older browser, a phone
-  tap, some security keys: the page stops before sending, or the broker answers 423) and when
+  tap, some security keys: the page stops before sending, or the broker answers 423
+  `prf_missing`) and when
   staging fails (e.g. 409 while another organisation is being created): the keyless plan is
-  its own confirmation and its own tap, never a dead end.
+  its own confirmation and its own tap, never a dead end; Start again after a dismissed
+  prompt or an expired confirmation keeps that way out.
 
   **The Test, chained.** Until a passkey has opened the new key once nothing is written into
   the scope (the store's rule since 0.9: the wrap was made with a KEK from the page). Right

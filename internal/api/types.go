@@ -38,11 +38,14 @@ const (
 	// whose encryption (scope) key does not exist yet, or exists but no passkey has opened it.
 	ErrScopeMissing  = "scope_missing"
 	ErrScopeUntested = "scope_untested"
-	ErrConflict      = "conflict"
-	ErrExpired       = "expired"
-	ErrDenied        = "denied"
-	ErrRateLimited   = "rate_limited" // HTTP 429: too many pending requests/enrollments
-	ErrInternal      = "internal"
+	// ErrPRFMissing (HTTP 423, 0.15.0): a "Create and admit" tap that should carry the new
+	// organisation's key came without a PRF result; the page then creates it without one.
+	ErrPRFMissing  = "prf_missing"
+	ErrConflict    = "conflict"
+	ErrExpired     = "expired"
+	ErrDenied      = "denied"
+	ErrRateLimited = "rate_limited" // HTTP 429: too many pending requests/enrollments
+	ErrInternal    = "internal"
 	// ErrConfigReview (HTTP 409): the broker's configuration changed for what was asked for (an
 	// SSH target, Cloudflare) and the owner has not reviewed the change yet. Asking again does
 	// not help until the owner has (docs/ORGANISATIONS.md "Configuration changes").

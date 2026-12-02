@@ -530,5 +530,14 @@ export function explainError(e: unknown): string {
 /** The passkey answered but returned no PRF result: here (the tap refused to go on), or as
  * the broker saw it (423). A keyed "Create and admit" then signs its keyless fallback. */
 export function noPrfHere(e: unknown): boolean {
-  return e instanceof NoPrfError || (e instanceof ApiError && e.status === 423);
+  return e instanceof NoPrfError || (e instanceof ApiError && e.status === 423 && e.code === "prf_missing");
+}
+
+/** What to sign instead of a prepared catalogue action this passkey cannot sign. */
+export type Fallback = { target: ActionTarget; choice: ActionChoice };
+export const NO_PRF_NOTE = "This passkey returned no PRF result here, so it cannot hold the organisation's key in this tap. The organisation is created without one; its key step follows.";
+/** After a confirmation failed: the fallback to prepare next, with the note the sheet shows
+ * above it, or null (show the error). Only "no PRF result" goes on to the fallback. */
+export function afterFailure(fallback: Fallback | null | undefined, e: unknown): { next: Fallback; note: string } | null {
+  return fallback && noPrfHere(e) ? { next: fallback, note: NO_PRF_NOTE } : null;
 }

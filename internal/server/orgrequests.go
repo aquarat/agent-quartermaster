@@ -453,6 +453,16 @@ func (s *Server) orgRequestApply(ctx context.Context, sess string, pk int64, sg 
 		s.seal.scopeMu.Lock()
 		defer s.seal.scopeMu.Unlock()
 	}
+	err := s.orgRequestTx(ctx, sess, pk, sg, scope)
+	if err == nil && s.seal != nil {
+		// Decided (created, admitted or denied): no key staged for it, in any session, has a
+		// use any more (a keyless fallback, another tab).
+		s.seal.orgScopes.dropRequest(sg.ID)
+	}
+	return err
+}
+
+func (s *Server) orgRequestTx(ctx context.Context, sess string, pk int64, sg canon.Signed, scope *orgScopeApply) error {
 	return s.store.Tx(ctx, func(q *store.Q) error {
 		x, p, err := s.orgRequestCheck(ctx, q, sess, pk, sg.Action.Action, sg.ID, sg.Plan)
 		if err != nil {

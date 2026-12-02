@@ -138,6 +138,18 @@ func (p *orgScopeStages) drop(st *orgScopeStage) {
 	}
 }
 
+// dropRequest wipes every session's stage for a request that has been decided.
+func (p *orgScopeStages) dropRequest(request string) {
+	p.Lock()
+	defer p.Unlock()
+	for k, st := range p.m {
+		if st.request == request {
+			st.wipe()
+			delete(p.m, k)
+		}
+	}
+}
+
 func (p *orgScopeStages) expire(now time.Time) {
 	p.Lock()
 	defer p.Unlock()
@@ -302,7 +314,7 @@ func (s *Server) orgScopeKEK(ctx context.Context, sess string, t *tapOpen, canon
 		return 0, nil, err
 	}
 	if in.Open == nil {
-		return 0, nil, &apiErr{http.StatusLocked, "locked", "this passkey returned no PRF result, so it cannot hold the organisation's key: create the organisation without it (the page offers that next), then create its key from a remembered browser (Security → Buckets)"}
+		return 0, nil, &apiErr{http.StatusLocked, api.ErrPRFMissing, "this passkey returned no PRF result, so it cannot hold the organisation's key: create the organisation without it (the page offers that next), then create its key from a remembered browser (Security → Buckets)"}
 	}
 	keks, err := s.enrolKEKs(t, sess, canonical, in.Open)
 	if err != nil {
@@ -383,15 +395,12 @@ func (s *Server) decideOrgScope(w http.ResponseWriter, r *http.Request, sess, id
 			return t != nil && len(t.scopes) == 1 && t.scopes[0] == st.org && t.salts[0] == st.salt && bytes.Equal(t.cred, st.cred)
 		}
 		row, kek, err := s.orgScopeKEK(ctx, sess, t, c.Canonical, in)
-		var ae *apiErr
-		if errors.As(err, &ae) && ae.status == http.StatusLocked {
-			// The passkey returned no PRF result: this stage can never be used (the page
-			// creates the organisation without a key instead).
+		if err != nil {
+			// Used once, whatever the outcome: a failed decide (no PRF result, an assertion
+			// that does not verify, a stale tap) wipes the stage its tap was for, and only that.
 			if st := s.seal.orgScopes.takeIf(sess, id, mine); st != nil {
 				st.wipe()
 			}
-		}
-		if err != nil {
 			return err
 		}
 		defer kek.Destroy()

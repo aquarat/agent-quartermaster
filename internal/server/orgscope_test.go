@@ -77,11 +77,19 @@ func (o *orgScope) challenge(p api.OrgRequestCreatePlan) (tapResp, int) {
 // decide signs r with the owner's software passkey (PRF and KEK packet included).
 func (o *orgScope) decide(r tapResp, withPacket bool) (int, string) {
 	o.v.t.Helper()
+	return o.decideWith(r, func(d *api.DecideRequest) {
+		if !withPacket {
+			d.Open = nil
+		}
+	})
+}
+
+func (o *orgScope) decideWith(r tapResp, change func(*api.DecideRequest)) (int, string) {
+	o.v.t.Helper()
 	as, pkt := o.v.fix.tapWith(o.v.t, o.v.s, o.v.auth, r)
-	if !withPacket {
-		pkt = nil
-	}
-	raw, _ := json.Marshal(api.DecideRequest{ChallengeID: r.ChallengeID, Assertion: as, Open: pkt})
+	d := api.DecideRequest{ChallengeID: r.ChallengeID, Assertion: as, Open: pkt}
+	change(&d)
+	raw, _ := json.Marshal(d)
 	req, _ := http.NewRequest("POST", o.v.env.web.URL+o.path+"/decide", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Aqmas", "1")
@@ -355,4 +363,49 @@ func TestOrgScopeStageSignedInPasskey(t *testing.T) {
 		t.Fatalf("another owner passkey: %d", st)
 	}
 	mustStatus(t, "signed-in passkey", o.stage(), 200)
+}
+
+// Used once, whatever the outcome: a decide that fails for any reason (here a KEK packet that
+// does not open) wipes the stage its tap was for.
+func TestOrgScopeFailedDecideWipesStage(t *testing.T) {
+	v := newVault(t)
+	o := newOrgScope(t, v, "acme")
+	mustStatus(t, "stage", o.stage(), 200)
+	r, st := o.challenge(o.keyed())
+	mustStatus(t, "challenge", st, 200)
+	code, body := o.decideWith(r, func(d *api.DecideRequest) {
+		c := []byte(d.Open.Ciphertext)
+		c[5] ^= 1
+		d.Open.Ciphertext = string(c)
+	})
+	if code == 200 || code == 423 {
+		t.Fatalf("a bad packet: %d %s", code, body)
+	}
+	if o.peek() != nil {
+		t.Fatal("a failed decide left its stage")
+	}
+	if _, err := v.s.store.Q().Scope(t.Context(), o.orgID); !isStoreNotFound(err) {
+		t.Fatal("a failed decide created the scope")
+	}
+}
+
+// Once the request is decided without the key (the keyless fallback) or denied, no stage for
+// it survives, in any session.
+func TestOrgScopeDecidedRequestDropsStages(t *testing.T) {
+	v := newVault(t)
+	o := newOrgScope(t, v, "acme")
+	mustStatus(t, "stage", o.stage(), 200)
+	// Another session's stage for the same request.
+	k, pub, err := seal.NewKeyPair()
+	requireNoError(t, err)
+	other := &orgScopeStage{session: "another", request: o.req.ID, org: o.orgID, key: k, public: pub, expires: time.Now().Add(time.Minute)}
+	requireNoError(t, v.s.seal.orgScopes.put(other))
+	r, st := o.challenge(o.plan) // the keyless fallback
+	mustStatus(t, "challenge", st, 200)
+	if code, body := o.decide(r, false); code != 200 {
+		t.Fatalf("keyless decide: %d %s", code, body)
+	}
+	if o.peek() != nil || v.s.seal.orgScopes.peek("another", o.req.ID) != nil || other.key != nil {
+		t.Fatal("a stage outlived the decision")
+	}
 }

@@ -63,7 +63,7 @@ export type OrgRequest = {
 
 /** Opens the confirmation. `fallback` is what to sign instead when this passkey cannot do
  * the first (a keyed "Create and admit" whose passkey returns no PRF result here). */
-export type Sign = (t: ActionTarget, c: ActionChoice, fallback?: { target: ActionTarget; choice: ActionChoice }) => void;
+export type Sign = (t: ActionTarget, c: ActionChoice, fallback?: { target: ActionTarget; choice: ActionChoice }, note?: string) => void;
 
 /** What the card offers, from the catalogue as it is now. */
 export type Situation =
@@ -293,8 +293,10 @@ export function orgRequestCard(r: OrgRequest, cat: Catalogue, sign: Sign, templa
         },
         (e: unknown) => {
           go.disabled = false;
-          error.textContent = `Could not prepare the organisation's key (${(e as Error).message}): it is created without one, and its key step follows.`;
-          sign(keyless.target, keyless.choice);
+          const note = `Could not prepare the organisation's key (${(e as Error).message}): it is created without one, and its key step follows.`;
+          // Said on the card and on the sheet that opens over it.
+          error.textContent = note;
+          sign(keyless.target, keyless.choice, undefined, note);
         },
       );
     });
