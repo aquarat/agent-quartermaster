@@ -401,7 +401,12 @@ func (s *Server) groupReview(ctx context.Context, q *store.Q, sess string, pk in
 }
 
 func (s *Server) groupText(in groupChoice, meta string) (string, error) {
-	m := s.reviewFields("env-group", in.Action, in.ID)
+	return groupCanonical(s.reviewFields("env-group", in.Action, in.ID), in, meta)
+}
+
+// groupCanonical completes a v3 review object for a group decision (the vectors call it with
+// fixed ceremony fields).
+func groupCanonical(m map[string]any, in groupChoice, meta string) (string, error) {
 	sets := in.Sets
 	if sets == nil {
 		sets = []string{}

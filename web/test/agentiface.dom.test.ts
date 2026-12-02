@@ -300,14 +300,18 @@ describe("agent interface, secrets and don't-ask-again in a DOM", () => {
     fire(again, "change");
     expect(card.querySelector(".env-standing-words")!.textContent).toContain(`For the next 6 hours, build-1 gets ${PATH} whenever it asks with aqmas get, without asking you.`);
     const taps = auth.gets.length;
-    click(card, "Review approve");
-    await until(() => !!panel.querySelector("[role=status] pre"));
-    const detail = panel.querySelector("[role=status] pre")!.textContent!;
+    // The same top line and unverified box as every card.
+    expect(card.querySelector(".card-top .kind")!.textContent).toBe("Env release");
+    expect(card.querySelector(".card-top .risk")!.textContent).toBe("The value leaves aqmas");
+    expect(card.querySelector(".agent .reason")!.textContent).toBe("list devices for the inventory report");
+    click(card, "Approve…");
+    await until(() => !!card.querySelector("[role=status] pre"));
+    const detail = card.querySelector("[role=status] pre")!.textContent!;
     expect(detail).toContain("has left aqmas");
     expect(detail).toContain("DON'T ASK AGAIN: For the next 6 hours");
     expect(detail).toContain("Requester explanation (unverified): list devices for the inventory report");
     expect(auth.gets.length).toBe(taps);
-    click(panel, "Confirm approve with passkey");
+    click(card, "Approve with passkey");
     await until(() => m.store.vault.standing.length === 1 && refreshed === 1);
     expect(m.store.vault.standing[0]).toMatchObject({ id, mode: "get", max_ttl_seconds: 600, host: "build-1" });
     panel.remove();
@@ -316,10 +320,10 @@ describe("agent interface, secrets and don't-ask-again in a DOM", () => {
     const rule = panel.querySelector<HTMLElement>(`[data-rule="${id}"]`)!;
     expect(rule.textContent).toContain(`${PATH} · build-1 · don't ask again`);
     expect(rule.textContent).toContain("used 0 times so far");
-    click(rule, "Review revoke");
-    await until(() => !!panel.querySelector("[role=status] pre"));
-    expect(panel.querySelector("[role=status] pre")!.textContent).toContain("its next request asks you again");
-    click(panel, "Confirm revoke with passkey");
+    click(rule, "Revoke…");
+    await until(() => !!rule.querySelector("[role=status] pre"));
+    expect(rule.querySelector("[role=status] pre")!.textContent).toContain("its next request asks you again");
+    click(rule, "Revoke with passkey");
     await until(() => m.store.vault.standing.length === 0 && refreshed === 2);
     panel.remove();
 

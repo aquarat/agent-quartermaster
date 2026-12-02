@@ -8,7 +8,7 @@
 import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
-import { sentNames, type EnvProposal } from "../src/envsets";
+import { groupMetadata, sentNames, type EnvGroup, type EnvProposal } from "../src/envsets";
 import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
@@ -171,6 +171,27 @@ export class MockVault {
       path, title: `${s.org_title} / ${s.service_title} / ${s.set_title}`, org: s.org_id, service: s.service_id, set: s.set_id, revision: s.revision, service_revision: 1, policy_revision: this.policies.get(s.org_id)?.revision ?? 1, admission_generation: 1,
       enrollment: hst.enrollment, host, class: hst.class, names: [...s.names], default_seconds: 3600, soft_cap_seconds: 86400, offers_indefinite: true,
       id, grant_id: "", mode, address: hst.address, reason, ttl_seconds: 600, deadline: Date.now() + 540_000, not_after: 0, status: "pending", consumed: false,
+    });
+    return id;
+  }
+  /** Multi-set requests (docs/API.md "Multi-set env releases"): every status. */
+  groups: EnvGroup[] = [];
+  /** A host asks for several sets with one request (as `aqmas run --set ... --set ...`
+   * would): the members are the exact paths given, in path order. */
+  addGroup(paths: string[], mode = "process", host = "build-1", reason = "start the stack"): string {
+    const hst = this.hosts.find((x) => x.name === host)!;
+    const members = [...paths].sort().map((path) => {
+      const id = this.addRelease(path, mode, host);
+      const r = this.releases.pop()!; // only its binding is kept (the first 16 keys)
+      void id;
+      const { id: _i, grant_id: _g, mode: _m, address: _a, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, ...binding } = r;
+      return binding as unknown as EnvGroup["members"][number];
+    });
+    const id = "01MOCKENVGRP" + String(this.groups.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    // Key order is the broker's (envset.Group): it is what the page signs over.
+    this.groups.push({
+      id, ref: id.slice(-6).toUpperCase(), org: paths[0]?.split("/")[0] ?? "client-a", host, enrollment: hst.enrollment, address: hst.address, selectors: { paths: [...paths], globs: [], regex: "" }, mode, reason, ttl_seconds: 600,
+      members, over_limit: false, clash: [], listed: false, status: "pending", created_at: Date.now(), deadline: Date.now() + 540_000, releases: [],
     });
     return id;
   }
@@ -460,6 +481,40 @@ export class MockVault {
     } else if (ttl !== 0) fail(400, "bad_request", "unexpected duration");
     return JSON.stringify({ ...r, reason: "" });
   }
+  /** One tap for a multi-set request: approve the ticked members (each becomes a release, as
+   * aqmasd does) or deny the whole request. */
+  private async envGroup(req: Request, verb: string, body: Record<string, unknown>, session: string | undefined): Promise<unknown> {
+    const fail = this.deps.fail;
+    if (verb === "challenge") {
+      const g = this.groups.find((x) => x.id === body.id && x.status === "pending");
+      if (!g) return fail(409, "conflict", "decision no longer available");
+      const sets = (body.sets as string[]) ?? [];
+      if (body.action === "approve" && (!sets.length || sets.some((s) => !g.members.some((b) => b.set === s)))) return fail(400, "bad_request", "sets must be members, each once, in the card's order");
+      const standing = Number(body.standing_seconds ?? 0);
+      const canonical: Record<string, unknown> = { v: 3, object: "env-group", action: body.action, id: g.id, installation: this.installation, epoch: this.epoch, issued_at: nowISO(), nonce: b64url(randomBytes(32)), metadata: groupMetadata(g), sets, ttl_seconds: Number(body.ttl_seconds ?? 0) };
+      if (standing > 0) canonical.standing_seconds = standing;
+      const text = canonicalJSON(canonical);
+      const ch = this.deps.issue(text, { ...canonical, text }, session);
+      return { canonical: text, challenge_id: ch.id, public_key: this.deps.requestOptions(req, ch.challenge) };
+    }
+    const c = this.buckets?.enabled ? (await this.buckets.finish(body, session)).canonical : this.deps.redeem(body.challenge_id, body.assertion, session);
+    if (c.object !== "env-group") fail(409, "conflict", "wrong ceremony");
+    const g = this.groups.find((x) => x.id === c.id && x.status === "pending");
+    if (!g || groupMetadata(g) !== c.metadata) return fail(409, "conflict", "the request changed; review again");
+    if (c.action === "approve") {
+      for (const b of g.members.filter((x) => (c.sets as string[]).includes(x.set))) {
+        const rid = "01MOCKENVREQ" + String(this.releases.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+        const r = { ...b, id: rid, grant_id: "01MOCKGRANT" + rid.slice(-6), mode: g.mode, address: g.address, reason: g.reason, ttl_seconds: c.ttl_seconds, deadline: g.deadline, not_after: Date.now() + Number(c.ttl_seconds) * 1000, status: "approved", consumed: false };
+        this.releases.push(r as unknown as Record<string, unknown>);
+        g.releases.push(r as unknown as EnvGroup["releases"][number]);
+        this.deps.audit("env_approve", "env:" + rid, `group=${g.id}`);
+      }
+      g.status = "approved";
+    } else g.status = "denied";
+    this.deps.audit("env_group_" + String(c.action), "env-group:" + g.id, "");
+    return { ok: true };
+  }
+
   private async env(req: Request, verb: string, body: Record<string, unknown>, session: string | undefined): Promise<unknown> {
     const fail = this.deps.fail;
     if (verb === "challenge") {
@@ -960,8 +1015,10 @@ export class MockVault {
     if (p === "/api/ui/seal/env/state" && !post) {
       const live = this.releases.filter((r) => r.status === "pending" || r.status === "approved");
       this.standing = this.standing.filter((x) => (x.expires_at as number) > Date.now());
-      return { drafts: [], releases: live, proposals: this.pendingProposals(), standing: this.standing, standing_caps: Object.fromEntries(live.map((r) => [r.set, this.cap(r.set as string)])) };
+      const groups = this.groups.filter((g) => g.status === "pending");
+      return { drafts: [], releases: live, proposals: this.pendingProposals(), standing: this.standing, standing_caps: Object.fromEntries([...live.map((r) => [r.set, this.cap(r.set as string)]), ...groups.flatMap((g) => g.members.map((b) => [b.set, this.cap(b.set)]))]), groups };
     }
+    if ((p === "/api/ui/seal/env/group/challenge" || p === "/api/ui/seal/env/group/finish") && post) return this.envGroup(req, p.endsWith("challenge") ? "challenge" : "finish", body, session);
     if ((p === "/api/ui/seal/env/challenge" || p === "/api/ui/seal/env/finish") && post) return this.env(req, p.slice("/api/ui/seal/env/".length), body, session);
     if (p === "/api/ui/catalogue" && !post) return this.catalogue();
     const cm = p.match(/^\/api\/ui\/catalogue\/([a-z_]+)\/([^/]+)\/(challenge|decide)$/);

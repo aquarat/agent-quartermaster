@@ -31,6 +31,11 @@ function checkCanonical(b: Review, expected: Record<string, unknown>) {
   )
     throw Error("Canonical differs from the reviewed action");
 }
+/** A signed item that is not itself tapped (an env release in a Batch): exactly the expected
+ * review object, with its own nonce and time. */
+export function checkReviewText(text: string, expected: Record<string, unknown>) {
+  checkCanonical({ canonical: text, challenge_id: "", public_key: null }, expected);
+}
 /** A v3 review whose tap may open buckets: checks the canonical against what the card shows,
  * then the options and (if present) the open descriptor bound into the challenge. Pass
  * `installation`/`epoch` so a descriptor from another broker start is refused. */

@@ -65,7 +65,7 @@ export interface Api {
   /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are;
    * `recheck` asks again about an item's sealed tokens (no tap, read-only). */
   githubPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
-  envPost?<T>(path:'ticket'|'challenge'|'finish',body:unknown):Promise<T>;
+  envPost?<T>(path:'ticket'|'challenge'|'finish'|'group/challenge'|'group/finish',body:unknown):Promise<T>;
   sealStatus?(): Promise<import("./sealPanel").SealView>;
   /** POST /api/ui/seal/{path}: control, passkeys, recovery, stage, batch, windows, drill (docs/BUCKETS.md). */
   sealPost?<T>(path: SealPath, body: unknown): Promise<T>;

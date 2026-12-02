@@ -64,10 +64,11 @@ import { admissionButton, admissionProposal, admitOffer, policyForm, type Catalo
 import { bucketsPanel, sealBanner, serving, type SealView } from './sealPanel';
 import { capabilityForm, createScope, howItOpens, testAfterRekey, testScope, type BrowserContext } from './capabilities';
 import { BrowserKeys } from './browserKey';
+import { approvalCard, reasonBox } from "./card";
 import { browserPath, type BrowserOpener } from './buckets';
 import { recoveryPanel } from './recoveryPanel';
 import { opensList } from './approvals';
-import {TabWindow,multiPanel,windowAdmin} from './approvals';
+import {TabWindow,envOrdinary,multiPanel,windowAdmin} from './approvals';
 import {envPanel,type EnvState} from './envsets';
 import { signCards } from './vaultPage';
 import { githubCards } from './githubPage';
@@ -807,7 +808,7 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + this.orgRequests.length;
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + this.orgRequests.length;
   }
 
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
@@ -859,7 +860,7 @@ export class App {
     const page = this.page, seal = this.seal, live = serving(seal);
     this.renderRootBanner();
     if(!this.sealOnTop()){this.root.querySelector('#sec-seal')?.remove();this.rendered.delete('seal');}
-    else{if(!this.root.querySelector('#sec-seal'))this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));const batch=serving(seal)&&page==='approvals'&&(s.pending??[]).length>0;this.section('seal',[seal!.mode,page,batch?s.pending:null,batch?seal!.epoch:null,this.tab.id()],()=>[sealBanner(seal!),batch&&multiPanel(this.api,this.auth,seal!,this.tab,(s.pending??[]).filter(p=>p.kind!=='bastion'&&p.kind!=='setup'),()=>this.changed())],!sealBanner(seal!)&&!batch);}
+    else{if(!this.root.querySelector('#sec-seal'))this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));const envBatch=(this.envState?.releases??[]).filter(envOrdinary);const batch=serving(seal)&&page==='approvals'&&((s.pending??[]).length>0||envBatch.length>0);this.section('seal',[seal!.mode,page,batch?s.pending:null,batch?envBatch:null,batch?seal!.epoch:null,this.tab.id()],()=>[sealBanner(seal!),batch&&multiPanel(this.api,this.auth,seal!,this.tab,(s.pending??[]).filter(p=>p.kind!=='bastion'&&p.kind!=='setup'),()=>this.changed(),envBatch)],!sealBanner(seal!)&&!batch);}
     const waiting = this.waiting();
     const ready = readiness(seal);
     this.tray?.update(seal, waiting, this.readinessNote());
@@ -1026,7 +1027,7 @@ export class App {
       // Env releases hosts asked for, values hosts ask to store (proposals) and edits staged
       // from the CLI: approve, deny, revoke, commit, discard. Proposals are only ever here, never
       // in `pending`, so no approval window or batch can select one.
-      const e = this.envState, n = (e?.releases.length ?? 0) + (e?.drafts.length ?? 0) + (e?.standing?.length ?? 0) + (e?.proposals?.length ?? 0);
+      const e = this.envState, n = (e?.releases.length ?? 0) + (e?.drafts.length ?? 0) + (e?.standing?.length ?? 0) + (e?.proposals?.length ?? 0) + (e?.groups?.length ?? 0);
       this.section("env", [e, this.seal?.mode], () => (e && this.seal ? [envPanel(this.api, this.auth, this.seal, e, null, () => this.changed())] : []), n === 0, touching || !!this.root.querySelector("#sec-env [role=status] button"), n);
     }
     {
@@ -1393,40 +1394,34 @@ export class App {
     const ssh = p.ssh;
     const high = p.risk === "high";
     const odd = !isPlainName(p.requesting_host) || (ssh && (!isPlainName(ssh.login_user) || !isPlainName(ssh.target_host)));
-    return h(
-      "article",
-      { class: `card request${high ? " high" : ""}`, "data-id": p.id, "aria-label": `${kindLabel(p.kind)} request from ${vt(p.requesting_host)}` },
-      scopeHeading(p.scoped_facts),
-      h(
-        "div",
-        { class: "card-top" },
-        h("span", { class: "kind" }, vt(kindLabel(p.kind))),
-        high ? h("span", { class: "risk" }, "High risk") : null,
-        h("span", { class: "expires" }, "Expires in ", until(p.expires_at)),
-      ),
-      ssh ? targetLine(ssh.login_user, ssh.target_host) : h("h3", { class: "target" }, vt(p.kind)),
-      ssh ? h('p',null,'Certificate principal: ',h('bdi',null,vt(ssh.principal))) : null,
-      ssh ? h('p',null,'Address: ',h('bdi',null,vt(ssh.target_address)),` · port ${ssh.target_port}`,ssh.requested_target && ssh.requested_target!==ssh.target_host ? [' · requested as ',h('bdi',null,vt(ssh.requested_target))] : null) : null,
-      odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
-      sshUnbound({ kind: p.kind, cert_profile: p.scoped_facts?.cert_profile }) ? h("p", { class: "warn unbound" }, SSH_UNBOUND_WARNING) : null,
-      h(
-        "dl",
-        { class: "facts" },
-        fact("From", h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
+    return approvalCard({
+      kind: kindLabel(p.kind),
+      high: high ? "High risk" : undefined,
+      host: p.requesting_host,
+      address: p.requesting_address,
+      ref: refCode(p.id),
+      expires: until(p.expires_at),
+      attrs: { "data-id": p.id, "aria-label": `${kindLabel(p.kind)} request from ${vt(p.requesting_host)}` },
+      above: [scopeHeading(p.scoped_facts)],
+      what: ssh ? targetLine(ssh.login_user, ssh.target_host) : vt(p.kind),
+      warnings: [
+        ssh ? h('p',null,'Certificate principal: ',h('bdi',null,vt(ssh.principal))) : null,
+        ssh ? h('p',null,'Address: ',h('bdi',null,vt(ssh.target_address)),` · port ${ssh.target_port}`,ssh.requested_target && ssh.requested_target!==ssh.target_host ? [' · requested as ',h('bdi',null,vt(ssh.requested_target))] : null) : null,
+        odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+        sshUnbound({ kind: p.kind, cert_profile: p.scoped_facts?.cert_profile }) ? h("p", { class: "warn unbound" }, SSH_UNBOUND_WARNING) : null,
+      ],
+      facts: [
         fact("Asks for", duration(p.ttl_requested), p.ttl_max > 0 ? h("span", { class: "muted" }, ` (up to ${duration(p.ttl_max)} allowed)`) : null),
         ssh ? fact("Key", h("span", { class: "mono" }, vt(ssh.key_fingerprint))) : null,
         p.similar_recent > 0 ? fact("Similar", p.similar_recent === 1 ? "1 similar request recently" : `${p.similar_recent} similar requests recently`) : null,
         fact("Asked", since(p.created_at)),
-        fact("Ref", h("span", { class: "mono" }, vt(refCode(p.id)))),
-      ),
-      agentSays(p),
-      h(
-        "div",
-        { class: "actions" },
+      ],
+      reason: agentSays(p),
+      actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Deny…"),
         h("button", { class: "btn approve", type: "button", on: { click: () => this.sheet.openApprove(p) } }, "Approve…"),
-      ),
-    );
+      ],
+    });
   }
 
   /** A Cloudflare request: scope in this page's own words, each parameter, mode, TTL, risk. */
@@ -1437,72 +1432,71 @@ export class App {
     const admin = cf?.scope === "cf.admin";
     const token = cf?.mode === "token";
     const odd = !isPlainName(p.requesting_host) || v.unusual.length > 0;
-    return h(
-      "article",
-      {
-        class: `card request cloudflare${risk === "high" || risk === "admin" ? " high" : ""}${admin ? " cf-admin" : ""}`,
-        "data-id": p.id,
-        "aria-label": `${admin ? "Break-glass " : ""}Cloudflare request from ${vt(p.requesting_host)}`,
-      },
-      scopeHeading(p.scoped_facts),
-      h(
-        "div",
-        { class: "card-top" },
-        h("span", { class: "kind" }, "Cloudflare"),
-        riskBadge(risk),
-        h("span", { class: "expires" }, "Expires in ", until(p.expires_at)),
-      ),
-      admin ? h("p", { class: "breakglass", role: "note" }, "BREAK-GLASS: full Cloudflare access for 1 hour, everything except the deny-list. Approve only if you asked for it yourself.") : null,
-      v.heading,
-      v.problem ? h("p", { class: "warn" }, vt(v.problem)) : null,
-      odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
-      h(
-        "dl",
-        { class: "facts" },
+    const el = approvalCard({
+      kind: "Cloudflare",
+      badges: [riskBadge(risk)],
+      host: p.requesting_host,
+      address: p.requesting_address,
+      ref: refCode(p.id),
+      expires: until(p.expires_at),
+      className: `cloudflare${admin ? " cf-admin" : ""}`,
+      attrs: { "data-id": p.id, "aria-label": `${admin ? "Break-glass " : ""}Cloudflare request from ${vt(p.requesting_host)}` },
+      above: [scopeHeading(p.scoped_facts)],
+      what: v.heading,
+      warnings: [
+        admin ? h("p", { class: "breakglass", role: "note" }, "BREAK-GLASS: full Cloudflare access for 1 hour, everything except the deny-list. Approve only if you asked for it yourself.") : null,
+        v.problem ? h("p", { class: "warn" }, vt(v.problem)) : null,
+        odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
+      ],
+      facts: [
         fact("Scope", h("span", { class: "mono" }, vt(cf?.scope ?? "?"))),
         v.pairs.map(([label, val]) => fact(label, h("bdi", { class: "param" }, vt(val)))),
         fact("Mode", token ? ["Real API token, usable only from ", h("span", { class: "mono" }, vt(cf?.ip_condition || "?"))] : "Through the aqmas proxy (no secret leaves aqmas)"),
-        fact("From", h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
         fact("Asks for", duration(p.ttl_requested), p.ttl_max > 0 ? h("span", { class: "muted" }, ` (up to ${duration(p.ttl_max)} allowed)`) : null),
         p.similar_recent > 0 ? fact("Similar", p.similar_recent === 1 ? "1 similar request recently" : `${p.similar_recent} similar requests recently`) : null,
         fact("Asked", since(p.created_at)),
-        fact("Ref", h("span", { class: "mono" }, vt(refCode(p.id)))),
-      ),
-      token ? tokenBox(cf!, v.scope) : null,
-      scopeDetails(v.scope, cf),
-      agentSays(p),
-      h(
-        "div",
-        { class: "actions" },
+      ],
+      more: [token ? tokenBox(cf!, v.scope) : null, scopeDetails(v.scope, cf)],
+      reason: agentSays(p),
+      actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Deny…"),
         h(
           "button",
           { class: "btn approve", type: "button", disabled: !!v.problem, title: v.problem ? "This page can't describe this scope, so it won't sign an approval" : undefined, on: { click: () => this.sheet.openApprove(p) } },
           admin ? "Approve break-glass…" : "Approve…",
         ),
-      ),
-    );
+      ],
+    });
+    // Red for high and admin risk, as the risk badge says.
+    if (risk === "high" || risk === "admin") el.classList.add("high");
+    return el;
   }
 
   private enrollCard(p: PendingItem): HTMLElement {
     const e = p.enrollment;
-    return h(
-      "article",
-      { class: "card enroll", "data-id": p.id, "aria-label": `${vt(p.requesting_host)} asks to join` },
-      h("div", { class: "card-top" }, h("span", { class: "kind" }, "New host"), e?.replaces_existing ? h("span", { class: "risk" }, "Replaces an existing host") : null, h("span", { class: "expires" }, "Expires in ", until(p.expires_at))),
-      h("h3", { class: "target" }, h("bdi", { class: "host" }, vt(p.requesting_host))),
-      !isPlainName(p.requesting_host) ? h("p", { class: "warn" }, "This host name contains unusual characters. Check it letter by letter.") : null,
-      e?.replaces_existing ? h("p", { class: "warn" }, "A host with this name is already enrolled. Approving revokes its certificate.") : null,
-      enrollFacts(p),
-      agentSays(p),
-      this.organised() ? h("p", { class: "muted admit-hint" }, "Joining alone lets it ask for nothing: “Let it join…” also offers to admit it to an organisation, as a second confirmation straight after.") : null,
-      h(
-        "div",
-        { class: "actions" },
+    const el = approvalCard({
+      kind: "New host",
+      high: e?.replaces_existing ? "Replaces an existing host" : undefined,
+      host: p.requesting_host,
+      address: p.requesting_address,
+      ref: refCode(p.id),
+      expires: until(p.expires_at),
+      className: "enroll",
+      attrs: { "data-id": p.id, "aria-label": `${vt(p.requesting_host)} asks to join` },
+      what: h("bdi", { class: "host" }, vt(p.requesting_host)),
+      warnings: [
+        !isPlainName(p.requesting_host) ? h("p", { class: "warn" }, "This host name contains unusual characters. Check it letter by letter.") : null,
+        e?.replaces_existing ? h("p", { class: "warn" }, "A host with this name is already enrolled. Approving revokes its certificate.") : null,
+      ],
+      more: [enrollFacts(p, false)],
+      reason: agentSays(p),
+      controls: [this.organised() ? h("p", { class: "muted admit-hint" }, "Joining alone lets it ask for nothing: “Let it join…” also offers to admit it to an organisation, as a second confirmation straight after.") : null],
+      actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Refuse…"),
         h("button", { class: "btn approve", type: "button", on: { click: () => this.sheet.openApprove(p) } }, "Let it join…"),
-      ),
-    );
+      ],
+    });
+    return el;
   }
 
   private standingRow(a: StandingApproval): HTMLElement {
@@ -1695,7 +1689,7 @@ function scopeDetails(scope: CFScopeDesc | undefined, cf: PendingCloudflare | un
   );
 }
 
-function enrollFacts(p: PendingItem): HTMLElement {
+function enrollFacts(p: PendingItem, withRef = true): HTMLElement {
   const e = p.enrollment;
   return h(
     "dl",
@@ -1707,7 +1701,7 @@ function enrollFacts(p: PendingItem): HTMLElement {
     e?.csr_fingerprint ? fact("Client key", h("span", { class: "mono" }, vt(e.csr_fingerprint))) : null,
     e?.ssh_host_key_fingerprints?.length ? fact("SSH host keys (self-reported)", e.ssh_host_key_fingerprints.map((f) => h("span", { class: "mono block" }, vt(f)))) : null,
     fact("Asked", since(p.created_at)),
-    fact("Ref", h("span", { class: "mono" }, vt(refCode(p.id)))),
+    withRef ? fact("Ref", h("span", { class: "mono" }, vt(refCode(p.id)))) : null,
   );
 }
 
@@ -1751,13 +1745,7 @@ function agentSays(p: PendingItem): HTMLElement {
   add("Directory", r.cwd);
   add("Session", r.session_id);
   add("PID", r.pid);
-  return h(
-    "div",
-    { class: "agent", role: "group", "aria-label": "Agent says (unverified, written by the requester)" },
-    h("p", { class: "agent-label" }, "Agent says", h("span", { class: "muted" }, ", unverified")),
-    p.reason ? h("p", { class: "reason", dir: "auto" }, vt(p.reason)) : h("p", { class: "reason muted" }, "(no reason given)"),
-    meta.length ? h("dl", { class: "agent-meta" }, meta) : null,
-  );
+  return reasonBox(p.reason, meta);
 }
 
 function isNegative(action: string): boolean {

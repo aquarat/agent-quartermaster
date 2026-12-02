@@ -1,7 +1,8 @@
 import { type Api } from "./api";
 import { type SealView } from "./sealPanel";
 import { type Authenticator, encodeAssertion } from "./webauthn";
-import { binary32, checkReview, checkTap, type Review } from "./review";
+import { binary32, checkReview, checkReviewText, checkTap, type Review } from "./review";
+import { modeWords, releaseMetadata, releaseReadable, type Release } from "./envsets";
 import { encode, decode } from "./b64url";
 import { type PendingItem, type PasskeyInfo } from "./types";
 import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
@@ -158,23 +159,45 @@ const facts = (text: string, s: Selection) => {
     text,
   ].join("\n");
 };
+/** An env release in a Batch (0.15.0): ordinary risk only — a finite duration within what
+ * was asked and the set's soft cap, no "don't ask again", never aqmas get. */
+export type EnvSelection = {
+  release: Release;
+  action: "approve" | "deny";
+  ttl_seconds: number;
+};
+export function envOrdinary(r: Release): boolean {
+  return releaseReadable(r) && r.status === "pending" && r.mode !== "get" && r.ttl_seconds > 0;
+}
+const envChoice = (s: EnvSelection) => ({ id: s.release.id, action: s.action, ttl_seconds: s.action === "approve" ? s.ttl_seconds : 0 });
+/** The item must be exactly the v3 text the release's own card would sign. */
+export function checkEnvItem(text: string, s: EnvSelection, v: SealView) {
+  const r = s.release, ttl = envChoice(s).ttl_seconds;
+  if (!envOrdinary(r) || (s.action === "approve" && (ttl < 1 || ttl > r.ttl_seconds || (r.soft_cap_seconds > 0 && ttl > r.soft_cap_seconds))))
+    throw Error("This env release needs its own tap");
+  checkReviewText(text, { v: 3, object: "env", action: s.action, id: r.id, installation: v.installation, epoch: v.epoch, metadata: releaseMetadata(r), ttl_seconds: ttl });
+  return [`Ref ${r.id.slice(-6)} · ${s.action === "approve" ? `approve for ${ttl} seconds` : "deny"} · ${r.path} revision ${r.revision}`, modeWords(r.mode, r.host, r.names), `Requester explanation (unverified): ${r.reason}`, text].join("\n");
+}
 export async function batchReview(
   api: Api,
   v: SealView,
   selected: Selection[],
   rp: string,
+  envSelected: EnvSelection[] = [],
 ) {
-  const list = structuredClone(selected).sort((a, b) =>
-    a.item.id < b.item.id ? -1 : 1,
-  );
+  type Any = { id: string; s?: Selection; e?: EnvSelection };
+  const list: Any[] = [...structuredClone(selected).map((s) => ({ id: s.item.id, s })), ...structuredClone(envSelected).map((e) => ({ id: e.release.id, e }))].sort((a, b) => (a.id < b.id ? -1 : 1));
   if (
     list.length < 1 ||
     list.length > 10 ||
-    new Set(list.map((x) => x.item.id)).size !== list.length
+    new Set(list.map((x) => x.id)).size !== list.length
   )
     throw Error("Select one to ten distinct requests");
+  // Env releases of one host only, as the broker requires.
+  if (new Set(envSelected.map((e) => e.release.enrollment)).size > 1) throw Error("Env releases of one host per batch");
   const b = await api.sealPost!<Review>("batch/challenge", {
-    items: list.map(choice),
+    items: list.flatMap((x) => (x.s ? [choice(x.s)] : [])),
+    ...(envSelected.length ? { env: list.flatMap((x) => (x.e ? [envChoice(x.e)] : [])) } : {}),
   });
   if (new TextEncoder().encode(b.canonical).length > 32768)
     throw Error("Oversize batch");
@@ -188,7 +211,12 @@ export async function batchReview(
   )
     throw Error("Malformed batch selection");
   const details = texts.map((t, i) => {
-    const s = list[i]!;
+    const x = list[i]!;
+    if (x.e) {
+      if (x.e.release.org !== c.org_id) throw Error("Mixed organisations");
+      return checkEnvItem(t, x.e, v);
+    }
+    const s = x.s!;
     const a = checkOrdinary(t, s);
     if (a.org_id !== c.org_id || a.org_title !== c.org_title)
       throw Error("Mixed organisations");
@@ -388,21 +416,25 @@ export function multiPanel(
   tab: TabWindow,
   items: PendingItem[],
   refresh: () => void,
+  releases: Release[] = [],
 ) {
   const box = h("article", { class: "card" }),
     review = h("div", { role: "status" }),
-    list: (() => Selection | undefined)[] = [];
+    list: (() => Selection | undefined)[] = [],
+    envList: (() => EnvSelection | undefined)[] = [];
+  const count = () => list.filter((f) => f()).length + envList.filter((f) => f()).length;
   const go = button(
     "Approve selected (0)",
     async () => {
       const selected = list.flatMap((f) => f() ?? []);
-      const p = await batchReview(api, v, selected, location.hostname);
+      const env = envList.flatMap((f) => f() ?? []);
+      const p = await batchReview(api, v, selected, location.hostname, env);
       replace(
         review,
         opensList(p.opens),
         h("pre", null, visibleText(p.text)),
         button(
-          `Decide ${selected.length} with passkey`,
+          `Decide ${selected.length + env.length} with passkey`,
           async () => {
             await p.tap(auth);
             replace(review, "Applied.");
@@ -436,7 +468,7 @@ export function multiPanel(
     });
     list.push(() => (on.checked ? selection() : undefined));
     on.onchange = () => {
-      go.textContent = `Approve selected (${list.filter((f) => f()).length})`;
+      go.textContent = `Approve selected (${count()})`;
     };
     box.append(
       h(
@@ -473,6 +505,17 @@ export function multiPanel(
           ),
       ),
     );
+  }
+  // Env releases at ordinary risk (decided by a window: never; by a Batch: since 0.15.0).
+  for (const r of releases.filter(envOrdinary)) {
+    const on = h("input", { type: "checkbox" }),
+      deny = h("input", { type: "checkbox" }),
+      ttl = h("input", { type: "number", value: String(r.ttl_seconds) });
+    envList.push(() => (on.checked ? { release: r, action: deny.checked ? "deny" : "approve", ttl_seconds: Number(ttl.value) } : undefined));
+    on.onchange = () => {
+      go.textContent = `Approve selected (${count()})`;
+    };
+    box.append(h("div", { "data-env-release": r.id }, h("label", null, on, ` Ref ${r.id.slice(-6)} · ${r.host} · ${r.path} (${r.mode})`), h("label", null, " seconds ", ttl), h("label", null, deny, " Deny")));
   }
   box.append(go, review);
   return box;

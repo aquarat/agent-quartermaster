@@ -4,10 +4,11 @@ import { type Catalogue } from "./catalogue";
 import { type Authenticator } from "./webauthn";
 import { checkTap, type Review } from "./review";
 import { opensList } from "./approvals";
-import { h, replace } from "./dom";
+import { h, replace, type Child } from "./dom";
+import { approvalCard, reasonBox } from "./card";
 import { countdown, visibleText } from "./format";
 import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
-interface Binding {
+export interface Binding {
   path: string;
   title: string;
   org: string;
@@ -25,14 +26,14 @@ interface Binding {
   soft_cap_seconds: number;
   offers_indefinite: boolean;
 }
-interface Draft extends Binding {
+export interface Draft extends Binding {
   id: string;
   operation: string;
   commitment: string;
   changes: string;
   expires_at: number;
 }
-interface Release extends Binding {
+export interface Release extends Binding {
   id: string;
   grant_id: string;
   mode: string;
@@ -82,6 +83,8 @@ export interface EnvState {
   standing?: Standing[];
   /** Per set id: the longest "don't ask again" its cards may offer (seconds; 0 = off). */
   standing_caps?: Record<string, number>;
+  /** Pending multi-set requests (0.15.0). */
+  groups?: EnvGroup[];
 }
 const MODES = ["process", "file", "shell", "get"];
 /** What a delivery mode does, in the owner's words. */
@@ -126,6 +129,24 @@ const bindingKeys = [
   "soft_cap_seconds",
   "offers_indefinite",
 ];
+const exactly = (o: unknown, keys: string[]) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+/** JSON as the broker encodes it: U+2028 and U+2029 escaped (Go's encoding/json does). */
+const safeJSON = (o: unknown, keys?: string[]) =>
+  JSON.stringify(o, keys)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+const releaseKeys = [
+  "path", "title", "org", "service", "set", "revision", "service_revision", "policy_revision", "admission_generation", "enrollment", "host", "class", "names", "default_seconds", "soft_cap_seconds", "offers_indefinite",
+  "id", "grant_id", "mode", "address", "reason", "ttl_seconds", "deadline", "not_after", "status", "consumed",
+];
+/** Whether a release is one this page can show and sign: exactly the contract's keys. */
+export function releaseReadable(item: Release): boolean {
+  return exactly(item, releaseKeys) && !!item.path && !!item.enrollment && Number.isSafeInteger(item.revision) && Array.isArray(item.names) && MODES.includes(item.mode);
+}
+/** A release's signed metadata: the release with the reason blank (the host's, unverified). */
+export function releaseMetadata(item: Release): string {
+  return safeJSON({ ...item, reason: "" }, releaseKeys);
+}
 export async function envReview(
   api: Api,
   v: SealView,
@@ -445,24 +466,145 @@ export async function envStandingRevoke(api: Api, v: SealView, st: Standing, rp:
     tap: async (auth: Authenticator) => api.envPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) }),
   };
 }
-/** The approval card for one proposal. Everything from the host (reason, path, title, key
- * names) goes in as text through visibleText. It has no duration, no "don't ask again" and no
- * checkbox: a proposal is decided alone, by a tap of its own. */
-export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void): HTMLElement {
-  // A proposal this page cannot read is not drawn as one (its words could mislead) and
-  // offers no tap; the other cards still render.
-  if (!proposalReadable(p)) return h("div", { class: "card env-proposal" }, h("p", { class: "error" }, "A proposal arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
-  // Only the latest click's review may offer a tap: Commit then Discard (or the reverse)
-  // must never leave the other action's confirm button under the owner's finger.
+// ---- multi-set releases (docs/API.md "Multi-set env releases") ----
+
+export interface Selectors {
+  paths: string[];
+  globs: string[];
+  regex: string;
+}
+/** One request for several sets of one organisation. Key order is the broker's
+ * (envset.Group): it is what is signed, with the reason blank and no releases. */
+export interface EnvGroup {
+  id: string;
+  ref: string;
+  org: string;
+  host: string;
+  enrollment: string;
+  address: string;
+  selectors: Selectors;
+  mode: string;
+  reason: string;
+  ttl_seconds: number;
+  members: Binding[];
+  over_limit: boolean;
+  clash: string[];
+  listed: boolean;
+  status: string;
+  created_at: number;
+  deadline: number;
+  releases: Release[];
+}
+const groupKeys = ["id", "ref", "org", "host", "enrollment", "address", "selectors", "mode", "reason", "ttl_seconds", "members", "over_limit", "clash", "listed", "status", "created_at", "deadline", "releases"];
+const selectorKeys = ["paths", "globs", "regex"];
+const GROUP_MODES = ["process", "file", "shell"];
+/** The most sets one request may release (envset.MaxGroupSets). */
+export const MAX_GROUP_SETS = 16;
+const ordered = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+const strings = (a: unknown) => Array.isArray(a) && a.every((x) => typeof x === "string");
+/** Whether the broker's group is one this page can show and sign: exactly the contract's keys. */
+export function groupReadable(g: EnvGroup): boolean {
+  return (
+    exactly(g, groupKeys) &&
+    exactly(g.selectors, selectorKeys) &&
+    strings(g.selectors.paths) &&
+    strings(g.selectors.globs) &&
+    typeof g.selectors.regex === "string" &&
+    typeof g.id === "string" &&
+    g.ref === g.id.slice(-6).toUpperCase() &&
+    GROUP_MODES.includes(g.mode) &&
+    typeof g.reason === "string" &&
+    typeof g.host === "string" &&
+    typeof g.address === "string" &&
+    Number.isSafeInteger(g.ttl_seconds) &&
+    Array.isArray(g.members) &&
+    g.members.length <= MAX_GROUP_SETS &&
+    g.members.every((b) => exactly(b, bindingKeys) && typeof b.path === "string" && strings(b.names) && Number.isSafeInteger(b.revision)) &&
+    // One organisation (g.org is its slug as the host named it; b.org its ID).
+    new Set(g.members.map((b) => b.org)).size <= 1 &&
+    g.members.every((b) => b.path.startsWith(g.org + "/")) &&
+    new Set(g.members.map((b) => b.set)).size === g.members.length &&
+    strings(g.clash) &&
+    typeof g.over_limit === "boolean" &&
+    g.status === "pending"
+  );
+}
+/** The signed metadata: the group as the broker made it, in its key order, reason blank. */
+export function groupMetadata(g: EnvGroup): string {
+  return safeJSON({
+    ...ordered(g as unknown as Record<string, unknown>, groupKeys),
+    selectors: ordered(g.selectors as unknown as Record<string, unknown>, selectorKeys),
+    reason: "",
+    members: g.members.map((b) => ordered(b as unknown as Record<string, unknown>, bindingKeys)),
+    releases: [],
+  });
+}
+/** The key names two or more of these sets hold (run and checkout-shell refuse them). */
+export function clashes(members: Binding[]): string[] {
+  const seen = new Map<string, number>();
+  for (const b of members) for (const n of b.names) seen.set(n, (seen.get(n) ?? 0) + 1);
+  return [...seen].filter(([, c]) => c > 1).map(([n]) => n).sort();
+}
+/** What one tap on a group does, in the owner's words. */
+export function groupModeWords(mode: string, host: string, n: number): string {
+  const sets = `${n} env set${n === 1 ? "" : "s"}`;
+  return mode === "process"
+    ? `Run: ${sets} go into the environment of one command on ${host} (aqmas run).`
+    : mode === "file"
+      ? `File: ${sets}, each written to its own RAM-backed .env file on ${host} until check-in or expiry (aqmas checkout).`
+      : `Shell: ${sets} exported into one shell on ${host} (aqmas checkout-shell).`;
+}
+/** Approve the ticked members (or deny the whole request): one tap, which opens the union of
+ * their buckets. The signed text names exactly the approved set IDs (in the card's order),
+ * and through the metadata their revisions, the mode, the duration and the standing choice. */
+export async function envGroupReview(api: Api, v: SealView, g: EnvGroup, action: "approve" | "deny", sets: string[], ttl: number, rp: string, standing = 0) {
+  if (!groupReadable(g)) throw Error("Unknown or incomplete env request");
+  const order = g.members.map((b) => b.set);
+  if (action === "deny" ? sets.length !== 0 || ttl !== 0 || standing !== 0 : !sets.length || sets.some((s, i) => order.indexOf(s) < 0 || (i > 0 && order.indexOf(s) <= order.indexOf(sets[i - 1]!))))
+    throw Error(action === "deny" ? "A denial takes no sets" : "Tick at least one set, or deny");
+  const chosen = g.members.filter((b) => sets.includes(b.set));
+  if (g.mode !== "file" && clashes(chosen).length) throw Error(`These sets share key names (${clashes(chosen).join(", ")}): untick one`);
+  if (standing !== 0 && (action !== "approve" || ttl <= 0 || !Number.isSafeInteger(standing) || standing < 60)) throw Error("Don't-ask-again goes with a timed approval only");
+  const metadata = groupMetadata(g);
+  const b = await api.envPost!<Review>("group/challenge", { id: g.id, action, sets, ttl_seconds: ttl, ...(standing > 0 ? { standing_seconds: standing } : {}) });
+  const tap = await checkTap(
+    b,
+    { v: 3, object: "env-group", action, id: g.id, installation: v.installation, epoch: v.epoch, metadata, sets, ttl_seconds: ttl, ...(standing > 0 ? { standing_seconds: standing } : {}) },
+    rp,
+    { allowOpen: action === "approve" },
+  );
+  return {
+    opens: tap.lines,
+    detail:
+      (action === "approve"
+        ? [
+            `Approve · ${chosen.length} of ${g.members.length} sets · ${g.host} · Ref ${g.ref}`,
+            groupModeWords(g.mode, g.host, chosen.length),
+            ...chosen.map((b) => `${b.path} revision ${b.revision}: ${b.names.join(", ")}`),
+            `${ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds`}. Each set is collected once. Copied values remain usable at the provider.`,
+            standing > 0 ? `DON'T ASK AGAIN, for each set: ${standingWords(standing, g.host, chosen.map((b) => b.path).join(", "), g.mode)}` : "",
+          ]
+        : [`Deny · ${g.host} · Ref ${g.ref}`, "Nothing is released; the host is told the request was denied."]
+      )
+        .concat([`Requester explanation (unverified): ${g.reason}`])
+        .filter(Boolean)
+        .join("\n") +
+      "\n" +
+      JSON.stringify(JSON.parse(metadata), null, 2),
+    tap: async (auth: Authenticator) => api.envPost!("group/finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) }),
+  };
+}
+
+// ---- the cards ----
+
+type Prepared = { detail: string; opens?: string[]; tap(a: Authenticator): Promise<unknown> };
+
+/** The review-and-tap step every env card uses: the broker's text is checked against the card
+ * before anything is offered; then one button starts the passkey prompt. Only the latest click's
+ * review offers a tap (Commit then Discard must never leave the other's confirm under a finger). */
+function reviewStep(auth: Authenticator, status: HTMLElement, refresh: () => void) {
   let seq = 0;
-  const w = proposalWords(p),
-    status = h("div", { role: "status", class: "env-proposal-status" });
-  // Any name may be dropped or stored under another name; a blocked one must be.
-  const reviewer = p.operation === "unset" ? null : namesReviewer(p.operation, sentNames(p.operation, p.changes), p.names);
-  const names = (label: string, list: string[], cls: string) => (list.length ? [h("dt", null, label), h("dd", { class: "mono " + cls }, visibleText(list.join(", ")))] : []);
-  const left = h("time", { class: "countdown", "data-until": String(p.expires_at), datetime: Number.isFinite(p.expires_at) ? new Date(p.expires_at).toISOString() : "" }, countdown(p.expires_at));
-  const act = (label: string, action: ProposalAction, cls: string) => {
-    const verb = action === "proposal-commit" ? "Commit" : "Discard";
+  return (label: string, cls: string, verb: string, done: string, prepare: () => Promise<Prepared>) => {
     const b = h(
       "button",
       {
@@ -474,8 +616,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
             b.disabled = true;
             replace(status, "Checking what the broker asks you to sign…");
             try {
-              // The broker's text is checked against this card before anything is offered to tap.
-              const r = await envProposalReview(api, v, p, action, location.hostname, action === "proposal-commit" && reviewer ? reviewer.review() : undefined);
+              const r = await prepare();
               if (mine !== seq) return;
               const confirm = h(
                 "button",
@@ -487,7 +628,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
                       confirm.disabled = true;
                       try {
                         await r.tap(auth);
-                        replace(status, action === "proposal-commit" ? "Committed." : "Discarded.");
+                        replace(status, done);
                         refresh();
                       } catch (e) {
                         replace(status, h("p", { class: "error" }, visibleText((e as Error).message)));
@@ -499,9 +640,9 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
               );
               replace(
                 status,
-                h("details", { class: "signed" }, h("summary", null, "What you sign"), h("pre", null, visibleText(r.detail))),
-                confirm,
-                h("button", { class: "btn", type: "button", on: { click: () => (seq++, replace(status)) } }, "Cancel"),
+                r.opens ? opensList(r.opens) : null,
+                h("details", { class: "signed", open: true }, h("summary", null, "What you sign"), h("pre", null, visibleText(r.detail))),
+                h("div", { class: "actions" }, h("button", { class: "btn", type: "button", on: { click: () => (seq++, replace(status)) } }, "Cancel"), confirm),
               );
             } catch (e) {
               if (mine === seq) replace(status, h("p", { class: "error" }, visibleText((e as Error).message)));
@@ -515,42 +656,238 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
     );
     return b;
   };
-  const g = h(
-    "div",
-    { class: "env-proposal", "data-id": p.id },
-    h("h3", null, visibleText(`${p.path} · ${p.host} · Ref ${p.ref}`)),
-    h("p", { class: "env-proposal-who" }, h("span", { class: "kind" }, "Store values"), " ", visibleText(w.who)),
-    w.creates ? h("p", { class: "warn env-proposal-creates" }, visibleText(w.creates)) : null,
-    h("p", { class: p.operation === "import" ? "warn env-mode" : "env-mode" }, visibleText(w.operation)),
-    h(
-      "dl",
-      { class: "facts env-proposal-changes" },
-      names("Added", w.changes.added, "added"),
-      names("Replaced", w.changes.replaced, "replaced"),
-      names("Removed", w.changes.removed, "removed"),
-      names("Other (as sent)", w.changes.other, "other"),
-      p.changes === "" ? [h("dt", null, "Changes"), h("dd", null, "None: the set stays as it is, at a new revision.")] : [],
-      h("dt", null, "Revision"),
-      h("dd", null, w.revision),
-      h("dt", null, "Commitment"),
-      h("dd", { class: "mono commitment" }, p.commitment),
-      h("dt", null, "Ref"),
-      h("dd", { class: "mono ref" }, visibleText(p.ref)),
-      h("dt", null, "Expires in"),
-      h("dd", null, left),
-    ),
-    w.blocked ? h("p", { class: "warn env-proposal-blocked" }, visibleText(w.blocked)) : null,
-    w.settings ? h("p", { class: "warn env-proposal-settings" }, visibleText(w.settings)) : null,
-    reviewer ? reviewer.el : null,
-    h("p", { class: "env-proposal-values" }, visibleText(w.values)),
-    h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),
-    h("p", { class: "agent env-proposal-reason" }, visibleText(w.reason)),
-    h("div", { class: "actions" }, act("Commit", "proposal-commit", "approve"), act("Discard", "proposal-discard", "deny")),
-    status,
-  );
-  g.setAttribute("data-proposal", p.id);
-  return g;
 }
+
+const when = (ms: number) => h("time", { class: "countdown", "data-until": String(ms), datetime: Number.isFinite(ms) ? new Date(ms).toISOString() : "" }, countdown(ms));
+
+/** The duration and "don't ask again" controls of a release or a group. */
+function durationControls(id: string, ttl: number, def: number, indefinite: boolean, cap: number, host: string, path: string, mode: string) {
+  const amount = h("input", { type: "number", class: "text num", id: `env-ttl-${id}`, value: String(ttl > 0 ? ttl : def) });
+  const ind = h("input", { type: "checkbox", id: `env-ind-${id}` });
+  const again = h("select", { class: "text env-standing", id: `env-st-${id}` }, h("option", { value: "0" }, "Just this once"));
+  const meaning = h("p", { class: "hint muted env-standing-words" });
+  const els: Child[] = [h("label", { for: amount.id }, "TTL seconds ", amount)];
+  if (ttl === -1 && indefinite) els.push(h("label", { class: "check", for: ind.id }, ind, " Indefinite (until revoked)"));
+  // "Don't ask again": only up to the limit; nothing is preselected.
+  const steps = standingChoices(cap);
+  if (steps.length) {
+    for (const s of steps) again.append(h("option", { value: String(s) }, `Don't ask again for ${hoursWords(s)}`));
+    again.addEventListener("change", () => {
+      const s = Number(again.value);
+      meaning.textContent = s > 0 ? standingWords(s, host, path, mode) : "";
+      meaning.className = s > 0 ? "warn env-standing-words" : "hint muted env-standing-words";
+    });
+    els.push(h("label", { for: again.id }, "Similar requests ", again), meaning);
+  } else els.push(h("p", { class: "hint muted env-standing-off" }, "“Don't ask again” is off for this item (Vault → the item → More)."));
+  return {
+    els,
+    ttl: () => (ind.checked ? -1 : Number(amount.value)),
+    standing: () => (ind.checked ? 0 : Number(again.value)),
+  };
+}
+
+/** The approval card for one proposal. Everything from the host (reason, path, title, key
+ * names) goes in as text through visibleText. It has no duration, no "don't ask again" and no
+ * checkbox: a proposal is decided alone, by a tap of its own. */
+export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void): HTMLElement {
+  // A proposal this page cannot read is not drawn as one (its words could mislead) and
+  // offers no tap; the other cards still render.
+  if (!proposalReadable(p)) return h("div", { class: "card env-proposal" }, h("p", { class: "error" }, "A proposal arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
+  const w = proposalWords(p),
+    status = h("div", { role: "status", class: "env-proposal-status" });
+  // Any name may be dropped or stored under another name; a blocked one must be.
+  const reviewer = p.operation === "unset" ? null : namesReviewer(p.operation, sentNames(p.operation, p.changes), p.names);
+  const names = (label: string, list: string[], cls: string) => (list.length ? [h("dt", null, label), h("dd", { class: "mono " + cls }, visibleText(list.join(", ")))] : []);
+  const step = reviewStep(auth, status, refresh);
+  // The broker's text is checked against this card before anything is offered to tap.
+  const act = (action: ProposalAction) =>
+    action === "proposal-commit"
+      ? step("Commit…", "approve", "Commit", "Committed.", () => envProposalReview(api, v, p, action, location.hostname, reviewer ? reviewer.review() : undefined))
+      : step("Discard…", "deny", "Discard", "Discarded.", () => envProposalReview(api, v, p, action, location.hostname));
+  return approvalCard({
+    kind: "Store values",
+    host: p.host,
+    address: p.address,
+    ref: p.ref,
+    expires: when(p.expires_at),
+    className: "env-proposal",
+    attrs: { "data-id": p.id, "data-proposal": p.id },
+    what: h("h3", { class: "target env-proposal-who" }, visibleText(w.who)),
+    warnings: [
+      w.creates ? h("p", { class: "warn env-proposal-creates" }, visibleText(w.creates)) : null,
+      h("p", { class: p.operation === "import" ? "warn env-mode" : "env-mode" }, visibleText(w.operation)),
+    ],
+    more: [
+      h(
+        "dl",
+        { class: "facts env-proposal-changes" },
+        names("Added", w.changes.added, "added"),
+        names("Replaced", w.changes.replaced, "replaced"),
+        names("Removed", w.changes.removed, "removed"),
+        names("Other (as sent)", w.changes.other, "other"),
+        p.changes === "" ? [h("dt", null, "Changes"), h("dd", null, "None: the set stays as it is, at a new revision.")] : [],
+        h("dt", null, "Revision"),
+        h("dd", null, w.revision),
+        h("dt", null, "Commitment"),
+        h("dd", { class: "mono commitment" }, p.commitment),
+      ),
+      w.blocked ? h("p", { class: "warn env-proposal-blocked" }, visibleText(w.blocked)) : null,
+      w.settings ? h("p", { class: "warn env-proposal-settings" }, visibleText(w.settings)) : null,
+      h("p", { class: "env-proposal-values" }, visibleText(w.values)),
+      h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),
+    ],
+    reason: h("div", { class: "env-proposal-reason" }, reasonBox(p.reason)),
+    controls: [reviewer ? reviewer.el : null],
+    actions: [act("proposal-discard"), act("proposal-commit")],
+    after: [status],
+  });
+}
+
+/** The card for a release a host asked for: pending (approve or deny) or approved (revoke). */
+function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, cap: number, refresh: () => void): HTMLElement {
+  const status = h("div", { role: "status" });
+  const step = reviewStep(auth, status, refresh);
+  const withheld = blockedNames(item.names);
+  const base = {
+    host: item.host,
+    address: item.address,
+    ref: item.id.slice(-6).toUpperCase(),
+    className: "env-release",
+    attrs: { "data-id": item.id, "data-release": item.id } as Record<`data-${string}`, string>,
+    what: h("h3", { class: "target" }, h("bdi", { class: "mono" }, visibleText(item.path)), visibleText(` · revision ${item.revision}`)),
+    facts: [
+      [h("dt", null, "Keys"), h("dd", { class: "mono" }, visibleText(item.names.join(", ")))],
+      [h("dt", null, "Asks for"), h("dd", null, item.ttl_seconds === -1 ? "until revoked (indefinite)" : `${item.ttl_seconds} seconds`)],
+    ],
+    reason: reasonBox(item.reason),
+    after: [status],
+  };
+  if (item.status !== "pending")
+    return approvalCard({
+      ...base,
+      kind: "Env release · approved",
+      warnings: [h("p", { class: "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names)))],
+      actions: [step("Revoke…", "deny", "Revoke", "Applied.", () => envReview(api, v, item, "revoke", 0, location.hostname))],
+    });
+  const c = durationControls(item.id, item.ttl_seconds, item.default_seconds, item.offers_indefinite, cap, item.host, item.path, item.mode);
+  return approvalCard({
+    ...base,
+    kind: "Env release",
+    high: item.mode === "get" ? "The value leaves aqmas" : undefined,
+    expires: when(item.deadline),
+    warnings: [
+      h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names))),
+      // Blocked names the set holds are never delivered, whatever this approval says.
+      withheld.length ? h("p", { class: "warn env-withheld" }, visibleText(`Not delivered (blocked; rename or drop them in the Vault): ${withheld.map((n) => `${n} (${blockReason(n)})`).join(", ")}.`)) : null,
+    ],
+    controls: c.els,
+    actions: [
+      step("Deny…", "deny", "Deny", "Applied.", () => envReview(api, v, item, "deny", 0, location.hostname)),
+      step("Approve…", "approve", "Approve", "Applied.", () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing())),
+    ],
+  });
+}
+
+/** A staged edit from an owner device (a CLI ticket): committed or discarded like a proposal. */
+function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refresh: () => void): HTMLElement {
+  const status = h("div", { role: "status" });
+  const step = reviewStep(auth, status, refresh);
+  // Any name may be dropped or renamed, and a blocked one must be before the commit is signed.
+  const names = item.operation !== "unset" ? namesReviewer(item.operation, sentNames(item.operation, item.changes), item.names) : null;
+  return approvalCard({
+    kind: "Staged edit",
+    host: item.host,
+    ref: item.id.slice(-6).toUpperCase(),
+    expires: when(item.expires_at),
+    className: "env-draft",
+    attrs: { "data-id": item.id, "data-draft": item.id },
+    what: h("h3", { class: "target" }, h("bdi", { class: "mono" }, visibleText(item.path)), visibleText(` · ${item.operation} · revision ${item.revision} → ${item.revision + 1}`)),
+    facts: [
+      [h("dt", null, "Changes as sent"), h("dd", { class: "mono" }, visibleText(item.changes || "none"))],
+      [h("dt", null, "Commitment"), h("dd", { class: "mono commitment" }, item.commitment)],
+    ],
+    controls: [names ? names.el : null],
+    actions: [
+      step("Discard…", "deny", "Discard", "Discarded.", () => envReview(api, v, item, "discard", 0, location.hostname)),
+      step("Commit…", "approve", "Commit", "Committed.", () => envReview(api, v, item, "commit", 0, location.hostname, 0, names ? names.review() : undefined)),
+    ],
+    after: [status],
+  });
+}
+
+/** One request for several sets: every match listed with its revision and key names, each
+ * ticked (untick to leave it out), one duration, one "don't ask again" for all, one tap. */
+export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGroup, caps: Record<string, number>, refresh: () => void): HTMLElement {
+  if (!groupReadable(g)) return h("div", { class: "card env-group" }, h("p", { class: "error" }, "A multi-set request arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
+  const status = h("div", { role: "status" });
+  const step = reviewStep(auth, status, refresh);
+  const ticks = g.members.map((b) => {
+    const x = h("input", { type: "checkbox", id: `env-grp-${g.id}-${b.set}`, checked: true });
+    x.value = b.set;
+    return x;
+  });
+  const chosen = () => ticks.filter((x) => x.checked).map((x) => x.value);
+  const sel = g.selectors;
+  // One "don't ask again" for all: only up to the smallest limit of the sets.
+  const cap = g.members.length ? Math.min(...g.members.map((b) => caps[b.set] ?? 0)) : 0;
+  const c = durationControls(g.id, g.ttl_seconds, g.members[0]?.default_seconds ?? 3600, g.members.length > 0 && g.members.every((b) => b.offers_indefinite), cap, g.host, `the ${g.members.length} sets`, g.mode);
+  const clashNow = h("p", { class: "warn env-group-clash" });
+  const redraw = () => {
+    const cl = g.mode === "file" ? [] : clashes(g.members.filter((b) => chosen().includes(b.set)));
+    clashNow.hidden = !cl.length;
+    clashNow.textContent = cl.length ? `${g.mode === "process" ? "aqmas run" : "aqmas checkout-shell"} puts every set into one environment, and these key names are in more than one ticked set: ${cl.join(", ")}. Untick one.` : "";
+  };
+  for (const x of ticks) x.addEventListener("change", redraw);
+  redraw();
+  const nothing = g.members.length === 0;
+  return approvalCard({
+    kind: "Env sets",
+    host: g.host,
+    address: g.address,
+    ref: g.ref,
+    expires: when(g.deadline),
+    className: "env-group",
+    attrs: { "data-id": g.id, "data-group": g.id },
+    what: h("h3", { class: "target" }, visibleText(nothing ? `${g.host} asks for env sets that match nothing it may ask for` : groupModeWords(g.mode, g.host, g.members.length))),
+    warnings: [
+      g.over_limit ? h("p", { class: "warn env-group-over" }, `The selectors match more than ${MAX_GROUP_SETS} sets: none is listed and nothing can be approved. Deny, and have the host narrow them.`) : null,
+      nothing && !g.over_limit ? h("p", { class: "warn env-group-none" }, "The selectors matched no env set this host may ask for (or none deliverable this way). Deny it.") : null,
+      g.clash.length ? h("p", { class: "warn" }, visibleText(`As asked, these key names are in more than one set: ${g.clash.join(", ")}.`)) : null,
+      g.listed ? null : h("p", { class: "hint muted env-group-unlisted" }, "The host has not been told which sets matched (this organisation does not let hosts list): it learns only what you approve."),
+    ],
+    facts: [
+      sel.paths.length ? [h("dt", null, "Paths"), h("dd", { class: "mono" }, visibleText(sel.paths.join(", ")))] : null,
+      sel.globs.length ? [h("dt", null, "Globs"), h("dd", { class: "mono" }, visibleText(sel.globs.join(", ")))] : null,
+      sel.regex ? [h("dt", null, "Regex"), h("dd", { class: "mono" }, visibleText(sel.regex))] : null,
+      [h("dt", null, "Asks for"), h("dd", null, g.ttl_seconds === -1 ? "until revoked (indefinite)" : `${g.ttl_seconds} seconds`)],
+    ],
+    more: [
+      nothing
+        ? null
+        : h(
+            "ul",
+            { class: "env-group-members" },
+            g.members.map((b, i) =>
+              h(
+                "li",
+                { "data-set": b.set },
+                h("label", { class: "check", for: ticks[i]!.id }, ticks[i]!, " ", h("bdi", { class: "mono" }, visibleText(b.path)), visibleText(` · revision ${b.revision}`)),
+                h("p", { class: "mono muted" }, visibleText(b.names.join(", "))),
+                blockedNames(b.names).length ? h("p", { class: "warn" }, visibleText(`Not delivered (blocked): ${blockedNames(b.names).join(", ")}.`)) : null,
+              ),
+            ),
+          ),
+    ],
+    reason: reasonBox(g.reason),
+    controls: nothing ? [] : [...c.els, clashNow],
+    actions: [
+      step("Deny…", "deny", "Deny", "Denied.", () => envGroupReview(api, v, g, "deny", [], 0, location.hostname)),
+      nothing ? null : step("Approve…", "approve", "Approve", "Applied.", () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing())),
+    ],
+    after: [status],
+  });
+}
+
 export function envPanel(
   api: Api,
   auth: Authenticator,
@@ -559,7 +896,7 @@ export function envPanel(
   cat: Catalogue | null | undefined,
   refresh: () => void,
 ) {
-  const box = h("article", { class: "card" }),
+  const box = h("div", { class: "env-cards" }),
     review = h("div", { role: "status" });
   const button = (s: string, f: () => Promise<void>) =>
     h(
@@ -585,146 +922,36 @@ export function envPanel(
     );
   for (const org of cat?.organisations ?? [])
     for (const service of org.services)
-      for (const set of service.sets.filter(
-        (s) => s.kind === "env-set" && !s.archived,
-      )) {
+      for (const set of service.sets.filter((s) => s.kind === "env-set" && !s.archived)) {
         const path = [org.slug, service.slug, set.slug].join("/");
-        const g = h(
-          "div",
-          {},
-          h("h3", null, visibleText(path + ` · revision ${set.revision}`)),
-        );
-        for (const host of org.hosts.filter(
-          (h) => h.active && h.class === "owner-device",
-        ))
+        const g = h("article", { class: "card" }, h("h3", null, visibleText(path + ` · revision ${set.revision}`)));
+        for (const host of org.hosts.filter((h) => h.active && h.class === "owner-device"))
           for (const op of ["import", "put", "unset"])
             g.append(
               button(`Ticket for ${op} from ${host.name}`, async () => {
-                const res = await api.envPost!<{ ticket: string }>("ticket", {
-                  path,
-                  operation: op,
-                  enrollment: host.enrollment,
-                });
-                replace(
-                  review,
-                  "Enter this one-use ticket at the trusted CLI prompt (expires in 5 minutes): ",
-                  h("code", null, res.ticket),
-                );
+                const res = await api.envPost!<{ ticket: string }>("ticket", { path, operation: op, enrollment: host.enrollment });
+                replace(review, "Enter this one-use ticket at the trusted CLI prompt (expires in 5 minutes): ", h("code", null, res.ticket));
               }),
             );
         box.append(g);
       }
+  const caps = state.standing_caps ?? {};
+  for (const g of state.groups ?? []) box.append(groupCard(api, auth, v, g, caps, refresh));
   for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh));
-  for (const item of [...state.releases, ...state.drafts]) {
-    const draft = "commitment" in item,
-      g = h(
-        "div",
-        {},
-        h(
-          "h3",
-          null,
-          visibleText(
-            item.path + " · " + item.host + " · Ref " + item.id.slice(-6),
-          ),
-        ),
-      );
-    const amount = h("input", {
-        type: "number",
-        value: String(
-          draft
-            ? 0
-            : item.ttl_seconds > 0
-              ? item.ttl_seconds
-              : item.default_seconds,
-        ),
-      }),
-      ind = h("input", { type: "checkbox" });
-    const again = h("select", { class: "text env-standing" }, h("option", { value: "0" }, "Just this once"));
-    const meaning = h("p", { class: "hint muted env-standing-words" });
-    if (!draft && item.status === "pending") {
-      g.setAttribute("data-release", item.id);
-      g.setAttribute("data-id", item.id); // the #r=<id> address of a notification focuses it
-      g.append(h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names))));
-      // Blocked names the set holds are never delivered, whatever this approval says.
-      const withheld = blockedNames(item.names);
-      if (withheld.length) g.append(h("p", { class: "warn env-withheld" }, visibleText(`Not delivered (blocked; rename or drop them in the Vault): ${withheld.map((n) => `${n} (${blockReason(n)})`).join(", ")}.`)));
-      g.append(h("label", null, "TTL seconds ", amount));
-      if (item.ttl_seconds === -1 && item.offers_indefinite)
-        g.append(h("label", null, ind, " Indefinite (until revoked)"));
-      // "Don't ask again": only up to the set's limit; nothing is preselected.
-      const steps = standingChoices(state.standing_caps?.[item.set] ?? 0);
-      if (steps.length) {
-        for (const s of steps) again.append(h("option", { value: String(s) }, `Don't ask again for ${hoursWords(s)}`));
-        const say = () => {
-          const s = Number(again.value);
-          meaning.textContent = s > 0 ? standingWords(s, item.host, item.path, item.mode) : "";
-          meaning.className = s > 0 ? "warn env-standing-words" : "hint muted env-standing-words";
-        };
-        again.addEventListener("change", say);
-        g.append(h("label", null, "Similar requests ", again), meaning);
-      } else g.append(h("p", { class: "hint muted env-standing-off" }, "“Don't ask again” is off for this item (Vault → the item → More)."));
-    }
-    // A draft is reviewed like a proposal: any name may be dropped or renamed, and a blocked
-    // one must be before the commit can be signed.
-    const draftNames = draft && item.operation !== "unset" ? namesReviewer(item.operation, sentNames(item.operation, item.changes), item.names) : null;
-    if (draftNames) g.append(draftNames.el);
-    for (const action of draft
-      ? ["commit", "discard"]
-      : item.status === "pending"
-        ? ["approve", "deny"]
-        : ["revoke"])
-      g.append(
-        button("Review " + action, async () => {
-          const p = await envReview(
-            api,
-            v,
-            item,
-            action,
-            action === "approve"
-              ? ind.checked
-                ? -1
-                : Number(amount.value)
-              : 0,
-            location.hostname,
-            action === "approve" && !ind.checked ? Number(again.value) : 0,
-            action === "commit" && draftNames ? draftNames.review() : undefined,
-          );
-          replace(
-            review,
-            action === "approve" ? opensList(p.opens) : null,
-            h("pre", null, visibleText(p.detail)),
-            button("Confirm " + action + " with passkey", async () => {
-              await p.tap(auth);
-              replace(review, "Applied.");
-              refresh();
-            }),
-          );
-        }),
-      );
-    box.append(g);
-  }
+  for (const item of state.releases) box.append(releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh));
+  for (const item of state.drafts) box.append(draftCard(api, auth, v, item, refresh));
   for (const st of state.standing ?? []) {
+    const status = h("div", { role: "status" });
+    const step = reviewStep(auth, status, refresh);
     const g = h(
-      "div",
-      { class: "env-rule" },
+      "article",
+      { class: "card env-rule" },
       h("h3", null, visibleText(`${st.path} · ${st.host} · don't ask again`)),
       h("p", { class: "muted" }, visibleText(`${modeWords(st.mode, st.host, st.names)} Approved without asking until ${new Date(st.expires_at).toLocaleString("en-GB")}; used ${st.uses} time${st.uses === 1 ? "" : "s"} so far.`)),
+      h("div", { class: "actions" }, step("Revoke…", "deny", "Revoke", "Applied.", () => envStandingRevoke(api, v, st, location.hostname))),
+      status,
     );
     g.setAttribute("data-rule", st.id);
-    g.append(
-      button("Review revoke", async () => {
-        const p = await envStandingRevoke(api, v, st, location.hostname);
-        replace(
-          review,
-          h("pre", null, visibleText(p.detail)),
-          button("Confirm revoke with passkey", async () => {
-            await p.tap(auth);
-            replace(review, "Applied.");
-            refresh();
-          }),
-        );
-      }),
-    );
     box.append(g);
   }
   box.append(review);
