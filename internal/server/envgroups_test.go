@@ -452,7 +452,7 @@ func TestGroupPathologicalSelectors(t *testing.T) {
 	for _, sel := range []envset.Selectors{
 		{Globs: []string{"client-a/" + strings.Repeat("*a", 12) + "z/*"}},
 		{Regex: "^client-a/[a-z]{1000}[a-z]{1000}[a-z]{1000}$"},
-		{Regex: "client-a/x‮"},
+		{Regex: "client-a/x\u202e"},
 	} {
 		if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Selectors: sel}); st != 400 {
 			t.Fatalf("%+v: %d %s", sel, st, body)

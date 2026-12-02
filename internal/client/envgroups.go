@@ -242,10 +242,15 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 	}
 	// Exactly what was asked for: sets the selectors name, of one organisation, in this mode,
 	// each once; and run refuses key names that two sets share.
+	m, err := sel.Matcher()
+	if err != nil {
+		return nil, &UsageError{Msg: err.Error()}
+	}
 	var out []collected
 	seen := map[string]bool{}
 	for _, v := range g.Releases {
-		if !sel.Match(v.Path) || v.Mode != o.Mode || seen[v.Set] || !safeID(v.ID) || !safeID(v.Grant) || v.Status != "approved" || v.Consumed || v.Until <= e.now().UnixMilli() || len(out) > 0 && v.Org != out[0].b.Org {
+		// In the selectors' organisation (written out in every selector), and matched by them.
+		if !strings.HasPrefix(v.Path, m.Org+"/") || !m.Match(v.Path) || v.Mode != o.Mode || seen[v.Set] || !safeID(v.ID) || !safeID(v.Grant) || v.Status != "approved" || v.Consumed || v.Until <= e.now().UnixMilli() || len(out) > 0 && v.Org != out[0].b.Org {
 			return nil, errors.New("the approved sets are not the ones asked for")
 		}
 		seen[v.Set] = true

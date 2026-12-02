@@ -343,7 +343,24 @@ func TestSelectorsRegex(t *testing.T) {
 	if err != nil || m.Match("other/x/y") || !m.Match("acme/x/y") {
 		t.Fatalf("alternation escaped the organisation: %v", err)
 	}
-	for _, bad := range []string{"acme/a\nb", "acme/a\x00", "acme/‮b", "acme/(", ".*", "^(acme)/x", "acme"} {
+	// The re-check's escapes: REST is parsed on its own, so none can close a group, add an
+	// alternative around the organisation or change its case; each is refused or stays in acme.
+	for _, esc := range []string{`acme/a)|(.*`, `acme/x)|(?:other/.*`, `acme/\Qa\E)|(.*`, `acme/(?i)x)|((?i)ACME/.*`, `acme/(?i)x|.*`, `acme/a|(?i)ACME/.*`} {
+		m, err := (Selectors{Regex: esc}).Matcher()
+		if err != nil {
+			continue
+		}
+		for _, p := range []string{"other/x/y", "ACME/x/y", "other/a", "acme"} {
+			if m.Match(p) {
+				t.Errorf("%q matches %s", esc, p)
+			}
+		}
+	}
+	m, err = (Selectors{Regex: "acme/(?i)WEB/.*"}).Matcher()
+	if err != nil || !m.Match("acme/web/x") || m.Match("ACME/web/x") {
+		t.Fatalf("case folding left REST: %v", err)
+	}
+	for _, bad := range []string{"acme/a\nb", "acme/a\x00", "acme/\u202eb", "acme/\u200eb", "acme/\u200fb", "acme/\u061cb", "acme/(", ".*", "^(acme)/x", "acme", `acme/a)|(.*`} {
 		if _, err := (Selectors{Regex: bad}).Matcher(); err == nil {
 			t.Errorf("%q accepted", bad)
 		}

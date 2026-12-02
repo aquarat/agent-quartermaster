@@ -1426,11 +1426,15 @@ file_quote}`:
 service and set segments only (the organisation is literal; a wildcard never crosses `/`;
 runs of `*` count as one, and a segment takes at most 4); `regex` one RE2 expression (Go
 `regexp`), at most 256 bytes, no control or direction characters, which must start (after
-an optional `^`) with the literal `ORG/`: the broker compiles `^ORG/(?:REST)$`, so it matches
-whole paths of that organisation only, and refuses a program of more than 2000 instructions.
-At most 16 paths and globs. All of this is checked and compiled before the broker's write
-transaction; inside it the paths are only matched (globs iteratively, never exponentially),
-and a host at its pending limit (429) is refused before any scan.
+an optional `^`) with the literal `ORG/`. The rest (REST) is parsed on its own and the
+expression is built as a tree, begin-text, the literal `ORG/`, REST, end-text, never by
+pasting text: nothing in REST can close a group, add an alternative around the organisation or
+change its case, so it matches whole paths of that organisation only. A program of more than
+2000 instructions is refused. At most 16 paths and globs. All of this is checked and compiled
+before the broker's write transaction; inside it the paths are only matched (globs
+iteratively, never exponentially). A host at its pending limit is refused (429) before any
+scan, even a request that "don't ask again" rules would approve in full (a single set's
+request under a rule is not counted against the limit; a group's is).
 Every selector must name the same organisation (400 otherwise, a syntax check: no oracle).
 `mode` is `process`, `file` or `shell` (never `get`). The organisation is resolved like a
 single path: one this host is not admitted to answers `not_found` / `not_admitted`.
@@ -1493,8 +1497,8 @@ counts as a selector; a single exact path is the classic single-set request);
 `aqmas checkout P P ... [--set-regex RE] [--file-dir DIR] [--quote]` writes one RAM file per set,
 `SET.env` (`SERVICE.SET.env` when two sets share a name), in DIR or the working directory under
 the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
-takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set its
-selectors do not match, two organisations, or a mode it did not ask for; for run and
+takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set outside
+the selectors' organisation or not matched by them, or in a mode it did not ask for; for run and
 checkout-shell it refuses key names two sets share before collecting. MCP `aqmas_run` takes
 `sets` and/or `set_regex` instead of `path`.
 

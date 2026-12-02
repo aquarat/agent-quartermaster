@@ -830,14 +830,16 @@ func (s Selectors) Matcher() (*Matcher, error) {
 }
 
 // compileRegex takes the host's regex (an optional ^, then the literal organisation and a
-// slash) and compiles ^ORG/(?:rest)$: the organisation is enforced by construction, the
-// expression matches whole paths only, and its program is bounded.
+// slash, then REST). REST is parsed on its own and the expression is built as a tree:
+// begin-text, the literal "ORG/", REST, end-text. Nothing in REST can close a group or add an
+// alternative around the organisation (no text is spliced), so it matches whole paths of that
+// organisation only; its program is bounded.
 func compileRegex(src string) (string, *regexp.Regexp, error) {
 	if len(src) > MaxRegex || !utf8.ValidString(src) {
 		return "", nil, fmt.Errorf("the regex is longer than %d bytes", MaxRegex)
 	}
 	for _, r := range src {
-		if unicode.IsControl(r) || r == 0x2028 || r == 0x2029 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 {
+		if unicode.IsControl(r) || r == 0x2028 || r == 0x2029 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || r == 0x200e || r == 0x200f || r == 0x061c {
 			return "", nil, errors.New("the regex holds a control or direction character")
 		}
 	}
@@ -845,16 +847,21 @@ func compileRegex(src string) (string, *regexp.Regexp, error) {
 	if !ok || !slug.MatchString(org) {
 		return "", nil, errors.New("the regex must start with the literal organisation and a slash, e.g. ^acme/web/.*-credentials$")
 	}
-	body := `^` + org + `/(?:` + rest + `)$`
-	parsed, err := syntax.Parse(body, syntax.Perl)
+	parsed, err := syntax.Parse(rest, syntax.Perl)
 	if err != nil {
 		return "", nil, errors.New("not a valid (RE2) regular expression")
 	}
-	prog, err := syntax.Compile(parsed.Simplify())
+	tree := &syntax.Regexp{Op: syntax.OpConcat, Sub: []*syntax.Regexp{
+		{Op: syntax.OpBeginText},
+		{Op: syntax.OpLiteral, Rune: []rune(org + "/")},
+		parsed,
+		{Op: syntax.OpEndText},
+	}}
+	prog, err := syntax.Compile(tree.Simplify())
 	if err != nil || len(prog.Inst) > MaxRegexProg {
 		return "", nil, errors.New("the regex is too complex: name the sets more simply")
 	}
-	re, err := regexp.Compile(body)
+	re, err := regexp.Compile(tree.String())
 	if err != nil {
 		return "", nil, errors.New("not a valid (RE2) regular expression")
 	}
