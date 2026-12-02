@@ -177,7 +177,7 @@ describe("the mock's notification endpoints", () => {
     m.store.notifications.rateLimit = false;
     const v0 = await api.notifications!();
     expect(fromB64url(v0.push.vapid_public_key).length).toBe(65);
-    expect(v0.ntfy).toEqual({ configured: true, host: "ntfy.example.com", source: "config" });
+    expect(v0.ntfy).toEqual({ configured: true, host: "ntfy.example.com", source: "config", subscribe_at: "", subscribe_revision: 0 });
     const a = await api.pushSubscribe!(sub("https://push.example.net/a"));
     expect(a.created).toBe(true);
     const again = await api.pushSubscribe!({ ...sub("https://push.example.net/a"), label: "Renamed" });
@@ -213,7 +213,7 @@ describe("the mock's notification endpoints", () => {
     expect(await code(api.pushSubscribe!(sub("https://push.example.net/two")))).toBe("409 conflict");
     m.store.notifications.ntfy.configured = false;
     expect(await code(api.ntfyTest!())).toBe("409 conflict");
-    expect((await api.notifications!()).ntfy).toEqual({ configured: false, host: "", source: "" });
+    expect((await api.notifications!()).ntfy).toEqual({ configured: false, host: "", source: "", subscribe_at: "", subscribe_revision: 0 });
     m.store.notifications.available = false;
     expect(await code(api.pushSubscribe!(sub("https://push.example.net/x")))).toBe("404 not_found");
     expect((await api.notifications!()).push.vapid_public_key).toBe("");

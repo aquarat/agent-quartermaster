@@ -401,6 +401,7 @@ config; then scope wraps (create, test), drill and activation as above.
 |---|---|
 | Approval-notice ntfy topic URL (`notice_channel`) | Notices tell the owner a request is waiting, which is exactly when everything is closed. Theft lets someone read or send notices |
 | Web Push VAPID key (`meta` row `webpush_vapid_p256`) and browser subscriptions (`push_subscriptions`) | The same: Web Push notices go out while everything is closed. Theft lets someone send notifications to the owner's browsers, whose service worker only shows text and opens fixed same-origin addresses (NOTIFICATIONS.md) |
+| The address phones subscribe at (`ntfy_subscribe`, 0.16.0) | Not a secret (a server address, not the topic); the page shows it with every bucket closed. A change still takes an owner passkey tap and is announced (NOTIFICATIONS.md, "Phones subscribe at") |
 | Agent TLS leaf `server.key` (0600) | Agents connect while everything is closed (format-1 exception) |
 | Lock-alert credential, updater read tokens, tunnel connector, OS keys | Unchanged, separate operational trust |
 | Public material: public keys, salts, wraps, records, env value **names** | Ciphertext or public by design |
@@ -439,6 +440,7 @@ config; then scope wraps (create, test), drill and activation as above.
     seal_active(manifest = format-2 manifest, inventory = '{}', canonical, assertion)   -- root-pinned activation
     notice_channel(singleton, topic_url)                                      -- set at sealing, or later with `aqmasd notice-topic`
     push_subscriptions(id PK, endpoint UNIQUE, p256dh BLOB65, auth BLOB16, label, created, last_success, last_failure, last_error)   -- Web Push; no ciphertext
+    ntfy_subscribe(singleton, revision, address)                              -- 0.16.0: the address phones subscribe at; created by its first change; no ciphertext
 
 `browser_keys`, `browser_wraps`, `scope_openers` and `passkey_prf` came after schema 9 shipped. They are
 created empty at every boot (`CREATE … IF NOT EXISTS`, as the guard trigger is), so an

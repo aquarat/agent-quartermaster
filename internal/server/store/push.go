@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -204,4 +205,39 @@ func (q *Q) PushResult(ctx context.Context, id string, at time.Time, errText str
 	}
 	_, err := q.q.ExecContext(ctx, `UPDATE push_subscriptions SET last_failure=?,last_error=? WHERE id=?`, ms(at), errText, id)
 	return err
+}
+
+// ntfySubscribeDDL (0.16.0): the address phones subscribe at, one row created by the first
+// change (docs/NOTIFICATIONS.md, "Phones subscribe at"). Clearing keeps the row with an empty
+// address, so the revision only grows. Not sealed, like the notice topic: it is a server
+// address, not a secret. An older binary ignores the table (phones are told the publish
+// server again).
+const ntfySubscribeDDL = `CREATE TABLE IF NOT EXISTS ntfy_subscribe(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>0),address TEXT NOT NULL CHECK(length(address)<=256)) STRICT`
+
+// NtfySubscribe reads the address phones subscribe at and its revision ("" and 0 when never
+// set).
+func (q *Q) NtfySubscribe(ctx context.Context) (string, int, error) {
+	if !q.HasTable(ctx, "ntfy_subscribe") {
+		return "", 0, nil
+	}
+	var a string
+	var rev int
+	err := q.q.QueryRowContext(ctx, `SELECT address,revision FROM ntfy_subscribe WHERE singleton=1`).Scan(&a, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	return a, rev, err
+}
+
+// PutNtfySubscribe stores address at revision rev, only over revision rev-1 (ErrConflict
+// otherwise): the caller checked what it replaces.
+func (q *Q) PutNtfySubscribe(ctx context.Context, rev int, address string) error {
+	if _, err := q.q.ExecContext(ctx, ntfySubscribeDDL); err != nil {
+		return err
+	}
+	if rev == 1 {
+		// The first change: no row yet (a row there is a conflict, not a replacement).
+		return one(q.q.ExecContext(ctx, `INSERT INTO ntfy_subscribe VALUES(1,1,?) ON CONFLICT(singleton) DO NOTHING`, address))
+	}
+	return one(q.q.ExecContext(ctx, `UPDATE ntfy_subscribe SET revision=?,address=? WHERE singleton=1 AND revision=?`, rev, address, rev-1))
 }

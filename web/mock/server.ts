@@ -1086,6 +1086,10 @@ export function startMock(opts: MockOptions = {}) {
       needSession();
       return json(store.notifications.reveal(req, p, body, session, canonicalJSON, (st, code, msg) => { throw new HttpError(st, code, msg); }));
     }
+    if (/^\/api\/ui\/notifications\/ntfy\/subscribe-at\/(challenge|finish)$/.test(p) && isPost) {
+      needSession();
+      return json(store.notifications.subscribe(req, p, body, session, canonicalJSON, (st, code, msg) => { throw new HttpError(st, code, msg); }));
+    }
     if (/^\/api\/ui\/notifications(\/|$)/.test(p)) {
       needSession();
       const out = store.notifications.handle(p, isPost, body, (st, code, msg) => { throw new HttpError(st, code, msg); });

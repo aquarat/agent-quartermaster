@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
-	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -431,8 +430,9 @@ func errTooManyChanges() *apiErr {
 func (s *Server) notificationRoutes(m *http.ServeMux) {
 	m.Handle("GET /api/ui/notifications", s.requireSession(s.handleNotifications))
 	m.Handle("POST /api/ui/notifications/ntfy/test", s.requireSession(s.handleNtfyTest))
-	for path, f := range map[string]capHandler{"challenge": s.ntfyRevealBegin, "finish": s.ntfyRevealFinish} {
-		m.Handle("POST /api/ui/notifications/ntfy/reveal/"+path, s.requireSession(func(w http.ResponseWriter, r *http.Request, sess string) {
+	for path, f := range map[string]capHandler{"reveal/challenge": s.ntfyRevealBegin, "reveal/finish": s.ntfyRevealFinish,
+		"subscribe-at/challenge": s.ntfySubscribeBegin, "subscribe-at/finish": s.ntfySubscribeFinish} {
+		m.Handle("POST /api/ui/notifications/ntfy/"+path, s.requireSession(func(w http.ResponseWriter, r *http.Request, sess string) {
 			out, err := f(r.Context(), r, sess)
 			if err != nil {
 				s.writeErr(w, r, err)
@@ -447,21 +447,32 @@ func (s *Server) notificationRoutes(m *http.ServeMux) {
 	m.Handle("POST /api/ui/notifications/push/{id}/test", s.requireSession(s.handlePushTest))
 }
 
-func (s *Server) ntfyView() api.NtfyView {
-	t := s.notify.Topic()
-	if t == "" {
-		return api.NtfyView{}
+// ntfyView is the ntfy side of the view: the topic's host and where it is configured, and the
+// address phones subscribe at (stored whether or not a topic is configured now).
+func (s *Server) ntfyView(ctx context.Context) (api.NtfyView, error) {
+	var v api.NtfyView
+	var err error
+	if v.SubscribeAt, v.SubscribeRevision, err = s.store.Q().NtfySubscribe(ctx); err != nil {
+		return v, err
 	}
-	v := api.NtfyView{Configured: true, Source: "config"}
+	if s.notify.Topic() == "" {
+		return v, nil
+	}
+	v.Configured, v.Source = true, "config"
 	if s.sealServing() {
 		v.Source = "database"
 	}
 	v.Host = s.ntfyHost()
-	return v
+	return v, nil
 }
 
 func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request, _ string) {
-	out := api.Notifications{Ntfy: s.ntfyView(), Push: api.PushView{MaxSubscriptions: MaxPushSubscriptions, Subscriptions: []api.PushSubscription{}}}
+	nv, err := s.ntfyView(r.Context())
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	out := api.Notifications{Ntfy: nv, Push: api.PushView{MaxSubscriptions: MaxPushSubscriptions, Subscriptions: []api.PushSubscription{}}}
 	if s.push != nil {
 		subs, err := s.store.Q().PushSubscriptions(r.Context())
 		if err != nil {
@@ -551,12 +562,7 @@ func topicHost(topic string) string {
 // check a hash of it, and the text is handed to the session before any tap (decision
 // 261202-001254-01).
 func (s *Server) ntfyRevealText(host string) (string, error) {
-	m := map[string]any{"v": 3, "object": "notifications", "action": "ntfy-reveal", "id": "ntfy", "issued_at": s.now().UTC().Format(time.RFC3339), "nonce": canon.NewNonce()}
-	if s.seal != nil {
-		m = s.reviewFields("notifications", "ntfy-reveal", "ntfy")
-	}
-	m["host"] = host
-	return reviewJSON(m)
+	return s.ntfyReviewText("ntfy-reveal", map[string]any{"host": host})
 }
 
 // ntfyRevealBegin is POST /api/ui/notifications/ntfy/reveal/challenge {"host"}: the host the
@@ -605,7 +611,7 @@ func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess str
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	c, pk, err := s.takeNtfyReveal(ctx, sess, in)
+	c, pk, err := s.takeNtfyTap(ctx, sess, in)
 	if err != nil {
 		return nil, err
 	}
@@ -626,9 +632,10 @@ func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess str
 	return map[string]string{"topic_url": topic, "host": m.Host}, nil
 }
 
-// takeNtfyReveal consumes the challenge and verifies the tap: takeReview where there are
-// organisations (the signer must be the owner); before them, the passkey alone.
-func (s *Server) takeNtfyReveal(ctx context.Context, sess string, in api.DecideRequest) (*store.Challenge, int64, error) {
+// takeNtfyTap consumes a notifications challenge (the reveal, or a change of the address
+// phones subscribe at; each finish checks its own action) and verifies the tap: takeReview
+// where there are organisations (the signer must be the owner); before them, the passkey alone.
+func (s *Server) takeNtfyTap(ctx context.Context, sess string, in api.DecideRequest) (*store.Challenge, int64, error) {
 	if s.store.Q().Scoped() {
 		c, pk, settle, err := s.takeReview(ctx, sess, "notifications", in)
 		settle(false) // the tap opens nothing

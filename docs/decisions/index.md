@@ -106,6 +106,10 @@ default effort, and prices optional or automatic.
 - `261202-001254-01-deliverability-review-fixes.md`: one host string for the ntfy reveal, the
   reveal is bound to the topic by the challenge record (no hash before the tap), the page forgets
   a revealed topic at the next reload, an unrecognised file class is unknown, smaller fixes.
+- `261202-142518-01-ntfy-subscribe-address.md`: an optional "Phones subscribe at" address (the
+  public name of the ntfy server) beside the publish URL, used by the revealed subscription;
+  changed or cleared only with a passkey tap over a v3 text with old, new and revision,
+  audited and announced.
 
 ## Env names (Forgejo #2, #3)
 

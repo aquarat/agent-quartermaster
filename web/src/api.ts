@@ -88,6 +88,8 @@ export interface Api {
   ntfyTest?(): Promise<unknown>;
   /** POST /api/ui/notifications/ntfy/reveal/{challenge,finish}: the topic URL after a passkey tap. */
   ntfyReveal?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
+  /** POST /api/ui/notifications/ntfy/subscribe-at/{challenge,finish}: the address phones subscribe at, changed with a passkey tap. */
+  ntfySubscribeAt?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
   /** Stages a new organisation's scope key for "Create and admit" (docs/API.md "Organisation requests"). */
@@ -188,6 +190,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     pushTest: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/test`,{}),
     ntfyTest: () => call('POST','/api/ui/notifications/ntfy/test',{}),
     ntfyReveal: (path, body) => call('POST',`/api/ui/notifications/ntfy/reveal/${path}`,body),
+    ntfySubscribeAt: (path, body) => call('POST',`/api/ui/notifications/ntfy/subscribe-at/${path}`,body),
     hosts: () => call('GET','/api/ui/hosts'),
     fleet: () => call('GET','/api/ui/fleet'),
     fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),

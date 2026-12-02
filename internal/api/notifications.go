@@ -14,6 +14,27 @@ type NtfyView struct {
 	Configured bool   `json:"configured"`
 	Host       string `json:"host"`
 	Source     string `json:"source"` // "config", "database" (sealed broker) or ""
+	// SubscribeAt is the owner's address phones subscribe at: an ntfy server base URL,
+	// normalised, without credentials ("" = the server the broker publishes to). It is not
+	// secret (a server address, not the topic). SubscribeRevision counts its changes (0 =
+	// never set); a change signs the next one.
+	SubscribeAt       string `json:"subscribe_at"`
+	SubscribeRevision int    `json:"subscribe_revision"`
+}
+
+// NtfySubscribeChange is POST /api/ui/notifications/ntfy/subscribe-at/challenge: the address
+// the page shows (Old, at Revision) and the one it asks for (New; "" clears it).
+type NtfySubscribeChange struct {
+	Old      string `json:"old"`
+	New      string `json:"new"`
+	Revision int    `json:"revision"`
+}
+
+// NtfySubscribeChanged answers .../subscribe-at/finish: the address now stored and its
+// revision.
+type NtfySubscribeChanged struct {
+	SubscribeAt string `json:"subscribe_at"`
+	Revision    int    `json:"revision"`
 }
 
 // PushView is the Web Push side.

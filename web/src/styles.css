@@ -3097,6 +3097,15 @@ dialog.search-dialog::backdrop {
 .notify-sub.current {
   border-color: var(--ink);
 }
+.notify-subscribe-address,
+.notify-subscribe-form input.text {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.notify-subscribe-form {
+  display: grid;
+  gap: 8px;
+}
 
 /* Settings → Configuration changed */
 .config-review .fp {

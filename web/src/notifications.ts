@@ -23,7 +23,9 @@ export interface PushSubscriptionView {
 }
 
 export interface NotificationsView {
-  ntfy: { configured: boolean; host: string; source: "config" | "database" | "" };
+  /** `subscribe_at`: the owner's address phones subscribe at ("" = the publish server), and
+   * `subscribe_revision`, the count of its changes (a change signs the next one). */
+  ntfy: { configured: boolean; host: string; source: "config" | "database" | ""; subscribe_at: string; subscribe_revision: number };
   push: { available: boolean; vapid_public_key: string; max_subscriptions: number; subscriptions: PushSubscriptionView[] };
 }
 
@@ -73,11 +75,12 @@ export const NTFY_LINKS = {
   guide: "https://github.com/aquarat/agent-quartermaster/blob/main/docs/NOTIFICATIONS.md#ntfy",
 } as const;
 
-/** What subscribing to a topic URL takes, from the URL the broker revealed. */
+/** What subscribing to a topic URL takes, from the URL the broker revealed (and the address
+ * phones subscribe at, when the owner set one). */
 export interface NtfySubscription {
   /** The URL exactly as the broker publishes to it. */
   url: string;
-  /** host[:port] */
+  /** host[:port] phones subscribe at */
   host: string;
   /** The topic name: what the app's "Subscribe to topic" asks for. */
   topic: string;
@@ -113,25 +116,77 @@ export function ntfyProblem(raw: string): string {
   return "";
 }
 
-/** Splits a topic URL for subscribing (null when ntfyProblem says why not). */
-export function ntfySubscription(raw: string): NtfySubscription | null {
+/** Splits a topic URL for subscribing (null when ntfyProblem says why not). With
+ * `subscribeAt` (the owner's address phones subscribe at, in the broker's normal form), the
+ * server and both links use it instead of the publish URL's server; the topic name, the URL
+ * and whether it carries credentials stay the publish URL's. */
+export function ntfySubscription(raw: string, subscribeAt = ""): NtfySubscription | null {
   if (ntfyProblem(raw)) return null;
   const u = new URL(raw);
   const parts = u.pathname.split("/").filter((p) => p !== "");
   const topic = decodeURIComponent(parts.pop()!);
-  const base = parts.length ? "/" + parts.join("/") : "";
-  const origin = `${u.protocol}//${u.host}`;
+  let base = parts.length ? "/" + parts.join("/") : "";
   const credentials = u.username !== "" || u.password !== "" || u.searchParams.has("auth");
-  const server = u.host === "ntfy.sh" && u.protocol === "https:" && !base ? "" : origin + base;
+  let at: URL = u;
+  if (subscribeAt) {
+    at = new URL(subscribeAt);
+    base = at.pathname.replace(/\/+$/, "");
+  }
+  const origin = `${at.protocol}//${at.host}`;
+  const server = at.host === "ntfy.sh" && at.protocol === "https:" && !base ? "" : origin + base;
   return {
     url: raw,
-    host: u.host,
+    host: at.host,
     topic,
     server,
     web: `${origin}${base}/${topic}`,
-    deepLink: base ? "" : `ntfy://${u.host}/${topic}${u.protocol === "http:" ? "?secure=false" : ""}`,
+    deepLink: base ? "" : `ntfy://${at.host}/${topic}${at.protocol === "http:" ? "?secure=false" : ""}`,
     credentials,
   };
+}
+
+/** An address phones subscribe at, as typed: `value` in the broker's normal form (scheme and
+ * host in lower case, no default port, no trailing slash; "" for empty input), `problem` why
+ * the broker would refuse it ("" when it would not), `plain` for http. The broker's
+ * normalSubscribeAddress (internal/server/ntfysubscribe.go) is the rule; this mirrors it so
+ * the page can say so at once. */
+export function subscribeAddress(raw: string): { value: string; problem: string; plain: boolean } {
+  const s = raw.trim();
+  const no = (problem: string) => ({ value: "", problem, plain: false });
+  if (!s) return { value: "", problem: "", plain: false };
+  if (s.length > 256) return no("At most 256 characters.");
+  if (/[?#]/.test(s)) return no("A server address has no query (such as auth=) and no fragment.");
+  if (!/^https?:\/\//i.test(s)) return no("Start with https:// (or http://), then the server's name, such as https://ntfy.example.com.");
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return no("Not a URL such as https://ntfy.example.com.");
+  }
+  if (u.username || u.password || s.includes("@")) return no("No user name or password here: add the user in the ntfy app (Settings → Users).");
+  if (!u.hostname.startsWith("[") && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(u.hostname)) return no("The host name is not valid.");
+  const path = u.pathname.replace(/\/+$/, "");
+  if (path && path.slice(1).split("/").some((p) => !/^[A-Za-z0-9._~-]+$/.test(p) || p === "." || p === "..")) return no("A path prefix has letters, digits and . _ ~ - only.");
+  return { value: `${u.protocol}//${u.host}${path}`, problem: "", plain: u.protocol === "http:" };
+}
+
+/** The canonical the page expects for a change of the address phones subscribe at, before
+ * issued_at and nonce: the address it shows (old), the one asked for (new; "" clears) and the
+ * revision the change makes. */
+export function expectedNtfySubscribeAt(old: string, next: string, revision: number, seal: { installation: string; epoch: string } | null): Record<string, unknown> {
+  const m: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-subscribe-at", id: "ntfy", old, new: next, revision };
+  if (seal) Object.assign(m, { installation: seal.installation, epoch: seal.epoch });
+  return m;
+}
+
+/** The host name of an address, for comparing with the publish host (lower case, punycode,
+ * without brackets). */
+function hostOf(hostOrURL: string): string {
+  try {
+    return new URL(hostOrURL.includes("://") ? hostOrURL : `http://${hostOrURL}`).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return hostOrURL.toLowerCase().replace(/^\[|\]$/g, "");
+  }
 }
 
 /** The real browser. Every call tolerates a missing API (it is "unsupported" then). */
@@ -256,6 +311,8 @@ export class NotificationsPanel {
    * rotated on the same host (aqmasd notice-topic) is never shown from memory. */
   private revealed: (NtfySubscription & { shownFor: string }) | null = null;
   private keepReveal = false;
+  /** The address phones subscribe at as being typed (null: the form is closed). */
+  private editing: { value: string } | null = null;
   private local: Local = { sub: null, hash: null, permission: "default" };
   private status = h("p", { class: "notify-status", role: "status" });
   private busy = false;
@@ -476,6 +533,20 @@ export class NotificationsPanel {
     });
   }
 
+  /** A change of the address phones subscribe at ("" clears it): its own passkey tap, over
+   * the text checked first against what the card shows. */
+  private changeSubscribeAt(next: string): Promise<void> {
+    return this.act(async () => {
+      const deps = this.hooks.reveal!, n = this.view!.ntfy;
+      const old = n.subscribe_at ?? "", revision = n.subscribe_revision ?? 0;
+      const b = await this.api.ntfySubscribeAt!<Review>("challenge", { old, new: next, revision });
+      const tap = await checkTap(b, expectedNtfySubscribeAt(old, next, revision + 1, deps.seal()), deps.rp ?? location.hostname, { allowOpen: false });
+      await this.api.ntfySubscribeAt!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
+      this.editing = null;
+      return next ? `Phones now subscribe at ${next}.` : "Cleared: phones subscribe at the server the broker publishes to.";
+    });
+  }
+
   private hide(): void {
     this.revealed = null;
     this.render();
@@ -524,20 +595,24 @@ export class NotificationsPanel {
     const r = this.revealed && this.revealed.shownFor === n.host ? this.revealed : null;
     if (!r) this.revealed = null;
     const canReveal = !!this.hooks.reveal && !!this.api.ntfyReveal;
+    const at = n.subscribe_at ?? "";
+    // The app's "Use another server" wants the address phones subscribe at, when there is one.
+    const server = at && !/^https:\/\/ntfy\.sh$/.test(at) ? ["tick “Use another server” and enter ", h("span", { class: "mono" }, vt(at)), "."] : ["For a server other than ntfy.sh, tick “Use another server” and enter it."];
     return h(
       "article",
       { class: "card notify-ntfy" },
       h("h3", null, "ntfy"),
       h("p", null, "Sends to ", h("span", { class: "mono" }, vt(n.host || "?")), from ? ` (${from})` : "", ". The rest of the topic URL is a secret and is not shown unless you ask below."),
       h("div", { class: "actions start" }, this.button("Send a test to ntfy", "", () => this.ntfyTest())),
+      this.subscribeAtSection(),
       h(
         "section",
         { class: "notify-subscribe" },
         h("h4", null, "Subscribe on your phone"),
         NotificationsPanel.apps(),
-        h("ol", { class: "notify-steps" }, h("li", null, "In the app, tap + (Subscribe to topic) and enter the topic name. For a server other than ntfy.sh, tick “Use another server” and enter it."), h("li", null, "Send a test from here: the phone should show “aqmas: test notification”.")),
+        h("ol", { class: "notify-steps" }, h("li", null, "In the app, tap + (Subscribe to topic) and enter the topic name. ", at && server.length > 1 ? "Then " : "", ...server), h("li", null, "Send a test from here: the phone should show “aqmas: test notification”.")),
         r
-          ? this.subscription(r)
+          ? this.subscription(at ? ntfySubscription(r.url, at)! : r, !!at)
           : [
               h("p", { class: "muted" }, "The topic name is a secret: anyone who has it, or the link, can read every notice and send fake ones. Showing it takes a passkey tap, is logged, and is announced on ntfy and the other browsers."),
               canReveal ? h("div", { class: "actions start" }, this.button("Show the subscription…", "", () => this.reveal())) : null,
@@ -546,8 +621,93 @@ export class NotificationsPanel {
     );
   }
 
-  /** The revealed subscription: what to type, what to tap, and the warnings that go with it. */
-  private subscription(r: NtfySubscription): Child {
+  /** "Phones subscribe at": the owner's address for phones, when the broker publishes to an
+   * address phones cannot reach (docs/NOTIFICATIONS.md, "Phones subscribe at"). */
+  private subscribeAtSection(): HTMLElement {
+    const n = this.view!.ntfy, at = n.subscribe_at ?? "";
+    const canChange = !!this.hooks.reveal && !!this.api.ntfySubscribeAt;
+    const out: Child[] = [h("h4", null, "Phones subscribe at")];
+    if (at) {
+      const differs = hostOf(at) !== hostOf(n.host);
+      out.push(
+        h("p", null, "Phones subscribe at ", h("span", { class: "mono notify-subscribe-address" }, vt(at)), "."),
+        differs ? h("p", { class: "notify-subscribe-differs" }, "The broker publishes to ", h("span", { class: "mono" }, vt(n.host || "?")), ", another address: it keeps publishing there, and phones are told this one. Both must reach the same ntfy server.") : null,
+        at.startsWith("http:") ? h("p", { class: "warn notify-subscribe-plain" }, "This address is plain http: a phone away from your network normally needs https, and over http the topic name crosses the network unencrypted.") : null,
+      );
+    } else {
+      out.push(
+        h("p", null, "Phones subscribe at the server the broker publishes to (", h("span", { class: "mono" }, vt(n.host || "?")), ")."),
+        h("p", { class: "muted" }, "If the broker publishes over your local network (such as http://192.0.2.7:8080), a phone away from home cannot reach that address. Set the public address of the same ntfy server (such as https://ntfy.example.com): the subscription below then uses it, and the broker keeps publishing where it does."),
+      );
+    }
+    if (canChange) {
+      if (this.editing) out.push(this.subscribeForm(at));
+      else
+        out.push(
+          h(
+            "div",
+            { class: "actions start" },
+            at
+              ? [
+                  this.button("Change…", "", async () => this.openForm(at)),
+                  this.button("Clear", "deny", () => this.changeSubscribeAt("")),
+                ]
+              : this.button("Set the address phones subscribe at…", "", async () => this.openForm("")),
+          ),
+        );
+      out.push(h("p", { class: "muted" }, "Changing it takes a passkey tap, is logged, and is announced on ntfy and the other browsers: an address you did not set could have you type the topic name into someone else's server."));
+    }
+    return h("section", { class: "notify-subscribe-at" }, out);
+  }
+
+  private openForm(value: string): void {
+    this.editing = { value };
+    this.render();
+    this.el.querySelector<HTMLInputElement>("#notify-subscribe-input")?.focus();
+  }
+
+  /** The address being typed, checked as the broker checks it at every keystroke. */
+  private subscribeForm(current: string): HTMLElement {
+    const input = h("input", { type: "text", class: "text mono", id: "notify-subscribe-input", inputmode: "url", autocomplete: "off", spellcheck: "false", placeholder: "https://ntfy.example.com", maxlength: "256" });
+    input.value = this.editing!.value;
+    const hint = h("p", { class: "hint notify-subscribe-hint", "aria-live": "polite" });
+    const save = this.button("Save with a passkey", "approve", () => {
+      const a = subscribeAddress(input.value);
+      return a.problem || !a.value ? Promise.resolve(this.say(a.problem || "Enter an address, or Cancel.", true)) : this.changeSubscribeAt(a.value);
+    });
+    const check = () => {
+      if (this.editing) this.editing.value = input.value;
+      const a = subscribeAddress(input.value);
+      const same = !!a.value && a.value === current;
+      hint.textContent = vt(a.problem || (same ? "That is the address already set." : a.plain ? "Plain http: a phone away from your network normally needs https, and over http the topic name crosses the network unencrypted." : a.value && a.value !== input.value.trim() ? `Saved as ${a.value}.` : "The ntfy server's address, without the topic: an origin and, if the server sits under a path, that path."));
+      hint.classList.toggle("error", !!a.problem);
+      hint.classList.toggle("warn", !a.problem && a.plain);
+      save.disabled = this.busy || !!a.problem || !a.value || same;
+    };
+    input.addEventListener("input", check);
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !save.disabled) save.click();
+    });
+    check();
+    return h(
+      "div",
+      { class: "notify-subscribe-form" },
+      h("div", { class: "field" }, h("label", { for: input.id }, "Address phones subscribe at"), input, hint),
+      h(
+        "div",
+        { class: "actions start" },
+        save,
+        this.button("Cancel", "", async () => {
+          this.editing = null;
+          this.render();
+        }),
+      ),
+    );
+  }
+
+  /** The revealed subscription: what to type, what to tap, and the warnings that go with it.
+   * With an address phones subscribe at (`atSet`), the publish URL is labelled as that. */
+  private subscription(r: NtfySubscription, atSet = false): Child {
     const L = NotificationsPanel.link;
     return [
       h("p", { class: "warn" }, "Anyone with this topic name or these links can read every notice and send fake ones. Do not paste them into a chat, a ticket or a screenshot."),
@@ -558,7 +718,7 @@ export class NotificationsPanel {
         h("dd", { class: "mono" }, vt(r.topic)),
         h("dt", null, "Server"),
         h("dd", { class: "mono" }, r.server ? vt(r.server) : "ntfy.sh (the app's default)"),
-        h("dt", null, "Topic URL"),
+        h("dt", null, atSet ? "Broker publishes to" : "Topic URL"),
         h("dd", { class: "mono notify-url" }, vt(r.url)),
       ),
       h(

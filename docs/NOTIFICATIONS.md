@@ -133,7 +133,8 @@ paths, Refs) and send fake ones. Settings → Notifications shows whether ntfy i
 topic's **host** only, and has **Send a test to ntfy**. Without ntfy it says what ntfy is,
 links the apps, and says how to choose a topic and where it is configured; with ntfy it has a
 "Subscribe on your phone" section, and the topic itself is shown only after a passkey tap
-(section 3).
+(section 3). When the broker publishes to an address phones cannot reach (its own ntfy server
+over the LAN), set the address phones subscribe at ("Phones subscribe at", below).
 
 ### 1. Choose a topic
 
@@ -205,6 +206,37 @@ host; which topic it is for stays in the broker's challenge record, so a topic c
 between the challenge and the tap, on the same host too, is not shown. It opens no bucket. Each reveal is audited (`ntfy_reveal`, with the host only) and
 announced on ntfy and to every enabled browser, with the address it came from: a reveal you
 did not make shows up where you are listening. The URL is never logged.
+
+### Phones subscribe at
+
+The broker publishes to its topic URL, and by default the page tells phones to subscribe at
+that same server. When the broker publishes to your own ntfy server over the LAN (say
+`http://192.0.2.7:8080/aqmas-…`), a phone away from home cannot reach that address; it needs
+the public name of the same server (`https://ntfy.example.com`). Settings → Notifications →
+ntfy → **Phones subscribe at** holds that address (decision
+`decisions/261202-142518-01-ntfy-subscribe-address.md`):
+
+- **Set the address phones subscribe at…** (or **Change…**) takes the server's base URL: an
+  http or https origin and, if the server sits under a path, that path; no topic, no user name
+  or password, no query such as `auth=`, no fragment. The page writes it in its normal form
+  (lower case, no default port, no trailing slash) and says at once what the broker would
+  refuse; plain http is accepted with a warning (a phone off your network normally needs
+  https, and over http the topic name crosses the network unencrypted). **Clear** goes back to
+  the publish server.
+- It changes only with a **passkey tap** of its own, like showing the topic: an address you
+  did not set could have you type the topic name into someone else's server. The signed text
+  names the old address, the new one and the revision the change makes; a page that loaded an
+  older revision is refused. Each change is audited (`ntfy_subscribe_at`, old and new) and
+  announced on ntfy and to every enabled browser, with the address it came from.
+- When it is set, the card says so, and says plainly when it is not the server the broker
+  publishes to. **Show the subscription…** then uses it for the **server**, **Open in the
+  ntfy app** (the same rules: none under a path, `?secure=false` for http) and **Open in the
+  browser**; the topic name is the same, and the topic URL the broker publishes to is still
+  listed, as "Broker publishes to".
+- The broker keeps publishing where it did: this changes what the page tells phones, nothing
+  else. Both addresses must lead to the same ntfy server; send a test to check. The address is
+  not secret (it is a server, not the topic) and is stored in the broker's database (unsealed,
+  like the topic of a sealed broker); an older broker ignores it.
 
 **A topic URL with credentials.** When the URL carries the broker's publishing credentials
 (ntfy's `auth` query parameter, or `user:password@`), the page shows the URL as it is but

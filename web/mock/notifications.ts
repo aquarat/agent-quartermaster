@@ -3,6 +3,7 @@
 // real P-256 key made at start, so a real browser pointed at the mock can subscribe; tests
 // are recorded, nothing is sent.
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { subscribeAddress } from "../src/notifications";
 
 export interface MockSub {
   id: string;
@@ -35,6 +36,9 @@ export class MockNotifications {
   ntfy = { configured: true, host: "ntfy.example.com", source: "config" as "config" | "database" | "" };
   /** The whole topic URL: the broker reveals it only after a passkey tap. */
   topicUrl = "https://ntfy.example.com/aqmas-0123456789abcdef0123456789abcdef";
+  /** The address phones subscribe at ("" = not set) and the count of its changes. */
+  subscribeAt = "";
+  subscribeRevision = 0;
   /** Set by the mock server: the passkey ceremony for the reveal. */
   revealDeps?: RevealDeps;
   max = 10;
@@ -54,7 +58,7 @@ export class MockNotifications {
 
   view() {
     return {
-      ntfy: this.ntfy.configured ? this.ntfy : { configured: false, host: "", source: "" },
+      ntfy: { ...(this.ntfy.configured ? this.ntfy : { configured: false, host: "", source: "" }), subscribe_at: this.subscribeAt, subscribe_revision: this.subscribeRevision },
       push: {
         available: this.available,
         vapid_public_key: this.available ? this.vapid : "",
@@ -98,6 +102,34 @@ export class MockNotifications {
     return { topic_url: this.topicUrl, host: this.ntfy.host };
   }
   private bound = new Map<string, string>();
+
+  /** POST /api/ui/notifications/ntfy/subscribe-at/{challenge,finish} (docs/API.md
+   * "Notifications"): the address phones subscribe at, changed with a passkey tap. */
+  subscribe(req: Request, p: string, body: Record<string, unknown>, session: string | undefined, canonicalJSON: (v: unknown) => string, fail: (status: number, code: string, msg: string) => never): unknown {
+    const d = this.revealDeps!;
+    if (p.endsWith("/challenge")) {
+      const next = typeof body.new === "string" ? body.new : "";
+      const a = subscribeAddress(next);
+      if (a.problem) return fail(400, "bad_request", "the address phones subscribe at: " + a.problem);
+      if (a.value !== next) return fail(400, "bad_request", "write the address phones subscribe at as " + a.value);
+      if (body.old !== this.subscribeAt || body.revision !== this.subscribeRevision) return fail(409, "conflict", "the address phones subscribe at changed since this page loaded it: reload and try again");
+      if (next === this.subscribeAt) return fail(400, "bad_request", "nothing changes");
+      if (next && !this.ntfy.configured) return fail(409, "conflict", "no ntfy topic is configured (docs/NOTIFICATIONS.md)");
+      const canonical: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-subscribe-at", id: "ntfy", old: this.subscribeAt, new: next, revision: this.subscribeRevision + 1, issued_at: iso(), nonce: randomBytes(32).toString("base64url") };
+      const seal = d.seal();
+      if (seal) Object.assign(canonical, seal);
+      const text = canonicalJSON(canonical);
+      const { id, challenge } = d.issue(text, canonical, session);
+      return { challenge_id: id, canonical: text, public_key: d.requestOptions(req, challenge) };
+    }
+    const c = d.redeem(body.challenge_id, body.assertion, session);
+    if (c.object !== "notifications" || c.action !== "ntfy-subscribe-at") return fail(400, "bad_request", "invalid change of the address phones subscribe at");
+    if (c.old !== this.subscribeAt || c.revision !== this.subscribeRevision + 1) return fail(409, "conflict", "the address phones subscribe at changed since the review: reload and try again");
+    this.subscribeAt = String(c.new);
+    this.subscribeRevision = Number(c.revision);
+    d.audit("ntfy_subscribe_at", "ntfy", `old=${String(c.old) || "none"} new=${this.subscribeAt || "none"} revision=${this.subscribeRevision}`);
+    return { subscribe_at: this.subscribeAt, revision: this.subscribeRevision };
+  }
   private topicHash(): string {
     return createHash("sha256").update(this.topicUrl, "utf8").digest("hex");
   }

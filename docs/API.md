@@ -326,18 +326,20 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 ### Notifications (Settings → Notifications)
 
 Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`),
-except showing the ntfy topic URL, which is a tap of its own (below); the usual POST guards
-apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
+except showing the ntfy topic URL and changing the address phones subscribe at, each a tap of
+its own (below); the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
 | endpoint | body | response |
 |---|---|---|
-| `GET /api/ui/notifications` | | `{ntfy: {configured, host, source}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}}` |
+| `GET /api/ui/notifications` | | `{ntfy: {configured, host, source, subscribe_at, subscribe_revision}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}}` |
 | `POST /api/ui/notifications/push/subscribe` | `{endpoint, keys: {p256dh, auth}, label, replaces?}` (a `PushSubscription.toJSON()` plus a label; other fields are ignored) | `{id, created}`. A re-registration (`created` false, not announced): the same endpoint again (keys and label updated), or a new endpoint with `replaces` = this browser's previous endpoint URL (the entry keeps its id and label). Anything else is a new browser: 429 `rate_limited` beyond 5 additions or removals per 10 minutes |
 | `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown; 429 as above |
 | `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last push test (to any browser) |
 | `POST /api/ui/notifications/ntfy/test` | `{}` | `OK`; 409 `conflict` without a topic, 502 `push_failed` when the ntfy server refused, 429 within 5 s |
 | `POST /api/ui/notifications/ntfy/reveal/challenge` (0.15.0) | `{host}`: the `ntfy.host` the page shows | `{challenge_id, canonical, public_key}`; 409 `conflict` without a topic or when the topic's host is another; 403 for a session that is not the owner's |
 | `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
+| `POST /api/ui/notifications/ntfy/subscribe-at/challenge` (0.16.0) | `{old, new, revision}`: the `ntfy.subscribe_at` and `ntfy.subscribe_revision` the page shows, and the address asked for (`""` clears) | `{challenge_id, canonical, public_key}`; 400 `bad_request` for an address that is not valid or not in normal form (the message names the normal form) or when nothing changes; 409 `conflict` when the broker has another address or revision, or to set one without a topic; 403 for a session that is not the owner's |
+| `POST /api/ui/notifications/ntfy/subscribe-at/finish` (0.16.0) | `{challenge_id, assertion}` | `{subscribe_at, revision}`; 400 for a challenge of another action; 409 when the address or revision changed since the challenge |
 
 - `ntfy.host` is the host name of the topic URL only (without a port, as the URL writes it):
   the URL is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap
@@ -355,6 +357,23 @@ apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
   enabled browser with the client address and time, like a browser added. Before organisations
   every passkey is the owner's; with them the signer must be the owner. `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
   `""`.
+- `ntfy.subscribe_at` (0.16.0) is the address phones subscribe at, `""` when not set (phones
+  then use the publish server), and `ntfy.subscribe_revision` the number of changes so far (0 =
+  never set); both are present whether or not a topic is configured. The address is an ntfy
+  server base URL in normal form: http or https, a host name or IPv6 literal, an optional port
+  (never the scheme's default), an optional path prefix of `A-Za-z0-9._~-` segments, no
+  trailing slash, no user name or password, no query, no fragment, printable ASCII, at most 256
+  characters (decision `261202-142518-01`). It is not secret. The page uses it for the server
+  and both links of the revealed subscription; the broker keeps publishing to its topic URL.
+  A change is a v3 review: `{"v":3,"object":"notifications","action":"ntfy-subscribe-at",
+  "id":"ntfy","old":OLD,"new":NEW,"revision":N,"issued_at","nonce"}`, plus `installation` and
+  `epoch` on a sealed broker, where `revision` is the one the change makes (the shown revision
+  plus one). The finish applies it only over exactly `old` at `revision - 1` (stored in the
+  `ntfy_subscribe` table, compare-and-swap), so a stale or replayed tap changes nothing.
+  The page checks the text before offering the tap; never part of a window or batch; owner
+  only, as for the reveal. Audit `ntfy_subscribe_at`, object `ntfy`, detail
+  `old=… new=… revision=… passkey=… nonce=…` (`none` for empty); every change is announced on
+  ntfy and to every enabled browser with the client address and time.
 - `push.available` is false while the broker runs without Web Push (seal staging, migration
   required, personal cutover, recovery); the POSTs then answer 404.
 - `PushSubscription {id, label, service, endpoint_sha256, created_at, last_success_at?,
