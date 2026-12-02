@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -70,9 +71,11 @@ func mcpTools() []mcpTool {
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(false)},
 		{Name: "aqmas_list_targets", Description: "SSH targets this host may ask a certificate for: name, address, port, allowed login users, whether it runs bound commands (exec: true, with any command templates) and whether its certificates are not bound to this host's address. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(true)},
-		{Name: "aqmas_run", Description: "Run a command on this host with a secret or env set injected into its environment (like `aqmas run PATH --why ... -- COMMAND`). The command is started directly, without a shell; for shell syntax pass [\"sh\",\"-c\",\"...\"]. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). The secret's value is never returned by aqmas itself, but the output is returned as the command printed it: if your command prints the secret, the output contains it, so do not print it." + blocks,
-			InputSchema: schema([]string{"path", "why", "command"}, map[string]any{
-				"path":                     prop("string", "organisation/service/set of a secret or env set (see aqmas_list_credentials)."),
+		{Name: "aqmas_run", Description: "Run a command on this host with a secret or env set injected into its environment (like `aqmas run PATH --why ... -- COMMAND`). The command is started directly, without a shell; for shell syntax pass [\"sh\",\"-c\",\"...\"]. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). The secret's value is never returned by aqmas itself, but the output is returned as the command printed it: if your command prints the secret, the output contains it, so do not print it. Several env sets of one organisation (a whole stack) go in one request and one owner tap: pass sets and/or set_regex instead of path." + blocks,
+			InputSchema: schema([]string{"why", "command"}, map[string]any{
+				"path":                     prop("string", "organisation/service/set of a secret or env set (see aqmas_list_credentials). Or sets / set_regex."),
+				"sets":                     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 16, "description": "Several env sets of ONE organisation in one request: exact paths, or globs with * and ? inside a segment (e.g. acme/*/*-credentials; the organisation is literal). Key names two sets share are refused."},
+				"set_regex":                prop("string", "An RE2 regular expression matched against whole set paths; it must start with the literal organisation and a slash (e.g. ^acme/web/(api|worker)$)."),
 				"why":                      propWhy,
 				"command":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The command and its arguments."},
 				"env":                      prop("string", "For a secret (or a one-key set): deliver under this variable name instead of its own."),
@@ -584,6 +587,8 @@ func mcpList(targets bool) func(context.Context, *Env, json.RawMessage) (string,
 func mcpRun(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
 	var a struct {
 		Path, Why, Env, Cwd string
+		Sets                []string
+		Regex               string `json:"set_regex"`
 		Command             []string
 		TTL                 int `json:"ttl_seconds"`
 		Timeout             int `json:"timeout_seconds"`
@@ -592,20 +597,31 @@ func mcpRun(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
 	if err := mcpArgs(raw, &a); err != nil {
 		return "", err
 	}
-	if !envset.ValidPath(a.Path) || len(a.Command) == 0 || strings.TrimSpace(a.Why) == "" {
-		return "", &UsageError{Msg: "path (organisation/service/set), why and command are required"}
+	sets := slices.Clone(a.Sets)
+	if a.Path != "" {
+		sets = append([]string{a.Path}, sets...)
+	}
+	group := IsGroup(sets, a.Regex)
+	if !group && (len(sets) != 1 || !envset.ValidPath(sets[0])) || len(a.Command) == 0 || strings.TrimSpace(a.Why) == "" {
+		return "", &UsageError{Msg: "path (organisation/service/set) or sets / set_regex, why and command are required"}
+	}
+	if group && a.Env != "" {
+		return "", &UsageError{Msg: "env renames the variable of one secret; it does not go with several sets"}
 	}
 	if a.TTL < 0 {
 		return "", &UsageError{Msg: "ttl_seconds must be positive"}
 	}
 	var res runResult
+	// The command runs under the call's own context, not the approval deadline.
+	run := func(exe string, argv, env []string) (err error) {
+		res, err = runCaptured(ctx, seconds(a.Timeout, 300, 3600), exe, argv, env, a.Cwd)
+		return err
+	}
 	err := approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) error {
-		return e.EnvDeliver(actx, EnvOptions{Path: a.Path, Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, EnvName: a.Env,
-			// The command runs under the call's own context, not the approval deadline.
-			Run: func(exe string, argv, env []string) (err error) {
-				res, err = runCaptured(ctx, seconds(a.Timeout, 300, 3600), exe, argv, env, a.Cwd)
-				return err
-			}})
+		if group {
+			return e.EnvGroup(actx, GroupOptions{Selectors: SplitSelectors(sets, a.Regex), Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, Run: run})
+		}
+		return e.EnvDeliver(actx, EnvOptions{Path: sets[0], Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, EnvName: a.Env, Run: run})
 	})
 	if err != nil {
 		return "", err

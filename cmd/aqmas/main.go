@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -107,6 +108,13 @@ Usage:
       Print one secret's value to stdout. Prefer run: with get the value has left aqmas.
   aqmas checkout|co PATH --why REASON [--file .env]; aqmas checkin|ci PATH
   aqmas checkout-shell|cos PATH --why REASON; aqmas checkin-shell|cis PATH
+  aqmas run --set PATH [--set PATH ...] [--set-regex RE] --why REASON -- COMMAND...
+  aqmas checkout PATH PATH ... [--set-regex RE] [--file-dir DIR] --why REASON
+      Several env sets of one organisation with one request and one owner tap: exact
+      paths, globs (ORG/*/*-credentials: * and ? within a segment) or an anchored RE2
+      regex (it starts with ORG/). run refuses key names two sets share; checkout writes
+      one file per set, SET.env (SERVICE-SET.env when two sets share a name), in DIR or
+      the working directory; aqmas checkin each PATH. checkout-shell takes the same.
   aqmas reap-checkouts        remove what a killed checkout holder left (run at login)
   aqmas sign ORG/SERVICE/KEY --why REASON [--ttl 30m [--count N]] FILE... | - | --digest sha256:HEX
       Have aqmas sign: files are hashed here, the owner approves the names, sizes
@@ -241,13 +249,20 @@ func run(args []string) int {
 	case "org":
 		return runOrg(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
-		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true})
+		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "set": true, "set-regex": true, "file-dir": true})
 		if err != nil {
 			return fail(err)
 		}
-		if len(f.pos) != 1 || cmd != "run" && len(f.cmd) > 0 {
+		// Several sets of one organisation in one request (docs/API.md "Multi-set env
+		// releases"): paths (positional or --set, globs allowed) and --set-regex.
+		sets := append(slices.Clone(f.pos), f.multi["set"]...)
+		if client.IsGroup(sets, f.str["set-regex"]) || f.str["file-dir"] != "" {
+			return runGroup(ctx, env, cmd, f, sets)
+		}
+		if len(sets) != 1 || cmd != "run" && len(f.cmd) > 0 {
 			return fail(&client.UsageError{Msg: "expected qualified set path"})
 		}
+		f.pos = sets
 		if _, given := f.str["env"]; given && (cmd != "run" || f.str["env"] == "") {
 			return fail(&client.UsageError{Msg: "--env NAME renames the variable for aqmas run"})
 		}
@@ -903,4 +918,37 @@ func parseFlags(args []string, spec map[string]bool) (*flags, error) {
 		f.multi[name] = append(f.multi[name], val)
 	}
 	return f, nil
+}
+
+// runGroup is run, checkout or checkout-shell of several sets with one request.
+func runGroup(ctx context.Context, env *client.Env, cmd string, f *flags, sets []string) int {
+	mode := map[string]string{"run": "process", "checkout": "file", "co": "file", "checkout-shell": "shell", "cos": "shell"}[cmd]
+	switch {
+	case mode == "":
+		return fail(&client.UsageError{Msg: "aqmas get prints one secret: name one path"})
+	case f.str["env"] != "":
+		return fail(&client.UsageError{Msg: "--env renames the variable of one secret; it does not go with several sets"})
+	case f.str["file"] != "":
+		return fail(&client.UsageError{Msg: "--file names one checkout; with several sets each file is named after its set (--file-dir DIR chooses where)"})
+	case f.str["file-dir"] != "" && mode != "file":
+		return fail(&client.UsageError{Msg: "--file-dir goes with checkout"})
+	case mode != "process" && len(f.cmd) > 0:
+		return fail(&client.UsageError{Msg: "only run takes -- COMMAND"})
+	}
+	if mode == "file" {
+		if err := client.ReapEnv(); err != nil {
+			return fail(err)
+		}
+	}
+	ttl := 0
+	if f.str["ttl"] == "indefinite" {
+		ttl = -1
+	} else if f.str["ttl"] != "" {
+		d, err := time.ParseDuration(f.str["ttl"])
+		if err != nil || d <= 0 || d%time.Second != 0 {
+			return fail(&client.UsageError{Msg: "invalid TTL"})
+		}
+		ttl = int(d / time.Second)
+	}
+	return fail(env.EnvGroup(ctx, client.GroupOptions{Selectors: client.SplitSelectors(sets, f.str["set-regex"]), Mode: mode, Why: f.str["why"], TTL: ttl, FileDir: f.str["file-dir"], Command: f.cmd}))
 }

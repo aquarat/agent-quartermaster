@@ -572,32 +572,38 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 			return empty, err
 		}
 		v.Consumed = true
-		// Every delivered name is one of the reviewed revision's, each once. A name this CLI
-		// blocks is never handed over, whatever the broker sent; a name the broker withheld
-		// (its rules may be newer) must say so.
-		got := envset.Names(out.Entries)
-		if !reflect.DeepEqual(out.Release, v) || envset.CheckEntries(out.Entries) != nil || slices.ContainsFunc(got, func(n string) bool { return !slices.Contains(b.Names, n) }) {
-			wipe(out.Entries)
-			return empty, errors.New("collected env release does not match the reviewed revision")
-		}
-		withheld := envset.Blocked(b.Names)
-		for _, n := range b.Names {
-			if !slices.Contains(got, n) && !slices.Contains(withheld, n) {
-				if !slices.Contains(out.Withheld, n) {
-					wipe(out.Entries)
-					return empty, errors.New("collected env release does not match the reviewed revision")
-				}
-				withheld = append(withheld, n)
-			}
-		}
-		out.Entries = slices.DeleteFunc(out.Entries, func(x envset.Entry) bool { return slices.Contains(withheld, x.Name) })
-		slices.Sort(withheld)
-		out.Withheld = withheld
-		if len(out.Entries) == 0 {
-			return empty, errors.New("nothing was delivered: every name of the set is withheld (blocked)")
-		}
-		return out, nil
+		return checkCollected(b, v, out)
 	}
+}
+
+// checkCollected verifies a collection against the release it was approved as: every
+// delivered name is one of the reviewed revision's, each once. A name this CLI blocks is
+// never handed over, whatever the broker sent; a name the broker withheld (its rules may be
+// newer) must say so.
+func checkCollected(b envset.Binding, v envset.Release, out envset.Collection) (envset.Collection, error) {
+	var empty envset.Collection
+	got := envset.Names(out.Entries)
+	if !reflect.DeepEqual(out.Release, v) || envset.CheckEntries(out.Entries) != nil || slices.ContainsFunc(got, func(n string) bool { return !slices.Contains(b.Names, n) }) {
+		wipe(out.Entries)
+		return empty, errors.New("collected env release does not match the reviewed revision")
+	}
+	withheld := envset.Blocked(b.Names)
+	for _, n := range b.Names {
+		if !slices.Contains(got, n) && !slices.Contains(withheld, n) {
+			if !slices.Contains(out.Withheld, n) {
+				wipe(out.Entries)
+				return empty, errors.New("collected env release does not match the reviewed revision")
+			}
+			withheld = append(withheld, n)
+		}
+	}
+	out.Entries = slices.DeleteFunc(out.Entries, func(x envset.Entry) bool { return slices.Contains(withheld, x.Name) })
+	slices.Sort(withheld)
+	out.Withheld = withheld
+	if len(out.Entries) == 0 {
+		return empty, errors.New("nothing was delivered: every name of " + b.Path + " is withheld (blocked)")
+	}
+	return out, nil
 }
 
 type checkoutRecord struct {
@@ -691,7 +697,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return errors.New("refusing shell exports to terminal; use eval with command substitution")
 		}
 	case "file":
-		if err = filePreflight(file); err != nil {
+		if err = filePreflight("", file); err != nil {
 			return err
 		}
 	default:
@@ -745,7 +751,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	}
 	r := checkoutRecord{Path: path, Mode: mode, Grant: out.Release.Grant, Names: envset.Names(out.Entries), Until: out.Release.Until}
 	if mode == "file" {
-		return e.fileCheckout(slot, file, r, out.Entries)
+		return e.fileCheckout(slot, "", file, r, out.Entries)
 	}
 	if err = e.saveShell(slot, r); err != nil {
 		return err

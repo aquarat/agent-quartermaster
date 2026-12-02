@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ type fakeIface struct {
 	modes     []string
 	reasons   []string
 	checkins  []string // grant IDs checked in
+	groups    map[string]*envset.Group
+	listed    bool   // the organisation lets hosts list: the group answer names its members
+	smuggle   string // a path the fake approves although nobody asked for it
 }
 
 func (f *fakeServer) setupIface(mux *http.ServeMux) {
@@ -120,6 +124,81 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 		defer f.mu.Unlock()
 		if rel := f.iface.releases[r.PathValue("id")]; rel != nil {
 			rel.Status = "cancelled"
+		}
+		writeJSON(w, 200, api.OK{OK: true})
+	})
+	f.iface.groups = map[string]*envset.Group{}
+	mux.HandleFunc("POST /v2/env/groups", func(w http.ResponseWriter, r *http.Request) {
+		host, ok := f.host(w, r)
+		if !ok {
+			return
+		}
+		var in envset.GroupRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		org, err := in.Selectors.Valid()
+		if err != nil || in.NameRules != 2 {
+			apiErr(w, 400, "bad_request", "bad selectors")
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := fmt.Sprintf("GRP%04d", len(f.iface.groups)+1)
+		g := &envset.Group{ID: id, Ref: id[len(id)-6:], Org: org, Host: host, Selectors: in.Selectors, Mode: in.Mode, Reason: in.Reason, TTL: 600, Members: []envset.Binding{}, Listed: f.iface.listed, Status: "pending", Deadline: time.Now().Add(10 * time.Minute).UnixMilli(), Releases: []envset.Release{}}
+		for _, p := range sortedKeys(f.iface.sets) {
+			if in.Selectors.Match(p) {
+				b, _ := binding(host, p)
+				g.Members = append(g.Members, b)
+			}
+		}
+		f.iface.groups[id] = g
+		f.iface.modes, f.iface.reasons = append(f.iface.modes, in.Mode), append(f.iface.reasons, in.Reason)
+		out := *g
+		if !g.Listed {
+			out.Members = []envset.Binding{}
+		}
+		writeJSON(w, 200, out)
+	})
+	mux.HandleFunc("GET /v2/env/groups/{id}", func(w http.ResponseWriter, r *http.Request) {
+		host, ok := f.host(w, r)
+		if !ok {
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		g := f.iface.groups[r.PathValue("id")]
+		if g == nil {
+			apiErr(w, 404, api.ErrNotFound, "not found")
+			return
+		}
+		switch {
+		case f.iface.decision == "denied":
+			g.Status = "denied"
+		case f.iface.decision == "pending" || g.Status != "pending":
+		default:
+			members := g.Members
+			if f.iface.smuggle != "" {
+				b, _ := binding(host, f.iface.smuggle)
+				members = append(members, b)
+			}
+			for _, b := range members {
+				rid := fmt.Sprintf("ENV%04d", len(f.iface.releases)+1)
+				rel := &envset.Release{Binding: b, ID: rid, Grant: "G" + rid, Mode: g.Mode, Peer: "127.0.0.1", Reason: g.Reason, TTL: 600, Deadline: g.Deadline, Until: time.Now().Add(10 * time.Minute).UnixMilli(), Status: "approved"}
+				f.iface.releases[rid] = rel
+				g.Releases = append(g.Releases, *rel)
+			}
+			g.Status = "approved"
+		}
+		out := *g
+		if !g.Listed {
+			out.Members = []envset.Binding{}
+		}
+		writeJSON(w, 200, out)
+	})
+	mux.HandleFunc("POST /v2/env/groups/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if g := f.iface.groups[r.PathValue("id")]; g != nil {
+			g.Status = "cancelled"
 		}
 		writeJSON(w, 200, api.OK{OK: true})
 	})
@@ -577,5 +656,111 @@ func TestMCPServer(t *testing.T) {
 	s.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, id))
 	if r = s.read(nil); !strings.Contains(string(r.Result), `"isError":true`) {
 		t.Fatalf("cancelled call: %s", r.Result)
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// One request for a stack: the host names a glob, the owner approves, run gets every set.
+// The CLI refuses what it did not ask for and key names two sets share.
+func TestRunGroup(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	f.iface.sets["acme/stack/web-credentials"] = []envset.Entry{{Name: "WEB_TOKEN", Value: "w"}}
+	f.iface.sets["acme/stack/worker-credentials"] = []envset.Entry{{Name: "WORKER_TOKEN", Value: "k"}}
+	f.iface.sets["acme/stack/admin-credentials"] = []envset.Entry{{Name: "ADMIN_TOKEN", Value: "a"}}
+	ctx := context.Background()
+	var got []string
+	run := func(exe string, argv, env []string) error { got = env; return nil }
+	sel := SplitSelectors([]string{"acme/stack/*-credentials"}, "")
+	if err := e.EnvGroup(ctx, GroupOptions{Selectors: sel, Mode: "process", Why: "start the stack", Command: []string{"true"}, Run: run}); err != nil {
+		t.Fatalf("run: %v\n%s", err, e.stderr)
+	}
+	joined := strings.Join(got, "\n")
+	for _, kv := range []string{"WEB_TOKEN=w", "WORKER_TOKEN=k", "ADMIN_TOKEN=a"} {
+		if !strings.Contains(joined, kv) {
+			t.Fatalf("environment %q lacks %s", got, kv)
+		}
+	}
+	if len(f.iface.groups) != 1 || len(f.iface.modes) != 1 || f.iface.reasons[0] != "start the stack" {
+		t.Fatalf("requests: %d groups, modes %v", len(f.iface.groups), f.iface.modes)
+	}
+	// Listing off: before the decision only the count of selectors and the Ref.
+	if !strings.Contains(e.stderr.String(), "awaiting one process release for 1 selector(s)") || strings.Contains(e.stderr.String(), "matched") {
+		t.Fatalf("stderr: %s", e.stderr)
+	}
+	// Listing on: the matches are printed.
+	f.iface.listed = true
+	e.stderr.Reset()
+	if err := e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors([]string{"acme/stack/web-credentials", "acme/stack/admin-credentials"}, ""), Mode: "process", Why: "x", Command: []string{"true"}, Run: run}); err != nil {
+		t.Fatalf("listed: %v", err)
+	}
+	if !strings.Contains(e.stderr.String(), "matched 2 set(s): acme/stack/admin-credentials, acme/stack/web-credentials") {
+		t.Fatalf("stderr: %s", e.stderr)
+	}
+	// Two sets with the same key name: refused before anything is collected.
+	f.iface.sets["acme/stack/web2-credentials"] = []envset.Entry{{Name: "WEB_TOKEN", Value: "x"}}
+	before := len(f.iface.releases)
+	err := e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors(nil, "^acme/stack/web.*$"), Mode: "process", Why: "x", Command: []string{"true"}, Run: run})
+	if err == nil || !strings.Contains(err.Error(), "WEB_TOKEN (acme/stack/web-credentials, acme/stack/web2-credentials)") {
+		t.Fatalf("clash: %v", err)
+	}
+	for _, r := range f.iface.releases {
+		if r.Consumed && r.ID > fmt.Sprintf("ENV%04d", before) {
+			t.Fatal("a clashing set was collected")
+		}
+	}
+	// A set nobody asked for: refused, nothing collected.
+	f.iface.smuggle = "acme/stack/admin-credentials"
+	delete(f.iface.sets, "acme/stack/web2-credentials")
+	if err := e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors([]string{"acme/stack/web-credentials"}, "^acme/stack/worker.*"), Mode: "process", Why: "x", Command: []string{"true"}, Run: run}); err == nil || !strings.Contains(err.Error(), "not the ones asked for") {
+		t.Fatalf("smuggled: %v", err)
+	}
+	f.iface.smuggle = ""
+	// Two organisations, get, a regex without its organisation: usage errors, no request.
+	n := len(f.iface.groups)
+	for name, o := range map[string]GroupOptions{
+		"two orgs":   {Selectors: SplitSelectors([]string{"acme/a/b", "other/a/b"}, ""), Mode: "process", Why: "x", Command: []string{"true"}},
+		"get":        {Selectors: SplitSelectors([]string{"acme/a/*"}, ""), Mode: "get", Why: "x"},
+		"bare regex": {Selectors: SplitSelectors(nil, ".*"), Mode: "process", Why: "x", Command: []string{"true"}},
+	} {
+		var ue *UsageError
+		if err := e.EnvGroup(ctx, o); !errorsAs(err, &ue) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(f.iface.groups) != n {
+		t.Fatal("a refused selection was sent")
+	}
+	// Denied: exit 3, as everywhere.
+	f.iface.decision = "denied"
+	if err := e.EnvGroup(ctx, GroupOptions{Selectors: sel, Mode: "process", Why: "x", Command: []string{"true"}, Run: run}); ExitCode(err) != ExitDenied {
+		t.Fatalf("denied: %v", err)
+	}
+	f.iface.decision = ""
+	// The MCP tool: sets instead of path.
+	raw, _ := json.Marshal(map[string]any{"sets": []string{"acme/stack/web-credentials", "acme/stack/worker-credentials"}, "why": "start", "command": []string{"true"}})
+	if out, err := mcpRun(ctx, e.Env, raw); err != nil || !strings.Contains(out, `"exit_code": 0`) && !strings.Contains(out, `"exit_code":0`) {
+		t.Fatalf("mcp: %v %s", err, out)
+	}
+	raw, _ = json.Marshal(map[string]any{"sets": []string{"acme/stack/web-credentials", "acme/stack/worker-credentials"}, "env": "X", "why": "start", "command": []string{"true"}})
+	if _, err := mcpRun(ctx, e.Env, raw); err == nil {
+		t.Fatal("mcp env with several sets")
+	}
+}
+
+func TestGroupFileNames(t *testing.T) {
+	b := func(p string) collected { return collected{b: envset.Binding{Path: p}} }
+	got := fileNames([]collected{b("acme/web/dev"), b("acme/api/dev"), b("acme/api/prod")})
+	if !slices.Equal(got, []string{"web-dev.env", "api-dev.env", "prod.env"}) {
+		t.Fatal(got)
 	}
 }

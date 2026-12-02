@@ -125,8 +125,12 @@ func ramRoot() (*os.File, error) {
 	}
 	return root, nil
 }
-func filePreflight(name string) error {
-	if !validLeaf(name) {
+
+// filePreflight checks a checkout's link can be made: a plain basename, not there yet, in
+// the trusted working directory (or in dir, --file-dir, under the same rules). Without a
+// name it checks the directory only.
+func filePreflight(in, name string) error {
+	if name != "" && !validLeaf(name) {
 		return errors.New("--file must be a plain basename in the trusted working directory")
 	}
 	root, err := ramRoot()
@@ -134,7 +138,7 @@ func filePreflight(name string) error {
 		return err
 	}
 	root.Close()
-	cwd, err := os.Getwd()
+	cwd, err := linkDir(in)
 	if err != nil {
 		return err
 	}
@@ -143,6 +147,9 @@ func filePreflight(name string) error {
 		return err
 	}
 	defer dir.Close()
+	if name == "" {
+		return nil
+	}
 	var st unix.Stat_t
 	if err = unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
 		return errors.New("checkout path already exists or is inaccessible")
@@ -150,7 +157,16 @@ func filePreflight(name string) error {
 	return nil
 }
 func lockedDir(d *os.File) error { return unix.Flock(int(d.Fd()), unix.LOCK_EX) }
-func (e *Env) fileCheckout(slot, name string, r checkoutRecord, values []envset.Entry) error {
+
+// linkDir is where a checkout's link goes: dir (absolute, cleaned), or the working directory.
+func linkDir(dir string) (string, error) {
+	if dir == "" {
+		return os.Getwd()
+	}
+	return filepath.Abs(dir)
+}
+
+func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []envset.Entry) error {
 	b, err := envset.FileBytes(values)
 	if err != nil {
 		return err
@@ -164,7 +180,7 @@ func (e *Env) fileCheckout(slot, name string, r checkoutRecord, values []envset.
 	if err = lockedDir(root); err != nil {
 		return err
 	}
-	r.CWD, err = os.Getwd()
+	r.CWD, err = linkDir(dir)
 	if err != nil {
 		return err
 	}
