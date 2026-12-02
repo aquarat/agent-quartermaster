@@ -12,6 +12,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
+	"github.com/aquarat/agent-quartermaster/internal/server/vauth"
 )
 
 // The address phones subscribe at (decision 261202-142518-01): one server-side rule for the
@@ -35,6 +36,10 @@ func TestNormalSubscribeAddress(t *testing.T) {
 		"http://ntfy.example.com:8443/ntfy//":  "http://ntfy.example.com:8443/ntfy",
 		"https://ntfy.sh":                      "https://ntfy.sh",
 		"https://ntfy-1.example.com:65535/x.y": "https://ntfy-1.example.com:65535/x.y",
+		"https://127.0.0.1":                    "https://127.0.0.1",
+		"https://ntfy.0xample.com":             "https://ntfy.0xample.com",
+		"https://ntfy.example.1com":            "https://ntfy.example.1com",
+		"https://[::1.2.3.4]":                  "https://[::102:304]",
 	} {
 		got, err := normalSubscribeAddress(in)
 		if err != nil || got != want {
@@ -67,6 +72,17 @@ func TestNormalSubscribeAddress(t *testing.T) {
 		"https://-ntfy.example.com",
 		"https://[fe80::1%25eth0]",
 		"https://[192.0.2.7]",
+		// A browser would name another host than the text signed.
+		"https://[::ffff:1.2.3.4]",
+		"https://[::FFFF:192.0.2.7]:8443",
+		"https://[0:0:0:0:0:ffff:c000:207]",
+		"https://0x7f.1",
+		"https://0x7f000001",
+		"https://2130706433",
+		"https://127.1",
+		"https://192.0.2.07",
+		"https://ntfy.example.123",
+		"https://ntfy.0x1",
 		"https://ntfy.example.com/\x00",
 		"https://ntfy.example.com/" + strings.Repeat("a", 240),
 	} {
@@ -238,6 +254,17 @@ func (n ntfySubscriber) run(nt *fakeNtfy, setTopic func(string), want map[string
 	if st := n.ntfyRevealer.finish(cr, &shown); st/100 == 2 || shown["topic_url"] != "" {
 		t.Fatalf("a change tap at reveal: %d %v", st, shown)
 	}
+	// The record's object ID on its own: the right action signed, a challenge recorded for
+	// another object (here a reveal's): refused, nothing changes.
+	cr, st = n.challenge("http://192.0.2.7:8080", pub, 2)
+	mustStatus(t, "challenge", st, 200)
+	n.db(`UPDATE challenges SET object_id=? WHERE id=?`, ntfyRevealObject(pub), cr.ChallengeID)
+	if st := n.finish(cr, nil); st != 400 {
+		t.Fatalf("a change recorded for another object: %d", st)
+	}
+	if v := n.view(); v.SubscribeAt != "http://192.0.2.7:8080" || v.SubscribeRevision != 2 {
+		t.Fatalf("after another object: %+v", v)
+	}
 
 	// Cleared: the same flow with "", also once no topic is configured.
 	setTopic("")
@@ -302,4 +329,60 @@ func auditDetails(t *testing.T, db *sql.DB, action string) []string {
 	}
 	requireNoError(t, rows.Err())
 	return out
+}
+
+// With organisations, only the owner changes it: an approver's session is refused at the
+// challenge (403), and the owner's challenge signed with an approver's passkey is refused at
+// the finish (takeReview); nothing changes and nothing is audited.
+func TestNtfySubscribeOwnerOnly(t *testing.T) {
+	var nt fakeNtfy
+	e := newEnv(t)
+	e.setupOwner()
+	owner, approver := e.auth, vauth.New(testBase)
+	e.addPasskey(approver, "approver")
+	organise(t, e)
+	db := e.s.store.DB()
+	for _, q := range []string{
+		`INSERT INTO people VALUES('p-approver',x'0102030405060708','Approver',0)`,
+		`UPDATE passkey_people SET person_id='p-approver' WHERE passkey_id=(SELECT max(id) FROM passkeys)`,
+	} {
+		_, err := db.Exec(q)
+		requireNoError(t, err)
+	}
+	if !e.s.store.Q().Scoped() {
+		t.Fatal("not organised")
+	}
+	e.s.notify.SetTopic(strings.Replace(nt.start(t), "/topic", "/aqmas-sentinel-topic-77c1", 1))
+	n := ntfySubscriber{ntfyRevealer: ntfyRevealer{t, e.webDo, owner}}
+	const pub = "https://ntfy.example.com"
+
+	// The owner's challenge, signed with the approver's passkey.
+	cr, st := n.challenge("", pub, 0)
+	mustStatus(t, "owner challenge", st, 200)
+	n.auth = approver
+	if st := n.finish(cr, nil); st != 403 {
+		t.Fatalf("finish signed by an approver: %d", st)
+	}
+	// The approver's own session.
+	e.auth = approver
+	e.login()
+	if _, st := n.challenge("", pub, 0); st != 403 {
+		t.Fatalf("approver challenge: %d", st)
+	}
+	if _, st := n.ntfyRevealer.challenge(n.viewHost()); st != 403 {
+		t.Fatalf("approver reveal challenge: %d", st)
+	}
+	if v := n.view(); v.SubscribeAt != "" || v.SubscribeRevision != 0 {
+		t.Fatalf("changed by an approver: %+v", v)
+	}
+	if a := auditDetails(t, db, "ntfy_subscribe_at"); len(a) != 0 {
+		t.Fatalf("audited: %q", a)
+	}
+	// The owner still can.
+	e.auth = owner
+	e.login()
+	n.auth = owner
+	if out, st := n.change(pub); st != 200 || out.SubscribeAt != pub {
+		t.Fatalf("owner: %d %+v", st, out)
+	}
 }

@@ -363,7 +363,8 @@ its own (below); the usual POST guards apply. Design and payloads: [NOTIFICATION
   server base URL in normal form: http or https, a host name or IPv6 literal, an optional port
   (never the scheme's default), an optional path prefix of `A-Za-z0-9._~-` segments, no
   trailing slash, no user name or password, no query, no fragment, printable ASCII, at most 256
-  characters (decision `261202-142518-01`). It is not secret. The page uses it for the server
+  characters, and no host a browser would read as another (a numeric host that is not dotted
+  IPv4, an IPv4-mapped IPv6 address) (decision `261202-142518-01`). It is not secret. The page uses it for the server
   and both links of the revealed subscription; the broker keeps publishing to its topic URL.
   A change is a v3 review: `{"v":3,"object":"notifications","action":"ntfy-subscribe-at",
   "id":"ntfy","old":OLD,"new":NEW,"revision":N,"issued_at","nonce"}`, plus `installation` and

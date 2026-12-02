@@ -22,7 +22,11 @@ public name of the same server (`https://ntfy.example.com`) is what a phone need
    not set, and the page behaves exactly as before.
 2. **One rule, on the broker** (`normalSubscribeAddress`): printable ASCII, at most 256
    characters, http or https, no user name or password, no query (no `auth=`), no fragment, a
-   valid host name or IPv6 literal, a port 1-65535, path segments of `A-Za-z0-9._~-`. It must
+   valid host name or IPv6 literal, a port 1-65535, path segments of `A-Za-z0-9._~-`. A host
+   that a browser would read as another one is refused, so that the signed text and the page's
+   links always name the same server: a numeric host that is not dotted IPv4 (`0x7f.1`,
+   `2130706433`, which browsers read as `127.0.0.1`) and an IPv4-mapped IPv6 address
+   (`[::ffff:1.2.3.4]`, which browsers rewrite as `[::ffff:102:304]`). It must
    be sent in normal form (scheme and host in lower case, no default port, no trailing slash);
    anything else is 400, naming the normal form. The page mirrors the rule
    (`subscribeAddress`) only to say so at once, and normalises before sending. Plain http is
@@ -59,7 +63,11 @@ public name of the same server (`https://ntfy.example.com`) is what a phone need
    type the topic name into that server if the change was not the owner's. The notice goes to
    the topic the broker publishes to, which the setting does not touch.
 6. **Setting needs a topic** (409 without one), so the card offers it only when ntfy is
-   configured; clearing works without one.
+   configured; clearing works without one, and the "not set up" card shows a stored address
+   with **Clear**.
+   A challenge does not outlive a seal: activation deletes every pending challenge in its
+   transaction, a sealed broker deletes them at every start, and they expire after two
+   minutes. A broker without organisations is never sealed (sealing needs them).
 7. **What the page shows.** On the ntfy card, under "Phones subscribe at": the address with
    **Change…** and **Clear**, or, when unset, why one would set it (the broker may publish
    over the LAN; phones need the public name of the same server) and **Set the address phones

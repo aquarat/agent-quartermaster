@@ -222,7 +222,8 @@ ntfy → **Phones subscribe at** holds that address (decision
   (lower case, no default port, no trailing slash) and says at once what the broker would
   refuse; plain http is accepted with a warning (a phone off your network normally needs
   https, and over http the topic name crosses the network unencrypted). **Clear** goes back to
-  the publish server.
+  the publish server; it is also on the card when ntfy is not set up but an address is still
+  stored.
 - It changes only with a **passkey tap** of its own, like showing the topic: an address you
   did not set could have you type the topic name into someone else's server. The signed text
   names the old address, the new one and the revision the change makes; a page that loaded an

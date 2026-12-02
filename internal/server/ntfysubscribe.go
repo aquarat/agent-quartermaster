@@ -41,7 +41,11 @@ var (
 // ntfy server base URL (an origin and an optional path prefix) in printable ASCII, without
 // credentials, query or fragment, written in its normal form: scheme and host in lower case,
 // no default port, no trailing slash. "" is "not set". web/src/notifications.ts
-// subscribeProblem mirrors it for immediate feedback; this is the rule.
+// subscribeAddress mirrors it for immediate feedback; this is the rule. Hosts a browser would
+// read as another host are refused, so that the signed text and the page's links name the
+// same server: a numeric host that is not a dotted IPv4 address (0x7f.1, 2130706433; a
+// browser reads both as 127.0.0.1) and an IPv4-mapped IPv6 address (a browser writes
+// [::ffff:1.2.3.4] as [::ffff:102:304]).
 func normalSubscribeAddress(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
@@ -75,9 +79,18 @@ func normalSubscribeAddress(raw string) (string, error) {
 		if err != nil || !a.Is6() || a.Zone() != "" {
 			return bad("has an invalid IPv6 address")
 		}
+		if a.Is4In6() {
+			return bad("has an IPv4-mapped IPv6 address: write the IPv4 address itself")
+		}
 		host = "[" + a.String() + "]"
 	} else if !subscribeHostRE.MatchString(host) {
 		return bad("has an invalid host name")
+	} else if numericHost(host) {
+		// A browser reads a host that ends in a number as an IPv4 address in any of its
+		// forms; only the dotted decimal one is written the same everywhere.
+		if a, err := netip.ParseAddr(host); err != nil || !a.Is4() {
+			return bad("has a numeric host that is not a dotted IPv4 address such as 192.0.2.7")
+		}
 	}
 	if p := u.Port(); p != "" {
 		n, err := strconv.Atoi(p)
@@ -102,6 +115,16 @@ func normalSubscribeAddress(raw string) (string, error) {
 		}
 	}
 	return scheme + "://" + host + path, nil
+}
+
+// numericHost reports whether a browser (the WHATWG URL parser) would read host as an IPv4
+// address: its last label is all digits, or starts with 0x.
+func numericHost(host string) bool {
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if strings.HasPrefix(last, "0x") {
+		return true
+	}
+	return last != "" && strings.Trim(last, "0123456789") == ""
 }
 
 // ntfyReviewText is a v3 review of the notifications object: the installation and epoch on a

@@ -25,6 +25,10 @@ describe("subscribeAddress (mirrors the broker's rule)", () => {
       ["http://192.0.2.7:8080/", "http://192.0.2.7:8080"],
       ["https://example.com/ntfy/", "https://example.com/ntfy"],
       ["https://bücher.example", "https://xn--bcher-kva.example"],
+      // Numeric hosts come out dotted, the only numeric form the broker takes.
+      ["https://0x7f.1", "https://127.0.0.1"],
+      ["https://2130706433:8443", "https://127.0.0.1:8443"],
+      ["https://[2001:DB8:0:0::1]:8443/", "https://[2001:db8::1]:8443"],
     ] as const) {
       const a = subscribeAddress(raw);
       expect([a.value, a.problem]).toEqual([value, ""]);
@@ -42,6 +46,11 @@ describe("subscribeAddress (mirrors the broker's rule)", () => {
       ["https://ntfy.example.com/a b", "path prefix"],
       ["https://ntfy_example.com", "host name"],
       ["https://" + "a".repeat(260) + ".example", "At most 256"],
+      // Forms the broker refuses although a browser would rewrite them into something else.
+      ["https://[::ffff:1.2.3.4]", "IPv4-mapped"],
+      ["https://[0:0:0:0:0:ffff:c000:207]:8443", "IPv4-mapped"],
+      ["https://ntfy.example.com:0", "Port 0"],
+      ["http://192.0.2.7:0/ntfy", "Port 0"],
     ] as const) {
       const a = subscribeAddress(raw);
       expect(a.value).toBe("");
@@ -283,6 +292,28 @@ for (const sealed of [false, true]) {
       const facts = [...el.querySelectorAll(".notify-topic dt")].map((dt) => dt.textContent);
       expect(facts).toEqual(["Topic name", "Server", "Topic URL"]);
       expect([...el.querySelectorAll(".notify-links a")].map((a) => a.getAttribute("href"))).toEqual([`ntfy://192.0.2.7:8080/${TOPIC}?secure=false`, `http://192.0.2.7:8080/${TOPIC}`]);
+    });
+
+    test("ntfy not set up but an address still stored: shown, and Clear works", async () => {
+      n.ntfy.configured = false;
+      n.subscribeAt = "https://ntfy.example.com";
+      let el = await panel();
+      let card = el.querySelector<HTMLElement>(".notify-ntfy")!;
+      expect(card.textContent).toContain("ntfy is a free notification app for your phone");
+      expect(section(el).querySelector(".notify-subscribe-address")!.textContent).toBe("https://ntfy.example.com");
+      expect(button(card, "Set the address phones subscribe at…")).toBeUndefined();
+      const rev = n.subscribeRevision, before = auth.gets.length;
+      button(card, "Clear")!.click();
+      await idle(el);
+      expect(status(el).classList.contains("error")).toBe(false);
+      expect(auth.gets.length).toBe(before + 1);
+      expect([n.subscribeAt, n.subscribeRevision]).toEqual(["", rev + 1]);
+      card = el.querySelector<HTMLElement>(".notify-ntfy")!;
+      expect(card.querySelector(".notify-subscribe-at")).toBeNull();
+      // Nothing stored: the not-set-up card has no such section.
+      el = await panel();
+      expect(el.querySelector(".notify-subscribe-at")).toBeNull();
+      n.ntfy.configured = true;
     });
 
     test("without the passkey hooks (an older page shell), it is shown but not offered for change", async () => {

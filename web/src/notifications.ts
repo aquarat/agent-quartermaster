@@ -164,6 +164,9 @@ export function subscribeAddress(raw: string): { value: string; problem: string;
     return no("Not a URL such as https://ntfy.example.com.");
   }
   if (u.username || u.password || s.includes("@")) return no("No user name or password here: add the user in the ntfy app (Settings → Users).");
+  // The browser writes [::ffff:1.2.3.4] as [::ffff:102:304]; the broker refuses both forms.
+  if (/^\[::ffff:/.test(u.hostname)) return no("Write the IPv4 address itself, not as an IPv4-mapped IPv6 address.");
+  if (u.port === "0") return no("Port 0 is not a port.");
   if (!u.hostname.startsWith("[") && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(u.hostname)) return no("The host name is not valid.");
   const path = u.pathname.replace(/\/+$/, "");
   if (path && path.slice(1).split("/").some((p) => !/^[A-Za-z0-9._~-]+$/.test(p) || p === "." || p === "..")) return no("A path prefix has letters, digits and . _ ~ - only.");
@@ -588,6 +591,7 @@ export class NotificationsPanel {
           h("li", null, "Subscribe to the topic in the app, then come back here and send a test."),
         ),
         h("p", { class: "muted" }, "Step by step: ", L("docs/NOTIFICATIONS.md", NTFY_LINKS.guide), " (ntfy), and ntfy's own ", L("guide to the phone app", NTFY_LINKS.docs), "."),
+        n.subscribe_at ? this.storedSubscribeAt(n.subscribe_at) : null,
       );
     }
     const from = n.source === "database" ? "stored in the broker's database" : n.source === "config" ? "from the bastion configuration" : "";
@@ -658,6 +662,18 @@ export class NotificationsPanel {
       out.push(h("p", { class: "muted" }, "Changing it takes a passkey tap, is logged, and is announced on ntfy and the other browsers: an address you did not set could have you type the topic name into someone else's server."));
     }
     return h("section", { class: "notify-subscribe-at" }, out);
+  }
+
+  /** Without a topic, an address phones subscribe at that is still stored: shown, and Clear. */
+  private storedSubscribeAt(at: string): HTMLElement {
+    const canChange = !!this.hooks.reveal && !!this.api.ntfySubscribeAt;
+    return h(
+      "section",
+      { class: "notify-subscribe-at" },
+      h("h4", null, "Phones subscribe at"),
+      h("p", null, "An address phones subscribe at is still stored: ", h("span", { class: "mono notify-subscribe-address" }, vt(at)), ". It applies again once ntfy is set up; clear it if it is no longer right."),
+      canChange ? h("div", { class: "actions start" }, this.button("Clear", "deny", () => this.changeSubscribeAt(""))) : null,
+    );
   }
 
   private openForm(value: string): void {
