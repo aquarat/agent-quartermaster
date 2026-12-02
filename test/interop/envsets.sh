@@ -17,6 +17,24 @@ env_scenario() {
   for _ in $(seq 50); do [[ ! -L "$T/envwork/.env" ]] && break; sleep .1; done; [[ ! -L "$T/envwork/.env" ]] || fail 'revoked checkout still visible'
   (eval "$("$AQMAS" cos "$path" --why 'shell delivery')"; [[ $APP_SECRET == "$sentinel" ]]; eval "$("$AQMAS" cis "$path")"; [[ ! -v APP_SECRET ]]) >"$T/env-shell.out" 2>"$T/env-shell.err" & pid=$!
   owner env-decide approve shell; wait "$pid"
+  # One request for a stack (decision 261202-003000-01-env-groups): three sets of one
+  # organisation by a glob, one card, one tap, and run gets all three.
+  local s p1 p2
+  for s in web worker admin; do
+    printf '%s_TOKEN=%s-%s\n' "${s^^}" "$s" "$sentinel" >"$T/envwork/$s.env"
+    "$AQMAS" set import "client-a/stack/$s-credentials" --create --from "$T/envwork/$s.env" --why "the $s set" >"$T/env-$s.out" 2>&1 & pid=$!
+    owner env-proposal commit "client-a/stack/$s-credentials" >/dev/null; wait "$pid" || fail "import of the $s set"
+  done
+  "$AQMAS" run --set 'client-a/stack/*-credentials' --why 'start the stack' -- sh -c "test \"\$WEB_TOKEN\" = web-$sentinel && test \"\$WORKER_TOKEN\" = worker-$sentinel && test \"\$ADMIN_TOKEN\" = admin-$sentinel" </dev/null >"$T/env-group.out" 2>"$T/env-group.err" & pid=$!
+  [[ $(owner env-group approve 2>"$T/env-group.owner") == 1 ]] || fail 'the stack took more than one tap'
+  wait "$pid" || fail "aqmas run did not get all three sets: $(cat "$T/env-group.err")"
+  [[ $(tr ' ' '\n' <"$T/env-group.owner" | sort | tr '\n' ' ') == "client-a/stack/admin-credentials client-a/stack/web-credentials client-a/stack/worker-credentials " ]] || fail "the card did not list the three sets: $(cat "$T/env-group.owner")"
+  grep -q 'awaiting one process release for 1 selector(s)' "$T/env-group.err" || fail 'run did not say what it asked for'
+  # Two releases raised separately (two hosts' worth of cards, one host here), one Batch tap.
+  "$AQMAS" run client-a/stack/web-credentials --why 'batch one' -- true </dev/null >/dev/null 2>"$T/env-b1.err" & p1=$!
+  "$AQMAS" run client-a/stack/worker-credentials --why 'batch two' -- true </dev/null >/dev/null 2>"$T/env-b2.err" & p2=$!
+  owner env-batch 2; wait "$p1" || fail "batch: $(cat "$T/env-b1.err")"; wait "$p2" || fail "batch: $(cat "$T/env-b2.err")"
+  ok 'one request for three sets, one tap, run gets all three; two env releases in one Batch tap'
   # A release whose values are not collected yet: its approval opened only the set's bucket
   # (env hold). Close all pauses it (423 on collection); Reopen resumes it; a restart too.
   local -a mtls=(curl --silent --show-error --cacert "$AQMAS_CONFIG_DIR/server-ca.pem" --key "$AQMAS_CONFIG_DIR/client.key" --cert "$AQMAS_CONFIG_DIR/client.crt")

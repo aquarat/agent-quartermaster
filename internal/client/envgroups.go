@@ -176,6 +176,11 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 	}
 	var g envset.Group
 	if err := c.do(ctx, "POST", "/v2/env/groups", envset.GroupRequest{Selectors: sel, Mode: o.Mode, Reason: why, TTL: o.TTL, NameRules: 2}, &g); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.HTTPStatus == 404 && ae.Code == "http_404" {
+			// The route itself is missing (a JSON not_found is about the organisation).
+			return nil, errors.New("this broker does not take several sets in one request (it is older than aqmas 0.15.0): ask for one path at a time")
+		}
 		return nil, err
 	}
 	if !safeID(g.ID) || g.Mode != o.Mode || g.Status != "pending" && g.Status != "approved" || !sameSelectors(g.Selectors, sel) {
