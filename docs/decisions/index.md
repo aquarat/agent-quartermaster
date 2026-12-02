@@ -90,7 +90,8 @@ default effort, and prices optional or automatic.
   (audited and announced, never logged), never with the broker's credentials in a link;
   supersedes item 1 of `261130-105500-03` in part.
 - `261202-001254-01-deliverability-review-fixes.md`: one host string for the ntfy reveal, the
-  reveal signs `topic_sha256`, an unrecognised file class is unknown, smaller wording fixes.
+  reveal is bound to the topic by the challenge record (no hash before the tap), the page forgets
+  a revealed topic at the next reload, an unrecognised file class is unknown, smaller fixes.
 
 ## Env names (Forgejo #2, #3)
 

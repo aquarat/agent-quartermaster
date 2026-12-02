@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/notify"
@@ -139,7 +140,7 @@ func SetNoticeTopic(cfg *config.Config, topic string, now time.Time) (warning st
 	host := ""
 	if topic != "" {
 		u, err := url.Parse(topic)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(topic) > 2048 || hasControl(topic, false) {
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(topic) > 2048 || !utf8.ValidString(topic) || hasControl(topic, false) {
 			return "", errors.New("the topic must be an https URL such as https://ntfy.sh/<long random topic name>")
 		}
 		host = u.Host

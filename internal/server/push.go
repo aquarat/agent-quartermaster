@@ -532,9 +532,13 @@ func (s *Server) handleNtfyTest(w http.ResponseWriter, r *http.Request, _ string
 // ntfyHost is the topic URL's host name exactly as the page shows it (ntfy.host) and as the
 // reveal signs and checks it: one helper for all three, so a port, upper case or an IDN host
 // reads the same everywhere ("" when no topic is configured).
-func (s *Server) ntfyHost() string {
-	if t := s.notify.Topic(); t != "" {
-		if u, err := url.Parse(t); err == nil {
+func (s *Server) ntfyHost() string { return topicHost(s.notify.Topic()) }
+
+// topicHost is the host name of one topic URL value ("" for none): callers that read the
+// topic once derive its host from that same value.
+func topicHost(topic string) string {
+	if topic != "" {
+		if u, err := url.Parse(topic); err == nil {
 			return u.Hostname()
 		}
 	}
@@ -542,16 +546,16 @@ func (s *Server) ntfyHost() string {
 }
 
 // ntfyRevealText is what the owner signs to see the topic URL: the v3 review fields
-// (installation and epoch on a sealed broker), the topic's host as the card shows it, and
-// the SHA-256 of the whole topic URL, so that a topic changed on the same host since the
-// challenge (aqmasd notice-topic) is not the one shown.
-func (s *Server) ntfyRevealText(host, topic string) (string, error) {
+// (installation and epoch on a sealed broker) and the topic's host as the card shows it.
+// The topic itself is bound by the challenge record, not by this text: the page could not
+// check a hash of it, and the text is handed to the session before any tap (decision
+// 261202-001254-01).
+func (s *Server) ntfyRevealText(host string) (string, error) {
 	m := map[string]any{"v": 3, "object": "notifications", "action": "ntfy-reveal", "id": "ntfy", "issued_at": s.now().UTC().Format(time.RFC3339), "nonce": canon.NewNonce()}
 	if s.seal != nil {
 		m = s.reviewFields("notifications", "ntfy-reveal", "ntfy")
 	}
 	m["host"] = host
-	m["topic_sha256"] = sha256Hex([]byte(topic))
 	return reviewJSON(m)
 }
 
@@ -570,18 +574,27 @@ func (s *Server) ntfyRevealBegin(ctx context.Context, r *http.Request, sess stri
 			return nil, err
 		}
 	}
-	topic, host := s.notify.Topic(), s.ntfyHost()
+	topic := s.notify.Topic()
+	host := topicHost(topic)
 	if topic == "" {
 		return nil, errConflict("no ntfy topic is configured (docs/NOTIFICATIONS.md)")
 	}
 	if in.Host != host {
 		return nil, errConflict("the ntfy topic changed since this page loaded it: reload and try again")
 	}
-	text, err := s.ntfyRevealText(host, topic)
+	text, err := s.ntfyRevealText(host)
 	if err != nil {
 		return nil, err
 	}
-	return s.beginReview(ctx, sess, "notifications", "ntfy-reveal", text, nil)
+	// The challenge record (server side only) holds which topic this tap is for: a topic
+	// changed on the same host before the finish (aqmasd notice-topic) is not shown.
+	return s.beginReview(ctx, sess, "notifications", ntfyRevealObject(topic), text, nil)
+}
+
+// ntfyRevealObject is the challenge's object ID: the action and the SHA-256 of the topic URL.
+// It stays in the broker's challenge row; no answer carries it.
+func ntfyRevealObject(topic string) string {
+	return "ntfy-reveal:" + sha256Hex([]byte(topic))
 }
 
 // ntfyRevealFinish is POST /api/ui/notifications/ntfy/reveal/finish: after the tap, the topic
@@ -596,15 +609,12 @@ func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess str
 	if err != nil {
 		return nil, err
 	}
-	var m struct {
-		Object, Action, Host string
-		Topic                string `json:"topic_sha256"`
-	}
+	var m struct{ Object, Action, Host string }
 	if json.Unmarshal([]byte(c.Canonical), &m) != nil || m.Object != "notifications" || m.Action != "ntfy-reveal" {
 		return nil, errBad("invalid ntfy reveal")
 	}
-	topic := s.notify.Topic()
-	if topic == "" || m.Host != s.ntfyHost() || m.Topic != sha256Hex([]byte(topic)) {
+	topic := s.notify.Topic() // read once: the host and the binding come from this value
+	if topic == "" || m.Host != topicHost(topic) || c.ObjectID != ntfyRevealObject(topic) {
 		return nil, errConflict("the ntfy topic changed since the review: reload and try again")
 	}
 	if err = s.store.Q().Audit(ctx, s.now(), "owner", "ntfy_reveal", "ntfy", fmt.Sprintf("host=%s passkey=%d", m.Host, pk)); err != nil {

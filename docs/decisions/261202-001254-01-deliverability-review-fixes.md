@@ -15,20 +15,27 @@
    URL writes it) feeds the view, the signed text and the finish check, the page sends back
    the view's string, and it keeps the revealed result for the `host` the finish answered.
    Tests cover a port, upper case, punycode and a Unicode host.
-2. **The reveal signs the topic, not only its host.** `aqmasd notice-topic` can change the
-   topic on the same host between the challenge and the tap. The signed text now carries
-   `topic_sha256`, the SHA-256 of the whole topic URL; the finish refuses (409) when the
-   current topic hashes otherwise, and the page checks the URL it receives against the hash
-   it signed. The page cannot know the hash beforehand, so it takes the broker's value (64
-   lowercase hex characters only). Accepted: a session that is not followed by a tap learns
-   the hash of the topic URL; a long random topic (the documented rule) cannot be recovered
-   from it, a short guessable one could, which the topic advice already rules out.
+2. **The reveal is bound to the topic, not only its host.** `aqmasd notice-topic` can change
+   the topic on the same host between the challenge and the tap. The broker keeps the SHA-256
+   of the whole topic URL in the challenge record (its object ID, `ntfy-reveal:HEX`) when it
+   issues the challenge, and the finish refuses (409) when the current topic hashes otherwise.
+   The signed text names the host only. *Amended the same day after a re-check:* the first
+   version put `topic_sha256` into the signed text. The page could not verify it, and any
+   owner session (a stolen cookie too) got it with no tap, no audit and no notice, so a short
+   or legacy topic could be guessed offline around the tripwire. Nothing about the topic but
+   its host now reaches the page before the tap.
+   The page also forgets a revealed topic at every reload of the view except the one that
+   directly follows the reveal (it keeps it for the host it sent, which the signed text
+   names), so a topic rotated on the same host is never shown from memory. The finish reads
+   the topic once and derives the host from that value. `aqmasd notice-topic` refuses a URL
+   that is not valid UTF-8.
 3. **An unrecognised file class is "unknown".** `parseRecords` refused a record list whose
    `f` it did not recognise, and the same parser serves delivery, release and rekey. The
    class is advisory: an unknown value is now read as no class (unknown), and a rewrite of
    the revision drops it.
 4. **Smaller.** The file-release card no longer claims what the host asked for ("Written
-   single-quoted (NAME='value')", with who reads that); the `needs_quote` message says that
-   `--quote` needs aqmas 0.15.0 or later on the host; the CLI acts on and prints only names of
+   single-quoted (NAME='value')", with who reads that); the broker's `needs_quote` message says
+   that `--quote` needs aqmas 0.15.0 or later on the host (the CLI's own refusal, from a CLI
+   that has `--quote`, does not); the CLI acts on and prints only names of
    the set from `file_delivery` (well-formed, sanitised; `aqmas ls` too); the page names a
    malformed %-escape in a topic URL instead of throwing.

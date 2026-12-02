@@ -169,11 +169,6 @@ export function browserPushEnv(): PushEnv {
   };
 }
 
-/** Lowercase hex SHA-256 of a URL (the broker's endpoint_sha256 and topic_sha256). */
-async function sha256Hex(s: string): Promise<string> {
-  return endpointHash(s);
-}
-
 /** Lowercase hex SHA-256 of an endpoint URL (what the broker lists as endpoint_sha256). */
 export async function endpointHash(endpoint: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)));
@@ -243,13 +238,11 @@ export interface RevealDeps {
   rp?: string;
 }
 
-/** The canonical the page expects for the ntfy reveal, before issued_at and nonce.
- * `topicSha256` is the broker's SHA-256 of the whole topic URL: the page cannot know it
- * beforehand, so it takes the broker's (64 lowercase hex characters only) and checks the
- * revealed URL against it afterwards. */
-export function expectedNtfyReveal(host: string, seal: { installation: string; epoch: string } | null, topicSha256: unknown): Record<string, unknown> {
-  if (typeof topicSha256 !== "string" || !/^[0-9a-f]{64}$/.test(topicSha256)) throw Error("Canonical differs from the reviewed action");
-  const m: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host, topic_sha256: topicSha256 };
+/** The canonical the page expects for the ntfy reveal, before issued_at and nonce: the host
+ * the card shows. Which topic the tap is for is held by the broker's challenge record, not
+ * in this text (nothing about the topic but its host reaches the page before the tap). */
+export function expectedNtfyReveal(host: string, seal: { installation: string; epoch: string } | null): Record<string, unknown> {
+  const m: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host };
   if (seal) Object.assign(m, { installation: seal.installation, epoch: seal.epoch });
   return m;
 }
@@ -257,9 +250,12 @@ export function expectedNtfyReveal(host: string, seal: { installation: string; e
 export class NotificationsPanel {
   readonly el = h("div", { class: "notify-panel" });
   private view: NotificationsView | null = null;
-  /** The topic URL after a passkey tap, with the host the broker answered it for; only in
-   * this page's memory, until Hide or reload, and only while the view shows that host. */
+  /** The topic URL after a passkey tap, with the host the page asked for; only in this
+   * page's memory, and only until the next reload of the view (or Hide): the reload that
+   * follows the reveal itself keeps it (`keepReveal`), any later one forgets it, so a topic
+   * rotated on the same host (aqmasd notice-topic) is never shown from memory. */
   private revealed: (NtfySubscription & { shownFor: string }) | null = null;
+  private keepReveal = false;
   private local: Local = { sub: null, hash: null, permission: "default" };
   private status = h("p", { class: "notify-status", role: "status" });
   private busy = false;
@@ -273,6 +269,8 @@ export class NotificationsPanel {
 
   /** Read the broker's view and this browser's state, re-register if needed, draw. */
   async load(): Promise<void> {
+    if (!this.keepReveal) this.revealed = null;
+    this.keepReveal = false;
     try {
       this.view = await this.api.notifications!();
       this.loadError = "";
@@ -467,18 +465,13 @@ export class NotificationsPanel {
     return this.act(async () => {
       const deps = this.hooks.reveal!, host = this.view!.ntfy.host;
       const b = await this.api.ntfyReveal!<Review>("challenge", { host });
-      let signed: unknown;
-      try {
-        signed = (JSON.parse(b.canonical) as Record<string, unknown>)["topic_sha256"];
-      } catch {
-        signed = undefined;
-      }
-      const tap = await checkTap(b, expectedNtfyReveal(host, deps.seal(), signed), deps.rp ?? location.hostname, { allowOpen: false });
-      const out = await this.api.ntfyReveal!<{ topic_url: string; host: string }>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
-      if (typeof out.topic_url !== "string" || (await sha256Hex(out.topic_url)) !== signed) return Promise.reject(Error("The broker answered with another topic than the one you signed for: reload and try again."));
-      const problem = ntfyProblem(out.topic_url);
+      const tap = await checkTap(b, expectedNtfyReveal(host, deps.seal()), deps.rp ?? location.hostname, { allowOpen: false });
+      const out = await this.api.ntfyReveal!<{ topic_url: string }>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
+      const problem = typeof out.topic_url === "string" ? ntfyProblem(out.topic_url) : "The broker answered without a topic URL.";
       if (problem) return Promise.reject(Error(problem));
-      this.revealed = { ...ntfySubscription(out.topic_url)!, shownFor: String(out.host) };
+      // Keyed on the host this page sent, which the signed text named.
+      this.revealed = { ...ntfySubscription(out.topic_url)!, shownFor: host };
+      this.keepReveal = true; // the reload act() does next draws it
       return "The subscription is shown below. Hide it when you are done.";
     });
   }
@@ -527,8 +520,7 @@ export class NotificationsPanel {
       );
     }
     const from = n.source === "database" ? "stored in the broker's database" : n.source === "config" ? "from the bastion configuration" : "";
-    // Keyed on the host the broker answered for, which is the view's host (one string on the
-    // broker): another topic host, and the shown topic is forgotten.
+    // Shown only for the host it was asked for (load() forgets it at the next reload anyway).
     const r = this.revealed && this.revealed.shownFor === n.host ? this.revealed : null;
     if (!r) this.revealed = null;
     const canReveal = !!this.hooks.reveal && !!this.api.ntfyReveal;

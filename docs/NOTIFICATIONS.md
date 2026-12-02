@@ -198,9 +198,11 @@ a passkey tap of its own (decision `decisions/261201-234500-03-ntfy-subscribe-re
 - **Open in the browser**, `https://HOST/TOPIC`, ntfy's web app on that topic.
 
 Anyone with the topic name or either link can read every notice and send fake ones: the page
-says so, and **Hide** forgets them (so does reloading). The tap is like a Vault reveal: a
+says so, and **Hide** forgets them (so does any reload of the settings, so a topic changed
+meanwhile is never shown from the page's memory). The tap is like a Vault reveal: a
 fresh tap, never part of an approval window or batch, signing a text that names the topic's
-host and the SHA-256 of the whole topic URL (a topic changed in between is not shown). It opens no bucket. Each reveal is audited (`ntfy_reveal`, with the host only) and
+host; which topic it is for stays in the broker's challenge record, so a topic changed
+between the challenge and the tap, on the same host too, is not shown. It opens no bucket. Each reveal is audited (`ntfy_reveal`, with the host only) and
 announced on ntfy and to every enabled browser, with the address it came from: a reveal you
 did not make shows up where you are listening. The URL is never logged.
 

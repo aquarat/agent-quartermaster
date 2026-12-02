@@ -78,13 +78,14 @@ func (n ntfyRevealer) run(nt *fakeNtfy, setTopic func(string), audit func() stri
 	var c map[string]any
 	requireNoError(t, json.Unmarshal([]byte(cr.Canonical), &c))
 	want["host"] = host
-	want["topic_sha256"] = sha256Hex([]byte(topic))
 	for k, v := range want {
 		if c[k] != v {
 			t.Fatalf("signed %s = %v, want %v (%s)", k, c[k], v, cr.Canonical)
 		}
 	}
-	if len(c) != len(want)+2 || c["nonce"] == nil || c["issued_at"] == nil || strings.Contains(cr.Canonical, "sentinel") {
+	// Nothing about the topic beyond its host is handed out before the tap: not the URL, not
+	// a hash of it (which a short topic could be guessed from, offline and unannounced).
+	if len(c) != len(want)+2 || c["nonce"] == nil || c["issued_at"] == nil || strings.Contains(cr.Canonical, "sentinel") || strings.Contains(cr.Canonical, sha256Hex([]byte(topic))) || strings.Contains(cr.Canonical, "topic_sha256") {
 		t.Fatalf("signed text %s", cr.Canonical)
 	}
 	var out map[string]string
@@ -103,8 +104,8 @@ func (n ntfyRevealer) run(nt *fakeNtfy, setTopic func(string), audit func() stri
 		t.Fatal("a challenge was used twice")
 	}
 	// A topic changed between the challenge and the tap is not shown: on another host, and
-	// on the same host (aqmasd notice-topic with a new topic name), which only the signed
-	// topic_sha256 tells apart.
+	// on the same host (aqmasd notice-topic with a new topic name), which only the challenge
+	// record (it holds the topic's hash, server side) tells apart.
 	for _, next := range []string{"https://ntfy.example.net/aqmas-other-topic", strings.Replace(topic, "aqmas-sentinel-topic-5e1f", "aqmas-sentinel-topic-6a2b", 1)} {
 		setTopic(topic)
 		cr, st = n.challenge(host)

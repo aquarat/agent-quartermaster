@@ -614,7 +614,7 @@ func TestNoticeTopicCommand(t *testing.T) {
 		t.Fatal("an unsealed broker took a database topic")
 	}
 	v := newVault(t)
-	for _, bad := range []string{"http://ntfy.example.com/x", "ftp://ntfy.example.com/x", "https://user:pw@ntfy.example.com/x", "ntfy.example.com/x", "https://ntfy.example.com/a\nb"} {
+	for _, bad := range []string{"http://ntfy.example.com/x", "ftp://ntfy.example.com/x", "https://user:pw@ntfy.example.com/x", "ntfy.example.com/x", "https://ntfy.example.com/a\nb", "https://ntfy.example.com/aqmas-\xff\xfe"} {
 		if _, err := SetNoticeTopic(v.cfg, bad, time.Now()); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}

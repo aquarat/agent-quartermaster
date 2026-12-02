@@ -344,12 +344,13 @@ apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
   (decisions `261201-234500-03`, `261202-001254-01`). The challenge takes this same string and
   the signed text and the finish check use it too (one helper on the broker). The signed text
   is a v3 review: `{"v":3,"object":"notifications","action":"ntfy-reveal","id":"ntfy",
-  "host":HOST,"topic_sha256":HEX,"issued_at","nonce"}`, plus `installation` and `epoch` on a
-  sealed broker; `topic_sha256` is the SHA-256 of the whole topic URL, so a topic changed on
-  the same host since the challenge (`aqmasd notice-topic`) is refused at finish (409). The
-  page checks the text against the host it shows (taking `topic_sha256` as 64 hex characters)
-  before offering the tap, and the URL it receives against `topic_sha256` afterwards; it keeps
-  the result for the `host` the finish answered. It opens no bucket and is never part of a window or batch. Each reveal is audited
+  "host":HOST,"issued_at","nonce"}`, plus `installation` and `epoch` on a sealed broker. Which
+  topic the tap is for is kept in the broker's challenge record (the SHA-256 of the whole topic
+  URL, in its object ID), never in an answer: a topic changed since the challenge, on the same
+  host too (`aqmasd notice-topic`), is refused at finish (409). Nothing about the topic but its
+  host reaches the page before the tap, so a stolen session cannot take a hash away to guess a
+  short topic offline. The page checks the text against the host it shows before offering the
+  tap, keeps the result for the host it sent, and forgets it at the next reload of the view. It opens no bucket and is never part of a window or batch. Each reveal is audited
   (`ntfy_reveal`, object `ntfy`, detail `host=… passkey=…`) and announced on ntfy and to every
   enabled browser with the client address and time, like a browser added. Before organisations
   every passkey is the owner's; with them the signer must be the owner. `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or

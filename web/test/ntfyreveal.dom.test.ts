@@ -87,8 +87,9 @@ for (const sealed of [false, true]) {
         await new Promise((r) => setTimeout(r, 10));
       }
     };
+    let last: NotificationsPanel | undefined;
     const panel = async (reveal = true) => {
-      const p = new NotificationsPanel(api, quiet, reveal ? { reveal: { auth, seal: () => seal, rp } } : {});
+      const p = (last = new NotificationsPanel(api, quiet, reveal ? { reveal: { auth, seal: () => seal, rp } } : {}));
       (win.document.body as unknown as HTMLElement).replaceChildren(p.el);
       await p.load();
       return p.el;
@@ -170,9 +171,13 @@ for (const sealed of [false, true]) {
     });
 
     test("the signed text is checked before the tap; a changed topic is refused", async () => {
-      const h = "a".repeat(64);
-      expect(expectedNtfyReveal("ntfy.example.com", seal, h)).toEqual({ v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: "ntfy.example.com", topic_sha256: h, ...(seal ?? {}) });
-      for (const bad of [undefined, "A".repeat(64), "a".repeat(63), 7]) expect(() => expectedNtfyReveal("ntfy.example.com", seal, bad)).toThrow("Canonical differs");
+      expect(expectedNtfyReveal("ntfy.example.com", seal)).toEqual({ v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: "ntfy.example.com", ...(seal ?? {}) });
+      // Before the tap the page gets the host and nothing else about the topic: no URL, no hash.
+      const b = await api.ntfyReveal!<{ canonical: string }>("challenge", { host: "ntfy.example.com" });
+      const digest = new Bun.CryptoHasher("sha256").update(n.topicUrl).digest("hex");
+      expect(b.canonical).not.toContain(TOPIC);
+      expect(b.canonical).not.toContain(digest);
+      expect(b.canonical).not.toContain("topic_sha256");
       // The page loaded one host; the broker now has another: the challenge is refused.
       const el = await panel();
       n.ntfy = { configured: true, host: "ntfy.example.org", source: "config" };
@@ -213,7 +218,7 @@ for (const sealed of [false, true]) {
       n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
     });
 
-    test("the signed topic: another topic on the same host, or a broker answering with another URL, shows nothing", async () => {
+    test("another topic on the same host between the challenge and the tap shows nothing (the challenge record holds the topic)", async () => {
       const el = await panel();
       n.topicUrl = `https://ntfy.example.com/aqmas-changed-after-the-challenge`;
       const orig = n.reveal.bind(n);
@@ -226,15 +231,30 @@ for (const sealed of [false, true]) {
       button(el, "Show the subscription…")!.click();
       await idle(el);
       expect(el.querySelector(".notify-status")!.classList.contains("error")).toBe(true);
+      expect(el.querySelector(".notify-status")!.textContent).toContain("the ntfy topic changed since the review");
       expect(el.textContent).not.toContain("aqmas-changed");
       n.reveal = orig;
-      n.answer = `https://ntfy.example.com/aqmas-not-what-was-signed`;
-      const again = await panel();
-      button(again, "Show the subscription…")!.click();
-      await idle(again);
-      expect(again.querySelector(".notify-status")!.textContent).toContain("another topic than the one you signed for");
-      expect(again.textContent).not.toContain("aqmas-not-what-was-signed");
-      n.answer = undefined;
+      n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
+    });
+
+    test("a revealed topic is forgotten at the next reload: a topic rotated on the same host is never shown from memory", async () => {
+      const el = await panel();
+      button(el, "Show the subscription…")!.click();
+      await idle(el);
+      expect(el.querySelector(".notify-topic dd")!.textContent).toBe(TOPIC); // the reload right after the reveal keeps it
+      // aqmasd notice-topic: a new topic on the same host; the page reloads its view.
+      n.topicUrl = "https://ntfy.example.com/aqmas-rotated-topic";
+      await last!.load();
+      expect(el.textContent).not.toContain(TOPIC);
+      expect(el.textContent).not.toContain("aqmas-rotated-topic");
+      expect(button(el, "Show the subscription…")).toBeDefined();
+      // Any other action reloads too (here a test send): the topic goes with it.
+      button(el, "Show the subscription…")!.click();
+      await idle(el);
+      expect(el.textContent).toContain("aqmas-rotated-topic");
+      button(el, "Send a test to ntfy")!.click();
+      await idle(el);
+      expect(el.textContent).not.toContain("aqmas-rotated-topic");
       n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
     });
 
