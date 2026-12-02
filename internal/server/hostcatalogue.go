@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/signer"
 )
@@ -94,6 +95,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					c.Use = "aqmas ssh-agent " + path + " --why \"...\" -- COMMAND (git, ssh, scp, rsync)"
 				case "secret":
 					c.Env, c.Note, c.URL, c.Use = d.Names[0], d.Note, d.URL, "aqmas run "+path+" --why \"...\" -- COMMAND"
+					c.FileDelivery = catalogueDelivery(d.Records)
 				case api.KindGitHub:
 					g, err := q.GitHubItem(ctx, x.SetID)
 					if err != nil {
@@ -103,6 +105,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					c.Use = "aqmas gh --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" -- COMMAND (git, gh, curl)"
 				default:
 					c.Names, c.Use = d.Names, "aqmas run "+path+" --why \"...\" -- COMMAND"
+					c.FileDelivery = catalogueDelivery(d.Records)
 				}
 				out.Credentials = append(out.Credentials, c)
 			}
@@ -114,4 +117,15 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// catalogueDelivery is revisionDelivery from a revision's records as the listing read them
+// (nil when they cannot be read: the listing then says nothing about checkout files).
+func catalogueDelivery(records []byte) *envset.FileDelivery {
+	recs, err := parseRecords(records, true)
+	if err != nil {
+		return nil
+	}
+	d := deliveredFiles(recs)
+	return &d
 }

@@ -29,9 +29,12 @@ vault_scenario() {
   owner env-decide approve process; wait "$pid" || fail 'aqmas run did not deliver the multi-line value intact'
   (eval "$("$AQMAS" cos "$path" --why 'shell delivery of a multi-line value')"; [[ $APP_KEY == "$key" && $APP_TOKEN == "second $sentinel" ]]; eval "$("$AQMAS" cis "$path")"; [[ ! -v APP_KEY ]]) >"$T/vault-shell.out" 2>"$T/vault-shell.err" & pid=$!
   owner env-decide approve shell; wait "$pid" || fail 'shell export of a multi-line value'
-  (cd "$T/envwork"; "$AQMAS" co "$path" --why 'file delivery must refuse') >"$T/vault-co.out" 2>"$T/vault-co.err" & pid=$!
-  owner env-decide approve file; if wait "$pid"; then fail 'a multi-line value was written to a literal .env'; fi
-  grep -q 'multi-line value' "$T/vault-co.err" && [[ ! -e "$T/envwork/.env" ]] || fail 'file mode did not explain the refusal'
+  # A literal .env cannot hold the multi-line value: refused before any card (no approval to
+  # wait for), naming the key and what works instead; with --quote too.
+  for q in '' --quote; do
+    if (cd "$T/envwork"; "$AQMAS" co "$path" --why 'file delivery must refuse' $q) >"$T/vault-co.out" 2>"$T/vault-co.err"; then fail 'a multi-line value was written to a literal .env'; fi
+    grep -q 'cannot deliver APP_KEY' "$T/vault-co.err" && grep -q 'aqmas run can' "$T/vault-co.err" && [[ ! -e "$T/envwork/.env" ]] || fail 'file mode did not explain the refusal before asking'
+  done
 
   # A signer generated inside aqmas (Ed25519 over the SHA-256 digest): single-use grant for two files.
   local s1=client-a/paas/release-key fp

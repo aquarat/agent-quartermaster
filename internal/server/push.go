@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -430,6 +431,17 @@ func errTooManyChanges() *apiErr {
 func (s *Server) notificationRoutes(m *http.ServeMux) {
 	m.Handle("GET /api/ui/notifications", s.requireSession(s.handleNotifications))
 	m.Handle("POST /api/ui/notifications/ntfy/test", s.requireSession(s.handleNtfyTest))
+	for path, f := range map[string]capHandler{"challenge": s.ntfyRevealBegin, "finish": s.ntfyRevealFinish} {
+		m.Handle("POST /api/ui/notifications/ntfy/reveal/"+path, s.requireSession(func(w http.ResponseWriter, r *http.Request, sess string) {
+			out, err := f(r.Context(), r, sess)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, out)
+		}))
+	}
 	m.Handle("POST /api/ui/notifications/push/subscribe", s.requireSession(s.handlePushSubscribe))
 	m.Handle("POST /api/ui/notifications/push/{id}/remove", s.requireSession(s.handlePushRemove))
 	m.Handle("POST /api/ui/notifications/push/{id}/test", s.requireSession(s.handlePushTest))
@@ -444,9 +456,7 @@ func (s *Server) ntfyView() api.NtfyView {
 	if s.sealServing() {
 		v.Source = "database"
 	}
-	if u, err := url.Parse(t); err == nil {
-		v.Host = u.Hostname()
-	}
+	v.Host = s.ntfyHost()
 	return v
 }
 
@@ -515,6 +525,127 @@ func (s *Server) handleNtfyTest(w http.ResponseWriter, r *http.Request, _ string
 		return
 	}
 	writeJSON(w, http.StatusOK, api.OK{OK: true})
+}
+
+// ---- the ntfy topic, shown after a passkey tap (decision 261201-234500-03) ----
+
+// ntfyHost is the topic URL's host name exactly as the page shows it (ntfy.host) and as the
+// reveal signs and checks it: one helper for all three, so a port, upper case or an IDN host
+// reads the same everywhere ("" when no topic is configured).
+func (s *Server) ntfyHost() string { return topicHost(s.notify.Topic()) }
+
+// topicHost is the host name of one topic URL value ("" for none): callers that read the
+// topic once derive its host from that same value.
+func topicHost(topic string) string {
+	if topic != "" {
+		if u, err := url.Parse(topic); err == nil {
+			return u.Hostname()
+		}
+	}
+	return ""
+}
+
+// ntfyRevealText is what the owner signs to see the topic URL: the v3 review fields
+// (installation and epoch on a sealed broker) and the topic's host as the card shows it.
+// The topic itself is bound by the challenge record, not by this text: the page could not
+// check a hash of it, and the text is handed to the session before any tap (decision
+// 261202-001254-01).
+func (s *Server) ntfyRevealText(host string) (string, error) {
+	m := map[string]any{"v": 3, "object": "notifications", "action": "ntfy-reveal", "id": "ntfy", "issued_at": s.now().UTC().Format(time.RFC3339), "nonce": canon.NewNonce()}
+	if s.seal != nil {
+		m = s.reviewFields("notifications", "ntfy-reveal", "ntfy")
+	}
+	m["host"] = host
+	return reviewJSON(m)
+}
+
+// ntfyRevealBegin is POST /api/ui/notifications/ntfy/reveal/challenge {"host"}: the host the
+// page shows must still be the topic's.
+func (s *Server) ntfyRevealBegin(ctx context.Context, r *http.Request, sess string) (any, error) {
+	var in struct {
+		Host string `json:"host"`
+	}
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	// Before organisations, every session is the owner's and every passkey is one.
+	if s.store.Q().Scoped() {
+		if err := s.configOwner(ctx, sess); err != nil {
+			return nil, err
+		}
+	}
+	topic := s.notify.Topic()
+	host := topicHost(topic)
+	if topic == "" {
+		return nil, errConflict("no ntfy topic is configured (docs/NOTIFICATIONS.md)")
+	}
+	if in.Host != host {
+		return nil, errConflict("the ntfy topic changed since this page loaded it: reload and try again")
+	}
+	text, err := s.ntfyRevealText(host)
+	if err != nil {
+		return nil, err
+	}
+	// The challenge record (server side only) holds which topic this tap is for: a topic
+	// changed on the same host before the finish (aqmasd notice-topic) is not shown.
+	return s.beginReview(ctx, sess, "notifications", ntfyRevealObject(topic), text, nil)
+}
+
+// ntfyRevealObject is the challenge's object ID: the action and the SHA-256 of the topic URL.
+// It stays in the broker's challenge row; no answer carries it.
+func ntfyRevealObject(topic string) string {
+	return "ntfy-reveal:" + sha256Hex([]byte(topic))
+}
+
+// ntfyRevealFinish is POST /api/ui/notifications/ntfy/reveal/finish: after the tap, the topic
+// URL itself, to this session only (no-store). Audited and announced with the host only: the
+// URL is never logged, audited or put in a notice.
+func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess string) (any, error) {
+	var in api.DecideRequest
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	c, pk, err := s.takeNtfyReveal(ctx, sess, in)
+	if err != nil {
+		return nil, err
+	}
+	var m struct{ Object, Action, Host string }
+	if json.Unmarshal([]byte(c.Canonical), &m) != nil || m.Object != "notifications" || m.Action != "ntfy-reveal" {
+		return nil, errBad("invalid ntfy reveal")
+	}
+	topic := s.notify.Topic() // read once: the host and the binding come from this value
+	if topic == "" || m.Host != topicHost(topic) || c.ObjectID != ntfyRevealObject(topic) {
+		return nil, errConflict("the ntfy topic changed since the review: reload and try again")
+	}
+	if err = s.store.Q().Audit(ctx, s.now(), "owner", "ntfy_reveal", "ntfy", fmt.Sprintf("host=%s passkey=%d", m.Host, pk)); err != nil {
+		return nil, err
+	}
+	// A tripwire, like a browser added: whoever listens on the topic, and every enabled
+	// browser, learns that it was shown, and where from.
+	s.settingsNotice(fmt.Sprintf("aqmas: the ntfy topic was shown on the approval page, %s. If this was not you, choose a new topic (docs/NOTIFICATIONS.md) and sign out everywhere.", s.whereFrom(r)), "")
+	return map[string]string{"topic_url": topic, "host": m.Host}, nil
+}
+
+// takeNtfyReveal consumes the challenge and verifies the tap: takeReview where there are
+// organisations (the signer must be the owner); before them, the passkey alone.
+func (s *Server) takeNtfyReveal(ctx context.Context, sess string, in api.DecideRequest) (*store.Challenge, int64, error) {
+	if s.store.Q().Scoped() {
+		c, pk, settle, err := s.takeReview(ctx, sess, "notifications", in)
+		settle(false) // the tap opens nothing
+		return c, pk, err
+	}
+	c, err := s.consume(ctx, in.ChallengeID, "action", s.now())
+	if err != nil {
+		return nil, 0, err
+	}
+	if c.SessionHash != sess || c.ObjectType != "notifications" {
+		return nil, 0, errConflict("wrong ceremony")
+	}
+	if in.Open != nil {
+		return nil, 0, errBad("this approval opens no bucket")
+	}
+	pk, err := s.verifyAssertion(ctx, sha256Bytes(c.Canonical), in.Assertion)
+	return c, pk, err
 }
 
 func validLabel(l string) string {

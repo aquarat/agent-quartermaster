@@ -133,6 +133,17 @@ describe("the multi-set card in a DOM", () => {
     panel.remove();
   });
 
+  test("a file checkout: each member says what a file can carry (#6's lines on the shared card)", async () => {
+    const id = vault.addGroup([STAGING], "file");
+    const panel = await draw();
+    const row = panel.querySelector<HTMLElement>(`[data-group="${id}"] .env-group-members li`)!;
+    const lines = [...row.querySelectorAll(".env-file")].map((p) => p.textContent);
+    expect(lines.some((t) => t!.includes("cannot deliver TLS_KEY"))).toBe(true);
+    expect(lines.some((t) => t!.includes("single-quoted") && t!.includes("SMTP_PASSWORD"))).toBe(true);
+    panel.remove();
+    vault.groups.find((g) => g.id === id)!.status = "cancelled";
+  });
+
   test("Deny is one tap for the whole request; a request that matched nothing can only be denied", async () => {
     const id = vault.addGroup([], "process");
     const panel = await draw();

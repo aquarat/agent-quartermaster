@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -29,14 +30,23 @@ import (
 // what exists are given to the host only while listing is on; otherwise the card shows
 // them to the owner, who denies.
 
-// deliverableAs reports whether a set's revision can be released in a mode: something
-// in it is deliverable at all. The one place that decides it, so per-revision metadata
-// (which names only a process can take, issue #6) can back it later.
-func deliverableAs(b envset.Binding, mode string) bool {
-	if b.Revision == 0 || len(b.Names) == 0 {
-		return false
+// deliverableAs is why a set's revision cannot be released in a mode, or nil: nothing in it
+// is deliverable at all, or (a file checkout) #6's per-revision FileDelivery says a file
+// cannot carry a value, or needs --quote the host did not ask for. Names whose class was
+// never recorded (sealed before 0.15.0) are checked after the approval, as for one set.
+// The one place that decides it for every member, before the card.
+func (s *Server) deliverableAs(ctx context.Context, q *store.Q, b envset.Binding, mode string, quote bool) (error, error) {
+	if b.Revision == 0 || len(b.Names) == 0 || !slices.ContainsFunc(b.Names, envset.Deliverable) {
+		return errors.New("nothing in it is delivered"), nil
 	}
-	return slices.ContainsFunc(b.Names, envset.Deliverable)
+	if mode != "file" {
+		return nil, nil
+	}
+	d, err := s.revisionDelivery(ctx, q, b.Set, b.Revision)
+	if err != nil {
+		return nil, err
+	}
+	return d.Refusal(quote), nil
 }
 
 // groupModes are the delivery modes a multi-set request may ask for (not `get`, which
@@ -90,7 +100,7 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	members := []envset.Binding{}
+	members, undeliverable := []envset.Binding{}, []string{}
 	for _, p := range paths {
 		if !in.Selectors.Match(p) {
 			continue
@@ -101,8 +111,26 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 		} else if err != nil {
 			return nil, err
 		}
-		if deliverableAs(b, in.Mode) {
+		why, err := s.deliverableAs(ctx, q, b, in.Mode, in.FileQuote)
+		if err != nil {
+			return nil, err
+		}
+		var fr *envset.FileRefusal
+		switch {
+		case why == nil:
 			members = append(members, b)
+		case errors.As(why, &fr):
+			if listed {
+				// As for one set: refused before the owner is asked (the host may list it).
+				fr.Broker = true
+				code := "needs_process_delivery"
+				if !fr.Process {
+					code = "needs_quote"
+				}
+				return nil, &apiErr{409, code, b.Path + ": " + why.Error()}
+			}
+			// Not a member (it could not be delivered); the owner's card names it.
+			undeliverable = append(undeliverable, b.Path)
 		}
 	}
 	over := len(members) > envset.MaxGroupSets
@@ -130,7 +158,7 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 	}
 	id := ids.New()
 	g := envset.Group{ID: id, Ref: ref(id), Org: org, Host: h.Name, Enrollment: base.Enrollment, Peer: peer, Selectors: normSelectors(in.Selectors), Mode: in.Mode, Reason: in.Reason, TTL: ttl,
-		Members: members, Over: over, Clash: clash, Listed: listed, Status: "pending", Created: now.UnixMilli(), Deadline: now.Add(secs(s.cfg.TTL.PendingExpirySeconds)).UnixMilli(), Releases: []envset.Release{}}
+		Members: members, Over: over, Clash: clash, Undeliverable: undeliverable, Listed: listed, Status: "pending", Created: now.UnixMilli(), Deadline: now.Add(secs(s.cfg.TTL.PendingExpirySeconds)).UnixMilli(), Releases: []envset.Release{}}
 	memberIDs := make([]string, len(members))
 	for i := range members {
 		memberIDs[i] = ids.New()
@@ -270,7 +298,7 @@ func (s *Server) hostGroup(ctx context.Context, q *store.Q, id string) (envset.G
 		g.Status = "expired"
 	}
 	if !g.Listed {
-		g.Members, g.Clash, g.Over = []envset.Binding{}, []string{}, false
+		g.Members, g.Clash, g.Over, g.Undeliverable = []envset.Binding{}, []string{}, false, []string{}
 	}
 	g.Releases = []envset.Release{}
 	for _, rid := range x.Releases {

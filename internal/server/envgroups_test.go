@@ -392,3 +392,52 @@ func TestBatchEnvReleases(t *testing.T) {
 		t.Fatal("a failed batch decided a member")
 	}
 }
+
+// Every member is checked before the card with #6's FileDelivery: for a file checkout a set
+// whose values a file cannot carry (or that need --quote the host did not ask for) is not a
+// member; with listing on the host hears why at once, as for one set.
+func TestGroupFileDelivery(t *testing.T) {
+	v := newVault(t)
+	v.stack(t)
+	p := v.propose(v.agent, "client-a/stack/cert-credentials", "import", []envset.Entry{{Name: "TLS_PEM", Value: "line one\nline two"}}, true)
+	mustStatus(t, "commit", v.decideProposal(p.ID, "commit"), 200)
+	p = v.propose(v.agent, "client-a/stack/motd-credentials", "import", []envset.Entry{{Name: "MOTD", Value: "hello there"}}, true)
+	mustStatus(t, "commit", v.decideProposal(p.ID, "commit"), 200)
+	members := func(g envset.Group) []string {
+		for _, x := range v.ownerGroups() {
+			if x.ID == g.ID {
+				var out []string
+				for _, b := range x.Members {
+					out = append(out, b.Path)
+				}
+				g.Undeliverable = x.Undeliverable
+				return append(out, "|"+strings.Join(x.Undeliverable, ","))
+			}
+		}
+		return nil
+	}
+	_, g, _ := v.askGroup(v.agent, envset.GroupRequest{Mode: "file", Selectors: envset.Selectors{Globs: []string{"client-a/stack/*"}}})
+	if got := strings.Join(members(g), " "); got != "client-a/stack/admin-credentials client-a/stack/web-credentials client-a/stack/worker-credentials |client-a/stack/cert-credentials,client-a/stack/motd-credentials" {
+		t.Fatalf("file members: %s", got)
+	}
+	if len(g.Undeliverable) != 0 {
+		t.Fatal("the host was told what was left out with listing off")
+	}
+	// --quote: the value with a space may be written quoted; the line break still may not.
+	_, g, _ = v.askGroup(v.agent, envset.GroupRequest{Mode: "file", FileQuote: true, Selectors: envset.Selectors{Globs: []string{"client-a/stack/*"}}})
+	if got := strings.Join(members(g), " "); !strings.Contains(got, "client-a/stack/motd-credentials ") || !strings.HasSuffix(got, " |client-a/stack/cert-credentials") {
+		t.Fatalf("quoted file members: %s", got)
+	}
+	// run takes every one of them.
+	_, g, _ = v.askGroup(v.agent, envset.GroupRequest{Mode: "process", Selectors: envset.Selectors{Globs: []string{"client-a/stack/*"}}})
+	if got := members(g); len(got) != 6 || got[5] != "|" {
+		t.Fatalf("process members: %v", got)
+	}
+	mustStatus(t, "listing on", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.Discovery = true }), 200)
+	if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Mode: "file", Selectors: envset.Selectors{Globs: []string{"client-a/stack/c*"}}}); st != 409 || !strings.Contains(body, "needs_process_delivery") || !strings.Contains(body, "cert-credentials") {
+		t.Fatalf("listing on, process only: %d %s", st, body)
+	}
+	if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Mode: "file", Selectors: envset.Selectors{Globs: []string{"client-a/stack/m*"}}}); st != 409 || !strings.Contains(body, "needs_quote") {
+		t.Fatalf("listing on, needs quote: %d %s", st, body)
+	}
+}

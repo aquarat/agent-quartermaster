@@ -38,7 +38,7 @@ func TestShellExportsCarryMultiLineValues(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("part of a value was executed")
 	}
-	if _, err := envset.FileBytes([]envset.Entry{{Name: "APP_KEY", Value: value}}); err == nil || strings.Contains(err.Error(), "BEGIN") {
+	if _, err := envset.FileBytes([]envset.Entry{{Name: "APP_KEY", Value: value}}, true); err == nil || strings.Contains(err.Error(), "BEGIN") {
 		t.Fatal("file mode accepted or echoed a multi-line value")
 	}
 }

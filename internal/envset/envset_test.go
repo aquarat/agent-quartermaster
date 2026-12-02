@@ -2,7 +2,9 @@ package envset
 
 import (
 	"bytes"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -85,10 +87,12 @@ func TestMergeEditAndQuotedDotenv(t *testing.T) {
 	if err != nil || !slices.Equal(entries, want2) {
 		t.Fatalf("%q %v", entries, err)
 	}
-	if _, err := FileBytes(entries[1:2]); err == nil || !bytes.Contains([]byte(err.Error()), []byte("multi-line")) || bytes.Contains([]byte(err.Error()), []byte("AAAA")) {
-		t.Fatal("file mode accepted or echoed a multi-line value")
+	for _, quote := range []bool{false, true} {
+		if _, err := FileBytes(entries[1:2], quote); err == nil || !bytes.Contains([]byte(err.Error()), []byte("aqmas run")) || bytes.Contains([]byte(err.Error()), []byte("AAAA")) {
+			t.Fatal("file mode accepted or echoed a multi-line value")
+		}
 	}
-	if out, err := FileBytes(entries[:1]); err != nil || string(out) != "APP_URL=https://example.com/a\n" {
+	if out, err := FileBytes(entries[:1], false); err != nil || string(out) != "APP_URL=https://example.com/a\n" {
 		t.Fatal("portable value refused")
 	}
 }
@@ -175,5 +179,93 @@ func TestCheckFileAgreesWithParseFileAndNeverEchoes(t *testing.T) {
 		if _, err := ParseFile([]byte(f)); err == nil {
 			t.Errorf("%q imports", f)
 		}
+	}
+}
+
+// A checkout file holds bare values and, with --quote, single-quoted ones; ParseFile (the
+// import) reads every file the writer produces back to the same entries, and nothing the
+// writer refuses is a value import would turn into something else.
+func TestFileBytesQuotesAndRoundTrips(t *testing.T) {
+	cases := []struct {
+		value, class string
+	}{
+		{"", FileBare}, {"https://example.net/a?b=c", FileQuote}, {"user@example.net:5432/db,x+y=z%40", FileBare},
+		{"p@ss w0rd#1 `id` \"dq\" ;x&|<>(){}[]*?!~^", FileQuote}, {"  spaced  ", FileQuote}, {"tab\there", FileQuote},
+		{"#leading", FileQuote}, {"ünïcødé ✓", FileQuote}, {"x # y", FileQuote}, {"\"", FileQuote}, {"`", FileQuote},
+		{"it's", FileProcess}, {"back\\slash", FileProcess}, {"ends\\", FileProcess}, {"cost $5", FileProcess}, {"${HOME}", FileProcess},
+		{"two\nlines", FileProcess}, {"cr\rhere", FileProcess}, {"bell\x07", FileProcess}, {"del\x7f", FileProcess},
+	}
+	for i, c := range cases {
+		got, why := FileClass(c.value)
+		if got != c.class || (got == FileProcess) != (why != "") {
+			t.Fatalf("case %d: class %s (%s), want %s", i, got, why, c.class)
+		}
+		e := []Entry{{"APP_VALUE", c.value}}
+		for _, quote := range []bool{false, true} {
+			out, err := FileBytes(e, quote)
+			var fr *FileRefusal
+			switch {
+			case c.class == FileBare || c.class == FileQuote && quote:
+				if err != nil {
+					t.Fatalf("case %d quote=%t: %v", i, quote, err)
+				}
+				back, err := ParseFile(out)
+				if err != nil || !slices.Equal(back, e) {
+					t.Fatalf("case %d quote=%t: %q read back as %q (%v)", i, quote, out, back, err)
+				}
+				if quote && c.class == FileQuote && !bytes.HasPrefix(out, []byte("APP_VALUE='")) {
+					t.Fatalf("case %d: not single-quoted: %q", i, out)
+				}
+			case err == nil || !errors.As(err, &fr) || fr.Process != (c.class == FileProcess) || !slices.Equal(fr.Names, []string{"APP_VALUE"}):
+				t.Fatalf("case %d quote=%t: %v", i, quote, err)
+			case c.value != "" && strings.Contains(err.Error(), c.value):
+				t.Fatalf("case %d: the refusal echoes the value", i)
+			}
+		}
+	}
+	// A whole set: bare stays bare, only what needs it is quoted.
+	out, err := FileBytes([]Entry{{"APP_ID", "42"}, {"APP_SECRET", "a b#c"}}, true)
+	if err != nil || string(out) != "APP_ID=42\nAPP_SECRET='a b#c'\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if err = (FileDelivery{Quote: []string{"A"}}).Refusal(true); err != nil {
+		t.Fatal(err)
+	}
+	if err = (FileDelivery{Unknown: []string{"A"}}).Refusal(false); err != nil {
+		t.Fatal("an unknown class refused before collection")
+	}
+	if err = (FileDelivery{Quote: []string{"A"}, Process: []string{"B"}}).Refusal(true); err == nil || !strings.Contains(err.Error(), "cannot deliver B") || strings.Contains(err.Error(), "A") && !strings.Contains(err.Error(), "aqmas run") {
+		t.Fatal(err)
+	}
+}
+
+// What set check says about checkout files agrees with the writer, by name only.
+func TestFileNotesAgreeWithTheWriter(t *testing.T) {
+	file := "APP_ID=42\nAPP_URL='https://example.net/x?a=b'\nAPP_PEM='-----BEGIN-----\nsentinel\n-----END-----'\nAPP_PW='pa$$'\n# c\nAPP_Q=\"it's\"\n"
+	notes := FileNotes([]byte(file))
+	want := []FileNote{{"APP_ID", FileBare, ""}, {"APP_URL", FileQuote, ""}, {"APP_PEM", FileProcess, "a line break"}, {"APP_PW", FileProcess, "a $"}, {"APP_Q", FileProcess, "a single quote"}}
+	if !slices.Equal(notes, want) {
+		t.Fatalf("%+v", notes)
+	}
+	entries, err := ParseFile([]byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range entries {
+		_, err := FileBytes([]Entry{e}, true)
+		if (err == nil) != (notes[i].Class != FileProcess) {
+			t.Fatalf("%s: writer and notes disagree", e.Name)
+		}
+	}
+	d := NewFileDelivery()
+	for _, n := range notes {
+		d.Add(n.Name, n.Class)
+	}
+	d.Add("APP_OLD", "")
+	if !slices.Equal(d.Quote, []string{"APP_URL"}) || !slices.Equal(d.Process, []string{"APP_PEM", "APP_PW", "APP_Q"}) || !slices.Equal(d.Unknown, []string{"APP_OLD"}) {
+		t.Fatalf("%+v", d)
+	}
+	if w := d.Without([]string{"APP_PW", "APP_OLD"}); !slices.Equal(w.Process, []string{"APP_PEM", "APP_Q"}) || w.Unknown == nil || len(w.Unknown) != 0 {
+		t.Fatalf("%+v", w)
 	}
 }

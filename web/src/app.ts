@@ -783,7 +783,11 @@ export class App {
       this.fleetPanel.start();
     }
     if (this.page === "settings" && this.api.notifications) {
-      this.notifyPanel = new NotificationsPanel(this.api, undefined, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
+      this.notifyPanel = new NotificationsPanel(this.api, undefined, {
+        signedOut: () => this.signedOut("Your session ended. Sign in again."),
+        // Showing the ntfy topic signs against the sealed broker's installation and epoch.
+        reveal: { auth: this.auth, seal: () => (this.seal ? { installation: this.seal.installation, epoch: this.seal.epoch } : null) },
+      });
       this.notifyPanel.render();
       void this.notifyPanel.load();
     }

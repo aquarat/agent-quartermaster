@@ -264,7 +264,7 @@ way.
 ### Files and shells that need the values
 
 ```sh
-aqmas checkout acme/billing/staging-env --why "start the dev server" --file .env   # RAM-backed .env
+cd ~/src/billing && aqmas checkout acme/billing/staging-env --why "start the dev server" --file .env   # RAM-backed .env here
 aqmas checkin acme/billing/staging-env                                               # remove it
 eval "$(aqmas checkout-shell acme/billing/staging-env --why "...")"                 # exports, Bash only
 eval "$(aqmas checkin-shell acme/billing/staging-env)"
@@ -272,6 +272,22 @@ eval "$(aqmas checkin-shell acme/billing/staging-env)"
 
 `checkout` links a `.env` file that lives on a RAM-backed filesystem and disappears at
 check-in or expiry; a secret is written as `NAME=value`. Check in when you are done.
+
+- **The link goes into the current directory.** `--file` is a file name, not a path: `cd`
+  to the directory the program reads `.env` from, then run `aqmas checkout`. The name must
+  not exist yet (an existing `.env` is never replaced).
+- **What the file can hold.** Values made of letters, digits and `_./:@%+,=-` are written
+  `NAME=value`, which every reader takes alike. A value with spaces, `#`, `"` or other
+  punctuation is written `NAME='value'`, but only when you add `--quote`: dotenv libraries
+  (Node, Ruby, Python), Bun, `docker compose` `env_file` and systemd `EnvironmentFile` read
+  that, `docker run --env-file` does not (it would see the quotes as part of the value; use
+  `aqmas run -- docker run -e NAME ...` there). A value with a line break, `'`, `\`, `$` or a
+  control character cannot go into the file at all: use `aqmas run` (or `checkout-shell`).
+- **You learn this before the owner is asked.** `aqmas ls --json` has `file_delivery` for each
+  set (`quote`: needs `--quote`; `process`: `aqmas run` only; `unknown`: stored before aqmas
+  recorded it, checked only after the approval), and `aqmas checkout --file` refuses such a
+  set at once, naming the keys, without a card. `aqmas set check` and `set import` say the
+  same about a file you are about to store.
 
 ### Store values (a new credential, or a changed one)
 
@@ -311,6 +327,9 @@ meanwhile (run it again).
   leading/trailing space; wrap such a value in single quotes. Expect to edit a real app's
   `.env` before it imports: most have `export`, inline comments or `$` somewhere, and many hold
   settings that are better left where they are (below).
+  `set check` also says which values a checkout file writes only with `--quote`, and which
+  need `aqmas run` (a line break, `'`, `\`, `$`, a control character): importing them is
+  fine, only `aqmas checkout --file` cannot deliver them ("Files and shells" above).
 - **Any name is allowed except blocked ones.** A name is capital letters, digits and
   underscores (`RAILS_ENV`, `GOOGLE_API_KEY`, `SEKRETS` are all fine). Blocked are names a
   shell, the loader, an interpreter, a package manager or another tool reads as its own
@@ -522,6 +541,11 @@ Messages you may see:
   command again. Exit 1.
 - `upgrade_required`: the set holds names this aqmas version does not deliver (it predates
   0.13.0). Upgrade aqmas on this host (`aqmas upgrade`), then ask again.
+- `needs_process_delivery`, `needs_quote` (`aqmas checkout --file`, nothing was asked): the
+  values named in the message cannot go into a checkout file, or only single-quoted. Use
+  `aqmas run`, or add `--quote` when the program reading the file parses dotenv quotes ("Files
+  and shells that need the values").
+- "--file takes a file name, not a path": `cd` to the directory first, then `--file .env`.
 - `config_review` (exit 3): the bastion's configuration for that SSH target (or for
   Cloudflare) changed and the owner has not reviewed the change yet. Stop and tell the
   owner; asking again does not help until they have approved it in Settings.

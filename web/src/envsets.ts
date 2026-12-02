@@ -85,7 +85,40 @@ export interface EnvState {
   standing_caps?: Record<string, number>;
   /** Pending multi-set requests (0.15.0). */
   groups?: EnvGroup[];
+  /** Per card id (release, proposal, draft; 0.15.0): what `aqmas checkout --file` can do with
+   * the revision a release delivers, or with the values a proposal or draft sends. */
+  file_delivery?: Record<string, FileDelivery>;
 }
+/** What `aqmas checkout --file` can do, by key name (docs/API.md "Checkout files"); a name in
+ * none of the lists is written bare. Never a value. */
+export interface FileDelivery {
+  /** Written single-quoted (NAME='value'), only when the host adds --quote. */
+  quote: string[];
+  /** No file can carry the value: aqmas run (or checkout-shell) only. */
+  process: string[];
+  /** Stored before the broker recorded this: checked only after the approval. */
+  unknown: string[];
+}
+const listed = (l: unknown): string[] => (Array.isArray(l) ? l.filter((n): n is string => typeof n === "string") : []);
+/** The card's lines about checkout files: for the values a proposal or staged draft sends
+ * (`sent`), or for a release in `mode` (only a file checkout has something to say). Each line
+ * is [text, warn]. */
+export function fileDeliveryWords(d: FileDelivery | undefined, on: "sent" | string): [string, boolean][] {
+  if (!d) return [];
+  const quote = listed(d.quote), process = listed(d.process), unknown = listed(d.unknown), out: [string, boolean][] = [];
+  const them = (l: string[]) => (l.length === 1 ? "its value holds" : "their values hold");
+  if (on === "sent") {
+    if (process.length) out.push([`aqmas checkout --file cannot deliver ${process.join(", ")}; aqmas run can (and so can aqmas checkout-shell): ${them(process)} a line break, a single quote, a backslash, a $ or a control character, which programs that read .env files do not agree on. A file checkout of this set will be refused before you are asked.`, true]);
+    if (quote.length) out.push([`aqmas checkout --file writes ${quote.join(", ")} only single-quoted, when the host adds --quote: dotenv libraries and docker compose read that, docker run --env-file does not.`, false]);
+    return out;
+  }
+  if (on !== "file") return [];
+  if (process.length) out.push([`aqmas checkout --file cannot deliver ${process.join(", ")}: if you approve, the checkout fails after collecting the values; aqmas run can deliver them.`, true]);
+  if (quote.length) out.push([`Written single-quoted (NAME='value'): ${quote.join(", ")}. Dotenv libraries and docker compose read that; docker run --env-file does not.`, false]);
+  if (unknown.length) out.push([`Not checked before your approval: ${unknown.join(", ")} (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it.`, true]);
+  return out;
+}
+const fileLines = (d: FileDelivery | undefined, on: string) => fileDeliveryWords(d, on).map(([t, warn]) => h("p", { class: warn ? "warn env-file" : "hint muted env-file" }, visibleText(t)));
 const MODES = ["process", "file", "shell", "get"];
 /** What a delivery mode does, in the owner's words. */
 export function modeWords(mode: string, host: string, names: string[]): string {
@@ -489,13 +522,15 @@ export interface EnvGroup {
   members: Binding[];
   over_limit: boolean;
   clash: string[];
+  /** Matches a file checkout cannot carry (#6's FileDelivery): not members. */
+  undeliverable: string[];
   listed: boolean;
   status: string;
   created_at: number;
   deadline: number;
   releases: Release[];
 }
-const groupKeys = ["id", "ref", "org", "host", "enrollment", "address", "selectors", "mode", "reason", "ttl_seconds", "members", "over_limit", "clash", "listed", "status", "created_at", "deadline", "releases"];
+const groupKeys = ["id", "ref", "org", "host", "enrollment", "address", "selectors", "mode", "reason", "ttl_seconds", "members", "over_limit", "clash", "undeliverable", "listed", "status", "created_at", "deadline", "releases"];
 const selectorKeys = ["paths", "globs", "regex"];
 const GROUP_MODES = ["process", "file", "shell"];
 /** The most sets one request may release (envset.MaxGroupSets). */
@@ -525,6 +560,7 @@ export function groupReadable(g: EnvGroup): boolean {
     g.members.every((b) => b.path.startsWith(g.org + "/")) &&
     new Set(g.members.map((b) => b.set)).size === g.members.length &&
     strings(g.clash) &&
+    strings(g.undeliverable) &&
     typeof g.over_limit === "boolean" &&
     g.status === "pending"
   );
@@ -689,7 +725,7 @@ function durationControls(id: string, ttl: number, def: number, indefinite: bool
 /** The approval card for one proposal. Everything from the host (reason, path, title, key
  * names) goes in as text through visibleText. It has no duration, no "don't ask again" and no
  * checkbox: a proposal is decided alone, by a tap of its own. */
-export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void): HTMLElement {
+export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvProposal, refresh: () => void, files?: FileDelivery): HTMLElement {
   // A proposal this page cannot read is not drawn as one (its words could mislead) and
   // offers no tap; the other cards still render.
   if (!proposalReadable(p)) return h("div", { class: "card env-proposal" }, h("p", { class: "error" }, "A proposal arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
@@ -733,6 +769,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
       ),
       w.blocked ? h("p", { class: "warn env-proposal-blocked" }, visibleText(w.blocked)) : null,
       w.settings ? h("p", { class: "warn env-proposal-settings" }, visibleText(w.settings)) : null,
+      p.operation === "unset" ? null : fileLines(files, "sent"),
       h("p", { class: "env-proposal-values" }, visibleText(w.values)),
       h("p", { class: "hint muted env-proposal-compare" }, visibleText(w.compare)),
     ],
@@ -744,7 +781,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
 }
 
 /** The card for a release a host asked for: pending (approve or deny) or approved (revoke). */
-function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, cap: number, refresh: () => void): HTMLElement {
+function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, cap: number, refresh: () => void, files?: FileDelivery): HTMLElement {
   const status = h("div", { role: "status" });
   const step = reviewStep(auth, status, refresh);
   const withheld = blockedNames(item.names);
@@ -779,6 +816,7 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
       h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names))),
       // Blocked names the set holds are never delivered, whatever this approval says.
       withheld.length ? h("p", { class: "warn env-withheld" }, visibleText(`Not delivered (blocked; rename or drop them in the Vault): ${withheld.map((n) => `${n} (${blockReason(n)})`).join(", ")}.`)) : null,
+      fileLines(files, item.mode),
     ],
     controls: c.els,
     actions: [
@@ -789,7 +827,7 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
 }
 
 /** A staged edit from an owner device (a CLI ticket): committed or discarded like a proposal. */
-function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refresh: () => void): HTMLElement {
+function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refresh: () => void, files?: FileDelivery): HTMLElement {
   const status = h("div", { role: "status" });
   const step = reviewStep(auth, status, refresh);
   // Any name may be dropped or renamed, and a blocked one must be before the commit is signed.
@@ -806,6 +844,7 @@ function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refr
       [h("dt", null, "Changes as sent"), h("dd", { class: "mono" }, visibleText(item.changes || "none"))],
       [h("dt", null, "Commitment"), h("dd", { class: "mono commitment" }, item.commitment)],
     ],
+    warnings: [item.operation !== "unset" ? fileLines(files, "sent") : null],
     controls: [names ? names.el : null],
     actions: [
       step("Discard…", "deny", "Discard", "Discarded.", () => envReview(api, v, item, "discard", 0, location.hostname)),
@@ -817,7 +856,7 @@ function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refr
 
 /** One request for several sets: every match listed with its revision and key names, each
  * ticked (untick to leave it out), one duration, one "don't ask again" for all, one tap. */
-export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGroup, caps: Record<string, number>, refresh: () => void): HTMLElement {
+export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGroup, caps: Record<string, number>, refresh: () => void, files: Record<string, FileDelivery> = {}): HTMLElement {
   if (!groupReadable(g)) return h("div", { class: "card env-group" }, h("p", { class: "error" }, "A multi-set request arrived that this page cannot read safely; it cannot be decided here. Reload, or update the page."));
   const status = h("div", { role: "status" });
   const step = reviewStep(auth, status, refresh);
@@ -851,8 +890,9 @@ export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGrou
     what: h("h3", { class: "target" }, visibleText(nothing ? `${g.host} asks for env sets that match nothing it may ask for` : groupModeWords(g.mode, g.host, g.members.length))),
     warnings: [
       g.over_limit ? h("p", { class: "warn env-group-over" }, `The selectors match more than ${MAX_GROUP_SETS} sets: none is listed and nothing can be approved. Deny, and have the host narrow them.`) : null,
-      nothing && !g.over_limit ? h("p", { class: "warn env-group-none" }, "The selectors matched no env set this host may ask for (or none deliverable this way). Deny it.") : null,
+      nothing && !g.over_limit && !g.undeliverable.length ? h("p", { class: "warn env-group-none" }, "The selectors matched no env set this host may ask for (or none deliverable this way). Deny it.") : null,
       g.clash.length ? h("p", { class: "warn" }, visibleText(`As asked, these key names are in more than one set: ${g.clash.join(", ")}.`)) : null,
+      g.undeliverable.length ? h("p", { class: "warn env-group-undeliverable" }, visibleText(`Also matched, but left out: aqmas checkout --file cannot deliver ${g.undeliverable.join(", ")} (values that need process delivery, or --quote the host did not ask for). Approving gives the host the others only.`)) : null,
       g.listed ? null : h("p", { class: "hint muted env-group-unlisted" }, "The host has not been told which sets matched (this organisation does not let hosts list): it learns only what you approve."),
     ],
     facts: [
@@ -874,6 +914,7 @@ export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGrou
                 h("label", { class: "check", for: ticks[i]!.id }, ticks[i]!, " ", h("bdi", { class: "mono" }, visibleText(b.path)), visibleText(` · revision ${b.revision}`)),
                 h("p", { class: "mono muted" }, visibleText(b.names.join(", "))),
                 blockedNames(b.names).length ? h("p", { class: "warn" }, visibleText(`Not delivered (blocked): ${blockedNames(b.names).join(", ")}.`)) : null,
+                fileLines(files[`${g.id}/${b.set}`], g.mode),
               ),
             ),
           ),
@@ -936,10 +977,11 @@ export function envPanel(
         box.append(g);
       }
   const caps = state.standing_caps ?? {};
-  for (const g of state.groups ?? []) box.append(groupCard(api, auth, v, g, caps, refresh));
-  for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh));
-  for (const item of state.releases) box.append(releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh));
-  for (const item of state.drafts) box.append(draftCard(api, auth, v, item, refresh));
+  const files = state.file_delivery ?? {};
+  for (const g of state.groups ?? []) box.append(groupCard(api, auth, v, g, caps, refresh, files));
+  for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh, files[p.id]));
+  for (const item of state.releases) box.append(releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]));
+  for (const item of state.drafts) box.append(draftCard(api, auth, v, item, refresh, files[item.id]));
   for (const st of state.standing ?? []) {
     const status = h("div", { role: "status" });
     const step = reviewStep(auth, status, refresh);

@@ -68,7 +68,8 @@ the route answers `not_found`.
         "env": "TAILNET_API_KEY", "note": "...", "url": "https://...", "approval": "owner",
         "use": "aqmas run acme/infra/tailnet-api-key --why \"...\" -- COMMAND"},
        {"path": "acme/billing/staging-env", "kind": "env-set", "title": "Staging env",
-        "names": ["APP_SECRET", "DATABASE_URL"], "approval": "owner", "use": "..."},
+        "names": ["APP_SECRET", "DATABASE_URL"], "approval": "owner", "use": "...",
+        "file_delivery": {"quote": ["DATABASE_URL"], "process": [], "unknown": []}},
        {"path": "acme/releases/firmware-key", "kind": "signer", "title": "Firmware key",
         "scheme": "ed25519", "approval": "owner", "use": "aqmas sign ..."},
        {"path": "acme/forge/deploy-key", "kind": "ssh-key", "title": "Deploy key",
@@ -96,7 +97,9 @@ every request, unless a "don't ask again" rule the owner made covers it), `owner
 high-risk targets are `owner`) or `per-scope` (Cloudflare: see `aqmas cf scopes`). A target
 with `not_address_bound: true` (config `source_address = false`) gets certificates without
 `source-address`; it is always `owner`, and `aqmas targets` says so in its APPROVAL column.
-The listing is not audited; what a host then asks for is.
+An env set or a secret also has `file_delivery` (0.15.0): what `aqmas checkout --file` can
+do with its current revision, by key name ("Checkout files" under "Env sets"; absent from an
+earlier broker). The listing is not audited; what a host then asks for is.
 
 ### POST /v1/enroll  (no client cert)
 `EnrollRequest {hostname, class?, csr_pem, ssh_host_key_fingerprints[]?, note?, poll_token}` ->
@@ -322,8 +325,9 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 
 ### Notifications (Settings → Notifications)
 
-Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`);
-the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
+Session only, no passkey tap (decision `docs/decisions/261130-105500-02-push-subscribe-no-tap.md`),
+except showing the ntfy topic URL, which is a tap of its own (below); the usual POST guards
+apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
 | endpoint | body | response |
 |---|---|---|
@@ -332,9 +336,24 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
 | `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown; 429 as above |
 | `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last push test (to any browser) |
 | `POST /api/ui/notifications/ntfy/test` | `{}` | `OK`; 409 `conflict` without a topic, 502 `push_failed` when the ntfy server refused, 429 within 5 s |
+| `POST /api/ui/notifications/ntfy/reveal/challenge` (0.15.0) | `{host}`: the `ntfy.host` the page shows | `{challenge_id, canonical, public_key}`; 409 `conflict` without a topic or when the topic's host is another; 403 for a session that is not the owner's |
+| `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
 
-- `ntfy.host` is the host of the topic URL only (the URL is a capability and is never sent);
-  `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
+- `ntfy.host` is the host name of the topic URL only (without a port, as the URL writes it):
+  the URL is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap
+  (decisions `261201-234500-03`, `261202-001254-01`). The challenge takes this same string and
+  the signed text and the finish check use it too (one helper on the broker). The signed text
+  is a v3 review: `{"v":3,"object":"notifications","action":"ntfy-reveal","id":"ntfy",
+  "host":HOST,"issued_at","nonce"}`, plus `installation` and `epoch` on a sealed broker. Which
+  topic the tap is for is kept in the broker's challenge record (the SHA-256 of the whole topic
+  URL, in its object ID), never in an answer: a topic changed since the challenge, on the same
+  host too (`aqmasd notice-topic`), is refused at finish (409). Nothing about the topic but its
+  host reaches the page before the tap, so a stolen session cannot take a hash away to guess a
+  short topic offline. The page checks the text against the host it shows before offering the
+  tap, keeps the result for the host it sent, and forgets it at the next reload of the view. It opens no bucket and is never part of a window or batch. Each reveal is audited
+  (`ntfy_reveal`, object `ntfy`, detail `host=… passkey=…`) and announced on ntfy and to every
+  enabled browser with the client address and time, like a browser added. Before organisations
+  every passkey is the owner's; with them the signer must be the owner. `source` is `config` (`[ntfy] topic_url`), `database` (a sealed broker's `notice_channel`) or
   `""`.
 - `push.available` is false while the broker runs without Web Push (seal staging, migration
   required, personal cutover, recovery); the POSTs then answer 404.
@@ -349,7 +368,7 @@ the usual POST guards apply. Design and payloads: [NOTIFICATIONS.md](NOTIFICATIO
   `p256dh` is an uncompressed P-256 point (65 bytes), `auth` 16 bytes (base64url, padding
   allowed). `label` is 1-64 printable characters. At most 10 subscriptions (409 `conflict`).
 - Audit: `push_subscribe`, `push_resubscribe`, `push_remove`, `push_test`, `push_expired`
-  (system, after a 404/410), `ntfy_test`, `notice_topic_set`, `notice_topic_clear` (object
+  (system, after a 404/410), `ntfy_test`, `ntfy_reveal`, `notice_topic_set`, `notice_topic_clear` (object
   `push:<id>` or `ntfy`; the detail has the label and the service or ntfy host, never a URL).
   A new or removed subscription, and one dropped after a 404/410, is also announced on ntfy
   and by Web Push to the other browsers, with the client address and country as the broker
@@ -1321,11 +1340,12 @@ commit requires a new release. TTL bounds collection, not upstream validity.
 * `aqmas run PATH --why REASON -- COMMAND ...` resolves COMMAND first and
   replaces aqmas with a process inheriting a small baseline environment and
   the approved entries. Collisions and process-control names are refused.
-* `aqmas checkout PATH --why REASON [--file .env]` (`co`) uses a private
+* `aqmas checkout PATH --why REASON [--file .env] [--quote]` (`co`) uses a private
   0700 Linux tmpfs `XDG_RUNTIME_DIR` and an exclusive link in the trusted
-  current directory. `checkin PATH` (`ci`) removes it and ends the grant.
-  File values must be portable literal tokens; a set with a multi-line value
-  is refused in file mode (after collection: use `run` or `cos` for it). A detached holder polls for
+  current directory: `--file` is a file name there, not a path (cd to the directory
+  first). `checkin PATH` (`ci`) removes it and ends the grant.
+  What the file can hold is under "Checkout files" below; a set it cannot hold is
+  refused before the owner is asked. A detached holder polls for
   revocation, expires locally and cleans up on loss of contact. A killed
   holder leaves its target until a subsequent checkout reaps it or the mount
   disappears. Exclude that mount from backups; disable persistent swap,
@@ -1335,6 +1355,54 @@ commit requires a new release. TTL bounds collection, not upstream validity.
   tee, log, trace or redirect these exports to disk. Every subsequent child
   inherits them until checkin; same-uid processes may inspect them. Expiry
   and revocation cannot remove environment variables from another process.
+
+**Checkout files (0.15.0; decisions `261201-234500-01`, `-02`).** Programs read `.env` files
+differently, so `aqmas checkout --file` writes a value in one of two forms, and refuses the
+rest (`envset.FileClass`, `envset.FileBytes`):
+
+| class | value | written as | read alike by |
+|---|---|---|---|
+| `bare` | letters, digits and `_./:@%+,=-` only (or empty) | `NAME=value` | every reader, `docker run --env-file` included |
+| `quote` | anything else without a line break, `'`, `\`, `$` or another control character than tab | `NAME='value'`, **only with `--quote`** | Node's `dotenv`, Ruby's `dotenv`, `python-dotenv`, Bun, `docker compose` `env_file`, systemd `EnvironmentFile`, a POSIX shell; **not** `docker run --env-file`, which keeps the quotes as part of the value |
+| `process` | holds a line break, a single quote, a backslash, `$` or a control character | refused | (`aqmas run` and `aqmas checkout-shell` deliver it unchanged) |
+
+Without `--quote` a set holding a `quote` value is refused, and the message says to add
+`--quote` if the program reading the file parses dotenv quotes. A value import accepts
+(single-quoted, as `aqmas set check` advises) is written by `checkout --file --quote` exactly
+when it is in the `quote` class; ParseFile reads every file the writer produces back to the
+same values. Never tell anyone to source the file: a shell reads it, but that is not what
+it is for.
+
+The class is recorded **where the broker sees the plaintext**: when it seals a value (a
+proposal arriving, an owner-device ticket upload, the Vault form, a secret, the seal
+staging), as field `f` (`bare`, `quote`, `process`) of the value's record in the revision's
+record list, beside its name and outside what is sealed. It is a fact about the characters
+of the value, never the value; a rename keeps it. A record sealed before 0.15.0 has none:
+its name is `unknown` (and so is a record whose `f` this broker does not recognise: the class
+is advisory and never refuses a delivery, a release or a rekey), and a file checkout of such a revision is not refused up front; the
+CLI still checks after collecting, exactly as before, and the release card says that the
+check comes after the approval. Re-storing the value (any edit that sends it) records it.
+
+`FileDelivery` is `{"quote": [...], "process": [...], "unknown": [...]}` (key names, sorted;
+a name in none of them is `bare`; always all three lists). It is in:
+
+* `GET /v2/env/set` as `file_delivery` beside the Binding's fields (not part of the Binding:
+  the CLI echoes the Binding back in requests and cards sign it). Withheld (blocked) names are
+  left out: they are never delivered.
+* `GET /v2/catalogue` credentials (`aqmas ls --json`), the same.
+* `GET /api/ui/seal/env/state` as `file_delivery`, a map from card ID to `FileDelivery`: for
+  a release its revision's, for a pending proposal and a staged draft the values it sends
+  (every name as sent, blocked ones included).
+
+`POST /v2/env/requests` with `"mode": "file"` takes `"file_quote": true` from a CLI run with
+`--quote` (absent: bare values only, which is what an earlier CLI writes). The broker refuses
+before anything is created, notified or audited: `409 needs_process_delivery` when the
+revision has `process` names, else `409 needs_quote` when it has `quote` names and
+`file_quote` is not true; the message names the keys and says that `aqmas run` delivers
+them. The CLI makes the same check from `file_delivery` before it asks. `checkout-shell`
+quotes every value for Bash (`'...'` with `'\''`) and delivers all of them, multi-line ones
+included; `aqmas get` prints the value and a newline (note that `$(aqmas get ...)` drops
+every trailing newline of a value).
 
 Shell delivery is for Bash: the generated guard checks for **all** existing
 destination variables (including unset-but-declared integer, nameref and
@@ -1352,7 +1420,8 @@ from the audit alone. No PRF/KEK or decrypted finish packet is persisted.
 One request names several env sets of **one organisation**, so one tap opens only that
 organisation's scope (decision `261202-003000-01-env-groups`).
 
-`POST /v2/env/groups` `{paths, globs, regex, mode, reason, ttl_seconds, name_rules: 2}`:
+`POST /v2/env/groups` `{paths, globs, regex, mode, reason, ttl_seconds, name_rules: 2,
+file_quote}`:
 `paths` exact `ORG/SERVICE/SET`; `globs` `ORG/SERVICE/SET` patterns with `*` and `?` inside the
 service and set segments only (the organisation is literal; a wildcard never crosses `/`);
 `regex` one RE2 expression (Go `regexp`), at most 256 bytes, matched against the **whole**
@@ -1362,9 +1431,15 @@ Every selector must name the same organisation (400 otherwise, a syntax check: n
 single path: one this host is not admitted to answers `not_found` / `not_admitted`.
 
 The broker resolves the selectors at request time to the env sets the host may ask for
-(admitted organisation, not archived, an env set, something deliverable in the mode: one
-function, `deliverableAs`, which #6's per-revision metadata can back) and records each match's
-exact binding (set ID, revision, admission) as `members`.
+(admitted organisation, not archived, an env set, something deliverable in the mode) and
+records each match's exact binding (set ID, revision, admission) as `members`. One function,
+`deliverableAs`, decides "deliverable in the mode" for every member before the card: for
+`mode: "file"` it is the revision's `FileDelivery` ("Checkout files"): a set with a value a file
+cannot carry, or one that needs quotes when `file_quote` (`checkout --quote`) is not set, is not
+a member. With listing on the request is refused as for one set (409 `needs_process_delivery` /
+`needs_quote`, naming the set); with listing off it is listed in `undeliverable` for the owner's
+card only. Names sealed before 0.15.0 (unknown class) are checked after the approval, as for
+one set.
 
 - **Listing off** (the organisation does not let hosts list): the answer is the same pending
   group whatever matched — `id`, `ref`, the selectors as sent, `members: []` — and the CLI
@@ -1384,7 +1459,9 @@ A group counts against the host's pending limit.
 
 The group record, in signed order: `id, ref, org (the slug as named), host, enrollment, address,
 selectors {paths, globs, regex}, mode, reason, ttl_seconds, members [bindings], over_limit,
-clash, listed, status, created_at, deadline, releases`.
+clash, undeliverable, listed, status, created_at, deadline, releases`. The owner's
+`file_delivery` map (env state) carries each member's FileDelivery under `GROUP/SET`, and the
+card shows the same lines as a single release's.
 
 **The owner's decision.** `/api/ui/seal/env/state` gains `groups` (pending), and
 `standing_caps` covers their members. `POST /api/ui/seal/env/group/challenge` `{id, action:
@@ -1408,7 +1485,7 @@ the owner sees the stack as asked).
 
 **CLI and MCP.** `aqmas run --set P [--set P ...] [--set-regex RE] -- CMD` (a positional path
 counts as a selector; a single exact path is the classic single-set request);
-`aqmas checkout P P ... [--set-regex RE] [--file-dir DIR]` writes one RAM file per set,
+`aqmas checkout P P ... [--set-regex RE] [--file-dir DIR] [--quote]` writes one RAM file per set,
 `SET.env` (`SERVICE-SET.env` when two sets share a name), in DIR or the working directory under
 the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
 takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set its
@@ -1504,7 +1581,8 @@ organisation's scope key was replaced (rekey, recovery), or for `create` the pat
 taken, before the owner decided. The CLI exits 4 for `expired` and `superseded`, 3 for
 `discarded`, 130 after `cancelled` by itself, 0 for `committed`.
 
-**Owner side.** `GET /api/ui/seal/env/state` gains `proposals` (pending ones, oldest first).
+**Owner side.** `GET /api/ui/seal/env/state` gains `proposals` (pending ones, oldest first)
+and, since 0.15.0, `file_delivery` for each ("Checkout files" above).
 Decisions use the env challenge/finish pair with `{"id": PROPOSAL, "action": "proposal-commit" |
 "proposal-discard", "ttl_seconds": 0}` (no `standing_seconds`); the signed metadata is the
 complete Proposal, as JSON with the keys in the order above, with `reason` blank (it is
@@ -2132,7 +2210,9 @@ lines and `#` comment lines. A value is bare (no quote, backslash, `$`,
 backtick, `#` or surrounding space), single-quoted (literal, may span lines)
 or double-quoted (may span lines; exactly the escapes `\n \r \t \\ \"`).
 Nothing is expanded; only space or tab may follow a closing quote; CRLF is
-read as LF. Errors name the line, never its content. Vectors:
+read as LF. Errors name the line, never its content. A value that imports may still need
+`--quote` for `aqmas checkout --file`, or process delivery ("Checkout files"): `aqmas set
+check` and `set import` say which, by name. Vectors:
 `test/vectors/dotenv.json`. Names follow "Env names" (next section): a name aqmas never
 stores refuses the file.
 

@@ -30,6 +30,9 @@ type fakeIface struct {
 	groups    map[string]*envset.Group
 	listed    bool   // the organisation lets hosts list: the group answer names its members
 	smuggle   string // a path the fake approves although nobody asked for it
+	// files: what GET /v2/env/set says about checkout files, by path (none: an older broker).
+	files  map[string]*envset.FileDelivery
+	quoted []bool // file_quote of each request
 }
 
 func (f *fakeServer) setupIface(mux *http.ServeMux) {
@@ -71,7 +74,10 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 		if b.Names == nil {
 			b.Names = []string{}
 		}
-		writeJSON(w, 200, b)
+		writeJSON(w, 200, struct {
+			envset.Binding
+			Files *envset.FileDelivery `json:"file_delivery,omitempty"`
+		}{b, f.iface.files[b.Path]})
 	})
 	mux.HandleFunc("POST /v2/env/requests", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {
@@ -81,8 +87,9 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			Binding envset.Binding
 			Mode    string
 			Reason  string
-			TTL     int `json:"ttl_seconds"`
-			Rules   int `json:"name_rules"`
+			TTL     int  `json:"ttl_seconds"`
+			Rules   int  `json:"name_rules"`
+			Quote   bool `json:"file_quote"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		// Like aqmasd 0.13.0 for a set with names an older CLI would not deliver; this
@@ -96,7 +103,7 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 		id := fmt.Sprintf("ENV%04d", len(f.iface.releases)+1)
 		rel := &envset.Release{Binding: in.Binding, ID: id, Mode: in.Mode, Peer: "127.0.0.1", Reason: in.Reason, TTL: 600, Deadline: time.Now().Add(10 * time.Minute).UnixMilli(), Status: "pending"}
 		f.iface.releases[id] = rel
-		f.iface.modes, f.iface.reasons = append(f.iface.modes, in.Mode), append(f.iface.reasons, in.Reason)
+		f.iface.modes, f.iface.reasons, f.iface.quoted = append(f.iface.modes, in.Mode), append(f.iface.reasons, in.Reason), append(f.iface.quoted, in.Quote)
 		writeJSON(w, 200, rel)
 	})
 	mux.HandleFunc("GET /v2/env/requests/{id}", func(w http.ResponseWriter, r *http.Request) {

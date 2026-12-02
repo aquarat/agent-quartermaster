@@ -191,7 +191,7 @@ export class MockVault {
     // Key order is the broker's (envset.Group): it is what the page signs over.
     this.groups.push({
       id, ref: id.slice(-6).toUpperCase(), org: paths[0]?.split("/")[0] ?? "client-a", host, enrollment: hst.enrollment, address: hst.address, selectors: { paths: [...paths], globs: [], regex: "" }, mode, reason, ttl_seconds: 600,
-      members, over_limit: false, clash: [], listed: false, status: "pending", created_at: Date.now(), deadline: Date.now() + 540_000, releases: [],
+      members, over_limit: false, clash: [], undeliverable: [], listed: false, status: "pending", created_at: Date.now(), deadline: Date.now() + 540_000, releases: [],
     });
     return id;
   }
@@ -1016,7 +1016,15 @@ export class MockVault {
       const live = this.releases.filter((r) => r.status === "pending" || r.status === "approved");
       this.standing = this.standing.filter((x) => (x.expires_at as number) > Date.now());
       const groups = this.groups.filter((g) => g.status === "pending");
-      return { drafts: [], releases: live, proposals: this.pendingProposals(), standing: this.standing, standing_caps: Object.fromEntries([...live.map((r) => [r.set, this.cap(r.set as string)]), ...groups.flatMap((g) => g.members.map((b) => [b.set, this.cap(b.set)]))]), groups };
+      const proposals = this.pendingProposals();
+      // What `aqmas checkout --file` can do (the broker records it per sealed value): for a
+      // release the set's values, for a proposal the values it sends, for a group's member the
+      // set's values (under "GROUP/SET").
+      const files: Record<string, unknown> = {};
+      for (const r of live) files[r.id as string] = mockFileDelivery(this.values.get(r.set as string) ?? new Map());
+      for (const x of proposals) if (x.operation !== "unset") files[x.id] = mockFileDelivery(new Map(Object.entries(this.proposed.get(x.id) ?? {})));
+      for (const g of groups) for (const b of g.members) files[`${g.id}/${b.set}`] = mockFileDelivery(this.values.get(b.set) ?? new Map());
+      return { drafts: [], releases: live, proposals, standing: this.standing, standing_caps: Object.fromEntries([...live.map((r) => [r.set, this.cap(r.set as string)]), ...groups.flatMap((g) => g.members.map((b) => [b.set, this.cap(b.set)]))]), groups, file_delivery: files };
     }
     if ((p === "/api/ui/seal/env/group/challenge" || p === "/api/ui/seal/env/group/finish") && post) return this.envGroup(req, p.endsWith("challenge") ? "challenge" : "finish", body, session);
     if ((p === "/api/ui/seal/env/challenge" || p === "/api/ui/seal/env/finish") && post) return this.env(req, p.slice("/api/ui/seal/env/".length), body, session);
@@ -1271,4 +1279,14 @@ export class MockVault {
     }
     return fail(404, "not_found", "not found");
   }
+}
+
+/** The broker's envset.FileClass, for the mock's cards: bare, quote or process, by name. */
+function mockFileDelivery(values: Map<string, string>): { quote: string[]; process: string[]; unknown: string[] } {
+  const out = { quote: [] as string[], process: [] as string[], unknown: [] as string[] };
+  for (const [name, v] of [...values].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (/^[A-Za-z0-9_./:@%+,=-]*$/.test(v)) continue;
+    (/[\n'\\$\x00-\x08\x0a-\x1f\x7f]/.test(v) ? out.process : out.quote).push(name);
+  }
+  return out;
 }

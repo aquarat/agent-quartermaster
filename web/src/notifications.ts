@@ -6,6 +6,8 @@
 // The permission prompt comes only from the "Enable" button: nothing here asks on load.
 import { ApiError, type Api } from "./api";
 import { h, replace, type Child } from "./dom";
+import { checkTap, type Review } from "./review";
+import { type Authenticator } from "./webauthn";
 import { absoluteTime, ago, shortDate, visibleText as vt } from "./format";
 import { PENDING_TAG, fromB64url, safeHash, uaLabel } from "./pushPayload";
 
@@ -60,6 +62,77 @@ export interface PushEnv {
 }
 
 const STORE_KEY = "aqmas.push.endpoint-url";
+
+/** The ntfy apps and docs (from docs.ntfy.sh, "Subscribe from your phone"). */
+export const NTFY_LINKS = {
+  play: "https://play.google.com/store/apps/details?id=io.heckel.ntfy",
+  fdroid: "https://f-droid.org/en/packages/io.heckel.ntfy/",
+  appStore: "https://apps.apple.com/us/app/ntfy/id1625396347",
+  docs: "https://docs.ntfy.sh/subscribe/phone/",
+  /** aqmas's own page on it (the public repository's copy). */
+  guide: "https://github.com/aquarat/agent-quartermaster/blob/main/docs/NOTIFICATIONS.md#ntfy",
+} as const;
+
+/** What subscribing to a topic URL takes, from the URL the broker revealed. */
+export interface NtfySubscription {
+  /** The URL exactly as the broker publishes to it. */
+  url: string;
+  /** host[:port] */
+  host: string;
+  /** The topic name: what the app's "Subscribe to topic" asks for. */
+  topic: string;
+  /** The server for the app's "Use another server" ("" for ntfy.sh, the app's default). */
+  server: string;
+  /** The topic in a browser (ntfy's web app), without credentials. */
+  web: string;
+  /** ntfy://host/topic for the Android app, without credentials; "" when the server is not
+   * at the root of its host (the link has no room for a path). */
+  deepLink: string;
+  /** The URL carries credentials (ntfy's `auth` query parameter, or user:password@): they are
+   * the broker's, for publishing; no link here carries them. */
+  credentials: boolean;
+}
+
+/** Why a topic URL cannot be split for subscribing, in the owner's words ("" when it can). */
+export function ntfyProblem(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return "The broker's topic URL is not a URL this page can read.";
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "The broker's topic URL is not an http or https URL.";
+  const last = u.pathname.split("/").filter((p) => p !== "").pop() ?? "";
+  let topic: string;
+  try {
+    topic = decodeURIComponent(last);
+  } catch {
+    return "The topic name in the broker's URL has a malformed %-escape: fix the topic URL on the bastion (docs/NOTIFICATIONS.md).";
+  }
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(topic)) return "The broker's topic URL does not end in an ntfy topic name (letters, digits, _ and -, at most 64).";
+  return "";
+}
+
+/** Splits a topic URL for subscribing (null when ntfyProblem says why not). */
+export function ntfySubscription(raw: string): NtfySubscription | null {
+  if (ntfyProblem(raw)) return null;
+  const u = new URL(raw);
+  const parts = u.pathname.split("/").filter((p) => p !== "");
+  const topic = decodeURIComponent(parts.pop()!);
+  const base = parts.length ? "/" + parts.join("/") : "";
+  const origin = `${u.protocol}//${u.host}`;
+  const credentials = u.username !== "" || u.password !== "" || u.searchParams.has("auth");
+  const server = u.host === "ntfy.sh" && u.protocol === "https:" && !base ? "" : origin + base;
+  return {
+    url: raw,
+    host: u.host,
+    topic,
+    server,
+    web: `${origin}${base}/${topic}`,
+    deepLink: base ? "" : `ntfy://${u.host}/${topic}${u.protocol === "http:" ? "?secure=false" : ""}`,
+    credentials,
+  };
+}
 
 /** The real browser. Every call tolerates a missing API (it is "unsupported" then). */
 export function browserPushEnv(): PushEnv {
@@ -156,9 +229,33 @@ interface Local {
   permission: NotificationPermission;
 }
 
+/** What the ntfy reveal needs from the page: the passkey and, on a sealed broker, the
+ * installation and epoch the signed text names. */
+export interface RevealDeps {
+  auth: Authenticator;
+  seal(): { installation: string; epoch: string } | null;
+  /** The relying party id (default location.hostname). */
+  rp?: string;
+}
+
+/** The canonical the page expects for the ntfy reveal, before issued_at and nonce: the host
+ * the card shows. Which topic the tap is for is held by the broker's challenge record, not
+ * in this text (nothing about the topic but its host reaches the page before the tap). */
+export function expectedNtfyReveal(host: string, seal: { installation: string; epoch: string } | null): Record<string, unknown> {
+  const m: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host };
+  if (seal) Object.assign(m, { installation: seal.installation, epoch: seal.epoch });
+  return m;
+}
+
 export class NotificationsPanel {
   readonly el = h("div", { class: "notify-panel" });
   private view: NotificationsView | null = null;
+  /** The topic URL after a passkey tap, with the host the page asked for; only in this
+   * page's memory, and only until the next reload of the view (or Hide): the reload that
+   * follows the reveal itself keeps it (`keepReveal`), any later one forgets it, so a topic
+   * rotated on the same host (aqmasd notice-topic) is never shown from memory. */
+  private revealed: (NtfySubscription & { shownFor: string }) | null = null;
+  private keepReveal = false;
   private local: Local = { sub: null, hash: null, permission: "default" };
   private status = h("p", { class: "notify-status", role: "status" });
   private busy = false;
@@ -167,11 +264,13 @@ export class NotificationsPanel {
   constructor(
     private api: Api,
     private env: PushEnv = browserPushEnv(),
-    private hooks: { signedOut?: () => void } = {},
+    private hooks: { signedOut?: () => void; reveal?: RevealDeps } = {},
   ) {}
 
   /** Read the broker's view and this browser's state, re-register if needed, draw. */
   async load(): Promise<void> {
+    if (!this.keepReveal) this.revealed = null;
+    this.keepReveal = false;
     try {
       this.view = await this.api.notifications!();
       this.loadError = "";
@@ -360,24 +459,119 @@ export class NotificationsPanel {
     );
   }
 
+  /** The topic URL, after a passkey tap of its own (docs/NOTIFICATIONS.md, "Subscribe on the
+   * phone"): checked against the words on the card before the tap is offered. */
+  private reveal(): Promise<void> {
+    return this.act(async () => {
+      const deps = this.hooks.reveal!, host = this.view!.ntfy.host;
+      const b = await this.api.ntfyReveal!<Review>("challenge", { host });
+      const tap = await checkTap(b, expectedNtfyReveal(host, deps.seal()), deps.rp ?? location.hostname, { allowOpen: false });
+      const out = await this.api.ntfyReveal!<{ topic_url: string }>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
+      const problem = typeof out.topic_url === "string" ? ntfyProblem(out.topic_url) : "The broker answered without a topic URL.";
+      if (problem) return Promise.reject(Error(problem));
+      // Keyed on the host this page sent, which the signed text named.
+      this.revealed = { ...ntfySubscription(out.topic_url)!, shownFor: host };
+      this.keepReveal = true; // the reload act() does next draws it
+      return "The subscription is shown below. Hide it when you are done.";
+    });
+  }
+
+  private hide(): void {
+    this.revealed = null;
+    this.render();
+    this.say("Hidden.");
+  }
+
+  /** A link out of the page: new tab, without this page as its opener or referrer. */
+  private static link(text: Child, href: string, cls = ""): HTMLAnchorElement {
+    const a = h("a", { class: cls || undefined }, text);
+    a.href = href;
+    if (!href.startsWith("ntfy:")) {
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    }
+    return a;
+  }
+
+  /** The ntfy apps, in the owner's words. */
+  private static apps(): HTMLElement {
+    const L = NotificationsPanel.link;
+    return h("p", { class: "notify-apps" }, "The ntfy app: Android on ", L("Google Play", NTFY_LINKS.play), " or ", L("F-Droid", NTFY_LINKS.fdroid), "; iPhone and iPad on the ", L("App Store", NTFY_LINKS.appStore), ".");
+  }
+
   private ntfyCard(): HTMLElement {
-    const n = this.view!.ntfy;
-    if (!n.configured)
+    const n = this.view!.ntfy, L = NotificationsPanel.link;
+    if (!n.configured) {
+      this.revealed = null;
       return h(
         "article",
         { class: "card notify-ntfy" },
         h("h3", null, "ntfy"),
-        h("p", null, "Not set up. ntfy is a second channel, for example on a phone without this page: the broker publishes to a topic URL and the ntfy app subscribed to that topic shows the alert."),
-        h("p", { class: "muted" }, "On an unsealed broker the topic URL goes in the bastion configuration under ", h("code", null, "[ntfy] topic_url"), "; a sealed broker keeps it in its database, set with ", h("code", null, "aqmasd notice-topic"), ". See docs/NOTIFICATIONS.md."),
+        h("p", null, "Not set up. ntfy is a free notification app for your phone: the broker posts each notice to a ", h("em", null, "topic"), " on an ntfy server, and the app, subscribed to that topic, shows it. It is a second channel beside this browser, and works with this page closed."),
+        NotificationsPanel.apps(),
+        h(
+          "ol",
+          { class: "notify-steps" },
+          h("li", null, "Choose a long random topic: whoever knows its name can read the notices (host names, paths, Refs) and send fake ones. For example ", h("code", null, "https://ntfy.sh/aqmas-"), " followed by 32 random hex characters (", h("code", null, "openssl rand -hex 16"), "). Never reuse it. On your own ntfy server, give the broker a user that may only publish."),
+          h("li", null, "Give it to the broker. Unsealed: the bastion configuration, ", h("code", null, "[ntfy] topic_url"), ", then restart aqmasd. Sealed: on the bastion, ", h("code", null, "sudo -u aqmas aqmasd notice-topic"), " (reads the URL, does not echo it, no restart)."),
+          h("li", null, "Subscribe to the topic in the app, then come back here and send a test."),
+        ),
+        h("p", { class: "muted" }, "Step by step: ", L("docs/NOTIFICATIONS.md", NTFY_LINKS.guide), " (ntfy), and ntfy's own ", L("guide to the phone app", NTFY_LINKS.docs), "."),
       );
+    }
     const from = n.source === "database" ? "stored in the broker's database" : n.source === "config" ? "from the bastion configuration" : "";
+    // Shown only for the host it was asked for (load() forgets it at the next reload anyway).
+    const r = this.revealed && this.revealed.shownFor === n.host ? this.revealed : null;
+    if (!r) this.revealed = null;
+    const canReveal = !!this.hooks.reveal && !!this.api.ntfyReveal;
     return h(
       "article",
       { class: "card notify-ntfy" },
       h("h3", null, "ntfy"),
-      h("p", null, "Sends to ", h("span", { class: "mono" }, vt(n.host || "?")), from ? ` (${from})` : "", ". The rest of the topic URL is a secret and is not shown."),
+      h("p", null, "Sends to ", h("span", { class: "mono" }, vt(n.host || "?")), from ? ` (${from})` : "", ". The rest of the topic URL is a secret and is not shown unless you ask below."),
       h("div", { class: "actions start" }, this.button("Send a test to ntfy", "", () => this.ntfyTest())),
+      h(
+        "section",
+        { class: "notify-subscribe" },
+        h("h4", null, "Subscribe on your phone"),
+        NotificationsPanel.apps(),
+        h("ol", { class: "notify-steps" }, h("li", null, "In the app, tap + (Subscribe to topic) and enter the topic name. For a server other than ntfy.sh, tick “Use another server” and enter it."), h("li", null, "Send a test from here: the phone should show “aqmas: test notification”.")),
+        r
+          ? this.subscription(r)
+          : [
+              h("p", { class: "muted" }, "The topic name is a secret: anyone who has it, or the link, can read every notice and send fake ones. Showing it takes a passkey tap, is logged, and is announced on ntfy and the other browsers."),
+              canReveal ? h("div", { class: "actions start" }, this.button("Show the subscription…", "", () => this.reveal())) : null,
+            ],
+      ),
     );
+  }
+
+  /** The revealed subscription: what to type, what to tap, and the warnings that go with it. */
+  private subscription(r: NtfySubscription): Child {
+    const L = NotificationsPanel.link;
+    return [
+      h("p", { class: "warn" }, "Anyone with this topic name or these links can read every notice and send fake ones. Do not paste them into a chat, a ticket or a screenshot."),
+      h(
+        "dl",
+        { class: "facts notify-topic" },
+        h("dt", null, "Topic name"),
+        h("dd", { class: "mono" }, vt(r.topic)),
+        h("dt", null, "Server"),
+        h("dd", { class: "mono" }, r.server ? vt(r.server) : "ntfy.sh (the app's default)"),
+        h("dt", null, "Topic URL"),
+        h("dd", { class: "mono notify-url" }, vt(r.url)),
+      ),
+      h(
+        "p",
+        { class: "notify-links" },
+        r.deepLink ? [L("Open in the ntfy app", r.deepLink, "btn"), " (Android; on iPhone type the topic name in the app) "] : null,
+        L("Open in the browser", r.web, "btn"),
+      ),
+      r.credentials
+        ? h("p", { class: "warn notify-credentials" }, "This topic URL carries the broker's credentials for publishing (ntfy's auth parameter or a user name and password). The topic name and the links above leave them out. Subscribe in the app with a user that may read the topic (app Settings → Users), ideally a read-only one, rather than the broker's.")
+        : null,
+      h("div", { class: "actions start" }, this.button("Hide", "", async () => this.hide())),
+    ];
   }
 
   render(): void {

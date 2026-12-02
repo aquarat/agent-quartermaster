@@ -131,7 +131,7 @@ func ramRoot() (*os.File, error) {
 // name it checks the directory only.
 func filePreflight(in, name string) error {
 	if name != "" && !validLeaf(name) {
-		return errors.New("--file must be a plain basename in the trusted working directory")
+		return &UsageError{Msg: "--file takes a file name, not a path: the link is made in the current directory, so cd to the directory first (for example cd app && aqmas checkout ... --file .env)"}
 	}
 	root, err := ramRoot()
 	if err != nil {
@@ -166,8 +166,8 @@ func linkDir(dir string) (string, error) {
 	return filepath.Abs(dir)
 }
 
-func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []envset.Entry) error {
-	b, err := envset.FileBytes(values)
+func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []envset.Entry, quote bool) error {
+	b, err := envset.FileBytes(values, quote)
 	if err != nil {
 		return err
 	}

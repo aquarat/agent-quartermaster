@@ -26,15 +26,26 @@ import (
 )
 
 func (e *Env) envBinding(ctx context.Context, c *APIClient, path string) (envset.Binding, error) {
-	var b envset.Binding
-	if !envset.ValidPath(path) {
-		return b, &UsageError{Msg: "expected an exact org/service/set path"}
+	b, _, err := e.envSet(ctx, c, path)
+	return b, err
+}
+
+// envSet is envBinding and what `aqmas checkout --file` can do with the revision (nil from
+// a broker before 0.15.0, which does not say).
+func (e *Env) envSet(ctx context.Context, c *APIClient, path string) (envset.Binding, *envset.FileDelivery, error) {
+	var v struct {
+		envset.Binding
+		FileDelivery *envset.FileDelivery `json:"file_delivery"`
 	}
-	err := c.do(ctx, "GET", "/v2/env/set?path="+url.QueryEscape(path), nil, &b)
+	if !envset.ValidPath(path) {
+		return v.Binding, nil, &UsageError{Msg: "expected an exact org/service/set path"}
+	}
+	err := c.do(ctx, "GET", "/v2/env/set?path="+url.QueryEscape(path), nil, &v)
+	b := v.Binding
 	if err == nil && (b.Path != path || b.Org == "" || b.Service == "" || b.Set == "" || b.Enrollment == "" || b.Revision < 0) {
 		err = errors.New("unexpected env binding")
 	}
-	return b, err
+	return b, v.FileDelivery, err
 }
 func bounded(in io.Reader, max int) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(in, int64(max)+1))
@@ -180,6 +191,10 @@ func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD 
 		return errors.New("draft differs from submitted edit")
 	}
 	e.blockedNotice(op, edit)
+	if op != "unset" {
+		quote, process := fileNotes(edit.Entries)
+		e.fileNotice("", quote, process)
+	}
 	e.logf("staged %s revision %d · Ref %s · %s · compare commitment %s before signing in Admin", path, b.Revision, RefCode(draft.ID), changes, digest)
 	return nil
 }
@@ -196,6 +211,32 @@ func (e *Env) blockedNotice(op string, edit envset.Edit) {
 	}
 	if len(list) > 0 {
 		e.logf("%d name(s) are blocked: aqmas never delivers a value under them, so the owner must drop each one or rename it on the card before committing: %s", len(list), strings.Join(list, "; "))
+	}
+}
+
+// fileNotes says what `aqmas checkout --file` will be able to do with the values an edit
+// sends, by name: written single-quoted only with --quote, or not at all (process delivery
+// only). The reason is a few words about the characters, never the value.
+func fileNotes(entries []envset.Entry) (quote []string, process []string) {
+	for _, x := range entries {
+		switch c, why := envset.FileClass(x.Value); c {
+		case envset.FileQuote:
+			quote = append(quote, x.Name)
+		case envset.FileProcess:
+			process = append(process, x.Name+" ("+why+")")
+		}
+	}
+	return quote, process
+}
+
+// fileNotice logs fileNotes: nothing is wrong with such a value, but an agent that wants a
+// checkout file should know before the owner is asked.
+func (e *Env) fileNotice(what string, quote, process []string) {
+	if len(process) > 0 {
+		e.logf("%s%d value(s) need process delivery: aqmas checkout --file cannot write them (aqmas run can, or aqmas checkout-shell for Bash): %s", what, len(process), strings.Join(process, "; "))
+	}
+	if len(quote) > 0 {
+		e.logf("%s%d value(s) are written to a checkout file only single-quoted, with aqmas checkout --file --quote (%s): %s", what, len(quote), envset.QuoteReaders, strings.Join(quote, ", "))
 	}
 }
 
@@ -350,6 +391,10 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		return none, errors.New("the edit changes nothing")
 	}
 	e.blockedNotice(o.Op, edit)
+	if o.Op != "unset" {
+		quote, process := fileNotes(edit.Entries)
+		e.fileNotice("", quote, process)
+	}
 	var p envset.Proposal
 	if err = c.do(ctx, "POST", "/v2/env/proposals", req, &p); err != nil {
 		if o.Create {
@@ -469,7 +514,18 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	if len(settings) > 0 {
 		e.logf("%s: %d setting(s), not credential-shaped: the owner's card lists them apart, as values that can change where a command sends credentials or what it runs; keep them in the app's own .env unless the set needs them: %s", from, len(settings), strings.Join(settings, ", "))
 	}
-	counts := fmt.Sprintf("%d key(s), %d blocked, %d setting(s)", len(names), len(blocked), len(settings))
+	// What a checkout file can hold, as the writer decides it (envset.FileBytes).
+	var quote, process []string
+	for _, n := range envset.FileNotes(raw) {
+		switch n.Class {
+		case envset.FileQuote:
+			quote = append(quote, n.Name)
+		case envset.FileProcess:
+			process = append(process, n.Name+" ("+n.Why+")")
+		}
+	}
+	e.fileNotice(from+": ", quote, process)
+	counts := fmt.Sprintf("%d key(s), %d blocked, %d setting(s), %d for process delivery only", len(names), len(blocked), len(settings), len(process))
 	if len(problems) > 0 {
 		return fmt.Errorf("%s would not import: %d problem(s); %s", from, len(problems), counts)
 	}
@@ -508,7 +564,7 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	e.logf("%s would import into %s: %s; %s", from, path, cmp.Or(changeWords(changes), "no keys"), counts)
 	return nil
 }
-func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int) (envset.Collection, error) {
+func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int, quote bool) (envset.Collection, error) {
 	var empty envset.Collection
 	why, err := e.checkWhy(why)
 	if err != nil {
@@ -517,7 +573,13 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 	var v envset.Release
 	// name_rules 2: this CLI delivers every name a set may hold (0.13.0); without it a
 	// broker refuses a set with names an older CLI would not deliver.
-	if err = c.do(ctx, "POST", "/v2/env/requests", map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl, "name_rules": 2}, &v); err != nil {
+	// file_quote: this file checkout writes single-quoted values (--quote, 0.15.0); a
+	// broker refuses, before the owner is asked, a file checkout it knows cannot be written.
+	req := map[string]any{"binding": b, "mode": mode, "reason": why, "ttl_seconds": ttl, "name_rules": 2}
+	if mode == "file" && quote {
+		req["file_quote"] = true
+	}
+	if err = c.do(ctx, "POST", "/v2/env/requests", req, &v); err != nil {
 		return empty, err
 	}
 	if !reflect.DeepEqual(v.Binding, b) || v.Mode != mode || v.Status != "pending" || !safeID(v.ID) {
@@ -628,10 +690,13 @@ type EnvOptions struct {
 	Path string
 	// Mode: process (run), file (checkout), shell (checkout-shell) or get
 	// (print one secret's value).
-	Mode    string
-	Why     string
-	File    string // file mode: the link to create
-	TTL     int    // seconds; 0: the organisation's default; -1: indefinite
+	Mode string
+	Why  string
+	File string // file mode: the link to create
+	// Quote (file mode, --quote) writes values that need it single-quoted (NAME='value');
+	// without it a checkout file holds bare values only (envset.FileBytes).
+	Quote   bool
+	TTL     int // seconds; 0: the organisation's default; -1: indefinite
 	Command []string
 	// EnvName renames the one variable of a secret or a one-key set (process mode).
 	EnvName string
@@ -648,6 +713,9 @@ func (e *Env) EnvUse(ctx context.Context, path, mode, why, file string, ttl int,
 // EnvDeliver asks for one release of a set and hands it over in o.Mode.
 func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	path, mode, why, file, ttl, command := o.Path, o.Mode, o.Why, o.File, o.TTL, o.Command
+	if o.Quote && mode != "file" {
+		return &UsageError{Msg: "--quote goes with aqmas checkout --file"}
+	}
 	if o.EnvName != "" && mode != "process" {
 		return &UsageError{Msg: "--env renames the variable for aqmas run only"}
 	}
@@ -659,7 +727,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if err != nil {
 		return err
 	}
-	b, err := e.envBinding(ctx, c, path)
+	b, files, err := e.envSet(ctx, c, path)
 	if err != nil {
 		return err
 	}
@@ -697,6 +765,20 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return errors.New("refusing shell exports to terminal; use eval with command substitution")
 		}
 	case "file":
+		// Before the owner is asked: a value the file cannot carry would be refused only
+		// after the approval, with the release used up (the broker refuses it too).
+		if files != nil {
+			d := files.Without(withheld)
+			// The broker's lists name keys of this set only: anything else is not
+			// printed or acted on.
+			d = d.Without(slices.DeleteFunc(slices.Concat(d.Quote, d.Process, d.Unknown), func(n string) bool { return slices.Contains(b.Names, n) && envset.ValidName(n) }))
+			if err = d.Refusal(o.Quote); err != nil {
+				return err
+			}
+			if len(d.Unknown) > 0 {
+				e.logf("not checked before the approval (stored before the broker recorded which values a file can carry): %s; if one cannot be written, the checkout fails after the owner approves, and aqmas run delivers it", strings.Join(d.Unknown, ", "))
+			}
+		}
 		if err = filePreflight("", file); err != nil {
 			return err
 		}
@@ -714,7 +796,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return fmt.Errorf("refusing to replace inherited %s (unset it, or for a secret choose another name with --env)", n)
 		}
 	}
-	out, err := e.envRelease(ctx, c, b, mode, why, ttl)
+	out, err := e.envRelease(ctx, c, b, mode, why, ttl, o.Quote)
 	if err != nil {
 		return err
 	}
@@ -751,7 +833,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	}
 	r := checkoutRecord{Path: path, Mode: mode, Grant: out.Release.Grant, Names: envset.Names(out.Entries), Until: out.Release.Until}
 	if mode == "file" {
-		return e.fileCheckout(slot, "", file, r, out.Entries)
+		return e.fileCheckout(slot, "", file, r, out.Entries, o.Quote)
 	}
 	if err = e.saveShell(slot, r); err != nil {
 		return err

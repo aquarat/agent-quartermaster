@@ -27,6 +27,8 @@ type GroupOptions struct {
 	// FileDir: checkout's directory for the files (one per set, named after the set);
 	// empty: the working directory, under the rules --file uses.
 	FileDir string
+	// Quote: checkout --quote (values that need quotes are written NAME='value').
+	Quote   bool
 	Command []string
 	Run     func(exe string, argv, env []string) error
 }
@@ -121,7 +123,7 @@ func (e *Env) EnvGroup(ctx context.Context, o GroupOptions) error {
 				return err
 			}
 			r := checkoutRecord{Path: x.b.Path, Mode: "file", Grant: x.out.Release.Grant, Names: envset.Names(x.out.Entries), Until: x.out.Release.Until}
-			if err := e.fileCheckout(slot, o.FileDir, names[i], r, x.out.Entries); err != nil {
+			if err := e.fileCheckout(slot, o.FileDir, names[i], r, x.out.Entries, o.Quote); err != nil {
 				return fmt.Errorf("%s: %w (the sets before it are checked out; aqmas checkin each)", x.b.Path, err)
 			}
 		}
@@ -175,7 +177,7 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 		sel.Globs = []string{}
 	}
 	var g envset.Group
-	if err := c.do(ctx, "POST", "/v2/env/groups", envset.GroupRequest{Selectors: sel, Mode: o.Mode, Reason: why, TTL: o.TTL, NameRules: 2}, &g); err != nil {
+	if err := c.do(ctx, "POST", "/v2/env/groups", envset.GroupRequest{Selectors: sel, Mode: o.Mode, Reason: why, TTL: o.TTL, NameRules: 2, FileQuote: o.Quote && o.Mode == "file"}, &g); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.HTTPStatus == 404 && ae.Code == "http_404" {
 			// The route itself is missing (a JSON not_found is about the organisation).

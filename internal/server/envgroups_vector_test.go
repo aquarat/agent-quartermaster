@@ -51,7 +51,7 @@ func groupVectorCases() []groupVector {
 			b("acme/stack/admin-credentials", "11111111111111111111111111111111", "Acme / stack / admin <b>&amp;</b>", "ADMIN_TOKEN"),
 			b("acme/stack/web-credentials", "22222222222222222222222222222222", "Acme / stack / web \u2028 line", "WEB_TOKEN", "WEB_URL"),
 		},
-		Over: false, Clash: []string{}, Listed: false, Status: "pending", Created: 1796170000000, Deadline: 1796170365000, Releases: []envset.Release{}}
+		Over: false, Clash: []string{}, Undeliverable: []string{}, Listed: false, Status: "pending", Created: 1796170000000, Deadline: 1796170365000, Releases: []envset.Release{}}
 	none := g
 	none.ID, none.Ref, none.Members, none.Selectors = "01M8T0Z4G7JK34KGVVWEVN4S82", "VN4S82", []envset.Binding{}, envset.Selectors{Paths: []string{"acme/no/such"}, Globs: []string{}, Regex: "^acme/x/(a|b)$"}
 	base := groupVector{Installation: "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs", Epoch: "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4", IssuedAt: "2026-12-02T10:00:00Z", Nonce: "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY"}

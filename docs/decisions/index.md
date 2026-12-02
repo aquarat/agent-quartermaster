@@ -87,6 +87,26 @@ default effort, and prices optional or automatic.
   cache prices costed at an upper bound; effort-dependent default limits (16000 tokens, 120 s);
   no preselected model; the plan has no list; migration and index details.
 
+## Env set checkout files (Forgejo #6)
+
+- `261201-234500-01-checkout-file-quote.md`: bare `NAME=value` by default, `--quote` writes
+  `NAME='value'` for dotenv readers (not `docker run --env-file`); values with a line break,
+  `'`, `\`, `$` or a control character need `aqmas run`; which readers were tried.
+- `261201-234500-02-file-deliverability-before-the-card.md`: each sealed value's file class is
+  recorded beside its name; `file_delivery` beside the Binding, in `ls --json` and on the
+  cards; `409 needs_process_delivery` / `needs_quote` before the card; old revisions are
+  `unknown`.
+
+## Notifications
+
+- `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the
+  topic URL, a subscribe link and the topic name are shown after a passkey tap of its own
+  (audited and announced, never logged), never with the broker's credentials in a link;
+  supersedes item 1 of `261130-105500-03` in part.
+- `261202-001254-01-deliverability-review-fixes.md`: one host string for the ntfy reveal, the
+  reveal is bound to the topic by the challenge record (no hash before the tap), the page forgets
+  a revealed topic at the next reload, an unrecognised file class is unknown, smaller fixes.
+
 ## Env names (Forgejo #2, #3)
 
 The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,

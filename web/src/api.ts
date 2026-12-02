@@ -86,6 +86,8 @@ export interface Api {
   pushRemove?(id: string): Promise<unknown>;
   pushTest?(id: string): Promise<{ ok: boolean; status?: number }>;
   ntfyTest?(): Promise<unknown>;
+  /** POST /api/ui/notifications/ntfy/reveal/{challenge,finish}: the topic URL after a passkey tap. */
+  ntfyReveal?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
   catalogue?():Promise<import('./catalogue').Catalogue|null>;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
   /** Stages a new organisation's scope key for "Create and admit" (docs/API.md "Organisation requests"). */
@@ -185,6 +187,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     pushRemove: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/remove`,{}),
     pushTest: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/test`,{}),
     ntfyTest: () => call('POST','/api/ui/notifications/ntfy/test',{}),
+    ntfyReveal: (path, body) => call('POST',`/api/ui/notifications/ntfy/reveal/${path}`,body),
     hosts: () => call('GET','/api/ui/hosts'),
     fleet: () => call('GET','/api/ui/fleet'),
     fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),
