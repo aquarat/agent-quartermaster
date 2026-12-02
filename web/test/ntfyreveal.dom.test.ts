@@ -8,7 +8,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { NTFY_LINKS, NotificationsPanel, expectedNtfyReveal, ntfySubscription, type PushEnv } from "../src/notifications";
+import { NTFY_LINKS, NotificationsPanel, expectedNtfyReveal, ntfyProblem, ntfySubscription, type PushEnv } from "../src/notifications";
 import { fakeAuth, jarFetch } from "./helpers";
 
 const GLOBALS = ["window", "document", "location", "CSS", "HTMLElement", "HTMLDialogElement", "Node", "Event", "navigator"];
@@ -44,6 +44,11 @@ describe("ntfySubscription", () => {
       }
       expect(s.url).toBe(url); // the reveal itself shows the URL as the broker uses it
     }
+  });
+  test("a malformed %-escape is said as such, not thrown", () => {
+    expect(ntfySubscription("https://ntfy.sh/aqmas-%E0%A4%A")).toBeNull();
+    expect(ntfyProblem("https://ntfy.sh/aqmas-%E0%A4%A")).toContain("malformed %-escape");
+    expect(ntfyProblem(`https://ntfy.sh/${TOPIC}`)).toBe("");
   });
   test("not a topic URL", () => {
     for (const bad of ["", "ntfy.sh/x", "ftp://ntfy.sh/x", "https://ntfy.sh/", "https://ntfy.sh/a%20b", "javascript:alert(1)//x"]) expect(ntfySubscription(bad)).toBeNull();
@@ -165,7 +170,9 @@ for (const sealed of [false, true]) {
     });
 
     test("the signed text is checked before the tap; a changed topic is refused", async () => {
-      expect(expectedNtfyReveal("ntfy.example.com", seal)).toEqual({ v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: "ntfy.example.com", ...(seal ?? {}) });
+      const h = "a".repeat(64);
+      expect(expectedNtfyReveal("ntfy.example.com", seal, h)).toEqual({ v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: "ntfy.example.com", topic_sha256: h, ...(seal ?? {}) });
+      for (const bad of [undefined, "A".repeat(64), "a".repeat(63), 7]) expect(() => expectedNtfyReveal("ntfy.example.com", seal, bad)).toThrow("Canonical differs");
       // The page loaded one host; the broker now has another: the challenge is refused.
       const el = await panel();
       n.ntfy = { configured: true, host: "ntfy.example.org", source: "config" };
@@ -186,6 +193,58 @@ for (const sealed of [false, true]) {
         expect(auth.gets.length).toBe(before);
         seal = right;
       }
+    });
+
+    test("a port, upper case or an IDN host: shown for the host the view has, as the broker answered", async () => {
+      for (const [host, url] of [
+        ["ntfy.example.net", `https://ntfy.example.net:8443/${TOPIC}`],
+        ["NTFY.Example.NET", `https://NTFY.Example.NET/${TOPIC}`],
+        ["bücher.example", `https://bücher.example/${TOPIC}`],
+      ] as const) {
+        n.ntfy = { configured: true, host, source: "config" };
+        n.topicUrl = url;
+        const el = await panel();
+        button(el, "Show the subscription…")!.click();
+        await idle(el);
+        expect(el.querySelector(".notify-status")!.classList.contains("error")).toBe(false);
+        expect(el.querySelector(".notify-topic dd")!.textContent).toBe(TOPIC);
+      }
+      n.ntfy = { configured: true, host: "ntfy.example.com", source: "config" };
+      n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
+    });
+
+    test("the signed topic: another topic on the same host, or a broker answering with another URL, shows nothing", async () => {
+      const el = await panel();
+      n.topicUrl = `https://ntfy.example.com/aqmas-changed-after-the-challenge`;
+      const orig = n.reveal.bind(n);
+      // The topic changes on the same host between the challenge and the finish.
+      n.reveal = (req, p, body, session, cj, fail) => {
+        const out = orig(req, p, body, session, cj, fail);
+        if (p.endsWith("/challenge")) n.topicUrl = `https://ntfy.example.com/aqmas-changed-again`;
+        return out;
+      };
+      button(el, "Show the subscription…")!.click();
+      await idle(el);
+      expect(el.querySelector(".notify-status")!.classList.contains("error")).toBe(true);
+      expect(el.textContent).not.toContain("aqmas-changed");
+      n.reveal = orig;
+      n.answer = `https://ntfy.example.com/aqmas-not-what-was-signed`;
+      const again = await panel();
+      button(again, "Show the subscription…")!.click();
+      await idle(again);
+      expect(again.querySelector(".notify-status")!.textContent).toContain("another topic than the one you signed for");
+      expect(again.textContent).not.toContain("aqmas-not-what-was-signed");
+      n.answer = undefined;
+      n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
+    });
+
+    test("a malformed %-escape in the topic is named", async () => {
+      n.topicUrl = "https://ntfy.example.com/aqmas-%E0%A4%A";
+      const el = await panel();
+      button(el, "Show the subscription…")!.click();
+      await idle(el);
+      expect(el.querySelector(".notify-status")!.textContent).toContain("malformed %-escape");
+      n.topicUrl = `https://ntfy.example.com/${TOPIC}`;
     });
 
     test("without the passkey hooks (an older page shell), nothing offers the reveal", async () => {

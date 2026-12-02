@@ -456,9 +456,7 @@ func (s *Server) ntfyView() api.NtfyView {
 	if s.sealServing() {
 		v.Source = "database"
 	}
-	if u, err := url.Parse(t); err == nil {
-		v.Host = u.Hostname()
-	}
+	v.Host = s.ntfyHost()
 	return v
 }
 
@@ -531,22 +529,29 @@ func (s *Server) handleNtfyTest(w http.ResponseWriter, r *http.Request, _ string
 
 // ---- the ntfy topic, shown after a passkey tap (decision 261201-234500-03) ----
 
-// ntfyHost is the host[:port] of the topic URL the page shows ("" when none is configured).
+// ntfyHost is the topic URL's host name exactly as the page shows it (ntfy.host) and as the
+// reveal signs and checks it: one helper for all three, so a port, upper case or an IDN host
+// reads the same everywhere ("" when no topic is configured).
 func (s *Server) ntfyHost() string {
-	if u, err := url.Parse(s.notify.Topic()); err == nil && s.notify.Topic() != "" {
-		return u.Host
+	if t := s.notify.Topic(); t != "" {
+		if u, err := url.Parse(t); err == nil {
+			return u.Hostname()
+		}
 	}
 	return ""
 }
 
 // ntfyRevealText is what the owner signs to see the topic URL: the v3 review fields
-// (installation and epoch on a sealed broker) and the topic's host, as the card shows it.
-func (s *Server) ntfyRevealText(host string) (string, error) {
+// (installation and epoch on a sealed broker), the topic's host as the card shows it, and
+// the SHA-256 of the whole topic URL, so that a topic changed on the same host since the
+// challenge (aqmasd notice-topic) is not the one shown.
+func (s *Server) ntfyRevealText(host, topic string) (string, error) {
 	m := map[string]any{"v": 3, "object": "notifications", "action": "ntfy-reveal", "id": "ntfy", "issued_at": s.now().UTC().Format(time.RFC3339), "nonce": canon.NewNonce()}
 	if s.seal != nil {
 		m = s.reviewFields("notifications", "ntfy-reveal", "ntfy")
 	}
 	m["host"] = host
+	m["topic_sha256"] = sha256Hex([]byte(topic))
 	return reviewJSON(m)
 }
 
@@ -565,14 +570,14 @@ func (s *Server) ntfyRevealBegin(ctx context.Context, r *http.Request, sess stri
 			return nil, err
 		}
 	}
-	host := s.ntfyHost()
-	if host == "" {
+	topic, host := s.notify.Topic(), s.ntfyHost()
+	if topic == "" {
 		return nil, errConflict("no ntfy topic is configured (docs/NOTIFICATIONS.md)")
 	}
 	if in.Host != host {
 		return nil, errConflict("the ntfy topic changed since this page loaded it: reload and try again")
 	}
-	text, err := s.ntfyRevealText(host)
+	text, err := s.ntfyRevealText(host, topic)
 	if err != nil {
 		return nil, err
 	}
@@ -591,12 +596,15 @@ func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess str
 	if err != nil {
 		return nil, err
 	}
-	var m struct{ Object, Action, Host string }
+	var m struct {
+		Object, Action, Host string
+		Topic                string `json:"topic_sha256"`
+	}
 	if json.Unmarshal([]byte(c.Canonical), &m) != nil || m.Object != "notifications" || m.Action != "ntfy-reveal" {
 		return nil, errBad("invalid ntfy reveal")
 	}
 	topic := s.notify.Topic()
-	if topic == "" || m.Host != s.ntfyHost() {
+	if topic == "" || m.Host != s.ntfyHost() || m.Topic != sha256Hex([]byte(topic)) {
 		return nil, errConflict("the ntfy topic changed since the review: reload and try again")
 	}
 	if err = s.store.Q().Audit(ctx, s.now(), "owner", "ntfy_reveal", "ntfy", fmt.Sprintf("host=%s passkey=%d", m.Host, pk)); err != nil {

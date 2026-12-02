@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/vauth"
 )
 
@@ -20,6 +21,25 @@ type ntfyRevealer struct {
 	t     *testing.T
 	webDo func(method, path string, body, out any) int
 	auth  *vauth.Authenticator
+}
+
+// viewHost is ntfy.host as the page reads it: what it sends to the challenge.
+func (n ntfyRevealer) viewHost() string {
+	n.t.Helper()
+	var v api.Notifications
+	mustStatus(n.t, "notifications", n.webDo("GET", "/api/ui/notifications", nil, &v), 200)
+	return v.Ntfy.Host
+}
+
+// reveal runs the whole ceremony with the view's host and returns the answer.
+func (n ntfyRevealer) reveal() (map[string]string, int) {
+	n.t.Helper()
+	cr, st := n.challenge(n.viewHost())
+	if st != 200 {
+		return nil, st
+	}
+	var out map[string]string
+	return out, n.finish(cr, &out)
 }
 
 func (n ntfyRevealer) challenge(host string) (tapResp, int) {
@@ -46,7 +66,10 @@ func (n ntfyRevealer) run(nt *fakeNtfy, setTopic func(string), audit func() stri
 	}
 	topic := strings.Replace(nt.start(t), "/topic", "/aqmas-sentinel-topic-5e1f?auth=QmFzaWMgc2VudGluZWw", 1)
 	setTopic(topic)
-	host := strings.SplitN(topic, "/", 4)[2]
+	host := n.viewHost()
+	if host != "127.0.0.1" {
+		t.Fatalf("view host %q", host)
+	}
 	if _, st := n.challenge("ntfy.example.net"); st != 409 {
 		t.Fatalf("a host the topic does not have: %d", st)
 	}
@@ -55,6 +78,7 @@ func (n ntfyRevealer) run(nt *fakeNtfy, setTopic func(string), audit func() stri
 	var c map[string]any
 	requireNoError(t, json.Unmarshal([]byte(cr.Canonical), &c))
 	want["host"] = host
+	want["topic_sha256"] = sha256Hex([]byte(topic))
 	for k, v := range want {
 		if c[k] != v {
 			t.Fatalf("signed %s = %v, want %v (%s)", k, c[k], v, cr.Canonical)
@@ -78,12 +102,26 @@ func (n ntfyRevealer) run(nt *fakeNtfy, setTopic func(string), audit func() stri
 	if st := n.finish(cr, nil); st/100 == 2 {
 		t.Fatal("a challenge was used twice")
 	}
-	// A topic changed between the challenge and the tap is not shown.
-	cr, st = n.challenge(host)
-	mustStatus(t, "challenge", st, 200)
-	setTopic("https://ntfy.example.net/aqmas-other-topic")
-	if st := n.finish(cr, nil); st != 409 {
-		t.Fatalf("finish after a change: %d", st)
+	// A topic changed between the challenge and the tap is not shown: on another host, and
+	// on the same host (aqmasd notice-topic with a new topic name), which only the signed
+	// topic_sha256 tells apart.
+	for _, next := range []string{"https://ntfy.example.net/aqmas-other-topic", strings.Replace(topic, "aqmas-sentinel-topic-5e1f", "aqmas-sentinel-topic-6a2b", 1)} {
+		setTopic(topic)
+		cr, st = n.challenge(host)
+		mustStatus(t, "challenge", st, 200)
+		setTopic(next)
+		if st := n.finish(cr, nil); st != 409 {
+			t.Fatalf("finish after a change to %s: %d", next, st)
+		}
+	}
+	// A port, upper case and an IDN host: the page sends back the host the view showed and
+	// gets the topic (the host it shows, the signed one and the checked one are one string).
+	for _, u := range []string{"https://ntfy.example.net:8443/aqmas-a", "https://NTFY.Example.NET/aqmas-b", "https://xn--bcher-kva.example/aqmas-c", "https://bücher.example:4443/aqmas-d"} {
+		setTopic(u)
+		out, st := n.reveal()
+		if st != 200 || out["topic_url"] != u || out["host"] != n.viewHost() {
+			t.Fatalf("%s: %d %v (view %q)", u, st, out, n.viewHost())
+		}
 	}
 }
 

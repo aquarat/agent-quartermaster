@@ -81,7 +81,7 @@ export class MockNotifications {
     if (!this.ntfy.configured) return fail(409, "conflict", "no ntfy topic is configured (docs/NOTIFICATIONS.md)");
     if (p.endsWith("/challenge")) {
       if (body.host !== this.ntfy.host) fail(409, "conflict", "the ntfy topic changed since this page loaded it: reload and try again");
-      const canonical: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: this.ntfy.host, issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), nonce: randomBytes(32).toString("base64url") };
+      const canonical: Record<string, unknown> = { v: 3, object: "notifications", action: "ntfy-reveal", id: "ntfy", host: this.ntfy.host, topic_sha256: this.topicHash(), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), nonce: randomBytes(32).toString("base64url") };
       const seal = d.seal();
       if (seal) Object.assign(canonical, seal);
       const text = canonicalJSON(canonical);
@@ -89,9 +89,14 @@ export class MockNotifications {
       return { challenge_id: id, canonical: text, public_key: d.requestOptions(req, challenge) };
     }
     const c = d.redeem(body.challenge_id, body.assertion, session);
-    if (c.object !== "notifications" || c.action !== "ntfy-reveal" || c.host !== this.ntfy.host) return fail(409, "conflict", "the ntfy topic changed since the review: reload and try again");
+    if (c.object !== "notifications" || c.action !== "ntfy-reveal" || c.host !== this.ntfy.host || c.topic_sha256 !== this.topicHash()) return fail(409, "conflict", "the ntfy topic changed since the review: reload and try again");
     d.audit("ntfy_reveal", "ntfy", "host=" + this.ntfy.host);
-    return { topic_url: this.topicUrl };
+    return { topic_url: this.answer ?? this.topicUrl, host: this.ntfy.host };
+  }
+  /** Tests: a broker that answers with another URL than the one it signed for. */
+  answer?: string;
+  private topicHash(): string {
+    return createHash("sha256").update(this.topicUrl, "utf8").digest("hex");
   }
 
   /** Answer one request under /api/ui/notifications, or undefined for another path. */
