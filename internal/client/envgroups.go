@@ -116,7 +116,10 @@ func (e *Env) EnvGroup(ctx context.Context, o GroupOptions) error {
 		}
 		return syscall.Exec(exe, o.Command, env)
 	case "file":
-		names := fileNames(got)
+		names, err := fileNames(got)
+		if err != nil {
+			return err
+		}
 		for i, x := range got {
 			slot, err := e.envSlot(cfg, x.b.Path, "file")
 			if err != nil {
@@ -151,19 +154,29 @@ type collected struct {
 	out envset.Collection
 }
 
-// fileNames: each set's file is SET.env; sets that share a name get SERVICE-SET.env.
-func fileNames(got []collected) []string {
+// fileNames: each set's file is SET.env; sets that share a name get SERVICE.SET.env. A slug
+// holds no dot, so SERVICE.SET.env never meets another set's SET.env, and two sets of one
+// organisation never share SERVICE and SET; fileNames still refuses a duplicate.
+func fileNames(got []collected) ([]string, error) {
 	out := make([]string, len(got))
+	seen := map[string]bool{}
 	for i, x := range got {
 		parts := strings.Split(x.b.Path, "/")
+		if len(parts) != 3 {
+			return nil, errors.New("not an org/service/set path: " + x.b.Path)
+		}
 		out[i] = parts[2] + ".env"
 		for j, y := range got {
 			if j != i && strings.Split(y.b.Path, "/")[2] == parts[2] {
-				out[i] = parts[1] + "-" + parts[2] + ".env"
+				out[i] = parts[1] + "." + parts[2] + ".env"
 			}
 		}
+		if seen[out[i]] {
+			return nil, errors.New("two sets would get the same file name " + out[i])
+		}
+		seen[out[i]] = true
 	}
-	return out
+	return out, nil
 }
 
 // groupRelease makes the request, waits for the owner, verifies what was approved against
@@ -259,7 +272,11 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 	}
 	if o.Mode == "file" {
 		// Every file can be made before anything is collected (a collection is once only).
-		for _, name := range fileNames(out) {
+		names, err := fileNames(out)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
 			if err := filePreflight(o.FileDir, name); err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}

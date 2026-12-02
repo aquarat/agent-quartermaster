@@ -1423,9 +1423,14 @@ organisation's scope (decision `261202-003000-01-env-groups`).
 `POST /v2/env/groups` `{paths, globs, regex, mode, reason, ttl_seconds, name_rules: 2,
 file_quote}`:
 `paths` exact `ORG/SERVICE/SET`; `globs` `ORG/SERVICE/SET` patterns with `*` and `?` inside the
-service and set segments only (the organisation is literal; a wildcard never crosses `/`);
-`regex` one RE2 expression (Go `regexp`), at most 256 bytes, matched against the **whole**
-path (it is anchored), which must start with the literal `ORG/`. At most 16 paths and globs.
+service and set segments only (the organisation is literal; a wildcard never crosses `/`;
+runs of `*` count as one, and a segment takes at most 4); `regex` one RE2 expression (Go
+`regexp`), at most 256 bytes, no control or direction characters, which must start (after
+an optional `^`) with the literal `ORG/`: the broker compiles `^ORG/(?:REST)$`, so it matches
+whole paths of that organisation only, and refuses a program of more than 2000 instructions.
+At most 16 paths and globs. All of this is checked and compiled before the broker's write
+transaction; inside it the paths are only matched (globs iteratively, never exponentially),
+and a host at its pending limit (429) is refused before any scan.
 Every selector must name the same organisation (400 otherwise, a syntax check: no oracle).
 `mode` is `process`, `file` or `shell` (never `get`). The organisation is resolved like a
 single path: one this host is not admitted to answers `not_found` / `not_admitted`.
@@ -1486,7 +1491,7 @@ the owner sees the stack as asked).
 **CLI and MCP.** `aqmas run --set P [--set P ...] [--set-regex RE] -- CMD` (a positional path
 counts as a selector; a single exact path is the classic single-set request);
 `aqmas checkout P P ... [--set-regex RE] [--file-dir DIR] [--quote]` writes one RAM file per set,
-`SET.env` (`SERVICE-SET.env` when two sets share a name), in DIR or the working directory under
+`SET.env` (`SERVICE.SET.env` when two sets share a name), in DIR or the working directory under
 the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
 takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set its
 selectors do not match, two organisations, or a mode it did not ask for; for run and

@@ -120,7 +120,7 @@ Usage:
       Several env sets of one organisation with one request and one owner tap: exact
       paths, globs (ORG/*/*-credentials: * and ? within a segment) or an anchored RE2
       regex (it starts with ORG/). run refuses key names two sets share; checkout writes
-      one file per set, SET.env (SERVICE-SET.env when two sets share a name), in DIR or
+      one file per set, SET.env (SERVICE.SET.env when two sets share a name), in DIR or
       the working directory; aqmas checkin each PATH. checkout-shell takes the same.
   aqmas reap-checkouts        remove what a killed checkout holder left (run at login)
   aqmas sign ORG/SERVICE/KEY --why REASON [--ttl 30m [--count N]] FILE... | - | --digest sha256:HEX

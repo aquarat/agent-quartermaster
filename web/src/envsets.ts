@@ -616,7 +616,8 @@ export async function envGroupReview(api: Api, v: SealView, g: EnvGroup, action:
         ? [
             `Approve · ${chosen.length} of ${g.members.length} sets · ${g.host} · Ref ${g.ref}`,
             groupModeWords(g.mode, g.host, chosen.length),
-            ...chosen.map((b) => `${b.path} revision ${b.revision}: ${b.names.join(", ")}`),
+            // As on one release's card: a duration past a set's soft cap is said, per set.
+            ...chosen.map((b) => `${b.path} revision ${b.revision}: ${b.names.join(", ")}${ttl > b.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`),
             `${ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds`}. Each set is collected once. Copied values remain usable at the provider.`,
             standing > 0 ? `DON'T ASK AGAIN, for each set: ${standingWords(standing, g.host, chosen.map((b) => b.path).join(", "), g.mode)}` : "",
           ]

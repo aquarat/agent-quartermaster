@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -747,125 +749,168 @@ type Group struct {
 	Releases      []Release `json:"releases"`
 }
 
+// MaxGlobStars is the most `*` one glob segment may hold (after runs collapse to one), and
+// MaxRegexProg the most instructions the compiled regex may have: matching stays cheap and
+// linear, whatever a host sends.
+const (
+	MaxGlobStars = 4
+	MaxRegexProg = 2000
+)
+
+// Matcher is selectors checked and compiled once (Selectors.Matcher), before a broker opens
+// any transaction; Match is then cheap and linear in the path.
+type Matcher struct {
+	Org   string
+	paths []string
+	globs [][]string // ORG, SERVICE, SET; runs of * collapsed
+	re    *regexp.Regexp
+}
+
 // Valid checks the selectors' syntax and returns the one organisation they name.
 func (s Selectors) Valid() (string, error) {
-	if len(s.Paths)+len(s.Globs) > MaxSelectors || len(s.Paths)+len(s.Globs) == 0 && s.Regex == "" {
-		return "", fmt.Errorf("name 1 to %d paths or globs, or a regex", MaxSelectors)
+	m, err := s.Matcher()
+	if err != nil {
+		return "", err
 	}
-	org := ""
+	return m.Org, nil
+}
+
+// Matcher checks the selectors and compiles them: every path, glob and the regex must name
+// the same organisation literally.
+func (s Selectors) Matcher() (*Matcher, error) {
+	if len(s.Paths)+len(s.Globs) > MaxSelectors || len(s.Paths)+len(s.Globs) == 0 && s.Regex == "" {
+		return nil, fmt.Errorf("name 1 to %d paths or globs, or a regex", MaxSelectors)
+	}
+	m := &Matcher{}
 	same := func(o string) error {
-		if org != "" && o != org {
+		if m.Org != "" && o != m.Org {
 			return errors.New("one request releases sets of one organisation: every path, glob and the regex must name the same organisation literally")
 		}
-		org = o
+		m.Org = o
 		return nil
 	}
 	for _, p := range s.Paths {
 		if !ValidPath(p) {
-			return "", fmt.Errorf("not an org/service/set path: %q", p)
+			return nil, fmt.Errorf("not an org/service/set path: %q", p)
 		}
 		if err := same(strings.SplitN(p, "/", 2)[0]); err != nil {
-			return "", err
+			return nil, err
 		}
+		m.paths = append(m.paths, p)
 	}
 	for _, g := range s.Globs {
 		seg := strings.Split(g, "/")
 		if len(seg) != 3 || !slug.MatchString(seg[0]) || !globSeg.MatchString(seg[1]) || !globSeg.MatchString(seg[2]) {
-			return "", fmt.Errorf("a glob is ORG/SERVICE/SET with * and ? only in the service and set (the organisation is literal): %q", g)
+			return nil, fmt.Errorf("a glob is ORG/SERVICE/SET with * and ? only in the service and set (the organisation is literal): %q", g)
+		}
+		for i := 1; i < 3; i++ {
+			for strings.Contains(seg[i], "**") {
+				seg[i] = strings.ReplaceAll(seg[i], "**", "*")
+			}
+			if strings.Count(seg[i], "*") > MaxGlobStars {
+				return nil, fmt.Errorf("a glob segment takes at most %d *: %q", MaxGlobStars, g)
+			}
 		}
 		if err := same(seg[0]); err != nil {
-			return "", err
+			return nil, err
 		}
+		m.globs = append(m.globs, seg)
 	}
 	if s.Regex != "" {
-		re, err := s.Compile()
+		org, re, err := compileRegex(s.Regex)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		prefix, _ := re.LiteralPrefix()
-		o, _, ok := strings.Cut(prefix, "/")
-		if !ok || !slug.MatchString(o) {
-			return "", errors.New("the regex must start with the literal organisation and a slash, e.g. ^acme/web/.*-credentials$")
+		if err := same(org); err != nil {
+			return nil, err
 		}
-		if err := same(o); err != nil {
-			return "", err
+		m.re = re
+	}
+	return m, nil
+}
+
+// compileRegex takes the host's regex (an optional ^, then the literal organisation and a
+// slash) and compiles ^ORG/(?:rest)$: the organisation is enforced by construction, the
+// expression matches whole paths only, and its program is bounded.
+func compileRegex(src string) (string, *regexp.Regexp, error) {
+	if len(src) > MaxRegex || !utf8.ValidString(src) {
+		return "", nil, fmt.Errorf("the regex is longer than %d bytes", MaxRegex)
+	}
+	for _, r := range src {
+		if unicode.IsControl(r) || r == 0x2028 || r == 0x2029 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 {
+			return "", nil, errors.New("the regex holds a control or direction character")
 		}
 	}
-	return org, nil
+	org, rest, ok := strings.Cut(strings.TrimPrefix(src, "^"), "/")
+	if !ok || !slug.MatchString(org) {
+		return "", nil, errors.New("the regex must start with the literal organisation and a slash, e.g. ^acme/web/.*-credentials$")
+	}
+	body := `^` + org + `/(?:` + rest + `)$`
+	parsed, err := syntax.Parse(body, syntax.Perl)
+	if err != nil {
+		return "", nil, errors.New("not a valid (RE2) regular expression")
+	}
+	prog, err := syntax.Compile(parsed.Simplify())
+	if err != nil || len(prog.Inst) > MaxRegexProg {
+		return "", nil, errors.New("the regex is too complex: name the sets more simply")
+	}
+	re, err := regexp.Compile(body)
+	if err != nil {
+		return "", nil, errors.New("not a valid (RE2) regular expression")
+	}
+	return org, re, nil
+}
+
+// Match reports whether a path is named by the selectors.
+func (m *Matcher) Match(path string) bool {
+	if slices.Contains(m.paths, path) {
+		return true
+	}
+	p := strings.Split(path, "/")
+	if len(p) == 3 {
+		for _, g := range m.globs {
+			if g[0] == p[0] && segMatch(g[1], p[1]) && segMatch(g[2], p[2]) {
+				return true
+			}
+		}
+	}
+	return m.re != nil && m.re.MatchString(path)
+}
+
+// Match reports whether a path is named by the selectors (compiled for this one call: a
+// broker compiles once with Matcher).
+func (s Selectors) Match(path string) bool {
+	m, err := s.Matcher()
+	return err == nil && m.Match(path)
+}
+
+// segMatch matches one glob segment (letters, digits, hyphens, * and ?) against one path
+// segment: iterative, with the last * as the only backtracking point, so it is linear in
+// practice and at worst len(pattern)×len(name), never exponential.
+func segMatch(pattern, name string) bool {
+	pi, ni, star, mark := 0, 0, -1, 0
+	for ni < len(name) {
+		switch {
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == name[ni]):
+			pi++
+			ni++
+		case pi < len(pattern) && pattern[pi] == '*':
+			star, mark = pi, ni
+			pi++
+		case star >= 0:
+			pi, mark = star+1, mark+1
+			ni = mark
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
 }
 
 var globSeg = regexp.MustCompile(`^[a-z0-9*?][a-z0-9*?-]{0,62}$`)
-
-// Compile is the regex anchored at both ends (it matches whole paths only).
-func (s Selectors) Compile() (*regexp.Regexp, error) {
-	if len(s.Regex) > MaxRegex || !utf8.ValidString(s.Regex) {
-		return nil, fmt.Errorf("the regex is longer than %d bytes", MaxRegex)
-	}
-	re, err := regexp.Compile(`^(?:` + strings.TrimSuffix(strings.TrimPrefix(s.Regex, "^"), "$") + `)$`)
-	if err != nil {
-		return nil, errors.New("not a valid (RE2) regular expression")
-	}
-	return re, nil
-}
-
-// Match reports whether a path is named by the selectors (which Valid accepted).
-func (s Selectors) Match(path string) bool {
-	if slices.Contains(s.Paths, path) {
-		return true
-	}
-	for _, g := range s.Globs {
-		if ok, _ := pathMatch(g, path); ok {
-			return true
-		}
-	}
-	if s.Regex != "" {
-		if re, err := s.Compile(); err == nil && re.MatchString(path) {
-			return true
-		}
-	}
-	return false
-}
-
-// pathMatch matches a glob segment by segment: * and ? never cross a slash.
-func pathMatch(glob, path string) (bool, error) {
-	g, p := strings.Split(glob, "/"), strings.Split(path, "/")
-	if len(g) != len(p) {
-		return false, nil
-	}
-	for i := range g {
-		ok, err := filepathMatch(g[i], p[i])
-		if err != nil || !ok {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
-// filepathMatch is path.Match for one segment (no character classes: the glob rule
-// allows only letters, digits, hyphens, * and ?).
-func filepathMatch(pattern, name string) (bool, error) {
-	if pattern == "" {
-		return name == "", nil
-	}
-	switch pattern[0] {
-	case '*':
-		for i := 0; i <= len(name); i++ {
-			if ok, _ := filepathMatch(pattern[1:], name[i:]); ok {
-				return true, nil
-			}
-		}
-		return false, nil
-	case '?':
-		if name == "" {
-			return false, nil
-		}
-		return filepathMatch(pattern[1:], name[1:])
-	}
-	if name == "" || name[0] != pattern[0] {
-		return false, nil
-	}
-	return filepathMatch(pattern[1:], name[1:])
-}
 
 // Clashes are the key names held by more than one of the bindings, sorted.
 func Clashes(members []Binding) []string {

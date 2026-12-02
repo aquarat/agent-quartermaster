@@ -123,6 +123,7 @@ describe("the multi-set card in a DOM", () => {
     expect(signed).toContain("Approve · 1 of 2 sets · build-1");
     expect(signed).toContain(`${STAGING} revision 7`);
     expect(signed).not.toContain(`${PRODUCTION} revision`);
+    expect(signed).not.toContain("BEYOND SOFT CAP");
     expect(signed).toContain("Requester explanation (unverified): start the <stack>");
     click(card, "Approve with passkey");
     await until(() => refreshed === 1);
@@ -142,6 +143,15 @@ describe("the multi-set card in a DOM", () => {
     expect(lines.some((t) => t!.includes("single-quoted") && t!.includes("SMTP_PASSWORD"))).toBe(true);
     panel.remove();
     vault.groups.find((g) => g.id === id)!.status = "cancelled";
+  });
+
+  test("a duration past a set's soft cap is marked per set, as on one release's card", async () => {
+    const { envGroupReview } = await import("../src/envsets");
+    const id = vault.addGroup([STAGING], "process");
+    const g = (await api.envState!()).groups!.find((x) => x.id === id)!;
+    const r = await envGroupReview(api, seal, g, "approve", g.members.map((b) => b.set), g.members[0]!.soft_cap_seconds + 60, new URL(m.url).hostname);
+    expect(r.detail).toContain(`${STAGING} revision 7: APP_SECRET, DATABASE_URL, SMTP_PASSWORD, TLS_KEY — BEYOND SOFT CAP`);
+    vault.groups.find((x) => x.id === id)!.status = "cancelled";
   });
 
   test("Deny is one tap for the whole request; a request that matched nothing can only be denied", async () => {

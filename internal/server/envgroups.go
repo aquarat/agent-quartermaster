@@ -53,21 +53,39 @@ func (s *Server) deliverableAs(ctx context.Context, q *store.Q, b envset.Binding
 // prints one secret).
 var groupModes = []string{"process", "file", "shell"}
 
-func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
+// groupParsed is a multi-set request checked and its selectors compiled before the write
+// transaction (envGroupParse); the handler only matches paths against it.
+type groupParsed struct {
+	in envset.GroupRequest
+	m  *envset.Matcher
+}
+
+type groupParsedKey struct{}
+
+func (s *Server) envGroupParse(r *http.Request) (*http.Request, error) {
 	var in envset.GroupRequest
 	if err := decode(r, &in); err != nil {
-		return nil, err
+		return r, err
 	}
-	org, err := in.Selectors.Valid()
+	m, err := in.Selectors.Matcher()
 	if err != nil {
-		return nil, errBad(err.Error())
+		return r, errBad(err.Error())
 	}
 	if !slices.Contains(groupModes, in.Mode) || in.NameRules < 2 {
-		return nil, errBad("a multi-set release is for run, checkout or checkout-shell")
+		return r, errBad("a multi-set release is for run, checkout or checkout-shell")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters")
+		return r, errBad("a reason is required: one line of 1 to 500 characters")
 	}
+	return r.WithContext(context.WithValue(r.Context(), groupParsedKey{}, &groupParsed{in, m})), nil
+}
+
+func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
+	parsed, _ := ctx.Value(groupParsedKey{}).(*groupParsed)
+	if parsed == nil {
+		return nil, errBad("invalid request")
+	}
+	in, match, org := parsed.in, parsed.m, parsed.m.Org
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {
 		return nil, errBad("missing source address")
@@ -96,13 +114,24 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 	} else {
 		ttl = min(ttl, maxFinite)
 	}
+	// The pending limit first: a host at its limit cannot make the broker scan again and again.
+	pending, err := s.allPending(ctx, q, h.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	if pending >= MaxPendingPerHost {
+		return nil, &apiErr{429, "rate_limited", "too many pending requests"}
+	}
 	paths, err := q.OrgEnvPaths(ctx, h.ID, org, now)
 	if err != nil {
 		return nil, err
 	}
 	members, undeliverable := []envset.Binding{}, []string{}
 	for _, p := range paths {
-		if !in.Selectors.Match(p) {
+		if len(members) > envset.MaxGroupSets {
+			break // over the limit: nothing more to learn
+		}
+		if !match.Match(p) {
 			continue
 		}
 		b, err := q.EnvBinding(ctx, h.ID, p, now)
@@ -144,17 +173,13 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 		case len(members) == 0:
 			return nil, errBad("the selectors match no env set this host may ask for")
 		case over:
-			return nil, errBad(fmt.Sprintf("the selectors match %d sets; one request releases at most %d", len(members), envset.MaxGroupSets))
+			return nil, errBad(fmt.Sprintf("the selectors match more than %d sets, the most one request releases", envset.MaxGroupSets))
 		case len(clash) > 0:
 			return nil, errConflict("aqmas run puts every set into one environment, and these key names are in more than one of them: " + clashWords(clash, members))
 		}
 	}
 	if over {
 		members = []envset.Binding{}
-	}
-	pending, err := s.allPending(ctx, q, h.ID, now)
-	if err != nil {
-		return nil, err
 	}
 	id := ids.New()
 	g := envset.Group{ID: id, Ref: ref(id), Org: org, Host: h.Name, Enrollment: base.Enrollment, Peer: peer, Selectors: normSelectors(in.Selectors), Mode: in.Mode, Reason: in.Reason, TTL: ttl,
@@ -175,10 +200,6 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 		return nil, err
 	} else if auto {
 		return s.hostGroup(ctx, q, id)
-	}
-	// The pending limit is about cards waiting for the owner (an error rolls back the group).
-	if pending >= MaxPendingPerHost {
-		return nil, &apiErr{429, "rate_limited", "too many pending requests"}
 	}
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 		c.after = func() {

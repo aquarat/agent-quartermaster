@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
@@ -439,5 +440,35 @@ func TestGroupFileDelivery(t *testing.T) {
 	}
 	if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Mode: "file", Selectors: envset.Selectors{Globs: []string{"client-a/stack/m*"}}}); st != 409 || !strings.Contains(body, "needs_quote") {
 		t.Fatalf("listing on, needs quote: %d %s", st, body)
+	}
+}
+
+// A pathological glob or regex is refused before the write transaction, at once; a host at
+// its pending limit is refused before any scan.
+func TestGroupPathologicalSelectors(t *testing.T) {
+	v := newVault(t)
+	v.stack(t)
+	start := time.Now()
+	for _, sel := range []envset.Selectors{
+		{Globs: []string{"client-a/" + strings.Repeat("*a", 12) + "z/*"}},
+		{Regex: "^client-a/[a-z]{1000}[a-z]{1000}[a-z]{1000}$"},
+		{Regex: "client-a/x‮"},
+	} {
+		if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Selectors: sel}); st != 400 {
+			t.Fatalf("%+v: %d %s", sel, st, body)
+		}
+	}
+	// Within the limits, the worst glob still answers at once.
+	if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Selectors: envset.Selectors{Globs: []string{"client-a/" + strings.Repeat("*", 50) + "a*a*a*z/*a*a*a*z"}}}); st != 200 {
+		t.Fatalf("collapsed glob: %d %s", st, body)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	for i := 0; i < MaxPendingPerHost; i++ {
+		v.askGroup(v.agent, envset.GroupRequest{Selectors: envset.Selectors{Globs: []string{"client-a/stack/*"}}})
+	}
+	if st, _, body := v.askGroup(v.agent, envset.GroupRequest{Selectors: envset.Selectors{Globs: []string{"client-a/stack/*"}}}); st != 429 {
+		t.Fatalf("at the pending limit: %d %s", st, body)
 	}
 }

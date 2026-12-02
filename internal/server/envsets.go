@@ -21,7 +21,9 @@ import (
 )
 
 func (s *Server) envAgentRoutes(m *http.ServeMux) {
-	route := func(pattern string, secret bool, f func(context.Context, *store.Q, *http.Request, *store.Host) (any, error)) {
+	// routePre runs pre (parsing and checks that need no store) before the write transaction:
+	// nothing a host sends is compiled or checked while SQLite's write lock is held.
+	routePre := func(pattern string, secret bool, pre func(*http.Request) (*http.Request, error), f func(context.Context, *store.Q, *http.Request, *store.Host) (any, error)) {
 		m.Handle(pattern, s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
 			if err := s.bucketsReady(); err != nil {
 				s.writeErr(w, r, s.hostNotFound(r.Context(), h, err))
@@ -36,6 +38,13 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 				}
 				defer clear(b)
 				r.Body = io.NopCloser(bytes.NewReader(b))
+			}
+			if pre != nil {
+				var err error
+				if r, err = pre(r); err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
 			}
 			ctx := r.Context()
 			var out any
@@ -64,6 +73,9 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 			writeJSON(w, 200, out)
 		}))
 	}
+	route := func(pattern string, secret bool, f func(context.Context, *store.Q, *http.Request, *store.Host) (any, error)) {
+		routePre(pattern, secret, nil, f)
+	}
 	route("GET /v2/env/set", false, func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 		if r.URL.Query().Get("create") == "1" {
 			return s.envBase(ctx, q, h.ID, r.URL.Query().Get("path"))
@@ -81,7 +93,7 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 	m.Handle("GET /v2/env/proposals/{id}", s.requireHost(s.envProposalPoll))
 	route("POST /v2/env/proposals/{id}/cancel", false, s.envProposalCancel)
 	route("POST /v2/env/requests", false, s.envRequest)
-	route("POST /v2/env/groups", false, s.envGroupRequest)
+	routePre("POST /v2/env/groups", false, s.envGroupParse, s.envGroupRequest)
 	route("GET /v2/env/groups/{id}", false, s.envGroupPoll)
 	route("POST /v2/env/groups/{id}/cancel", false, s.envGroupCancel)
 	route("GET /v2/env/requests/{id}", false, func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {

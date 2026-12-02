@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDraftCommitmentPinsExactEdit(t *testing.T) {
@@ -267,5 +268,84 @@ func TestFileNotesAgreeWithTheWriter(t *testing.T) {
 	}
 	if w := d.Without([]string{"APP_PW", "APP_OLD"}); !slices.Equal(w.Process, []string{"APP_PEM", "APP_Q"}) || w.Unknown == nil || len(w.Unknown) != 0 {
 		t.Fatalf("%+v", w)
+	}
+}
+
+// A host's glob or regex never makes the broker slow: runs of * collapse, a segment takes at
+// most MaxGlobStars, matching is iterative (never exponential), and the regex program is
+// bounded. The review's patterns (14 stars: 4.3 s; *a*a…z: 64 s; 62 stars: never) are
+// refused or match at once.
+func TestSelectorsPathological(t *testing.T) {
+	long := strings.Repeat("a", 62) + "b"
+	for g, ok := range map[string]bool{
+		"acme/x/" + strings.Repeat("*", 62) + "c":  true, // collapses to *c
+		"acme/x/" + strings.Repeat("*a", 12) + "z": false,
+		"acme/x/*a*a*a*a*a*z":                      false,
+		"acme/" + strings.Repeat("*?", 31) + "/x":  false,
+		"acme/*a*a*a*z/x":                          true,
+	} {
+		if _, err := (Selectors{Globs: []string{g}}).Matcher(); (err == nil) != ok {
+			t.Errorf("%q: %v", g, err)
+		}
+	}
+	// Within the cap, the worst segment against the longest name matches in microseconds.
+	m, err := (Selectors{Globs: []string{"acme/*a*a*a*z/" + "*a*a*a*z"}}).Matcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := (Selectors{Globs: []string{"acme/" + strings.Repeat("*", 40) + "a/*"}}).Matcher() // collapses to *a
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 1000; i++ {
+		if m.Match("acme/" + long + "/" + long) {
+			t.Fatal("matched")
+		}
+		if !m2.Match("acme/" + long + "a/x") {
+			t.Fatal("collapsed run did not match")
+		}
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("1000 worst-case matches took %v", d)
+	}
+	// A regex whose program would be large is refused; a heavy but small one is compiled once.
+	if _, err := (Selectors{Regex: "^acme/[a-z]{1000}[a-z]{1000}[a-z]{1000}$"}).Matcher(); err == nil || !strings.Contains(err.Error(), "too complex") {
+		t.Fatalf("big program: %v", err)
+	}
+}
+
+// The documented examples are accepted; the organisation prefix is enforced by construction;
+// control and direction characters are refused.
+func TestSelectorsRegex(t *testing.T) {
+	for re, org := range map[string]string{
+		"^acme/web/.*-credentials$":     "acme",
+		"^acme/web/(api|worker)$":       "acme",
+		"acme/stack/(web|worker)-creds": "acme",
+		"^client-a/stack/.*$":           "client-a",
+	} {
+		m, err := (Selectors{Regex: re}).Matcher()
+		if err != nil || m.Org != org {
+			t.Errorf("%q: %v", re, err)
+		}
+	}
+	m, err := (Selectors{Regex: "^acme/web/.*-credentials$"}).Matcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"acme/web/api-credentials": true, "acme/web/api-credential": false, "other/web/api-credentials": false, "xacme/web/a-credentials": false} {
+		if m.Match(path) != want {
+			t.Errorf("%s: %v", path, !want)
+		}
+	}
+	// An alternation cannot leave the organisation: it is inside ^ORG/(?:...)$.
+	m, err = (Selectors{Regex: "acme/a|.*"}).Matcher()
+	if err != nil || m.Match("other/x/y") || !m.Match("acme/x/y") {
+		t.Fatalf("alternation escaped the organisation: %v", err)
+	}
+	for _, bad := range []string{"acme/a\nb", "acme/a\x00", "acme/‮b", "acme/(", ".*", "^(acme)/x", "acme"} {
+		if _, err := (Selectors{Regex: bad}).Matcher(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

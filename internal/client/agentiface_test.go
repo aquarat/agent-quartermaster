@@ -766,8 +766,29 @@ func TestRunGroup(t *testing.T) {
 
 func TestGroupFileNames(t *testing.T) {
 	b := func(p string) collected { return collected{b: envset.Binding{Path: p}} }
-	got := fileNames([]collected{b("acme/web/dev"), b("acme/api/dev"), b("acme/api/prod")})
-	if !slices.Equal(got, []string{"web-dev.env", "api-dev.env", "prod.env"}) {
-		t.Fatal(got)
+	got, err := fileNames([]collected{b("acme/web/dev"), b("acme/api/dev"), b("acme/api/prod")})
+	if err != nil || !slices.Equal(got, []string{"web.dev.env", "api.dev.env", "prod.env"}) {
+		t.Fatal(got, err)
+	}
+	// The review's case: acme/x/foo, acme/y/foo and acme/z/x-foo gave two x-foo.env.
+	got, err = fileNames([]collected{b("acme/x/foo"), b("acme/y/foo"), b("acme/z/x-foo")})
+	if err != nil || !slices.Equal(got, []string{"x.foo.env", "y.foo.env", "x-foo.env"}) {
+		t.Fatal(got, err)
+	}
+	// Whatever the paths, no two sets of one request share a file.
+	for _, set := range [][]string{{"a/b-c/d", "a/b/c-d", "a/x/d", "a/b/d"}, {"a/s/b.c", "a/b/c"}} {
+		var cs []collected
+		for _, p := range set {
+			cs = append(cs, b(p))
+		}
+		names, err := fileNames(cs)
+		seen := map[string]bool{}
+		for _, n := range names {
+			if seen[n] {
+				t.Fatalf("%v: duplicate %s", set, n)
+			}
+			seen[n] = true
+		}
+		_ = err
 	}
 }
