@@ -1,0 +1,2 @@
+# Intended matches for the fleet public-safety check (type names, not secrets).
+line:secret-assignment token:[ ]?CFStoredToken
