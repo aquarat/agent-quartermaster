@@ -480,6 +480,12 @@ type querier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// Execer is a transaction (*sql.Tx, or the store's transaction querier) a re-pin runs in.
+type Execer interface {
+	querier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 // Pinned is the configuration pin of a cut-over store.
 type Pinned struct {
 	Org string
@@ -571,7 +577,7 @@ func LoadPinned(ctx context.Context, db querier, verify func(msg, sig []byte) er
 // its history row, signed with sign (the SSH CA). The caller has checked that
 // review is the difference between the store's pin and cur, now. A changed
 // pin or catalogue is ErrRepinConflict; anything else is an internal error.
-func Repin(ctx context.Context, tx *sql.Tx, review *ConfigReview, old *PublicConfig, cur *Plan, signed, assertion string, signer int64, sign func([]byte) ([]byte, error), now time.Time) error {
+func Repin(ctx context.Context, tx Execer, review *ConfigReview, old *PublicConfig, cur *Plan, signed, assertion string, signer int64, sign func([]byte) ([]byte, error), now time.Time) error {
 	exec := func(query string, args ...any) error { _, err := tx.ExecContext(ctx, query, args...); return err }
 	conflict := func(what string) error { return fmt.Errorf("%w: %s", ErrRepinConflict, what) }
 	if !review.Complete {
@@ -749,7 +755,7 @@ func standingOK(t *config.Target) bool { return !t.HighRisk && !t.Unbound() }
 // old definition of a target must not apply to the new one (or to a set restored later with
 // the same deterministic ID); the owner adds it back with a signed template change. The row's
 // plan_sha256 names the re-pin ("config-repin:" and the new fingerprint) instead of a plan.
-func dropFromTemplates(ctx context.Context, tx *sql.Tx, sets []string, fingerprint string, now time.Time) error {
+func dropFromTemplates(ctx context.Context, tx Execer, sets []string, fingerprint string, now time.Time) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='exec_templates'`).Scan(&n); err != nil || n == 0 || len(sets) == 0 {
 		return err
@@ -813,7 +819,7 @@ func dropFromTemplates(ctx context.Context, tx *sql.Tx, sets []string, fingerpri
 }
 
 // dropFromWindows removes archived sets from saved approval-window policies.
-func dropFromWindows(ctx context.Context, tx *sql.Tx, archived []string) error {
+func dropFromWindows(ctx context.Context, tx Execer, archived []string) error {
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='window_config'`).Scan(&n); err != nil || n == 0 || len(archived) == 0 {
 		return err

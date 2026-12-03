@@ -670,8 +670,8 @@ func (v *vetFeed) buildRequest(ctx context.Context, e vetEvent, p *vetParts) err
 	case vetapi.KindCloudflare:
 		p.scope = v.requestScope(ctx, r.ID)
 		p.facts["scope"], p.facts["scope_params"], p.facts["mode"] = r.Scope, r.ScopeParams, r.Mode
-		if v.s.cf.cat != nil {
-			if sc, ok := v.s.cf.cat.Lookup(r.Scope); ok {
+		if v.s.cfr().cat != nil {
+			if sc, ok := v.s.cfr().cat.Lookup(r.Scope); ok {
 				p.facts["risk"] = sc.Risk
 			}
 		}

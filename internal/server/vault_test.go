@@ -114,12 +114,19 @@ func settlePush(s *Server) {
 	}
 }
 
-func newVault(t *testing.T) *vaultEnv {
+func newVault(t *testing.T) *vaultEnv { t.Helper(); return newVaultWith(t, nil) }
+
+// newVaultWith is newVault with extra Options for every start of the broker.
+func newVaultWith(t *testing.T, opt func(*Options)) *vaultEnv {
 	t.Helper()
 	logs := &syncBuffer{}
 	e := newEnvWith(t, testConfig(t.TempDir()), func(o *Options) {
 		o.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		if opt != nil {
+			opt(o)
+		}
 	})
+	e.restartOpts = opt
 	e.setupOwner()
 	a, b := e.enrollHost("workload"), e.enrollHost("other")
 	organise(t, e)

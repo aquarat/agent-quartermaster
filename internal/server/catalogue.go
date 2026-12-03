@@ -74,17 +74,17 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 			if !r.Auto {
 				continue
 			}
-			if s.cf.cat == nil {
+			if s.cfr().cat == nil {
 				return c, errConflict("unavailable automatic scope")
 			}
-			sc, ok := s.cf.cat.Lookup(r.Scope)
+			sc, ok := s.cfr().cat.Lookup(r.Scope)
 			if !ok || !sc.AutoApprove {
 				return c, errConflict("invalid automatic scope")
 			}
 			restriction := "allow-listed reads"
 			if r.Scope == api.CFScopeCachePurge {
 				zones := []string{}
-				for _, z := range s.cfg.Cloudflare.Zones {
+				for _, z := range s.cfConf().Zones {
 					zones = append(zones, z.Name+"="+z.ID)
 				}
 				restriction = "files only; zones: " + strings.Join(zones, ",")
@@ -92,7 +92,7 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 			cap := min(sc.MaxTTL, s.cfg.TTL.MaxSeconds)
 			if r.Relax {
 				cap = o.Policy.Soft
-				if lim := s.cfg.Cloudflare.Scopes[r.Scope].MaxTTLSeconds; lim > 0 {
+				if lim := s.cfConf().Scopes[r.Scope].MaxTTLSeconds; lim > 0 {
 					cap = min(cap, lim)
 				}
 			}
@@ -236,10 +236,10 @@ func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api
 					}
 					continue
 				}
-				if s.cf.cat == nil {
+				if s.cfr().cat == nil {
 					return bad
 				}
-				sc, ok := s.cf.cat.Lookup(r.Scope)
+				sc, ok := s.cfr().cat.Lookup(r.Scope)
 				if !ok || r.Auto && !sc.AutoApprove || r.Standing && !sc.StandingAllowed || r.Relax && (r.Scope == api.CFScopeAdmin || r.Scope == api.CFScopeReadPrivate) {
 					return errBad("scope cannot offer the selected policy")
 				}

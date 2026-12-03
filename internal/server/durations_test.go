@@ -16,7 +16,7 @@ func TestRelaxationIsScopeSpecificAndNeverWidensConfiguredCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Server{cfg: cfg}
-	s.cf.cat = cat
+	s.cf.rt.Store(&cfRuntime{conf: &cfg.Cloudflare, cat: cat})
 	b := organisations.Resource{Class: api.ClassOwner, Kind: "cloudflare-proxy", PolicyRevision: 2}
 	for _, tc := range []struct {
 		scope   string

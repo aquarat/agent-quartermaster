@@ -117,7 +117,7 @@ func (c *APIClient) CFCatalogue(ctx context.Context) (*api.CFCatalogue, error) {
 	var out api.CFCatalogue
 	if err := c.do(ctx, http.MethodGet, "/v1/cf/catalogue", nil, &out); err != nil {
 		if plainNotFound(err) {
-			return nil, fmt.Errorf("Cloudflare access is not enabled on aqmasd (%w)", err)
+			return nil, fmt.Errorf("Cloudflare access is not enabled on aqmasd; the owner sets it up on the approval page (Vault → Add item → Cloudflare) (%w)", err)
 		}
 		return nil, err
 	}

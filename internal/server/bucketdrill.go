@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
@@ -54,6 +55,13 @@ func DrillBackup(path, recipient string, identity []byte, cf *config.Cloudflare)
 	if cf != nil {
 		cfg.Cloudflare = *cf
 	}
+	if !cfg.Cloudflare.Enabled {
+		// A Cloudflare configuration made on the approval page is in the backup's pin
+		// (cfweb.go). Only read for the record's binding: a wrong one only fails to open.
+		if c := pinnedWebCloudflare(ctx, st); c != nil {
+			cfg.Cloudflare = *c
+		}
+	}
 	s := &Server{cfg: cfg, store: st, seal: &sealRuntime{installation: m.Installation, recipient: recipient}}
 	q := st.Q()
 	scopes, err := q.Scopes(ctx)
@@ -97,4 +105,18 @@ func DrillBackup(path, recipient string, identity []byte, cf *config.Cloudflare)
 		out += fmt.Sprintf(" (unchecked without the configuration: %d Cloudflare record)", nUnchecked)
 	}
 	return out, nil
+}
+
+// pinnedWebCloudflare is the web-managed [cloudflare] section of a store's latest pin, if
+// any (unverified: the offline drill has no use for more).
+func pinnedWebCloudflare(ctx context.Context, st *store.Store) *config.Cloudflare {
+	var text string
+	if err := st.DB().QueryRowContext(ctx, `SELECT pinned FROM config_repins ORDER BY seq DESC LIMIT 1`).Scan(&text); err != nil {
+		return nil
+	}
+	var p organisations.PublicConfig
+	if json.Unmarshal([]byte(text), &p) != nil || p.Cloudflare == nil || p.Cloudflare.Source != config.SourceWeb {
+		return nil
+	}
+	return p.Cloudflare
 }

@@ -56,6 +56,12 @@ func (s *Server) configOnDisk(want string) error {
 		return nil
 	}
 	cfg, err := config.Load(s.configPath)
+	if err == nil && !cfg.Cloudflare.Enabled {
+		// The web-managed [cloudflare] (cfweb.go) is part of what is pinned.
+		if c := s.cfConf(); c.Enabled && c.Source == config.SourceWeb {
+			cfg.Cloudflare = *c
+		}
+	}
 	if err == nil {
 		var p *organisations.Plan
 		if p, err = organisations.CurrentConfig(cfg, s.ownerID, s.sshPin(), s.pki.CAPin()); err == nil && p.ConfigHash == want {
@@ -192,7 +198,7 @@ func (s *Server) configReviewFinish(ctx context.Context, r *http.Request, sess s
 		return nil, errInternal()
 	}
 	done = true
-	restartCF := rv.Held.Cloudflare && s.cfg.Cloudflare.Enabled && s.cf.cat == nil
+	restartCF := rv.Held.Cloudflare && s.cfg.Cloudflare.Enabled && s.cfr().cat == nil
 	restartTTL := rv.Held.TTL
 	st.mu.Lock()
 	st.sha, st.chain = rv.Config, append(st.chain, rv.Config)

@@ -53,7 +53,8 @@ type vaultPending struct {
 	commit    string
 	scheme    string
 	priv, pub []byte
-	gh        *api.GHCheck // purpose "github-pat": what GitHub said about the pasted tokens
+	gh        *api.GHCheck      // purpose "github-pat": what GitHub said about the pasted tokens
+	cf        *api.CFTokenCheck // purpose "cf-proxy": what Cloudflare said about the pasted token
 }
 type vaultPool struct {
 	mu  sync.Mutex
@@ -156,6 +157,19 @@ func (p *vaultPool) setGH(now time.Time, sess, id string, c *api.GHCheck) bool {
 	return true
 }
 
+// setCF records the token check of a bound cf-proxy packet.
+func (p *vaultPool) setCF(now time.Time, sess, id string, c *api.CFTokenCheck) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(now)
+	v := p.m[id]
+	if v == nil || v.session != sess || v.purpose != "cf-proxy" {
+		return false
+	}
+	v.cf = c
+	return true
+}
+
 func (p *vaultPool) logout(sess string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -182,6 +196,7 @@ func (s *Server) vaultUploadAAD(attempt, set string) ([]byte, error) {
 func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/vault/attempt", s.vaultAttempt)
 	s.githubWebRoutes(m)
+	s.cloudflareWebRoutes(m)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
 		s.sealedEndpoint(m, path, fn)
 	}

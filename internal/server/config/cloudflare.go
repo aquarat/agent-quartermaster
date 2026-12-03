@@ -74,7 +74,22 @@ type Cloudflare struct {
 	// Scopes narrows built-in scopes: [cloudflare.scopes."cf.read"] ... Unknown scope names
 	// are a config error. Nothing here can widen a scope (docs/CLOUDFLARE.md section 6).
 	Scopes map[string]CFScopeOverride `toml:"scopes"`
+
+	// Source is "" for a section read from the configuration file and SourceWeb for one the
+	// owner set on the approval page (decision 261203-141315-01): that one lives in the
+	// configuration pin, never in the file (no TOML key), and has no token source of its own
+	// (the proxy parent is in the sealed cf-proxy bucket). Empty values are left out of the
+	// JSON form, so every fingerprint made before the field existed is unchanged.
+	Source string `toml:"-" json:",omitempty"`
 }
+
+// SourceWeb marks a [cloudflare] section managed on the approval page.
+const SourceWeb = "web"
+
+// Validate applies the defaults and checks the section: the rules config.Load applies to
+// the file, and for a web-managed section (Source == SourceWeb) that it names no token
+// source, minter or IP condition of its own.
+func (c *Cloudflare) Validate() error { return c.validate() }
 
 // CFBindings is one [[cloudflare.worker_bindings]] entry: exactly one of Script and
 // PagesProject, and the bindings allowed for it as "<kind>:<value>" (kinds in BindingKinds;
@@ -196,7 +211,14 @@ func (c *Cloudflare) validate() error {
 	if !hex32RE.MatchString(c.AccountID) {
 		return fmt.Errorf("config: cloudflare.account_id must be 32 lowercase hex characters")
 	}
-	if (c.ProxyTokenCredential == "") == (c.ProxyTokenFile == "") {
+	switch {
+	case c.Source == SourceWeb:
+		if c.ProxyTokenCredential != "" || c.ProxyTokenFile != "" || c.MinterTokenCredential != "" || c.MinterTokenFile != "" || len(c.TokenIPCondition) > 0 {
+			return fmt.Errorf("config: a Cloudflare configuration made on the approval page names no token source, minter or IP condition")
+		}
+	case c.Source != "":
+		return fmt.Errorf("config: unknown cloudflare source %q", c.Source)
+	case (c.ProxyTokenCredential == "") == (c.ProxyTokenFile == ""):
 		return fmt.Errorf("config: set exactly one of cloudflare.proxy_token_credential and proxy_token_file")
 	}
 	if c.MinterTokenCredential != "" && c.MinterTokenFile != "" {

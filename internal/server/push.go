@@ -291,11 +291,18 @@ func (s *Server) deliver(ctx context.Context, sub *store.PushSubscription, paylo
 // settingsNotice tells the owner about a change to the notification channels themselves: on
 // ntfy and, in the background, to every browser but except. It is not a pending item.
 func (s *Server) settingsNotice(text, except string) {
-	s.notify.Send("aqmas: notifications", text, s.cfg.PublicBaseURL+"/#/settings")
+	s.ownerNotice("aqmas: notifications", text, "/#/settings", except)
+}
+
+// ownerNotice is a notice about a change the owner made (or should know someone made): on
+// ntfy and, in the background, to every browser but except. title "aqmas: X" is pushed to
+// browsers as "aqmas: X changed".
+func (s *Server) ownerNotice(title, text, path, except string) {
+	s.notify.Send(title, text, s.cfg.PublicBaseURL+path)
 	if s.push == nil {
 		return
 	}
-	b, _ := json.Marshal(map[string]any{"v": 1, "title": "aqmas: notifications changed", "body": cleanLine(text, 300), "url": "/#/settings", "items": []any{}, "notice": true})
+	b, _ := json.Marshal(map[string]any{"v": 1, "title": title + " changed", "body": cleanLine(text, 300), "url": path, "items": []any{}, "notice": true})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*pushTimeout)
 		defer cancel()

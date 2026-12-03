@@ -55,11 +55,11 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		if err := s.cfHeldErr(); err != nil {
 			return l, err
 		}
-		if s.cf.cat == nil {
+		if s.cfr().cat == nil {
 			return l, errNotFound()
 		}
 		scope := r.Scope
-		sc, ok := s.cf.cat.Lookup(scope)
+		sc, ok := s.cfr().cat.Lookup(scope)
 		if !ok {
 			return l, errNotFound()
 		}
@@ -79,7 +79,7 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		if r.Relax && scope != api.CFScopeAdmin && scope != api.CFScopeReadPrivate {
 			l.Hard = maxFinite
 			l.Forever = p.Indefinite
-			if cap := s.cfg.Cloudflare.Scopes[scope].MaxTTLSeconds; cap > 0 {
+			if cap := s.cfConf().Scopes[scope].MaxTTLSeconds; cap > 0 {
 				l.Hard = min(l.Hard, cap)
 				l.Forever = false
 			}

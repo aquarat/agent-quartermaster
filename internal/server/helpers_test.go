@@ -56,6 +56,8 @@ type env struct {
 	web     *httptest.Server // plain HTTP (cloudflared side)
 	auth    *vauth.Authenticator
 	sess    string // session cookie value
+	// restartOpts, when set, adjusts the Options of every restart (e.restart).
+	restartOpts func(*Options)
 }
 
 func testConfig(dir string) *config.Config {

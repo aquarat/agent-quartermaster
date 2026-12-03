@@ -146,6 +146,9 @@ func (e *env) restart(logs *syncBuffer) {
 	e.web.Close()
 	e.s.Close()
 	o := Options{Config: e.cfg, Now: e.clock.Now, Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	if e.restartOpts != nil {
+		e.restartOpts(&o)
+	}
 	s, err := New(o)
 	if err != nil {
 		e.t.Fatal(err)

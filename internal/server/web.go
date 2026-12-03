@@ -780,12 +780,12 @@ func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.Pen
 	if p, err := cfscope.ParseParams(rq.ScopeParams); err == nil {
 		pc.Params = p
 	}
-	if s.cf.cat != nil {
-		if sc, ok := s.cf.cat.Lookup(rq.Scope); ok {
+	if s.cfr().cat != nil {
+		if sc, ok := s.cfr().cat.Lookup(rq.Scope); ok {
 			pc.Title, pc.Description, pc.Risk = sc.Title, sc.Description, sc.Risk
 			pc.StandingAllowed = sc.StandingAllowed && rq.Mode == api.CFModeProxy
 		}
-		if res, err := s.cf.cat.Reparse(rq.Scope, rq.ScopeParams, rq.Mode); err == nil {
+		if res, err := s.cfr().cat.Reparse(rq.Scope, rq.ScopeParams, rq.Mode); err == nil {
 			pc.Permissions, pc.Notes = res.Permissions, res.Notes
 		} else if rq.Status == api.StatusPending {
 			pc.StandingAllowed = false
@@ -1159,7 +1159,7 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 		if object == canon.ObjectGrant {
 			s.afterGrantRevoke(ctx, id) // token grants: delete the child token upstream now
 		}
-		if s.cf.minter != nil && (object == canon.ObjectHost || object == canon.ObjectEnrollment && sg.Replaces && sg.Action.Action == canon.ActionApprove) {
+		if s.cfr().minter != nil && (object == canon.ObjectHost || object == canon.ObjectEnrollment && sg.Replaces && sg.Action.Action == canon.ActionApprove) {
 			s.sweepTokens(ctx)
 		}
 		s.bcast.notify()

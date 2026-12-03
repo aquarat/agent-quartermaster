@@ -314,3 +314,8 @@ func Inventory(ctx context.Context, tx *sql.Tx, cfg *config.Config, sshPin, clie
 	}
 	return p, nil
 }
+
+// PersonalObjectID is the ID the cut-over gives the personal catalogue object at path
+// ("personal/dns-cdn/proxy", ...), derived from the owner handle: the same whether the
+// object exists yet or not.
+func PersonalObjectID(handle []byte, path string) string { return object(handle, path, "").ID }

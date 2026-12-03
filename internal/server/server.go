@@ -73,10 +73,15 @@ type Options struct {
 	// GitHubClient (tests) is its HTTP client. Production code sets neither.
 	GitHubBase   string
 	GitHubClient *http.Client
+
+	// CloudflareBase (tests) replaces https://api.cloudflare.com/client/v4 for a Cloudflare
+	// configuration made on the approval page (cfweb.go). Production code never sets it.
+	CloudflareBase string
 }
 
 // Server is a running aqmasd instance.
 type Server struct {
+	cfBaseOpt     string // Options.CloudflareBase
 	recovery      bool
 	configPath    string
 	seal          *sealRuntime
@@ -223,6 +228,7 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{
 		recovery:   o.Recovery,
+		cfBaseOpt:  strings.TrimRight(o.CloudflareBase, "/"),
 		configPath: o.ConfigPath,
 		sealSetup:  o.SealSetup, bucketMigrate: o.BucketMigrate,
 		cfg: cfg, log: o.Logger, now: o.Now, store: st, pki: p, wa: wa, rpID: rpID, ownerID: ownerID, maintenance: o.Maintenance,
@@ -292,7 +298,8 @@ func New(o Options) (*Server, error) {
 			s.vet.execLookup = s.vetExecLookup
 		}
 	}
-	if cfg.Cloudflare.Enabled && !s.maintenance && !o.SealSetup && !o.Recovery {
+	s.cf.opts = o
+	if s.cfg.Cloudflare.Enabled && !s.maintenance && !o.SealSetup && !o.Recovery {
 		if s.cfHeldErr() != nil {
 			// A changed Cloudflare configuration is not set up until it is reviewed (and the
 			// broker restarted): nothing of it is served meanwhile.
@@ -450,6 +457,7 @@ func (s *Server) sweeper(ctx context.Context) {
 				s.reconcileHolds(ctx)
 				s.refreshNoticeTopic(ctx)
 				s.ghExpirySweep(ctx) // GitHub tokens near or past their expiry (github_guide.go)
+				s.cfExpirySweep(ctx) // the Cloudflare token near or past its expiry (cfweb.go)
 			}
 			if q := s.store.Q(); q.Scoped() {
 				if n, err := q.SweepOrgRequests(ctx, s.now()); err != nil {

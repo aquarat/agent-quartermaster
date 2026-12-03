@@ -227,8 +227,10 @@ func newCFEnv(t *testing.T, cfg *config.Config) *cfEnv {
 			return ce.proxy, nil
 		}
 	})
-	if ce.s.cf.minter != nil {
-		ce.s.cf.minter = ce.minter
+	if rt := ce.s.cfr(); rt.minter != nil {
+		x := *rt
+		x.minter = ce.minter
+		ce.s.cf.rt.Store(&x)
 	}
 	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)

@@ -66,14 +66,17 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 		return errors.New("personal cutover already activated")
 	}
 	ctx := context.Background()
-	plan, err := organisations.CurrentConfig(s.cfg, s.ownerID, s.sshPin(), s.pki.CAPin())
-	if err != nil {
-		return err
-	}
 	// Every re-pin row must carry a signature of this broker's SSH CA (on a
 	// sealed store, the CA the root-pinned manifest names): a database writer
 	// without the CA cannot move the pin.
 	p, err := organisations.LoadPinned(ctx, s.store.DB(), s.verifyRepin)
+	if err != nil {
+		return err
+	}
+	// A Cloudflare configuration made on the approval page lives in the pin
+	// (cfweb.go): without an enabled [cloudflare] in the file, it is served.
+	s.cfWebOverlay(p)
+	plan, err := organisations.CurrentConfig(s.cfg, s.ownerID, s.sshPin(), s.pki.CAPin())
 	if err != nil {
 		return err
 	}

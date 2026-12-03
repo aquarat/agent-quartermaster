@@ -113,14 +113,14 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 			return s.bindExec(ctx, q, a, r)
 		}
 	case api.KindCloudflare:
-		if b.Kind != "cloudflare-proxy" || s.cf.cat == nil {
+		if b.Kind != "cloudflare-proxy" || s.cfr().cat == nil {
 			return a, errConflict("Cloudflare authority changed")
 		}
-		res, err := s.cf.cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
+		res, err := s.cfr().cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
 		if err != nil {
 			return a, err
 		}
-		a.AccountID = s.cfg.Cloudflare.AccountID
+		a.AccountID = s.cfConf().AccountID
 		var pairs []string
 		for _, k := range []string{"db", "tunnel", "zone"} {
 			if id := res.IDs[k]; id != "" {

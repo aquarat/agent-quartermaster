@@ -430,7 +430,7 @@ func TestConfigCloudflareHeld(t *testing.T) {
 		cfg.Cloudflare.Zones = append(cfg.Cloudflare.Zones, config.CFObject{Name: "example.org", ID: strings.Repeat("b", 32)})
 	})
 	rv := r.review()
-	if rv == nil || !rv.Held.Cloudflare || len(rv.Held.Targets) != 0 || r.s.cf.cat != nil {
+	if rv == nil || !rv.Held.Cloudflare || len(rv.Held.Targets) != 0 || r.s.cfr().cat != nil {
 		t.Fatalf("review %+v", rv)
 	}
 	st, e := agentErr(t, r.client(), "POST", r.agent.URL+"/v1/requests", api.AccessRequest{Kind: "cloudflare", Cloudflare: &api.CloudflareRequest{Scope: "cf.read", Mode: "proxy"}, Reason: "x", TTLSeconds: 600})
