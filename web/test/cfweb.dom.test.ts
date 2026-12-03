@@ -1,0 +1,210 @@
+// Cloudflare from the web in happy-dom against the mock: the guided setup (the token's
+// permissions and Cloudflare's prefilled form, paste, what Cloudflare says, the account,
+// discovery, the editor, one tap), then the item: Configure (the card says what ends), Replace,
+// Look up, Remove; and a file-configured broker shown read-only.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { createApi } from "../src/api";
+import { completeLogin, prepareLogin } from "../src/flows";
+import { startMock } from "../mock/server";
+import { jarFetch, prfAuth } from "./helpers";
+import type { VaultHost } from "../src/vaultPage";
+import type { VaultView as Page } from "../src/vaultView";
+import type { Catalogue } from "../src/catalogue";
+import type { VaultState } from "../src/vault";
+import type { SealView } from "../src/sealPanel";
+import { bucketItemId } from "../src/vaultItems";
+import { ENDS_ALL } from "../src/cfweb";
+
+const m = startMock({ port: 0, distDir: null, vault: true });
+const win = new Window({ url: m.url + "/" });
+const G = globalThis as Record<string, unknown>;
+const saved: Record<string, unknown> = {};
+const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator", "URL"];
+const TOKEN = "cf-sentinel-admin-0123456789abcdef";
+const TOKEN2 = "cf-sentinel-second-0123456789abcdef";
+
+async function until(cond: () => boolean, ms = 3000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out: " + [...(win.document as unknown as Document).querySelectorAll(".error, [role=status]")].map((e) => e.textContent).join(" | "));
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("Cloudflare from the web in a DOM", () => {
+  const api = createApi({ base: m.url, fetch: jarFetch() });
+  const auth = prfAuth(m.url);
+  m.store.addPasskey("apple", "PRF test passkey", Date.now(), undefined, auth.id);
+  m.store.buckets.enableAll(auth.id);
+  let page: Page;
+  let state: VaultState;
+  let seal: SealView;
+  let catalogue: Catalogue | null = null;
+  let sel: string | undefined;
+  const body = () => win.document.body as unknown as HTMLElement;
+  const buttonOf = (root: ParentNode, text: string) => {
+    const b = [...root.querySelectorAll("button")].find((x) => x.textContent === text);
+    if (!b) throw new Error("no button " + text + " among " + [...root.querySelectorAll("button")].map((x) => x.textContent).join(" | "));
+    return b;
+  };
+  const hasButton = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].some((x) => x.textContent === text && !x.hidden);
+  const fire = (el: Element, ev: string) => el.dispatchEvent(new win.Event(ev) as unknown as Event);
+  const reload = async () => {
+    state = await api.vaultState!();
+    seal = await api.sealStatus!();
+    catalogue = (await api.catalogue!()) ?? null;
+    page.update(state, seal, catalogue, sel);
+  };
+  const select = (id: string | undefined) => {
+    sel = id;
+    page.update(state, seal, catalogue, sel);
+  };
+  const cfItem = () => bucketItemId(seal.buckets!.find((b) => b.kind === "cf-proxy")!.id);
+  const setIn = (root: ParentNode, id: string, value: string, ev = "input") => {
+    const el = root.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(id)!;
+    el.value = value;
+    fire(el, ev);
+  };
+
+  beforeAll(async () => {
+    for (const k of GLOBALS) {
+      saved[k] = G[k];
+      G[k] = k === "window" ? win : (win as unknown as Record<string, unknown>)[k];
+    }
+    await completeLogin(api, auth, await prepareLogin(api));
+    const host: VaultHost = { api, auth, changed: () => void reload(), propose: () => {} };
+    page = new (await import("../src/vaultView")).VaultView(host);
+    body().append(page.el);
+    await reload();
+  });
+  afterAll(() => {
+    page.clearSecrets();
+    m.stop();
+    for (const k of GLOBALS) G[k] = saved[k];
+  });
+
+  test("a file-configured broker: the item shows its configuration read-only; only Replace and Look up", async () => {
+    select(cfItem());
+    await until(() => !!page.el.querySelector(".cf-item .cf-config"));
+    const item = page.el.querySelector<HTMLElement>(".cf-item")!;
+    expect(item.textContent).toContain("set in its configuration file");
+    expect(item.textContent).toContain("Cloudflare belongs to the personal organisation");
+    expect(hasButton(item, "Configure…")).toBe(false);
+    expect(hasButton(item, "Remove Cloudflare…")).toBe(false);
+    expect(hasButton(item, "Replace the token…")).toBe(true);
+    expect(item.textContent).toContain("Sealed at seal-import: no details yet");
+  });
+
+  test("Add item offers Cloudflare; the guided setup: permissions, paste, what Cloudflare says, the account, discovery, one tap", async () => {
+    m.store.vault.cf.mode = "off";
+    select("new");
+    const card = page.el.querySelector<HTMLAnchorElement>("#add-type-cloudflare")!;
+    expect(card.getAttribute("href")).toBe("#/vault/new-cloudflare");
+    expect(card.textContent).toContain("personal organisation");
+    select("new-cloudflare");
+    await until(() => !!page.el.querySelector(".cf-wizard .gh-step"));
+    const w = page.el.querySelector<HTMLElement>(".cf-wizard")!;
+    expect(page.el.querySelector(".vault-title h3")!.textContent).toBe("Set up Cloudflare");
+    expect(w.textContent).toContain("Cloudflare belongs to the personal organisation");
+    buttonOf(w, "Start").click();
+    // Cloudflare's prefilled form, the checklist and what to leave out.
+    const links = [...w.querySelectorAll<HTMLAnchorElement>("a.gh-link")];
+    expect(new URL(links[0]!.href).pathname).toBe("/profile/api-tokens");
+    expect(JSON.parse(new URL(links[0]!.href).searchParams.get("permissionGroupKeys")!).length).toBeGreaterThan(5);
+    expect(links[0]!.target).toBe("_blank");
+    expect(w.textContent).toContain("Client IP address filtering");
+    expect(w.textContent).toContain("tick by hand");
+    expect(w.textContent).toContain("Leave out: API Tokens");
+    const tok = w.querySelector<HTMLInputElement>("#cf-token")!;
+    expect(tok.type).toBe("password");
+    // A token Cloudflare does not accept.
+    setIn(w, "#cf-token", "not-a-cloudflare-token");
+    buttonOf(w, "Check with Cloudflare").click();
+    await until(() => !!w.querySelector(".cf-checked .error"));
+    expect(w.querySelector(".cf-checked")!.textContent).toContain("Nothing was stored");
+    // The real one: the field is cleared at the click; a red finding must be acknowledged.
+    setIn(w, "#cf-token", TOKEN);
+    buttonOf(w, "Check with Cloudflare").click();
+    expect(tok.value).toBe("");
+    await until(() => !!w.querySelector("#cf-ack-api-tokens"));
+    const look = buttonOf(w, "Look in this account");
+    expect(look.disabled).toBe(true);
+    const ack = w.querySelector<HTMLInputElement>("#cf-ack-api-tokens")!;
+    ack.checked = true;
+    fire(ack, "change");
+    expect(look.disabled).toBe(false);
+    expect(w.textContent).toContain("Example account");
+    look.click();
+    await until(() => !!w.querySelector("#cf-zones-pick option[value]:not([value=''])"));
+    expect(w.querySelector(".cf-probes")!.textContent).toContain("Zone: Zone Read");
+    // Pick from the lists: a zone and the tunnel (its name made a configuration name).
+    setIn(w, "#cf-zones-pick", "a".repeat(32), "change");
+    setIn(w, "#cf-tunnels-pick", "11111111-2222-3333-4444-555555555555", "change");
+    const names = [...w.querySelectorAll<HTMLInputElement>(".cf-object-table input[aria-label$='name']")].map((x) => x.value);
+    expect(names).toEqual(["example.com", "home-tunnel"]);
+    // The approval page's own hostname is proposed as a protected hostname.
+    expect(w.querySelector<HTMLTextAreaElement>("#cf-pah")!.value).toBe(new URL(m.url).hostname);
+    setIn(w, "#cf-pah", "id.example.com");
+    buttonOf(w, "Review…").click();
+    await until(() => hasButton(w, "Set up with passkey"));
+    expect(w.querySelector(".cf-ends")!.textContent).toContain("Ends nothing: Cloudflare was not set up");
+    buttonOf(w, "Set up with passkey").click();
+    await until(() => m.store.vault.cf.mode === "web");
+    const cf = m.store.vault.cf;
+    expect(cf.config!.zones).toEqual([{ name: "example.com", id: "a".repeat(32) }]);
+    expect(cf.config!.tunnels[0]!.name).toBe("home-tunnel");
+    expect(cf.config!.protected_access_hostnames).toEqual(["id.example.com"]);
+    expect(cf.token!.status).toBe("active");
+    expect(body().innerHTML).not.toContain(TOKEN);
+  });
+
+  test("the item: Configure says what ends before the tap; Replace keeps grants; Look up lists the account; Remove", async () => {
+    await reload();
+    select(cfItem());
+    await until(() => !!page.el.querySelector(".cf-item .cf-config") && hasButton(page.el, "Configure…"));
+    let item = page.el.querySelector<HTMLElement>(".cf-item")!;
+    expect(item.textContent).toContain("example.com");
+    m.store.vault.cf.grants = 1; // an agent holds a grant
+    buttonOf(item, "Configure…").click();
+    setIn(item, "#cf-pdn", "id.example.com");
+    buttonOf(item, "Review…").click();
+    await until(() => hasButton(item, "Change with passkey"));
+    const ends = item.querySelector(".cf-ends")!.textContent!;
+    expect(ends).toContain(ENDS_ALL);
+    expect(ends).toContain("1 grant");
+    buttonOf(item, "Change with passkey").click();
+    await until(() => m.store.vault.cf.config!.protected_dns_names.length === 1);
+
+    // Replace with a new token of the same account.
+    await until(() => !!page.el.querySelector(".cf-item .cf-config") && hasButton(page.el, "Replace the token…"));
+    item = page.el.querySelector<HTMLElement>(".cf-item")!;
+    const before = m.store.vault.cf.token!.digest;
+    buttonOf(item, "Replace the token…").click();
+    setIn(item, "#cf-token-new", TOKEN2);
+    buttonOf(item, "Check with Cloudflare").click();
+    await until(() => hasButton(item, "Review…"));
+    buttonOf(item, "Review…").click();
+    await until(() => hasButton(item, "Replace with passkey"));
+    expect(item.querySelector(".cf-ends")!.textContent).toContain("grants continue");
+    buttonOf(item, "Replace with passkey").click();
+    await until(() => m.store.vault.cf.token!.digest !== before);
+    expect(m.store.vault.cf.revision).toBe(2);
+
+    // Look up: one tap, the lists.
+    await until(() => !!page.el.querySelector(".cf-item .cf-config") && hasButton(page.el, "Look up in Cloudflare (one tap)"));
+    item = page.el.querySelector<HTMLElement>(".cf-item")!;
+    buttonOf(item, "Look up in Cloudflare (one tap)").click();
+    await until(() => hasButton(item, "Look up with passkey"));
+    buttonOf(item, "Look up with passkey").click();
+    await until(() => (item.textContent ?? "").includes("Cloudflare lists 2 zones"));
+
+    // Remove.
+    buttonOf(item, "Remove Cloudflare…").click();
+    await until(() => hasButton(item, "Remove with passkey"));
+    expect(item.querySelector(".cf-ends")!.textContent).toContain(ENDS_ALL);
+    buttonOf(item, "Remove with passkey").click();
+    await until(() => m.store.vault.cf.mode === "off");
+    expect(body().innerHTML).not.toContain(TOKEN2);
+  });
+});

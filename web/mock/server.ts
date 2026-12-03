@@ -1127,7 +1127,7 @@ export function startMock(opts: MockOptions = {}) {
         return json({ ...cat, organisations: [...cat.organisations, org] });
       }
     }
-    if (/^\/api\/ui\/(seal|catalogue|github)(\/|$)/.test(p)) {
+    if (/^\/api\/ui\/(seal|catalogue|github|cloudflare)(\/|$)/.test(p)) {
       needSession();
       const out = await store.vault.handle(req, url, body, session);
       if (out !== undefined) return json(out);

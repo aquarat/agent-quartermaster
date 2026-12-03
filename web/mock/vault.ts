@@ -13,6 +13,7 @@ import { blockReason, renameStored, resolveReview, type NameReview } from "../sr
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
+import { type CFDiscovery, type CFTokenCheck, type CFTokenFacts, type CFWebConfig, ENDS_ALL, ENDS_NO_CHANGE, ENDS_NOTHING, normalConfig } from "../src/cfweb";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const hex = (b: Uint8Array | Buffer) => Buffer.from(b).toString("hex");
@@ -120,7 +121,9 @@ interface Attempt {
   session: string | undefined;
   priv: Buffer;
   expires: number;
-  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate" | "github-pat";
+  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate" | "github-pat" | "cf-proxy";
+  /** cf-proxy: what "Cloudflare" said about the sealed token (POST /api/ui/cloudflare/token/check). */
+  cfCheck?: CFTokenCheck;
   /** github-pat: what "GitHub" said about the sealed tokens (POST /api/ui/github/check). */
   check?: GHCheck;
   target?: string;
@@ -133,8 +136,40 @@ interface Attempt {
   recipient?: string;
 }
 
+/** The mock's Cloudflare from the web (docs/API.md "Cloudflare from the web"). */
+export const CF_SET = "c1f0c1f0c1f0c1f0c1f0c1f0c1f0c1f0";
+export const CF_ACCOUNT = "0123456789abcdef0123456789abcdef";
+const CF_SCOPES = [
+  { name: "cf.read", title: "Read", risk: "L", auto_approve: true, standing_allowed: true, default_ttl_seconds: 28800, max_ttl_seconds: 28800 },
+  { name: "cf.dns.edit", title: "Edit DNS", risk: "H", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
+  { name: "cf.tunnel.config", title: "Tunnel configuration", risk: "H", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
+  { name: "cf.workers.deploy", title: "Deploy a Worker", risk: "M", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
+  { name: "cf.d1", title: "D1", risk: "M", auto_approve: false, standing_allowed: true, default_ttl_seconds: 3600, max_ttl_seconds: 28800 },
+  { name: "cf.email", title: "Email routing", risk: "H", auto_approve: false, standing_allowed: false, default_ttl_seconds: 3600, max_ttl_seconds: 28800 },
+  { name: "cf.admin", title: "Break-glass", risk: "A", auto_approve: false, standing_allowed: false, default_ttl_seconds: 3600, max_ttl_seconds: 3600 },
+];
+export interface MockCloudflare {
+  mode: "off" | "file" | "web";
+  config: CFWebConfig | null;
+  token: (CFTokenFacts & { account_id: string; checked_at: number }) | null;
+  revision: number;
+  pinned: string;
+  /** Live grants the next configuration change ends (shown in the preview's counts). */
+  grants: number;
+}
+
 export class MockVault {
   enabled = false;
+  /** Cloudflare from the web: a sealed broker whose [cloudflare] is in its file, until a test
+   * sets mode "off" (sealed without Cloudflare). */
+  cf: MockCloudflare = {
+    mode: "file",
+    config: { ...normalConfig({ account_id: CF_ACCOUNT, zones: [{ name: "example.com", id: "a".repeat(32) }], tunnels: [], d1_databases: [], worker_bindings: [], protected_access_hostnames: ["id.example.com"], protected_dns_names: [], traefik_origin: "", traefik_plain_origins: [], email_forward_allow: [], scopes: {} }) },
+    token: null,
+    revision: 0,
+    pinned: sha256("mock pin 0").toString("hex"),
+    grants: 1,
+  };
   /** Seal format 2: reveal and sign-approve open the set's bucket (mock/buckets.ts). */
   buckets?: MockBuckets;
   readonly installation = b64url(sha256("mock installation"));
@@ -738,7 +773,7 @@ export class MockVault {
     if (!a || a.session !== session || a.expires < Date.now()) return this.deps.fail(409, "conflict", "upload attempt expired or already used; start again");
     return a;
   }
-  private submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat", target: string): Attempt {
+  private submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat" | "cf-proxy", target: string): Attempt {
     const a = this.live(session, c.attempt_id);
     if (a.purpose) this.deps.fail(409, "conflict", "upload attempt already used; start again");
     if (typeof c.enc !== "string" || typeof c.ciphertext !== "string") this.deps.fail(400, "bad_request", "invalid sealed packet");
@@ -1001,6 +1036,175 @@ export class MockVault {
     return fail(400, "bad_request", "unknown vault action");
   }
 
+  // ---- Cloudflare from the web ----
+
+  private cfView() {
+    const c = this.cf;
+    const sealed = !!this.buckets?.enabled;
+    return {
+      available: sealed,
+      reason: sealed ? undefined : "Cloudflare from the web needs a sealed broker (its token is kept in a sealed bucket); this broker reads [cloudflare] from its configuration file (docs/CLOUDFLARE.md §8)",
+      mode: c.mode,
+      organisation: "personal",
+      path: "personal/dns-cdn/proxy",
+      set_id: CF_SET,
+      pinned_sha256: c.pinned,
+      review_waiting: false,
+      restart_required: false,
+      config: c.mode === "off" ? null : c.config,
+      token: c.mode === "off" ? null : c.token ? { ...c.token, revision: c.revision, known: true } : { kind: "", token_id: "", digest: "", status: "", not_before: "", expires_on: "", account_id: "", checked_at: 0, revision: 0, known: false },
+      bucket_open: false,
+      warnings: c.config && !c.config.protected_access_hostnames.length ? ["cloudflare.protected_access_hostnames is empty"] : [],
+      scopes: CF_SCOPES,
+      token_revision: c.revision,
+    };
+  }
+  private cfDiscovery(account: string): CFDiscovery {
+    const ok = (key: string, title: string, scopes: string[]) => ({ key, title, ok: true, status: 200, scopes });
+    return {
+      account_id: account,
+      zones: [{ name: "example.com", id: "a".repeat(32) }, { name: "example.org", id: "b".repeat(32) }],
+      tunnels: [{ name: "Home Tunnel", id: "11111111-2222-3333-4444-555555555555" }],
+      d1_databases: [{ name: "app-db", id: "99999999-8888-7777-6666-555555555555" }],
+      scripts: ["hello"],
+      pages_projects: ["site"],
+      r2_buckets: ["assets"],
+      kv_namespaces: [],
+      probes: [ok("zones", "Zone: Zone Read", ["cf.read"]), ok("dns", "Zone: DNS", ["cf.dns.edit"]), ok("tunnels", "Account: Cloudflare Tunnel", ["cf.tunnel.config"]), { key: "kv", title: "Account: Workers KV Storage (optional)", ok: false, status: 403, scopes: [] }],
+      notes: [],
+    };
+  }
+  /** What the broker's cfDerive and textFields do, for the mock's simpler state. */
+  private cfDerive(session: string | undefined, b: Record<string, unknown>) {
+    const fail = this.deps.fail, c = this.cf;
+    const action = String(b.action);
+    if (!this.buckets?.enabled) fail(404, "not_found", "not found");
+    if (Number(b.token_revision ?? 0) !== c.revision) fail(409, "conflict", "the Cloudflare token changed since this page loaded it: reload and try again");
+    if (b.pinned_sha256 && b.pinned_sha256 !== c.pinned) fail(409, "conflict", "the configuration pin moved since this page loaded it: reload and try again");
+    let pasted: Attempt | undefined;
+    if (action === "setup" || action === "token-replace") {
+      pasted = this.live(session, b.attempt_id);
+      if (pasted.purpose !== "cf-proxy" || !pasted.cfCheck) fail(409, "conflict", "the token check expired; paste the token again");
+      if (!pasted.cfCheck!.accounts.some((a) => a.id === b.account_id)) fail(400, "bad_request", "the token does not reach that account");
+      const ack = [...((b.acknowledged as string[]) ?? [])].sort();
+      if (ack.join() !== [...pasted.cfCheck!.dangerous].sort().join()) fail(400, "bad_request", "acknowledge exactly what the check found the token can do and should not");
+    }
+    const cfg = b.config ? normalConfig(b.config as CFWebConfig) : null;
+    if (b.config && canonicalJSON(cfg) !== canonicalJSON(b.config)) fail(400, "bad_request", "send the configuration in the form the preview returned");
+    let repin = false, ends = "";
+    const old = c.mode === "off" ? null : c.config;
+    let next: CFWebConfig | null = old;
+    switch (action) {
+      case "setup":
+        if (c.mode !== "off") fail(409, "conflict", "Cloudflare is already set up on this broker");
+        if (!cfg || cfg.account_id !== b.account_id) fail(400, "bad_request", "the configuration's account is not the one chosen for the token");
+        (repin = true), (ends = ENDS_NOTHING), (next = cfg);
+        break;
+      case "configure":
+        if (c.mode !== "web") fail(409, "conflict", c.mode === "file" ? "this broker's Cloudflare configuration is set in its configuration file" : "Cloudflare is not set up");
+        if (!cfg) fail(400, "bad_request", "the configuration is missing");
+        if (canonicalJSON(cfg) === canonicalJSON(old)) fail(400, "bad_request", "nothing changes");
+        (repin = true), (ends = ENDS_ALL), (next = cfg);
+        break;
+      case "token-replace":
+        if (c.mode === "off") fail(409, "conflict", "Cloudflare is not set up: set it up instead");
+        if (b.account_id !== old!.account_id) fail(400, "bad_request", "another account: remove Cloudflare and set it up again");
+        ends = ENDS_NO_CHANGE;
+        break;
+      case "remove":
+        if (c.mode !== "web") fail(409, "conflict", "Cloudflare is not set up on this page");
+        (repin = true), (ends = ENDS_ALL), (next = null);
+        break;
+      case "lookup":
+        if (c.mode === "off") fail(409, "conflict", "Cloudflare is not set up");
+        break;
+      default:
+        fail(400, "bad_request", "unknown Cloudflare action");
+    }
+    const configSha = repin ? sha256(canonicalJSON(next)).toString("hex") : "";
+    const review = repin ? canonicalJSON({ pinned_sha256: c.pinned, config_sha256: configSha, sections: [{ section: "cloudflare", old: old ? canonicalJSON(old) : "", new: next ? canonicalJSON(next) : "" }] }) : "";
+    const fields: Record<string, unknown> = {};
+    let rev = c.revision;
+    if (pasted) {
+      const ch = pasted.cfCheck!;
+      const acct = ch.accounts.find((a) => a.id === b.account_id)!;
+      Object.assign(fields, { attempt_id: b.attempt_id, recipient: pasted.recipient, token: canonicalJSON({ digest: ch.digest, expires_on: ch.expires_on, kind: ch.kind, not_before: ch.not_before, status: ch.status, token_id: ch.token_id }), account: canonicalJSON({ id: acct.id, name: acct.name }), acknowledged: [...ch.dangerous].sort() });
+      rev++;
+    }
+    if (action === "token-replace" || action === "remove") fields.old_token = canonicalJSON({ digest: c.token?.digest ?? "", token_id: c.token?.token_id ?? "" });
+    if (action === "lookup") fields.account_id = b.account_id;
+    if (action !== "configure" && action !== "remove") fields.token_revision = rev;
+    if (action !== "lookup") fields.ends = ends;
+    const id = repin ? configSha : CF_SET;
+    if (repin) Object.assign(fields, { pinned_sha256: c.pinned, config_sha256: configSha, review, old: old ? canonicalJSON(old) : "", new: next ? canonicalJSON(next) : "" });
+    return { action, repin, ends, old, next, configSha, review, fields, id, pasted };
+  }
+  private async cloudflare(req: Request, p: string, body: Record<string, unknown>, session: string | undefined): Promise<unknown> {
+    const fail = this.deps.fail, c = this.cf, post = req.method === "POST";
+    if (p === "/api/ui/cloudflare" && !post) return this.cfView();
+    if (!this.buckets?.enabled) fail(404, "not_found", "not found");
+    if (p === "/api/ui/cloudflare/token/check" && post) {
+      const a = this.submit(session, body, "cf-proxy", CF_SET);
+      const tok = JSON.parse((await this.open(a, "cf-proxy", body.attempt_id as string, CF_SET)).toString("utf8")).token as string;
+      if (!/^cf-[A-Za-z0-9_-]{8,}$/.test(tok)) fail(400, "bad_request", "Cloudflare does not accept this token (it is not a valid user or account API token)");
+      const digest = sha256(tok).subarray(0, 8).toString("hex");
+      a.cfCheck = { kind: "user", token_id: "tok" + digest.slice(0, 8), digest, status: "active", not_before: "", expires_on: tok.includes("soon") ? new Date(Date.now() + 3 * 86400_000).toISOString().replace(/\.\d+Z$/, "Z") : "", accounts: [{ name: "Example account", id: CF_ACCOUNT }], dangerous: tok.includes("admin") ? ["api-tokens"] : [], warnings: tok.includes("admin") ? ["the token can read API tokens (API Tokens permission): leave API Tokens out of the proxy parent"] : [] };
+      return a.cfCheck;
+    }
+    if (p === "/api/ui/cloudflare/discover" && post) {
+      const a = this.live(session, body.attempt_id);
+      if (!a.cfCheck?.accounts.some((x) => x.id === body.account_id)) fail(400, "bad_request", "the token does not reach that account");
+      return this.cfDiscovery(String(body.account_id));
+    }
+    if (p === "/api/ui/cloudflare/preview" && post) {
+      if (body.config) body = { ...body, config: normalConfig(body.config as CFWebConfig) };
+      const d = this.cfDerive(session, body);
+      return { action: d.action, repin: d.repin, pinned_sha256: c.pinned, config_sha256: d.repin ? d.configSha : undefined, old: d.old, new: d.repin ? d.next : d.old, review: d.repin ? d.review : undefined, ends: d.action === "lookup" ? undefined : d.ends, counts: { grants: d.action === "setup" ? 0 : c.grants, standing: 0, requests: 0, windows: 0 }, warnings: [] };
+    }
+    if (p === "/api/ui/cloudflare/challenge" && post) {
+      const d = this.cfDerive(session, body);
+      const canonical = { v: 3, object: "cloudflare", action: d.action, id: d.id, installation: this.installation, epoch: this.epoch, issued_at: nowISO(), nonce: b64url(randomBytes(32)), ...d.fields };
+      const text = canonicalJSON(canonical);
+      const kind = d.repin ? "ssh-ca" : d.action === "lookup" ? "cf-proxy" : "";
+      const bucket = kind ? this.buckets!.buckets.find((x) => x.kind === kind) : undefined;
+      if (bucket) return this.buckets!.bucketOffer(req, text, { ...canonical, text }, session, { buckets: [{ id: bucket.id, hold: "instant", until: "" }] });
+      const ch = this.deps.issue(text, { ...canonical, text }, session);
+      return { canonical: text, challenge_id: ch.id, public_key: this.deps.requestOptions(req, ch.challenge) };
+    }
+    if (p === "/api/ui/cloudflare/finish" && post) {
+      const signed = (await this.buckets!.finish(body, session)).canonical;
+      if (signed.object !== "cloudflare") fail(409, "conflict", "wrong ceremony");
+      const action = String(signed.action);
+      const ch: Record<string, unknown> = { action, pinned_sha256: signed.pinned_sha256, attempt_id: signed.attempt_id, account_id: signed.account ? JSON.parse(signed.account as string).id : signed.account_id, acknowledged: signed.acknowledged, config: signed.new ? JSON.parse(signed.new as string) : undefined, token_revision: signed.account ? Number(signed.token_revision) - 1 : action === "lookup" ? signed.token_revision : c.revision };
+      const d = this.cfDerive(session, ch);
+      const again = canonicalJSON({ v: 3, object: "cloudflare", action, id: d.id, installation: this.installation, epoch: this.epoch, issued_at: signed.issued_at, nonce: signed.nonce, ...d.fields });
+      if (again !== signed.text) fail(409, "conflict", "the Cloudflare configuration or token changed since the review: reload and try again");
+      const facts = d.pasted?.cfCheck;
+      switch (action) {
+        case "setup":
+          Object.assign(c, { mode: "web", config: d.next, token: { ...facts!, account_id: String(ch.account_id), checked_at: Date.now() }, revision: c.revision + 1, pinned: d.configSha, grants: 0 });
+          break;
+        case "configure":
+          Object.assign(c, { config: d.next, pinned: d.configSha, grants: 0 });
+          break;
+        case "token-replace":
+          Object.assign(c, { token: { ...facts!, account_id: String(ch.account_id), checked_at: Date.now() }, revision: c.revision + 1 });
+          break;
+        case "remove":
+          Object.assign(c, { mode: "off", config: null, token: null, revision: 0, pinned: d.configSha, grants: 0 });
+          break;
+        case "lookup":
+          c.token = { ...(c.token ?? { kind: "user", token_id: "tokseal00", digest: "5ea1ed00aa11bb22", status: "active", not_before: "", expires_on: "" }), account_id: String(ch.account_id), checked_at: Date.now() };
+          this.deps.audit("cf_lookup", "set:" + CF_SET, "account=" + ch.account_id);
+          return { ok: true, action, pinned_sha256: c.pinned, restart_required: false, lookup: this.cfDiscovery(String(ch.account_id)), token: c.token };
+      }
+      if (typeof ch.attempt_id === "string") this.attempts.delete(ch.attempt_id);
+      this.deps.audit("cf_" + action.replace("-", "_"), "config:" + c.pinned, "mock");
+      return { ok: true, action, pinned_sha256: c.pinned, restart_required: false };
+    }
+    return fail(404, "not_found", "not found");
+  }
+
   /** The bucket a reveal or a signing approval opens (format 2). */
   private bucketFor(c: Record<string, unknown>): string | undefined {
     const set = c.action === "reveal" ? this.sets.find((s) => s.set_id === c.id) : c.action === "sign-approve" ? this.sets.find((s) => s.set_id === this.requests.find((r) => r.id === c.id)?.set) : c.action === "github-approve" ? this.sets.find((s) => s.set_id === this.github.find((r) => r.id === c.id)?.set_id) : undefined;
@@ -1067,6 +1271,7 @@ export class MockVault {
       if (out.ok) set.checked_at = now;
       return out;
     }
+    if (p === "/api/ui/cloudflare" || p.startsWith("/api/ui/cloudflare/")) return this.cloudflare(req, p, body, session);
     if (!p.startsWith("/api/ui/seal/vault/")) return undefined;
     const verb = p.slice("/api/ui/seal/vault/".length);
     if (verb === "state" && !post) return this.state();

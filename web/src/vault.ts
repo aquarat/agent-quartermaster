@@ -453,7 +453,7 @@ export async function review(api: Api, v: SealView, action: string, id: string, 
 }
 
 /** Seal one upload to a fresh broker recipient. The plaintext buffer is zeroed. */
-export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat", setId: string, plain: Uint8Array) {
+export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat" | "cf-proxy", setId: string, plain: Uint8Array) {
   try {
     const { install, epoch } = sealBinding(v);
     const a = await api.vaultPost!<{ attempt_id: string; recipient: string }>("attempt", {});

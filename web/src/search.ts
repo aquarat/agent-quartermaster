@@ -69,6 +69,7 @@ export function buildIndex(src: SearchSource): Hit[] {
   for (const p of src.passkeys) add("Passkeys", p.nickname, p.authenticator || "Passkey", "#/security", "security");
   if (src.canAdd) add("Do", "Add a credential", "Vault → Add item", vaultHash("new"), "vault", "new create env set signing key secret api key token");
   if (src.canAdd) add("Do", "Set up GitHub", "Vault → Add item → GitHub, step by step", vaultHash("new-github"), "vault", "github token pat classic gh git setup rotate");
+  if (src.canAdd) add("Do", "Set up Cloudflare", "Vault → Add item → Cloudflare, step by step", vaultHash("new-cloudflare"), "vault", "cloudflare cf token api proxy zone tunnel d1 wrangler setup configure");
   for (const a of ACTIONS) if (a.title !== ACTIONS[0]!.title || src.toEnable > 0) add("Do", a.title, a.sub, a.href, a.icon, a.words);
   for (const t of TABS) add("Go to", t.label, t.title, t.hash, t.id);
   return out;

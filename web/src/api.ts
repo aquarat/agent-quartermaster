@@ -65,6 +65,10 @@ export interface Api {
   /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are;
    * `recheck` asks again about an item's sealed tokens (no tap, read-only). */
   githubPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
+  /** Cloudflare from the web (docs/API.md "Cloudflare from the web"): the view, and POST
+   * /api/ui/cloudflare/{token/check,discover,preview,challenge,finish}. */
+  cloudflare?(): Promise<import('./cfweb').CFWebView>;
+  cloudflarePost?<T>(path: 'token/check' | 'discover' | 'preview' | 'challenge' | 'finish', body: unknown): Promise<T>;
   envPost?<T>(path:'ticket'|'challenge'|'finish'|'group/challenge'|'group/finish',body:unknown):Promise<T>;
   sealStatus?(): Promise<import("./sealPanel").SealView>;
   /** POST /api/ui/seal/{path}: control, passkeys, recovery, stage, batch, windows, drill (docs/BUCKETS.md). */
@@ -175,6 +179,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     vaultHistory: (set) => call('GET', `/api/ui/seal/vault/history?set=${encodeURIComponent(set)}`),
     vaultPost: (path, body) => call('POST', `/api/ui/seal/vault/${path}`, body),
     githubPost: (path, body) => call('POST', `/api/ui/github/${path}`, body),
+    cloudflare: () => call('GET', '/api/ui/cloudflare'),
+    cloudflarePost: (path, body) => call('POST', `/api/ui/cloudflare/${path}`, body),
     envState:()=>call('GET','/api/ui/seal/env/state'),envPost:(path,body)=>call('POST',`/api/ui/seal/env/${path}`,body),
     sealStatus: () => call('GET','/api/ui/seal/status'),
     sealPost: (path,body) => call('POST',`/api/ui/seal/${path}`,body),

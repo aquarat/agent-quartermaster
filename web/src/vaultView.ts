@@ -18,6 +18,7 @@ import { newSetId, type SetHistory, type VaultState } from "./vault";
 import { INSTALLATION, NO_FILTER, TYPE_WORDS, buildItems, filterItems, folders, requesters, typeCounts, type Filter, type ItemType, type VaultItem } from "./vaultItems";
 import { SLUG_RE, TITLE_RE, VaultForms, btn, copyButton, signCards, slugify, type VaultHost } from "./vaultPage";
 import { githubCards, githubSetupPointer, githubView, newGitHub } from "./githubPage";
+import { cloudflareView, newCloudflare } from "./cloudflarePage";
 
 export interface VaultViewHost extends VaultHost {
   /** Start the passkey flow that creates an organisation's scope key (capabilities.ts). */
@@ -30,6 +31,8 @@ const HISTORY_MAX_AGE_MS = 30_000;
 const NEW = "new";
 /** #/vault/new-github: Add item with GitHub chosen, the guided setup (docs/GITHUB.md §1.1). */
 const NEW_GITHUB = "new-github";
+/** #/vault/new-cloudflare: the guided Cloudflare setup (docs/CLOUDFLARE.md §8.1). */
+const NEW_CLOUDFLARE = "new-cloudflare";
 const DELETED = "deleted";
 const DELETABLE = ["env-set", "secret", "signer", "ssh-key", "github"];
 const SLUG_HELP = "Name: letters, digits, spaces, dot, dash, underscore. Slug: lower-case letters, digits and dashes.";
@@ -220,6 +223,7 @@ export class VaultView {
 
   private drawDetail(): void {
     if (this.selected === NEW || this.selected === NEW_GITHUB) return this.drawAdd();
+    if (this.selected === NEW_CLOUDFLARE) return this.drawCloudflare();
     if (this.selected === DELETED) return this.drawDeleted();
     const it = this.items.find((i) => i.id === this.selected);
     if (!it) {
@@ -260,7 +264,7 @@ export class VaultView {
     if (mk !== this.keys.main) {
       this.keys.main = mk;
       this.forms.clearSecrets();
-      replace(this.main, it.set ? (it.set.kind === "github" ? githubView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
+      replace(this.main, it.kind === "cloudflare-proxy" || it.bucket?.kind === "cf-proxy" ? cloudflareView(this.host, this.seal!, (f) => this.forms.remember(f)) : it.set ? (it.set.kind === "github" ? githubView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
     }
     this.loadHistory(it);
     const mine = it.set ? this.state!.requests.filter((r) => r.set === it.id) : [];
@@ -439,10 +443,26 @@ export class VaultView {
     this.add.sync();
   }
 
+  private drawCloudflare(): void {
+    if (this.keys.main === NEW_CLOUDFLARE) return;
+    this.keys.main = NEW_CLOUDFLARE;
+    replace(this.bar, this.back(), h("div", { class: "vault-title" }, h("div", null, h("h3", null, "Set up Cloudflare"), h("p", { class: "muted" }, "One passkey approval at the end; nothing is stored before it."))));
+    replace(this.extra);
+    replace(this.main, newCloudflare(this.host, this.seal!, (f) => this.forms.remember(f), () => (location.hash = vaultHash())));
+  }
+
   /** What AddForm needs from the view. */
   ctx() {
     return { host: this.host, forms: this.forms, state: this.state!, seal: this.seal!, catalogue: this.catalogue, filter: this.filter, github: this.selected === NEW_GITHUB };
   }
+}
+
+/** The Cloudflare choice of Add item: it has its own place (the personal organisation), so it
+ * leads to the guided setup instead of asking where it belongs. */
+function cfCard(): HTMLElement {
+  const a = h("a", { class: "type-card", id: "add-type-cloudflare" }, h("span", { class: "item-icon" }, itemIcon("cloudflare")), h("span", null, h("strong", null, "Cloudflare"), h("span", { class: "muted" }, "The Cloudflare API token agents use through aqmas's proxy, and what they may name. It belongs to the personal organisation; set up step by step.")));
+  a.href = vaultHash(NEW_CLOUDFLARE);
+  return a;
 }
 
 /** Add item: a type, a place (existing or new organisation and service) and a name. What is
@@ -497,8 +517,9 @@ class AddForm {
         radio("signer", "Signing key", "A private key that never leaves the broker: hosts send digests and get signatures back."),
         radio("ssh-key", "SSH key", "A key pair for a forge or a server you add its public line to: hosts log in through aqmas, which keeps the private half."),
         radio("github", "GitHub", "Your GitHub account, set up step by step: hosts run git and gh through aqmas, which adds your token to each call a grant you approved allows. The token never reaches a host."),
+        cfCard(),
       ),
-      h("p", { class: "hint muted" }, "SSH targets (machines reached with a short-lived certificate) and Cloudflare scopes are not added here: they come from the bastion's configuration (Settings → Setup)."),
+      h("p", { class: "hint muted" }, "SSH targets (machines reached with a short-lived certificate) are not added here: they come from the bastion's configuration (Settings → Setup)."),
       h("h4", null, "2. Where does it belong?"),
       catalogue ? null : h("p", { class: "warn" }, "The catalogue is not available, so a new item cannot be placed. Reload the page."),
       h("div", { class: "field" }, h("label", { for: "add-org" }, "Organisation"), this.org),

@@ -3632,3 +3632,46 @@ dialog.search-dialog::backdrop {
   align-items: center;
   gap: 6px 10px;
 }
+
+/* Cloudflare from the web (cloudflarePage.ts) */
+.cf-perm-table, .cf-object-table, .cf-scope-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+.cf-perm-table th, .cf-perm-table td, .cf-object-table th, .cf-object-table td, .cf-scope-table th, .cf-scope-table td {
+  text-align: left;
+  padding: 0.25em 0.4em;
+  border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.25));
+  vertical-align: top;
+}
+.cf-object-table input, .cf-scope-table input[type="text"] {
+  width: 100%;
+  min-width: 8em;
+}
+.cf-scope-table input.narrow {
+  width: 5em;
+}
+.cf-editor h5 {
+  margin: 1.2em 0 0.3em;
+}
+.cf-editor textarea {
+  width: 100%;
+}
+.cf-probes li.ok {
+  color: var(--ok, inherit);
+}
+.cf-ends {
+  margin: 0.5em 0;
+}
+.cf-accounts .type-card {
+  display: flex;
+  gap: 0.5em;
+  align-items: baseline;
+}
+@media (max-width: 640px) {
+  .cf-scope-table, .cf-perm-table {
+    display: block;
+    overflow-x: auto;
+  }
+}

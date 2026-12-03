@@ -332,6 +332,14 @@ export function helpPage(c: HelpConfig) {
         a.href = "#/vault/new-github";
         return h("p", null, a);
       })(),
+      h("h3", null, "Cloudflare"),
+      command('aqmas cf env --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy'),
+      p("Calls go through aqmas's Cloudflare proxy under a scope you approve; the API token stays in aqmas. On a sealed broker you set it up on this page (it belongs to the personal organisation): Vault → Add item → Cloudflare shows the permissions the token needs, checks it with Cloudflare, lists your zones, tunnels and D1 databases to pick from, and takes one tap."),
+      (() => {
+        const a = h("a", { class: "btn small" }, "Set up Cloudflare…");
+        a.href = "#/vault/new-cloudflare";
+        return h("p", null, a);
+      })(),
       h("h3", null, "An SSH key for a forge or a server"),
       command('aqmas ssh-agent acme/forge/deploy-key --why "push the release branch" -- git push ssh://git@forge.example.com/acme/app.git release'),
       p("The command runs with an SSH agent that offers only that key; the private key stays in aqmas, which answers each login under one time-boxed grant you approve (--ttl, --count). It works with git, ssh, scp and rsync. Only when you turned “May be handed out” on for the key can a machine ask for the key file itself (aqmas ssh-key), on a red card: a key handed out cannot be recalled."),
