@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,11 +15,14 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
 // ghUpstream is a small stand-in for GitHub's three hosts, served under /{host}/...
 type ghUpstream struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// slow, when set, holds the rest of a "slow" issue's answer until it is closed.
+	slow   chan struct{}
 	calls  []string // "METHOD /host/path auth"
 	bodies []string // GraphQL bodies as they arrived
 }
@@ -64,6 +68,16 @@ func (u *ghUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
+		u.mu.Lock()
+		slow := u.slow
+		u.mu.Unlock()
+		if slow != nil && strings.Contains(string(b), "slow") {
+			w.Write([]byte(`{"number":`))
+			w.(http.Flusher).Flush()
+			<-slow
+			w.Write([]byte(`2}`))
+			return
+		}
 		w.Write([]byte(`{"number":1}`))
 	case r.URL.Path == "/api.github.com/graphql" && r.Method == http.MethodPost:
 		// A peeked body (GraphQL) must reach GitHub whole.
@@ -232,13 +246,43 @@ func TestGitHubProxy(t *testing.T) {
 	if resp.StatusCode != 201 {
 		t.Fatalf("write through the proxy: %d %s", resp.StatusCode, body)
 	}
-	// The proxy audits a write after it has streamed the answer: wait for the row.
-	for i := 0; i < 100 && !v.audited("github_write", "acme/web"); i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
 	if !v.audited("github_write", "acme/web") {
 		t.Fatal("the write was not audited")
 	}
+	// The write is on record as soon as GitHub has answered, before its body has been passed
+	// on: here the upstream holds the rest of its answer until the row is there.
+	writes := func() int {
+		var n int
+		requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action='github_write'`).Scan(&n))
+		return n
+	}
+	before := writes()
+	up.mu.Lock()
+	up.slow = make(chan struct{})
+	up.mu.Unlock()
+	streamed := make(chan string, 1)
+	go func() {
+		_, body := v.ghCall(v.agent, grant, "POST", "api.github.com", "/repos/acme/web/issues", `{"title":"interop issue slow"}`)
+		streamed <- body
+	}()
+	for i := 0; i < 200 && writes() == before; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if writes() != before+1 {
+		t.Fatal("the write is not audited while its answer is still streaming")
+	}
+	select {
+	case <-streamed:
+		t.Fatal("the answer finished before the upstream released it")
+	default:
+	}
+	close(up.slow)
+	if body := <-streamed; body != `{"number":2}` {
+		t.Fatalf("slow answer %q", body)
+	}
+	up.mu.Lock()
+	up.slow = nil
+	up.mu.Unlock()
 	// The body is forwarded as it was judged: re-serialised, never the caller's bytes.
 	resp, body = v.ghCall(v.agent, grant, "POST", "api.github.com", "/graphql", "{ \"query\" : \"query { rateLimit { remaining } }\" }")
 	if resp.StatusCode != 200 || !strings.Contains(body, "4999") {
@@ -404,5 +448,19 @@ func TestGitHubProxy(t *testing.T) {
 	// The token never left the bastion in the clear.
 	if where := v.leaked([]byte(ghMainToken)); where != "" {
 		t.Fatalf("the token is in %s", where)
+	}
+}
+
+// A refusal is audited even when the request's context is already cancelled (the agent hung
+// up): the audit runs on a detached context.
+func TestGitHubRefusalAuditDetached(t *testing.T) {
+	v := newVault(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	v.s.ghAuditRefusal(ctx, &store.Host{Name: "workload"}, store.GHReq{Grant: "grant-cancelled", Binding: api.GHBinding{Path: "client-a/paas/gh"}}, "POST", "api.github.com", "/repos/acme/web/hooks", "no_grant")
+	var n int
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action='github_call_refused' AND object='grant:grant-cancelled'`).Scan(&n))
+	if n != 1 {
+		t.Fatal("the refusal was not audited")
 	}
 }

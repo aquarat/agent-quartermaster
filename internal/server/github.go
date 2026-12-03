@@ -762,6 +762,9 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	// Counted and audited as soon as GitHub has answered, before the answer is passed on: a
+	// write GitHub accepted is on record even if the copy fails or the broker stops meanwhile.
+	s.ghAfterCall(context.WithoutCancel(ctx), h, g, need, r.Method, host, resp.StatusCode)
 	for k, v := range resp.Header {
 		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Connection") || strings.EqualFold(k, "Transfer-Encoding") {
 			continue
@@ -778,7 +781,6 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	if copyErr != nil {
 		s.log.Warn("github proxy: copying the answer failed", "host", host, "error", copyErr)
 	}
-	s.ghAfterCall(context.WithoutCancel(ctx), h, g, need, r.Method, host, resp.StatusCode)
 }
 
 type flushWriter struct {
@@ -959,8 +961,9 @@ func ghScopeWarning(resp *http.Response, scopes []string) string {
 }
 
 func (s *Server) ghAuditRefusal(ctx context.Context, h *store.Host, g store.GHReq, method, host, path, msg string) {
-	err := s.store.Tx(context.WithoutCancel(ctx), func(q *store.Q) error {
-		return q.Audit(ctx, s.now(), "host:"+h.Name, "github_call_refused", "grant:"+g.Grant, fmt.Sprintf("%s %s %s%s %s", g.Binding.Path, method, host, ghShortPath(path), msg))
+	bg := context.WithoutCancel(ctx)
+	err := s.store.Tx(bg, func(q *store.Q) error {
+		return q.Audit(bg, s.now(), "host:"+h.Name, "github_call_refused", "grant:"+g.Grant, fmt.Sprintf("%s %s %s%s %s", g.Binding.Path, method, host, ghShortPath(path), msg))
 	})
 	if err != nil {
 		s.log.Warn("github proxy: audit failed", "error", err)
@@ -991,6 +994,10 @@ func (s *Server) ghAfterCall(ctx context.Context, h *store.Host, g *store.GHReq,
 	})
 	if err != nil {
 		s.log.Warn("github proxy: audit failed", "error", err)
+		if need.Write {
+			// A write GitHub answered that is not on record: the owner hears of it.
+			s.ownerNotice("aqmas: GitHub", fmt.Sprintf("aqmas: %s made a GitHub write (%s %s %s, status %d) that could not be audited [ref %s]", h.Name, method, host, need.Route, status, ref(g.ID)), "/#/vault", "")
+		}
 	}
 	if !need.Write {
 		s.log.Info("github proxy read", "host", h.Name, "method", method, "route", need.Route, "status", status)

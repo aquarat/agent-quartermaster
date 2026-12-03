@@ -92,3 +92,21 @@ together (an old backup of both) is not detected, as BUCKETS.md §1 already says
    catalogue and snapshot reads and the sweeper (under `-race`).
    The offline drill also checks the Cloudflare record whenever a section is enabled (it skipped it
    whenever no file section was passed).
+
+## 3. After a further review
+
+8. **The confirmation never dead-ends.** When the confirmed configuration cannot be built at that
+   moment, the confirmation is committed anyway (the anchor moves, the hold clears, everything of
+   Cloudflare ends) and the page asks for a restart (Settings → Setup → Restart aqmasd), which
+   builds it; refusing would have left a hold that survives every restart.
+9. **The confirmation shows and serves the pin's own section**, read from the store when the text
+   is made (and shown by the item while held), not the configuration this process loaded at
+   start: after a Settings re-pin in the same process, or with a file that differs from the
+   rolled-back pin, those differ.
+10. **GitHub proxy audit (pre-existing, fixed here).** A write is counted and audited as soon as
+    GitHub has answered, before the answer is passed on (it was after the whole answer had
+    streamed, so a failure during the copy left an accepted write unaudited); nothing in the
+    audit needs the body. A write that cannot be audited is also announced to the owner. A
+    refusal's audit runs entirely on a detached context (the transaction was detached, the
+    statement was not).
+

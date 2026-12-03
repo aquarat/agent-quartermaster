@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/cfproxy"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -865,4 +867,112 @@ func TestCFWebRollbackPastFileChange(t *testing.T) {
 	if err := c.s.store.Q().CheckedCFToken(ctx, store.CFToken{Revision: before - 1}); err == nil {
 		t.Fatal("a stale Look up recorded its answer")
 	}
+}
+
+// rollbackToFile builds: re-pin 1 a web setup, re-pin 2 a [cloudflare] in the file (zones:
+// example.com only), re-pin 3 its removal, then a writer's rollback to re-pin 2. It returns
+// re-pin 2's fingerprint; the broker is stopped at the rollback (the caller sets the file
+// and restarts).
+func (c *cfWeb) rollbackToFile() string {
+	c.t.Helper()
+	c.setupWeb(cfWebTokenA)
+	c.cfg.Cloudflare = c.fileSection("example.com", cfWebZone)
+	c.restart(c.logs)
+	c.approveReview()
+	c.restart(c.logs)
+	second := c.view().PinnedSHA
+	c.cfg.Cloudflare = config.Cloudflare{}
+	c.restart(c.logs)
+	c.approveReview()
+	// The writer rolls the catalogue back with the pin (re-pin 3 archived the set).
+	_, err := c.s.store.DB().Exec(`DROP TRIGGER config_repins_no_delete; DELETE FROM config_repins WHERE seq>2; UPDATE personal_cutover SET config_sha256=?;
+		UPDATE services SET archived=0 WHERE slug='dns-cdn'; UPDATE credential_sets SET archived=0 WHERE kind='cloudflare-proxy'`, second)
+	requireNoError(c.t, err)
+	return second
+}
+
+func (c *cfWeb) fileSection(zone, id string) config.Cloudflare {
+	f := config.Cloudflare{Enabled: true, AccountID: cfWebAcct, APIBase: c.fake.URL + "/client/v4", AllowInsecureAPIBase: true,
+		ProxyTokenFile: filepath.Join(c.t.TempDir(), "unused-token"), Zones: []config.CFObject{{Name: zone, ID: id}}}
+	requireNoError(c.t, f.Validate())
+	return f
+}
+
+// The confirmation signs and serves the pin's own configuration, not the one this process
+// loaded, and it does not wait for a review: here the file names another zone than the
+// rolled-back pin, the review of that waits, and the confirmation shows (and signs) the pin's.
+func TestCFWebConfirmShowsThePin(t *testing.T) {
+	c := newCFWeb(t)
+	second := c.rollbackToFile()
+	c.cfg.Cloudflare = c.fileSection("example.org", cfWebZone2)
+	c.restart(c.logs)
+	v := c.view()
+	if v.Rollback == nil || !v.ReviewWaiting || v.PinnedSHA != second || v.Config == nil || len(v.Config.Zones) != 1 || v.Config.Zones[0].Name != "example.com" {
+		t.Fatalf("held with a review waiting, showing the pin: %+v %+v", v.Rollback, v.Config)
+	}
+	signed, out, st := c.change(api.CFChange{Action: "confirm", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	mustStatus(t, "confirm while the review waits", st, 200)
+	var cfg api.CFWebConfig
+	requireNoError(t, json.Unmarshal([]byte(signed["config"].(string)), &cfg))
+	if len(cfg.Zones) != 1 || cfg.Zones[0].Name != "example.com" || signed["pinned_sha256"] != second || out.Restart {
+		t.Fatalf("signed confirmation %v", signed)
+	}
+	v = c.view()
+	if v.Rollback != nil || !v.ReviewWaiting {
+		t.Fatalf("after the confirmation: %+v", v)
+	}
+	// The review still decides what is served: nothing until it is approved and applied.
+	if st := c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil); st != 409 {
+		t.Fatalf("catalogue while the review waits: %d", st)
+	}
+	if !c.approveReview() {
+		t.Fatal("the file's change should wait for a restart")
+	}
+	if v = c.view(); !v.RestartRequired {
+		t.Fatal("no restart prompt")
+	}
+	c.restart(c.logs)
+	v = c.view()
+	if v.Rollback != nil || v.RestartRequired || v.Mode != "file" || v.Config.Zones[0].Name != "example.org" {
+		t.Fatalf("after the restart: %+v", v)
+	}
+	mustStatus(t, "catalogue", c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil), 200)
+}
+
+// A confirmation whose configuration cannot be built now is committed anyway and asks for a
+// restart (a refusal would be a dead end: the hold survives every restart).
+func TestCFWebConfirmBuildFailure(t *testing.T) {
+	c := newCFWeb(t)
+	v := c.setupWeb(cfWebTokenA)
+	first := v.PinnedSHA
+	narrower := *v.Config
+	narrower.Scopes = map[string]api.CFWebScope{"cf.email": {Disabled: true}, "cf.dns.edit": {Disabled: true}}
+	_, _, st := c.change(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, Config: &narrower})
+	mustStatus(t, "configure", st, 200)
+	_, err := c.s.store.DB().Exec(`DROP TRIGGER config_repins_no_delete; DELETE FROM config_repins WHERE seq>1; UPDATE personal_cutover SET config_sha256=?`, first)
+	requireNoError(t, err)
+	c.restart(c.logs)
+	v = c.view()
+	if v.Rollback == nil {
+		t.Fatal("not held")
+	}
+	c.s.cf.opts.newCFProxy = func(cfproxyOpts cfproxy.Options) (cfProxy, error) { return nil, errors.New("injected build failure") }
+	_, out, st := c.change(api.CFChange{Action: "confirm", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	mustStatus(t, "confirm", st, 200)
+	if !out.Restart {
+		t.Fatal("no restart asked for")
+	}
+	v = c.view()
+	if v.Rollback != nil || !v.RestartRequired {
+		t.Fatalf("after the confirmation %+v", v)
+	}
+	if st := c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil); st != 409 {
+		t.Fatalf("catalogue before the restart: %d", st)
+	}
+	c.restart(c.logs)
+	v = c.view()
+	if v.Rollback != nil || v.RestartRequired || v.Mode != "web" {
+		t.Fatalf("after the restart %+v", v)
+	}
+	mustStatus(t, "catalogue after the restart", c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil), 200)
 }

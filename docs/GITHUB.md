@@ -352,8 +352,9 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 6. returns GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used` and
    any warning;
 7. audits writes (`github_write`: grant, method, host, route template, repositories, status, and
-   for a push its ref updates) and pushes a notice for pushes, merges and approvals; reads are
-   logged, not audited. Never logged: the token, bodies.
+   for a push its ref updates) as soon as GitHub has answered, before the answer is passed on (a
+   write that cannot be audited is announced to the owner), and pushes a notice for pushes, merges
+   and approvals; reads are logged, not audited. Never logged: the token, bodies.
 
 Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documentation_url":""}`) so
 `gh` and `git` print them.

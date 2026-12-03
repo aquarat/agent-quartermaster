@@ -609,12 +609,21 @@ func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error
 	s.pin.mu.RLock()
 	v.ReviewWaiting, v.RestartRequired = rv != nil, s.pin.restartCF || s.pin.restartTTL
 	s.pin.mu.RUnlock()
-	if rb := s.cfRollback(); rb != nil {
-		v.Rollback = &api.CFRollback{AnchorRepins: rb.AnchorSeq, AnchorSHA: rb.AnchorSHA, Repins: rb.Seq, PinnedSHA: rb.SHA, Reason: rb.Reason}
-	}
 	if c := rt.conf; c.Enabled {
 		v.Config = cfWebFrom(c)
 		v.Warnings = append(v.Warnings, c.Warnings()...)
+	}
+	if rb := s.cfRollback(); rb != nil {
+		// While held, the page shows what a confirmation would serve: the pin's own section.
+		p, err := organisations.LoadPinned(ctx, s.store.DB(), s.verifyRepin)
+		if err != nil {
+			return nil, err
+		}
+		v.Rollback = &api.CFRollback{AnchorRepins: rb.AnchorSeq, AnchorSHA: rb.AnchorSHA, Repins: p.Repins, PinnedSHA: p.SHA, Reason: rb.Reason}
+		v.Config = nil
+		if c, err := pinnedCloudflare(p); err == nil && c != nil {
+			v.Config = cfWebFrom(c)
+		}
 	}
 	if cat, err := cfscope.NewCatalogue(&config.Cloudflare{}); err == nil {
 		v.Scopes = cat.API().Scopes
@@ -953,19 +962,21 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 		if in.Config != nil || in.AttemptID != "" || in.PinnedSHA == "" {
 			return nil, errBad("a confirmation names the pin and nothing else")
 		}
-		// What is confirmed is the pin now (a Settings re-pin may have moved it since start);
-		// the anchor is the evidence of what was applied before.
+		// What is confirmed is the pin now, read from the store (a Settings re-pin may have
+		// moved it since start): the signed configuration is the pinned one, what will be
+		// served, not the one this process loaded. The anchor is the evidence of what was
+		// applied before.
+		p, err := organisations.LoadPinned(ctx, s.store.DB(), s.verifyRepin)
+		if err != nil {
+			return nil, err
+		}
 		at := *rb
-		s.pin.mu.RLock()
-		at.Seq, at.SHA = s.pin.repins, s.pin.sha
-		s.pin.mu.RUnlock()
-		pl.rollback, pl.ends = &at, cfEndsAll
-		if cur.Enabled {
-			c, err := cloneCF(cur)
-			if err != nil {
-				return nil, err
-			}
-			pl.newConf = c
+		at.Seq, at.SHA = p.Repins, p.SHA
+		pl.rollback, pl.ends, pl.old = &at, cfEndsAll, nil
+		if c, err := pinnedCloudflare(p); err != nil {
+			return nil, err
+		} else if c != nil {
+			pl.newConf, pl.old = c, cfWebFrom(c)
 		}
 		return pl, nil
 	case "lookup":
@@ -1429,6 +1440,19 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 	return out, nil
 }
 
+// pinnedCloudflare is the pin's own [cloudflare] section (a copy; nil when it has none or it
+// is disabled).
+func pinnedCloudflare(p *organisations.Pinned) (*config.Cloudflare, error) {
+	if p == nil || p.Config == nil || p.Config.Cloudflare == nil || !p.Config.Cloudflare.Enabled {
+		return nil, nil
+	}
+	c, err := cloneCF(p.Config.Cloudflare)
+	if err != nil {
+		return nil, err
+	}
+	return c, c.Validate()
+}
+
 // cfEndAll ends every Cloudflare grant, rule and request (a confirmation after a rollback:
 // the database may have brought back what had ended).
 func cfEndAll(ctx context.Context, q *store.Q, now time.Time, note string) error {
@@ -1477,11 +1501,14 @@ func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk 
 	rv, _ := s.currentReview()
 	reviewHolds := rv != nil && rv.Held.Cloudflare
 	var next *cfRuntime
+	restart := false
 	if !reviewHolds {
 		var err error
 		if next, err = s.cfRuntimeFor(pl.newConf); err != nil {
-			s.log.Error("cloudflare: the confirmed configuration could not be built", "error", err)
-			return nil, errConflict("the Cloudflare configuration could not be built; it is served after a restart (Settings → Setup)")
+			// The confirmation is committed anyway (a refusal would be a dead end: the hold
+			// would survive every restart); the start after it builds Cloudflare.
+			s.log.Error("cloudflare: the confirmed configuration could not be built now; it is served after a restart", "error", err)
+			next, restart = nil, true
 		}
 	}
 	rb := pl.rollback
@@ -1500,12 +1527,17 @@ func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk 
 	if next != nil {
 		s.cf.rt.Store(next)
 	}
+	if restart {
+		s.pin.mu.Lock()
+		s.pin.restartCF = true
+		s.pin.mu.Unlock()
+	}
 	s.cf.swapMu.Unlock()
 	s.cfEndWindows(ctx, pl.setID, "Cloudflare configuration confirmed after a rollback")
 	s.reconcileHolds(ctx)
 	s.bcast.notify()
 	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: the Cloudflare configuration found after a rollback (%s) was confirmed on the approval page %s; every Cloudflare grant ended. If this was not you, remove Cloudflare in the Vault and sign out everywhere.", ref(rb.SHA), s.whereFrom(r)), "/#/vault", "")
-	return &api.CFApplied{OK: true, Action: "confirm", PinnedSHA: rb.SHA}, nil
+	return &api.CFApplied{OK: true, Action: "confirm", PinnedSHA: rb.SHA, Restart: restart}, nil
 }
 
 // cfRuntimeFor builds the runtime that serves conf (nil: Cloudflare off).
