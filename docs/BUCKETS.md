@@ -117,8 +117,11 @@ configured Cloudflare `api_base` (issuer) and `account_id`: change either on a s
 the record no longer opens (proxied calls fail closed, the drill reports it). A rekey opens
 and re-seals with the values configured when it runs, so a rekey before the change keeps the
 old binding and one after it cannot open the record: neither carries it across. There is no
-in-place re-binding in format 2: treat `api_base` and `account_id` as fixed for the life of a
-sealed store; another account means a new parent token, which needs a new seal import. An env revision is a list of
+in-place re-binding of a stored token in format 2. On the approval page (CLOUDFLARE.md §8.1,
+decision `261203-141315-01`) a new token is sealed to the bucket's public key, bound to the
+account the owner chose, so another account means pasting a new token there (no seal import);
+the broker never re-binds a stored token without it. With the file's `[cloudflare]`, treat
+`api_base` and `account_id` as fixed for the life of the sealed store. An env revision is a list of
 entry references; an unchanged entry keeps its ciphertext, so merges and unsets need no open
 bucket. A value's length is the record length minus 81, which is how size limits are checked
 without decrypting.
@@ -401,6 +404,7 @@ config; then scope wraps (create, test), drill and activation as above.
 |---|---|
 | Approval-notice ntfy topic URL (`notice_channel`) | Notices tell the owner a request is waiting, which is exactly when everything is closed. Theft lets someone read or send notices |
 | Web Push VAPID key (`meta` row `webpush_vapid_p256`) and browser subscriptions (`push_subscriptions`) | The same: Web Push notices go out while everything is closed. Theft lets someone send notifications to the owner's browsers, whose service worker only shows text and opens fixed same-origin addresses (NOTIFICATIONS.md) |
+| The Cloudflare proxy parent's facts (`cf_token`: token id, digest, kind, account, status, dates, the day of the last expiry notice) | Not secret; the Vault shows them with the bucket closed. The token itself is only in the `cf-proxy` record |
 | The address phones subscribe at (`ntfy_subscribe`, 0.16.0) | Not a secret (a server address, not the topic); the page shows it with every bucket closed. A change still takes an owner passkey tap and is announced (NOTIFICATIONS.md, "Phones subscribe at") |
 | Agent TLS leaf `server.key` (0600) | Agents connect while everything is closed (format-1 exception) |
 | Lock-alert credential, updater read tokens, tunnel connector, OS keys | Unchanged, separate operational trust |
@@ -441,6 +445,7 @@ config; then scope wraps (create, test), drill and activation as above.
     notice_channel(singleton, topic_url)                                      -- set at sealing, or later with `aqmasd notice-topic`
     push_subscriptions(id PK, endpoint UNIQUE, p256dh BLOB65, auth BLOB16, label, created, last_success, last_failure, last_error)   -- Web Push; no ciphertext
     ntfy_subscribe(singleton, revision, address)                              -- 0.16.0: the address phones subscribe at; created by its first change; no ciphertext
+    cf_token(singleton, set_id, revision, kind, token_id, digest, account_id, status, not_before, expires_on, checked_at, notice_day)   -- the Cloudflare proxy parent's facts (CLOUDFLARE.md §8.1); created by the first web action; no ciphertext
 
 `browser_keys`, `browser_wraps`, `scope_openers` and `passkey_prf` came after schema 9 shipped. They are
 created empty at every boot (`CREATE … IF NOT EXISTS`, as the guard trigger is), so an

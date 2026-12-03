@@ -22,7 +22,10 @@ hand-outs, bastion inspect and root requests, maintenance tasks and hosts asking
 Staged edits you make yourself from the Vault are not. ntfy also carries GitHub reminders that
 are not requests: a GitHub token that expires within ten days or expired up to three days ago,
 from 09:00 broker time, at most once a
-day per token (GITHUB.md §1.3).
+day per token (GITHUB.md §1.3), and the same reminder for the Cloudflare proxy parent when
+Cloudflare reports an expiry for it (CLOUDFLARE.md §8.1). Changes made to Cloudflare on the
+approval page (setup, configuration, Replace, removal) are announced on ntfy and to every
+browser, with the client address.
 
 The kinds a push names (`kind` in the payload, `web/src/pushPayload.ts`): `ssh` ("SSH access"),
 `ssh-unbound` ("SSH access NOT bound to its address": a target with `source_address = false`;

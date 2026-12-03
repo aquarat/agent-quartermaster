@@ -120,6 +120,9 @@ default effort, and prices optional or automatic.
   one passkey tap over old and new, applied without a restart; the file's `[cloudflare]` wins
   and is shown read-only; Cloudflare stays in the personal organisation; every change ends
   all Cloudflare grants, rules, requests and windows; expiry warnings as for GitHub.
+- `261203-144727-01-cloudflare-web-build-notes.md`: nested signed values as canonical-JSON strings;
+  the page changes the account by Remove and Set up; Look up always a tap; the atomic runtime
+  swap; windows end with a re-pin; test bases; coverage.
 
 ## Env names (Forgejo #2, #3)
 

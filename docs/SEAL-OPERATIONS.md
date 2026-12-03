@@ -62,7 +62,8 @@ only by a signed activation.
    a bucket show as paused with **Reopen**. Take an encrypted post-activation online backup.
 
 The manifest's `public_config_digest` is the configuration pin at activation. Later SSH target,
-`[ttl]` or `[cloudflare]` edits are reviewed in **Settings → Configuration**
+`[ttl]` or `[cloudflare]` edits are reviewed in **Settings → Configuration** (a Cloudflare
+configuration made on the approval page is re-pinned by its own tap, CLOUDFLARE.md §8.1)
 ([SETUP.md](SETUP.md#changing-the-configuration)); each approved re-pin is appended to the
 store's history, signed by the SSH CA (the re-pin tap opens it for an instant), and `serve`
 accepts the manifest when its digest is any pin of that history and every history row verifies
@@ -72,7 +73,9 @@ start a store that was re-pinned (fail-closed): upgrade, do not roll back past i
 
 Unlinking files does **not** erase SSD blocks, WAL, snapshots, copied configs or backups.
 Restrict, expire or cryptographically erase pre-import backups: they hold plaintext keys.
-Rotate the ntfy capability and the Cloudflare parents upstream. For CA replacement distribute
+Rotate the ntfy capability and the Cloudflare parents upstream (the proxy parent is
+replaced in the Vault: the Cloudflare item → Replace the token…, CLOUDFLARE.md §8.1; no new
+seal import). For CA replacement distribute
 both public SSH keys, move issuance, test and retire old trust on every target. Replacing
 the internal CA requires independent pin distribution and new leaf and client identities.
 

@@ -1,7 +1,8 @@
 # aqmas milestone 2: Cloudflare access through aqmasd
 
 Status: built and tested (milestone 2). Wire types: `internal/api/cloudflare.go`; agent and web
-API: `docs/API.md` section 5; catalogue: `internal/server/cfscope/`; operator setup: section 8.
+API: `docs/API.md` section 5; catalogue: `internal/server/cfscope/`; operator setup: section 8
+(on a sealed broker, from the approval page: §8.1, decision `261203-141315-01`).
 
 Goal: an account-wide Cloudflare API token should not sit on hosts where agents can read it; it
 lives only on the bastion inside aqmasd. Agents get **time-boxed area grants** (Cloudflare work
@@ -536,6 +537,10 @@ content back through the proxy with the matching write scope (it is snapshotted 
 
 ## 6. Configuration (`[cloudflare]` in `/etc/aqmas/config.toml`)
 
+On a sealed broker the same section can instead be made on the approval page (§8.1): it lives
+in the configuration pin, not in the file, and an enabled `[cloudflare]` in the file always
+wins.
+
 ```toml
 [cloudflare]
 enabled = true
@@ -599,6 +604,9 @@ list. Unmodified wrangler, curl and scripts work through it.
 
 ## 8. Operator setup (generic)
 
+On a **sealed** broker, do it on the approval page instead (§8.1): no file, no shell. The
+steps below are for an unsealed broker, and for a broker whose file keeps `[cloudflare]`.
+
 1. **Config values only the operator knows** (all empty by default; the guards that need them
    are off until set, and aqmasd logs a warning at start): `protected_access_hostnames` (the
    identity provider's hostname, at least), `protected_dns_names`, `traefik_origin` /
@@ -629,3 +637,81 @@ list. Unmodified wrangler, curl and scripts work through it.
    and disappears after expiry).
 5. **Cut over**: delete the old account-wide token, revoke tool OAuth grants (wrangler, editor
    plugins) that bypass aqmas, and remove token copies from agent hosts.
+
+### 8.1 From the approval page (sealed brokers)
+
+Decision `261203-141315-01`; wire contract: API.md §5.8. **Vault → Add item → Cloudflare**
+(also `#/vault/new-cloudflare`, search "Set up Cloudflare", Help). Cloudflare belongs to the
+**personal organisation** (the item is `personal/dns-cdn/proxy`, its token the record of that
+set's `cf-proxy` bucket): hosts admitted to it may ask for Cloudflare scopes. One account per
+broker. Only a sealed broker offers it: the token is kept in a sealed bucket, and an unsealed
+broker keeps its parent tokens as root-owned files (§6), never in its database.
+
+1. **The token.** The page links to Cloudflare's prefilled token form (Cloudflare's documented
+   "API token template URLs", for a user token or an account-owned one) with the permissions of
+   §8 that Cloudflare names by a short key ticked, and lists every permission, why aqmas needs
+   it and which scopes fail without it, and what to leave out. A user-token link drops keys
+   Cloudflare does not know without a word, so tick the rest from the list. Add a client IP
+   filter for the bastion's egress address (aqmas cannot see a token's filter, nor its own
+   public address); no TTL, or a year.
+2. **Paste and check** (no tap). The page encrypts the token to a one-time broker key and clears
+   the field; the broker asks Cloudflare (`/user/tokens/verify`, or the account-token
+   equivalent) and shows its id, kind, status and expiry and the accounts it reaches. A token
+   that is not active, expired or reaches no account is refused. A token that can read API
+   tokens or memberships is shown red and going on needs a tick.
+3. **The account and discovery.** Choose the account; the broker lists, with the pasted token,
+   its zones, tunnels, D1 databases, Workers, Pages projects, R2 buckets and KV namespaces
+   (names and IDs only) and tries one read per permission the scopes need, so the page says
+   which scopes would fail. Pick zones, tunnels and D1 databases from the lists; each gets the
+   name agents use (suggested in lower case, editable).
+4. **Guard rails, bindings, limits**: protected hostnames (the approval page's own hostname is
+   proposed), the reverse-proxy origins, email forwarding addresses, Worker and Pages data
+   bindings (one line each: `worker NAME: d1:app-db r2:assets`), and scope limits that only
+   narrow (turn a scope off, no auto-approval, no "approve similar", a shorter longest grant,
+   extra deny entries). The broker checks it all with the file's own rules; the web can set
+   nothing the file could not. `api_base`, snapshot settings, rate and body limits keep their
+   defaults; token mode (minter) is not available (it is off under organisations).
+5. **One tap.** The card shows the text the passkey signs: the token's facts, the account, the
+   configuration (old and new) and what the change ends. The tap opens the SSH CA for an
+   instant (it signs the configuration's history row); the token is sealed to the new bucket's
+   public key, so no bucket is opened. Approve within five minutes of the check.
+
+Afterwards the item shows the token (id, digest, status, expiry, when it was last checked),
+the configuration and these actions, each one tap over a text the page checks first:
+
+- **Look up in Cloudflare**: opens the token's bucket for an instant, checks the stored token
+  and lists the account for the editor (once every ten seconds at most). A token sealed at
+  seal-import gets its facts this way.
+- **Configure…**: the editor above. **Every change ends every Cloudflare grant, every "approve
+  similar" rule for Cloudflare, every pending Cloudflare request and every open approval window
+  that includes Cloudflare** (as a reviewed file change does); the card says so and how many
+  there are. Auto-approval stays: cf.read comes back without a tap while the bucket is open.
+- **Replace the token…**: a new token of the same account (make it with "Create Token", not
+  "Roll", which changes the old token at once); grants continue. Changing the account means
+  removing Cloudflare and setting it up again with a token of the other account.
+- **Remove Cloudflare…**: Cloudflare is off, the bucket and its record are deleted; snapshots
+  stay in the snapshot directory (delete them by hand if wanted).
+
+Changes take effect at once: the broker rebuilds the catalogue and proxy and swaps them in. What
+the proxy keeps in memory starts fresh, as after a restart (rate-limit windows, and the tunnel
+configuration versions agents read: GET a tunnel's configuration again before a PUT). If the
+new runtime could not be built, the page says so and offers Settings → Setup → Restart aqmasd.
+A change waits while Settings → Configuration has a file change to review.
+
+**Where it is kept.** The configuration is a `[cloudflare]` section with `Source = "web"` in
+the configuration pin (`config_repins`, each row signed by the SSH CA): a database writer
+cannot change it without the CA, and the broker refuses to start on a tampered history. The
+token's facts are in `cf_token` (not secret). A binary older than this feature holds Cloudflare
+(and everything the pin covers) for review: remove Cloudflare, or move it to the file, before
+downgrading.
+
+**File and web.** When the file has `[cloudflare] enabled = true` the page shows that
+configuration read-only ("set in its configuration file") and offers Replace and Look up only:
+Replace is how a sealed file-configured broker rotates its proxy parent. To move from the web to
+the file, add `[cloudflare]` to the file, restart and approve the change in Settings →
+Configuration. To move from the file to the web, remove `[cloudflare]`, restart, approve the
+removal (it ends every Cloudflare grant), then set Cloudflare up on the page.
+
+**Notices.** Every change is announced on ntfy and to every browser with the client address.
+When Cloudflare reports an expiry for the token, the broker reminds from ten days before it
+(from 09:00 broker time, once a day), like GitHub's (GITHUB.md §1.3).

@@ -451,7 +451,10 @@ aqmas cf env --request cf.workers.deploy script=api --why "deploy the api worker
 ```
 
 The Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard
-rails. `aqmas cf help` has the rest.
+rails. `aqmas cf help` has the rest. "Cloudflare access is not enabled" means the owner has not
+set it up: tell them (they do it on the approval page, Vault → Add item → Cloudflare); Cloudflare
+belongs to the personal organisation, so the host must be admitted to it. A change the owner
+makes to the Cloudflare configuration ends every Cloudflare grant: ask again.
 
 ### GitHub
 

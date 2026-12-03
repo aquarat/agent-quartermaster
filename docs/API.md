@@ -873,6 +873,77 @@ On the agent API listener (`:8443`, mTLS client certificate required).
 - Audit entries for Cloudflare: `cf_auto_approve`, `cf_write`, `cf_refused`, `cf_token_mint`,
   `cf_token_delete`, `cf_token_orphan` (object `grant:<id>` or `request:<id>`).
 
+### 5.8 Cloudflare from the web
+
+Decision `261203-141315-01`; how-to: [CLOUDFLARE.md](CLOUDFLARE.md) §8.1. Sealed brokers only
+(every route but the view answers 404 unsealed); the global owner's session; the item is
+`personal/dns-cdn/proxy`, its set ID derived from the owner handle (`set_id` in the view). Wire
+types: `internal/api/cloudflare_web.go`.
+
+- `GET /api/ui/cloudflare` → `CFWebView {available, reason?, mode: off|file|web, organisation,
+  path, set_id, pinned_sha256, review_waiting, restart_required, config: CFWebConfig|null,
+  token: CFStoredToken|null, bucket_open, warnings[], scopes: CFScopeInfo[] (built-in, no
+  overrides), token_revision}`. `token` is present whenever the `cf-proxy` bucket holds a
+  record; `known: false` for one sealed at seal-import that no Look up has checked yet.
+- `CFWebConfig {account_id, zones[], tunnels[], d1_databases[] ({name,id}), worker_bindings[]
+  ({script, pages_project, allow[]}), protected_access_hostnames[], protected_dns_names[],
+  traefik_origin, traefik_plain_origins[], email_forward_allow[], scopes: {name:
+  {disabled, max_ttl_seconds, default_ttl_seconds, no_auto_approve, no_standing, extra_deny[]}}}`
+  in one canonical form: lists sorted (objects by name, bindings by script then project),
+  hostnames and addresses lower case without a trailing dot and without duplicates, scope
+  entries with nothing set dropped, every list present. The broker's `normalCFWeb` is the
+  rule; `web/src/cfweb.ts normalConfig` mirrors it.
+- `POST /api/ui/cloudflare/token/check {attempt_id, enc, ciphertext}`: the pasted token
+  `{"token": "..."}` sealed to a Vault attempt (`POST /api/ui/seal/vault/attempt`, purpose
+  `cf-proxy`, target the set ID). The broker asks Cloudflare (`GET /user/tokens/verify`, else
+  `GET /accounts` and `/accounts/{id}/tokens/verify`) and answers `CFTokenCheck {kind:
+  user|account, token_id, digest, status, not_before, expires_on, accounts[], dangerous[],
+  warnings[]}`; 400 for a token Cloudflare does not accept, one not `active`, expired, not yet
+  valid or reaching no account. `dangerous` lists `api-tokens` and `memberships` when
+  `GET /user/tokens` or `GET /memberships` answer 200. The check stays with the attempt for
+  five minutes.
+- `POST /api/ui/cloudflare/discover {attempt_id, account_id}` → `CFDiscovery {account_id,
+  zones[], tunnels[], d1_databases[], scripts[], pages_projects[], r2_buckets[],
+  kv_namespaces[], probes[] ({key, title, ok, status, scopes[]}), notes[]}` with the pasted
+  token (no tap). Names and IDs only; entries with IDs the configuration would refuse are
+  left out and counted in `notes`.
+- `POST /api/ui/cloudflare/preview` and `.../challenge`, body `CFChange {action, pinned_sha256,
+  token_revision, attempt_id?, account_id?, config?, acknowledged?}`. The preview answers
+  `CFPreview {action, repin, pinned_sha256, config_sha256?, old, new, review?, ends?, counts
+  {grants, standing, requests, windows}, warnings[]}` (no tap, nothing changes); the challenge
+  must carry `config` exactly as the preview returned it (400 otherwise) and answers a
+  `ChallengeResponse` whose `open` names the SSH CA (re-pin actions, instant) or the
+  `cf-proxy` bucket (`lookup`, instant). `POST /api/ui/cloudflare/finish {challenge_id,
+  assertion, open?}` → `CFApplied {ok, action, pinned_sha256, restart_required, lookup?,
+  token?}`.
+- Actions: `setup` (mode off; a checked attempt; `config.account_id` = `account_id`;
+  `acknowledged` = the check's `dangerous`), `configure` (mode web; another configuration of
+  the same account), `token-replace` (mode web or file; a checked attempt reaching the
+  configured account; with another account and a `config` on a web broker it re-pins too),
+  `remove` (mode web), `lookup` (mode web or file; `account_id` the configured one; at most one
+  per ten seconds, 429). Refused with 409 while Settings → Configuration has a review waiting,
+  while a change waits for a restart, when the configuration file changed since the start, or
+  when `pinned_sha256` or `token_revision` is not the broker's.
+- The text: a v3 review of object `cloudflare` (`v, object, action, id, installation, epoch,
+  issued_at, nonce`) plus, as present for the action: `attempt_id`, `recipient`, `token` (the
+  `CFTokenFacts` as a canonical-JSON string), `account` (`{"id","name"}` as a string),
+  `acknowledged`, `old_token` (`{"digest","token_id"}` as a string), `account_id` (lookup),
+  `token_revision` (the revision the change makes; lookup: the current one; not for
+  configure and remove), `ends` (not for lookup), and for a re-pin `pinned_sha256`,
+  `config_sha256`, `review` (the configuration review JSON the re-pin applies), `old` and
+  `new` (the configuration as canonical-JSON strings, `""` for none). `id` is the new
+  fingerprint for a re-pin, else the set ID. `ends` is one of:
+  `nothing: Cloudflare was not set up` (setup),
+  `nothing: grants continue, and the broker's calls use the new token` (same-account Replace),
+  `every Cloudflare grant, every "approve similar" rule for Cloudflare, every pending Cloudflare
+  request and every open approval window that includes Cloudflare end` (every other change).
+  The finish rebuilds the text from the state at that moment and applies only when it is
+  byte-identical.
+- Audit: `cf_setup`, `cf_configure`, `cf_token_replace`, `cf_remove` (account, token id and
+  digests, old and new fingerprint, changed keys, what ends, passkey, nonce), `cf_lookup`;
+  each re-pin also appends its `config_repins` row. Every change is announced on ntfy and to
+  every browser.
+
 # Buckets
 
 Seal format 2, schema 9 ([BUCKETS.md](BUCKETS.md); procedures in

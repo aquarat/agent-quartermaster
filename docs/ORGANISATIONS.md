@@ -223,6 +223,15 @@ of that history. Settings shows the pin, how many re-pins there were and the las
 configuration file changed again since the start, or a pin that moved meanwhile (another tab), is
 a 409 conflict: restart and review again.
 
+**A Cloudflare configuration made on the approval page** (CLOUDFLARE.md §8.1, decision
+`261203-141315-01`) is a `[cloudflare]` section with `Source = "web"` that lives in the pin
+itself: when the file has no enabled `[cloudflare]`, the broker serves the pinned web section,
+so the file and the pin still agree. Each web change (setup, configure, Replace with another
+account, removal) is a re-pin by its own tap over the same `Diff` the Settings card shows,
+with the same effects (the set's requests, grants and rules end) and, in addition, the end of
+open approval windows that include Cloudflare. It is refused while a file change waits here.
+An enabled `[cloudflare]` in the file wins: its review shows the web section being replaced.
+
 **Discarding** a change is restoring the reviewed file and restarting aqmasd: the broker never
 edits its own configuration. The owner's procedure is in [SETUP.md](SETUP.md#changing-the-configuration).
 
