@@ -111,6 +111,15 @@ default effort, and prices optional or automatic.
   changed or cleared only with a passkey tap over a v3 text with old, new and revision,
   audited and announced.
 
+## Cloudflare from the web UI
+
+- `261203-141315-01-cloudflare-from-the-web-ui.md` (proposed): on a sealed broker the proxy
+  parent is added, replaced and removed in the Vault, and the configuration (account, zones,
+  tunnels, D1, bindings, guard rails, narrowing scope limits) is edited on the page with
+  discovery from Cloudflare; each change is a re-pin of the configuration (`Source = "web"`),
+  one passkey tap over old and new, applied without a restart; the file's `[cloudflare]` wins
+  and is shown read-only; Cloudflare stays in the personal organisation.
+
 ## Env names (Forgejo #2, #3)
 
 The owner's model (2026-12-01): every name is allowed except a blocklist, and the owner reviews,
