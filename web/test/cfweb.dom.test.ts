@@ -218,6 +218,10 @@ describe("Cloudflare from the web in a DOM", () => {
     await until(() => !!page.el.querySelector(".cf-item .cf-rollback"));
     const item = page.el.querySelector<HTMLElement>(".cf-item")!;
     expect(item.querySelector(".cf-rollback")!.textContent).toContain("the broker had applied 3");
+    // The confirmation is the only change offered while held.
+    expect(hasButton(item, "Configure…")).toBe(false);
+    expect(hasButton(item, "Replace the token…")).toBe(false);
+    expect(hasButton(item, "Remove Cloudflare…")).toBe(false);
     buttonOf(item, "Confirm this configuration…").click();
     await until(() => hasButton(item, "Confirm with passkey"));
     expect(item.querySelector(".cf-ends")!.textContent).toContain(ENDS_ALL);

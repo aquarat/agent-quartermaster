@@ -124,9 +124,22 @@ func (s *Server) anchorPin(p *organisations.Pinned) *pinRollback {
 	return nil
 }
 
-// repinned moves the anchor after a re-pin the owner approved (also clearing a rollback
-// hold: the owner's tap is the confirmation).
+// repinned moves the anchor after a re-pin the owner approved. While a rollback holds
+// Cloudflare the anchor stays where it is: only the Cloudflare confirmation (which ends
+// everything of Cloudflare) moves it and clears the hold, so a restart in between still finds
+// the pin behind the anchor (or off its chain) and keeps holding.
 func (s *Server) repinned(seq int, sha string) {
+	if s.cfRollback() != nil {
+		return
+	}
+	if err := s.writePinAnchor(seq, sha); err != nil {
+		s.log.Error("could not write the configuration pin's anchor", "error", err)
+	}
+}
+
+// confirmed moves the anchor to the current pin and clears the rollback hold (the owner's
+// Cloudflare confirmation).
+func (s *Server) confirmed(seq int, sha string) {
 	if err := s.writePinAnchor(seq, sha); err != nil {
 		s.log.Error("could not write the configuration pin's anchor", "error", err)
 	}

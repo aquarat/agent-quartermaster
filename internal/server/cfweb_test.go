@@ -20,6 +20,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/testutil/fakecf"
 )
 
@@ -648,6 +649,10 @@ func TestCFWebPinRollback(t *testing.T) {
 		t.Fatal("the rollback is not audited")
 	}
 	c.nt.waitFor(t, "older than the one it applied last")
+	// While held, only the confirmation (and a Look up) are offered.
+	if _, st := c.preview(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, Config: &wider}); st != 409 {
+		t.Fatalf("configure while held: %d", st)
+	}
 	// A restart keeps holding (the anchor is not overwritten by the older pin).
 	c.restart(c.logs)
 	if v = c.view(); v.Rollback == nil {
@@ -781,5 +786,83 @@ func TestCFWebConcurrentRemove(t *testing.T) {
 	}
 	if strings.Contains(c.logs.String(), "panic") {
 		t.Fatal("a handler panicked")
+	}
+}
+
+// The rollback crosses a re-pin that changed the file: at start Cloudflare is held and the
+// file's change waits for review. Approving the review does not clear the hold or move the
+// anchor (a restart still holds), the confirmation does not wait for the review, and only the
+// confirmation clears the hold, ending every Cloudflare grant.
+func TestCFWebRollbackPastFileChange(t *testing.T) {
+	c := newCFWeb(t)
+	ctx := t.Context()
+	v := c.setupWeb(cfWebTokenA) // re-pin 1
+	first := v.PinnedSHA
+	// Re-pin 2: a target's address changes in the file, reviewed in Settings.
+	c.cfg.Targets[0].Address = "192.0.2.62"
+	c.restart(c.logs)
+	c.approveReview()
+	// Re-pin 3: a narrower Cloudflare configuration.
+	v = c.view()
+	narrower := *v.Config
+	narrower.Scopes = map[string]api.CFWebScope{"cf.email": {Disabled: true}, "cf.dns.edit": {Disabled: true}}
+	_, _, st := c.change(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, Config: &narrower})
+	mustStatus(t, "configure", st, 200)
+	g := c.grantRead()
+	// The writer goes back to re-pin 1: the file's address no longer matches the pin.
+	_, err := c.s.store.DB().Exec(`DROP TRIGGER config_repins_no_delete; DELETE FROM config_repins WHERE seq>1; UPDATE personal_cutover SET config_sha256=?`, first)
+	requireNoError(t, err)
+	c.restart(c.logs)
+	v = c.view()
+	if v.Rollback == nil || !v.ReviewWaiting || v.Rollback.AnchorRepins != 3 {
+		t.Fatalf("held and a review waiting: %+v", v)
+	}
+	// While held, only the confirmation (and a Look up) are offered.
+	if _, st := c.preview(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, Config: &narrower}); st != 409 {
+		t.Fatalf("configure while held: %d", st)
+	}
+	// Approving the file's change keeps the hold, and the anchor stays ahead.
+	c.approveReview()
+	v = c.view()
+	if v.Rollback == nil || v.ReviewWaiting {
+		t.Fatalf("after the review: %+v", v)
+	}
+	if st := c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil); st != 409 {
+		t.Fatalf("catalogue after the review, still held: %d", st)
+	}
+	if a, _ := c.s.readPinAnchor(); a == nil || a.Seq != 3 {
+		t.Fatalf("the review moved the anchor: %+v", a)
+	}
+	c.restart(c.logs)
+	v = c.view()
+	if v.Rollback == nil || v.Rollback.Repins != 2 {
+		t.Fatalf("a restart after the review: %+v", v.Rollback)
+	}
+	// The way out: confirm the configuration as it is now (re-pin 2's), one tap.
+	signed, _, st := c.change(api.CFChange{Action: "confirm", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	mustStatus(t, "confirm", st, 200)
+	if signed["repins"] != float64(2) || signed["pinned_sha256"] != v.PinnedSHA || signed["anchor_repins"] != float64(3) {
+		t.Fatalf("signed confirmation %v", signed)
+	}
+	if v = c.view(); v.Rollback != nil || v.RestartRequired {
+		t.Fatalf("after the confirmation %+v", v)
+	}
+	mustStatus(t, "catalogue after the confirmation", c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil), 200)
+	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st == 200 {
+		t.Fatal("a grant from before the rollback outlived the confirmation")
+	}
+	c.restart(c.logs)
+	if v = c.view(); v.Rollback != nil {
+		t.Fatal("held again after the confirmation")
+	}
+	// The token revision only grows: a removal keeps it.
+	before := v.TokenRevision
+	_, _, st = c.change(api.CFChange{Action: "remove", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	mustStatus(t, "remove", st, 200)
+	if v = c.view(); v.TokenRevision != before {
+		t.Fatalf("token revision after a removal: %d, was %d", v.TokenRevision, before)
+	}
+	if err := c.s.store.Q().CheckedCFToken(ctx, store.CFToken{Revision: before - 1}); err == nil {
+		t.Fatal("a stale Look up recorded its answer")
 	}
 }

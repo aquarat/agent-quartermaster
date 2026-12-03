@@ -925,7 +925,9 @@ types: `internal/api/cloudflare_web.go`.
   per ten seconds, 429; it holds no lock across its upstream calls), `confirm` (only while
   `rollback` is set: the configuration pin was found behind its anchor at start, decision
   `261203-151653-01`; `pinned_sha256` the pin; it ends every Cloudflare grant, rule, request and
-  window and serves the configuration again). A check, discovery or Look up has an overall
+  window and serves the configuration again; it is accepted while a configuration review waits or
+  a restart is due, and is the only change accepted while `rollback` is set besides `lookup`).
+  The token revision only grows: a removal keeps it. A check, discovery or Look up has an overall
   90-second deadline. A successful setup or Replace spends its attempt (discovery with it then
   answers 409). Refused with 409 while Settings → Configuration has a review waiting,
   while a change waits for a restart, when the configuration file changed since the start, or

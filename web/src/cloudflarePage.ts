@@ -455,7 +455,9 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
   replaceBtn.disabled = !t;
   const remove = btn("Remove Cloudflare…", "deny small", () => changeCeremony(host, seal, v, slot, "Remove with passkey", "remove", () => ({ action: "remove", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision }), undefined, () => (host.changed(), reload())));
   const file = v.mode === "file";
-  configure.hidden = remove.hidden = v.mode !== "web";
+  configure.hidden = remove.hidden = v.mode !== "web" || !!v.rollback;
+  // While a rollback holds Cloudflare the only change is the confirmation (then Configure).
+  replaceBtn.hidden = !!v.rollback;
   replace(
     root,
     h("h4", null, "Cloudflare"),
@@ -483,7 +485,7 @@ function rollbackBox(host: VaultHost, seal: SealView, v: CFWebView, slot: HTMLEl
     "div",
     { class: "card bad cf-rollback", role: "alert" },
     h("p", null, h("strong", null, "Cloudflare is held: "), "the configuration in the broker's database is older than the one it applied last (", vt(rb.reason), "). That happens after restoring a database backup; otherwise someone changed the database."),
-    h("p", null, "Check the configuration below. Confirm it as it is (every Cloudflare grant ends), or change it with Configure… to what it should be."),
+    h("p", null, "Check the configuration below and confirm it as it is: every Cloudflare grant, rule, pending request and open window ends. Then change it with Configure… if it is not what it should be. The confirmation does not wait for a change in Settings → Configuration."),
     h("div", { class: "actions start" }, btn("Confirm this configuration…", "approve small", () => changeCeremony(host, seal, v, slot, "Confirm with passkey", "confirm", () => ({ action: "confirm", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision }), undefined, () => (host.changed(), reload())))),
   );
 }

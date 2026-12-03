@@ -233,8 +233,9 @@ open approval windows that include Cloudflare. It is refused while a file change
 An enabled `[cloudflare]` in the file wins: its review shows the web section being replaced.
 Every re-pin also writes the pin's head to `<data_dir>/config-pin.head`; a pin found behind it at
 start (newest re-pins deleted, or an older database restored without the data directory) holds
-Cloudflare until the owner confirms the configuration or re-applies it (decision
-`261203-151653-01`; it does not stop a writer who can also rewrite that file).
+Cloudflare until the owner confirms its configuration in the Vault (decision `261203-151653-01`;
+it does not stop a writer who can also rewrite that file). A re-pin approved here meanwhile is
+applied but neither moves that file nor clears the hold.
 
 **Discarding** a change is restoring the reviewed file and restarting aqmasd: the broker never
 edits its own configuration. The owner's procedure is in [SETUP.md](SETUP.md#changing-the-configuration).

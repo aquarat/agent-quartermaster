@@ -89,12 +89,14 @@ func (q *Q) CheckedCFToken(ctx context.Context, t CFToken) error {
 	return err
 }
 
-// DeleteCFToken removes the row (Cloudflare removed).
+// DeleteCFToken forgets the token's facts (Cloudflare removed) but keeps the row and its
+// revision, so the revision only grows: a Look up that started before a removal and a new
+// setup cannot record its answer over the new token's facts.
 func (q *Q) DeleteCFToken(ctx context.Context) error {
 	if !q.HasTable(ctx, "cf_token") {
 		return nil
 	}
-	_, err := q.q.ExecContext(ctx, `DELETE FROM cf_token`)
+	_, err := q.q.ExecContext(ctx, `UPDATE cf_token SET kind='',token_id='',digest='',account_id='',status='',not_before='',expires_on='',notice_day='' WHERE singleton=1`)
 	return err
 }
 

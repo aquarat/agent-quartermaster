@@ -34,13 +34,22 @@ Configuration and every web change). At start, before anything is served:
 - no anchor yet (the first start with this version, or the file was deleted): the pin is taken as
   it is and anchored (trust on first use).
 
-The owner then either **confirms** the configuration as the database holds it (Vault →
-Cloudflare → "Confirm this configuration…", a v3 text of action `confirm` naming the pin, both
+The owner then **confirms** the configuration as the database holds it (Vault → Cloudflare →
+"Confirm this configuration…", a v3 text of action `confirm` naming the pin as it is now, both
 re-pin counts, the anchor's fingerprint, the reason, the configuration and what ends), which moves
 the anchor to it and ends every Cloudflare grant, rule, pending request and open window that
-includes Cloudflare (the database may have brought ended ones back), or **re-applies** it with
-Configure (any re-pin the owner approves moves the anchor and clears the hold). Settings →
-Configuration's own re-pin clears it too.
+includes Cloudflare (the database may have brought ended ones back); then changes it with
+Configure if it is not what it should be.
+
+*Corrected after a re-review (the first version of this record said that a re-pin from Settings →
+Configuration, or a web change, also cleared the hold; the first would have cleared it without
+ending anything or mentioning Cloudflare):* **only the confirmation clears the hold.** While it
+holds, every other web change is refused (a Look up is allowed); a re-pin approved in Settings →
+Configuration (a file change the rollback crossed) is applied but leaves the hold and the anchor
+as they are, so a restart in between still holds. The confirmation never waits for a review or a
+restart: it is always the way out. When a review that changes Cloudflare itself still waits, the
+confirmation ends what it ends and leaves serving to the review, which says when a restart
+applies it.
 
 **What it covers.** A database-only writer, and a database restored from a backup without the
 data directory's anchor. The latter is also the owner's own restore: after restoring an older
@@ -71,7 +80,9 @@ together (an old backup of both) is not detected, as BUCKETS.md §1 already says
    besides the per-call 30 seconds.
 5. **The pasted token's attempt is spent** after a successful setup or Replace (as GitHub's): the
    session cannot use it for discovery any more.
-6. **No expiry reminder while Cloudflare is off.**
+6. **No expiry reminder while Cloudflare is off.** And the token revision only grows: a removal
+   forgets the token's facts but keeps the `cf_token` row and its revision, so a Look up that
+   started before a removal and a new setup cannot record its answer over the new token's.
 7. **Coverage, corrected.** The sentinel scan reads the raw database, WAL and journal bytes before
    any checkpoint, the logs, every response and every ntfy notice; Web Push payloads are not
    captured by the tests (they carry the same text as the ntfy notice). New tests: a real broker

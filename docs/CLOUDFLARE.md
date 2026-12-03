@@ -710,7 +710,9 @@ database alone could delete the newest ones. So the broker also keeps the pin's 
 re-pins, the newest fingerprint) in `<data_dir>/config-pin.head` and checks it at start (decision
 `261203-151653-01`). A pin behind it holds Cloudflare (agents get 409 `config_review`), is
 audited and announced, and the item says so: **Confirm this configuration…** (one tap; every
-Cloudflare grant, rule, request and window ends) or change it with Configure…. Restoring an older
+Cloudflare grant, rule, request and window ends), then change it with Configure… if needed. Only
+the confirmation clears the hold: other changes wait for it, a change approved in Settings →
+Configuration meanwhile leaves it, and the confirmation never waits for such a review. Restoring an older
 database backup without the data directory's anchor asks for this once. A writer who can also
 rewrite files in the data directory is not stopped by it.
 

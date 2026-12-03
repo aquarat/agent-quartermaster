@@ -619,14 +619,16 @@ func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error
 	if cat, err := cfscope.NewCatalogue(&config.Cloudflare{}); err == nil {
 		v.Scopes = cat.API().Scopes
 	}
+	tokRow, tokOK, err := q.CFTokenRow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v.TokenRevision = tokRow.Revision
 	row, stored := s.cfStoredRow(ctx, q)
 	if stored {
 		v.BucketOpen = s.seal.pool.isOpen(bucketSealID(row))
 		v.Token = &api.CFStoredToken{}
-		if t, ok, err := q.CFTokenRow(ctx); err != nil {
-			return nil, err
-		} else if ok {
-			v.TokenRevision = t.Revision
+		if t, ok := tokRow, tokOK; ok && t.TokenID != "" {
 			v.Token = &api.CFStoredToken{CFTokenFacts: api.CFTokenFacts{Kind: t.Kind, TokenID: t.TokenID, Digest: t.Digest, Status: t.Status, NotBefore: t.NotBefore, ExpiresOn: t.ExpiresOn},
 				Revision: t.Revision, AccountID: t.AccountID, CheckedAt: t.CheckedAt.UnixMilli(), Known: t.TokenID != ""}
 		}
@@ -791,7 +793,12 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 		return nil, errNotFound()
 	}
 	pl := &cfPlan{in: in, mode: s.cfMode(), setID: s.cfSetID()}
-	if in.Action != "lookup" {
+	if s.cfRollback() != nil && in.Action != "confirm" && in.Action != "lookup" {
+		return nil, errConflict("Cloudflare is held: its configuration in the database is older than the one the broker applied last. Confirm it first (Vault → Cloudflare), then change it")
+	}
+	// A confirmation is the way out of a rollback hold, also while Settings → Configuration
+	// has a change waiting or a restart is due: it never waits for them.
+	if in.Action != "lookup" && in.Action != "confirm" {
 		if rv, _ := s.currentReview(); rv != nil {
 			return nil, errConflict("a configuration change is waiting in Settings → Configuration: review it first")
 		}
@@ -801,9 +808,9 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 		if restart {
 			return nil, errConflict("an approved configuration change takes effect when aqmasd restarts: restart it first (Settings → Setup)")
 		}
-		if in.PinnedSHA != "" && in.PinnedSHA != s.configPin() {
-			return nil, errConflict("the configuration pin moved since this page loaded it: reload and try again")
-		}
+	}
+	if in.Action != "lookup" && in.PinnedSHA != "" && in.PinnedSHA != s.configPin() {
+		return nil, errConflict("the configuration pin moved since this page loaded it: reload and try again")
 	}
 	tokRow, _, err := q.CFTokenRow(ctx)
 	if err != nil {
@@ -946,7 +953,13 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 		if in.Config != nil || in.AttemptID != "" || in.PinnedSHA == "" {
 			return nil, errBad("a confirmation names the pin and nothing else")
 		}
-		pl.rollback, pl.ends = rb, cfEndsAll
+		// What is confirmed is the pin now (a Settings re-pin may have moved it since start);
+		// the anchor is the evidence of what was applied before.
+		at := *rb
+		s.pin.mu.RLock()
+		at.Seq, at.SHA = s.pin.repins, s.pin.sha
+		s.pin.mu.RUnlock()
+		pl.rollback, pl.ends = &at, cfEndsAll
 		if cur.Enabled {
 			c, err := cloneCF(cur)
 			if err != nil {
@@ -1459,14 +1472,21 @@ func (s *Server) cfEndWindows(ctx context.Context, set, why string) []string {
 // anchor moves to it, everything of Cloudflare that was live ends, and it is served.
 func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk int64, nonce string) (*api.CFApplied, error) {
 	now := s.now()
-	next, err := s.cfRuntimeFor(pl.newConf)
-	if err != nil {
-		s.log.Error("cloudflare: the confirmed configuration could not be built", "error", err)
-		return nil, errConflict("the Cloudflare configuration could not be built; re-apply it instead")
+	// While Settings → Configuration holds a change of Cloudflare itself, nothing is built
+	// here: the review decides what is served (and says when a restart applies it).
+	rv, _ := s.currentReview()
+	reviewHolds := rv != nil && rv.Held.Cloudflare
+	var next *cfRuntime
+	if !reviewHolds {
+		var err error
+		if next, err = s.cfRuntimeFor(pl.newConf); err != nil {
+			s.log.Error("cloudflare: the confirmed configuration could not be built", "error", err)
+			return nil, errConflict("the Cloudflare configuration could not be built; it is served after a restart (Settings → Setup)")
+		}
 	}
 	rb := pl.rollback
 	s.cf.swapMu.Lock()
-	err = s.store.Tx(ctx, func(q *store.Q) error {
+	err := s.store.Tx(ctx, func(q *store.Q) error {
 		if err := cfEndAll(ctx, q, now, "Cloudflare configuration confirmed after a rollback"); err != nil {
 			return err
 		}
@@ -1476,8 +1496,10 @@ func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk 
 		s.cf.swapMu.Unlock()
 		return nil, err
 	}
-	s.repinned(rb.Seq, rb.SHA)
-	s.cf.rt.Store(next)
+	s.confirmed(rb.Seq, rb.SHA)
+	if next != nil {
+		s.cf.rt.Store(next)
+	}
 	s.cf.swapMu.Unlock()
 	s.cfEndWindows(ctx, pl.setID, "Cloudflare configuration confirmed after a rollback")
 	s.reconcileHolds(ctx)

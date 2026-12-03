@@ -1082,6 +1082,7 @@ export class MockVault {
     const fail = this.deps.fail, c = this.cf;
     const action = String(b.action);
     if (!this.buckets?.enabled) fail(404, "not_found", "not found");
+    if (c.rollback && action !== "confirm" && action !== "lookup") fail(409, "conflict", "Cloudflare is held: confirm its configuration first");
     if (Number(b.token_revision ?? 0) !== c.revision) fail(409, "conflict", "the Cloudflare token changed since this page loaded it: reload and try again");
     if (b.pinned_sha256 && b.pinned_sha256 !== c.pinned) fail(409, "conflict", "the configuration pin moved since this page loaded it: reload and try again");
     let pasted: Attempt | undefined;
