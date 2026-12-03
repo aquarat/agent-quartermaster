@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
@@ -230,6 +231,10 @@ func TestGitHubProxy(t *testing.T) {
 	resp, body = v.ghCall(v.agent, grant, "POST", "api.github.com", "/repos/acme/web/issues", `{"title":"interop issue"}`)
 	if resp.StatusCode != 201 {
 		t.Fatalf("write through the proxy: %d %s", resp.StatusCode, body)
+	}
+	// The proxy audits a write after it has streamed the answer: wait for the row.
+	for i := 0; i < 100 && !v.audited("github_write", "acme/web"); i++ {
+		time.Sleep(20 * time.Millisecond)
 	}
 	if !v.audited("github_write", "acme/web") {
 		t.Fatal("the write was not audited")
