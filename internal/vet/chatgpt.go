@@ -555,14 +555,16 @@ func (a *chatgptAuth) usable(t *chatgptToken, stale bool) bool {
 	return !stale && a.now().Add(chatgptRefreshMargin).Before(t.ExpiresAt)
 }
 
-// saved records a successful write of t.
+// saved records a successful write of t. The sign-in is matched by its refresh token, not by
+// pointer: a reader (another worker, the health) that saw the new file first has already
+// adopted a copy of it read from the file.
 func (a *chatgptAuth) saved(t *chatgptToken) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if st, err := os.Stat(a.path); err == nil {
 		a.mod, a.size = st.ModTime(), st.Size()
 	}
-	if a.tok == t {
+	if a.tok != nil && a.tok.RefreshToken == t.RefreshToken {
 		a.unsaved, a.unsavedFrom = false, ""
 		if strings.HasPrefix(a.errText, "refreshed") {
 			a.errText = ""

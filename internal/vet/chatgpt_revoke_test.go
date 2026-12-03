@@ -107,6 +107,40 @@ func TestChatGPTTwoSaveFailures(t *testing.T) {
 	}
 }
 
+// A read of the file between a successful save and its bookkeeping (another worker's access,
+// or the health) adopts the saved sign-in from the file: the save's old error must still clear.
+func TestChatGPTSaveSeenByReaderClearsError(t *testing.T) {
+	f := newFakeIssuer(t)
+	now := time.Now()
+	a, path := planAuth(t, f, &now, map[int]bool{1: true})
+	if tok, err := a.access(t.Context()); err != nil || tok != "access-2" {
+		t.Fatalf("first: %q %v", tok, err)
+	}
+	if s := a.status(); !strings.Contains(s.Error, "could not be written") {
+		t.Fatalf("status after the failed save: %+v", s)
+	}
+	save := a.save
+	a.save = func(p string, tk *chatgptToken) error {
+		err := save(p, tk)
+		// A time of its own, so the reader sees a changed file whatever the clock's granularity.
+		later := time.Now().Add(time.Hour)
+		if cerr := os.Chtimes(p, later, later); cerr != nil {
+			t.Error(cerr)
+		}
+		a.status() // the reader, before the writer records the save
+		return err
+	}
+	if tok, err := a.access(t.Context()); err != nil || tok != "access-2" {
+		t.Fatalf("retry: %q %v", tok, err)
+	}
+	if disk, _, _ := readTokenFile(path); disk.RefreshToken != "refresh-2" || f.refreshCount() != 1 {
+		t.Fatalf("file %s after %d refreshes", disk.RefreshToken, f.refreshCount())
+	}
+	if s := a.status(); s.Error != "" || !s.SignedIn {
+		t.Fatalf("status after the save: %+v", s)
+	}
+}
+
 // A refresh held only in memory is the live sign-in: signing out and signing in again revoke it.
 func TestChatGPTRevokesUnsavedRefresh(t *testing.T) {
 	f := newFakeIssuer(t)
