@@ -113,12 +113,13 @@ default effort, and prices optional or automatic.
 
 ## Cloudflare from the web UI
 
-- `261203-141315-01-cloudflare-from-the-web-ui.md` (proposed): on a sealed broker the proxy
+- `261203-141315-01-cloudflare-from-the-web-ui.md`: on a sealed broker the proxy
   parent is added, replaced and removed in the Vault, and the configuration (account, zones,
   tunnels, D1, bindings, guard rails, narrowing scope limits) is edited on the page with
   discovery from Cloudflare; each change is a re-pin of the configuration (`Source = "web"`),
   one passkey tap over old and new, applied without a restart; the file's `[cloudflare]` wins
-  and is shown read-only; Cloudflare stays in the personal organisation.
+  and is shown read-only; Cloudflare stays in the personal organisation; every change ends
+  all Cloudflare grants, rules, requests and windows; expiry warnings as for GitHub.
 
 ## Env names (Forgejo #2, #3)
 

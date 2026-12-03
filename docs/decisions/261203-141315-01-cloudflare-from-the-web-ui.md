@@ -3,8 +3,9 @@
 - Date: 2026-12-03
 - Decided by: an AI agent (`cf-gui` workstream), on the owner's brief ("Cloudflare must be set
   up and configured entirely from the web GUI, no editing of config files or shell on the
-  bastion"), for the owner's review before it is built
-- Status: proposed (design only), branch `cf-gui`
+  bastion"); the owner approved the design and answered its open questions (2026-12-03,
+  "Owner's answers" below)
+- Status: accepted; built on branch `cf-gui`
 - Builds on: `261130-103833-03-config-change-review.md`, `261130-112000-01-config-review-held-parts.md`,
   `261130-112000-02-config-review-repin.md` (the re-pin is how a Cloudflare change ends what was
   approved under it), `261130-220718-01-github-guided-setup.md` (the guided Vault flow),
@@ -38,8 +39,9 @@ a token into the bucket.
   windows, `CFProxySet`, the snapshot directory), and ORGANISATIONS.md's delivery sequence says
   "no second CF account until service scoping and cleanup are tested". Letting the owner pick
   another organisation would mean moving all of that to organisation-scoped resources, a
-  separate piece of work (open question 1). Hosts must be admitted to the personal
-  organisation to use Cloudflare, as today.
+  separate piece of work (owner, answer 1: personal only for now). Hosts must be admitted to
+  the personal organisation to use Cloudflare, as today, and the page says so: "Cloudflare
+  belongs to the personal organisation".
 - **Token mode stays off** (it is off under organisations): the web never configures a minter,
   `token_ip_condition` or the minter credential.
 
@@ -237,9 +239,12 @@ uses exactly that (`Repin` with the `Diff` effects), plus one addition the brief
 - **`lookup`** changes nothing.
 
 Every change ends everything bound to the set, also one that only narrows (adding a protected
-hostname, disabling a scope). That is simple, matches the file path, and costs at most one tap
-per grant the agents still need; open question 2 asks whether narrowing-only changes should
-keep grants.
+hostname, disabling a scope): simple, the same as the file path, at most one tap per grant the
+agents still need (owner, answer 2). The texts of `configure`, `remove` and an account-changing
+`token-replace` carry a signed `ends` field that says it in words ("every Cloudflare grant,
+every "approve similar" rule for Cloudflare, every pending Cloudflare request and every open
+approval window that includes Cloudflare"), the card shows it above the tap, and the preview
+adds how many of each there are now.
 
 ### 9. The account
 
@@ -283,6 +288,15 @@ broker's own token is not used); read the configuration and the token's id, dige
 removing, re-pointing (account, object IDs) and widening all need the owner's passkey over a
 text the page checked; listing the stored token's account needs a tap that opens its bucket.
 
+### 12a. Expiry warnings
+
+When Cloudflare reports an expiry for the stored token (`expires_on` from verify, kept in
+`cf_token`), the broker warns as it does for GitHub tokens (owner, answer 3): from 09:00 on its
+local clock, once an hour, a token that expires within ten days, or expired at most three days
+ago, gets a notice on the existing paths (ntfy and Web Push: `aqmas: the Cloudflare token of
+personal/dns-cdn/proxy expires in 4 days (4 Dec 2026): make a new one and Replace it in the
+Vault`), at most once a local day, the day kept in `cf_token`. No expiry reported: no notice.
+
 ### 13. Where it is on the page
 
 Vault → Add item → **Cloudflare** (also `#/vault/new-cloudflare`, from the Vault's empty pane
@@ -298,14 +312,25 @@ and from search while no Cloudflare item exists, and from `aqmas cf`'s "not enab
 
 ## Not doing (this round)
 
-A Cloudflare item in another organisation, or several accounts (open question 1); token mode
+A Cloudflare item in another organisation, or several accounts (answer 1); token mode
 and the minter from the web; editing `api_base`, snapshot settings or rate limits from the web;
 checking the token's client IP filter (Cloudflare does not show it to the token itself);
-expiry notices for the Cloudflare token (open question 3); an `aqmas` CLI or MCP command for
+an `aqmas` CLI or MCP command for
 any of this (the owner does it on the page); turning a file configuration into a web one in
 one step (item 2 documents the two-step path).
 
-## Open questions for the owner
+## Owner's answers (2026-12-03)
+
+1. **Personal organisation only for now**: fine. The page says "Cloudflare belongs to the
+   personal organisation"; this record keeps the reason (item 1).
+2. **Keep it simple**: every Cloudflare configuration change ends all Cloudflare grants,
+   standing rules, pending requests and windows that include the set, as the file re-pin does;
+   the review text must say plainly what will end before the tap (item 8, the signed `ends`).
+3. **Expiry warnings: yes**, like GitHub's, ten days ahead, through the existing notice paths,
+   only when Cloudflare reports an expiry (item 12a).
+4. **Keep Replace token on a file-configured sealed broker** (item 2).
+
+The questions as they were asked:
 
 1. **The organisation.** The brief says "for the chosen organisation". This design keeps
    Cloudflare in the personal organisation (`personal/dns-cdn/proxy`), the only place the agent
