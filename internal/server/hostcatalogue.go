@@ -16,6 +16,7 @@ import (
 // cannot be told from one that does not exist. Names, key names and public
 // settings only: no value, no key, and nothing about other hosts.
 func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt := s.cfr()
 	ctx := r.Context()
 	out := api.HostCatalogue{Credentials: []api.HostCredential{}, Targets: []api.HostTarget{}}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -67,7 +68,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				}
 				out.Targets = append(out.Targets, ht)
 			case "cloudflare-proxy", "cloudflare-mint":
-				if !s.cfConf().Enabled || s.cfHeldErr() != nil {
+				if !rt.conf.Enabled || s.cfHeldErr() != nil {
 					continue
 				}
 				out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes"})

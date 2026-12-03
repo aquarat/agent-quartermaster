@@ -78,6 +78,16 @@ export interface CFWebView {
   warnings: string[];
   scopes: CFScopeDefault[];
   token_revision: number;
+  /** At start the configuration pin was older than the one the broker applied last: Cloudflare
+   * is held until the owner confirms (action "confirm") or re-applies it. */
+  rollback?: CFRollback;
+}
+export interface CFRollback {
+  anchor_repins: number;
+  anchor_sha256: string;
+  repins: number;
+  pinned_sha256: string;
+  reason: string;
 }
 export interface CFTokenCheck extends CFTokenFacts {
   accounts: CFNamed[];
@@ -103,7 +113,7 @@ export interface CFDiscovery {
   probes: CFProbe[];
   notes: string[];
 }
-export type CFAction = "setup" | "configure" | "token-replace" | "remove" | "lookup";
+export type CFAction = "setup" | "configure" | "token-replace" | "remove" | "lookup" | "confirm";
 export interface CFChange {
   action: CFAction;
   pinned_sha256: string;
@@ -318,8 +328,12 @@ export interface Pasted {
 const factsOf = (c: CFTokenFacts): CFTokenFacts => ({ kind: c.kind, token_id: c.token_id, digest: c.digest, status: c.status, not_before: c.not_before, expires_on: c.expires_on });
 
 /** The text the page expects for a change, before issued_at and nonce (cfweb.go textFields). */
-export function expectedText(v: { installation: string; epoch: string }, ch: CFChange, p: CFPreview, setId: string, pasted: Pasted | undefined, old: { token_id: string; digest: string }): Record<string, unknown> {
+export function expectedText(v: { installation: string; epoch: string }, ch: CFChange, p: CFPreview, setId: string, pasted: Pasted | undefined, old: { token_id: string; digest: string }, rollback?: CFRollback): Record<string, unknown> {
   const m: Record<string, unknown> = { v: 3, object: "cloudflare", action: ch.action, installation: v.installation, epoch: v.epoch };
+  if (ch.action === "confirm") {
+    if (!rollback) throw Error("Nothing to confirm");
+    return { ...m, id: rollback.pinned_sha256, pinned_sha256: rollback.pinned_sha256, repins: rollback.repins, anchor_repins: rollback.anchor_repins, anchor_sha256: rollback.anchor_sha256, reason: rollback.reason, config: p.old ? canonicalJSON(p.old) : "", ends: p.ends };
+  }
   let rev = ch.token_revision;
   if (pasted && (ch.action === "setup" || ch.action === "token-replace")) {
     const acct = pasted.check.accounts.find((a) => a.id === ch.account_id);
@@ -359,12 +373,13 @@ export async function cfChange(api: Api, v: SealView, view: CFWebView, ch: CFCha
   // The configuration the server will sign is the one the owner edited, in its canonical form.
   if (ch.config && !sameConfig(p.new, normalConfig(ch.config))) throw Error("The server described another configuration than the one you edited");
   if (ch.action === "configure" && !sameConfig(p.old, view.config)) throw Error("The server described another current configuration: reload");
-  const wantEnds = ch.action === "setup" ? ENDS_NOTHING : ch.action === "lookup" ? undefined : p.repin ? ENDS_ALL : ENDS_NO_CHANGE;
+  const wantEnds = ch.action === "setup" ? ENDS_NOTHING : ch.action === "lookup" ? undefined : p.repin || ch.action === "confirm" ? ENDS_ALL : ENDS_NO_CHANGE;
+  if (ch.action === "confirm" && !sameConfig(p.old, view.config)) throw Error("The server described another configuration than the one shown: reload");
   if (p.ends !== wantEnds) throw Error("The server described other consequences than this page expects");
   const body: CFChange = { ...ch, config: p.repin && p.new ? p.new : undefined };
   const b = await api.cloudflarePost!<{ canonical: string; challenge_id: string; public_key: unknown; open?: { descriptor: string } }>("challenge", body);
   const old = { token_id: view.token?.token_id ?? "", digest: view.token?.digest ?? "" };
-  const tap = await checkTap(b, expectedText(v, ch, p, view.set_id, pasted, old), rp, { allowOpen: p.repin || ch.action === "lookup" });
+  const tap = await checkTap(b, expectedText(v, ch, p, view.set_id, pasted, old, view.rollback), rp, { allowOpen: p.repin || ch.action === "lookup" });
   let used = false;
   return {
     preview: p,

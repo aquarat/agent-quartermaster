@@ -464,6 +464,7 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
     file ? h("p", { class: "warn" }, "This broker's Cloudflare configuration is set in its configuration file ([cloudflare] in /etc/aqmas/config.toml) and is shown here read-only: edit the file and review the change in Settings → Configuration. The token can still be replaced here.") : null,
     v.restart_required ? h("p", { class: "warn" }, "An approved change takes effect when aqmasd restarts: Settings → Setup → Restart aqmasd.") : null,
     v.review_waiting ? h("p", { class: "warn" }, "A configuration change waits in Settings → Configuration: changes here wait for it.") : null,
+    v.rollback ? rollbackBox(host, seal, v, slot, reload) : null,
     expiry ? h("p", { class: "warn" }, expiry) : null,
     v.warnings.map((w) => h("p", { class: "hint warn" }, vt(w))),
     tokenFacts,
@@ -471,6 +472,19 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
     v.mode !== "off" ? h("div", { class: "actions start" }, lookup, configure, replaceBtn, remove) : null,
     result,
     slot,
+  );
+}
+
+/** The pin was found older than the one the broker applied last: Cloudflare is held until the
+ * owner confirms what is there now, or re-applies the configuration (Configure). */
+function rollbackBox(host: VaultHost, seal: SealView, v: CFWebView, slot: HTMLElement, reload: () => void): HTMLElement {
+  const rb = v.rollback!;
+  return h(
+    "div",
+    { class: "card bad cf-rollback", role: "alert" },
+    h("p", null, h("strong", null, "Cloudflare is held: "), "the configuration in the broker's database is older than the one it applied last (", vt(rb.reason), "). That happens after restoring a database backup; otherwise someone changed the database."),
+    h("p", null, "Check the configuration below. Confirm it as it is (every Cloudflare grant ends), or change it with Configure… to what it should be."),
+    h("div", { class: "actions start" }, btn("Confirm this configuration…", "approve small", () => changeCeremony(host, seal, v, slot, "Confirm with passkey", "confirm", () => ({ action: "confirm", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision }), undefined, () => (host.changed(), reload())))),
   );
 }
 

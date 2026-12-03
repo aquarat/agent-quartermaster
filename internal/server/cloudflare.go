@@ -83,6 +83,10 @@ type cfState struct {
 	opts Options
 	// sweeper bookkeeping (only touched by the sweeper goroutine and tests)
 	lastTokenSweep, lastOrphanSweep, lastPrune time.Time
+	// swapMu: a web change takes it to commit and swap in its new runtime; creating a
+	// Cloudflare request holds it shared, so no request is checked against one runtime and
+	// bound to the revision of another (cfweb.go).
+	swapMu sync.RWMutex
 	// cfweb.go: the last Look up and the last hourly look for expiry notices.
 	lookMu                   sync.Mutex
 	lastLook, lastExpiryLook time.Time
@@ -145,7 +149,11 @@ func (s *Server) buildCF(cf *config.Cloudflare, start bool) (*cfRuntime, error) 
 	}
 	var serviceID string
 	if s.store.Q().Scoped() {
-		if err := s.store.DB().QueryRow(`SELECT v.id FROM services v JOIN personal_cutover c ON c.org_id=v.org_id WHERE v.provider='cloudflare' AND v.slug='dns-cdn'`).Scan(&serviceID); err != nil {
+		if !start {
+			// A web change builds its runtime before it commits the service (setup): its ID is
+			// the cut-over's, derived from the owner handle.
+			serviceID = s.cfServiceID()
+		} else if err := s.store.DB().QueryRow(`SELECT v.id FROM services v JOIN personal_cutover c ON c.org_id=v.org_id WHERE v.provider='cloudflare' AND v.slug='dns-cdn'`).Scan(&serviceID); err != nil {
 			return nil, err
 		}
 		snapDir = filepath.Join(snapDir, "services", serviceID)
@@ -303,12 +311,17 @@ func (s *Server) cfTTL(requested int, sc *cfscope.Scope) int {
 // ipCondition is the child-token IP condition in canonical form: the configured CIDRs, sorted,
 // joined by ",".
 func (s *Server) ipCondition() string {
-	c := slices.Clone(s.cfConf().TokenIPCondition)
+	rt := s.cfr()
+	c := slices.Clone(rt.conf.TokenIPCondition)
 	slices.Sort(c)
 	return strings.Join(c, ",")
 }
 
 func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, h *store.Host, in *api.AccessRequest) {
+	// Checked and bound under one runtime: a web change swaps its runtime with this held off.
+	s.cf.swapMu.RLock()
+	defer s.cf.swapMu.RUnlock()
+	rt := s.cfr()
 	if err := s.cfHeldErr(); err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -323,7 +336,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	if s.cfr().cat == nil {
+	if rt.cat == nil {
 		s.writeErr(w, r, errBad("Cloudflare is not enabled on this aqmasd; the owner sets it up on the approval page (Vault → Add item → Cloudflare)"))
 		return
 	}
@@ -331,12 +344,12 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		s.writeErr(w, r, errBad(`kind "cloudflare" needs a cloudflare object and no ssh object`))
 		return
 	}
-	res, err := s.cfr().cat.Resolve(*in.Cloudflare)
+	res, err := rt.cat.Resolve(*in.Cloudflare)
 	if err != nil {
 		s.writeErr(w, r, errBad(err.Error()))
 		return
 	}
-	if res.Mode == api.CFModeToken && s.cfr().minter == nil {
+	if res.Mode == api.CFModeToken && rt.minter == nil {
 		s.writeErr(w, r, errBad("child tokens are not configured on this aqmasd (no minter token): use mode proxy"))
 		return
 	}
@@ -511,15 +524,16 @@ func fmtTTL(sec int) string {
 // scope and its parameters must still resolve, and token mode needs the minter and an unchanged
 // IP condition (the owner signs ip_condition; the token must carry exactly it).
 func (s *Server) cfCheckApprovable(r *store.Request) (*cfscope.Resolved, error) {
-	if s.cfr().cat == nil {
+	rt := s.cfr()
+	if rt.cat == nil {
 		return nil, errConflict("Cloudflare is no longer enabled on this aqmasd")
 	}
-	res, err := s.cfr().cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
+	res, err := rt.cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
 	if err != nil {
 		return nil, errConflict("the scope or its parameters are no longer valid: " + err.Error())
 	}
 	if r.Mode == api.CFModeToken {
-		if s.cfr().minter == nil {
+		if rt.minter == nil {
 			return nil, errConflict("child tokens are no longer configured on this aqmasd")
 		}
 		if r.IPCondition != s.ipCondition() {
@@ -532,10 +546,11 @@ func (s *Server) cfCheckApprovable(r *store.Request) (*cfscope.Resolved, error) 
 // issueCFGrant records the grant for an approved Cloudflare request inside the caller's
 // transaction. Validity starts at approval (now).
 func (s *Server) issueCFGrant(ctx context.Context, q *store.Q, req *store.Request, ttl int, now time.Time) (*store.Grant, error) {
-	if s.cfr().cat == nil {
+	rt := s.cfr()
+	if rt.cat == nil {
 		return nil, errConflict("Cloudflare is no longer enabled on this aqmasd")
 	}
-	if _, err := s.cfr().cat.Reparse(req.Scope, req.ScopeParams, req.Mode); err != nil {
+	if _, err := rt.cat.Reparse(req.Scope, req.ScopeParams, req.Mode); err != nil {
 		return nil, errConflict("the scope or its parameters are no longer valid: " + err.Error())
 	}
 	g := &store.Grant{
@@ -567,9 +582,10 @@ func (s *Server) issueCFGrant(ctx context.Context, q *store.Q, req *store.Reques
 
 // cfGrantView is the agent-facing Cloudflare grant (never the token value).
 func (s *Server) cfGrantView(g *store.Grant) *api.Grant {
+	rt := s.cfr()
 	cg := &api.CloudflareGrant{
 		Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode,
-		AccountID: s.cfConf().AccountID, ProxyPath: cfproxy.PathPrefix,
+		AccountID: rt.conf.AccountID, ProxyPath: cfproxy.PathPrefix,
 		TokenID: g.TokenID, TokenDelivered: g.TokenDelivered,
 	}
 	if p, err := cfscope.ParseParams(g.ScopeParams); err == nil && len(p) > 0 {
@@ -578,8 +594,8 @@ func (s *Server) cfGrantView(g *store.Grant) *api.Grant {
 	if g.Mode == api.CFModeToken && g.IPCondition != "" {
 		cg.IPCondition = strings.Split(g.IPCondition, ",")
 	}
-	if s.cfr().cat != nil {
-		if res, err := s.cfr().cat.Reparse(g.Scope, g.ScopeParams, g.Mode); err == nil {
+	if rt.cat != nil {
+		if res, err := rt.cat.Reparse(g.Scope, g.ScopeParams, g.Mode); err == nil {
 			cg.Permissions = res.Permissions
 		}
 	}
@@ -602,6 +618,7 @@ var errMintFailed = &apiErr{http.StatusBadGateway, api.CFErrUpstream, "minting t
 // and put the value in out (once; it is never stored). A failed mint undoes the claim and
 // answers 502 so the next poll retries.
 func (s *Server) deliverToken(w http.ResponseWriter, r *http.Request, h *store.Host, out *api.RequestStatus) error {
+	rt := s.cfr()
 	if out.Grant == nil || out.Grant.Cloudflare == nil {
 		return nil
 	}
@@ -621,13 +638,13 @@ func (s *Server) deliverToken(w http.ResponseWriter, r *http.Request, h *store.H
 	if !g.Active(now) {
 		return nil
 	}
-	if s.cfr().minter == nil {
+	if rt.minter == nil {
 		return errConflict("child tokens are no longer configured on this aqmasd")
 	}
-	if s.cfr().cat == nil {
+	if rt.cat == nil {
 		return errConflict("Cloudflare is no longer enabled on this aqmasd")
 	}
-	res, err := s.cfr().cat.Reparse(g.Scope, g.ScopeParams, g.Mode)
+	res, err := rt.cat.Reparse(g.Scope, g.ScopeParams, g.Mode)
 	if err != nil {
 		return errConflict("the scope or its parameters are no longer valid: " + err.Error())
 	}
@@ -653,7 +670,7 @@ func (s *Server) deliverToken(w http.ResponseWriter, r *http.Request, h *store.H
 	}
 	mctx, cancel := context.WithTimeout(bg, cfUpstreamTimeout)
 	defer cancel()
-	m, err := s.cfr().minter.Mint(mctx, cfproxy.MintRequest{
+	m, err := rt.minter.Mint(mctx, cfproxy.MintRequest{
 		Name: tokenName(g), NotBefore: now, ExpiresOn: g.NotAfter, IPIn: strings.Split(g.IPCondition, ","), Resolved: res,
 	})
 	if err == nil && (m == nil || m.ID == "" || m.Value == "") {
@@ -702,27 +719,29 @@ func (s *Server) deliverToken(w http.ResponseWriter, r *http.Request, h *store.H
 
 // deleteUpstream deletes a token by id, best effort (the orphan sweep catches failures).
 func (s *Server) deleteUpstream(ctx context.Context, tokenID string) {
-	if s.cfr().minter == nil {
+	rt := s.cfr()
+	if rt.minter == nil {
 		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, cfUpstreamTimeout)
 	defer cancel()
-	if err := s.cfr().minter.Delete(dctx, tokenID); err != nil {
+	if err := rt.minter.Delete(dctx, tokenID); err != nil {
 		s.log.Warn("cloudflare: token delete failed (the sweeper retries)", "token_id", tokenID, "error", err)
 	}
 }
 
 // deleteGrantToken deletes a grant's child token upstream and records it.
 func (s *Server) deleteGrantToken(ctx context.Context, g *store.Grant) error {
+	rt := s.cfr()
 	if g.TokenID == "" || g.TokenDeletedAt != nil {
 		return nil
 	}
-	if s.cfr().minter == nil {
+	if rt.minter == nil {
 		return errors.New("no minter token configured")
 	}
 	dctx, cancel := context.WithTimeout(ctx, cfUpstreamTimeout)
 	defer cancel()
-	if err := s.cfr().minter.Delete(dctx, g.TokenID); err != nil {
+	if err := rt.minter.Delete(dctx, g.TokenID); err != nil {
 		return err
 	}
 	now := s.now()
@@ -755,21 +774,22 @@ func (s *Server) afterGrantRevoke(ctx context.Context, id string) {
 // cfSweep runs the Cloudflare housekeeping that is due: token deletion (every minute), the
 // upstream orphan check (every 15 minutes) and snapshot pruning (hourly).
 func (s *Server) cfSweep(ctx context.Context) {
-	if s.cfr().cat == nil {
+	rt := s.cfr()
+	if rt.cat == nil {
 		return
 	}
 	now := s.now()
-	if s.cfr().minter != nil && now.Sub(s.cf.lastTokenSweep) >= cfTokenSweepEvery {
+	if rt.minter != nil && now.Sub(s.cf.lastTokenSweep) >= cfTokenSweepEvery {
 		s.cf.lastTokenSweep = now
 		s.sweepTokens(ctx)
 	}
-	if s.cfr().minter != nil && now.Sub(s.cf.lastOrphanSweep) >= cfOrphanSweepEvery {
+	if rt.minter != nil && now.Sub(s.cf.lastOrphanSweep) >= cfOrphanSweepEvery {
 		s.cf.lastOrphanSweep = now
 		s.sweepOrphans(ctx)
 	}
-	if s.cfr().proxy != nil && now.Sub(s.cf.lastPrune) >= cfPruneEvery {
+	if rt.proxy != nil && now.Sub(s.cf.lastPrune) >= cfPruneEvery {
 		s.cf.lastPrune = now
-		if err := s.cfr().proxy.Prune(ctx, now); err != nil {
+		if err := rt.proxy.Prune(ctx, now); err != nil {
 			s.log.Warn("cloudflare: snapshot prune failed", "error", err)
 		}
 	}
@@ -795,8 +815,9 @@ func (s *Server) sweepTokens(ctx context.Context) {
 // sweepOrphans lists upstream aqmas:* tokens and deletes those past their expiry or unknown to
 // aqmasd (no grant, another token id, revoked or expired grant).
 func (s *Server) sweepOrphans(ctx context.Context) {
+	rt := s.cfr()
 	lctx, cancel := context.WithTimeout(ctx, cfUpstreamTimeout)
-	ups, err := s.cfr().minter.ListAqmas(lctx)
+	ups, err := rt.minter.ListAqmas(lctx)
 	cancel()
 	if err != nil {
 		s.log.Warn("cloudflare: listing aqmas tokens failed", "error", err)
@@ -812,7 +833,7 @@ func (s *Server) sweepOrphans(ctx context.Context) {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, cfUpstreamTimeout)
-		err := s.cfr().minter.Delete(dctx, up.ID)
+		err := rt.minter.Delete(dctx, up.ID)
 		cancel()
 		if err != nil {
 			s.log.Warn("cloudflare: orphan token delete failed", "token_id", up.ID, "error", err)
@@ -895,11 +916,12 @@ func (s *Server) cfCaller(r *http.Request, h *store.Host) cfproxy.Caller {
 // handleCFProxy serves ANY /cf/client/v4/... for an authenticated host. Uploads may be large
 // (100 MiB), so this route gets its own read/write deadlines instead of the API's 30 s.
 func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt := s.cfr()
 	if err := s.cfHeldErr(); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	if s.cfr().proxy == nil {
+	if rt.proxy == nil {
 		s.writeErr(w, r, errNotFound())
 		return
 	}
@@ -911,19 +933,20 @@ func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.
 	if err := rc.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.log.Warn("cloudflare proxy: cannot extend write deadline", "error", err)
 	}
-	s.cfr().proxy.Serve(w, r, s.cfCaller(r, h))
+	rt.proxy.Serve(w, r, s.cfCaller(r, h))
 }
 
 func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt := s.cfr()
 	if err := s.cfHeldErr(); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	if s.cfr().cat == nil {
+	if rt.cat == nil {
 		s.writeErr(w, r, errNotFound())
 		return
 	}
-	cat := s.cfr().cat.API()
+	cat := rt.cat.API()
 	if s.store.Q().Scoped() {
 		ctx := r.Context()
 		err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -955,11 +978,11 @@ func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *st
 }
 
 // cfSnapshotAccess: snapshots need Cloudflare enabled and an active Cloudflare grant.
-func (s *Server) cfSnapshotAccess(r *http.Request, h *store.Host) error {
+func (s *Server) cfSnapshotAccess(rt *cfRuntime, r *http.Request, h *store.Host) error {
 	if err := s.cfHeldErr(); err != nil {
 		return err
 	}
-	if s.cfr().proxy == nil {
+	if rt.proxy == nil {
 		return errNotFound()
 	}
 	if s.seal != nil {
@@ -980,21 +1003,23 @@ func (s *Server) cfSnapshotAccess(r *http.Request, h *store.Host) error {
 }
 
 func (s *Server) handleCFSnapshots(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt := s.cfr()
 	r = r.WithContext(context.WithValue(r.Context(), snapshotPeerKey{}, peerIP(r)))
-	if err := s.cfSnapshotAccess(r, h); err != nil {
+	if err := s.cfSnapshotAccess(rt, r, h); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.cfr().proxy.ServeSnapshotList(w, r, s.cfCaller(r, h))
+	rt.proxy.ServeSnapshotList(w, r, s.cfCaller(r, h))
 }
 
 func (s *Server) handleCFSnapshot(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt := s.cfr()
 	r = r.WithContext(context.WithValue(r.Context(), snapshotPeerKey{}, peerIP(r)))
-	if err := s.cfSnapshotAccess(r, h); err != nil {
+	if err := s.cfSnapshotAccess(rt, r, h); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.cfr().proxy.ServeSnapshotGet(w, r, s.cfCaller(r, h), r.PathValue("id"))
+	rt.proxy.ServeSnapshotGet(w, r, s.cfCaller(r, h), r.PathValue("id"))
 }
 
 // requireHostCF is requireHost for the proxy: refusals get a Cloudflare-shaped body so tools

@@ -3,12 +3,17 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +41,7 @@ const (
 type cfWeb struct {
 	*vaultEnv
 	fake *httptest.Server
+	nt   *fakeNtfy
 }
 
 func newCFWeb(t *testing.T) *cfWeb {
@@ -47,7 +53,39 @@ func newCFWeb(t *testing.T) *cfWeb {
 	srv := httptest.NewServer(f)
 	t.Cleanup(func() { srv.Close(); f.Close() })
 	v := newVaultWith(t, func(o *Options) { o.CloudflareBase = srv.URL + "/client/v4" })
-	return &cfWeb{vaultEnv: v, fake: srv}
+	c := &cfWeb{vaultEnv: v, fake: srv, nt: &fakeNtfy{}}
+	topic := c.nt.start(t)
+	requireNoError(t, v.s.store.Q().SetNoticeTopic(t.Context(), topic))
+	v.s.notify.SetTopic(topic)
+	return c
+}
+
+// scanRaw fails when a value is in the database or WAL files (raw bytes, no checkpoint), the
+// logs, a response or an ntfy notice.
+func (c *cfWeb) scanRaw(values ...string) {
+	c.t.Helper()
+	raw := map[string][]byte{}
+	for _, ext := range []string{"", "-wal", "-journal"} {
+		if b, err := os.ReadFile(DBPath(c.cfg.DataDir) + ext); err == nil {
+			raw[ext] = b
+		}
+	}
+	if len(raw[""]) == 0 {
+		c.t.Fatal("no database file to scan")
+	}
+	c.nt.mu.Lock()
+	notices := strings.Join(c.nt.bodies, "\n")
+	c.nt.mu.Unlock()
+	for _, v := range values {
+		for ext, b := range raw {
+			if bytes.Contains(b, []byte(v)) {
+				c.t.Fatalf("a token value is in the database file%s", ext)
+			}
+		}
+		if strings.Contains(c.logs.String(), v) || strings.Contains(c.seen.String(), v) || strings.Contains(notices, v) {
+			c.t.Fatal("a token value leaked")
+		}
+	}
 }
 
 func (c *cfWeb) view() api.CFWebView {
@@ -349,26 +387,9 @@ func TestCFWebLifecycle(t *testing.T) {
 		t.Fatalf("after remove and restart %+v", v)
 	}
 
-	// A file-configured broker: the page shows it read-only; only Replace and Look up apply.
-	c.s.cf.rt.Store(&cfRuntime{conf: &config.Cloudflare{Enabled: true, AccountID: cfWebAcct, APIBase: c.fake.URL + "/client/v4"}})
-	v = c.view()
-	if v.Mode != "file" || v.Config == nil {
-		t.Fatalf("file view %+v", v)
-	}
-	if _, st := c.preview(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, Config: v.Config}); st != 409 {
-		t.Fatalf("configure a file configuration: %d", st)
-	}
-	if _, st := c.preview(api.CFChange{Action: "remove", PinnedSHA: v.PinnedSHA}); st != 409 {
-		t.Fatalf("remove a file configuration: %d", st)
-	}
-
-	// The token values went nowhere but the bucket (sealed).
-	requireNoError(t, c.s.store.CheckpointWAL(ctx))
-	for _, tk := range []string{cfWebTokenA, cfWebTokenB} {
-		if dbContains(t, c.s.store.DB(), tk) || strings.Contains(c.logs.String(), tk) || strings.Contains(c.seen.String(), tk) {
-			t.Fatalf("a token value leaked")
-		}
-	}
+	// The token values went nowhere but the bucket (sealed): the raw database and WAL bytes
+	// before any checkpoint, the logs, every response, every ntfy notice.
+	c.scanRaw(cfWebTokenA, cfWebTokenB)
 }
 
 // A file-configured broker shows its configuration read-only; an unsealed broker has no web
@@ -456,5 +477,309 @@ func TestCFWebPinTamper(t *testing.T) {
 	if s, err := New(o); err == nil {
 		s.Close()
 		t.Fatal("the broker started on a tampered pin")
+	}
+}
+
+// setupWeb runs the web setup with token tok and the base configuration.
+func (c *cfWeb) setupWeb(tok string) api.CFWebView {
+	c.t.Helper()
+	v := c.view()
+	attempt, _, st := c.check(tok)
+	mustStatus(c.t, "check", st, 200)
+	cfg := normalCFWeb(*c.baseConfig())
+	_, _, st = c.change(api.CFChange{Action: "setup", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, AttemptID: attempt, AccountID: cfWebAcct, Config: &cfg, Acknowledged: []string{"api-tokens", "memberships"}})
+	mustStatus(c.t, "setup", st, 200)
+	// The attempt is spent: the session cannot list the account with it any more.
+	if st := c.web("POST", "/api/ui/cloudflare/discover", map[string]any{"attempt_id": attempt, "account_id": cfWebAcct}, nil); st != 409 {
+		c.t.Fatalf("discovery with a spent attempt: %d", st)
+	}
+	return c.view()
+}
+
+// approveReview approves the configuration change waiting in Settings (one tap) and says
+// whether it waits for a restart.
+func (c *cfWeb) approveReview() bool {
+	c.t.Helper()
+	var v struct {
+		Review *struct {
+			Pinned string `json:"pinned_sha256"`
+			Config string `json:"config_sha256"`
+		} `json:"review"`
+	}
+	mustStatus(c.t, "review", c.web("GET", "/api/ui/config/review", nil, &v), 200)
+	if v.Review == nil {
+		c.t.Fatal("no review waits")
+	}
+	var r tapResp
+	mustStatus(c.t, "review challenge", c.web("POST", "/api/ui/config/review/challenge", map[string]string{"pinned_sha256": v.Review.Pinned, "config_sha256": v.Review.Config}, &r), 200)
+	as, pkt := c.fix.tapWith(c.t, c.s, c.auth, r)
+	var out struct {
+		Restart bool `json:"restart_required"`
+	}
+	mustStatus(c.t, "review finish", c.web("POST", "/api/ui/config/review/finish", api.DecideRequest{ChallengeID: r.ChallengeID, Assertion: as, Open: pkt}, &out), 200)
+	return out.Restart
+}
+
+// A real broker with a web pin and then a [cloudflare] in its file: the file wins (the web
+// section is not served, the change waits for review), approving it moves to the file; removing
+// it from the file and approving that lets the page set Cloudflare up again on the same bucket.
+func TestCFWebFileWinsAndSwitch(t *testing.T) {
+	c := newCFWeb(t)
+	c.setupWeb(cfWebTokenA)
+	file := config.Cloudflare{Enabled: true, AccountID: cfWebAcct, APIBase: c.fake.URL + "/client/v4", AllowInsecureAPIBase: true,
+		ProxyTokenFile: filepath.Join(t.TempDir(), "unused-token"), Zones: []config.CFObject{{Name: "example.com", ID: cfWebZone}}}
+	requireNoError(t, file.Validate())
+	c.cfg.Cloudflare = file
+	c.restart(c.logs)
+	v := c.view()
+	if v.Mode != "file" || !v.ReviewWaiting || v.Config == nil || len(v.Config.Zones) != 1 || len(v.Config.Tunnels) != 0 {
+		t.Fatalf("file wins: %+v", v)
+	}
+	if st := c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil); st != 409 {
+		t.Fatalf("catalogue while the file's change waits: %d", st)
+	}
+	if _, st := c.preview(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, Config: v.Config}); st != 409 {
+		t.Fatalf("configure a file configuration: %d", st)
+	}
+	if !c.approveReview() {
+		t.Fatal("moving to the file should wait for a restart")
+	}
+	c.restart(c.logs)
+	v = c.view()
+	if v.Mode != "file" || v.ReviewWaiting || v.Token == nil {
+		t.Fatalf("after the switch to the file %+v", v)
+	}
+	g := c.grantRead()
+	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st != 200 {
+		t.Fatalf("the sealed token after the switch to the file: %d", st)
+	}
+	if _, st := c.preview(api.CFChange{Action: "remove", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision}); st != 409 {
+		t.Fatalf("remove a file configuration: %d", st)
+	}
+
+	// Back to the web: remove [cloudflare] from the file, approve the removal, set up again.
+	c.cfg.Cloudflare = config.Cloudflare{}
+	c.restart(c.logs)
+	if c.approveReview() {
+		t.Fatal("removing Cloudflare should not wait for a restart")
+	}
+	if v = c.view(); v.Mode != "off" {
+		t.Fatalf("after the removal %+v", v)
+	}
+	bucket, err := c.s.store.Q().BucketByRef(t.Context(), seal.RoleCFProxy, c.s.cfSetID())
+	requireNoError(t, err)
+	attempt, _, st := c.check(cfWebTokenB)
+	mustStatus(t, "check", st, 200)
+	cfg := normalCFWeb(*c.baseConfig())
+	_, _, st = c.change(api.CFChange{Action: "setup", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, AttemptID: attempt, AccountID: cfWebAcct, Config: &cfg, Acknowledged: []string{"api-tokens", "memberships"}})
+	mustStatus(t, "setup again", st, 200)
+	again, err := c.s.store.Q().BucketByRef(t.Context(), seal.RoleCFProxy, c.s.cfSetID())
+	requireNoError(t, err)
+	if !bytes.Equal(again.ID, bucket.ID) {
+		t.Fatal("the set's bucket was not reused")
+	}
+	g = c.grantRead()
+	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st != 200 {
+		t.Fatalf("proxied after setting up again: %d", st)
+	}
+	if tk, err := c.s.cfParentToken(t.Context()); err != nil || tk != cfWebTokenB {
+		t.Fatalf("the bucket does not hold the new token (%v)", err)
+	}
+	c.scanRaw(cfWebTokenA, cfWebTokenB)
+}
+
+// The offline drill reads the web section from the backup's pin: the Cloudflare record is
+// checked, not reported unchecked.
+func TestCFWebPinnedForDrill(t *testing.T) {
+	c := newCFWeb(t)
+	if pinnedWebCloudflare(t.Context(), c.s.store) != nil {
+		t.Fatal("a web section before any setup")
+	}
+	c.setupWeb(cfWebTokenA)
+	got := pinnedWebCloudflare(t.Context(), c.s.store)
+	if got == nil || got.Source != config.SourceWeb || got.AccountID != cfWebAcct || got.APIBase != c.fake.URL+"/client/v4" {
+		t.Fatalf("pinned web section %+v", got)
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	_, err := c.s.store.DB().Exec(`VACUUM INTO ?`, backup)
+	requireNoError(t, err)
+	out, err := DrillBackup(backup, c.fix.recipient, []byte(c.fix.identity.String()), nil)
+	if err != nil || strings.Contains(out, "unchecked") {
+		t.Fatalf("drill: %s %v", out, err)
+	}
+}
+
+// A database writer rolls the pin back (drops the append-only triggers, deletes the newest
+// re-pin, moves personal_cutover back): the anchor beside the database catches it at start,
+// Cloudflare is held and announced, and the owner's confirmation (one tap) serves it again,
+// ending every Cloudflare grant.
+func TestCFWebPinRollback(t *testing.T) {
+	c := newCFWeb(t)
+	v := c.setupWeb(cfWebTokenA)
+	first := v.PinnedSHA
+	wider := *v.Config
+	narrower := wider
+	narrower.Scopes = map[string]api.CFWebScope{"cf.email": {Disabled: true}, "cf.dns.edit": {Disabled: true}}
+	_, _, st := c.change(api.CFChange{Action: "configure", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision, Config: &narrower})
+	mustStatus(t, "configure", st, 200)
+	if a, err := c.s.readPinAnchor(); err != nil || a == nil || a.Seq != 2 || a.SHA != c.s.configPin() {
+		t.Fatalf("anchor after two re-pins: %+v %v", a, err)
+	}
+	g := c.grantRead()
+	_, err := c.s.store.DB().Exec(`DROP TRIGGER config_repins_no_delete; DELETE FROM config_repins WHERE seq=(SELECT max(seq) FROM config_repins); UPDATE personal_cutover SET config_sha256=?`, first)
+	requireNoError(t, err)
+	c.restart(c.logs)
+	c.s.announceConfigChange(t.Context()) // what Serve does at start
+	v = c.view()
+	if v.Rollback == nil || v.Rollback.AnchorRepins != 2 || v.Rollback.Repins != 1 || v.Rollback.PinnedSHA != first || v.Config.Scopes["cf.dns.edit"].Disabled {
+		t.Fatalf("rollback not caught: %+v", v.Rollback)
+	}
+	// Nothing of Cloudflare is served: not the catalogue, not a request, not the proxy.
+	if st := c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil); st != 409 {
+		t.Fatalf("catalogue while held: %d", st)
+	}
+	if _, st := c.env.cfRequest(c.vaultEnv.agent, "cf.dns.edit", map[string]string{"zone": "example.com"}, "", 0); st != 409 {
+		t.Fatalf("request while held: %d", st)
+	}
+	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st == 200 {
+		t.Fatal("proxied while held")
+	}
+	if len(auditDetails(t, c.s.store.DB(), "config_rollback")) != 1 {
+		t.Fatal("the rollback is not audited")
+	}
+	c.nt.waitFor(t, "older than the one it applied last")
+	// A restart keeps holding (the anchor is not overwritten by the older pin).
+	c.restart(c.logs)
+	if v = c.view(); v.Rollback == nil {
+		t.Fatal("the hold did not survive a restart")
+	}
+	signed, _, st := c.change(api.CFChange{Action: "confirm", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	mustStatus(t, "confirm", st, 200)
+	if signed["anchor_repins"] != float64(2) || signed["repins"] != float64(1) || signed["ends"] != cfEndsAll || signed["config"] == "" {
+		t.Fatalf("signed confirmation %v", signed)
+	}
+	if v = c.view(); v.Rollback != nil {
+		t.Fatal("still held after the confirmation")
+	}
+	if a, _ := c.s.readPinAnchor(); a == nil || a.Seq != 1 || a.SHA != first {
+		t.Fatalf("anchor after the confirmation %+v", a)
+	}
+	mustStatus(t, "catalogue after the confirmation", c.host(c.vaultEnv.agent, "GET", "/v1/cf/catalogue", nil, nil), 200)
+	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st == 200 {
+		t.Fatal("a grant from before the rollback outlived the confirmation")
+	}
+	c.restart(c.logs)
+	if v = c.view(); v.Rollback != nil || v.Mode != "web" {
+		t.Fatalf("after the confirmation and a restart %+v", v)
+	}
+	// Nothing to confirm any more.
+	if _, st := c.preview(api.CFChange{Action: "confirm", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision}); st != 409 {
+		t.Fatalf("confirm without a rollback: %d", st)
+	}
+}
+
+// The expiry reminder: only when Cloudflare reported an expiry, once a local day, not while
+// Cloudflare is off.
+func TestCFExpirySweep(t *testing.T) {
+	c := newCFWeb(t)
+	c.setupWeb(cfWebTokenA)
+	ctx := t.Context()
+	now := c.clock.Now().In(time.Local)
+	noon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local)
+	if !noon.After(now) {
+		noon = noon.Add(24 * time.Hour)
+	}
+	c.clock.Advance(noon.Sub(now))
+	count := func() int {
+		c.nt.mu.Lock()
+		defer c.nt.mu.Unlock()
+		n := 0
+		for _, b := range c.nt.bodies {
+			if strings.Contains(b, "Cloudflare token of") {
+				n++
+			}
+		}
+		return n
+	}
+	// No expiry reported: nothing.
+	c.s.cfExpirySweep(ctx)
+	if count() != 0 {
+		t.Fatal("a reminder without an expiry")
+	}
+	_, err := c.s.store.DB().Exec(`UPDATE cf_token SET expires_on=?`, c.clock.Now().Add(72*time.Hour).UTC().Format(time.RFC3339))
+	requireNoError(t, err)
+	c.s.cf.lastExpiryLook = time.Time{}
+	c.s.cfExpirySweep(ctx)
+	c.nt.waitFor(t, "expires in 3 days")
+	c.clock.Advance(2 * time.Hour)
+	c.s.cfExpirySweep(ctx)
+	if count() != 1 {
+		t.Fatalf("reminders the same day: %d", count())
+	}
+	// Cloudflare off (a removal leaves no row; a row left behind must not remind either).
+	c.clock.Advance(24 * time.Hour)
+	c.s.cf.rt.Store(&cfRuntime{conf: &config.Cloudflare{}})
+	c.s.cfExpirySweep(ctx)
+	time.Sleep(100 * time.Millisecond)
+	if count() != 1 {
+		t.Fatal("a reminder while Cloudflare is off")
+	}
+}
+
+// A Remove while proxied calls, catalogue reads, snapshot reads and the sweeper run: nothing
+// panics (each loads the runtime once) and every call ends with an answer.
+func TestCFWebConcurrentRemove(t *testing.T) {
+	c := newCFWeb(t)
+	v := c.setupWeb(cfWebTokenA)
+	g := c.grantRead()
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var problems []string
+	note := func(s string) { mu.Lock(); problems = append(problems, s); mu.Unlock() }
+	for _, path := range []string{"/cf/client/v4/zones/" + cfWebZone, "/v1/cf/catalogue", "/v1/cf/snapshots"} {
+		wg.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				req, _ := http.NewRequest("GET", c.env.agent.URL+path, nil)
+				req.Header.Set(api.CFGrantHeader, g)
+				resp, err := c.vaultEnv.agent.Do(req)
+				if err != nil {
+					note(path + ": " + err.Error())
+					return
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode >= 500 && resp.StatusCode != 502 {
+					note(path + ": " + resp.Status)
+				}
+			}
+		}(path)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				note("sweeper panicked")
+			}
+		}()
+		for ctx.Err() == nil {
+			c.s.cf.lastPrune = time.Time{}
+			c.s.cfSweep(ctx)
+		}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	_, _, st := c.change(api.CFChange{Action: "remove", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	wg.Wait()
+	mustStatus(t, "remove", st, 200)
+	if len(problems) > 0 {
+		t.Fatalf("during the removal: %v", problems)
+	}
+	if strings.Contains(c.logs.String(), "panic") {
+		t.Fatal("a handler panicked")
 	}
 }

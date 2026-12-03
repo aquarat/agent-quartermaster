@@ -21,6 +21,7 @@ var catalogueTitle = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$`)
 var initialPolicy = api.DurationPolicy{Default: 3600, Soft: 86400, Indefinite: true, StandingDefault: 3600, StandingSoft: 86400, StandingIndefinite: true}
 
 func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk int64) (api.Catalogue, error) {
+	rt := s.cfr()
 	var empty api.Catalogue
 	if s.seal != nil {
 		if err := s.sealOwner(ctx, q, sess, pk); err != nil {
@@ -74,17 +75,17 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 			if !r.Auto {
 				continue
 			}
-			if s.cfr().cat == nil {
+			if rt.cat == nil {
 				return c, errConflict("unavailable automatic scope")
 			}
-			sc, ok := s.cfr().cat.Lookup(r.Scope)
+			sc, ok := rt.cat.Lookup(r.Scope)
 			if !ok || !sc.AutoApprove {
 				return c, errConflict("invalid automatic scope")
 			}
 			restriction := "allow-listed reads"
 			if r.Scope == api.CFScopeCachePurge {
 				zones := []string{}
-				for _, z := range s.cfConf().Zones {
+				for _, z := range rt.conf.Zones {
 					zones = append(zones, z.Name+"="+z.ID)
 				}
 				restriction = "files only; zones: " + strings.Join(zones, ",")
@@ -92,7 +93,7 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 			cap := min(sc.MaxTTL, s.cfg.TTL.MaxSeconds)
 			if r.Relax {
 				cap = o.Policy.Soft
-				if lim := s.cfConf().Scopes[r.Scope].MaxTTLSeconds; lim > 0 {
+				if lim := rt.conf.Scopes[r.Scope].MaxTTLSeconds; lim > 0 {
 					cap = min(cap, lim)
 				}
 			}
@@ -125,6 +126,7 @@ func (s *Server) catalogueHandler(w http.ResponseWriter, r *http.Request, sess s
 }
 
 func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api.CatalogueChange) error {
+	rt := s.cfr()
 	bad := errConflict("catalogue or admission changed; reload and review again")
 	if cat.OwnerID != c.Owner || !slices.Contains(canon.CatalogueActions[obj], action) {
 		return bad
@@ -236,10 +238,10 @@ func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api
 					}
 					continue
 				}
-				if s.cfr().cat == nil {
+				if rt.cat == nil {
 					return bad
 				}
-				sc, ok := s.cfr().cat.Lookup(r.Scope)
+				sc, ok := rt.cat.Lookup(r.Scope)
 				if !ok || r.Auto && !sc.AutoApprove || r.Standing && !sc.StandingAllowed || r.Relax && (r.Scope == api.CFScopeAdmin || r.Scope == api.CFScopeReadPrivate) {
 					return errBad("scope cannot offer the selected policy")
 				}

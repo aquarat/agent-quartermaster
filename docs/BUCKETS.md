@@ -464,7 +464,10 @@ pre-migration backup with the v0.4.1 binary.
 and boot checks only its fixed fields, because scopes, buckets and wraps change in normal use.
 Nothing records a monotonic state outside the DB, so an older format-2 copy of the same
 installation boots without complaint (§1). `seal-recover` writes a new pin (its
-`recovery_transition`), which a copy from before the recovery fails.
+`recovery_transition`), which a copy from before the recovery fails. One partial exception: the
+configuration pin's head is kept in `<data_dir>/config-pin.head` beside the database, and a pin
+behind it holds Cloudflare until the owner confirms it (decision `261203-151653-01`); a copy of
+the database restored without the data directory is caught there, a copy of both is not.
 
 ## 12. Tests
 

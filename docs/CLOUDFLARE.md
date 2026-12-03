@@ -705,6 +705,15 @@ token's facts are in `cf_token` (not secret). A binary older than this feature h
 (and everything the pin covers) for review: remove Cloudflare, or move it to the file, before
 downgrading.
 
+**Rollback.** The chain of re-pins proves each step, not how many there were: a writer of the
+database alone could delete the newest ones. So the broker also keeps the pin's head (how many
+re-pins, the newest fingerprint) in `<data_dir>/config-pin.head` and checks it at start (decision
+`261203-151653-01`). A pin behind it holds Cloudflare (agents get 409 `config_review`), is
+audited and announced, and the item says so: **Confirm this configuration…** (one tap; every
+Cloudflare grant, rule, request and window ends) or change it with Configure…. Restoring an older
+database backup without the data directory's anchor asks for this once. A writer who can also
+rewrite files in the data directory is not stopped by it.
+
 **File and web.** When the file has `[cloudflare] enabled = true` the page shows that
 configuration read-only ("set in its configuration file") and offers Replace and Look up only:
 Replace is how a sealed file-configured broker rotates its proxy parent. To move from the web to

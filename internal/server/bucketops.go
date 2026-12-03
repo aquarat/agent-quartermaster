@@ -144,7 +144,8 @@ func (s *Server) cfRecordFields(row store.BucketRow) [][]byte {
 	return s.cfFields(row.OrgID, row.ServiceID, row.Ref)
 }
 func (s *Server) cfFields(org, service, set string) [][]byte {
-	return cfFieldsFor(s.cfConf(), org, service, set)
+	rt := s.cfr()
+	return cfFieldsFor(rt.conf, org, service, set)
 }
 
 // cfFieldsFor binds a cf-proxy record to the issuer and account of conf.
@@ -209,7 +210,8 @@ func (s *Server) cfAutoHold(ctx context.Context, q *store.Q) bucketHold {
 // cfAutoOn reports whether the set's current policy still auto-approves some
 // scope the catalogue allows: the "auto" hold lives only while it does (§5).
 func (s *Server) cfAutoOn(ctx context.Context, q *store.Q, set string) (bool, error) {
-	if s.cfr().cat == nil {
+	rt := s.cfr()
+	if rt.cat == nil {
 		return false, nil
 	}
 	scopes, err := q.AutoScopes(ctx, set)
@@ -217,7 +219,7 @@ func (s *Server) cfAutoOn(ctx context.Context, q *store.Q, set string) (bool, er
 		return false, err
 	}
 	for _, name := range scopes {
-		if sc, ok := s.cfr().cat.Lookup(name); ok && sc.AutoApprove {
+		if sc, ok := rt.cat.Lookup(name); ok && sc.AutoApprove {
 			return true, nil
 		}
 	}

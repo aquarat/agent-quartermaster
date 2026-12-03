@@ -123,6 +123,10 @@ default effort, and prices optional or automatic.
 - `261203-144727-01-cloudflare-web-build-notes.md`: nested signed values as canonical-JSON strings;
   the page changes the account by Remove and Set up; Look up always a tap; the atomic runtime
   swap; windows end with a re-pin; test bases; coverage.
+- `261203-151653-01-config-pin-anchor.md`: the pin's head anchored in a file beside the database;
+  a pin behind it holds Cloudflare until the owner confirms or re-applies; what that does not
+  cover; review fixes (runtime loaded once, no request between commit and swap, Look up without
+  the lock, the attempt spent, no reminder while off, coverage corrected).
 
 ## Env names (Forgejo #2, #3)
 

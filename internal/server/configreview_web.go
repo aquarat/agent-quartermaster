@@ -207,7 +207,9 @@ func (s *Server) configReviewFinish(ctx context.Context, r *http.Request, sess s
 	st.restartCF = st.restartCF || restartCF
 	st.restartTTL = st.restartTTL || restartTTL
 	st.repins, st.last = st.repins+1, now.UTC()
+	repins := st.repins
 	st.mu.Unlock()
+	s.repinned(repins, rv.Config)
 	s.bcast.notify()
 	if s.seal != nil {
 		s.reconcileHolds(ctx) // ended auto-approvals and grants release their holds

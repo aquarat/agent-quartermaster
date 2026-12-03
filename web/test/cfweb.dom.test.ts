@@ -207,4 +207,21 @@ describe("Cloudflare from the web in a DOM", () => {
     await until(() => m.store.vault.cf.mode === "off");
     expect(body().innerHTML).not.toContain(TOKEN2);
   });
+
+  test("a pin found behind its anchor: Cloudflare held, the item says why, one tap confirms", async () => {
+    const cf = m.store.vault.cf;
+    Object.assign(cf, { mode: "web", config: { account_id: "0123456789abcdef0123456789abcdef", zones: [{ name: "example.com", id: "a".repeat(32) }], tunnels: [], d1_databases: [], worker_bindings: [], protected_access_hostnames: ["id.example.com"], protected_dns_names: [], traefik_origin: "", traefik_plain_origins: [], email_forward_allow: [], scopes: {} }, token: { kind: "user", token_id: "tok1", digest: "00112233aabbccdd", status: "active", not_before: "", expires_on: "", account_id: "0123456789abcdef0123456789abcdef", checked_at: Date.now() }, grants: 2 });
+    cf.rollback = { anchor_repins: 3, anchor_sha256: "f".repeat(64), repins: 2, pinned_sha256: cf.pinned, reason: "the database holds 2 reviewed configuration changes, the broker had applied 3" };
+    await reload();
+    select(undefined);
+    select(cfItem());
+    await until(() => !!page.el.querySelector(".cf-item .cf-rollback"));
+    const item = page.el.querySelector<HTMLElement>(".cf-item")!;
+    expect(item.querySelector(".cf-rollback")!.textContent).toContain("the broker had applied 3");
+    buttonOf(item, "Confirm this configuration…").click();
+    await until(() => hasButton(item, "Confirm with passkey"));
+    expect(item.querySelector(".cf-ends")!.textContent).toContain(ENDS_ALL);
+    buttonOf(item, "Confirm with passkey").click();
+    await until(() => cf.rollback === undefined);
+  });
 });

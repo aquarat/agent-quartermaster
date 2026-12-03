@@ -49,6 +49,9 @@ const (
 	// cfWebMaxBytes bounds the web configuration's JSON form (it is signed whole).
 	cfWebMaxBytes = 64 << 10
 	cfMaxObjects  = 200
+	// cfLookDeadline bounds a whole check, discovery or Look up (each call has its own
+	// cfUpstreamTimeout as well).
+	cfLookDeadline = 90 * time.Second
 )
 
 // cfTestBase is set by the interop build (cfweb_interop.go) from AQMASD_CLOUDFLARE_TEST_BASE.
@@ -114,7 +117,8 @@ func cloneCF(c *config.Cloudflare) (*config.Cloudflare, error) {
 
 // cfMode is "web", "file" or "off".
 func (s *Server) cfMode() string {
-	c := s.cfConf()
+	rt := s.cfr()
+	c := rt.conf
 	switch {
 	case !c.Enabled:
 		return "off"
@@ -579,6 +583,7 @@ func (s *Server) cloudflareWebRoutes(m *http.ServeMux) {
 
 // cfView is GET /api/ui/cloudflare (the owner's session).
 func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error) {
+	rt := s.cfr()
 	v := &api.CFWebView{Mode: s.cfMode(), Organisation: "personal", Path: cfProxyPath, Warnings: []string{}, Scopes: []api.CFScopeInfo{}}
 	q := s.store.Q()
 	if !q.Scoped() || s.seal == nil || !s.sealServing() {
@@ -604,7 +609,10 @@ func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error
 	s.pin.mu.RLock()
 	v.ReviewWaiting, v.RestartRequired = rv != nil, s.pin.restartCF || s.pin.restartTTL
 	s.pin.mu.RUnlock()
-	if c := s.cfConf(); c.Enabled {
+	if rb := s.cfRollback(); rb != nil {
+		v.Rollback = &api.CFRollback{AnchorRepins: rb.AnchorSeq, AnchorSHA: rb.AnchorSHA, Repins: rb.Seq, PinnedSHA: rb.SHA, Reason: rb.Reason}
+	}
+	if c := rt.conf; c.Enabled {
 		v.Config = cfWebFrom(c)
 		v.Warnings = append(v.Warnings, c.Warnings()...)
 	}
@@ -672,6 +680,8 @@ func (s *Server) cfTokenCheck(ctx context.Context, r *http.Request, sess string)
 		return nil, err
 	}
 	base := s.cfCheckBase()
+	ctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
+	defer cancel()
 	facts, accts, err := s.cfVerify(ctx, base, tok)
 	if err != nil {
 		return nil, err
@@ -695,7 +705,8 @@ func (s *Server) cfTokenCheck(ctx context.Context, r *http.Request, sess string)
 // cfCheckBase is the API a pasted token is checked against: the file's on a
 // file-configured broker, else the web one.
 func (s *Server) cfCheckBase() string {
-	if c := s.cfConf(); c.Enabled && c.Source == "" {
+	rt := s.cfr()
+	if c := rt.conf; c.Enabled && c.Source == "" {
 		return c.APIBase
 	}
 	return s.cfWebBase()
@@ -737,6 +748,8 @@ func (s *Server) cfDiscoverPasted(ctx context.Context, r *http.Request, sess str
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
+	defer cancel()
 	if !slices.ContainsFunc(p.cf.Accounts, func(a api.CFNamed) bool { return a.ID == in.Account }) {
 		return nil, errBad("the token does not reach that account")
 	}
@@ -763,11 +776,13 @@ type cfPlan struct {
 	recipient string
 	ends      string
 	row       store.BucketRow // the cf-proxy bucket (token-replace, remove, lookup)
+	rollback  *pinRollback    // confirm: what it confirms
 }
 
 // cfDerive checks a change against the current state and works out what it does. finish:
 // the inputs come from a signed text.
 func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*cfPlan, error) {
+	rt := s.cfr()
 	q := s.store.Q()
 	if _, err := s.vaultOwner(ctx, q, sess); err != nil {
 		return nil, errForbidden("owner session required")
@@ -798,7 +813,7 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 	if in.TokenRevision != tokRow.Revision {
 		return nil, errConflict("the Cloudflare token changed since this page loaded it: reload and try again")
 	}
-	cur := s.cfConf()
+	cur := rt.conf
 	if cur.Enabled {
 		pl.old = cfWebFrom(cur)
 	}
@@ -923,6 +938,23 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 			return nil, err
 		}
 		pl.repin, pl.ends = true, cfEndsAll
+	case "confirm":
+		rb := s.cfRollback()
+		if rb == nil {
+			return nil, errConflict("nothing to confirm: the configuration is the one the broker applied last")
+		}
+		if in.Config != nil || in.AttemptID != "" || in.PinnedSHA == "" {
+			return nil, errBad("a confirmation names the pin and nothing else")
+		}
+		pl.rollback, pl.ends = rb, cfEndsAll
+		if cur.Enabled {
+			c, err := cloneCF(cur)
+			if err != nil {
+				return nil, err
+			}
+			pl.newConf = c
+		}
+		return pl, nil
 	case "lookup":
 		if pl.mode == "off" {
 			return nil, errConflict("Cloudflare is not set up")
@@ -999,6 +1031,14 @@ func cfJSON(v any) string {
 // removal).
 func (pl *cfPlan) textFields() (id string, m map[string]any) {
 	m = map[string]any{}
+	if rb := pl.rollback; rb != nil {
+		m["pinned_sha256"], m["repins"], m["anchor_repins"], m["anchor_sha256"], m["reason"], m["ends"] = rb.SHA, rb.Seq, rb.AnchorSeq, rb.AnchorSHA, rb.Reason, pl.ends
+		m["config"] = ""
+		if pl.old != nil {
+			m["config"] = cfJSON(*pl.old)
+		}
+		return rb.SHA, m
+	}
 	tokenRev := pl.in.TokenRevision
 	if pl.token != nil {
 		m["attempt_id"], m["recipient"], m["token"] = pl.in.AttemptID, pl.recipient, cfJSON(*pl.token)
@@ -1173,14 +1213,19 @@ func (s *Server) cfFinish(ctx context.Context, r *http.Request, sess string) (an
 		ch.AccountID = a.ID
 		ch.TokenRevision = m.TokenRevision - 1 // the text names the revision the change makes
 	}
-	if m.Action == "configure" || m.Action == "remove" {
+	if m.Action == "configure" || m.Action == "remove" || m.Action == "confirm" {
 		// These name no token revision: they do not depend on it.
 		if t, ok, err := s.store.Q().CFTokenRow(ctx); err == nil && ok {
 			ch.TokenRevision = t.Revision
 		}
 	}
-	s.pin.repin.Lock()
-	defer s.pin.repin.Unlock()
+	if m.Action != "lookup" {
+		// One configuration change at a time. A Look up changes no configuration (its
+		// token-revision check is its compare-and-swap) and makes many upstream calls: it
+		// never holds the re-pin lock.
+		s.pin.repin.Lock()
+		defer s.pin.repin.Unlock()
+	}
 	pl, err := s.cfDerive(ctx, sess, ch)
 	if err != nil {
 		return nil, err
@@ -1206,8 +1251,11 @@ func (s *Server) cfFinish(ctx context.Context, r *http.Request, sess string) (an
 func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *cfPlan, canonical, assertion string, pk int64, nonce string) (*api.CFApplied, error) {
 	now := s.now()
 	out := &api.CFApplied{OK: true, Action: pl.in.Action, PinnedSHA: s.configPin()}
-	if pl.in.Action == "lookup" {
+	switch pl.in.Action {
+	case "lookup":
 		return s.cfLookup(ctx, pl, pk, nonce)
+	case "confirm":
+		return s.cfConfirm(ctx, r, pl, pk, nonce)
 	}
 	var tok string
 	if pl.token != nil {
@@ -1248,12 +1296,22 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 		if err != nil {
 			return nil, err
 		}
+		s.takeAttempt(sess, pl)
 		s.cfAnnounce(r, pl, nil)
 		s.bcast.notify()
 		return out, nil
 	}
+	// The new runtime is built before anything is written (it cannot fail afterwards), and
+	// swapped in before new Cloudflare requests may run again (swapMu): no request is checked
+	// against the old catalogue but bound to the new revision.
+	next, err := s.cfRuntimeFor(pl.newConf)
+	if err != nil {
+		s.log.Error("cloudflare: the new configuration could not be built", "error", err)
+		return nil, errConflict("the new Cloudflare configuration could not be built; nothing changed")
+	}
 	var removed []byte
-	err := s.withCA(ctx, s.store.Q(), seal.RoleSSHCA, func(p *pki.PKI) error {
+	s.cf.swapMu.Lock()
+	err = s.withCA(ctx, s.store.Q(), seal.RoleSSHCA, func(p *pki.PKI) error {
 		sign := func(msg []byte) ([]byte, error) {
 			sig, err := p.SSHSigner.Sign(rand.Reader, msg)
 			if err != nil {
@@ -1326,6 +1384,7 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 		})
 	})
 	if err != nil {
+		s.cf.swapMu.Unlock()
 		return nil, err
 	}
 	// The pin moved: what the broker serves now is the candidate.
@@ -1334,24 +1393,15 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 	st.sha, st.chain = pl.cand.ConfigHash, append(st.chain, pl.cand.ConfigHash)
 	st.plan, st.pinned = pl.cand, pl.cand.Public().TargetDefs()
 	st.repins, st.last = st.repins+1, now.UTC()
+	repins := st.repins
 	st.mu.Unlock()
+	s.repinned(repins, pl.cand.ConfigHash)
+	s.cf.rt.Store(next)
+	s.cf.swapMu.Unlock()
+	s.takeAttempt(sess, pl)
 	out.PinnedSHA = pl.cand.ConfigHash
 	// Open windows that include Cloudflare end (owner, answer 2).
-	ended := s.cfWindows(pl.setID)
-	if len(ended) > 0 {
-		p := &s.seal.windows
-		p.Lock()
-		for _, id := range ended {
-			delete(p.active, id)
-		}
-		p.Unlock()
-		for _, id := range ended {
-			s.seal.pool.release("window:" + id)
-			if err := s.store.Q().Audit(ctx, now, "system", "window_close", "window:"+id, "Cloudflare configuration changed"); err != nil {
-				s.log.Warn("could not audit a window's end")
-			}
-		}
-	}
+	ended := s.cfEndWindows(ctx, pl.setID, "Cloudflare configuration changed")
 	if removed != nil {
 		var id seal.ID
 		copy(id[:], removed)
@@ -1360,30 +1410,98 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 			s.log.Warn("WAL checkpoint after removing the Cloudflare token failed")
 		}
 	}
-	out.Restart = !s.cfSwap(pl.newConf)
 	s.reconcileHolds(ctx)
 	s.bcast.notify()
 	s.cfAnnounce(r, pl, ended)
 	return out, nil
 }
 
-// cfSwap serves conf from now on (nil: Cloudflare off). false: the new runtime could not be
-// built; Cloudflare is then held until a restart.
-func (s *Server) cfSwap(conf *config.Cloudflare) bool {
-	if conf == nil {
-		s.cf.rt.Store(&cfRuntime{conf: &config.Cloudflare{}})
-		return true
+// cfEndAll ends every Cloudflare grant, rule and request (a confirmation after a rollback:
+// the database may have brought back what had ended).
+func cfEndAll(ctx context.Context, q *store.Q, now time.Time, note string) error {
+	for _, x := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE requests SET status=CASE status WHEN 'approved' THEN 'revoked' ELSE 'expired' END,decision_note=? WHERE kind='cloudflare' AND status IN ('approved','pending')`, []any{note}},
+		{`UPDATE grants SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL`, []any{now.UnixMilli()}},
+		{`UPDATE standing SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL`, []any{now.UnixMilli()}},
+	} {
+		if _, err := q.Raw().ExecContext(ctx, x.sql, x.args...); err != nil {
+			return err
+		}
 	}
-	rt, err := s.buildCF(conf, false)
+	return nil
+}
+
+// cfEndWindows ends the open approval windows that include the set.
+func (s *Server) cfEndWindows(ctx context.Context, set, why string) []string {
+	ended := s.cfWindows(set)
+	if len(ended) == 0 {
+		return nil
+	}
+	p := &s.seal.windows
+	p.Lock()
+	for _, id := range ended {
+		delete(p.active, id)
+	}
+	p.Unlock()
+	for _, id := range ended {
+		s.seal.pool.release("window:" + id)
+		if err := s.store.Q().Audit(ctx, s.now(), "system", "window_close", "window:"+id, why); err != nil {
+			s.log.Warn("could not audit a window's end")
+		}
+	}
+	return ended
+}
+
+// cfConfirm is the owner's confirmation of the configuration found after a rollback: the
+// anchor moves to it, everything of Cloudflare that was live ends, and it is served.
+func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk int64, nonce string) (*api.CFApplied, error) {
+	now := s.now()
+	next, err := s.cfRuntimeFor(pl.newConf)
 	if err != nil {
-		s.log.Error("cloudflare: the new configuration could not be applied; it takes effect at the next start", "error", err)
-		s.pin.mu.Lock()
-		s.pin.restartCF = true
-		s.pin.mu.Unlock()
-		return false
+		s.log.Error("cloudflare: the confirmed configuration could not be built", "error", err)
+		return nil, errConflict("the Cloudflare configuration could not be built; re-apply it instead")
 	}
-	s.cf.rt.Store(rt)
-	return true
+	rb := pl.rollback
+	s.cf.swapMu.Lock()
+	err = s.store.Tx(ctx, func(q *store.Q) error {
+		if err := cfEndAll(ctx, q, now, "Cloudflare configuration confirmed after a rollback"); err != nil {
+			return err
+		}
+		return q.Audit(ctx, now, "owner", "cf_confirm", "config:"+rb.SHA, fmt.Sprintf("repins=%d pinned=%s anchor=%d/%s ends=%q passkey=%d nonce=%s", rb.Seq, rb.SHA, rb.AnchorSeq, rb.AnchorSHA, pl.ends, pk, nonce))
+	})
+	if err != nil {
+		s.cf.swapMu.Unlock()
+		return nil, err
+	}
+	s.repinned(rb.Seq, rb.SHA)
+	s.cf.rt.Store(next)
+	s.cf.swapMu.Unlock()
+	s.cfEndWindows(ctx, pl.setID, "Cloudflare configuration confirmed after a rollback")
+	s.reconcileHolds(ctx)
+	s.bcast.notify()
+	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: the Cloudflare configuration found after a rollback (%s) was confirmed on the approval page %s; every Cloudflare grant ended. If this was not you, remove Cloudflare in the Vault and sign out everywhere.", ref(rb.SHA), s.whereFrom(r)), "/#/vault", "")
+	return &api.CFApplied{OK: true, Action: "confirm", PinnedSHA: rb.SHA}, nil
+}
+
+// cfRuntimeFor builds the runtime that serves conf (nil: Cloudflare off).
+func (s *Server) cfRuntimeFor(conf *config.Cloudflare) (*cfRuntime, error) {
+	if conf == nil {
+		return &cfRuntime{conf: &config.Cloudflare{}}, nil
+	}
+	return s.buildCF(conf, false)
+}
+
+// takeAttempt spends the pasted token's attempt once it is stored: the session can no longer
+// use it (discovery) without a tap.
+func (s *Server) takeAttempt(sess string, pl *cfPlan) {
+	if pl.token != nil && pl.in.AttemptID != "" {
+		if p := s.seal.vault.get(s.now(), sess, pl.in.AttemptID, true); p != nil {
+			clear(p.priv)
+		}
+	}
 }
 
 func cfAuditWhat(pl *cfPlan) string {
@@ -1455,6 +1573,7 @@ func (s *Server) cfAnnounce(r *http.Request, pl *cfPlan, windows []string) {
 
 // cfLookup is the finish of a Look up: the tap opened the bucket for an instant.
 func (s *Server) cfLookup(ctx context.Context, pl *cfPlan, pk int64, nonce string) (*api.CFApplied, error) {
+	rt := s.cfr()
 	now := s.now()
 	s.cf.lookMu.Lock()
 	if !s.cf.lastLook.IsZero() && now.Sub(s.cf.lastLook) < cfLookupEvery && !now.Before(s.cf.lastLook) {
@@ -1463,11 +1582,13 @@ func (s *Server) cfLookup(ctx context.Context, pl *cfPlan, pk int64, nonce strin
 	}
 	s.cf.lastLook = now
 	s.cf.lookMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
+	defer cancel()
 	tok, err := s.cfParentToken(ctx)
 	if err != nil {
 		return nil, err
 	}
-	base := s.cfConf().APIBase
+	base := rt.conf.APIBase
 	facts, _, verr := s.cfVerify(ctx, base, tok)
 	var d *api.CFDiscovery
 	if verr == nil || facts.TokenID != "" {
@@ -1525,7 +1646,7 @@ func cfExpiryNotice(path string, expires string, now time.Time) string {
 // cfExpirySweep sends the stored token's expiry notice: hourly from ghNoticeHour on the
 // broker's local clock, at most once a local day (remembered in cf_token).
 func (s *Server) cfExpirySweep(ctx context.Context) {
-	if !s.sealServing() || !s.store.Q().Scoped() {
+	if !s.sealServing() || !s.store.Q().Scoped() || s.cfMode() == "off" {
 		return
 	}
 	now := s.now()

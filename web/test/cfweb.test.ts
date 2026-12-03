@@ -77,6 +77,11 @@ describe("the text the page expects", () => {
     const l = expectedText(seal, { action: "lookup", pinned_sha256: "p0", token_revision: 3, account_id: ACCT }, pv({ action: "lookup", repin: false, config_sha256: undefined, review: undefined, ends: undefined }), "set", undefined, { token_id: "t1", digest: "d1" });
     expect(l).toEqual({ v: 3, object: "cloudflare", action: "lookup", id: "set", installation: "inst", epoch: "ep", account_id: ACCT, token_revision: 3 });
   });
+  test("confirm after a rollback names the pin, both counts, the anchor, the reason and the configuration", () => {
+    const rb = { anchor_repins: 3, anchor_sha256: "f".repeat(64), repins: 2, pinned_sha256: "p0", reason: "why" };
+    const m = expectedText(seal, { action: "confirm", pinned_sha256: "p0", token_revision: 1 }, pv({ action: "confirm", repin: false, old: cfg, new: null, ends: ENDS_ALL }), "set", undefined, { token_id: "t1", digest: "d1" }, rb);
+    expect(m).toEqual({ v: 3, object: "cloudflare", action: "confirm", installation: "inst", epoch: "ep", id: "p0", pinned_sha256: "p0", repins: 2, anchor_repins: 3, anchor_sha256: "f".repeat(64), reason: "why", config: canonicalJSON(cfg), ends: ENDS_ALL });
+  });
   test("expiry notes", () => {
     const now = Date.parse("2026-12-03T10:00:00Z");
     expect(expiryNote("", now)).toBeNull();

@@ -628,6 +628,7 @@ func decisionPath(status, standing, note string) string {
 }
 
 func (v *vetFeed) buildRequest(ctx context.Context, e vetEvent, p *vetParts) error {
+	rt := v.s.cfr()
 	r, err := v.s.store.Q().GetRequest(ctx, e.id)
 	if err != nil {
 		return err
@@ -670,8 +671,8 @@ func (v *vetFeed) buildRequest(ctx context.Context, e vetEvent, p *vetParts) err
 	case vetapi.KindCloudflare:
 		p.scope = v.requestScope(ctx, r.ID)
 		p.facts["scope"], p.facts["scope_params"], p.facts["mode"] = r.Scope, r.ScopeParams, r.Mode
-		if v.s.cfr().cat != nil {
-			if sc, ok := v.s.cfr().cat.Lookup(r.Scope); ok {
+		if rt.cat != nil {
+			if sc, ok := rt.cat.Lookup(r.Scope); ok {
 				p.facts["risk"] = sc.Risk
 			}
 		}

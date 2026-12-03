@@ -50,6 +50,9 @@ type configState struct {
 	plan                  *organisations.Plan      // the loaded configuration's plan
 	repins                int                      // reviewed re-pins so far
 	last                  time.Time                // the last one
+	// rollback: at start the pin was behind its anchor outside the database (pinanchor.go);
+	// Cloudflare is held until the owner confirms or re-applies its configuration.
+	rollback *pinRollback
 }
 
 const configMismatch = "signed personal catalogue differs from configuration or CA; restore reviewed configuration before serving"
@@ -82,6 +85,11 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 	}
 	c := &s.pin
 	c.sha, c.chain, c.plan, c.pinned, c.repins, c.last = p.SHA, p.Chain, plan, p.Config.TargetDefs(), p.Repins, p.Last
+	if !(s.sealSetup || s.bucketMigrate || s.recovery || mode == modeMigration || mode == modeSetup) {
+		if c.rollback = s.anchorPin(p); c.rollback != nil {
+			s.log.Error("the configuration pin is older than the one this broker applied last: Cloudflare is held until the owner confirms or re-applies its configuration", "reason", c.rollback.Reason)
+		}
+	}
 	if plan.ConfigHash == p.SHA {
 		return nil
 	}
@@ -214,6 +222,9 @@ func (s *Server) resolveTarget(ctx context.Context, host int64, selector, user s
 func (s *Server) cfHeldErr() error {
 	s.pin.mu.RLock()
 	defer s.pin.mu.RUnlock()
+	if s.pin.rollback != nil {
+		return &apiErr{http.StatusConflict, api.ErrConfigReview, "Cloudflare: its configuration in the broker's database is older than the one the broker applied last; the owner confirms or re-applies it on the approval page (Vault → Cloudflare). Asking again does not help until then"}
+	}
 	if s.pin.review != nil && s.pin.cf {
 		return errConfigHeld("Cloudflare")
 	}
@@ -252,6 +263,12 @@ func isConfigHeld(err error) bool {
 
 // announceConfigChange records and pushes, once per start, that a change waits.
 func (s *Server) announceConfigChange(ctx context.Context) {
+	if rb := s.cfRollback(); rb != nil {
+		if err := s.store.Q().Audit(ctx, s.now(), "system", "config_rollback", "config:"+rb.SHA, fmt.Sprintf("anchor=%d/%s pinned=%d/%s: %s", rb.AnchorSeq, rb.AnchorSHA, rb.Seq, rb.SHA, rb.Reason)); err != nil {
+			s.log.Warn("could not audit the configuration rollback")
+		}
+		s.ownerNotice("aqmas: Cloudflare", "aqmas: the configuration in the broker's database is older than the one it applied last ("+rb.Reason+"). Cloudflare is held: confirm or re-apply its configuration in the Vault. If you did not restore a backup, someone changed the database.", "/#/vault", "")
+	}
 	r, _ := s.currentReview()
 	if r == nil {
 		return

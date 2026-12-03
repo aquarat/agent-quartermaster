@@ -231,6 +231,10 @@ account, removal) is a re-pin by its own tap over the same `Diff` the Settings c
 with the same effects (the set's requests, grants and rules end) and, in addition, the end of
 open approval windows that include Cloudflare. It is refused while a file change waits here.
 An enabled `[cloudflare]` in the file wins: its review shows the web section being replaced.
+Every re-pin also writes the pin's head to `<data_dir>/config-pin.head`; a pin found behind it at
+start (newest re-pins deleted, or an older database restored without the data directory) holds
+Cloudflare until the owner confirms the configuration or re-applies it (decision
+`261203-151653-01`; it does not stop a writer who can also rewrite that file).
 
 **Discarding** a change is restoring the reviewed file and restarting aqmasd: the broker never
 edits its own configuration. The owner's procedure is in [SETUP.md](SETUP.md#changing-the-configuration).

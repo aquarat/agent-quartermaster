@@ -883,7 +883,8 @@ types: `internal/api/cloudflare_web.go`.
 - `GET /api/ui/cloudflare` → `CFWebView {available, reason?, mode: off|file|web, organisation,
   path, set_id, pinned_sha256, review_waiting, restart_required, config: CFWebConfig|null,
   token: CFStoredToken|null, bucket_open, warnings[], scopes: CFScopeInfo[] (built-in, no
-  overrides), token_revision}`. `token` is present whenever the `cf-proxy` bucket holds a
+  overrides), token_revision, rollback?: {anchor_repins, anchor_sha256, repins, pinned_sha256,
+  reason}}`. `token` is present whenever the `cf-proxy` bucket holds a
   record; `known: false` for one sealed at seal-import that no Look up has checked yet.
 - `CFWebConfig {account_id, zones[], tunnels[], d1_databases[] ({name,id}), worker_bindings[]
   ({script, pages_project, allow[]}), protected_access_hostnames[], protected_dns_names[],
@@ -921,7 +922,12 @@ types: `internal/api/cloudflare_web.go`.
   the same account), `token-replace` (mode web or file; a checked attempt reaching the
   configured account; with another account and a `config` on a web broker it re-pins too),
   `remove` (mode web), `lookup` (mode web or file; `account_id` the configured one; at most one
-  per ten seconds, 429). Refused with 409 while Settings → Configuration has a review waiting,
+  per ten seconds, 429; it holds no lock across its upstream calls), `confirm` (only while
+  `rollback` is set: the configuration pin was found behind its anchor at start, decision
+  `261203-151653-01`; `pinned_sha256` the pin; it ends every Cloudflare grant, rule, request and
+  window and serves the configuration again). A check, discovery or Look up has an overall
+  90-second deadline. A successful setup or Replace spends its attempt (discovery with it then
+  answers 409). Refused with 409 while Settings → Configuration has a review waiting,
   while a change waits for a restart, when the configuration file changed since the start, or
   when `pinned_sha256` or `token_revision` is not the broker's.
 - The text: a v3 review of object `cloudflare` (`v, object, action, id, installation, epoch,
@@ -932,14 +938,16 @@ types: `internal/api/cloudflare_web.go`.
   configure and remove), `ends` (not for lookup), and for a re-pin `pinned_sha256`,
   `config_sha256`, `review` (the configuration review JSON the re-pin applies), `old` and
   `new` (the configuration as canonical-JSON strings, `""` for none). `id` is the new
-  fingerprint for a re-pin, else the set ID. `ends` is one of:
+  fingerprint for a re-pin, else the set ID. `confirm` signs instead `pinned_sha256`, `repins`,
+  `anchor_repins`, `anchor_sha256`, `reason`, `config` (canonical-JSON string, `""` for none)
+  and `ends`, with `id` the pin. `ends` is one of:
   `nothing: Cloudflare was not set up` (setup),
   `nothing: grants continue, and the broker's calls use the new token` (same-account Replace),
   `every Cloudflare grant, every "approve similar" rule for Cloudflare, every pending Cloudflare
   request and every open approval window that includes Cloudflare end` (every other change).
   The finish rebuilds the text from the state at that moment and applies only when it is
   byte-identical.
-- Audit: `cf_setup`, `cf_configure`, `cf_token_replace`, `cf_remove` (account, token id and
+- Audit: `config_rollback` (at start), `cf_confirm`, `cf_setup`, `cf_configure`, `cf_token_replace`, `cf_remove` (account, token id and
   digests, old and new fingerprint, changed keys, what ends, passkey, nonce), `cf_lookup`;
   each re-pin also appends its `config_repins` row. Every change is announced on ntfy and to
   every browser.

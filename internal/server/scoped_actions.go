@@ -13,6 +13,7 @@ import (
 // Build the card, challenge and transactional recheck from the same committed
 // request binding. Never use a host or organisation asserted by the client.
 func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (canon.Action, error) {
+	rt := s.cfr()
 	if !q.Scoped() {
 		return a, nil
 	}
@@ -113,14 +114,14 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 			return s.bindExec(ctx, q, a, r)
 		}
 	case api.KindCloudflare:
-		if b.Kind != "cloudflare-proxy" || s.cfr().cat == nil {
+		if b.Kind != "cloudflare-proxy" || rt.cat == nil {
 			return a, errConflict("Cloudflare authority changed")
 		}
-		res, err := s.cfr().cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
+		res, err := rt.cat.Reparse(r.Scope, r.ScopeParams, r.Mode)
 		if err != nil {
 			return a, err
 		}
-		a.AccountID = s.cfConf().AccountID
+		a.AccountID = rt.conf.AccountID
 		var pairs []string
 		for _, k := range []string{"db", "tunnel", "zone"} {
 			if id := res.IDs[k]; id != "" {

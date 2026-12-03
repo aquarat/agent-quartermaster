@@ -764,6 +764,7 @@ func (s *Server) requestItem(ctx context.Context, rq *store.Request) (*api.Pendi
 
 // cfRequestItem is the approval card of a Cloudflare request (docs/API.md 5.7).
 func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.PendingItem, error) {
+	rt := s.cfr()
 	var similar int
 	var err error
 	since := s.now().Add(-7 * 24 * time.Hour)
@@ -780,12 +781,12 @@ func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.Pen
 	if p, err := cfscope.ParseParams(rq.ScopeParams); err == nil {
 		pc.Params = p
 	}
-	if s.cfr().cat != nil {
-		if sc, ok := s.cfr().cat.Lookup(rq.Scope); ok {
+	if rt.cat != nil {
+		if sc, ok := rt.cat.Lookup(rq.Scope); ok {
 			pc.Title, pc.Description, pc.Risk = sc.Title, sc.Description, sc.Risk
 			pc.StandingAllowed = sc.StandingAllowed && rq.Mode == api.CFModeProxy
 		}
-		if res, err := s.cfr().cat.Reparse(rq.Scope, rq.ScopeParams, rq.Mode); err == nil {
+		if res, err := rt.cat.Reparse(rq.Scope, rq.ScopeParams, rq.Mode); err == nil {
 			pc.Permissions, pc.Notes = res.Permissions, res.Notes
 		} else if rq.Status == api.StatusPending {
 			pc.StandingAllowed = false
@@ -1061,6 +1062,7 @@ func (s *Server) consumeAction(ctx context.Context, sess, object, id, challengeI
 }
 
 func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Request, string) {
+	rt := s.cfr()
 	return func(w http.ResponseWriter, r *http.Request, sess string) {
 		ctx := r.Context()
 		var in api.DecideRequest
@@ -1159,7 +1161,7 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 		if object == canon.ObjectGrant {
 			s.afterGrantRevoke(ctx, id) // token grants: delete the child token upstream now
 		}
-		if s.cfr().minter != nil && (object == canon.ObjectHost || object == canon.ObjectEnrollment && sg.Replaces && sg.Action.Action == canon.ActionApprove) {
+		if rt.minter != nil && (object == canon.ObjectHost || object == canon.ObjectEnrollment && sg.Replaces && sg.Action.Action == canon.ActionApprove) {
 			s.sweepTokens(ctx)
 		}
 		s.bcast.notify()

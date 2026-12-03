@@ -156,6 +156,8 @@ export interface MockCloudflare {
   pinned: string;
   /** Live grants the next configuration change ends (shown in the preview's counts). */
   grants: number;
+  /** A pin found older than its anchor at start (Cloudflare held until confirmed). */
+  rollback?: { anchor_repins: number; anchor_sha256: string; repins: number; pinned_sha256: string; reason: string };
 }
 
 export class MockVault {
@@ -1057,6 +1059,7 @@ export class MockVault {
       warnings: c.config && !c.config.protected_access_hostnames.length ? ["cloudflare.protected_access_hostnames is empty"] : [],
       scopes: CF_SCOPES,
       token_revision: c.revision,
+      rollback: c.rollback,
     };
   }
   private cfDiscovery(account: string): CFDiscovery {
@@ -1118,6 +1121,11 @@ export class MockVault {
       case "lookup":
         if (c.mode === "off") fail(409, "conflict", "Cloudflare is not set up");
         break;
+      case "confirm": {
+        const rb = c.rollback ?? fail(409, "conflict", "nothing to confirm");
+        const fields = { pinned_sha256: rb.pinned_sha256, repins: rb.repins, anchor_repins: rb.anchor_repins, anchor_sha256: rb.anchor_sha256, reason: rb.reason, config: old ? canonicalJSON(old) : "", ends: ENDS_ALL };
+        return { action, repin: false, ends: ENDS_ALL, old, next: old, configSha: "", review: "", fields, id: rb.pinned_sha256, pasted };
+      }
       default:
         fail(400, "bad_request", "unknown Cloudflare action");
     }
@@ -1193,6 +1201,11 @@ export class MockVault {
         case "remove":
           Object.assign(c, { mode: "off", config: null, token: null, revision: 0, pinned: d.configSha, grants: 0 });
           break;
+        case "confirm":
+          c.rollback = undefined;
+          c.grants = 0;
+          this.deps.audit("cf_confirm", "config:" + c.pinned, "mock");
+          return { ok: true, action, pinned_sha256: c.pinned, restart_required: false };
         case "lookup":
           c.token = { ...(c.token ?? { kind: "user", token_id: "tokseal00", digest: "5ea1ed00aa11bb22", status: "active", not_before: "", expires_on: "" }), account_id: String(ch.account_id), checked_at: Date.now() };
           this.deps.audit("cf_lookup", "set:" + CF_SET, "account=" + ch.account_id);

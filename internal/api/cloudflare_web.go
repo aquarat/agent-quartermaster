@@ -88,6 +88,19 @@ type CFWebView struct {
 	// TokenRevision is the compare-and-swap value of token-replace (0: none stored from
 	// the web yet).
 	TokenRevision int `json:"token_revision"`
+	// Rollback: at start the configuration pin was older than the one the broker applied
+	// last (its anchor outside the database); Cloudflare is held until the owner confirms
+	// (action "confirm") or re-applies the configuration.
+	Rollback *CFRollback `json:"rollback,omitempty"`
+}
+
+// CFRollback is a configuration pin found behind its anchor at start.
+type CFRollback struct {
+	AnchorRepins int    `json:"anchor_repins"`
+	AnchorSHA    string `json:"anchor_sha256"`
+	Repins       int    `json:"repins"`
+	PinnedSHA    string `json:"pinned_sha256"`
+	Reason       string `json:"reason"`
 }
 
 // CFTokenCheck is POST /api/ui/cloudflare/token/check: what Cloudflare says about a pasted
@@ -125,7 +138,7 @@ type CFDiscovery struct {
 
 // CFChange is the body of POST /api/ui/cloudflare/{preview,challenge}.
 type CFChange struct {
-	Action        string       `json:"action"` // setup | configure | token-replace | remove | lookup
+	Action        string       `json:"action"` // setup | configure | token-replace | remove | lookup | confirm
 	PinnedSHA     string       `json:"pinned_sha256"`
 	TokenRevision int          `json:"token_revision"`
 	AttemptID     string       `json:"attempt_id,omitempty"`
