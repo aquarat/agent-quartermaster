@@ -427,7 +427,16 @@ if timeout 60 "$AQMAS" cf api GET /zones --why 'after close all' </dev/null >/de
 [[ $(owner reopen) == 1 ]] || fail 'reopen the proxy parent'
 cfapi GET /zones --why 'after reopen' >/dev/null || fail 'proxy after reopen'
 ok 'sealed proxy parent: the approval opens only its bucket (grant hold); close all pauses the grant; reopen resumes it'
+owner cf-view | bun -e 'const v=await Bun.stdin.json();if(!v.available||v.mode!=="file"||!v.token||v.token.known)process.exit(1)' || fail 'the Cloudflare item (file-configured, sealed)'
+# The seal import removed the token files: the new token is pasted from a file of its own.
+(umask 077 && printf '%s\n' "$MINTER_TOK" >"$T/web-token")
+owner cf-replace "$T/web-token" >/dev/null 2>"$T/cf-replace.err" || { cat "$T/cf-replace.err" >&2; fail 'replace the proxy parent from the page'; }
+cfapi GET /zones --why 'after a web Replace' >/dev/null || fail 'proxy after a web Replace'
+owner cf-lookup 2>"$T/cf-lookup.err" | bun -e 'const o=await Bun.stdin.json();if(!o.lookup||!o.lookup.zones.some(z=>z.name==="example.com"))process.exit(1)' || fail 'Look up with the stored token'
+rm -f "$T/web-token"
+owner cf-view | bun -e 'const v=await Bun.stdin.json();if(!v.token.known||v.token_revision!==1)process.exit(1)' || fail 'token facts after Replace and Look up'
+ok 'web Replace of a file-configured sealed proxy parent (the grant continues) and Look up'
 for token in "$PROXY_TOK" "$MINTER_TOK"; do
-  if grep -aFl "$token" "$T/data/aqmas.db" "$T/data/aqmas.db-wal" "$T"/seal-*.log "$T"/locked-cf.* "$T/data"/seal-stage-*/manifest.json "$T"/closed-cf.err 2>/dev/null | grep -q .; then fail 'sealed parent leaked'; fi
+  if grep -aFl "$token" "$T/data/aqmas.db" "$T/data/aqmas.db-wal" "$T"/seal-*.log "$T"/locked-cf.* "$T/data"/seal-stage-*/manifest.json "$T"/closed-cf.err "$T"/cf-replace.err "$T"/cf-lookup.err 2>/dev/null | grep -q .; then fail 'sealed parent leaked'; fi
 done
 echo "interop-cf: ALL OK"

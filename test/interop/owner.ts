@@ -48,6 +48,12 @@
 //   config-view                   print the pin, its re-pin count, the last re-pin and the review
 //   config-repin                  approve it as the Settings card does (one tap)
 //
+// Cloudflare from the web (docs/CLOUDFLARE.md §8.1), through web/src/cfweb.ts:
+//   cf-view                       print GET /api/ui/cloudflare
+//   cf-replace FILE               replace the proxy parent with the token in FILE (same account;
+//                                 acknowledges what the check finds), one tap
+//   cf-lookup                     Look up in Cloudflare with the stored token (one tap), print it
+//
 // Every signed action prints its canonical text on stderr ("owner: signing ...").
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -435,6 +441,30 @@ try {
       // On a sealed broker the tap opens the SSH CA, which signs the re-pin's history row.
       const tap = await rv.checkTap(b, cr.expectedRepin(r, seal ? { installation: seal.installation, epoch: seal.epoch } : null), new URL(origin).hostname, { allowOpen: !!seal });
       const out = await api.configPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) });
+      await persist();
+      console.log(JSON.stringify(out));
+      break;
+    }
+    case "cf-view": {
+      console.log(JSON.stringify(await api.cloudflare!()));
+      break;
+    }
+    case "cf-replace":
+    case "cf-lookup": {
+      // The item view's own ceremonies (web/src/cfweb.ts): the text is checked before the tap.
+      const cf = await import(`${web}/src/cfweb.ts`);
+      const seal = await api.sealStatus!();
+      const v = await api.cloudflare!();
+      const acct = v.config!.account_id;
+      let pasted: any;
+      let ch: any = { action: "lookup", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision, account_id: acct };
+      if (cmd === "cf-replace") {
+        pasted = await cf.cfCheck(api, seal, v.set_id, readFileSync(args[0]!, "utf8").trim());
+        ch = { action: "token-replace", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision, attempt_id: pasted.attempt_id, account_id: acct, acknowledged: [...pasted.check.dangerous].sort() };
+      }
+      const r = await cf.cfChange(api, seal, v, ch, pasted, new URL(origin).hostname);
+      console.error("owner: signing Cloudflare " + ch.action + " (" + r.detail + ")");
+      const out = await r.tap(auth);
       await persist();
       console.log(JSON.stringify(out));
       break;
