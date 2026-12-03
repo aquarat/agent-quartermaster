@@ -207,8 +207,9 @@ func TestCFWebLifecycle(t *testing.T) {
 	}
 	signed, out, st := c.change(setup)
 	mustStatus(t, "setup", st, 200)
-	tok, _ := signed["token"].(map[string]any)
-	if signed["object"] != "cloudflare" || signed["action"] != "setup" || tok["digest"] != ghDigest(cfWebTokenA) || signed["token_revision"] != float64(1) || signed["old"] != nil {
+	var tok map[string]any
+	requireNoError(t, json.Unmarshal([]byte(signed["token"].(string)), &tok))
+	if signed["object"] != "cloudflare" || signed["action"] != "setup" || tok["digest"] != ghDigest(cfWebTokenA) || signed["token_revision"] != float64(1) || signed["old"] != "" || strings.Contains(signed["token"].(string), " ") {
 		t.Fatalf("signed setup %v", signed)
 	}
 	if !out.OK || out.Restart || out.PinnedSHA == v.PinnedSHA {
@@ -259,7 +260,7 @@ func TestCFWebLifecycle(t *testing.T) {
 	}
 	signed, _, st = c.change(conf)
 	mustStatus(t, "configure", st, 200)
-	if signed["ends"] != cfEndsAll || signed["old"] == nil || signed["token_revision"] != nil {
+	if signed["ends"] != cfEndsAll || signed["old"] == "" || signed["token_revision"] != nil {
 		t.Fatalf("signed configure %v", signed)
 	}
 	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st == 200 {
@@ -294,7 +295,7 @@ func TestCFWebLifecycle(t *testing.T) {
 	}
 	signed, _, st = c.change(rep)
 	mustStatus(t, "replace", st, 200)
-	if signed["token_revision"] != float64(2) || signed["old_token"].(map[string]any)["digest"] != ghDigest(cfWebTokenA) {
+	if signed["token_revision"] != float64(2) || !strings.Contains(signed["old_token"].(string), ghDigest(cfWebTokenA)) {
 		t.Fatalf("signed replace %v", signed)
 	}
 	if st, _ := c.proxied(g, "/zones/"+cfWebZone); st != 200 {
@@ -330,7 +331,7 @@ func TestCFWebLifecycle(t *testing.T) {
 	// Remove: Cloudflare is off, the bucket and the facts are gone.
 	signed, out, st = c.change(api.CFChange{Action: "remove", PinnedSHA: v.PinnedSHA, TokenRevision: v.TokenRevision})
 	mustStatus(t, "remove", st, 200)
-	if signed["new"] != nil || signed["ends"] != cfEndsAll {
+	if signed["new"] != "" || signed["ends"] != cfEndsAll {
 		t.Fatalf("signed remove %v", signed)
 	}
 	v = c.view()

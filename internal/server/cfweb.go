@@ -987,18 +987,27 @@ func cfNotWeb(mode string) string {
 	return "Cloudflare is not set up"
 }
 
-// cfTextFields are the signed fields of a change besides the v3 ones.
+// cfJSON is a nested value of a signed text, as one string (sorted keys; the page's
+// canonicalJSON gives the same bytes), so that the text stays one flat object.
+func cfJSON(v any) string {
+	s, _ := reviewJSON(asSorted(v))
+	return s
+}
+
+// textFields are the signed fields of a change besides the v3 ones. Nested values are
+// strings of canonical JSON: "" where there is none (old before a setup, new after a
+// removal).
 func (pl *cfPlan) textFields() (id string, m map[string]any) {
 	m = map[string]any{}
 	tokenRev := pl.in.TokenRevision
 	if pl.token != nil {
-		m["attempt_id"], m["recipient"], m["token"] = pl.in.AttemptID, pl.recipient, asSorted(*pl.token)
-		m["account"], m["acknowledged"] = map[string]any{"id": pl.account.ID, "name": pl.account.Name}, pl.in.Acknowledged
+		m["attempt_id"], m["recipient"], m["token"] = pl.in.AttemptID, pl.recipient, cfJSON(*pl.token)
+		m["account"], m["acknowledged"] = cfJSON(pl.account), pl.in.Acknowledged
 		tokenRev++
 	}
 	switch pl.in.Action {
 	case "token-replace", "remove":
-		m["old_token"] = map[string]any{"token_id": pl.oldToken.TokenID, "digest": pl.oldToken.Digest}
+		m["old_token"] = cfJSON(map[string]string{"token_id": pl.oldToken.TokenID, "digest": pl.oldToken.Digest})
 	}
 	if pl.in.Action == "lookup" {
 		m["account_id"] = pl.in.AccountID
@@ -1013,12 +1022,12 @@ func (pl *cfPlan) textFields() (id string, m map[string]any) {
 		return pl.setID, m
 	}
 	m["pinned_sha256"], m["config_sha256"], m["review"] = pl.pinned.SHA, pl.cand.ConfigHash, pl.reviewTxt
-	m["old"], m["new"] = nil, nil
+	m["old"], m["new"] = "", ""
 	if pl.old != nil {
-		m["old"] = asSorted(*pl.old)
+		m["old"] = cfJSON(*pl.old)
 	}
 	if pl.new != nil {
-		m["new"] = asSorted(*pl.new)
+		m["new"] = cfJSON(*pl.new)
 	}
 	return pl.cand.ConfigHash, m
 }
@@ -1121,14 +1130,14 @@ func (s *Server) cfChallenge(ctx context.Context, r *http.Request, sess string) 
 // cfSigned is the part of a signed text a finish rebuilds the change from.
 type cfSigned struct {
 	Object, Action, ID, Nonce string
-	IssuedAt                  string           `json:"issued_at"`
-	PinnedSHA                 string           `json:"pinned_sha256"`
-	TokenRevision             int              `json:"token_revision"`
-	AttemptID                 string           `json:"attempt_id"`
-	AccountID                 string           `json:"account_id"`
-	Account                   *api.CFNamed     `json:"account"`
-	New                       *api.CFWebConfig `json:"new"`
-	Acknowledged              []string         `json:"acknowledged"`
+	IssuedAt                  string   `json:"issued_at"`
+	PinnedSHA                 string   `json:"pinned_sha256"`
+	TokenRevision             int      `json:"token_revision"`
+	AttemptID                 string   `json:"attempt_id"`
+	AccountID                 string   `json:"account_id"`
+	Account                   string   `json:"account"`
+	New                       string   `json:"new"`
+	Acknowledged              []string `json:"acknowledged"`
 }
 
 func (s *Server) cfFinish(ctx context.Context, r *http.Request, sess string) (any, error) {
@@ -1148,9 +1157,20 @@ func (s *Server) cfFinish(ctx context.Context, r *http.Request, sess string) (an
 	}
 	// Rebuild the inputs from the signed text; cfDerive checks them against the state now
 	// and the text is rebuilt and compared byte for byte below.
-	ch := api.CFChange{Action: m.Action, PinnedSHA: m.PinnedSHA, AttemptID: m.AttemptID, AccountID: m.AccountID, Config: m.New, Acknowledged: m.Acknowledged, TokenRevision: m.TokenRevision}
-	if m.Account != nil {
-		ch.AccountID = m.Account.ID
+	ch := api.CFChange{Action: m.Action, PinnedSHA: m.PinnedSHA, AttemptID: m.AttemptID, AccountID: m.AccountID, Acknowledged: m.Acknowledged, TokenRevision: m.TokenRevision}
+	if m.New != "" {
+		var w api.CFWebConfig
+		if json.Unmarshal([]byte(m.New), &w) != nil {
+			return nil, errBad("invalid Cloudflare change")
+		}
+		ch.Config = &w
+	}
+	if m.Account != "" {
+		var a api.CFNamed
+		if json.Unmarshal([]byte(m.Account), &a) != nil {
+			return nil, errBad("invalid Cloudflare change")
+		}
+		ch.AccountID = a.ID
 		ch.TokenRevision = m.TokenRevision - 1 // the text names the revision the change makes
 	}
 	if m.Action == "configure" || m.Action == "remove" {
