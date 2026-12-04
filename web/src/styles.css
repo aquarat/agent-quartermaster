@@ -434,8 +434,8 @@ input[type="text"] {
 
 .facts {
   display: grid;
-  /* The labels take what they need, but never more than half a narrow card. */
-  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  /* The labels take what they need, but not much more than half a narrow card. */
+  grid-template-columns: fit-content(55%) minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
 }
