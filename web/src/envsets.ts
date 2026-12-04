@@ -982,12 +982,14 @@ export function envPanel(
   // What hosts ask for, one list newest first whatever its kind (the IDs are ULIDs); then the
   // owner's own edits staged from the CLI (random IDs; each lives 5 minutes from when it was
   // staged, so the latest expiry is the newest), then the rules.
-  const asked: { id: string; card: () => HTMLElement }[] = [
-    ...(state.groups ?? []).map((g) => ({ id: g.id, card: () => groupCard(api, auth, v, g, caps, refresh, files) })),
-    ...(state.proposals ?? []).map((p) => ({ id: p.id, card: () => proposalCard(api, auth, v, p, refresh, files[p.id]) })),
-    ...state.releases.map((item) => ({ id: item.id, card: () => releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]) })),
+  // Waiting ones first (an approved release stays listed, to revoke, until it ends), as on the
+  // signature and GitHub cards.
+  const asked: { id: string; waiting: boolean; card: () => HTMLElement }[] = [
+    ...(state.groups ?? []).map((g) => ({ id: g.id, waiting: g.status === "pending", card: () => groupCard(api, auth, v, g, caps, refresh, files) })),
+    ...(state.proposals ?? []).map((p) => ({ id: p.id, waiting: p.status === "pending", card: () => proposalCard(api, auth, v, p, refresh, files[p.id]) })),
+    ...state.releases.map((item) => ({ id: item.id, waiting: item.status === "pending", card: () => releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]) })),
   ];
-  for (const x of asked.sort(newestFirst)) box.append(x.card());
+  for (const x of asked.sort((a, b) => Number(b.waiting) - Number(a.waiting) || newestFirst(a, b))) box.append(x.card());
   for (const item of [...state.drafts].sort((a, b) => b.expires_at - a.expires_at)) box.append(draftCard(api, auth, v, item, refresh, files[item.id]));
   for (const st of [...(state.standing ?? [])].sort(newestFirst)) {
     const status = h("div", { role: "status" });

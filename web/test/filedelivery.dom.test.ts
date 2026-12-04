@@ -94,6 +94,11 @@ describe("checkout files on the env cards", () => {
     const panel = envPanel(api, auth, seal, env, null, () => undefined);
     const order = [...panel.querySelectorAll<HTMLElement>("[data-release], [data-proposal]")].map((e) => e.dataset["release"] ?? e.dataset["proposal"]);
     expect(order.filter((id) => [ids[older], prop, ids[newer]].includes(id!))).toEqual([ids[newer], prop, ids[older]]);
+    // An approved release (listed to revoke until it ends) goes below what still waits.
+    for (const r of env.releases) if (r.id === ids[newer]) r.status = "approved";
+    const again = envPanel(api, auth, seal, env, null, () => undefined);
+    const order2 = [...again.querySelectorAll<HTMLElement>("[data-release], [data-proposal]")].map((e) => e.dataset["release"] ?? e.dataset["proposal"]);
+    expect(order2.filter((id) => [ids[older], prop, ids[newer]].includes(id!))).toEqual([prop, ids[older], ids[newer]]);
     vault.cancelProposal(prop);
     vault.releases = vault.releases.filter((r) => r["id"] !== older && r["id"] !== newer);
   });

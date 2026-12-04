@@ -434,13 +434,15 @@ input[type="text"] {
 
 .facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  /* The labels take what they need, but never more than half a narrow card. */
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
 }
 .facts dt {
   color: var(--muted);
   font-size: 0.9375rem;
+  overflow-wrap: anywhere;
 }
 .facts dd {
   margin: 0;
@@ -3122,8 +3124,8 @@ dialog.search-dialog::backdrop {
   gap: 8px;
 }
 
-/* Settings → Configuration changed */
-.config-review .fp {
+/* Settings → Configuration (and changed): a fingerprint breaks anywhere on a narrow screen. */
+.fp {
   overflow-wrap: anywhere;
 }
 .config-diff {
