@@ -44,7 +44,7 @@ Seven tabs (a row in the header on a wide screen, a bar along the bottom on a ph
 
 | Tab | Holds | Why its own tab |
 |---|---|---|
-| **Approvals** | what waits (signatures, env releases, access, join requests), active access, auto-approvals | the daily page; nothing else competes with it |
+| **Approvals** | what waits (signatures, env releases, access, join requests), active access, auto-approvals; each list newest first (signatures and GitHub: waiting ones before live ones) | the daily page; nothing else competes with it |
 | **Vault** | every credential as a list; the selected item; Add item | the owner's request, and where most of Admin's length was |
 | **Hosts** | enrolled hosts, the organisations each may ask for (Admit/Remove), Revoke | "who can ask" is one question; it was split between Organisations and Hosts |
 | **Activity** | the audit log with its filters | long, and read on purpose rather than in passing |

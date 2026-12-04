@@ -8,7 +8,7 @@ import { type PendingItem, type PasskeyInfo } from "./types";
 import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
 import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
-import { visibleText } from "./format";
+import { newestFirst, visibleText } from "./format";
 import { isHigh, splitFlags } from "./execspec";
 export interface Settings {
   enabled: boolean;
@@ -446,7 +446,7 @@ export function multiPanel(
     },
     review,
   );
-  for (const item of items) {
+  for (const item of [...items].sort(newestFirst)) {
     if (
       !item.scoped_facts ||
       item.kind === "enrollment" ||
@@ -507,7 +507,7 @@ export function multiPanel(
     );
   }
   // Env releases at ordinary risk (decided by a window: never; by a Batch: since 0.15.0).
-  for (const r of releases.filter(envOrdinary)) {
+  for (const r of releases.filter(envOrdinary).sort(newestFirst)) {
     const on = h("input", { type: "checkbox" }),
       deny = h("input", { type: "checkbox" }),
       ttl = h("input", { type: "number", value: String(r.ttl_seconds) });

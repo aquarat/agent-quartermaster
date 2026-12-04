@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ago, countdown, duration, isPlainName, ttlChoices, visibleText } from "../src/format";
+import { ago, countdown, duration, isPlainName, newestFirst, ttlChoices, visibleText } from "../src/format";
 
 describe("format", () => {
   test("duration", () => {
@@ -55,5 +55,8 @@ describe("format", () => {
     expect(isPlainName("a b")).toBe(false);
     expect(isPlainName("")).toBe(false);
   });
+  test("newestFirst: the broker's IDs are ULIDs, so the latest sorts first", () => {
+    const ids = ["01PM0XY5WRH2AAAAAAAAAAAAAA", "01PM0XY5WSAAAAAAAAAAAAAAAA", "01PM0XY5WQZZZZZZZZZZZZZZZZ"];
+    expect(ids.map((id) => ({ id })).sort(newestFirst).map((x) => x.id)).toEqual(["01PM0XY5WSAAAAAAAAAAAAAAAA", "01PM0XY5WRH2AAAAAAAAAAAAAA", "01PM0XY5WQZZZZZZZZZZZZZZZZ"]);
+  });
 });
-

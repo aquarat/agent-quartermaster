@@ -7,7 +7,7 @@
 import { ApiError } from "./api";
 import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
-import { ago, absoluteTime, countdown, duration, visibleText as vt } from "./format";
+import { ago, absoluteTime, countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type Bounds, CAPABILITIES, CAP_WORKFLOWS, HIGH_RISK_MAX_SECONDS, LEVELS, MAX_REPOSITORIES, accessHighRisk, boundsProblem, defaultBounds, isHighRisk, isWildcard, levelRank, lookupCap, normalise, sortedSet, validPattern } from "./ghaccess";
 import { type Finding, GITHUB_TOKENS, RECOMMENDED_SCOPES, WORKFLOW_SCOPE, capsLacking, covers, expiryShort, mainTokenURL, missingScopes, pairFindings, scopeDrift, tokenFindings, tokenShape, workflowTokenURL } from "./ghscopes";
 import { type GHChoice, type GHDecision, type GHOwnerRequest, type GHRecheck, type GHTokenRecord, type GitHubCreated, type SealedTokens, STANDING_CHOICES, catalogueMismatch, choiceProblem, describeBounds, githubBounds, githubCheck, githubCreate, githubDecision, githubRecheck, githubReplace, workflowCapable } from "./github";
@@ -808,5 +808,5 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
 /** Pending GitHub requests first, then live grants and rules. */
 export function githubCards(host: VaultHost, seal: SealView, state: VaultState): HTMLElement[] {
   const order = (r: GHOwnerRequest) => (r.status === "pending" ? 0 : 1);
-  return [...(state.github ?? [])].sort((a, b) => order(a) - order(b) || (a.id < b.id ? -1 : 1)).map((r) => card(host, seal, state, r));
+  return [...(state.github ?? [])].sort((a, b) => order(a) - order(b) || newestFirst(a, b)).map((r) => card(host, seal, state, r));
 }

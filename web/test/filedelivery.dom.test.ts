@@ -82,6 +82,22 @@ describe("checkout files on the env cards", () => {
     vault.cancelProposal(id);
   });
 
+  test("what hosts ask for is one list, newest first, whatever its kind", async () => {
+    const { envPanel } = await import("../src/envsets");
+    const prop = vault.addProposal("client-a/billing/dev", "import", { APP_ID: "1" }, { create: true, title: "Dev env" });
+    const older = vault.addRelease("client-a/paas/staging", "process");
+    const newer = vault.addRelease("client-a/paas/staging", "process");
+    const env = await api.envState!();
+    // IDs that sort by time, as the broker's ULIDs do: the proposal between the two releases.
+    const ids = { [older]: prop.slice(0, -1) + "0", [newer]: prop + "Z" };
+    for (const r of env.releases) r.id = ids[r.id] ?? r.id;
+    const panel = envPanel(api, auth, seal, env, null, () => undefined);
+    const order = [...panel.querySelectorAll<HTMLElement>("[data-release], [data-proposal]")].map((e) => e.dataset["release"] ?? e.dataset["proposal"]);
+    expect(order.filter((id) => [ids[older], prop, ids[newer]].includes(id!))).toEqual([ids[newer], prop, ids[older]]);
+    vault.cancelProposal(prop);
+    vault.releases = vault.releases.filter((r) => r["id"] !== older && r["id"] !== newer);
+  });
+
   test("a file release says what is quoted and what was not checked; names stay text", async () => {
     const { envPanel } = await import("../src/envsets");
     const rel = vault.addRelease("client-a/paas/staging", "file");

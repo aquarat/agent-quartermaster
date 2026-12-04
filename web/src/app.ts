@@ -50,6 +50,7 @@ import {
   kindLabel,
   shortDate,
   ttlChoices,
+  newestFirst,
   visibleText as vt,
 } from "./format";
 import { CF_RISKS, cfScope, paramPairs, parseScopeParams, riskLabel, sentenceCase, unusualParams, type CFScopeDesc } from "./cfscopes";
@@ -166,6 +167,13 @@ function refocus(root: ParentNode, m: FocusMark): void {
 /** Short reference shown on cards; the CLI prints the same so the owner can match them. */
 export function refCode(id: string): string {
   return id.slice(-6).toUpperCase();
+}
+
+/** The access requests and the hosts asking to join, newest first: what the Approvals page
+ * draws, and what renderSectionsIfDeferred compares with what it drew. */
+function queueLists(s: UIState): { requests: PendingItem[]; enrolls: PendingItem[] } {
+  const all = s.pending ?? [];
+  return { requests: all.filter((p) => p.kind !== "enrollment").sort(newestFirst), enrolls: all.filter((p) => p.kind === "enrollment").sort(newestFirst) };
 }
 
 export class App {
@@ -993,8 +1001,7 @@ export class App {
   }
 
   private renderApprovals(s: UIState): void {
-    const requests = s.pending!.filter((p) => p.kind !== "enrollment");
-    const enrolls = s.pending!.filter((p) => p.kind === "enrollment");
+    const { requests, enrolls } = queueLists(s);
     // While a finger is on the screen, leave the lists alone (the next poll catches up).
     const touching = this.pointerDown || Date.now() - this.lastTouch < TOUCH_SETTLE_MS;
 
@@ -1062,7 +1069,7 @@ export class App {
             for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
             return step;
           }),
-          ...reqs.map((r) => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
+          ...[...reqs].sort(newestFirst).map((r) => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
         ],
         reqs.length + keys.length === 0,
         touching || busy,
@@ -1075,7 +1082,7 @@ export class App {
       s.grants,
       () => {
         if (s.grants === undefined) return [h("p", { class: "empty" }, "This server doesn't list active grants yet.")];
-        const active = s.grants!.filter((g) => g.status === "approved");
+        const active = s.grants!.filter((g) => g.status === "approved").sort(newestFirst);
         return active.length ? active.map((g) => this.grantRow(g)) : [h("p", { class: "empty" }, "No host holds access right now.")];
       },
       false,
@@ -1084,7 +1091,7 @@ export class App {
     this.section(
       "standing",
       s.standing,
-      () => (s.standing!.length ? s.standing!.map((a) => this.standingRow(a)) : [h("p", { class: "empty" }, "No auto-approvals are active.")]),
+      () => (s.standing!.length ? [...s.standing!].sort(newestFirst).map((a) => this.standingRow(a)) : [h("p", { class: "empty" }, "No auto-approvals are active.")]),
       false,
       touching,
     );
@@ -1379,8 +1386,8 @@ export class App {
     if(this.page!=='approvals') return;
     const s = this.state;
     if (!s) return;
-    const req = s.pending!.filter((p) => p.kind !== "enrollment");
-    const enr = s.pending!.filter((p) => p.kind === "enrollment");
+    // The lists exactly as renderApprovals draws them (in the same order), or every tick redraws.
+    const { requests: req, enrolls: enr } = queueLists(s);
     const stale =
       this.rendered.get("pending") !== JSON.stringify(req) ||
       this.rendered.get("enroll") !== JSON.stringify(enr) ||

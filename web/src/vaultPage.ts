@@ -7,7 +7,7 @@ import { type Api } from "./api";
 import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import type { ActionChoice, ActionTarget } from "./flows";
-import { countdown, duration, visibleText as vt } from "./format";
+import { countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type SealView } from "./sealPanel";
 import {
   BIN_SECONDS,
@@ -435,7 +435,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
 /** Pending signature requests, then live signing grants. */
 export function signCards(host: VaultHost, seal: SealView, state: VaultState): HTMLElement[] {
   const order = (r: SignRequest) => (r.status === "pending" ? 0 : 1);
-  return [...state.requests].sort((a, b) => order(a) - order(b) || (a.id < b.id ? -1 : 1)).map((r) => signCard(host, seal, state, r));
+  return [...state.requests].sort((a, b) => order(a) - order(b) || newestFirst(a, b)).map((r) => signCard(host, seal, state, r));
 }
 
 // ---- the forms the Vault tab is built from (vaultView.ts draws the layout) ----

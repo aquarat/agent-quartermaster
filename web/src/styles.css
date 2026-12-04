@@ -203,6 +203,14 @@ p {
   gap: 10px;
   padding-top: 8px;
 }
+/* Preformatted text keeps its line breaks but wraps: a signed text is often one long line
+   (a canonical JSON, a requester's explanation), and an unbroken line would make its card, and
+   the page, wider than the column it sits in. Copying still gives the text as it is. */
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
 .cmd {
   margin: 0;
   padding: 10px 12px;
@@ -349,6 +357,11 @@ input[type="text"] {
   border: 1px solid var(--line);
   padding: 16px;
   display: grid;
+  /* A card is never wider than its column: a long unbroken token (a comma list without
+     spaces, a path, a hash, a requester's explanation) breaks where it must instead. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 12px;
 }
 .card.high {
@@ -1926,8 +1939,10 @@ p.open-lines { padding-left: 0.75rem; background: none; color: var(--muted); }
   padding-bottom: calc(84px + env(safe-area-inset-bottom));
 }
 @media (min-width: 60rem) {
+  /* The tools go to a second row when the tabs, search, badges and status do not fit on one
+     (between about 60rem and 80rem), rather than past the edge of the page. */
   .topbar {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
   .tabs {
     position: static;

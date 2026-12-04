@@ -163,3 +163,9 @@ export function shortDate(at: string | number | Date): string {
   if (!Number.isFinite(t)) return "?";
   return new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
+
+/** Newest first, for every list of things waiting for the owner: the broker's IDs are ULIDs,
+ * which sort by the moment they were made. */
+export function newestFirst<T extends { id: string }>(a: T, b: T): number {
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}

@@ -6,7 +6,7 @@ import { checkTap, type Review } from "./review";
 import { opensList } from "./approvals";
 import { h, replace, type Child } from "./dom";
 import { approvalCard, reasonBox } from "./card";
-import { countdown, visibleText } from "./format";
+import { countdown, newestFirst, visibleText } from "./format";
 import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 export interface Binding {
   path: string;
@@ -979,11 +979,17 @@ export function envPanel(
       }
   const caps = state.standing_caps ?? {};
   const files = state.file_delivery ?? {};
-  for (const g of state.groups ?? []) box.append(groupCard(api, auth, v, g, caps, refresh, files));
-  for (const p of state.proposals ?? []) box.append(proposalCard(api, auth, v, p, refresh, files[p.id]));
-  for (const item of state.releases) box.append(releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]));
-  for (const item of state.drafts) box.append(draftCard(api, auth, v, item, refresh, files[item.id]));
-  for (const st of state.standing ?? []) {
+  // What hosts ask for, one list newest first whatever its kind (the IDs are ULIDs); then the
+  // owner's own edits staged from the CLI (random IDs; each lives 5 minutes from when it was
+  // staged, so the latest expiry is the newest), then the rules.
+  const asked: { id: string; card: () => HTMLElement }[] = [
+    ...(state.groups ?? []).map((g) => ({ id: g.id, card: () => groupCard(api, auth, v, g, caps, refresh, files) })),
+    ...(state.proposals ?? []).map((p) => ({ id: p.id, card: () => proposalCard(api, auth, v, p, refresh, files[p.id]) })),
+    ...state.releases.map((item) => ({ id: item.id, card: () => releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]) })),
+  ];
+  for (const x of asked.sort(newestFirst)) box.append(x.card());
+  for (const item of [...state.drafts].sort((a, b) => b.expires_at - a.expires_at)) box.append(draftCard(api, auth, v, item, refresh, files[item.id]));
+  for (const st of [...(state.standing ?? [])].sort(newestFirst)) {
     const status = h("div", { role: "status" });
     const step = reviewStep(auth, status, refresh);
     const g = h(

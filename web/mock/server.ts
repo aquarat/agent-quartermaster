@@ -5,6 +5,7 @@
 //   bun mock/server.ts --port 9000 --fresh
 //   GET /mock/spawn         adds a new pending SSH request (dev convenience)
 //   GET /mock/propose       adds an env proposal: a host asks to store values (sealed view)
+//   GET /mock/release?path=&why=   adds a pending env release (sealed view)
 //   GET /mock/login         MOCK ONLY: signs this browser in without a passkey (screenshots)
 //   GET /mock/setup?...     jumps Settings → Setup to a state (see mock/setup.ts)
 //   GET /mock/vault?mode=buckets|migration-required&closed=1   sealed view (mock/vault.ts, mock/buckets.ts)
@@ -1363,6 +1364,11 @@ export function startMock(opts: MockOptions = {}) {
         } else if (url.pathname === "/mock/propose") {
           // MOCK ONLY: a host asks to store values (the sealed view's approval card).
           res = json({ proposed: store.vault.exampleProposal() });
+        } else if (url.pathname === "/mock/release") {
+          // MOCK ONLY: a host asks for an env set (the sealed view's env release card).
+          const set = store.vault.sets.find((x) => x.kind === "env-set") ?? store.vault.sets[0]!;
+          const path = url.searchParams.get("path") ?? `${set.org_slug}/${set.service_slug}/${set.set_slug}`;
+          res = json({ release: store.vault.addRelease(path, url.searchParams.get("mode") ?? "process", undefined, url.searchParams.get("why") ?? undefined) });
         } else if (url.pathname === "/mock/spawn") {
           const item = store.spawnRequest();
           res = json({ spawned: item.id });

@@ -453,6 +453,20 @@ describe("App in a DOM", () => {
     expect(root.querySelector(".install-check")!.getAttribute("data-check")).toBe("broker");
   });
 
+  test("the newest request is at the top of the list, and polling leaves the list alone", async () => {
+    await approvals();
+    const older = await ownRequest();
+    await new Promise((r) => setTimeout(r, 5)); // a later ID
+    const newer = await ownRequest();
+    const ids = [...root.querySelectorAll<HTMLElement>("#sec-pending [data-id]")].map((e) => e.dataset["id"]);
+    expect(ids.indexOf(newer.id)).toBeLessThan(ids.indexOf(older.id));
+    expect(ids[0]).toBe(newer.id);
+    // The tick's check for a deferred render sees the list as drawn: no redraw.
+    const first = card(newer.id);
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(card(newer.id)).toBe(first);
+  });
+
   test("with only an enrolment waiting, the empty request list does not say that nothing is waiting", async () => {
     await approvals();
     const all = m.store.pending;
