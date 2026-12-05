@@ -12,7 +12,8 @@
   any resources gated by these keys." The owner then chose (2026-12-04): admission stays the
   boundary of who may ask; hosts see descriptions only where the organisation's "Hosts may list
   what they can ask for" is on; descriptions for every kind of item, not only Cloudflare.
-- Status: **proposed**, for the owner's review before anything is built. Revised the same day
+- Status: **accepted** with the owner's answers (2026-12-05, below); to be built on branch
+  `cf-multi`. First proposed the same day. Revised the same day
   after an independent review (two high findings: a shared account let one item's grant undo
   another item's guard rails; zone-based item lookup broke today's hosts) and a second review
   of the revision (guard rails shared rather than combined; the per-item chain's signature and
@@ -24,7 +25,8 @@
 - Amends: `261203-141315-01` item 1 ("one Cloudflare account, in the personal organisation") and
   its "Not doing" (a Cloudflare item in another organisation, several accounts);
   ORGANISATIONS.md "Wire contract" (the per-service checks it asks for before a second account
-  are items 6-7 here; its rule of a dedicated upstream account per organisation is kept, item 2)
+  are items 7-8 here; its rule of a dedicated upstream account per organisation becomes a
+  recommendation, item 2)
 
 **The problem.** A broker serves exactly one Cloudflare account: one parent token, one
 `account_id`, one list of named zones, tunnels and D1 databases, all at
@@ -57,37 +59,45 @@ Separately, Vault items carry almost nothing that says what they are for: a secr
   open (the broker uses the token then anyway). A token found reaching another account **holds
   that item** (requests and the proxy answer `409 held`, the item says why, pushed once) until
   it is replaced.
+- **A secret on a path, used through the proxy** (owner, 2026-12-05: "cloudflare keys should be
+  secrets on paths like any other secret, the only difference is the client proxies through aqmas
+  so the secret is handled dynamically rather than handed out"). In the Vault it is added like a
+  secret (Add item → Cloudflare API token: a place, a name, the token), sealed like one, and
+  listed like one. Its type is what makes it a proxy credential: it is **never delivered**
+  (`aqmas run`, `get` and `checkout` refuse it), only used by the proxy under a grant. Agents
+  find it once (`aqmas ls`, `aqmas cf items`) and from then on refer to it by its path (item 6).
 - **Token mode stays off** for every item made on the page (as now). The file's minter, if
   configured, keeps serving `personal/dns-cdn/mint` only.
 
-### 2. One Cloudflare account belongs to one organisation
+### 2. One Cloudflare account, several items: the guard rails are the account's
 
-ORGANISATIONS.md requires "a dedicated upstream account/credential authority per org": a broad
-token "cannot provide a narrower org boundary merely by renaming it". The review showed why
-concretely: guard rails (protected hostnames, protected DNS names, the Traefik origin rules, the
-email allow-list) are item settings, while Access apps, tunnels and DNS belong to the account,
-so a second item on the same account with empty lists could undo what the first protects.
+Guard rails (protected hostnames, protected DNS names, the Traefik origin rules, the email
+allow-list) are configuration, while Access apps, tunnels and DNS belong to the account: a
+second item on the same account with empty lists could undo what the first protects. The owner
+chose (answer 1) to allow the same account in several items, **in any organisations**, with the
+protections shared. ORGANISATIONS.md's "a dedicated upstream account/credential authority per
+org" becomes a recommendation; the organisations' vaults stay independent (their paths, names
+and grants are separate), and the card says when the account is shared.
 
-- **Across organisations: refused.** Setting up an item whose account an item of another
-  organisation already uses is refused, naming that item (owner question 1 asks whether to allow
-  it instead).
-- **Within one organisation: allowed** (two tokens of one account, say one per team or one with
-  fewer permissions). **The guard rails are then one setting of the account, shared by its
-  items**: `protected_access_hostnames`, `protected_dns_names`, `traefik_origin`,
-  `traefik_plain_origins` and `email_forward_allow` must be identical in every item on that
-  account. A second item on an account starts with the first one's; changing them (from any of
-  those items) is one tap that writes the change into every item's chain at once (item 3) and
-  ends the grants, rules, requests and windows of **every item on that account**, because they
-  were approved under the old rails. No union, so no allow-list can widen and no item can loosen
-  another's rails behind its grants. Zones, tunnels, D1 databases, `worker_bindings` and the
-  scope settings stay per item. When the personal item is one of them, its rails come from its
-  own configuration (the file, or the pinned web section) and the other item shows them
-  read-only; changing them there ends the grants of every item on the account.
-- **The personal item counts too**, whatever its source: setting up an item, a web setup or
-  Replace of the personal item, and a reviewed file change of its `account_id` all run the
-  check. A file cannot be refused, so when a reviewed file change puts the personal item on an
-  account another organisation's item uses, **that other item is held** (with the reason) until
-  one of them changes.
+- **The guard rails are one setting of the account, shared by all its items**:
+  `protected_access_hostnames`, `protected_dns_names`, `traefik_origin`, `traefik_plain_origins`
+  and `email_forward_allow` are identical in every item on that account, whatever organisation
+  it is in. A new item on an account starts with the account's rails (shown, read-only, in its
+  setup). Changing them, from any of those items, is one tap that writes the change into every
+  item's chain at once (item 3) and ends the grants, rules, requests and windows of **every item
+  on that account**, in every organisation, because they were approved under the old rails; the
+  text lists those items. No union: no allow-list can widen, and no item can loosen another's
+  rails behind its grants. Zones, tunnels, D1 databases, `worker_bindings` and the scope settings
+  stay per item.
+- **When the personal item is on the account**, its rails come from its own configuration (the
+  file, or the pinned web section) and the other items show them read-only; a reviewed change of
+  them ends the grants of every item on the account. A file cannot be refused: when a reviewed
+  file change puts the personal item on an account other items use with different rails, those
+  items are **held** until the owner confirms them with the personal item's rails (one tap,
+  item 3).
+- **Shown, not hidden**: every card and item page of a shared account says so in one line
+  ("account 0123… (Acme) is also used by client-b/dns/prod"); the setup text signs that list
+  (`shared_with`). Hosts never see items of organisations that do not admit them.
 
 ### 3. Where an item's configuration lives: its own signed chain
 
@@ -140,7 +150,7 @@ new set, one per scope, at the organisation's current policy revision (re-pins a
 for new sets; nothing ends, the set is new): durations from the organisation's defaults within
 each scope's built-in limits, "approve similar" where the scope allows it (as on the personal
 item), and **without a tap** the scopes the owner leaves ticked on the setup form: `cf.read` and
-`cf.cache.purge`, ticked by default (owner question 3). The setup text signs those choices and
+`cf.cache.purge`, ticked by default (owner, answer 3). The setup text signs those choices and
 **lists the hosts already admitted to the organisation** that get them at once.
 
 ### 5. Sealed storage
@@ -156,19 +166,28 @@ item), and **without a tap** the scopes the owner leaves ticked on the setup for
 - An organisation without a tested key cannot hold an item: the setup refuses with
   `scope_missing`/`scope_untested` and how to fix it, as env sets do.
 
-### 6. Asking for access: which item
+### 6. Asking for access: by the item's path
 
-`CloudflareRequest` gains `item` (a path, optional). As GitHub's `--item`: the broker resolves
-the item **within the organisations that admit the host** (uniform `not_found`/`not_admitted`):
+Agents name the item by its path in every request, as they name a secret (owner: "an agent
+discovers the secret but uses later requests to refer to the path of the secret"):
 
-- `item` given: that item, or `not_found`.
-- Not given: the host's only Cloudflare item; **none or more than one: `not_found`** with the
-  message "no Cloudflare item, or several: name one with --item (aqmas cf items lists those you
-  may see)". It never lists paths.
+```sh
+aqmas cf request acme/cloudflare/main cf.dns.edit zone=acme.example --why "add the TXT record for the new mail host"
+aqmas cf api acme/cloudflare/main GET /zones
+aqmas cf env acme/cloudflare/main --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy
+```
 
-A host with one item (every host today) keeps working unchanged, with any CLI. The answer to a
-request echoes the resolved item's path; a CLI that sent `--item` refuses an answer without it
-(an older broker ignores the unknown field and would serve its personal item).
+- `CloudflareRequest` gains `item` (the path). The broker resolves it **within the organisations
+  that admit the host** (uniform `not_found`/`not_admitted`). Names are per organisation: two
+  organisations may each have `cloudflare/main`, and two items may each name a zone
+  `acme.example`; the path says which.
+- **Without a path** (a CLI older than this change, or a command typed without one) the broker
+  uses the host's only Cloudflare item; none or more than one is `not_found` with "name the item:
+  aqmas cf PATH ... (aqmas cf items lists those you may see)". It never lists paths. So every host
+  today keeps working unchanged, and the guide tells agents always to give the path.
+- The answer to a request echoes the resolved item's path; a CLI that sent a path refuses an
+  answer without it (an older broker ignores the unknown field and would serve its personal
+  item).
 
 ### 7. Grants, rules and the card
 
@@ -204,8 +223,11 @@ request echoes the resolved item's path; a CLI that sent `--item` refuses an ans
 
 ### 9. The CLI and MCP
 
-- `--item PATH` on every `aqmas cf` command (`request`, `api`, `curl`, `env`, `snapshot`,
-  `scopes`); `AQMAS_CF_ITEM` sets a default. Without it, the host's only item.
+- The item's path is the first argument of every `aqmas cf` command (`request`, `api`, `curl`,
+  `env`, `token`, `snapshot`, `scopes`), as it is for `aqmas run`: it is told apart from what
+  follows because a path has three segments and no leading `/` (scopes start with `cf.`, API
+  paths with `/`, methods are upper case). `--item PATH` is the same. Without it, the host's only
+  item (item 6). `aqmas ls` shows each item's `use` line with its path.
 - `aqmas cf items`: the items this host may see (listing-on organisations that admit it): path,
   title, account id and name, the zones, tunnels and databases it names, its description.
 - `aqmas cf env`, `aqmas cf curl` and the shim serve one item per run: only its grants,
@@ -239,7 +261,7 @@ Every item (env set, secret, signer, SSH key, GitHub, Cloudflare, SSH target) ma
   old columns keep the same values, so a downgrade keeps them; the API keeps `note`/`url`).
 - **The owner edits it** on the item ("Description…"): one passkey tap over a v3 Vault text
   (`describe`, old and new in full), no bucket opened, nothing ends, audited `vault_describe`
-  (owner question 2 asks whether to drop the tap).
+  (owner, answer 2).
 - Not given to LLM vetters.
 
 ### 11. Agents propose descriptions
@@ -331,22 +353,32 @@ account, or its chain does not verify; pushed once), `vault_describe`, `describe
 ## Not doing (this round)
 
 Agents proposing Cloudflare configuration changes (zones, guard rails): the owner configures
-them from Cloudflare's lists; agents describe. Finding the item from a zone name (the host names
-the item when it has several). Token mode for items made on the page. A Cloudflare MCP tool.
+them from Cloudflare's lists; agents describe. Finding the item from a zone name (requests name the item's path). Token mode for items made on the page. A Cloudflare MCP tool.
 Admitting several hosts in one tap. Moving an item to another organisation. Descriptions on
 organisations and services. Moving the personal item into its own chain.
 
-## Questions for the owner
+## Owner's answers (2026-12-05)
 
-1. **The same Cloudflare account in two organisations.** Refused in this design (item 2): the
-   organisation boundary would only be as narrow as each token, and one organisation's item
-   could undo the other's guard rails. Allowing it is possible (both organisations' items would then share one set of guard rails,
-   as items of one organisation do, and every card would say the account is shared). Refuse,
-   or allow?
-2. **A tap to edit a description.** Proposed because descriptions are shown on approval cards
-   and to agents. Without it, a stolen session could rewrite them. Keep the tap?
-3. **`cf.read` without a tap on new items**, ticked by default (item 4), as on the personal item.
-   Or unticked by default outside the personal organisation?
+1. **The same account in several organisations: allowed, with the protections shared** (item 2).
+   "The vaults should be independent, their credential sets should be separate and thus allow
+   for duplicated names between vaults. I think cloudflare keys should be secrets on paths like
+   any other secret, the only difference is the client proxies through aqmas so the secret is
+   handled dynamically rather than handed out. An agent discovers the secret but uses later
+   requests to refer to the path of the secret. So agents memoise the secret path." (Items 1, 6
+   and 9 follow this: the path is how every request names the item.)
+2. **A tap to edit a description: yes** (item 10).
+3. **`cf.read` without a tap on new items, ticked by default: yes** (item 4).
+
+The questions as they were asked:
+
+1. The same Cloudflare account in two organisations: refused in the proposal (the organisation
+   boundary would only be as narrow as each token, and one organisation's item could undo the
+   other's guard rails); allowing it is possible with the guard rails shared across both
+   organisations and every card saying the account is shared. Refuse, or allow?
+2. A tap to edit a description, because descriptions are shown on approval cards and to agents
+   (without it, a stolen session could rewrite them). Keep the tap?
+3. `cf.read` without a tap on new items, ticked by default as on the personal item, or unticked by
+   default outside the personal organisation?
 
 ## Build notes (for whoever builds it)
 

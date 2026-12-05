@@ -127,10 +127,11 @@ default effort, and prices optional or automatic.
   a pin behind it holds Cloudflare until the owner confirms or re-applies; what that does not
   cover; review fixes (runtime loaded once, no request between commit and swap, Look up without
   the lock, the attempt spent, no reminder while off, coverage corrected).
-- `261205-093808-01-cloudflare-items-and-descriptions.md` (proposed): Cloudflare items in any
-  organisation, any number, one token and one account each (one account per organisation,
-  guard rails shared by an account's items), each with its own CA-signed, anchored
-  configuration chain and bucket; agents name an item with `--item` when they have several; the
+- `261205-093808-01-cloudflare-items-and-descriptions.md` (accepted): Cloudflare tokens as
+  secrets on paths in any organisation, used only through the proxy, one account each (an
+  account may be used by items of several organisations; its guard rails are one shared
+  setting), each with its own CA-signed, anchored configuration chain and bucket; requests name
+  the item's path; the
   proxy serves one item per call; descriptions (text, link, facts) on every Vault item, edited
   by the owner with a tap and proposed by agents, shown to hosts only where listing is on.
 
