@@ -30,6 +30,10 @@ describe("Cloudflare cards", () => {
   // Extra items the tests need, added before the first render.
   const tokenStanding = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.pages", { project: "shopfront" }, "token"), standing_allowed: true });
   const unknown = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), scope: "cf.mystery", title: "Mystery" });
+  // Two items whose titles are the same in two organisations: only the signed slugs tell them apart.
+  const facts = (org: string, account: string) => ({ org_id: "1".repeat(32), org_slug: org, org_title: "Acme", service_id: "2".repeat(32), service_slug: "cloudflare", service_title: "Cloudflare", set_id: "3".repeat(32), set_slug: "main", set_title: "Main", account_id: account, resource_ids: "", ip_condition: "" });
+  const twinA = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), item: "client-a/cloudflare/main", account_id: "a".repeat(32), account_name: "Acme Ltd", token_digest: "0011223344556677" }, { scoped_facts: facts("client-a", "a".repeat(32)) });
+  const twinB = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), item: "client-b/cloudflare/main", account_id: "b".repeat(32), account_name: "Acme Ltd", token_digest: "8899aabbccddeeff" }, { scoped_facts: facts("client-b", "b".repeat(32)) });
 
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const dialog = () => doc.querySelector("dialog")!;
@@ -61,6 +65,22 @@ describe("Cloudflare cards", () => {
     win.close();
     m.stop();
     for (const k of GLOBALS) G[k] = saved[k];
+  });
+
+  test("Cloudflare item cards: the signed path and account, and the account name and token digest as unsigned context", () => {
+    const a = card(twinA.id).textContent!, b = card(twinB.id).textContent!;
+    expect(a).toContain("client-a/cloudflare/main");
+    expect(b).toContain("client-b/cloudflare/main");
+    expect(a).not.toContain("client-b/cloudflare/main");
+    expect(a).toContain("a".repeat(32));
+    expect(b).toContain("b".repeat(32));
+    for (const [t, digest] of [[a, "0011223344556677"], [b, "8899aabbccddeeff"]] as const) {
+      expect(t).toContain("Acme Ltd (context, not signed)");
+      expect(t).toContain(`${digest} (context, not signed)`);
+    }
+    // A request without a signed binding: its item and account say they are not signed.
+    const legacy = card("01JDEMO0CF0ITEM0ACME00016").textContent!;
+    expect(legacy).toContain("client-a/cloudflare/main (not signed)");
   });
 
   test("a DNS card reads in plain words, each parameter on its own", () => {

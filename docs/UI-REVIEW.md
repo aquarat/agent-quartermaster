@@ -87,6 +87,20 @@ tab, a line in the tray and in the Vault say the same while it is true.
 **Server addition (read-only):** `GET /api/ui/seal/vault/history?set=ID`, the item's recent
 audit rows with last change and last use ([API.md](API.md#vault-web-form-reveal-and-signer-sets)).
 
+## Cloudflare items in any organisation (2026-12-05, branch `cf-web`)
+
+Decision `261205-093808-01` items 1-9 and 13; choices in its build notes (items 16-22).
+
+| Page | Change |
+|---|---|
+| Vault → Add item | a **Cloudflare API token** type in any organisation and service (a new service is made by the item's own tap); `personal/dns-cdn` refused; `#/vault/new-cloudflare` opens it; the personal item's own setup is `#/vault/new-cloudflare-personal`, pointed to while it is not set up |
+| Add item → Cloudflare API token | name, then the token (account-owned recommended; the links name the chosen account), what Cloudflare says (one account only; red when the account already has items, which are named with their organisations), discovery and the editor (the account's guard rails read-only when it has items), "approved without a tap" (`cf.read`, `cf.cache.purge` ticked; the admitted hosts that get them at once), review and one tap |
+| Vault list and search | every Cloudflare item (personal and others) with its account, zone count, Held and shared-account marks; the search finds account names and zone, tunnel and D1 names |
+| Vault → a Cloudflare item | its own page: token facts, counts, holds with their reason and Confirm / Confirm all, Look up (one tap), Configure… (a shared rails change lists every item whose grants end), Replace the token… (same account only), Remove…, the account's other items (red when shared) and its guard rails, the configuration, *Use it on a host* |
+| Vault → the personal Cloudflare item | unchanged page; its words say other tokens are items of their own |
+| Approvals: Cloudflare cards | the item by its signed path and the signed account; account name and token digest as context, not signed |
+| Approvals: active access, auto-approvals | Cloudflare rows name the item |
+
 ## Not built, for the owner to decide
 
 * **Rename, move and delete of an item.** The catalogue has only `create`. Deleting a set means

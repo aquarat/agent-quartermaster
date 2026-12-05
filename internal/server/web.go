@@ -626,7 +626,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 		}
 		out.Standing = append(out.Standing, api.StandingApproval{Indefinite: st.ExpiresAt.Equal(untilRevoked), ScopedFacts: a.CardFacts(), ID: st.ID, RequestingHost: st.HostName, Kind: st.Kind,
 			TargetHost: st.TargetHost, LoginUser: st.LoginUser, MaxTTLSeconds: st.MaxTTL, ExpiresAt: st.ExpiresAt, Uses: st.Uses,
-			Scope: st.Scope, ScopeParams: st.ScopeParams, Mode: st.Mode})
+			Scope: st.Scope, ScopeParams: st.ScopeParams, Mode: st.Mode, Item: s.cfCardItem(ctx, q, st.Kind, a.SetID)})
 	}
 	gs, err := q.ActiveGrants(ctx, now)
 	if err != nil {
@@ -644,7 +644,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request, sess string
 		}
 		out.Grants = append(out.Grants, api.GrantSummary{Indefinite: g.NotAfter.Equal(untilRevoked), ScopedFacts: a.CardFacts(), ID: g.ID, Kind: g.Kind, Status: g.Status(now),
 			TargetHost: g.TargetHost, LoginUser: g.LoginUser, NotBefore: g.NotBefore, NotAfter: g.NotAfter, RequestingHost: g.HostName,
-			Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode, NotAddressBound: certUnbound(g)})
+			Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode, NotAddressBound: certUnbound(g), Item: s.cfCardItem(ctx, q, g.Kind, a.SetID)})
 	}
 	if out.Recent, err = q.RecentAudit(ctx, 50); err != nil {
 		s.writeErr(w, r, err)

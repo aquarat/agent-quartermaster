@@ -8,6 +8,7 @@
 import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
+import { MockCFItems } from "./cfitems";
 import { groupMetadata, sentNames, type EnvGroup, type EnvProposal } from "../src/envsets";
 import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
@@ -117,7 +118,7 @@ function keyFor(scheme: string, pasted?: string): Buffer {
   return rawPublic(createPublicKey(k));
 }
 
-interface Attempt {
+export interface Attempt {
   session: string | undefined;
   priv: Buffer;
   expires: number;
@@ -141,6 +142,7 @@ export const CF_SET = "c1f0c1f0c1f0c1f0c1f0c1f0c1f0c1f0";
 export const CF_ACCOUNT = "0123456789abcdef0123456789abcdef";
 const CF_SCOPES = [
   { name: "cf.read", title: "Read", risk: "L", auto_approve: true, standing_allowed: true, default_ttl_seconds: 28800, max_ttl_seconds: 28800 },
+  { name: "cf.cache.purge", title: "Purge cache", risk: "L", auto_approve: true, standing_allowed: true, default_ttl_seconds: 3600, max_ttl_seconds: 28800 },
   { name: "cf.dns.edit", title: "Edit DNS", risk: "H", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
   { name: "cf.tunnel.config", title: "Tunnel configuration", risk: "H", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
   { name: "cf.workers.deploy", title: "Deploy a Worker", risk: "M", auto_approve: false, standing_allowed: true, default_ttl_seconds: 7200, max_ttl_seconds: 28800 },
@@ -188,7 +190,7 @@ export class MockVault {
   /** Per set: audit rows for the item view (newest first). */
   private history = new Map<string, { at: string; actor: string; action: string; object: string; detail: string }[]>();
   private values = new Map<string, Map<string, string>>();
-  private attempts = new Map<string, Attempt>();
+  attempts = new Map<string, Attempt>();
   /** Per organisation: the policy and its revision, once a replacement was applied. */
   private policies = new Map<string, { policy: Record<string, unknown>; revision: number }>();
   /** Per set: an explicit "longest don't-ask-again" (the default is one hour). */
@@ -598,7 +600,14 @@ export class MockVault {
     return { ok: true };
   }
 
-  constructor(private deps: VaultDeps) {
+  /** Cloudflare items in any organisation (mock/cfitems.ts). */
+  cfItems: MockCFItems;
+  cfScopes() {
+    return CF_SCOPES;
+  }
+
+  constructor(readonly deps: VaultDeps) {
+    this.cfItems = new MockCFItems(this);
     this.seed();
   }
 
@@ -640,6 +649,8 @@ export class MockVault {
       });
     };
     for (const x of this.sets) if (!this.services.some((v) => v.id === x.service_id)) this.services.push({ id: x.service_id, org_id: x.org_id, slug: x.service_slug, title: x.service_title });
+    // Cloudflare items in two organisations, one account shared by both, one item held.
+    this.cfItems.seed();
     const host = (name: string, cls: string, address: string, orgs: VaultOrg[]) =>
       this.hosts.push({ row_id: this.hosts.length + 1, enrollment: id32("enrollment:" + name), name, fingerprint: "SHA256:" + b64url(sha256("mock host " + name)), class: cls, address, revoked_at: null, orgs: new Map(orgs.map((o) => [o.id, { active: true, generation: 1 }])) });
     host("build-1", "agent", "192.0.2.14", [personal, client]);
@@ -761,7 +772,7 @@ export class MockVault {
   private target(s: VaultSet) {
     return { org_id: s.org_id, org_slug: s.org_slug, org_title: s.org_title, service_id: s.service_id, service_slug: s.service_slug, service_title: s.service_title, set_id: s.set_id, set_slug: s.set_slug, set_title: s.set_title, kind: s.kind, revision: s.revision };
   }
-  private async open(a: Attempt, purpose: string, attempt: string, set: string): Promise<Buffer> {
+  async open(a: Attempt, purpose: string, attempt: string, set: string): Promise<Buffer> {
     try {
       const recipientKey = await suite.kem.importKey("raw", ab(a.priv), false);
       const ctx = await suite.createRecipientContext({ recipientKey, enc: ab(a.enc!), info: ab(tuple("hpke-vault", Buffer.from(this.installation, "base64url"), utf8(purpose))) });
@@ -770,12 +781,12 @@ export class MockVault {
       return this.deps.fail(400, "bad_request", "the sealed packet could not be opened; start again");
     }
   }
-  private live(session: string | undefined, id: unknown): Attempt {
+  live(session: string | undefined, id: unknown): Attempt {
     const a = typeof id === "string" ? this.attempts.get(id) : undefined;
     if (!a || a.session !== session || a.expires < Date.now()) return this.deps.fail(409, "conflict", "upload attempt expired or already used; start again");
     return a;
   }
-  private submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat" | "cf-proxy", target: string): Attempt {
+  submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat" | "cf-proxy", target: string): Attempt {
     const a = this.live(session, c.attempt_id);
     if (a.purpose) this.deps.fail(409, "conflict", "upload attempt already used; start again");
     if (typeof c.enc !== "string" || typeof c.ciphertext !== "string") this.deps.fail(400, "bad_request", "invalid sealed packet");
@@ -1150,6 +1161,7 @@ export class MockVault {
   }
   private async cloudflare(req: Request, p: string, body: Record<string, unknown>, session: string | undefined): Promise<unknown> {
     const fail = this.deps.fail, c = this.cf, post = req.method === "POST";
+    if (p === "/api/ui/cloudflare/items" || p.startsWith("/api/ui/cloudflare/items/")) return this.cfItems.handle(req, p, body, session);
     if (p === "/api/ui/cloudflare" && !post) return this.cfView();
     if (!this.buckets?.enabled) fail(404, "not_found", "not found");
     if (p === "/api/ui/cloudflare/token/check" && post) {

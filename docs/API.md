@@ -912,7 +912,8 @@ exit 3. The forms below show the personal item without a path.
   (`item` and `account_id` are also in the signed scope binding; `account_name` and
   `token_digest` are context, not signed); `ssh` is absent; `risk` is `normal` for low/medium,
   `high` for high/admin. `ttl_requested`/`ttl_max` as for SSH.
-- `StandingApproval` and `GrantSummary` carry `scope`, `scope_params`, `mode` for Cloudflare.
+- `StandingApproval` and `GrantSummary` carry `scope`, `scope_params`, `mode` for Cloudflare,
+  and `item`, the path of the Cloudflare item (also signed in the scope binding, `scoped_facts`).
 - Challenges/decisions use the same endpoints (`/api/ui/requests/{id}/challenge|decide`,
   `/api/ui/standing/{id}/...`, `/api/ui/grants/{id}/...`) with the 5.4 canonical text.
 - After every Cloudflare decision aqmasd pushes what it applied:

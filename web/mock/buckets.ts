@@ -126,7 +126,7 @@ export class MockBuckets {
     }
     for (const s of sets) {
       const scope = this.scopes.find((x) => x.scope === s.org_id);
-      if (scope?.has_key) add(s.kind === "signer" ? "signer" : "env", `${s.org_slug}/${s.service_slug}/${s.set_slug}`, s.org_id);
+      if (scope?.has_key) add(s.kind === "signer" ? "signer" : s.kind === "cloudflare-proxy" ? "cf-proxy" : "env", `${s.org_slug}/${s.service_slug}/${s.set_slug}`, s.org_id);
     }
     ssh.open = true;
     ssh.opened_at = nowISO(Date.now() - 600_000);

@@ -239,3 +239,15 @@ describe("LLM vetting: the signed object vetting", () => {
     expect(() => parseCanonical(canonicalJSON({ v: 1, action: "set", object: "vetting", id: "installation", nonce: base.nonce, issued_at: base.issued_at }))).toThrow(/lacks params/);
   });
 });
+
+describe("Cloudflare items: the confirmation leads with the signed path and account", () => {
+  test("two items with the same titles in two organisations read differently", () => {
+    const base = { v: 2, object: "request", action: "approve", id: "r1", kind: "cloudflare", requesting_host: "build-1", scope: "cf.read", scope_params: "", mode: "proxy", ttl_seconds: 3600, org_title: "Acme", service_title: "Cloudflare", set_title: "Main", service_slug: "cloudflare", set_slug: "main" };
+    const a = describeAction({ ...base, org_slug: "client-a", account_id: "a".repeat(32) } as never);
+    const b = describeAction({ ...base, org_slug: "client-b", account_id: "b".repeat(32) } as never);
+    expect(a.headline).toContain(`client-a/cloudflare/main (Acme › Cloudflare › Main), account ${"a".repeat(32)}`);
+    expect(b.headline).toContain("client-b/cloudflare/main");
+    expect(a.headline).not.toBe(b.headline);
+  });
+});
+

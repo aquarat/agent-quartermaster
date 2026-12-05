@@ -9,6 +9,20 @@
 //   GET /mock/login         MOCK ONLY: signs this browser in without a passkey (screenshots)
 //   GET /mock/setup?...     jumps Settings → Setup to a state (see mock/setup.ts)
 //   GET /mock/vault?mode=buckets|migration-required&closed=1   sealed view (mock/vault.ts, mock/buckets.ts)
+//   GET /mock/cf-held?path=ORG/SVC/NAME&kind=anchor|rails|token|chain   holds a Cloudflare item
+//                           (kind "" releases it), to see holds and "Confirm all" (sealed view)
+//
+// Cloudflare items in any organisation (sealed view, mock/cfitems.ts; docs/API.md 5.9):
+//   GET  /api/ui/cloudflare/items                     the items, organisations, personal account
+//   POST /api/ui/cloudflare/items/token/check         {set_id, attempt_id, enc, ciphertext}
+//   POST /api/ui/cloudflare/items/discover            {set_id, attempt_id, account_id}
+//   POST /api/ui/cloudflare/items/{preview,challenge} CFItemChange: setup, configure,
+//                                                     token-replace, remove, lookup, confirm
+//   POST /api/ui/cloudflare/items/finish              {challenge_id, assertion, open?}
+// Seeded: client-a/cloudflare/main and personal/cloudflare/acme-dns on the shared account
+// "Acme", client-a/cloudflare/staging held. A pasted token "cf-…" reaches the account its text
+// names (acme, staging, personal, other; else a fresh one; "multi" two, refused); "user" makes
+// a user token, "admin" one that can read API tokens.
 //
 // Fake WebAuthn: no signature checks. It does check the assertion's JSON shape (the fields
 // go-webauthn parses), that clientDataJSON's type and challenge match the issued challenge,
@@ -150,6 +164,11 @@ export function mockPendingCloudflare(scope: string, params: Record<string, stri
     description: sc.description,
     risk: sc.risk,
     standing_allowed: sc.standing && mode === "proxy",
+    // The item (decision 261205-093808-01): the personal one unless a test says otherwise.
+    item: "personal/dns-cdn/proxy",
+    account_id: "0123456789abcdef0123456789abcdef",
+    account_name: "Example account",
+    token_digest: "5ea1ed00aa11bb22",
   };
   if (t) {
     out.permissions = t.permissions;
@@ -492,6 +511,7 @@ export class MockStore {
       requesting_host: "agenthost",
       scope: "cf.read",
       mode: "proxy",
+      item: "personal/dns-cdn/proxy",
       not_before: iso(-5 * m),
       not_after: iso(8 * 3600_000 - 5 * m),
     });
@@ -520,6 +540,13 @@ export class MockStore {
       expires_at: iso(9 * m),
       reason: "wrangler deploy for the shopfront API (wrangler's asset upload needs a real token).",
     });
+    // A request for an item outside the personal organisation (mock/cfitems.ts).
+    this.spawnCloudflare({ ...mockPendingCloudflare("cf.dns.edit", { zone: "acme.example", name: "_acme-challenge.acme.example" }), item: "client-a/cloudflare/main", account_id: "acce55acce55acce55acce55acce55ac", account_name: "Acme", token_digest: "9c1e44d0b7a2f315" }, {
+      id: "01JDEMO0CF0ITEM0ACME00016",
+      created_at: iso(-60_000),
+      expires_at: iso(9 * m),
+      reason: "Add the TXT record for the new mail host.",
+    });
     this.spawnCloudflare(mockPendingCloudflare("cf.admin"), {
       id: "01JDEMO0CF0ADMIN000000012",
       created_at: iso(-30_000),
@@ -536,6 +563,7 @@ export class MockStore {
       scope: "cf.dns.edit",
       scope_params: "zone=example.net",
       mode: "proxy",
+      item: "personal/dns-cdn/proxy",
       max_ttl_seconds: 7200,
       expires_at: iso(2 * 3600_000),
       uses: 1,
@@ -1369,6 +1397,13 @@ export function startMock(opts: MockOptions = {}) {
           const set = store.vault.sets.find((x) => x.kind === "env-set") ?? store.vault.sets[0]!;
           const path = url.searchParams.get("path") ?? `${set.org_slug}/${set.service_slug}/${set.set_slug}`;
           res = json({ release: store.vault.addRelease(path, url.searchParams.get("mode") ?? "process", undefined, url.searchParams.get("why") ?? undefined) });
+        } else if (url.pathname === "/mock/cf-held") {
+          // MOCK ONLY: hold (or release) a Cloudflare item.
+          const x = store.vault.cfItems.items.find((i) => store.vault.cfItems.pathOf(i) === url.searchParams.get("path"));
+          if (!x) throw new HttpError(404, "not_found", "no such Cloudflare item");
+          const kind = (url.searchParams.get("kind") ?? "anchor") as typeof x.held_kind;
+          Object.assign(x, { held_kind: kind, held: kind ? `held by /mock/cf-held (${kind})` : "" });
+          res = json({ held: kind });
         } else if (url.pathname === "/mock/spawn") {
           const item = store.spawnRequest();
           res = json({ spawned: item.id });

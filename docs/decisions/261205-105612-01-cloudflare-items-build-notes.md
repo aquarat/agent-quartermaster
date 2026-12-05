@@ -96,3 +96,43 @@ items, secrets, the pin anchor).
     the Vault"); the reason (which may name another account) is the owner's, on the page.
 20. The cf.admin zone check matches the `zones` segment in any case.
 
+## The pages (branch `cf-web`)
+
+21. **A new service is made by the setup tap.** Add item → Cloudflare API token offers the same
+    organisation and service pickers as the other kinds ("New service…" included), but a new
+    service is not a separate catalogue approval: the API's `service`/`service_title` make it
+    in the item's own tap (`new_service` in the text), so a new item is one tap. A missing
+    organisation and its key are still created first, as for every kind.
+22. **Routes.** `#/vault/new-cloudflare` is Add item with Cloudflare chosen (the "Cloudflare is
+    set up" refusal is gone). The personal item's own guided setup moved to
+    `#/vault/new-cloudflare-personal`, offered from Add item only while it is not set up.
+    An item (a Vault set of kind `cloudflare-proxy`) opens its own page; the personal item
+    (catalogue set or bucket) keeps its page, also reachable by its set ID.
+23. **Cloudflare's links naming the account.** The account is optional on the token step: one
+    aqmas knows (an item's or the personal item's) or a typed ID. The account-owned link is
+    `dash.cloudflare.com/?to=/<account>/api-tokens&…`; the user-token link carries
+    `accountId=<account>` and no `zoneId`, and the step says to limit zones to "All zones from an
+    account". Without an account the links are the old ones.
+24. **The page builds the expected text from the owner's choices**, not from the preview
+    (security review M2): for a setup the set ID, organisation, path (from the chosen slugs),
+    service (its ID from the catalogue, or derived as the broker does for a new one), title,
+    the automatic scopes and the configuration with its SHA-256; for a change the item as the
+    page shows it (path, IDs, chain head, old configuration, token revision); for a confirm the
+    set IDs chosen, each at the chain head shown; a configure's `shared` items must be other
+    items on the same account as shown. Only what the owner cannot know (the hosts admitted,
+    the other items on the account, the appended rows' hashes) comes from the server, and is
+    shown on the card. Any difference is refused before the challenge.
+25. **Cards name the item by its signed path** (security review M3): titles are not unique
+    across organisations, so Cloudflare cards, active access and auto-approval rows show the
+    path built from the signed slugs in `scoped_facts` and the signed `account_id`; a request
+    without a binding (a personal v1 request) shows the broker's `item`/`account_id` labelled
+    "not signed". The account name and token digest are labelled "context, not signed". The
+    confirmation of a v2 Cloudflare action leads with the slugs and the account. The web state
+    fills `item` on Cloudflare grants and rules (`StandingApproval` gained it).
+26. **The Vault loads the items' view only when the vault lists an item**, and the personal
+    item's view only when a `cf-proxy` bucket exists, so a broker without Cloudflare costs no
+    extra request per poll. The search adds account names and IDs and zone, tunnel and D1 names.
+27. **An item's page has no "More"** (reveal policy, "don't ask again", conversion to a secret
+    do not apply to a token that is never delivered); a Description card will go between the
+    configuration and the end of the page (items 10-11, another branch).
+

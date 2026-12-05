@@ -89,7 +89,7 @@ describe("Cloudflare from the web in a DOM", () => {
     await until(() => !!page.el.querySelector(".cf-item .cf-config"));
     const item = page.el.querySelector<HTMLElement>(".cf-item")!;
     expect(item.textContent).toContain("set in its configuration file");
-    expect(item.textContent).toContain("Cloudflare belongs to the personal organisation");
+    expect(item.textContent).toContain("The personal Cloudflare item belongs to the personal organisation");
     expect(hasButton(item, "Configure…")).toBe(false);
     expect(hasButton(item, "Remove Cloudflare…")).toBe(false);
     expect(hasButton(item, "Replace the token…")).toBe(true);
@@ -99,14 +99,18 @@ describe("Cloudflare from the web in a DOM", () => {
   test("Add item offers Cloudflare; the guided setup: permissions, paste, what Cloudflare says, the account, discovery, one tap", async () => {
     m.store.vault.cf.mode = "off";
     select("new");
-    const card = page.el.querySelector<HTMLAnchorElement>("#add-type-cloudflare")!;
-    expect(card.getAttribute("href")).toBe("#/vault/new-cloudflare");
-    expect(card.textContent).toContain("personal organisation");
-    select("new-cloudflare");
+    // Add item offers a Cloudflare API token in any organisation (cfitems.dom.test.ts); while
+    // the personal item is not set up, its own setup is pointed to.
+    expect(page.el.querySelector<HTMLInputElement>("input#add-type-cloudflare")!.type).toBe("radio");
+    const personal = await api.cloudflare!();
+    page.update(state, seal, catalogue, undefined, { personal });
+    page.update(state, seal, catalogue, "new", { personal });
+    expect(page.el.querySelector<HTMLAnchorElement>(".cf-personal-pointer a")!.getAttribute("href")).toBe("#/vault/new-cloudflare-personal");
+    select("new-cloudflare-personal");
     await until(() => !!page.el.querySelector(".cf-wizard .gh-step"));
     const w = page.el.querySelector<HTMLElement>(".cf-wizard")!;
-    expect(page.el.querySelector(".vault-title h3")!.textContent).toBe("Set up Cloudflare");
-    expect(w.textContent).toContain("Cloudflare belongs to the personal organisation");
+    expect(page.el.querySelector(".vault-title h3")!.textContent).toBe("Set up the personal Cloudflare item");
+    expect(w.textContent).toContain("The personal Cloudflare item belongs to the personal organisation");
     buttonOf(w, "Start").click();
     // Cloudflare's prefilled form, the checklist and what to leave out.
     const links = [...w.querySelectorAll<HTMLAnchorElement>("a.gh-link")];

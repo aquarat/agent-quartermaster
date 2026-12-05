@@ -1,6 +1,6 @@
 // Cloudflare on the page (decision 261203-141315-01, docs/CLOUDFLARE.md §8.1): the guided
-// setup (Vault → Add item → Cloudflare, also #/vault/new-cloudflare), the item view of
-// personal/dns-cdn/proxy with its token's facts, Look up, Configure, Replace and Remove, and
+// setup of the personal item (#/vault/new-cloudflare-personal; other items are cfItemsPage.ts),
+// the item view of personal/dns-cdn/proxy with its token's facts, Look up, Configure, Replace and Remove, and
 // the configuration editor. Every check of a text is in cfweb.ts; this file only draws. The
 // pasted token lives in a password input and is cleared as soon as it is sealed.
 import { type Child, append, h, replace } from "./dom";
@@ -29,7 +29,7 @@ import type { SealView } from "./sealPanel";
 import { btn, ceremony, type VaultHost } from "./vaultPage";
 
 const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
-const PERSONAL = "Cloudflare belongs to the personal organisation: hosts admitted to it may ask for Cloudflare scopes. One Cloudflare account per broker.";
+const PERSONAL = "The personal Cloudflare item belongs to the personal organisation: hosts admitted to it may ask for its scopes without naming an item. Other Cloudflare tokens are items of their own, in any organisation (Vault → Add item → Cloudflare API token).";
 
 function link(text: Child, href: string): HTMLAnchorElement {
   const a = h("a", { class: "btn small gh-link" }, text);
@@ -69,7 +69,17 @@ function tokenHowTo(): HTMLElement {
       h("li", null, "TTL: none, or a year (aqmas reminds you ten days before a reported expiry)."),
       h("li", null, "“Create token”, copy it, paste it below. Cloudflare shows it only once."),
     ),
-    h("details", { class: "cf-perms", open: true }, h("summary", null, "The permissions (docs/CLOUDFLARE.md §8)"), h("table", { class: "cf-perm-table" }, h("thead", null, h("tr", null, h("th", null, "Level"), h("th", null, "Permission"), h("th", null, "For"), h("th", null, "In the link"))), h("tbody", null, PERMISSIONS.map((p) => h("tr", null, h("td", null, p.level), h("td", null, p.name), h("td", { class: "muted" }, p.why), h("td", null, p.key ? "ticked" : h("strong", null, "tick by hand"))))))),
+    permissionsBox(),
+  );
+}
+
+/** The permissions the proxy parent needs (ticked in Cloudflare's link or by hand), and what to
+ * leave out. */
+export function permissionsBox(open = true): HTMLElement {
+  return h(
+    "div",
+    { class: "cf-perms-box" },
+    h("details", { class: "cf-perms", open }, h("summary", null, "The permissions (docs/CLOUDFLARE.md §8)"), h("table", { class: "cf-perm-table" }, h("thead", null, h("tr", null, h("th", null, "Level"), h("th", null, "Permission"), h("th", null, "For"), h("th", null, "In the link"))), h("tbody", null, PERMISSIONS.map((p) => h("tr", null, h("td", null, p.level), h("td", null, p.name), h("td", { class: "muted" }, p.why), h("td", null, p.key ? "ticked" : h("strong", null, "tick by hand"))))))),
     h("p", { class: "hint" }, h("strong", null, "Leave out: "), LEAVE_OUT.join(", "), ". Cloudflare renames permissions now and then: if a name differs, take the closest one."),
   );
 }
@@ -117,7 +127,7 @@ export interface ConfigEditor {
 }
 
 /** Everything of the configuration but the account (that comes with the token). */
-export function configEditor(account: string, initial: CFWebConfig | null, scopes: CFScopeDefault[], approvalHost: string): ConfigEditor {
+export function configEditor(account: string, initial: CFWebConfig | null, scopes: CFScopeDefault[], approvalHost: string, opts: { railsLocked?: Child; railsNote?: Child } = {}): ConfigEditor {
   const c = initial ?? { ...emptyConfig(account), protected_access_hostnames: approvalHost ? [approvalHost] : [] };
   const el = h("div", { class: "cf-editor" });
   let found: CFDiscovery | undefined;
@@ -137,6 +147,8 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
   origin.value = c.traefik_origin;
   const plain = area("cf-plain", c.traefik_plain_origins, "http://192.0.2.10");
   const email = area("cf-email", c.email_forward_allow, "owner@example.net");
+  // The account's guard rails, when another item's (or the personal item's) decide them.
+  if (opts.railsLocked) for (const el of [pah, pdn, origin, plain, email]) el.readOnly = true;
   // Scope limits: narrowing only; the defaults are shown beside each.
   const scopeRows = scopes.map((s) => {
     const o = c.scopes[s.name];
@@ -165,6 +177,8 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
     h("p", { class: "hint muted" }, "Parameters such as zone=, tunnel= and db= use these names; anything else can only be reached with cf.admin. Leave a tunnel out if agents should not edit it routinely."),
     objectsSlot,
     h("h5", null, "Guard rails"),
+    opts.railsLocked ? h("div", { class: "cf-rails-locked" }, opts.railsLocked) : null,
+    opts.railsNote ? h("div", { class: "cf-rails-note" }, opts.railsNote) : null,
     field("Protected Access hostnames (one per line)", pah, "Never get an Access app, a Workers route, a custom domain or a changed tunnel rule, not even with cf.admin. Put the identity provider's hostname here, at least."),
     field("Protected DNS names (one per line)", pdn, "Records of these names cannot be written by cf.dns.edit."),
     field("Reverse-proxy origin (tunnel rules to it need originServerName)", origin),
@@ -212,7 +226,7 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
   };
 }
 
-function probesList(d: CFDiscovery): HTMLElement {
+export function probesList(d: CFDiscovery): HTMLElement {
   return h(
     "ul",
     { class: "findings cf-probes" },
@@ -255,7 +269,7 @@ export function newCloudflare(host: VaultHost, seal: SealView, forget: (f: () =>
 
 function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFWebView, forget: (f: () => void) => void, done: () => void): void {
   if (!view.available) return replace(root, h("h3", null, "Cloudflare"), h("p", null, vt(view.reason ?? "Not available on this broker.")));
-  if (view.mode !== "off") return replace(root, h("h3", null, "Cloudflare is set up"), h("p", null, view.mode === "file" ? "This broker's Cloudflare configuration is set in its configuration file." : "It is set up on this page."), h("p", null, inPage("Open the Cloudflare item", "#/vault/" + view.set_id)));
+  if (view.mode !== "off") return replace(root, h("h3", null, "The personal item is set up"), h("p", null, view.mode === "file" ? "Its configuration is set in the broker's configuration file." : "It was set up on this page."), h("p", null, inPage("Open the personal item", "#/vault/" + view.set_id), " · ", inPage("Add another Cloudflare API token", "#/vault/new-cloudflare")));
   if (view.review_waiting) return replace(root, h("h3", null, "Cloudflare"), h("p", { class: "warn" }, "A configuration change is waiting in Settings → Configuration: review it first."));
   const token = h("input", { type: "password", class: "text mono", id: "cf-token", autocomplete: "off", spellcheck: "false", placeholder: "paste the token" });
   const clear = () => (token.value = "");
@@ -385,7 +399,7 @@ export function cloudflareView(host: VaultHost, seal: SealView, forget: (f: () =
   return root;
 }
 
-function configSummary(c: CFWebConfig): HTMLElement {
+export function configSummary(c: CFWebConfig): HTMLElement {
   const list = (xs: string[]) => (xs.length ? xs.join(", ") : "none");
   const scopeLines = Object.entries(c.scopes).map(([n, o]) => `${n}: ${[o.disabled && "off", o.no_auto_approve && "no auto", o.no_standing && "no approve-similar", o.max_ttl_seconds && `≤ ${o.max_ttl_seconds / 60} min`, o.extra_deny.length && `deny ${o.extra_deny.join(", ")}`].filter(Boolean).join(", ")}`);
   return h(
@@ -521,5 +535,5 @@ function replaceFlow(host: VaultHost, seal: SealView, v: CFWebView, forget: (f: 
 
 /** A one-line pointer for the Vault's empty pane and Help. */
 export function cloudflareSetupPointer(): HTMLElement {
-  return h("p", { class: "hint muted" }, "Cloudflare is set up on the page too: ", inPage("Vault → Add item → Cloudflare", "#/vault/new-cloudflare"), ".");
+  return h("p", { class: "hint muted" }, "Cloudflare API tokens are added on the page too: ", inPage("Vault → Add item → Cloudflare API token", "#/vault/new-cloudflare"), ".");
 }

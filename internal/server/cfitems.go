@@ -605,6 +605,15 @@ func (s *Server) cfSetOfRequest(ctx context.Context, q *store.Q, id string) stri
 	return set
 }
 
+// cfCardItem is the item path the web state shows on a Cloudflare grant or rule ("" for
+// other kinds, or when the binding names no set).
+func (s *Server) cfCardItem(ctx context.Context, q *store.Q, kind, set string) string {
+	if kind != api.KindCloudflare || set == "" || !q.Scoped() {
+		return ""
+	}
+	return s.cfItemPath(ctx, q, set)
+}
+
 // cfItemPath is the path of the item of set ("" when unknown).
 func (s *Server) cfItemPath(ctx context.Context, q *store.Q, set string) string {
 	if x := s.cfItems().bySet[set]; x != nil {

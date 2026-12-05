@@ -40,7 +40,7 @@ export interface VaultSet {
   set_title: string;
   /** A secret is one value: `names` holds its one environment variable name. A `github` item
    * holds the owner's GitHub token(s) behind the proxy (docs/GITHUB.md §1). */
-  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github";
+  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github" | "cloudflare-proxy";
   revision: number;
   names: string[];
   allow_reveal: boolean;
