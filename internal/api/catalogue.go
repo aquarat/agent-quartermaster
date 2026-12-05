@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 )
@@ -136,6 +137,9 @@ type HostCredential struct {
 	// (Cloudflare: some scopes are approved by policy, see `aqmas cf scopes`).
 	Approval string `json:"approval"`
 	Use      string `json:"use"`
+	// Description (0.18.0): what the item is for, written by people and agents and marked
+	// untrusted; absent when it has none (docs/API.md "Descriptions on Vault items").
+	Description *describe.ForHost `json:"description,omitempty"`
 }
 
 // HostTarget is one SSH target the host may ask a certificate for.
@@ -159,4 +163,6 @@ type HostTarget struct {
 	// are the owner's command templates for this target (docs/EXEC.md §7).
 	Exec          bool               `json:"exec,omitempty"`
 	ExecTemplates []HostExecTemplate `json:"exec_templates,omitempty"`
+	// Description (0.18.0), as for a credential.
+	Description *describe.ForHost `json:"description,omitempty"`
 }

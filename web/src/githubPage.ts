@@ -673,6 +673,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
     address: req.address,
     ref: req.id.slice(-6).toUpperCase(),
     className: "github-card" + (high ? " key-leaves" : ""),
+    setId: req.set_id,
     attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
   };
   if (!set || set.kind !== "github")

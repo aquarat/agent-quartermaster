@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/signer"
@@ -41,6 +42,19 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 			return err
 		}
 		vault := s.seal != nil && s.bucketsReady() == nil
+		// Descriptions exist only where the Vault does; they decide nothing here.
+		descs := map[string]describe.Item{}
+		if vault {
+			if descs, err = q.CurrentDescriptions(ctx); err != nil {
+				return err
+			}
+		}
+		described := func(set string) *describe.ForHost {
+			if d, ok := descs[set]; ok {
+				return forHost(&d)
+			}
+			return nil
+		}
 		for _, x := range sets {
 			path := x.OrgSlug + "/" + x.ServiceSlug + "/" + x.SetSlug
 			switch x.Kind {
@@ -58,7 +72,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				if len(t.Users) == 1 {
 					user = t.Users[0]
 				}
-				ht := api.HostTarget{Name: t.Name, Path: path, Aliases: t.Aliases, Address: t.Address, Port: t.Port, Users: t.Users, HighRisk: t.HighRisk, Unbound: t.Unbound(), MaxSeconds: t.MaxTTLSeconds, Approval: approval, Use: "aqmas ssh " + user + "@" + t.Name + " --why \"...\""}
+				ht := api.HostTarget{Name: t.Name, Path: path, Aliases: t.Aliases, Address: t.Address, Port: t.Port, Users: t.Users, HighRisk: t.HighRisk, Unbound: t.Unbound(), MaxSeconds: t.MaxTTLSeconds, Approval: approval, Use: "aqmas ssh " + user + "@" + t.Name + " --why \"...\"", Description: described(x.SetID)}
 				if _, ok := t.Exec(); ok {
 					ht.Exec = true
 					ht.Use += "; aqmas exec " + user + "@" + t.Name + " --why \"...\" -- COMMAND..."
@@ -71,7 +85,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				if !rt.conf.Enabled || s.cfHeldErr() != nil {
 					continue
 				}
-				c := api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\""}
+				c := api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\"", Description: described(x.SetID)}
 				if x.Kind == "cloudflare-mint" {
 					c.Use = "aqmas cf token SCOPE [key=value...] --why \"...\""
 				} else {
@@ -84,7 +98,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					// named by its path; a held one is listed with why.
 					out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: store.KindCFItem, Title: x.SetTitle, Approval: "per-scope",
 						Use:        "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\"",
-						Cloudflare: cfItemInfo(path, x.SetTitle, it.Web, it.AccountName, heldWords(it.Held))})
+						Cloudflare: cfItemInfo(path, x.SetTitle, it.Web, it.AccountName, heldWords(it.Held)), Description: described(x.SetID)})
 					continue
 				}
 				if ok, err := q.IsCFItem(ctx, x.SetID); err != nil || ok {
@@ -100,7 +114,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				if !d.OK { // nothing stored yet: nothing to ask for
 					continue
 				}
-				c := api.HostCredential{Path: path, Kind: d.Kind, Title: x.SetTitle, Approval: "owner"}
+				c := api.HostCredential{Path: path, Kind: d.Kind, Title: x.SetTitle, Approval: "owner", Description: described(x.SetID)}
 				switch d.Kind {
 				case "signer":
 					c.Scheme, c.Use = d.Scheme, "aqmas sign "+path+" --why \"...\" FILE"

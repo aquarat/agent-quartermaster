@@ -55,6 +55,8 @@ export interface VaultItem {
   words?: string[];
   /** A Cloudflare item held until the owner acts (its page says why). */
   held?: boolean;
+  /** Its description's words (text and facts), for the search. */
+  about?: string;
 }
 
 /** What the Vault knows about Cloudflare besides the sets: the items' view and the personal
@@ -143,6 +145,11 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
     const personalCF = type === "cloudflare" && cf.personal?.config ? itemWords(cf.personal.config.account_id, "", cf.personal.config) : undefined;
     items.push({ id: bucketItemId(b.id), type, title: b.label, path: b.label, orgId: own ? INSTALLATION : b.scope, orgTitle: b.scope_title || (own ? "Installation" : b.scope), serviceId: "", serviceTitle: "", sub: own ? "held by the broker" : "Cloudflare parent token", names: [], bucket: b, kind: b.kind, words: personalCF });
   }
+  // Descriptions are searched too (their text and facts), never shown in the list itself.
+  for (const it of items) {
+    const d = vault?.descriptions?.find((x) => x.set_id === it.id)?.description;
+    if (d) it.about = [d.text, d.url, ...d.facts.flatMap((f) => [f.label, f.value])].join("\n");
+  }
   return items;
 }
 
@@ -151,7 +158,7 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
 export function matchesQuery(it: VaultItem, q: string): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names, ...(it.words ?? [])].join("\n").toLowerCase();
+  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names, ...(it.words ?? []), it.about ?? ""].join("\n").toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 

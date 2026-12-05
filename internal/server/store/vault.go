@@ -59,7 +59,10 @@ CREATE TABLE IF NOT EXISTS deleted_sets(set_id TEXT PRIMARY KEY REFERENCES crede
 			return err
 		}
 	}
-	return s.InitGitHub(ctx)
+	if err = s.InitGitHub(ctx); err != nil {
+		return err
+	}
+	return s.InitDescriptions(ctx)
 }
 
 // VaultTarget is the owner's view of one application set. Its JSON names are
@@ -473,6 +476,8 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM signer_keys WHERE set_id=?`,
 		`DELETE FROM ssh_keys WHERE set_id=?`,
 		`DELETE FROM secret_sets WHERE set_id=?`,
+		`DELETE FROM item_descriptions WHERE set_id=?`,
+		`DELETE FROM describe_proposals WHERE set_id=?`,
 		`DELETE FROM buckets WHERE ref=? AND kind IN ('env-set','signer')`,
 		`DELETE FROM deleted_sets WHERE set_id=?`,
 	} {

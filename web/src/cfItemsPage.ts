@@ -612,7 +612,7 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
     slot,
     also,
     x.config ? h("article", { class: "card cf-config-card" }, h("h5", null, "Configuration"), configSummary(x.config)) : null,
-    // A Description card (decision 261205-093808-01 item 10) goes here.
+    // Its Description card is drawn below the page with the other extras (vaultView.extras).
   );
 }
 

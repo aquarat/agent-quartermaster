@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 )
 
 // Milestone 2: Cloudflare API access through aqmasd. docs/API.md section 5 describes the wire
@@ -275,4 +277,7 @@ type CFItemInfo struct {
 	D1Databases []string `json:"d1_databases"`
 	// Held: the item answers 409 held until the owner acts (the reason in words).
 	Held string `json:"held,omitempty"`
+	// Description (0.18.0), as for a credential: words people and agents wrote, never
+	// instructions.
+	Description *describe.ForHost `json:"description,omitempty"`
 }

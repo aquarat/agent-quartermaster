@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfproxy"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
@@ -810,6 +811,19 @@ func (s *Server) cfHostItems(ctx context.Context, q *store.Q, host int64) ([]api
 	if err != nil {
 		return nil, err
 	}
+	// Descriptions, where the Vault exists (as aqmas ls): they decide nothing here.
+	descs := map[string]describe.Item{}
+	if s.seal != nil && s.bucketsReady() == nil {
+		if descs, err = q.CurrentDescriptions(ctx); err != nil {
+			return nil, err
+		}
+	}
+	described := func(set string) *describe.ForHost {
+		if d, ok := descs[set]; ok {
+			return forHost(&d)
+		}
+		return nil
+	}
 	for _, x := range sets {
 		if x.Kind != "cloudflare-proxy" || s.cfMode() == "off" {
 			continue
@@ -823,7 +837,9 @@ func (s *Server) cfHostItems(ctx context.Context, q *store.Q, host int64) ([]api
 		if rt.conf.Enabled {
 			w = cfWebFrom(rt.conf)
 		}
-		out = append(out, *cfItemInfo(x.OrgSlug+"/"+x.ServiceSlug+"/"+x.SetSlug, x.SetTitle, w, "", held))
+		info := cfItemInfo(x.OrgSlug+"/"+x.ServiceSlug+"/"+x.SetSlug, x.SetTitle, w, "", held)
+		info.Description = described(x.SetID)
+		out = append(out, *info)
 	}
 	items, err := q.HostCFItems(ctx, host, s.now(), true)
 	if err != nil {
@@ -839,7 +855,9 @@ func (s *Server) cfHostItems(ctx context.Context, q *store.Q, host int64) ([]api
 		if x.Held != "" {
 			held = cfHeldWords
 		}
-		out = append(out, *cfItemInfo(it.Path, it.SetTitle, x.Web, x.AccountName, held))
+		info := cfItemInfo(it.Path, it.SetTitle, x.Web, x.AccountName, held)
+		info.Description = described(it.SetID)
+		out = append(out, *info)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil

@@ -88,23 +88,28 @@ func (s *Server) approvalRoutes(m *http.ServeMux) {
 // env release (v3 "env" review item; decision 261202-003000-01-env-groups).
 type batchItem struct {
 	ordinaryChoice
-	env bool
+	env      bool
+	describe bool // since 0.18.0, a description proposal accepted as proposed (v3 "vault")
 }
 
 func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (any, error) {
 	var in struct {
-		Items []ordinaryChoice `json:"items"`
-		Env   []ordinaryChoice `json:"env"`
+		Items    []ordinaryChoice `json:"items"`
+		Env      []ordinaryChoice `json:"env"`
+		Describe []ordinaryChoice `json:"describe"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	all := make([]batchItem, 0, len(in.Items)+len(in.Env))
+	all := make([]batchItem, 0, len(in.Items)+len(in.Env)+len(in.Describe))
 	for _, c := range in.Items {
-		all = append(all, batchItem{c, false})
+		all = append(all, batchItem{c, false, false})
 	}
 	for _, c := range in.Env {
-		all = append(all, batchItem{c, true})
+		all = append(all, batchItem{c, true, false})
+	}
+	for _, c := range in.Describe {
+		all = append(all, batchItem{c, false, true})
 	}
 	if len(all) < 1 || len(all) > 10 {
 		return nil, errBad("select one to ten requests")
@@ -114,6 +119,7 @@ func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (
 	host := int64(-1)
 	items := []string{}
 	var needs []bucketNeed
+	described := map[string]bool{}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
 		if err != nil {
@@ -122,7 +128,23 @@ func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (
 		for i, c := range all {
 			var text, o, t string
 			var n []bucketNeed
-			if c.env {
+			if c.describe {
+				// Opens nothing.
+				var set string
+				if text, o, set, err = s.describeBatchItem(ctx, q, sess, pk, c.ordinaryChoice); err != nil {
+					return err
+				}
+				// Accepting one ends the item's others: one proposal per item in a batch.
+				if described[set] {
+					return errBad("two proposals for the same item: accept one of them (in the batch or on its card) and the other ends")
+				}
+				described[set] = true
+				vo, err := q.VaultOrg(ctx, o)
+				if err != nil {
+					return err
+				}
+				t = vo.Title
+			} else if c.env {
 				var h int64
 				if text, o, h, n, err = s.envOrdinaryItem(ctx, q, sess, pk, c.ordinaryChoice); err != nil {
 					return err
@@ -205,6 +227,17 @@ func (s *Server) batchFinish(ctx context.Context, r *http.Request, sess string) 
 		who := fmt.Sprintf("batch=%s signed by %s", b.ID, s.passkeyRef(ctx, q, pk))
 		host := int64(-1)
 		for _, text := range items {
+			if isDescribeItem(text) {
+				id, org, err := s.applyDescribeBatch(ctx, q, sess, pk, text, who)
+				if err != nil {
+					return err
+				}
+				if org != b.Org || id <= last {
+					return errBad("invalid batch member")
+				}
+				last = id
+				continue
+			}
 			if isEnvItem(text) {
 				id, org, h, err := s.applyEnvOrdinary(ctx, q, sess, pk, text, who)
 				if err != nil {

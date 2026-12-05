@@ -748,6 +748,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
     ref: p.ref,
     expires: when(p.expires_at),
     className: "env-proposal",
+    setId: p.set,
     attrs: { "data-id": p.id, "data-proposal": p.id },
     what: h("h3", { class: "target env-proposal-who" }, visibleText(w.who)),
     warnings: [
@@ -791,6 +792,7 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
     address: item.address,
     ref: item.id.slice(-6).toUpperCase(),
     className: "env-release",
+    setId: item.set,
     attrs: { "data-id": item.id, "data-release": item.id } as Record<`data-${string}`, string>,
     what: h("h3", { class: "target" }, h("bdi", { class: "mono" }, visibleText(item.path)), visibleText(` · revision ${item.revision}`)),
     facts: [
@@ -839,6 +841,7 @@ function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refr
     ref: item.id.slice(-6).toUpperCase(),
     expires: when(item.expires_at),
     className: "env-draft",
+    setId: item.set,
     attrs: { "data-id": item.id, "data-draft": item.id },
     what: h("h3", { class: "target" }, h("bdi", { class: "mono" }, visibleText(item.path)), visibleText(` · ${item.operation} · revision ${item.revision} → ${item.revision + 1}`)),
     facts: [

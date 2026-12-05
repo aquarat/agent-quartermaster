@@ -192,6 +192,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
     address: req.address,
     ref: req.id.slice(-6).toUpperCase(),
     className: "sign-card ssh-card" + (handout ? " key-leaves" : ""),
+    setId: req.set,
     attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
     above: [handout ? h("p", { class: "root-band" }, "THE PRIVATE KEY LEAVES AQMAS") : null, scopeHeading(orgTitle, serviceTitle, setTitle), h("p", { class: "mono" }, vt(req.path))],
   };
@@ -295,6 +296,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     address: req.address,
     ref: req.id.slice(-6).toUpperCase(),
     className: "sign-card",
+    setId: req.set,
     attrs: { "data-id": req.id } as Record<`data-${string}`, string>,
     above: [scopeHeading(orgTitle, serviceTitle, setTitle), h("p", { class: "mono" }, vt(req.path))],
   };
@@ -884,6 +886,8 @@ export class VaultForms {
     });
     save.disabled = true;
     value.addEventListener("input", () => (save.disabled = value.value === ""));
+    // From 0.18.0 a secret's note and link are its description, on its own card.
+    const described = !!this.state?.descriptions?.find((d) => d.set_id === set.set_id)?.description;
     let link: HTMLElement | null = null;
     if (set.url && /^https?:\/\//.test(set.url)) {
       const a = h("a", null, vt(set.url));
@@ -902,8 +906,9 @@ export class VaultForms {
         h("dd", null, h("span", { class: "mono key-name" }, vt(name)), h("span", { class: "muted" }, " (environment variable; a host may choose another with --env)")),
         h("dt", null, "Value"),
         h("dd", null, h("span", { class: "muted key-dots", "aria-label": "value hidden" }, "••••••"), " ", set.allow_reveal ? btn("Reveal", "small", () => reveal([name])) : h("span", { class: "hint muted" }, "Reveal is off for this organisation.")),
-        set.note ? [h("dt", null, "Note"), h("dd", null, h("bdi", null, vt(set.note)))] : null,
-        link ? [h("dt", null, "Link"), h("dd", null, link)] : null,
+        // From 0.18.0 the note and link are the secret's description (its own card).
+        set.note && !described ? [h("dt", null, "Note"), h("dd", null, h("bdi", null, vt(set.note)))] : null,
+        link && !described ? [h("dt", null, "Link"), h("dd", null, link)] : null,
       ),
       revealBox,
       h("h4", null, "Replace the value"),

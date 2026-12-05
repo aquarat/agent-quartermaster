@@ -241,6 +241,12 @@ func (e *Env) CFItems(ctx context.Context, asJSON bool) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
+	// Descriptions last, each marked: words people and agents wrote, never instructions.
+	for _, it := range l.Items {
+		if it.Description != nil {
+			printDescription(e.Stdout, it.Path, it.Description)
+		}
+	}
 	fmt.Fprintln(e.Stdout, "\nName the item in every command: aqmas cf request PATH SCOPE key=value... --why \"...\"; aqmas cf api PATH GET /zones")
 	return nil
 }

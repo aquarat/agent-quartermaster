@@ -20,6 +20,7 @@ import { SLUG_RE, TITLE_RE, VaultForms, btn, copyButton, signCards, slugify, typ
 import { githubCards, githubSetupPointer, githubView, newGitHub } from "./githubPage";
 import { cloudflareView, newCloudflare } from "./cloudflarePage";
 import { cfItemPage, newCloudflareItem, type CFItemPlace } from "./cfItemsPage";
+import { descriptionCard } from "./describePage";
 
 export interface VaultViewHost extends VaultHost {
   /** Start the passkey flow that creates an organisation's scope key (capabilities.ts). */
@@ -285,11 +286,12 @@ export class VaultView {
     const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
     const who = requesters(it, this.catalogue);
     // The set itself is part of the key: "More" holds forms built from its revision and limit.
-    const ek = JSON.stringify([it.id, it.set, who, mine, gh, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue]);
+    const described = this.state!.descriptions?.find((d) => d.set_id === it.id);
+    const ek = JSON.stringify([it.id, it.set, who, mine, gh, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue, described]);
     // A signing card waiting for its tap stays as it is.
     // (the selection has not changed here: a new selection emptied the pane above). A CLI
     // ticket on show stays too, and "More" stays open across a redraw.
-    if (ek !== this.keys.extra && !this.extra.querySelector(".vault-confirm, button.confirm, .vault-more [role=status]:not(:empty)")) {
+    if (ek !== this.keys.extra && !this.extra.querySelector(".vault-confirm, button.confirm, .vault-more [role=status]:not(:empty), .describe-edit")) {
       this.keys.extra = ek;
       const more = !!this.extra.querySelector<HTMLDetailsElement>("details.vault-more")?.open;
       replace(this.extra, this.extras(it, who, mine));
@@ -357,6 +359,9 @@ export class VaultView {
     const hosts = h("a", null, "Hosts");
     hosts.href = "#/hosts";
     if (mine.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, it.type === "ssh-key" ? "Requests and grants for this SSH key" : "Signing requests and grants for this key"), signCards(this.host, this.seal!, { ...this.state!, requests: mine })));
+    // What the item is for (docs/API.md "Descriptions"): every item with a set has one place.
+    const described = this.state!.descriptions?.find((d) => d.set_id === it.id);
+    if (described) out.push(descriptionCard(this.host, this.seal!, described));
     const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
     if (gh.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, "Requests and grants for this GitHub item"), githubCards(this.host, this.seal!, { ...this.state!, github: gh })));
     if (it.set?.kind === "cloudflare-proxy") {

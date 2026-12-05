@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -14,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
 // Cloudflare items in any organisation (decision 261205-093808-01). The failures that must not
@@ -771,6 +774,38 @@ func TestCFItemsHeldWordsForHosts(t *testing.T) {
 	for _, it := range v.Items {
 		if it.SetID == cfItemB && it.Held != secret {
 			t.Fatalf("the owner's view: %+v", it)
+		}
+	}
+}
+
+// An item's description reaches hosts in aqmas cf items and aqmas ls, marked untrusted, only
+// through the organisations that admit them (decision 261205-093808-01 items 9-10).
+func TestCFItemsDescription(t *testing.T) {
+	c := threeItems(t)
+	ctx := context.Background()
+	err := c.s.store.Tx(ctx, func(q *store.Q) error {
+		_, err := q.WriteDescription(ctx, cfItemB, 1, describe.Description{Text: "Production DNS for client B.", Facts: []describe.Fact{{Label: "Cloudflare login", Value: "ops@example.com"}}}, store.DescriptionAuthor{}, c.s.now())
+		return err
+	})
+	requireNoError(t, err)
+	var l api.CFItemList
+	mustStatus(t, "items", c.host(c.other, "GET", "/v1/cf/items", nil, &l), 200)
+	if len(l.Items) != 1 || l.Items[0].Description == nil || !l.Items[0].Description.Untrusted || l.Items[0].Description.Description.Text != "Production DNS for client B." {
+		t.Fatalf("other's item lacks its description: %+v", l)
+	}
+	cat, _ := c.hostCatalogue(c.other)
+	for _, cr := range cat.Credentials {
+		if cr.Path == pathB && (cr.Description == nil || !cr.Description.Untrusted) {
+			t.Fatalf("aqmas ls lacks B's description: %+v", cr)
+		}
+	}
+	// The workload host is not admitted to B's organisation: neither the item nor its
+	// description reaches it.
+	var w api.CFItemList // a fresh value: decoding into l would keep its Description
+	mustStatus(t, "items", c.host(c.agent, "GET", "/v1/cf/items", nil, &w), 200)
+	for _, it := range w.Items {
+		if it.Path == pathB || it.Description != nil {
+			t.Fatalf("workload sees %s / a description: %+v", it.Path, it)
 		}
 	}
 }

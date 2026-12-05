@@ -1454,6 +1454,16 @@ never confirmed under an approval window (a window click is not a signature; a B
 signed). A broker before 0.15.0 refuses the `env` field (unknown field), and the page offers
 env releases in a Batch only from 0.15.0.
 
+**Description proposals in a Batch (0.18.0).** The challenge also takes `describe: [{id,
+action: "describe-accept", ttl_seconds: 0}]`: pending description proposals of the batch's
+organisation (any host), accepted as proposed; at most one per item (accepting one ends the
+item's others, so two are refused up front with 400). Each such item in `items` is the complete v3
+`vault` `describe-accept` text its own card would sign with `new` equal to `proposed` and
+`edited` false ("Descriptions"); it is sorted with the others by ID and re-derived at finish
+like an env item. Editing a proposal before accepting it, and discarding one, are individual
+taps. A broker before 0.18.0 refuses the field, and the page offers proposals in a Batch only
+when the Vault state has `describe_proposals`.
+
 `/api/ui/seal/windows/policy/{challenge,finish}` signs a `window-policy/replace`
 profile with the org as id, `installation,epoch,old,new`; old is the complete
 reviewed profile and new the settings JSON. Limits: 5–60 minutes absolute,
@@ -1910,6 +1920,152 @@ only while every blocked name is dropped or renamed.
   never a value. A discarded, expired or superseded proposal is a tool error with the CLI's
   exit code.
 
+# Descriptions on Vault items (0.18.0)
+
+Decision `261205-093808-01` items 10 and 11. Every Vault item (env set, secret, signer, SSH
+key, GitHub item, Cloudflare item, SSH target `personal/fleet/<target>`) may carry a
+**description**; most will not. It **describes and never decides**: nothing in the broker reads
+it to resolve, route, approve or limit anything, it is not part of any signed request record,
+and it is never given to an LLM vetter (`aqmas.vet.input/1` has no field for it). Sealed,
+organisation-scoped brokers only (the Vault's own condition).
+
+**What it holds** (`internal/describe`, `web/src/describe.ts`; shared vectors
+`test/vectors/describe.json`):
+
+    {"text": "Production DNS and the Pages site for Acme.",
+     "url": "https://dash.example.com/acme",
+     "facts": [{"label": "Cloudflare login", "value": "ops@example.com"}]}
+
+* `text`: at most 1000 characters (Unicode code points), plain text; line breaks (LF) are
+  kept; no other control character, no U+2028/U+2029, no bidirectional embedding, override or
+  isolate control; no space or line break at either end. `""` = none.
+* `url`: `""` or one link of at most 300 characters matching `describe.LinkRE` (the page runs
+  the same expression): lower-case `http://` or `https://`; a host that is a DNS name of
+  letters, digits and inner hyphens, a dotted IPv4 address or a bracketed IPv6 literal (no
+  `%`, no user or password); an optional port 1 to 65535; then path, query and fragment of
+  ASCII URI characters (`A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @ /`, and `?` after the
+  path), every `%` starting a two-digit hex escape. Anything else, non-ASCII included, is
+  refused; escape it.
+* `facts`: at most 12, in the order given; each `label` 1 to 40 characters on one line without
+  `=` (the CLI's `--fact "Label=value"` splits at the first `=`), each `value` 1 to 200
+  characters on one line; neither with a space at either end; each label at most once.
+  Labels are free; the page suggests some per kind.
+
+All three empty is "no description". A description is stored as `item_descriptions(set_id,
+revision, text, url, facts, written_by, accepted_at)`, a new revision (1, 2, ...) per change;
+an older broker ignores the table. **A secret's note and link are its description**: at start
+a secret with a note or link and no description gets revision 1 from them (written by the
+owner); `secret-create` and `secret-convert` write revision 1 likewise; and every new
+description of a secret also writes `secret_sets(note, url)` (the note is the text's first
+line, cut to 200 bytes), so an earlier binary keeps showing them. `note`/`url` stay in the
+host catalogue and in the Vault's `state` for a secret.
+
+**Kinds** as descriptions name them: `env-set`, `secret`, `signer`, `ssh-key`, `github`,
+`ssh-target` (a set of the personal `fleet` service), `cloudflare-proxy`, `cloudflare-mint`.
+
+## Host API (client certificate required)
+
+* `GET /v2/describe?path=ORG/SERVICE/SET` → `{path, kind, title, description}` for an item
+  the host catalogue lists (not an empty set, a target held for a configuration review, or
+  Cloudflare while it is off or held);
+  `description` is `null` when the item has none, else `{untrusted: true, text, url, facts,
+  revision}`. Only for an item of an organisation that admits the host **and** has "Hosts may
+  list what they can ask for" on; anything else is the uniform `not_found` (or
+  `not_admitted` for a host admitted nowhere), exactly like a path that does not exist.
+* `GET /v2/catalogue` (Discovery): each credential and target gains `description` (the same
+  object) when it has one. Who wrote it is never shown to hosts.
+* `POST /v2/describe/proposals` `{path, reason, text?, url?, facts?}` → a **Proposal**,
+  status `pending`. A part left out keeps the current one; `""` or `[]` clears it; at least
+  one part. Only the parts sent are checked (400 with the reason): a kept part stored before
+  today's rules never makes a proposal fail (the owner fixes it on the card). No answer
+  depends on the current description unless the host may read it: the five-pending and
+  hourly limits are checked first, and a proposal that changes nothing is refused (400) only
+  where listing is on; with listing off it waits like any other and counts towards the
+  limits. `reason` as for env proposals (1 to 500 characters,
+  one line; shown as unverified). The host must be admitted to the item's organisation
+  (listing may be off: accepted trade-off, as for env proposals, an admitted host can tell
+  from the answer whether a path exists in its own organisation); otherwise `not_found`.
+  A host's earlier pending proposal for the same item ends as `expired` ("replaced by a
+  newer proposal from the same host"). 429 `rate_limited` when the host already has five
+  things pending (proposals count with requests, releases, signing requests and env
+  proposals) or has made ten description proposals in the last hour.
+* `GET /v2/describe/proposals/{id}[?wait=SECONDS]` → the Proposal (long-poll, as env
+  proposals), only to the proposing host at the address it proposed from; 404 otherwise.
+* `POST /v2/describe/proposals/{id}/cancel` → the Proposal, status `cancelled` (pending
+  only; 409 afterwards).
+
+**Proposal** (`describe.Proposal`): `id, ref, path, title, kind, host, address, reason,
+sent` (exactly the parts the host sent, `{text?, url?, facts?}`), `base_revision` (the description revision it was made against), `status`
+(`pending`, `accepted`, `discarded`, `cancelled`, `expired`), `end_note` (why an expired one
+ended: `nobody decided in time`, `replaced by a newer proposal from the same host`, `the
+description changed meanwhile`, `the host's admission to the organisation ended`, `the item
+was removed`; else `""`), `created_at`, `expires_at` (ten minutes), `result_revision` (the
+revision written when accepted, else 0), `edited` (the owner changed it before accepting).
+The host's view carries only what it sent: never anything of the current description, nor
+what the owner accepted instead.
+
+One pending proposal per item and host; proposals of several hosts for one item wait side by
+side. Any new revision of the description (an accepted proposal or the owner's own edit)
+ends every other pending proposal for that item as `expired`, "the description changed
+meanwhile"; so do the sweeper and every decision when the item is removed or binned, or the
+host's admission ends. Audit: `describe_proposed` (host; object `describe:ID`, detail the path,
+base revision and address), `describe_proposal_cancel` (host), `describe_proposal_expire`
+(system, with the end note). Pushed like an env proposal (kind `describe-proposal`: "build-1
+wants to describe acme/cloudflare/main [ref ABC123]").
+
+## Owner side (Vault)
+
+`GET /api/ui/seal/vault/state` gains:
+
+* `descriptions`: every live item of every organisation (application items, SSH targets,
+  Cloudflare items), each `{org_id, org_slug, org_title, service_id, service_slug,
+  service_title, set_id, set_slug, set_title, kind, revision, path, description}` with `kind`
+  as above and `description` `null` or `{text, url, facts, revision, host, edited,
+  accepted_at}` (`host` `""` when the owner wrote it; otherwise the host whose proposal the
+  owner accepted, `edited` when the owner changed it first).
+* `describe_proposals`: the pending proposals, newest first, each the Proposal plus `org_id,
+  org_title, set_id, enrollment, proposed` (the complete description it asks for: the
+  current one with the parts sent replaced), `problem` (why `proposed` fails today's rules,
+  when a kept part was stored before them, else `""`: the owner edits it before accepting,
+  and the Batch does not offer it), `old` (the item's current description, `{text, url,
+  facts}`) and `old_revision`.
+
+Decisions are Vault actions (below): one passkey tap each, opening no bucket and ending
+nothing else. The owner's own edit is `describe`; a proposal is accepted with
+`describe-accept` (the owner may change any part first; the text signed is the one written)
+or discarded with `describe-discard`. A `describe-accept` of the proposal as proposed may
+also be one item of a **Batch** (below); never under an approval window.
+
+Audit: `vault_describe` (owner; object `set:ID`; detail the path and revision, and for an
+accepted proposal `host=`, `proposal=` and `edited=`), `describe_discarded` (owner; object
+`describe:ID`).
+
+## Cards
+
+The item page shows the description (the link as a real link only there) with who wrote it:
+"you", "build-1, accepted by you on 5 Dec", or "build-1, edited and accepted by you".
+**Description…** edits it (one tap). Every approval card about an item shows its description
+as unsigned context, labelled so, beside the unverified reason, the link as text. A proposal
+card shows the item, old → new for each part, "written by build-1, not checked by aqmas", the
+reason (unverified), and Accept (with optional edits) or Discard. All of it is escaped and
+bidi-isolated like every free text on the page.
+
+## CLI and MCP
+
+```sh
+aqmas describe PATH --show                 # the current description (listing on)
+aqmas describe PATH --why "..." [--text T] [--url U] [--fact "Label=value"]...
+aqmas describe PATH --why "..." --from FILE.json   # {"text","url","facts":[{"label","value"}]}
+```
+
+`--fact` (repeatable) replaces the whole fact list; `--text ""` and `--url ""` clear those
+parts; `--from` names a JSON file with any of the three parts and goes alone. The proposal's
+Ref is printed and the CLI waits like `aqmas set import`: exit 0 accepted, 3 discarded, 4
+expired, 130 cancelled (Ctrl-C withdraws). `aqmas ls` prints each description under its item,
+marked `untrusted:`; `aqmas guide` says why. MCP: `aqmas_describe {path, why, text?, url?,
+facts?, approval_timeout_seconds?}` → `{status, ref, path, revision, edited}`;
+`aqmas_list_credentials` returns each item's `description` with `untrusted: true`.
+
 # Organisation requests: a host asks for an organisation (0.14.0)
 
 Until 0.14.0 a host could not ask for anything about organisations: a host admitted nowhere
@@ -2329,7 +2485,7 @@ byte. `finish` consumes the stored challenge, verifies a fresh user-verified
 assertion over its SHA-256 (bound to the descriptor for `reveal` and
 `sign-approve`, which open the set's bucket), rebuilds the metadata from current rows and
 applies only if it is byte-identical. No vault action can be confirmed under
-an approval window or in a batch. *Target fields* below are `org_id, org_slug,
+an approval window; none is part of a batch but an unedited `describe-accept` (0.18.0). *Target fields* below are `org_id, org_slug,
 org_title, service_id, service_slug, service_title, set_id, set_slug,
 set_title, kind, revision`.
 
@@ -2349,6 +2505,15 @@ set_title, kind, revision`.
 | `delete`, set ID | `revision` (the one the page showed; another is 409) | target fields, `path` (`org/service/set`), `fingerprint` (the key's for a signer or SSH key, else `""`), `bin_seconds` (604800) | `{ok, purge_at, ended: {grants, standing, releases, pending}}` |
 | `restore`, set ID of a binned item | none | the binned item's target fields (with the slug it had), `path, deleted_at` | `{ok, path}`; 409 while a live item has the path, or once the seven days are over |
 | `purge`, set ID of a binned item | none | the binned item's target fields, `path, deleted_at, digest` | `{ok}` |
+| `describe`, set ID of any live item (also an SSH target or a Cloudflare item) | `description_revision` (the revision the page showed; another is 409), `text, url, facts` | target fields (`kind` as in "Descriptions"), `path, old, old_revision, new, result_revision` (`old_revision` + 1); 400 when `new` equals `old` or fails the checks | `{ok, revision}`; pending proposals for the item end (`expired`, "the description changed meanwhile") |
+| `describe-accept`, proposal ID | `text, url, facts` (what the owner accepts: the proposal, or it edited) | the item's target fields, `path, host, enrollment, address, old, old_revision, proposed, new, edited` (`new` differs from `proposed`), `result_revision`; 409 when the proposal ended, the description moved past `old_revision`, the item went or the host's admission ended | `{ok, revision}`; the item's other pending proposals end as for `describe` |
+| `describe-discard`, proposal ID | none | the item's target fields, `path, host, enrollment, address, old, old_revision, proposed` | `{ok}` |
+
+In the three `describe` actions `old`, `proposed` and `new` are description objects
+`{facts, text, url}` (facts `[{label, value}]` in their order); the host's reason is never
+signed. Every other vault action is unchanged. A `describe-accept` of the proposal exactly as
+proposed is the one vault action that may also be an item of a Batch ("Batch and window
+profiles").
 
 `facts` are unsigned conveniences: `attempt_id` (the broker allocates one for
 a generated key) and, for `signer-create`, `public_key, public_hex, public_pem,

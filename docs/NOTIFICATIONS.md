@@ -31,7 +31,8 @@ The kinds a push names (`kind` in the payload, `web/src/pushPayload.ts`): `ssh` 
 `ssh-unbound` ("SSH access NOT bound to its address": a target with `source_address = false`;
 the ntfy text says so too), `exec` ("to run a command"), `cloudflare`, `github` ("GitHub
 access"), `bastion-inspect`, `bastion-root`, `setup`, `enrollment`, `env-release`,
-`env-proposal`, `sign`, `ssh-key` and `ssh-handout`. The count matches what the Approvals page
+`env-proposal`, `describe-proposal` ("to describe an item", 0.18.0), `sign`, `ssh-key` and
+`ssh-handout`. The count matches what the Approvals page
 lists: Cloudflare requests are left out while Cloudflare is held for a configuration review
 (the page cannot show or decide them then; they expire, and revoking the host ends them), and
 maintenance tasks only count while the bastion feature serves.
