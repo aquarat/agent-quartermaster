@@ -54,7 +54,7 @@ func noViolations(t *testing.T, f *fakeServer) {
 
 func TestCFScopes(t *testing.T) {
 	f, e := cfEnv(t)
-	if err := e.CFScopes(context.Background(), false); err != nil {
+	if err := e.CFScopes(context.Background(), "", false); err != nil {
 		t.Fatal(err)
 	}
 	out := e.stdout.String()
@@ -67,7 +67,7 @@ func TestCFScopes(t *testing.T) {
 		t.Error("escape sequence from the server printed")
 	}
 	reset(e)
-	if err := e.CFScopes(context.Background(), true); err != nil {
+	if err := e.CFScopes(context.Background(), "", true); err != nil {
 		t.Fatal(err)
 	}
 	var cat api.CFCatalogue
@@ -75,7 +75,7 @@ func TestCFScopes(t *testing.T) {
 		t.Fatalf("json: %v %s", err, e.stdout)
 	}
 	f.cf.disabled = true
-	err := e.CFScopes(context.Background(), false)
+	err := e.CFScopes(context.Background(), "", false)
 	if err == nil || !strings.Contains(err.Error(), "not enabled") || ExitCode(err) != ExitError {
 		t.Fatalf("disabled: %v", err)
 	}
@@ -748,32 +748,32 @@ func TestCFSnapshots(t *testing.T) {
 		{ID: "SNAP2", CreatedAt: now, Phase: "before", ObjectType: "dns-name", ObjectKey: "dns-name:z:foo", Missing: true, Method: "POST", GrantID: "G2"},
 	}
 	// Without a Cloudflare grant: 403 from the server, exit 1.
-	if err := e.CFSnapshotList(context.Background(), "", "", "", false); ExitCode(err) != ExitError {
+	if err := e.CFSnapshotList(context.Background(), "", "", "", "", false); ExitCode(err) != ExitError {
 		t.Fatalf("no grant: %v", err)
 	}
 	f.approveCF("agenthost", "cf.read", nil)
-	if err := e.CFSnapshotList(context.Background(), "", "tunnel-config", "", false); err != nil {
+	if err := e.CFSnapshotList(context.Background(), "", "", "tunnel-config", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if out := e.stdout.String(); !strings.Contains(out, "SNAP1") || strings.Contains(out, "SNAP2") || strings.Contains(out, "\x1b") {
 		t.Errorf("list: %q", out)
 	}
 	reset(e)
-	if err := e.CFSnapshotList(context.Background(), "", "", "G2", false); err != nil || !strings.Contains(e.stdout.String(), "before (missing)") {
+	if err := e.CFSnapshotList(context.Background(), "", "", "", "G2", false); err != nil || !strings.Contains(e.stdout.String(), "before (missing)") {
 		t.Errorf("list by grant: %v %s", err, e.stdout)
 	}
 	reset(e)
-	if err := e.CFSnapshotGet(context.Background(), "SNAP1", ""); err != nil {
+	if err := e.CFSnapshotGet(context.Background(), "", "SNAP1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if e.stdout.String() != "{\n  \"config\": {\n    \"ingress\": []\n  }\n}\n" {
 		t.Errorf("content: %q", e.stdout)
 	}
 	out := filepath.Join(t.TempDir(), "snap.json")
-	if err := e.CFSnapshotGet(context.Background(), "SNAP1", out); err != nil || mode(t, out) != 0o600 {
+	if err := e.CFSnapshotGet(context.Background(), "", "SNAP1", out); err != nil || mode(t, out) != 0o600 {
 		t.Errorf("-o: %v", err)
 	}
-	if err := e.CFSnapshotGet(context.Background(), "../x", ""); ExitCode(err) != ExitUsage {
+	if err := e.CFSnapshotGet(context.Background(), "", "../x", ""); ExitCode(err) != ExitUsage {
 		t.Errorf("bad id: %v", err)
 	}
 }

@@ -31,6 +31,12 @@ type fakeCF struct {
 	mintFail  int    // 502 answers before a token is minted
 	snapshots []api.CFSnapshot
 	ttl       time.Duration
+	// Cloudflare items (decision 261205-093808-01): noEcho plays a broker that predates
+	// them (no item in answers, X-Aqmas-Item ignored); items is GET /v1/cf/items (nil: 404).
+	noEcho      bool
+	items       []api.CFItemInfo
+	itemHeaders []string // X-Aqmas-Item of each proxied call
+	snapItems   []string // ?item= of each snapshot call
 }
 
 func (f *fakeServer) setupCF(mux *http.ServeMux) {
@@ -55,9 +61,27 @@ func (f *fakeServer) setupCF(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/cf/catalogue", f.handleCatalogue)
 	mux.HandleFunc("GET /v1/cf/snapshots", f.handleSnapshots)
 	mux.HandleFunc("GET /v1/cf/snapshots/{id}", f.handleSnapshot)
+	mux.HandleFunc("GET /v1/cf/items", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := f.host(w, r); !ok {
+			return
+		}
+		if f.cf.items == nil {
+			apiErr(w, 404, "not_found", "not found")
+			return
+		}
+		writeJSON(w, 200, api.CFItemList{Items: f.cf.items})
+	})
 	mux.HandleFunc("/cf/client/v4/", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {
 			return
+		}
+		item := r.Header.Get(api.CFItemHeader)
+		f.mu.Lock()
+		f.cf.itemHeaders = append(f.cf.itemHeaders, item)
+		noEcho := f.cf.noEcho
+		f.mu.Unlock()
+		if item != "" && !noEcho {
+			w.Header().Set(api.CFItemHeader, item)
 		}
 		f.cf.standIn.ServeHTTP(w, r)
 	})
@@ -92,7 +116,11 @@ func (f *fakeServer) handleCatalogue(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, 404, "not_found", "cloudflare is not enabled")
 		return
 	}
-	writeJSON(w, 200, api.CFCatalogue{AccountID: testAccount,
+	item := r.URL.Query().Get("item")
+	if f.cf.noEcho {
+		item = ""
+	}
+	writeJSON(w, 200, api.CFCatalogue{Item: item, AccountID: testAccount,
 		Zones:       []api.CFNamedID{{Name: "example.com", ID: testZoneID}},
 		Tunnels:     []api.CFNamedID{{Name: "home", ID: testTunnelID}},
 		D1Databases: []api.CFNamedID{},
@@ -125,6 +153,9 @@ func (f *fakeServer) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	}
 	out := api.CFSnapshotList{Snapshots: []api.CFSnapshot{}}
 	q := r.URL.Query()
+	f.mu.Lock()
+	f.cf.snapItems = append(f.cf.snapItems, q.Get("item"))
+	f.mu.Unlock()
 	for _, s := range f.cf.snapshots {
 		if (q.Get("object") == "" || q.Get("object") == s.ObjectKey) && (q.Get("type") == "" || q.Get("type") == s.ObjectType) &&
 			(q.Get("grant") == "" || q.Get("grant") == s.GrantID) {
@@ -169,7 +200,11 @@ func (f *fakeServer) createCF(w http.ResponseWriter, host string, req api.Access
 	if auto {
 		status = api.StatusApproved
 	}
-	writeJSON(w, 201, api.RequestCreated{ID: id, Status: status, ApproveURL: "https://aqmas.example/#r=" + id, PollAfterMS: 1, ExpiresAt: time.Now().Add(10 * time.Minute)})
+	echo := cf.Item
+	if f.cf.noEcho {
+		echo = ""
+	}
+	writeJSON(w, 201, api.RequestCreated{ID: id, Status: status, ApproveURL: "https://aqmas.example/#r=" + id, PollAfterMS: 1, ExpiresAt: time.Now().Add(10 * time.Minute), Item: echo})
 }
 
 // statusCF answers GET /v1/requests/{id} for a Cloudflare request (f.mu held).
@@ -199,7 +234,7 @@ func (f *fakeServer) statusCF(w http.ResponseWriter, id string, fr *fakeReq) {
 		now := time.Now()
 		fr.granted = &api.Grant{ID: "G" + id, Kind: k, NotBefore: now, NotAfter: now.Add(f.cf.ttl), Cloudflare: &api.CloudflareGrant{
 			Scope: req.Scope, Params: req.Params, ScopeParams: canonicalScopeParams(req.Params), Mode: mode, AccountID: testAccount,
-			ProxyPath: "/cf/client/v4"}}
+			ProxyPath: "/cf/client/v4", Item: req.Item}}
 	}
 	g := *fr.granted
 	cf := *g.Cloudflare
@@ -248,13 +283,18 @@ func (f *fakeServer) mintChild(grantID string, notAfter time.Time) (string, stri
 // approveCF creates an approved proxy grant for host directly (as if approved in another
 // terminal) and returns its id.
 func (f *fakeServer) approveCF(host, scope string, params map[string]string) string {
+	return f.approveCFItem(host, "", scope, params)
+}
+
+// approveCFItem is approveCF for a grant on a named Cloudflare item.
+func (f *fakeServer) approveCFItem(host, item, scope string, params map[string]string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created++
 	id := fmt.Sprintf("REQ%04d", f.created)
 	now := time.Now()
-	f.requests[id] = &fakeReq{host: host, req: api.AccessRequest{Kind: api.KindCloudflare, Cloudflare: &api.CloudflareRequest{Scope: scope, Params: params}},
+	f.requests[id] = &fakeReq{host: host, req: api.AccessRequest{Kind: api.KindCloudflare, Cloudflare: &api.CloudflareRequest{Scope: scope, Params: params, Item: item}},
 		granted: &api.Grant{ID: "G" + id, Kind: api.KindCloudflare, NotBefore: now, NotAfter: now.Add(time.Hour), Cloudflare: &api.CloudflareGrant{
-			Scope: scope, Params: params, ScopeParams: canonicalScopeParams(params), Mode: api.CFModeProxy, AccountID: testAccount}}}
+			Scope: scope, Params: params, ScopeParams: canonicalScopeParams(params), Mode: api.CFModeProxy, AccountID: testAccount, Item: item}}}
 	return "G" + id
 }

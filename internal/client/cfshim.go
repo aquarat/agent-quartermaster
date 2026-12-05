@@ -46,6 +46,7 @@ type Shim struct {
 	grants      []string
 	pinned      []string // always offered first (--grant, --request results)
 	explicit    bool     // only pinned grants; never refreshed
+	item        string   // the Cloudflare item served ("" : none named)
 	lastRefresh time.Time
 	hinted      map[string]bool
 }
@@ -56,6 +57,9 @@ type ShimOptions struct {
 	// active proxy grants follow and the list is refreshed after a no_grant answer.
 	Grants   []string
 	Explicit bool
+	// Item is the Cloudflare item the shim serves (only its grants; X-Aqmas-Item on every
+	// call). "" : none named, as before items.
+	Item string
 }
 
 // StartShim listens on 127.0.0.1:0 and serves until Close.
@@ -69,7 +73,7 @@ func (e *Env) StartShim(ctx context.Context, c *APIClient, o ShimOptions) (*Shim
 		return nil, fmt.Errorf("shim: %w", err)
 	}
 	s := &Shim{e: e, c: c, bearer: "aqmas-shim-" + hex.EncodeToString(b), hostport: ln.Addr().String(), ln: ln,
-		pinned: grantIDs(o.Grants), explicit: o.Explicit, hinted: map[string]bool{}}
+		pinned: grantIDs(o.Grants), explicit: o.Explicit, item: o.Item, hinted: map[string]bool{}}
 	s.grants = s.pinned
 	if !o.Explicit {
 		if err := s.refresh(ctx, true); err != nil {
@@ -114,7 +118,7 @@ func (s *Shim) refresh(ctx context.Context, force bool) error {
 	}
 	s.lastRefresh = time.Now()
 	s.mu.Unlock()
-	gs, err := s.c.ActiveCFProxyGrants(ctx)
+	gs, err := s.c.ActiveCFProxyGrants(ctx, s.item)
 	if err != nil {
 		return err
 	}
@@ -221,7 +225,7 @@ func (s *Shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		buffered, replayable = b, true
 	}
 	call := func(grants []string) (*http.Response, error) {
-		pc := &ProxyCall{Method: r.Method, Path: cfPath, Query: query, Header: fwd, Grants: grants, ContentLength: -1}
+		pc := &ProxyCall{Method: r.Method, Path: cfPath, Query: query, Header: fwd, Grants: grants, ContentLength: -1, Item: s.item}
 		switch {
 		case buffered != nil:
 			pc.Body, pc.ContentLength = bytes.NewReader(buffered), int64(len(buffered))
@@ -291,11 +295,13 @@ func (s *Shim) report(method, cfPath string, resp *http.Response) {
 		if seen {
 			return
 		}
-		if cmd := NeedsScopeCommand(info.NeedsScope); cmd != "" {
+		if cmd := NeedsScopeCommandFor(s.item, info.NeedsScope); cmd != "" {
 			s.e.logf("cf env: no grant allows %s %s; request one with: %s", method, p, cmd)
 		} else {
 			s.e.logf("cf env: no grant allows %s %s (no scope but cf.admin would)", method, p)
 		}
+	case info.Error == api.CFErrMixedItems:
+		s.e.logf("cf env: %s %s refused by aqmasd: the grants offered belong to another Cloudflare item (%s)", method, p, NameTheItem)
 	case info.Error != "":
 		s.e.logf("cf env: %s %s refused by aqmasd: %s", method, p, info.Error)
 	}

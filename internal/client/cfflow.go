@@ -16,13 +16,31 @@ var (
 	cfScopeRE      = regexp.MustCompile(`^cf(\.[a-z0-9-]+)+$`)
 	cfParamKeyRE   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	cfParamValueRE = regexp.MustCompile(`^[A-Za-z0-9*._:/@+-]{1,253}$`)
+	// cfItemPathRE is a Cloudflare item's path, organisation/service/name (decision
+	// 261205-093808-01 item 9): three slugs, no leading "/". Scopes start with "cf.", API paths
+	// with "/", methods are upper case: none of them matches.
+	cfItemPathRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
 )
+
+// IsCFItemPath reports whether s is a Cloudflare item's path (org/service/name).
+func IsCFItemPath(s string) bool { return cfItemPathRE.MatchString(s) }
+
+// errCFNoEcho: the broker answered a request (or the catalogue) for a named item without
+// naming the item back: it predates Cloudflare items and would serve its one item instead.
+func errCFNoEcho(item string) error {
+	return fmt.Errorf("the broker answered without the Cloudflare item %s: it is older and does not know Cloudflare items (it would use its one item); upgrade it, or leave out the path to use that item", sanitize(item))
+}
+
+// NameTheItem is the refusal when a command without a path would have to choose among items.
+const NameTheItem = "name the item: aqmas cf PATH ... (aqmas cf items lists those you may see)"
 
 // CFRequestSpec is one Cloudflare grant to request.
 type CFRequestSpec struct {
 	Scope  string
 	Params map[string]string
 	Mode   string // "" (proxy) or token
+	// Item is the Cloudflare item's path ("" : the host's only item, as before items).
+	Item string
 }
 
 func (s CFRequestSpec) String() string {
@@ -92,7 +110,7 @@ type pendingCF struct {
 func (e *Env) createCF(ctx context.Context, c *APIClient, cfg *Config, spec CFRequestSpec, ttl time.Duration, why string) (*pendingCF, error) {
 	req := &api.AccessRequest{
 		Kind:       api.KindCloudflare,
-		Cloudflare: &api.CloudflareRequest{Scope: spec.Scope, Params: spec.Params, Mode: spec.Mode},
+		Cloudflare: &api.CloudflareRequest{Scope: spec.Scope, Params: spec.Params, Mode: spec.Mode, Item: spec.Item},
 		Reason:     why,
 		TTLSeconds: int(ttl / time.Second),
 		Requester:  e.Requester(),
@@ -114,6 +132,14 @@ func (e *Env) createCF(ctx context.Context, c *APIClient, cfg *Config, spec CFRe
 	if !safeID(created.ID) {
 		return nil, fmt.Errorf("server returned an invalid request id %q", sanitize(created.ID))
 	}
+	if spec.Item != "" && created.Item != spec.Item {
+		// An older broker ignored the item and bound the request to its one item: never wait
+		// for (or use) that.
+		if created.Status == api.StatusPending {
+			e.cancelRequestNote(c, created, "")
+		}
+		return nil, errCFNoEcho(spec.Item)
+	}
 	shownWhy, shownTTL := why, "scope default ttl"
 	if ttl == CFIndefinite {
 		shownTTL = "INDEFINITE (until revoked)"
@@ -124,7 +150,11 @@ func (e *Env) createCF(ctx context.Context, c *APIClient, cfg *Config, spec CFRe
 	if ttl > 0 {
 		shownTTL = ttl.String()
 	}
-	e.logf("request %s (Ref %s): cloudflare %s for %s by %s on %s: %s", created.ID, RefCode(created.ID), spec, shownTTL,
+	on := ""
+	if created.Item != "" {
+		on = " on " + sanitize(created.Item)
+	}
+	e.logf("request %s (Ref %s): cloudflare %s%s for %s by %s on %s: %s", created.ID, RefCode(created.ID), spec, on, shownTTL,
 		req.Requester.Tool, sanitize(cfg.HostName), shownWhy)
 	switch created.Status {
 	case api.StatusPending:
@@ -153,6 +183,9 @@ func (e *Env) waitCF(ctx context.Context, c *APIClient, p *pendingCF) (*api.Requ
 		return nil, fmt.Errorf("request %s: the grant is for %s (%s), not the requested %s (%s)", p.created.ID,
 			sanitize(g.Cloudflare.Scope), sanitize(g.Cloudflare.Mode), p.spec.Scope, mode)
 	}
+	if want := p.created.Item; want != "" && g.Cloudflare.Item != "" && g.Cloudflare.Item != want {
+		return nil, fmt.Errorf("request %s: the grant is for the Cloudflare item %s, not %s", p.created.ID, sanitize(g.Cloudflare.Item), sanitize(want))
+	}
 	return st, nil
 }
 
@@ -170,7 +203,7 @@ func (e *Env) RequestCF(ctx context.Context, c *APIClient, cfg *Config, specs []
 	// The legacy CLI ceiling can be exceeded only when the live catalogue
 	// explicitly offers that duration for every requested proxy scope.
 	if ttl > MaxTTL || ttl == CFIndefinite {
-		cat, err := c.CFCatalogue(ctx)
+		cat, err := c.CFCatalogue(ctx, specs[0].Item)
 		if err != nil {
 			return nil, err
 		}
@@ -213,7 +246,7 @@ func (e *Env) RequestCF(ctx context.Context, c *APIClient, cfg *Config, specs []
 			return nil, err
 		}
 		if st.Grant.Cloudflare.Mode == api.CFModeToken {
-			if err := e.storeCFToken(p.created.ID, st.Grant); err != nil {
+			if err := e.storeCFToken(p.created.ID, p.spec.Item, st.Grant); err != nil {
 				return nil, err
 			}
 		}
@@ -238,12 +271,19 @@ func describeCFGrant(scope, params, mode string) string {
 
 // NeedsScopeCommand renders the X-Aqmas-Needs-Scope hint ("cf.dns.edit name=x;zone=y") as a
 // ready command line.
-func NeedsScopeCommand(needs string) string {
+func NeedsScopeCommand(needs string) string { return NeedsScopeCommandFor("", needs) }
+
+// NeedsScopeCommandFor is NeedsScopeCommand for a named Cloudflare item ("" : none).
+func NeedsScopeCommandFor(item, needs string) string {
 	scope, params, _ := strings.Cut(strings.TrimSpace(needs), " ")
 	if !cfScopeRE.MatchString(scope) {
 		return ""
 	}
-	parts := []string{"aqmas", "cf", "request", scope}
+	parts := []string{"aqmas", "cf", "request"}
+	if IsCFItemPath(item) {
+		parts = append(parts, item)
+	}
+	parts = append(parts, scope)
 	if params != "" {
 		for _, kv := range strings.Split(params, ";") {
 			if kv != "" {

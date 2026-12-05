@@ -30,6 +30,9 @@ type cachedCFToken struct {
 	NotAfter    time.Time `json:"not_after"`
 	TokenID     string    `json:"token_id,omitempty"`
 	Token       string    `json:"token"`
+	// Item is the Cloudflare item the grant is for ("" : none named): a cached token is
+	// reused only for the same item.
+	Item string `json:"item,omitempty"`
 }
 
 func (e *Env) cfTokenDir() (string, error) {
@@ -45,7 +48,7 @@ func (e *Env) cfTokenDir() (string, error) {
 
 // storeCFToken caches a token-mode grant's value. The value comes only on the first poll after
 // approval; if it is missing here, another process (or a crash before caching) consumed it.
-func (e *Env) storeCFToken(requestID string, g *api.Grant) error {
+func (e *Env) storeCFToken(requestID, item string, g *api.Grant) error {
 	cf := g.Cloudflare
 	if cf.Token == "" {
 		if cf.TokenDelivered {
@@ -61,7 +64,7 @@ func (e *Env) storeCFToken(requestID string, g *api.Grant) error {
 		return err
 	}
 	data, err := json.MarshalIndent(cachedCFToken{GrantID: g.ID, RequestID: requestID, Scope: cf.Scope, ScopeParams: cf.ScopeParams,
-		AccountID: cf.AccountID, NotAfter: g.NotAfter, TokenID: cf.TokenID, Token: cf.Token}, "", "  ")
+		AccountID: cf.AccountID, NotAfter: g.NotAfter, TokenID: cf.TokenID, Token: cf.Token, Item: item}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -180,7 +183,7 @@ func (e *Env) cachedOrNewCFToken(ctx context.Context, c *APIClient, cfg *Config,
 			return nil, err
 		}
 		for _, t := range toks {
-			if t.Scope != o.Spec.Scope || t.ScopeParams != want || t.NotAfter.Sub(e.now()) < MinRemaining {
+			if t.Item != o.Spec.Item || t.Scope != o.Spec.Scope || t.ScopeParams != want || t.NotAfter.Sub(e.now()) < MinRemaining {
 				continue
 			}
 			st, err := c.RequestStatus(ctx, t.RequestID, 0)

@@ -460,7 +460,7 @@ func (f *fakeServer) handleGrants(w http.ResponseWriter, r *http.Request) {
 			if !fr.revoked && time.Now().Before(fr.granted.NotAfter) {
 				cf := fr.granted.Cloudflare
 				out.Grants = append(out.Grants, api.GrantSummary{ID: fr.granted.ID, Kind: api.KindCloudflare, Status: api.StatusApproved,
-					NotBefore: fr.granted.NotBefore, NotAfter: fr.granted.NotAfter, Scope: cf.Scope, ScopeParams: cf.ScopeParams, Mode: cf.Mode})
+					NotBefore: fr.granted.NotBefore, NotAfter: fr.granted.NotAfter, Scope: cf.Scope, ScopeParams: cf.ScopeParams, Mode: cf.Mode, Item: cf.Item})
 			}
 			continue
 		}

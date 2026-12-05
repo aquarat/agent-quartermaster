@@ -141,9 +141,10 @@ func ExitCode(err error) int {
 		return ExitUnreachable
 	case errors.As(err, &ae):
 		switch ae.Code {
-		case "denied", api.ErrConfigReview:
+		case "denied", api.ErrConfigReview, api.ErrHeld, api.CFErrMixedItems:
 			// config_review: the owner has a configuration change to review first; asking
-			// again does not help.
+			// again does not help. held: the Cloudflare item waits for the owner (Vault).
+			// mixed_items: the grants offered belong to another Cloudflare item.
 			return ExitDenied
 		case "expired":
 			return ExitExpired

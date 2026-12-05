@@ -91,6 +91,23 @@ func holds(c api.HostCredential) string {
 		}
 		return strings.Join(names, ",")
 	}
+	if cf := c.Cloudflare; cf != nil {
+		out := "by scope; account " + sanitize(cf.AccountID)
+		if cf.AccountName != "" {
+			out += " (" + sanitize(cf.AccountName) + ")"
+		}
+		if len(cf.Zones) > 0 {
+			zones := make([]string, len(cf.Zones))
+			for i, z := range cf.Zones {
+				zones[i] = sanitize(z)
+			}
+			out += "; zones " + strings.Join(zones, ",")
+		}
+		if cf.Held != "" {
+			out += "; HELD"
+		}
+		return out
+	}
 	return "by scope"
 }
 
@@ -261,7 +278,7 @@ func GuideJSON() GuideSummary {
 			{"ssh-agent", "aqmas ssh-agent ORG/SERVICE/KEY --why TEXT [--ttl 10m] [--count N] -- COMMAND...", "run git, ssh, scp or rsync with an SSH key that stays in aqmas: a private agent socket offers that one key for the command; one approval covers the logins within the grant", "sometimes"},
 			{"ssh-key", "aqmas ssh-key ORG/SERVICE/KEY --public | --why TEXT [--out FILE]", "--public prints the authorized_keys line; otherwise the private key is handed out as a file, only for a key the owner allows it for; prefer ssh-agent", "owner"},
 			{"gh", "aqmas gh [--item PATH] [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...] --why TEXT [--ttl 1h] -- COMMAND...", "run git, gh or curl with GitHub access through the broker's proxy: the owner's token stays on the bastion, calls act as the owner and are checked against one grant (repositories from --repo or this directory's github.com remotes, a level, capabilities); a covering open grant is reused without asking; --show prints the item and its bounds, --end ends the grants", "sometimes"},
-			{"cf", "aqmas cf scopes|request|api|env|curl|token|snapshot ...", "Cloudflare API through the broker's proxy, by scope (aqmas cf help)", "sometimes"},
+			{"cf", "aqmas cf items; aqmas cf scopes|request|api|env|curl|token|snapshot PATH ...", "Cloudflare API through the broker's proxy, by scope; PATH (org/service/name, from aqmas cf items or aqmas ls) names the Cloudflare item and is the first argument of every command (aqmas cf help)", "sometimes"},
 			{"bastion", "aqmas bastion; aqmas bastion task NAME --why TEXT; aqmas ssh BASTION --why TEXT -- INSPECT-COMMAND", "read-only inspection and routine maintenance of the bastion", "owner"},
 			{"autoupgrade", "aqmas autoupgrade status", "whether this host upgrades aqmas by itself when the owner orders fleet upgrades, and what the owner ordered; enable, disable and upgrade are the owner's to run", "none"},
 			{"guide", "aqmas guide [--json]", "this guide", "none"},
@@ -278,6 +295,8 @@ func GuideJSON() GuideSummary {
 			"locked":                 "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",
 			"rate_limited":           "too many pending requests from this host; wait for the owner",
 			"config_review":          "the broker's configuration for this target (or Cloudflare) changed and the owner has not reviewed it yet; stop and tell the owner (Settings, Configuration changed)",
+			"held":                   "the Cloudflare item is held until the owner acts in the Vault (its configuration or token needs a look); stop and tell the owner, asking again does not help",
+			"mixed_items":            "the grants offered belong to another Cloudflare item: name the item, aqmas cf PATH ... (aqmas cf items), and upgrade aqmas if it is older",
 			"forbidden":              "refused by the owner's policy (for example aqmas get turned off: use aqmas run)",
 			"scope_missing":          "a write into an organisation that has no encryption key yet (409, exit 1): the owner creates it (approval page: Security → Buckets → Create) and taps Test; then run the command again. aqmas org ls shows SCOPE",
 			"scope_untested":         "a write into an organisation whose new encryption key no passkey has opened yet (409, exit 1): the owner taps Test once (Security → Passkeys → Test); then run the command again",

@@ -52,7 +52,7 @@ func ParseCFInfo(h http.Header) CFInfo {
 // IsRefusal reports a refusal code that maps to exit 3 (API.md 5.6).
 func (i CFInfo) IsRefusal() bool {
 	switch i.Error {
-	case api.CFErrNoGrant, api.CFErrDenied, api.CFErrGuardRail:
+	case api.CFErrNoGrant, api.CFErrDenied, api.CFErrGuardRail, api.CFErrMixedItems, api.ErrHeld:
 		return true
 	}
 	return false
@@ -112,19 +112,43 @@ func cfErrorMessage(body []byte) string {
 	return strings.Join(parts, "; ")
 }
 
-// CFCatalogue fetches GET /v1/cf/catalogue.
-func (c *APIClient) CFCatalogue(ctx context.Context) (*api.CFCatalogue, error) {
+// itemQuery is "?item=PATH" for a named Cloudflare item, "" for none.
+func itemQuery(item string) string {
+	if item == "" {
+		return ""
+	}
+	return "?" + url.Values{"item": {item}}.Encode()
+}
+
+// CFCatalogue fetches GET /v1/cf/catalogue (of one Cloudflare item; "" : the host's only
+// one). For a named item it refuses an answer that does not name it back.
+func (c *APIClient) CFCatalogue(ctx context.Context, item string) (*api.CFCatalogue, error) {
 	var out api.CFCatalogue
-	if err := c.do(ctx, http.MethodGet, "/v1/cf/catalogue", nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/v1/cf/catalogue"+itemQuery(item), nil, &out); err != nil {
+		if plainNotFound(err) && item == "" {
+			return nil, fmt.Errorf("Cloudflare access is not enabled on aqmasd, or this host may use several Cloudflare items (%s); the owner sets Cloudflare up on the approval page (Vault → Add item → Cloudflare) (%w)", NameTheItem, err)
+		}
+		return nil, err
+	}
+	if item != "" && out.Item != item {
+		return nil, errCFNoEcho(item)
+	}
+	return &out, nil
+}
+
+// CFItems fetches GET /v1/cf/items: the Cloudflare items this host may see.
+func (c *APIClient) CFItems(ctx context.Context) (*api.CFItemList, error) {
+	var out api.CFItemList
+	if err := c.do(ctx, http.MethodGet, "/v1/cf/items", nil, &out); err != nil {
 		if plainNotFound(err) {
-			return nil, fmt.Errorf("Cloudflare access is not enabled on aqmasd; the owner sets it up on the approval page (Vault → Add item → Cloudflare) (%w)", err)
+			return nil, fmt.Errorf("this broker is older and lists no Cloudflare items (it serves one, without a path) (%w)", err)
 		}
 		return nil, err
 	}
 	return &out, nil
 }
 
-// CFSnapshots lists snapshots (GET /v1/cf/snapshots).
+// CFSnapshots lists snapshots (GET /v1/cf/snapshots; q may carry item).
 func (c *APIClient) CFSnapshots(ctx context.Context, q url.Values) (*api.CFSnapshotList, error) {
 	var out api.CFSnapshotList
 	path := "/v1/cf/snapshots"
@@ -138,12 +162,12 @@ func (c *APIClient) CFSnapshots(ctx context.Context, q url.Values) (*api.CFSnaps
 }
 
 // CFSnapshot fetches one snapshot with its content (GET /v1/cf/snapshots/{id}).
-func (c *APIClient) CFSnapshot(ctx context.Context, id string) (*api.CFSnapshot, error) {
+func (c *APIClient) CFSnapshot(ctx context.Context, id, item string) (*api.CFSnapshot, error) {
 	var out api.CFSnapshot
 	saved := c.maxRsp
 	c.maxRsp = 64 << 20 // snapshots can be large (a Cloudflare object up to the proxy's 32 MiB)
 	defer func() { c.maxRsp = saved }()
-	if err := c.do(ctx, http.MethodGet, "/v1/cf/snapshots/"+url.PathEscape(id), nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/v1/cf/snapshots/"+url.PathEscape(id)+itemQuery(item), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -152,15 +176,26 @@ func (c *APIClient) CFSnapshot(ctx context.Context, id string) (*api.CFSnapshot,
 // ActiveCFProxyGrants returns the host's active Cloudflare proxy-mode grants, in the order
 // they should be offered: specific scopes first (server order), cf.admin last, so a
 // break-glass grant is used only when nothing narrower allows the call.
-func (c *APIClient) ActiveCFProxyGrants(ctx context.Context) ([]api.GrantSummary, error) {
+//
+// With item, only that Cloudflare item's grants. Without, every grant, as before items; when
+// the host's grants belong to more than one item that is a usage error (NameTheItem): the
+// proxy serves one item per call.
+func (c *APIClient) ActiveCFProxyGrants(ctx context.Context, item string) ([]api.GrantSummary, error) {
 	gl, err := c.ActiveGrants(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out, admin []api.GrantSummary
+	items := map[string]bool{}
 	for _, g := range gl.Grants {
 		if g.Kind != api.KindCloudflare || (g.Mode != "" && g.Mode != api.CFModeProxy) || !safeID(g.ID) {
 			continue
+		}
+		if item != "" && g.Item != item {
+			continue
+		}
+		if g.Item != "" {
+			items[g.Item] = true
 		}
 		if g.Status != "" && g.Status != api.StatusApproved && g.Status != "active" {
 			continue
@@ -170,6 +205,14 @@ func (c *APIClient) ActiveCFProxyGrants(ctx context.Context) ([]api.GrantSummary
 		} else {
 			out = append(out, g)
 		}
+	}
+	if len(items) > 1 {
+		paths := make([]string, 0, len(items))
+		for p := range items {
+			paths = append(paths, sanitize(p))
+		}
+		sort.Strings(paths)
+		return nil, &UsageError{Msg: NameTheItem + "; this host holds grants on " + strings.Join(paths, ", ")}
 	}
 	return append(out, admin...), nil
 }
@@ -212,6 +255,8 @@ type ProxyCall struct {
 	ContentLength int64 // -1 unknown
 	Grants        []string
 	Overrides     []string
+	// Item is the Cloudflare item's path, sent as X-Aqmas-Item ("" : none).
+	Item string
 }
 
 // Proxy sends c through the proxy with mTLS. The caller closes the response body.
@@ -254,6 +299,12 @@ func (c *APIClient) Proxy(ctx context.Context, pc *ProxyCall) (*http.Response, e
 	}
 	if len(pc.Overrides) > 0 {
 		req.Header.Set(api.CFOverrideHeader, strings.Join(pc.Overrides, ","))
+	}
+	if pc.Item != "" {
+		if !IsCFItemPath(pc.Item) {
+			return nil, &UsageError{Msg: fmt.Sprintf("invalid Cloudflare item path %q", sanitize(pc.Item))}
+		}
+		req.Header.Set(api.CFItemHeader, pc.Item)
 	}
 	req.Header.Set("User-Agent", "aqmas/"+Version)
 	req.Header.Set(api.ClientHeader, clientHeader())

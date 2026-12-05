@@ -135,13 +135,13 @@ func (e *Env) runChild(ctx context.Context, argv []string, env []string) (int, e
 
 // ---- cf scopes ----
 
-// CFScopes runs `aqmas cf scopes`.
-func (e *Env) CFScopes(ctx context.Context, asJSON bool) error {
+// CFScopes runs `aqmas cf scopes [PATH]` (item "" : the host's only Cloudflare item).
+func (e *Env) CFScopes(ctx context.Context, item string, asJSON bool) error {
 	_, c, err := e.authedClient()
 	if err != nil {
 		return err
 	}
-	cat, err := c.CFCatalogue(ctx)
+	cat, err := c.CFCatalogue(ctx, item)
 	if err != nil {
 		return err
 	}
@@ -151,6 +151,9 @@ func (e *Env) CFScopes(ctx context.Context, asJSON bool) error {
 		return enc.Encode(cat)
 	}
 	w := e.Stdout
+	if cat.Item != "" {
+		fmt.Fprintf(w, "item     %s\n", sanitize(cat.Item))
+	}
 	fmt.Fprintf(w, "account  %s\n", sanitize(cat.AccountID))
 	for _, l := range []struct {
 		name string
@@ -188,7 +191,57 @@ func (e *Env) CFScopes(ctx context.Context, asJSON bool) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintln(w, "\nRequest with: aqmas cf request SCOPE key=value... --why \"...\"  (? = optional parameter)")
+	path := "SCOPE"
+	if cat.Item != "" {
+		path = sanitize(cat.Item) + " SCOPE"
+	}
+	fmt.Fprintf(w, "\nRequest with: aqmas cf request %s key=value... --why \"...\"  (? = optional parameter)\n", path)
+	return nil
+}
+
+// CFItems runs `aqmas cf items`: the Cloudflare items this host may see.
+func (e *Env) CFItems(ctx context.Context, asJSON bool) error {
+	_, c, err := e.authedClient()
+	if err != nil {
+		return err
+	}
+	l, err := c.CFItems(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		enc := json.NewEncoder(e.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(l)
+	}
+	if len(l.Items) == 0 {
+		fmt.Fprintln(e.Stdout, "no Cloudflare items are listed for this host (only organisations whose owner turned listing on are shown)")
+		return nil
+	}
+	join := func(xs []string) string {
+		out := make([]string, len(xs))
+		for i, x := range xs {
+			out[i] = sanitize(x)
+		}
+		return orDash(strings.Join(out, ","))
+	}
+	tw := tabwriter.NewWriter(e.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "PATH\tTITLE\tACCOUNT\tZONES\tTUNNELS\tD1\tSTATE")
+	for _, it := range l.Items {
+		acct := sanitize(it.AccountID)
+		if it.AccountName != "" {
+			acct += " (" + sanitize(it.AccountName) + ")"
+		}
+		state := "ok"
+		if it.Held != "" {
+			state = "HELD: " + sanitize(it.Held)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", sanitize(it.Path), sanitize(it.Title), acct, join(it.Zones), join(it.Tunnels), join(it.D1Databases), state)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(e.Stdout, "\nName the item in every command: aqmas cf request PATH SCOPE key=value... --why \"...\"; aqmas cf api PATH GET /zones")
 	return nil
 }
 
@@ -222,13 +275,20 @@ func (e *Env) CFRequestCmd(ctx context.Context, spec CFRequestSpec, ttl time.Dur
 	if g.Indefinite {
 		end = "INDEFINITE (until revoked)"
 	}
+	if g.Cloudflare.Item != "" {
+		fmt.Fprintf(e.Stdout, "item     %s\n", sanitize(g.Cloudflare.Item))
+	}
 	fmt.Fprintf(e.Stdout, "grant    %s\nscope    %s\nmode     %s\naccount  %s\nvalid    %s .. %s\n", sanitize(g.ID),
 		describeCFGrant(g.Cloudflare.Scope, g.Cloudflare.ScopeParams, ""), sanitize(g.Cloudflare.Mode), sanitize(g.Cloudflare.AccountID),
 		g.NotBefore.Local().Format(time.RFC3339), end)
+	item := ""
+	if spec.Item != "" {
+		item = sanitize(spec.Item) + " "
+	}
 	if g.Cloudflare.Mode == api.CFModeToken {
-		fmt.Fprintf(e.Stdout, "token    cached for this user (use: aqmas cf token %s ... -- CMD)\n", sanitize(g.Cloudflare.Scope))
+		fmt.Fprintf(e.Stdout, "token    cached for this user (use: aqmas cf token %s%s ... -- CMD)\n", item, sanitize(g.Cloudflare.Scope))
 	} else {
-		fmt.Fprintf(e.Stdout, "use      aqmas cf api ... | aqmas cf env -- CMD\n")
+		fmt.Fprintf(e.Stdout, "use      aqmas cf api %s... | aqmas cf env %s-- CMD\n", item, item)
 	}
 	return nil
 }
@@ -246,6 +306,8 @@ type CFAPIOptions struct {
 	Overrides []string
 	Raw       bool
 	Why       string
+	// Item is the Cloudflare item's path ("" : none named; the host's only item).
+	Item string
 }
 
 // splitCFPath accepts "/zones/x?y", "zones/x", "/client/v4/zones/x" or a full API URL.
@@ -335,7 +397,7 @@ func (e *Env) CFAPI(ctx context.Context, o CFAPIOptions) error {
 	}
 	grants := o.Grants
 	if len(grants) == 0 {
-		gs, err := c.ActiveCFProxyGrants(ctx)
+		gs, err := c.ActiveCFProxyGrants(ctx, o.Item)
 		if err != nil {
 			return err
 		}
@@ -344,7 +406,7 @@ func (e *Env) CFAPI(ctx context.Context, o CFAPIOptions) error {
 		}
 		if len(grants) == 0 && method == http.MethodGet {
 			e.logf("no active Cloudflare grant on this host; requesting cf.read (auto-approved)")
-			sts, err := e.RequestCF(ctx, c, cfg, []CFRequestSpec{{Scope: api.CFScopeRead}}, 0, o.Why)
+			sts, err := e.RequestCF(ctx, c, cfg, []CFRequestSpec{{Scope: api.CFScopeRead, Item: o.Item}}, 0, o.Why)
 			if err != nil {
 				return err
 			}
@@ -352,12 +414,16 @@ func (e *Env) CFAPI(ctx context.Context, o CFAPIOptions) error {
 		}
 	}
 	resp, err := c.Proxy(ctx, &ProxyCall{Method: method, Path: path, Query: query, Header: hdr, Body: body, ContentLength: length,
-		Grants: grants, Overrides: o.Overrides})
+		Grants: grants, Overrides: o.Overrides, Item: o.Item})
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	info := ParseCFInfo(resp.Header)
+	if o.Item != "" && resp.Header.Get(api.CFItemHeader) != o.Item && info.Error == "" {
+		// An older broker ignores X-Aqmas-Item: it would have served its own one item.
+		return errCFNoEcho(o.Item)
+	}
 	if info.GrantUsed != "" {
 		e.logf("grant used: %s", info.GrantUsed)
 	}
@@ -394,11 +460,14 @@ func (e *Env) CFAPI(ctx context.Context, o CFAPIOptions) error {
 		return nil
 	}
 	if info.Error == api.CFErrNoGrant {
-		if cmd := NeedsScopeCommand(info.NeedsScope); cmd != "" {
+		if cmd := NeedsScopeCommandFor(o.Item, info.NeedsScope); cmd != "" {
 			e.logf("no grant allows %s %s; request one with:\n  %s", method, sanitize(path), cmd)
 		} else {
 			e.logf("no grant allows %s %s, and no scope except cf.admin would", method, sanitize(path))
 		}
+	}
+	if info.Error == api.CFErrMixedItems {
+		e.logf("the grants offered belong to another Cloudflare item: %s", NameTheItem)
 	}
 	if info.IsRefusal() {
 		return &CFRefusalError{Code: info.Error, Message: msg, NeedsScope: info.NeedsScope}
@@ -431,6 +500,8 @@ type CFEnvOptions struct {
 	Requests []CFRequestSpec
 	TTL      time.Duration
 	Why      string
+	// Item is the Cloudflare item served for this run ("" : none named).
+	Item string
 }
 
 // CFEnv runs `aqmas cf env -- CMD`: CMD sees the local shim as the Cloudflare API. Returns
@@ -449,7 +520,7 @@ func (e *Env) cfEnvRun(ctx context.Context, o CFEnvOptions, argv func(s *Shim) (
 	if err != nil {
 		return 0, err
 	}
-	cat, err := c.CFCatalogue(ctx)
+	cat, err := c.CFCatalogue(ctx, o.Item)
 	if err != nil {
 		return 0, err
 	}
@@ -457,6 +528,7 @@ func (e *Env) cfEnvRun(ctx context.Context, o CFEnvOptions, argv func(s *Shim) (
 	if len(o.Requests) > 0 {
 		for i := range o.Requests {
 			o.Requests[i].Mode = api.CFModeProxy
+			o.Requests[i].Item = o.Item
 		}
 		sts, err := e.RequestCF(ctx, c, cfg, o.Requests, o.TTL, o.Why)
 		if err != nil {
@@ -466,13 +538,17 @@ func (e *Env) cfEnvRun(ctx context.Context, o CFEnvOptions, argv func(s *Shim) (
 			pinned = append(pinned, st.Grant.ID)
 		}
 	}
-	shim, err := e.StartShim(ctx, c, ShimOptions{Grants: pinned, Explicit: len(o.Grants) > 0})
+	shim, err := e.StartShim(ctx, c, ShimOptions{Grants: pinned, Explicit: len(o.Grants) > 0, Item: o.Item})
 	if err != nil {
 		return 0, err
 	}
 	defer shim.Close()
 	if len(shim.Grants()) == 0 {
-		e.logf("cf env: no active Cloudflare proxy grant yet; calls are refused until one is approved (aqmas cf request SCOPE ... --why ...)")
+		path := ""
+		if o.Item != "" {
+			path = sanitize(o.Item) + " "
+		}
+		e.logf("cf env: no active Cloudflare proxy grant yet; calls are refused until one is approved (aqmas cf request %sSCOPE ... --why ...)", path)
 	}
 	args, cleanup, err := argv(shim)
 	if err != nil {
@@ -531,9 +607,12 @@ func (e *Env) CFCurl(ctx context.Context, o CFEnvOptions, curlArgs []string) (in
 
 // ---- snapshots ----
 
-// CFSnapshotList runs `aqmas cf snapshot list`.
-func (e *Env) CFSnapshotList(ctx context.Context, object, typ, grant string, asJSON bool) error {
+// CFSnapshotList runs `aqmas cf snapshot [PATH] list`.
+func (e *Env) CFSnapshotList(ctx context.Context, item, object, typ, grant string, asJSON bool) error {
 	q := url.Values{}
+	if item != "" {
+		q.Set("item", item)
+	}
 	if object != "" {
 		q.Set("object", object)
 	}
@@ -574,7 +653,7 @@ func (e *Env) CFSnapshotList(ctx context.Context, object, typ, grant string, asJ
 }
 
 // CFSnapshotGet runs `aqmas cf snapshot get ID [-o FILE]`: the content as pretty JSON.
-func (e *Env) CFSnapshotGet(ctx context.Context, id, outFile string) error {
+func (e *Env) CFSnapshotGet(ctx context.Context, item, id, outFile string) error {
 	if !safeID(id) {
 		return &UsageError{Msg: fmt.Sprintf("invalid snapshot id %q", sanitize(id))}
 	}
@@ -582,7 +661,7 @@ func (e *Env) CFSnapshotGet(ctx context.Context, id, outFile string) error {
 	if err != nil {
 		return err
 	}
-	s, err := c.CFSnapshot(ctx, id)
+	s, err := c.CFSnapshot(ctx, id, item)
 	if err != nil {
 		return err
 	}
