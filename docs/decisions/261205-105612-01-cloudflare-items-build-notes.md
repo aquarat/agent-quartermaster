@@ -133,16 +133,26 @@ items, secrets, the pin anchor).
     item's view only when a `cf-proxy` bucket exists, so a broker without Cloudflare costs no
     extra request per poll. The search adds account names and IDs and zone, tunnel and D1 names.
 27. **An item's page has no "More"** (reveal policy, "don't ask again", conversion to a secret
-    do not apply to a token that is never delivered); a Description card will go between the
-    configuration and the end of the page (items 10-11, another branch).
+    do not apply to a token that is never delivered); its Description card is drawn below the
+    page with the other items' extras (items 10-11, merged from branch `describe`).
 
 ## After the final review (2026-12-05)
 
-21. **The owner's words follow the hold's kind** (`cfHeldAction`): confirm it (anchor, rails),
+28. **The owner's words follow the hold's kind** (`cfHeldAction`): confirm it (anchor, rails),
     replace its token (token), remove it and make it again (a chain that does not verify: no
     confirmation vouches for a history the CA did not sign). Rekey, recovery and drill errors
     say the same.
-22. **Descriptions of items.** An item's description kind is `cloudflare-proxy`; `--show`
+29. **Descriptions of items.** An item's description kind is `cloudflare-proxy`; `--show`
     follows the item map (served, not held), never the personal item's state; removing an
     item deletes its descriptions and ends its pending proposals in the same transaction.
-
+30. **A rails hold on the personal item's account ends only by Confirm.** The broker refuses a
+    Configure that changes the rails of an account the personal item uses (they are the
+    personal item's, from the file or its pin), so the page shows them read-only there, hides
+    Configure for a rails-held item on that account and offers Confirm, which takes the
+    personal item's rails; the page computes the confirmed configuration's hash itself.
+31. **Confirm is offered only where the broker accepts it**: an anchor hold, or a rails hold on
+    the personal item's account, and only with a configuration; a chain that does not verify
+    says "remove the item and make it again", and "Confirm all" leaves such items out. The
+    page builds a confirm's item list, a configure's shared list and every `shared_with` from
+    the items view it loaded, and refuses a preview that differs; only `hosts` (who is
+    admitted) comes from the broker, and the card shows exactly the signed list.
