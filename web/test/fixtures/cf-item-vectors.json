@@ -1,0 +1,505 @@
+[
+  {
+    "why": "setup in a new service, two scopes without a tap",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "setup",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "chain_sha256": "",
+      "token_revision": 0,
+      "attempt_id": "aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg",
+      "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "config": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      },
+      "acknowledged": [
+        "memberships"
+      ],
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service": "cloudflare",
+      "service_title": "Cloudflare",
+      "name": "main",
+      "title": "Acme main",
+      "auto": [
+        "cf.read",
+        "cf.cache.purge"
+      ]
+    },
+    "preview": {
+      "action": "setup",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "path": "client-a/cloudflare/main",
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "new_service": true,
+      "service_title": "Cloudflare",
+      "title": "Acme main",
+      "chain_n": 0,
+      "chain_sha256": "",
+      "config_sha256": "5e7d84f8ec6cb870d1ee9075d36b601ba32080de3d02671c11b9fc02ae0259a2",
+      "token_revision": 1,
+      "old": null,
+      "new": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      },
+      "shared": [],
+      "shared_with": [
+        "client-a/dns/prod"
+      ],
+      "auto": [
+        "cf.cache.purge",
+        "cf.read"
+      ],
+      "hosts": [
+        "build-1",
+        "web-2"
+      ],
+      "items": [],
+      "ends": "nothing: the item is new",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "pasted": {
+      "attempt_id": "aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg",
+      "recipient": "BHJlY2lwaWVudC1wdWJsaWMta2V5",
+      "check": {
+        "kind": "account",
+        "token_id": "tok-a",
+        "digest": "0011223344556677",
+        "status": "active",
+        "not_before": "",
+        "expires_on": "2027-06-01T00:00:00Z",
+        "accounts": [
+          {
+            "name": "Acme \u003cOps\u003e",
+            "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          }
+        ],
+        "dangerous": [
+          "memberships"
+        ],
+        "warnings": []
+      }
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"account\":\"{\\\"id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"name\\\":\\\"Acme \u003cOps\u003e\\\"}\",\"acknowledged\":[\"memberships\"],\"action\":\"setup\",\"attempt_id\":\"aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg\",\"auto\":[\"cf.cache.purge\",\"cf.read\"],\"config_sha256\":\"5e7d84f8ec6cb870d1ee9075d36b601ba32080de3d02671c11b9fc02ae0259a2\",\"ends\":\"nothing: the item is new\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"hosts\":[\"build-1\",\"web-2\"],\"id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"new\":\"{\\\"account_id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"d1_databases\\\":[],\\\"email_forward_allow\\\":[],\\\"protected_access_hostnames\\\":[],\\\"protected_dns_names\\\":[\\\"id.example.com\\\"],\\\"scopes\\\":{},\\\"traefik_origin\\\":\\\"\\\",\\\"traefik_plain_origins\\\":[],\\\"tunnels\\\":[],\\\"worker_bindings\\\":[],\\\"zones\\\":[{\\\"id\\\":\\\"1111111111111111111111111111111a\\\",\\\"name\\\":\\\"example.com\\\"}]}\",\"new_service\":true,\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"org_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"client-a/cloudflare/main\",\"recipient\":\"BHJlY2lwaWVudC1wdWJsaWMta2V5\",\"service_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"service_title\":\"Cloudflare\",\"set_id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"shared_with\":[\"client-a/dns/prod\"],\"title\":\"Acme main\",\"token\":\"{\\\"digest\\\":\\\"0011223344556677\\\",\\\"expires_on\\\":\\\"2027-06-01T00:00:00Z\\\",\\\"kind\\\":\\\"account\\\",\\\"not_before\\\":\\\"\\\",\\\"status\\\":\\\"active\\\",\\\"token_id\\\":\\\"tok-a\\\"}\",\"token_revision\":1,\"v\":3}"
+  },
+  {
+    "why": "configure the account's guard rails (C's chain too)",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "configure",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "token_revision": 0,
+      "config": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com",
+          "mail.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      }
+    },
+    "preview": {
+      "action": "configure",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "path": "client-a/cloudflare/main",
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "new_service": false,
+      "service_title": "",
+      "title": "Acme main",
+      "chain_n": 1,
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "config_sha256": "30013bc78d4e2ac4bfda199dc32344e6f401cdae6c5fd3e3beddd30945f0da9c",
+      "token_revision": 0,
+      "old": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      },
+      "new": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com",
+          "mail.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      },
+      "shared": [
+        {
+          "set_id": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+          "path": "client-a/dns/prod",
+          "chain_n": 3,
+          "chain_sha256": "8b5b9db0c13db24256c829aa364aa90c6d2eba318b9232a4ab9313b954d3555f",
+          "config_sha256": "0012a3fa000c5dc26ee658c3c58e12cecd58d6455cec3d5621f0c787675b38aa"
+        }
+      ],
+      "shared_with": [
+        "client-a/dns/prod"
+      ],
+      "auto": [],
+      "hosts": [],
+      "items": [],
+      "ends": "every grant, every \"approve similar\" rule, every pending request and every open approval window of every item listed in shared end, and this item's",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"action\":\"configure\",\"chain_n\":1,\"chain_sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\",\"config_sha256\":\"30013bc78d4e2ac4bfda199dc32344e6f401cdae6c5fd3e3beddd30945f0da9c\",\"ends\":\"every grant, every \\\"approve similar\\\" rule, every pending request and every open approval window of every item listed in shared end, and this item's\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"new\":\"{\\\"account_id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"d1_databases\\\":[],\\\"email_forward_allow\\\":[],\\\"protected_access_hostnames\\\":[],\\\"protected_dns_names\\\":[\\\"id.example.com\\\",\\\"mail.example.com\\\"],\\\"scopes\\\":{},\\\"traefik_origin\\\":\\\"\\\",\\\"traefik_plain_origins\\\":[],\\\"tunnels\\\":[],\\\"worker_bindings\\\":[],\\\"zones\\\":[{\\\"id\\\":\\\"1111111111111111111111111111111a\\\",\\\"name\\\":\\\"example.com\\\"}]}\",\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"old\":\"{\\\"account_id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"d1_databases\\\":[],\\\"email_forward_allow\\\":[],\\\"protected_access_hostnames\\\":[],\\\"protected_dns_names\\\":[\\\"id.example.com\\\"],\\\"scopes\\\":{},\\\"traefik_origin\\\":\\\"\\\",\\\"traefik_plain_origins\\\":[],\\\"tunnels\\\":[],\\\"worker_bindings\\\":[],\\\"zones\\\":[{\\\"id\\\":\\\"1111111111111111111111111111111a\\\",\\\"name\\\":\\\"example.com\\\"}]}\",\"org_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"client-a/cloudflare/main\",\"service_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"set_id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"shared\":\"[{\\\"chain_n\\\":3,\\\"chain_sha256\\\":\\\"8b5b9db0c13db24256c829aa364aa90c6d2eba318b9232a4ab9313b954d3555f\\\",\\\"config_sha256\\\":\\\"0012a3fa000c5dc26ee658c3c58e12cecd58d6455cec3d5621f0c787675b38aa\\\",\\\"path\\\":\\\"client-a/dns/prod\\\",\\\"set_id\\\":\\\"e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3\\\"}]\",\"shared_with\":[\"client-a/dns/prod\"],\"v\":3}"
+  },
+  {
+    "why": "replace the token",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "token-replace",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "chain_sha256": "",
+      "token_revision": 2,
+      "attempt_id": "aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg",
+      "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "acknowledged": [
+        "memberships"
+      ]
+    },
+    "preview": {
+      "action": "token-replace",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "path": "client-a/cloudflare/main",
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "new_service": false,
+      "service_title": "",
+      "title": "Acme main",
+      "chain_n": 1,
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "config_sha256": "",
+      "token_revision": 3,
+      "old": null,
+      "new": null,
+      "shared": [],
+      "shared_with": [],
+      "auto": [],
+      "hosts": [],
+      "items": [],
+      "ends": "nothing: grants continue, and the broker's calls use the new token",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "pasted": {
+      "attempt_id": "aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg",
+      "recipient": "BHJlY2lwaWVudC1wdWJsaWMta2V5",
+      "check": {
+        "kind": "account",
+        "token_id": "tok-a",
+        "digest": "0011223344556677",
+        "status": "active",
+        "not_before": "",
+        "expires_on": "2027-06-01T00:00:00Z",
+        "accounts": [
+          {
+            "name": "Acme \u003cOps\u003e",
+            "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          }
+        ],
+        "dangerous": [
+          "memberships"
+        ],
+        "warnings": []
+      }
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"account\":\"{\\\"id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"name\\\":\\\"Acme \u003cOps\u003e\\\"}\",\"acknowledged\":[\"memberships\"],\"action\":\"token-replace\",\"attempt_id\":\"aWQtb2YtdGhlLWF0dGVtcHQtMDEyMzQ1Njc4OWFiY2RlZg\",\"ends\":\"nothing: grants continue, and the broker's calls use the new token\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"old_token\":\"{\\\"digest\\\":\\\"8899aabbccddeeff\\\",\\\"token_id\\\":\\\"tok-old\\\"}\",\"org_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"client-a/cloudflare/main\",\"recipient\":\"BHJlY2lwaWVudC1wdWJsaWMta2V5\",\"service_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"set_id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"token\":\"{\\\"digest\\\":\\\"0011223344556677\\\",\\\"expires_on\\\":\\\"2027-06-01T00:00:00Z\\\",\\\"kind\\\":\\\"account\\\",\\\"not_before\\\":\\\"\\\",\\\"status\\\":\\\"active\\\",\\\"token_id\\\":\\\"tok-a\\\"}\",\"token_revision\":3,\"v\":3}"
+  },
+  {
+    "why": "remove",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "remove",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "token_revision": 0
+    },
+    "preview": {
+      "action": "remove",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "path": "client-a/cloudflare/main",
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "new_service": false,
+      "service_title": "",
+      "title": "Acme main",
+      "chain_n": 1,
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "config_sha256": "",
+      "token_revision": 0,
+      "old": {
+        "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "zones": [
+          {
+            "name": "example.com",
+            "id": "1111111111111111111111111111111a"
+          }
+        ],
+        "tunnels": [],
+        "d1_databases": [],
+        "worker_bindings": [],
+        "protected_access_hostnames": [],
+        "protected_dns_names": [
+          "id.example.com"
+        ],
+        "traefik_origin": "",
+        "traefik_plain_origins": [],
+        "email_forward_allow": [],
+        "scopes": {}
+      },
+      "new": null,
+      "shared": [],
+      "shared_with": [],
+      "auto": [],
+      "hosts": [],
+      "items": [],
+      "ends": "every grant, every \"approve similar\" rule, every pending request and every open approval window of this item end",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"action\":\"remove\",\"chain_n\":1,\"chain_sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\",\"ends\":\"every grant, every \\\"approve similar\\\" rule, every pending request and every open approval window of this item end\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"old\":\"{\\\"account_id\\\":\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\",\\\"d1_databases\\\":[],\\\"email_forward_allow\\\":[],\\\"protected_access_hostnames\\\":[],\\\"protected_dns_names\\\":[\\\"id.example.com\\\"],\\\"scopes\\\":{},\\\"traefik_origin\\\":\\\"\\\",\\\"traefik_plain_origins\\\":[],\\\"tunnels\\\":[],\\\"worker_bindings\\\":[],\\\"zones\\\":[{\\\"id\\\":\\\"1111111111111111111111111111111a\\\",\\\"name\\\":\\\"example.com\\\"}]}\",\"old_token\":\"{\\\"digest\\\":\\\"8899aabbccddeeff\\\",\\\"token_id\\\":\\\"tok-old\\\"}\",\"org_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"client-a/cloudflare/main\",\"service_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"set_id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"v\":3}"
+  },
+  {
+    "why": "look up",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "lookup",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "chain_sha256": "",
+      "token_revision": 2,
+      "account_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "preview": {
+      "action": "lookup",
+      "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "path": "client-a/cloudflare/main",
+      "org_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "new_service": false,
+      "service_title": "",
+      "title": "Acme main",
+      "chain_n": 1,
+      "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "config_sha256": "",
+      "token_revision": 2,
+      "old": null,
+      "new": null,
+      "shared": [],
+      "shared_with": [],
+      "auto": [],
+      "hosts": [],
+      "items": [],
+      "ends": "",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"account_id\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"action\":\"lookup\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"org_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"path\":\"client-a/cloudflare/main\",\"service_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"set_id\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"token_revision\":2,\"v\":3}"
+  },
+  {
+    "why": "confirm two held items",
+    "installation": "VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs",
+    "epoch": "0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4",
+    "issued_at": "2026-12-05T10:00:00Z",
+    "nonce": "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY",
+    "change": {
+      "action": "confirm",
+      "set_id": "",
+      "chain_sha256": "",
+      "token_revision": 0,
+      "set_ids": [
+        "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+        "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+      ]
+    },
+    "preview": {
+      "action": "confirm",
+      "set_id": "",
+      "path": "",
+      "org_id": "",
+      "service_id": "",
+      "new_service": false,
+      "service_title": "",
+      "title": "",
+      "chain_n": 0,
+      "chain_sha256": "",
+      "config_sha256": "",
+      "token_revision": 0,
+      "old": null,
+      "new": null,
+      "shared": [],
+      "shared_with": [],
+      "auto": [],
+      "hosts": [],
+      "items": [
+        {
+          "set_id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "path": "client-a/cloudflare/main",
+          "chain_n": 1,
+          "chain_sha256": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+          "config_sha256": "",
+          "reason": "the database holds 1 configurations of this item, the broker had applied 2"
+        },
+        {
+          "set_id": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+          "path": "client-a/dns/prod",
+          "chain_n": 2,
+          "chain_sha256": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+          "config_sha256": "7c1c97df17c066924822b0af09a65251554962c61e23329aed04cd19020dc3b8",
+          "reason": "its guard rails are not those of the personal item"
+        }
+      ],
+      "ends": "every grant, every \"approve similar\" rule, every pending request and every open approval window of every item listed end",
+      "counts": {
+        "grants": 0,
+        "standing": 0,
+        "requests": 0,
+        "windows": 0
+      },
+      "warnings": []
+    },
+    "old": {
+      "digest": "8899aabbccddeeff",
+      "token_id": "tok-old"
+    },
+    "text": "{\"action\":\"confirm\",\"ends\":\"every grant, every \\\"approve similar\\\" rule, every pending request and every open approval window of every item listed end\",\"epoch\":\"0jVnQcpd3-gK6cvN3qO3vzRLS9DVRVOsRAWun8jtpc4\",\"id\":\"held-items\",\"installation\":\"VThSY1IryLEVj37MP0muI0EGv-yZvptGwG_SLAjKDVs\",\"issued_at\":\"2026-12-05T10:00:00Z\",\"items\":\"[{\\\"chain_n\\\":1,\\\"chain_sha256\\\":\\\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\\\",\\\"config_sha256\\\":\\\"\\\",\\\"path\\\":\\\"client-a/cloudflare/main\\\",\\\"reason\\\":\\\"the database holds 1 configurations of this item, the broker had applied 2\\\",\\\"set_id\\\":\\\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\\\"},{\\\"chain_n\\\":2,\\\"chain_sha256\\\":\\\"3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3\\\",\\\"config_sha256\\\":\\\"7c1c97df17c066924822b0af09a65251554962c61e23329aed04cd19020dc3b8\\\",\\\"path\\\":\\\"client-a/dns/prod\\\",\\\"reason\\\":\\\"its guard rails are not those of the personal item\\\",\\\"set_id\\\":\\\"e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3\\\"}]\",\"nonce\":\"eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY\",\"object\":\"cloudflare-item\",\"v\":3}"
+  }
+]
