@@ -139,7 +139,8 @@ type fakeServer struct {
 	gh      fakeGH      // the GitHub proxy (gh_test.go)
 	fleet   fakeFleet   // fleet CLI upgrades (autoupgrade_test.go)
 	prop    fakeProps
-	orgs    fakeOrgs // organisation requests (orgs_test.go)
+	orgs    fakeOrgs     // organisation requests (orgs_test.go)
+	desc    fakeDescribe // descriptions (describe_test.go)
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -200,6 +201,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	f.setupGH(mux)
 	f.setupFleet(mux)
 	f.setupOrgs(mux)
+	f.setupDescribe(mux)
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // handshake failures are expected in some tests
 
