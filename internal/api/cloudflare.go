@@ -173,6 +173,13 @@ type PendingCloudflare struct {
 	// Notes the owner should read (e.g. "a child token for Workers Scripts Write can deploy
 	// any Worker on the account until it expires").
 	Notes []string `json:"notes,omitempty"`
+	// Item, AccountID: the Cloudflare item's path and account (the signed scope binding has
+	// them too); AccountName and TokenDigest are context, not signed (decision
+	// 261205-093808-01 item 7).
+	Item        string `json:"item,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
+	AccountName string `json:"account_name,omitempty"`
+	TokenDigest string `json:"token_digest,omitempty"`
 }
 
 // ---- GET /v1/cf/catalogue ----

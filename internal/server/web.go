@@ -765,7 +765,8 @@ func (s *Server) requestItem(ctx context.Context, rq *store.Request) (*api.Pendi
 // cfRequestItem is the approval card of a Cloudflare request (docs/API.md 5.7).
 func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.PendingItem, error) {
 	// The catalogue of the request's own item.
-	rt := s.cfRTOrEmpty(s.cfSetOfRequest(ctx, s.store.Q(), rq.ID))
+	set := s.cfSetOfRequest(ctx, s.store.Q(), rq.ID)
+	rt := s.cfRTOrEmpty(set)
 	var similar int
 	var err error
 	since := s.now().Add(-7 * 24 * time.Hour)
@@ -778,7 +779,15 @@ func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.Pen
 		return nil, err
 	}
 	pc := &api.PendingCloudflare{Scope: rq.Scope, Params: map[string]string{}, ScopeParams: rq.ScopeParams, Mode: rq.Mode,
-		IPCondition: rq.IPCondition, Title: rq.Scope, Risk: api.CFRiskHigh}
+		IPCondition: rq.IPCondition, Title: rq.Scope, Risk: api.CFRiskHigh, AccountID: rt.conf.AccountID}
+	if s.store.Q().Scoped() {
+		pc.Item = s.cfItemPath(ctx, s.store.Q(), set)
+		if x := s.cfItems().bySet[set]; x != nil {
+			pc.AccountID, pc.AccountName, pc.TokenDigest = x.AccountID, x.AccountName, x.Digest
+		} else if t, ok, err := s.store.Q().CFTokenRow(ctx); err == nil && ok {
+			pc.TokenDigest = t.Digest
+		}
+	}
 	if p, err := cfscope.ParseParams(rq.ScopeParams); err == nil {
 		pc.Params = p
 	}

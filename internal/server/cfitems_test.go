@@ -623,3 +623,52 @@ func TestCFItemsRemove(t *testing.T) {
 		t.Fatal("C after A's removal")
 	}
 }
+
+func TestCFItemsBucketsAndSnapshots(t *testing.T) {
+	c := threeItems(t)
+	ga := c.grant(c.agent, pathA, api.CFScopeRead, nil)
+	// The grant list names each grant's item (the CLI offers one item's grants per call).
+	var gl api.GrantList
+	mustStatus(t, "grants", c.host(c.agent, "GET", "/v1/grants?active=1", nil, &gl), 200)
+	if len(gl.Grants) != 1 || gl.Grants[0].Item != pathA {
+		t.Fatalf("grant list: %+v", gl)
+	}
+	// Snapshots are read through the grant's own item only.
+	var sl api.CFSnapshotList
+	if st := c.host(c.agent, "GET", "/v1/cf/snapshots?item="+pathA, nil, &sl); st != 200 {
+		t.Fatalf("A's snapshots: %d", st)
+	}
+	if st := c.host(c.agent, "GET", "/v1/cf/snapshots?item="+pathC, nil, nil); st != 403 && st != 423 {
+		t.Fatalf("C's snapshots with A's grant: %d", st)
+	}
+	if st := c.host(c.agent, "GET", "/v1/cf/snapshots?item="+pathB, nil, nil); st != 404 {
+		t.Fatalf("B's snapshots from a host B's organisation does not admit: %d", st)
+	}
+	// The recovery drill opens every item's record bound to its own account, and a rekey of
+	// client-a's scope re-seals both of its items' records.
+	requireNoError(t, c.drill())
+	mustStatus(t, "rekey", c.control(map[string]any{"action": "rekey", "scope": vOrg}, nil), 200)
+	requireNoError(t, c.drill())
+	if st, _, _ := c.proxied(c.agent, ga, pathA, "GET", "/zones"); st != 200 && st != 423 {
+		t.Fatalf("A right after the rekey: %d", st)
+	}
+	ga = c.grant(c.agent, pathA, api.CFScopeDNSEdit, map[string]string{"zone": "example.com"}) // a tap opens A's bucket again
+	c.fake.take()
+	if st, _, _ := c.proxied(c.agent, ga, pathA, "GET", "/zones/"+cfZone1+"/dns_records"); st != 200 {
+		t.Fatalf("A after the rekey: %d", st)
+	}
+	for _, call := range c.fake.take() {
+		if call.token != cfTokA {
+			t.Fatalf("A's token after the rekey: %+v", call)
+		}
+	}
+	// A record moved to another item's bucket does not open there (bound to set and account).
+	ra, err := c.s.store.Q().BucketByRef(t.Context(), "cf-proxy", cfItemA)
+	requireNoError(t, err)
+	rc, err := c.s.store.Q().BucketByRef(t.Context(), "cf-proxy", cfItemC)
+	requireNoError(t, err)
+	requireNoError(t, c.s.store.Q().UpdateBucketPayload(t.Context(), rc.ID, ra.Payload))
+	if _, err := c.s.cfItemToken(t.Context(), cfItemC); err == nil {
+		t.Fatal("A's record opened as C's")
+	}
+}

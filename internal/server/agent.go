@@ -742,9 +742,15 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request, h *store.H
 		return
 	}
 	out := api.GrantList{Grants: []api.GrantSummary{}}
+	q := s.store.Q()
 	for _, g := range gs {
-		out.Grants = append(out.Grants, api.GrantSummary{Indefinite: g.NotAfter.Equal(untilRevoked), ID: g.ID, Kind: g.Kind, Status: g.Status(now), TargetHost: g.TargetHost,
-			LoginUser: g.LoginUser, NotBefore: g.NotBefore, NotAfter: g.NotAfter, Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode})
+		gsum := api.GrantSummary{Indefinite: g.NotAfter.Equal(untilRevoked), ID: g.ID, Kind: g.Kind, Status: g.Status(now), TargetHost: g.TargetHost,
+			LoginUser: g.LoginUser, NotBefore: g.NotBefore, NotAfter: g.NotAfter, Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode}
+		if g.Kind == api.KindCloudflare && q.Scoped() {
+			// The item the grant is for: the CLI offers one item's grants per call.
+			gsum.Item = s.cfItemPath(r.Context(), q, s.cfSetOfRequest(r.Context(), q, g.RequestID))
+		}
+		out.Grants = append(out.Grants, gsum)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
