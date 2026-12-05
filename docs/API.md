@@ -716,8 +716,19 @@ adds.
 
 ### 5.1 Requesting: POST /v1/requests with kind "cloudflare"
 
-`AccessRequest {kind: "cloudflare", cloudflare: CloudflareRequest {scope, params?, mode?},
-reason, ttl_seconds, requester}`.
+`AccessRequest {kind: "cloudflare", cloudflare: CloudflareRequest {scope, params?, mode?,
+item?}, reason, ttl_seconds, requester}`.
+
+- `item` (decision `261205-093808-01`): the Cloudflare item's path `org/service/name`,
+  resolved within the organisations that admit the host (uniform `not_found` otherwise; two
+  organisations may each have `cloudflare/main`). Without it, the host's only Cloudflare item
+  (the personal item counts while it is set up); none or several answer 404 `not_found` with
+  "name the item: aqmas cf PATH ... (aqmas cf items lists those you may see)", never listing
+  paths. The 201 `RequestCreated` carries `item`, the resolved path; a client that sent `item`
+  refuses an answer without it (an older broker ignores the field and would serve its personal
+  item). Token mode is the personal item's only. A held item answers 409 `held` (its reason in
+  words). `POST /v1/requests`, `GET /v1/requests/{id}`, its cancel and `GET /v1/grants` need an
+  admission to some organisation; SSH and exec requests still need the personal organisation's.
 
 - `scope`: a catalogue name (`cf.read`, `cf.dns.edit`, ... `cf.admin`); unknown or disabled
   -> 400. `params`: exactly the scope's keys (`zone`, `tunnel`, `script`, `project`, `db`,
@@ -731,17 +742,22 @@ reason, ttl_seconds, requester}`.
   grants per host and scope+params (then 429 `rate_limited`: reuse one). Otherwise a matching
   standing approval (same host connecting from the same address, kind, scope, **identical**
   `scope_params`, mode `proxy`, TTL within the rule's max) approves it. Otherwise `pending`,
-  pushed as `aqmas: <host> wants <scope> <scope_params> (<ttl>)` (token mode: `aqmas: <host>
+  pushed as `aqmas: <host> wants <scope> <scope_params> (<ttl>)` (an item outside the
+  personal organisation: `aqmas: <host> wants <path> <scope> <scope_params> (<ttl>)`) (token mode: `aqmas: <host>
   wants a Cloudflare token <scope> <scope_params> (<ttl>)`; `cf.admin`:
   `aqmas: BREAK-GLASS cf.admin for <host>`).
 - The same pending limits as SSH (5 per host) apply. `similar_recent` counts the host's
   requests for the same scope in 7 days.
+- Per item: auto-approval needs **that item's** bucket open, the cap of 4 counts that item's
+  grants, and a standing rule approves only requests bound to its own item's set (and
+  revision): a rule made for one item never approves another's request.
 
 ### 5.2 Grants
 
 `GET /v1/requests/{id}` -> `RequestStatus.grant` with `kind: "cloudflare"`,
-`cloudflare: CloudflareGrant {scope, params, scope_params, mode, account_id, proxy_path,
-token?, token_id?, token_delivered?, ip_condition?, permissions?}`.
+`cloudflare: CloudflareGrant {scope, params, scope_params, mode, account_id, item, proxy_path,
+token?, token_id?, token_delivered?, ip_condition?, permissions?}`. `account_id` is the grant's
+own item's account and `item` its path.
 
 - Proxy mode: no secret. Use the proxy (5.5) with `X-Aqmas-Grant: <grant id>`.
 - Token mode: the **first** poll after approval mints the child token and returns `token`
@@ -749,8 +765,8 @@ token?, token_id?, token_delivered?, ip_condition?, permissions?}`.
   failed mint answers 502 (`upstream`) and can be retried by polling again. The token expires at
   `not_after` and works only from `ip_condition`; aqmasd deletes it upstream at expiry or
   revoke.
-- `GET /v1/grants?active=1`: `GrantSummary` gains `scope`, `scope_params`, `mode` for
-  Cloudflare grants (`target_host`/`login_user` empty).
+- `GET /v1/grants?active=1`: `GrantSummary` gains `scope`, `scope_params`, `mode` and `item`
+  (the path) for Cloudflare grants (`target_host`/`login_user` empty).
 - Revoking a proxy grant (web UI) stops it at the next call; revoking a token grant deletes the
   child token upstream at once. Revoking or replacing a host (`aqmasd revoke-host`, re-enrollment)
   revokes its Cloudflare grants too (their child tokens are then deleted by the sweeper).
@@ -759,7 +775,15 @@ token?, token_id?, token_delivered?, ip_condition?, permissions?}`.
 
 ### 5.3 Catalogue and snapshots (agent API, client certificate required)
 
-- `GET /v1/cf/catalogue` -> `CFCatalogue {account_id, zones[], tunnels[], d1_databases[],
+- Every route takes `?item=PATH` (without it: the host's only item, as 5.1).
+- `GET /v1/cf/items` -> `CFItemList {items: [CFItemInfo {path, title, account_id,
+  account_name?, zones[], tunnels[], d1_databases[] (names), held?}]}`: the items of the
+  organisations that admit the host **and** list (`Hosts may list what they can ask for`), the
+  personal item included while it is set up; nothing of other organisations. 404 from a broker
+  before this version. `GET /v2/catalogue` lists the same items as `HostCredential {kind:
+  "cloudflare-proxy", use: "aqmas cf scopes PATH; aqmas cf request PATH SCOPE ...",
+  cloudflare: CFItemInfo}`.
+- `GET /v1/cf/catalogue[?item=PATH]` -> `CFCatalogue {item, account_id, zones[], tunnels[], d1_databases[],
   scopes: [CFScopeInfo {name, title, description, params[{key, required, values?}], risk,
   auto_approve, standing_allowed, modes[], default_ttl_seconds, max_ttl_seconds}]}`. Any
   enrolled host. 404 when Cloudflare is not enabled.
@@ -768,7 +792,8 @@ token?, token_id?, token_delivered?, ip_condition?, permissions?}`.
   50, max 500).
 - `GET /v1/cf/snapshots/{id}` -> `CFSnapshot` with `content` (the object as Cloudflare
   returned it, redacted as proxied reads are).
-- Both need the calling host to hold an active Cloudflare grant (any scope or mode), else 403.
+- Both need the calling host to hold an active Cloudflare grant on that item (any scope or
+  mode), else 403; another item's snapshot ids answer 404 (each item has its own directory).
   On a sealed store (format 2) both also need the Cloudflare proxy parent's bucket open, else
   423 `locked` ("… is closed: waiting for the owner to reopen it"), as v0.4.1 required unlock.
 
@@ -803,6 +828,17 @@ Same scheme as section 2 (sorted keys, no whitespace, strings/integers/booleans 
 
 On the agent API listener (`:8443`, mTLS client certificate required).
 
+- **One item per call** (decision `261205-093808-01` item 8). Request header `X-Aqmas-Item:
+  <path>` (optional): the item. The offered grants must all belong to one item, and to the
+  named one when the header is there; otherwise 400 `mixed_items` ("upgrade aqmas, or end the
+  other item's grants": an older CLI offers every grant). Without grants the named item, else
+  the host's only one. The answer carries `X-Aqmas-Item: <path>`. The parent token comes from
+  that item's bucket, `{acct}` is its account, names resolve in its configuration, the guard
+  rails are its account's; `GET /zones` is forwarded with `account.id` set to its account; a
+  `cf.admin` call on a zone the item does not name needs Cloudflare to confirm (with the item's
+  token) that the zone is in the item's account. A held item answers 409 with `X-Aqmas-Error:
+  held`. Rate limits are per host across all items; tunnel versions are per item, host and
+  tunnel.
 - Request header `X-Aqmas-Grant: <id>[,<id>...]` (at most 8): the grants the caller offers.
   aqmasd uses the first one that is the caller's, kind `cloudflare`, mode `proxy`, active,
   requested **from the same address as this connection**, and whose scope allows the call.
@@ -824,6 +860,15 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   grant the header is refused (400).
 
 ### 5.6 CLI (`aqmas cf ...`)
+
+Every subcommand takes the item's path as its first argument (`aqmas cf request
+acme/cloudflare/main cf.dns.edit zone=acme.example`), or `--item PATH`; a path is three
+`[a-z0-9-]` segments without a leading `/` (scopes start with `cf.`, API paths with `/`, methods
+are upper case). Without it the host's only item, as before. `aqmas cf items [--json]` lists the
+items (404: the broker is older). `env`, `curl` and the shim serve one item per run (its grants,
+its `CLOUDFLARE_ACCOUNT_ID`); without a path and with grants on several items the CLI refuses
+locally ("name the item"). Cached child tokens are keyed by item. `held` and `mixed_items`
+exit 3. The forms below show the personal item without a path.
 
 - `aqmas cf scopes [--json]`: the catalogue.
 - `aqmas cf request SCOPE [key=value...] [--mode proxy|token] [--ttl 2h] [--why TEXT] [--json]`:
@@ -863,7 +908,9 @@ On the agent API listener (`:8443`, mTLS client certificate required).
 
 - `PendingItem` of kind `cloudflare` carries `cloudflare: PendingCloudflare {scope, params,
   scope_params, mode, ip_condition, title, description, risk (low|medium|high|admin),
-  standing_allowed, permissions?, notes?}`; `ssh` is absent; `risk` is `normal` for low/medium,
+  standing_allowed, permissions?, notes?, item, account_id, account_name?, token_digest?}`
+  (`item` and `account_id` are also in the signed scope binding; `account_name` and
+  `token_digest` are context, not signed); `ssh` is absent; `risk` is `normal` for low/medium,
   `high` for high/admin. `ttl_requested`/`ttl_max` as for SSH.
 - `StandingApproval` and `GrantSummary` carry `scope`, `scope_params`, `mode` for Cloudflare.
 - Challenges/decisions use the same endpoints (`/api/ui/requests/{id}/challenge|decide`,
@@ -877,7 +924,12 @@ On the agent API listener (`:8443`, mTLS client certificate required).
 
 Decision `261203-141315-01`; how-to: [CLOUDFLARE.md](CLOUDFLARE.md) §8.1. Sealed brokers only
 (every route but the view answers 404 unsealed); the global owner's session; the item is
-`personal/dns-cdn/proxy`, its set ID derived from the owner handle (`set_id` in the view). Wire
+`personal/dns-cdn/proxy`, its set ID derived from the owner handle (`set_id` in the view).
+Everything in this section is the personal item's: what its changes end ("every Cloudflare
+grant ...", the counts) is the personal item's grants, rules, requests and windows only; the
+other items' are §5.9. A change of the personal item's account or guard rails also ends the
+grants of every other item on that account, and an item whose rails then differ is held
+(§5.9). Wire
 types: `internal/api/cloudflare_web.go`.
 
 - `GET /api/ui/cloudflare` → `CFWebView {available, reason?, mode: off|file|web, organisation,
@@ -955,6 +1007,88 @@ types: `internal/api/cloudflare_web.go`.
   digests, old and new fingerprint, changed keys, what ends, passkey, nonce), `cf_lookup`;
   each re-pin also appends its `config_repins` row. Every change is announced on ntfy and to
   every browser.
+
+### 5.9 Cloudflare items in any organisation (web)
+
+Decision `261205-093808-01`; how-to: [CLOUDFLARE.md](CLOUDFLARE.md) §8.2. Sealed brokers
+only; the global owner's session. Wire types: `internal/api/cloudflare_items.go`; the page's
+verifier: `web/src/cfitems.ts` (vectors shared with Go:
+`web/test/fixtures/cf-item-vectors.json`).
+
+- `GET /api/ui/cloudflare/items` → `CFItemsView {available, reason?, items: [CFItemView],
+  organisations: [{id, slug, title, scope: ready|untested|missing, services: [{id, slug,
+  title}]}], personal_account, personal_path, scopes: CFScopeInfo[]}`. `CFItemView {set_id,
+  path, org_id, organisation, service_id, service, name, title, account_id, account_name,
+  chain_n, chain_sha256, config: CFWebConfig|null, token: CFStoredToken, token_revision,
+  bucket_open, held, held_kind: ""|anchor|chain|token|rails, shared_with[] (the other items on
+  the account by path, the personal item included), rails_from (the personal item's path when
+  it is on the account: the rails are its, read-only), auto[] (scopes without a tap now),
+  counts {grants, standing, requests, windows}, warnings[]}`.
+- `POST /api/ui/cloudflare/items/token/check {set_id, attempt_id, enc, ciphertext}`: as 5.8
+  (`purpose` `cf-proxy`, target `set_id`: an item's, or a new 32-hex ID the page chose that no
+  catalogue object has), plus the one-account rule: 400 when `GET /accounts` lists more than
+  one account, or, for a user token, an unfiltered `GET /zones` lists a zone of another
+  account (the fix in words). → `CFTokenCheck`.
+- `POST /api/ui/cloudflare/items/discover {set_id, attempt_id, account_id}` → `CFDiscovery`.
+- `POST /api/ui/cloudflare/items/preview` and `.../challenge`, body `CFItemChange {action,
+  set_id, chain_sha256, token_revision, attempt_id?, account_id?, config?, acknowledged?,
+  org_id?, service?, service_title?, name?, title?, auto?, set_ids?}`; the preview answers
+  `CFItemPreview {action, set_id, path, org_id, service_id, new_service, service_title, title,
+  chain_n, chain_sha256, config_sha256, token_revision, old, new, shared: [CFItemRef],
+  shared_with[], auto[], hosts[], items: [CFItemRef], ends, counts, warnings[]}` with `CFItemRef
+  {set_id, path, chain_n, chain_sha256, config_sha256, reason?}`. The challenge must carry
+  `config` exactly as the preview returned it; its `open` names the SSH CA when the change
+  appends chain rows (setup, configure, remove, a confirm that rewrites rails) and the item's
+  bucket for `lookup`. `POST /api/ui/cloudflare/items/finish {challenge_id, assertion, open?}`
+  → `CFItemApplied {ok, action, set_id, path, chain_sha256, lookup?, token?}`.
+- Actions:
+  - `setup`: `org_id` (any organisation), `service` (an existing application service's slug,
+    or a new one with `service_title`; never `personal/dns-cdn`), `name`, `title`, a checked
+    attempt for `set_id`, `account_id` (the token's only account), `acknowledged`, `config`
+    (that account; its guard rails must be the account's: the personal item's when it is on the
+    account, else those of its items), `auto` (a subset of `cf.read`, `cf.cache.purge`, not
+    disabled by the configuration). The organisation needs a tested key (`scope_missing`,
+    `scope_untested`). Writes the set (and service), the `cf_items` row, the `cf-proxy` bucket
+    with the token sealed to it, the policy rows at the organisation's current revision and
+    chain row 1.
+  - `configure`: `chain_sha256` = the head; another configuration of the same account. When
+    the guard rails change, every other item on the account gets a row with the new rails
+    (`shared`) and its grants end too; refused when the personal item is on the account (change
+    them there) or another item there is held for its anchor or chain.
+  - `token-replace`: `token_revision`; a checked attempt reaching the item's account (only);
+    ends nothing; clears a token hold.
+  - `remove`: `chain_sha256`; appends the `removed` row, deletes the bucket and the
+    `cf_items` row, archives the set under a tombstone slug (the path is free again).
+  - `lookup`: `token_revision`, `account_id` the item's; at most one Look up per ten seconds
+    (shared with 5.8); a token found reaching another account holds the item.
+  - `confirm`: `set_id` and/or `set_ids` (Confirm all): items held for their anchor (the anchor
+    moves to the chain's head) or their rails (a row with the personal item's rails is
+    appended); ends what they had. Items held for their chain cannot be confirmed (remove
+    them); a token hold ends with Replace.
+- The text: a v3 review of object `cloudflare-item` (`v, object, action, id, installation,
+  epoch, issued_at, nonce`), `id` the set ID (`held-items` for confirm), plus: `set_id, path,
+  org_id, service_id` (not for confirm) and per action — setup: `title, new_service,
+  service_title, attempt_id, recipient, token, account, acknowledged, token_revision (1), new,
+  config_sha256, shared_with[], auto[], hosts[] (the hosts admitted to the organisation that
+  get the automatic scopes at once), ends`; configure: `chain_n, chain_sha256, old, new,
+  config_sha256, shared (CFItemRef[] as canonical JSON), shared_with[], ends`; token-replace:
+  `attempt_id, recipient, token, account, acknowledged, old_token, token_revision, ends`;
+  remove: `chain_n, chain_sha256, old, old_token, ends`; lookup: `account_id,
+  token_revision`; confirm: `items` (CFItemRef[] as canonical JSON), `ends`. Nested values are
+  canonical-JSON strings as in 5.8. `ends` is one of `nothing: the item is new`, `every grant,
+  every "approve similar" rule, every pending request and every open approval window of this
+  item end`, `... of every item listed in shared end, and this item's`, `... of every item
+  listed end` (confirm), and the 5.8 same-account Replace words. The finish rebuilds the text
+  from the state at that moment and applies only when it is byte-identical.
+- Chain rows: `cf_item_configs(set_id, n, prev_sha256, config, sha256, org_id, service_id,
+  account_id, signed, signer, assertion, signature, at)`, the SSH CA's signature over
+  `aqmas-cf-item-config-v1 ‖ set ‖ org ‖ service ‖ account ‖ n (uint64) ‖ prev ‖ sha256`
+  (each field length-prefixed, as the re-pin message); the anchor `<data_dir>/cf-items.head`
+  is `{set_id: {n, sha256}}`.
+- Audit: `cf_setup`, `cf_configure`, `cf_token_replace`, `cf_remove`, `cf_lookup`,
+  `cf_confirm` (object `set:<id>`, detail with the path), `cf_held` (an item held: anchor,
+  chain or token; pushed once for a token), `cf_item_end` (the personal item's rails or account
+  changed). Every change is announced on ntfy and to every browser.
 
 # Buckets
 

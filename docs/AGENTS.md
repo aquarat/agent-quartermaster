@@ -102,7 +102,7 @@ Kinds:
 | `env-set` | several named values | `aqmas run`, `aqmas checkout` |
 | `signer` | a private key that never leaves aqmas | `aqmas sign` |
 | `ssh-key` | an SSH key pair; `aqmas ls` shows its public `authorized_keys` line | `aqmas ssh-agent` (the key stays in aqmas); `aqmas ssh-key` only where the owner allows hand-out |
-| `cloudflare-proxy`, `cloudflare-mint` | Cloudflare API access by scope | `aqmas cf ...` |
+| `cloudflare-proxy`, `cloudflare-mint` | Cloudflare API access by scope, through the proxy (the token is never delivered) | `aqmas cf PATH ...` |
 | `github` | the owner's GitHub account, through aqmas's proxy (the token stays in aqmas) | `aqmas gh` |
 | SSH target | a machine this host may log in to | `aqmas exec`, `aqmas ssh`, `aqmas mosh`, `aqmas cert` |
 
@@ -444,17 +444,31 @@ the command is refused before the owner is asked; use `aqmas ssh-agent`.
 ### Cloudflare
 
 ```sh
-aqmas cf scopes                                    # what can be asked for, and the names to use
-aqmas cf api GET /zones                            # one call; a GET with no grant asks for cf.read
-aqmas cf request cf.dns.edit zone=example.com --ttl 1h --why "add the TXT record for the new mail host"
-aqmas cf env --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy
+aqmas cf items                                     # the Cloudflare items this host may name (listing on)
+aqmas cf scopes acme/cloudflare/main               # what can be asked for on that item, and the names to use
+aqmas cf api acme/cloudflare/main GET /zones       # one call; a GET with no grant asks for cf.read
+aqmas cf request acme/cloudflare/main cf.dns.edit zone=acme.example --ttl 1h --why "add the TXT record for the new mail host"
+aqmas cf env acme/cloudflare/main --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy
 ```
 
-The Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard
-rails. `aqmas cf help` has the rest. "Cloudflare access is not enabled" means the owner has not
-set it up: tell them (they do it on the approval page, Vault → Add item → Cloudflare); Cloudflare
-belongs to the personal organisation, so the host must be admitted to it. A change the owner
-makes to the Cloudflare configuration ends every Cloudflare grant: ask again.
+A Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard rails.
+`aqmas cf help` has the rest.
+
+- **Always give the item's path** (`org/service/name`) as the first argument of every
+  `aqmas cf` command (or `--item PATH`). Find it once with `aqmas cf items` or `aqmas ls`, then
+  remember it: an organisation may hold several Cloudflare items (several accounts), two
+  organisations may each have `cloudflare/main`, and two items may each name a zone
+  `example.com`; the path says which. Without a path aqmas uses the host's only item, and
+  answers `not_found` ("name the item") when there are several.
+- One item per command: `aqmas cf env` and `aqmas cf curl` serve one item per run, with that
+  item's account in `CLOUDFLARE_ACCOUNT_ID`. A grant is for one item; it never works for
+  another (`mixed_items`, exit 3).
+- `held` (exit 3): the owner has to look at the item (its configuration, its token or its
+  guard rails changed). Stop and tell the owner; asking again does not help.
+- "Cloudflare access is not enabled" or `not_found` for every path means the owner has not set
+  an item up where this host is admitted: tell them (Vault → Add item → Cloudflare). A change
+  the owner makes to an item ends that item's grants (and, for its account's guard rails,
+  those of every item on the account): ask again.
 
 ### GitHub
 

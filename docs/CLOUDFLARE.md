@@ -18,6 +18,16 @@ audit row, a push notification and a revertable snapshot.
 
 ## 1. Model
 
+- **Items.** What the proxy serves is a Cloudflare item: one parent token and one Cloudflare
+  account, at a path `org/service/name` (decision `261205-093808-01`). The personal item
+  `personal/dns-cdn/proxy` is configured in the file or the configuration pin (§6, §8.1) and
+  is the only one with token mode; any organisation may hold any number of other items (kind
+  `cloudflare-proxy`, made on the approval page, §8.2), each with its own token, account,
+  names and policy, and its own CA-signed configuration chain. Agents name the item by its
+  path in every request (`aqmas cf request acme/cloudflare/main cf.dns.edit zone=acme.example`);
+  without a path the broker uses the host's only item. A request, its grant, its "approve
+  similar" rule, its approval window and the auto-approval cap all belong to one item; the
+  proxy serves one item per call, with that item's token, account and names.
 - A request of kind `cloudflare` names a **scope** from the built-in catalogue (section 2),
   its **parameters** (zone, tunnel, script, ...) and a **mode**:
   - `proxy` (default): no secret is returned. The host calls
@@ -72,11 +82,13 @@ by the owner in the dashboard; the proxy denies service-token creation, section 
 
 ### 2.1 Route tables
 
-Paths are below `/client/v4`. Placeholders:
+Paths are below `/client/v4`. Every placeholder is checked against the configuration of the
+item whose grant serves the call (one item per call; another item's zones, tunnels, databases
+and account do not match). Placeholders:
 
 | Placeholder | Accepts | Bound to |
 |---|---|---|
-| `{acct}` | the configured `account_id` only | always |
+| `{acct}` | the item's `account_id` only | always |
 | `{zone}` | 32 lowercase hex, a configured zone | the `zone` param's id when the scope has one |
 | `{tunnel}` | UUID, a configured tunnel | the `tunnel` param's id when the scope has one |
 | `{db}` | UUID, a configured D1 database | the `db` param's id |
@@ -248,6 +260,12 @@ with a percent-encoded segment is accepted only when it matches such a route wit
 at that position.
 
 ## 3. Deny-list (always wins, also for `cf.admin`)
+
+Per item: `/accounts/X` for any account other than the item's is denied. `cf.admin` reaches a
+zone the item does not name only once the broker has asked Cloudflare, with that item's
+token, that the zone belongs to the item's account (`GET /zones/{id}`, remembered an hour per
+item); otherwise 403 `denied`. `GET /zones` is forwarded with `account.id` set to the item's
+account (a user token's zones can belong to other accounts).
 
 Refused with 403 `denied` (and an audit row, and a push for the first four groups):
 
@@ -499,15 +517,16 @@ Creates of policies, groups and IdPs work as `access-app` (before = missing, aft
 `missing: true`.
 
 Stored by aqmasd on the bastion under `snapshot_dir` (default
-`/var/lib/aqmas/cf-snapshots`): `<YYYY-MM-DD>/<id>.json` = the GET's `result` after redaction
+`/var/lib/aqmas/cf-snapshots`; the personal item under `services/<service id>/`, every other
+item under `sets/<set id>/`): `<YYYY-MM-DD>/<id>.json` = the GET's `result` after redaction
 (3.3), `<id>.meta.json` = `api.CFSnapshot` without content; files 0600, directories 0700.
 Retention: hourly prune deletes snapshots older than `snapshot_retention_days` (default and
 maximum 7) **except the newest snapshot of each object key**. Include the directory in the
 bastion's backups if snapshots should outlive the host.
 
-Agents read snapshots with `aqmas cf snapshot list|get` (API.md 5.3); a host needs any active
-Cloudflare grant (cf.read is auto-approved, so this is cheap), and sees only snapshots of its
-own writes (`host` = its name; another host's id answers 404). `access-idp`, `pages-project`
+Agents read snapshots with `aqmas cf snapshot PATH list|get` (API.md 5.3) per item; a host
+needs an active grant on that item (cf.read is auto-approved, so this is cheap), and sees only
+snapshots of its own writes through that item (another item's snapshot ids answer 404) (`host` = its name; another host's id answers 404). `access-idp`, `pages-project`
 and `workers-script-settings` snapshots additionally need an active grant of
 `cf.read.private`, of the scope that writes them (`cf.access.idp-org`, `cf.pages`,
 `cf.workers.deploy`) or `cf.admin` (core reports the host's active scopes through the optional
@@ -539,7 +558,14 @@ content back through the proxy with the matching write scope (it is snapshotted 
 
 On a sealed broker the same section can instead be made on the approval page (§8.1): it lives
 in the configuration pin, not in the file, and an enabled `[cloudflare]` in the file always
-wins.
+wins. This section is the **personal item's** only. Every other item's configuration (the same
+fields the page edits: zones, tunnels, D1 databases, `worker_bindings`, the guard rails and the
+scope overrides) is its own CA-signed chain (§8.2), never this file or the pin; `api_base`,
+snapshot, rate and body settings are the file's defaults for every item, and the rate limits
+count per host across all items. **The guard rails** (`protected_access_hostnames`,
+`protected_dns_names`, `traefik_origin`, `traefik_plain_origins`, `email_forward_allow`) are one
+setting of the Cloudflare account, identical in every item on it: the personal item's when it
+uses the account, else one setting the account's items share (§8.2).
 
 ```toml
 [cloudflare]
@@ -641,10 +667,10 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
 ### 8.1 From the approval page (sealed brokers)
 
 Decision `261203-141315-01`; wire contract: API.md §5.8. **Vault → Add item → Cloudflare**
-(also `#/vault/new-cloudflare`, search "Set up Cloudflare", Help). Cloudflare belongs to the
-**personal organisation** (the item is `personal/dns-cdn/proxy`, its token the record of that
-set's `cf-proxy` bucket): hosts admitted to it may ask for Cloudflare scopes. One account per
-broker. Only a sealed broker offers it: the token is kept in a sealed bucket, and an unsealed
+(also `#/vault/new-cloudflare`, search "Set up Cloudflare", Help). This section is about the
+**personal item** `personal/dns-cdn/proxy` (its token the record of that set's `cf-proxy`
+bucket): hosts admitted to the personal organisation may use it. Items in other organisations
+(or other services of the personal one) are §8.2. Only a sealed broker offers it: the token is kept in a sealed bucket, and an unsealed
 broker keeps its parent tokens as root-owned files (§6), never in its database.
 
 1. **The token.** The page links to Cloudflare's prefilled token form (Cloudflare's documented
@@ -726,3 +752,52 @@ removal (it ends every Cloudflare grant), then set Cloudflare up on the page.
 **Notices.** Every change is announced on ntfy and to every browser with the client address.
 When Cloudflare reports an expiry for the token, the broker reminds from ten days before it
 (from 09:00 broker time, once a day), like GitHub's (GITHUB.md §1.3).
+
+### 8.2 Items in any organisation
+
+Decision `261205-093808-01`; wire contract: API.md §5.9. Any organisation may hold any number
+of Cloudflare items, in any application service (not `personal/dns-cdn`, which is the personal
+item's): **Vault → Add item → Cloudflare** asks for the organisation, the service (a new one on
+the way) and a name, then the steps of §8.1. Each item is one token and one Cloudflare account.
+
+- **The token.** An account-owned token is recommended (Cloudflare binds it to one account). A
+  user token is accepted only when Cloudflare shows it reaching one account: `GET /accounts`
+  lists only that account and an unfiltered `GET /zones` lists only its zones. Refused
+  otherwise, with the fix in words. The broker checks again at every Look up and at most once a
+  day while the item's bucket is open; a token found reaching another account **holds** the
+  item (requests and the proxy answer 409 `held`, pushed once) until its token is replaced.
+- **Where it lives.** The item is an application set with a `cf_items` row (the token's facts,
+  never the token) and a `cf-proxy` bucket in its organisation's scope, its record bound to the
+  organisation, service, set, API and **the item's own account** (from its chain). The
+  organisation needs a tested key (`scope_missing`/`scope_untested` otherwise). It is listed in
+  the Vault like a secret, never delivered (`aqmas run`, `get` and `checkout` find no values),
+  and removed only on its page (the bin refuses it).
+- **Its configuration chain.** `cf_item_configs`: one append-only row per change, the item's
+  whole configuration as canonical JSON, signed by the SSH CA over the domain tag
+  `aqmas-cf-item-config-v1`, the set, organisation, service and account IDs, the row's number
+  and the previous row's and its own SHA-256. The head of every chain is anchored in
+  `<data_dir>/cf-items.head` with the rules of the pin's anchor: at start a chain ahead of its
+  anchor moves the anchor; a chain behind it or off it, a row that does not verify, a chain
+  whose set is gone, an anchored item whose chain is gone, or a missing anchor file while items
+  exist **holds** that item (only that item). **Confirm…** (one tap) moves the anchor to what
+  the database holds and ends the item's grants, rules, requests and windows; **Confirm all**
+  does it for every held item listed. Removing an item appends a final `removed` row.
+- **The account's guard rails.** Shared by every item on the account, in any organisation: a new
+  item takes them (read-only in its setup); changing them on one item is one tap that appends
+  the new rails to every item's chain on the account and ends all their grants (the text lists
+  the items in `shared`). When the personal item uses the account, the rails are its own and
+  the other items show them read-only; a change of the personal item's rails ends the grants of
+  every item on the account, and an item whose rails then differ is held until confirmed
+  (which writes the personal item's rails into its chain).
+- **What a change ends.** Only that item's (with a rails change: every item's on the account)
+  pending requests, grants, "approve similar" rules and approval windows. Replace (same account
+  only; another account is another item) ends nothing.
+- **Policy.** The setup writes the organisation's policy rows for the item at its current
+  revision: durations from the organisation's defaults within each scope's limits, "approve
+  similar" where the scope allows it, and without a tap only the scopes left ticked (`cf.read`
+  and `cf.cache.purge` by default). The text lists the hosts already admitted that get them.
+- **Holds are per item**: a held item holds no other; the personal item keeps its pin-based
+  holds.
+- **Downgrading**: a broker before this feature does not know these items (its views do not show
+  their requests, so its proxy never serves them with the personal token); remove them first.
+

@@ -134,6 +134,10 @@ default effort, and prices optional or automatic.
   the item's path; the
   proxy serves one item per call; descriptions (text, link, facts) on every Vault item, edited
   by the owner with a tap and proposed by agents, shown to hosts only where listing is on.
+- `261205-105612-01-cloudflare-items-build-notes.md`: an item is an application set with a
+  `cf_items` row; views beside the personal ones (an older binary never serves an item); one
+  proxy instance per item with a shared rate limiter; `X-Aqmas-Item`; agent routes need an
+  admission anywhere; holds per item; Replace keeps the account; what is not built yet.
 
 ## Env names (Forgejo #2, #3)
 
