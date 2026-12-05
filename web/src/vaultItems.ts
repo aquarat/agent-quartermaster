@@ -3,6 +3,9 @@
 // sets, and the buckets of the sealed store), plus the filters and the search over it.
 // Nothing here holds a secret: key names, titles, paths and public keys only.
 import type { Catalogue } from "./catalogue";
+import type { CFItemsView } from "./cfitems";
+import { itemWords } from "./cfitems";
+import type { CFWebView } from "./cfweb";
 import type { BucketInfo, SealView } from "./sealPanel";
 import type { VaultSet, VaultState } from "./vault";
 import { blockedNames } from "./envnames";
@@ -48,6 +51,17 @@ export interface VaultItem {
   bucket?: BucketInfo;
   /** The catalogue's kind for a set this page cannot edit (shown as a fact). */
   kind: string;
+  /** More words the search finds it by (a Cloudflare item: its account and zone names). */
+  words?: string[];
+  /** A Cloudflare item held until the owner acts (its page says why). */
+  held?: boolean;
+}
+
+/** What the Vault knows about Cloudflare besides the sets: the items' view and the personal
+ * item's (either may be missing: an older broker, or nothing set up). */
+export interface VaultCF {
+  items?: CFItemsView;
+  personal?: CFWebView | null;
 }
 
 export interface Filter {
@@ -75,7 +89,7 @@ function typeOfKind(kind: string, provider: string): ItemType {
   return "access";
 }
 
-export function buildItems(vault: VaultState | undefined, cat: Catalogue | null | undefined, seal: SealView | undefined): VaultItem[] {
+export function buildItems(vault: VaultState | undefined, cat: Catalogue | null | undefined, seal: SealView | undefined, cf: VaultCF = {}): VaultItem[] {
   const items: VaultItem[] = [];
   const buckets = [...(seal?.buckets ?? [])];
   const takeBucket = (path: string): BucketInfo | undefined => {
@@ -87,6 +101,13 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
     const path = `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
     const scheme = vault?.schemes.find((x) => x.id === s.scheme)?.title ?? s.scheme ?? "";
     seen.add(s.set_id);
+    if (s.kind === "cloudflare-proxy") {
+      // A Cloudflare item: a token on a path, used only through the proxy (cfItemsPage.ts).
+      const x = cf.items?.items.find((i) => i.set_id === s.set_id);
+      const zones = x?.config?.zones.length ?? 0;
+      items.push({ id: s.set_id, type: "cloudflare", title: s.set_title, path, orgId: s.org_id, orgTitle: s.org_title, serviceId: s.service_id, serviceTitle: s.service_title, sub: x ? `${x.account_name || x.account_id} · ${plural(zones, "zone")}${x.held_kind || x.held ? " · held" : ""}${x.shared_with.length ? " · shared account" : ""}` : "API token", names: [], set: s, bucket: takeBucket(path), kind: s.kind, words: x ? itemWords(x.account_id, x.account_name, x.config) : [], held: !!x && (x.held !== "" || x.held_kind !== "") });
+      continue;
+    }
     items.push({
       id: s.set_id,
       type: s.kind === "signer" ? "signer" : s.kind === "ssh-key" ? "ssh-key" : s.kind === "github" ? "github" : s.kind === "secret" ? "secret" : "env-set",
@@ -109,8 +130,9 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
         if (seen.has(s.id) || s.archived) continue;
         const path = `${o.slug}/${v.slug}/${s.slug}`;
         const type = typeOfKind(s.kind, v.provider);
+        const personalCF = type === "cloudflare" && cf.personal?.config ? itemWords(cf.personal.config.account_id, "", cf.personal.config) : undefined;
         // An application set the vault did not list (an older server, or one being created).
-        items.push({ id: s.id, type, title: s.title, path, orgId: o.id, orgTitle: o.title, serviceId: v.id, serviceTitle: v.title, sub: type === "env-set" || type === "secret" ? `revision ${s.revision}` : s.kind, names: [], bucket: takeBucket(path), kind: s.kind });
+        items.push({ id: s.id, type, title: s.title, path, orgId: o.id, orgTitle: o.title, serviceId: v.id, serviceTitle: v.title, sub: type === "env-set" || type === "secret" ? `revision ${s.revision}` : s.kind, names: [], bucket: takeBucket(path), kind: s.kind, words: personalCF });
       }
   // What is left is the broker's own (the CAs), or a set no list above named.
   for (const b of buckets) {
@@ -118,16 +140,18 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
     if (b.label.startsWith("(deleted) ")) continue;
     const type: ItemType = b.kind === "ssh-ca" ? "ssh-ca" : b.kind === "internal-ca" ? "internal-ca" : b.kind === "cf-proxy" ? "cloudflare" : b.kind === "signer" ? "signer" : "env-set";
     const own = b.scope === INSTALLATION;
-    items.push({ id: bucketItemId(b.id), type, title: b.label, path: b.label, orgId: own ? INSTALLATION : b.scope, orgTitle: b.scope_title || (own ? "Installation" : b.scope), serviceId: "", serviceTitle: "", sub: own ? "held by the broker" : "Cloudflare parent token", names: [], bucket: b, kind: b.kind });
+    const personalCF = type === "cloudflare" && cf.personal?.config ? itemWords(cf.personal.config.account_id, "", cf.personal.config) : undefined;
+    items.push({ id: bucketItemId(b.id), type, title: b.label, path: b.label, orgId: own ? INSTALLATION : b.scope, orgTitle: b.scope_title || (own ? "Installation" : b.scope), serviceId: "", serviceTitle: "", sub: own ? "held by the broker" : "Cloudflare parent token", names: [], bucket: b, kind: b.kind, words: personalCF });
   }
   return items;
 }
 
-/** Every word of the query must appear in the title, path, organisation, service, type or a key name. */
+/** Every word of the query must appear in the title, path, organisation, service, type, a key
+ * name, or (a Cloudflare item) its account's name or a zone, tunnel or D1 database name. */
 export function matchesQuery(it: VaultItem, q: string): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names].join("\n").toLowerCase();
+  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names, ...(it.words ?? [])].join("\n").toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 

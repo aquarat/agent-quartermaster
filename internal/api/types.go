@@ -274,6 +274,8 @@ type StandingApproval struct {
 	Scope       string `json:"scope,omitempty"`
 	ScopeParams string `json:"scope_params,omitempty"`
 	Mode        string `json:"mode,omitempty"`
+	// Item (kind "cloudflare"): the path of the Cloudflare item the rule is for.
+	Item string `json:"item,omitempty"`
 }
 
 type AuditEntry struct {

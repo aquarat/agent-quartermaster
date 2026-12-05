@@ -1,13 +1,15 @@
 // Cloudflare items outside the personal organisation (decision 261205-093808-01, docs/API.md
 // 5.9): the wire types of /api/ui/cloudflare/items and the text the page expects before a tap
 // (the broker's cfItemTextFields; web/test/fixtures/cf-item-vectors.json is shared with
-// internal/server/cfitems_vector_test.go). The pages that draw items come in a later step.
+// internal/server/cfitems_vector_test.go), plus the page's own helpers for items: the token
+// check, Cloudflare's prefilled links naming one account, the account's shared guard rails, the
+// words the Vault searches. Drawing is in cfItemsPage.ts.
 import type { Api } from "./api";
-import type { CFDiscovery, CFEndCounts, CFNamed, CFStoredToken, CFTokenCheck, CFTokenFacts, CFWebConfig } from "./cfweb";
-import { normalConfig, sameConfig } from "./cfweb";
+import type { CFDiscovery, CFEndCounts, CFNamed, CFScopeDefault, CFStoredToken, CFTokenCheck, CFTokenFacts, CFWebConfig, CFWebView } from "./cfweb";
+import { PERMISSIONS, normalConfig, sameConfig } from "./cfweb";
 import { checkTap } from "./review";
 import type { SealView } from "./sealPanel";
-import { canonicalJSON } from "./vault";
+import { canonicalJSON, upload } from "./vault";
 import type { Authenticator } from "./webauthn";
 
 export const ITEM_OBJECT = "cloudflare-item";
@@ -63,7 +65,7 @@ export interface CFItemsView {
   organisations: CFItemOrg[];
   personal_account: string;
   personal_path: string;
-  scopes: unknown[];
+  scopes: CFScopeDefault[];
 }
 export interface CFItemChange {
   action: "setup" | "configure" | "token-replace" | "remove" | "lookup" | "confirm";
@@ -178,23 +180,88 @@ export function expectedItemEnds(ch: CFItemChange, p: CFItemPreview): string | u
   return undefined;
 }
 
-/** One item change: preview (checked against what the owner chose), challenge (the text checked
- * against the preview before the tap), finish. */
-export async function itemChange(api: Api, v: SealView, item: CFItemView | undefined, ch: CFItemChange, pasted: ItemPasted | undefined, rp: string) {
+/** What the page knows besides the change itself, so the expected text is built from the
+ * owner's own choices and the page's own view rather than copied from the server's preview. */
+export interface ItemExpect {
+  /** setup: the path the owner chose (organisation slug / service slug / name), and the
+   * service's ID when it exists already (a new one's is derived from the set ID). */
+  path?: string;
+  serviceId?: string;
+  /** Every item as the page shows it: a configure's shared items and a confirm's items must be
+   * among them, at the chain heads shown. */
+  items?: CFItemView[];
+}
+
+const sha256hex = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** The ID the broker gives a service a setup makes (cfItemSetupDerive). */
+export const newServiceId = async (setId: string) => (await sha256hex("aqmas-cf-item-service:" + setId)).slice(0, 32);
+
+/** The preview as this page expects it: what the owner chose and what the page itself shows
+ * replace the server's words; only what the owner cannot know (the hosts admitted, the other
+ * items on the account, the chain rows a change appends) is taken from the server, checked
+ * against the page's view where it can be, and shown on the card. */
+export async function expectedPreview(ch: CFItemChange, p: CFItemPreview, item: CFItemView | undefined, ex: ItemExpect): Promise<CFItemPreview> {
+  const q: CFItemPreview = { ...p, action: ch.action };
+  const conf = ch.config ? normalConfig(ch.config) : null;
+  const known = (r: CFItemRef) => ex.items?.find((x) => x.set_id === r.set_id && x.path === r.path && x.chain_n === r.chain_n && x.chain_sha256 === r.chain_sha256);
+  switch (ch.action) {
+    case "setup": {
+      if (!ex.path || !conf || !ch.org_id || !ch.name || !ch.service || !ch.title) throw Error("The change is incomplete");
+      const [, svc, name] = ex.path.split("/");
+      if (svc !== ch.service || name !== ch.name) throw Error("The change does not match its path");
+      Object.assign(q, { set_id: ch.set_id, path: ex.path, org_id: ch.org_id, service_id: ch.service_title ? await newServiceId(ch.set_id) : (ex.serviceId ?? ""), new_service: !!ch.service_title, service_title: ch.service_title ?? "", title: ch.title, token_revision: 1, new: conf, config_sha256: await sha256hex(canonicalJSON(conf)), auto: [...(ch.auto ?? [])].sort() });
+      if (!q.service_id) throw Error("The service is unknown");
+      break;
+    }
+    case "confirm": {
+      const want = [...new Set([ch.set_id, ...(ch.set_ids ?? [])].filter(Boolean))].sort();
+      if (p.items.map((x) => x.set_id).sort().join() !== want.join()) throw Error("The server described other items than the ones you chose");
+      if (ex.items && !p.items.every(known)) throw Error("The server described an item other than the one shown here: reload");
+      break;
+    }
+    default: {
+      if (!item || ch.set_id !== item.set_id) throw Error("The change names no item");
+      Object.assign(q, { set_id: item.set_id, path: item.path, org_id: item.org_id, service_id: item.service_id });
+      if (ch.action === "configure" || ch.action === "remove") Object.assign(q, { chain_n: item.chain_n, chain_sha256: item.chain_sha256, old: item.config });
+      if (ch.action === "configure") {
+        if (!conf) throw Error("The change is incomplete");
+        Object.assign(q, { new: conf, config_sha256: await sha256hex(canonicalJSON(conf)) });
+        // The items whose rails change too: other items on this item's account, as shown here.
+        if (ex.items && !p.shared.every((r) => r.set_id !== item.set_id && known(r)?.account_id === item.account_id)) throw Error("The server listed an item that is not on this account: reload");
+      }
+      if (ch.action === "token-replace") q.token_revision = item.token_revision + 1;
+      if (ch.action === "lookup") q.token_revision = item.token_revision;
+    }
+  }
+  const ends = expectedItemEnds(ch, q);
+  if (ends !== undefined) q.ends = ends;
+  return q;
+}
+
+/** The fields of a preview the owner chose or the page shows; any difference is refused. */
+const CHOSEN: (keyof CFItemPreview)[] = ["set_id", "path", "org_id", "service_id", "new_service", "service_title", "title", "chain_n", "chain_sha256", "config_sha256", "token_revision", "old", "new", "auto", "ends"];
+
+/** One item change: preview (checked against what the owner chose and what the page shows),
+ * challenge (the text built from those, checked byte for byte before the tap), finish. */
+export async function itemChange(api: Api, v: SealView, item: CFItemView | undefined, ch: CFItemChange, pasted: ItemPasted | undefined, rp: string, ex: ItemExpect = {}) {
   if (!api.cloudflareItemsPost) throw Error("This page cannot change Cloudflare items");
   const p = await api.cloudflareItemsPost<CFItemPreview>("preview", ch);
   if (!p || p.action !== ch.action) throw Error("Invalid preview from the server");
   if (ch.config && !sameConfig(p.new ?? undefined, normalConfig(ch.config))) throw Error("The server described another configuration than the one you edited");
-  if (item && ch.action !== "confirm" && (p.set_id !== item.set_id || p.path !== item.path)) throw Error("The server described another item");
   if (item && (ch.action === "configure" || ch.action === "remove") && !sameConfig(p.old ?? undefined, item.config ?? undefined)) throw Error("The server described another current configuration: reload");
-  if (p.ends !== expectedItemEnds(ch, p) && ch.action !== "lookup") throw Error("The server described other consequences than this page expects");
-  const body: CFItemChange = { ...ch, config: (ch.action === "setup" || ch.action === "configure") && p.new ? p.new : undefined };
+  const q = await expectedPreview(ch, p, item, ex);
+  if (ch.action !== "lookup" && p.ends !== q.ends) throw Error("The server described other consequences than this page expects");
+  for (const k of CHOSEN) {
+    if (ch.action === "confirm" || (ch.action === "lookup" && k === "ends")) break;
+    if (canonicalJSON(p[k] ?? null) !== canonicalJSON(q[k] ?? null) && !(k === "old" || k === "new" ? sameConfig(p[k] ?? undefined, q[k] ?? undefined) : false)) throw Error(`The server described another ${String(k).replace(/_/g, " ")} than this page expects`);
+  }
+  const body: CFItemChange = { ...ch, config: (ch.action === "setup" || ch.action === "configure") && q.new ? q.new : undefined };
   const b = await api.cloudflareItemsPost<{ canonical: string; challenge_id: string; public_key: unknown; open?: { descriptor: string } }>("challenge", body);
   const old = { token_id: item?.token?.token_id ?? "", digest: item?.token?.digest ?? "" };
-  const tap = await checkTap(b, expectedItemText(v, ch, p, pasted, old), rp, { allowOpen: ch.action !== "token-replace" });
+  const tap = await checkTap(b, expectedItemText(v, ch, q, pasted, old), rp, { allowOpen: ch.action !== "token-replace" });
   let used = false;
   return {
-    preview: p,
+    preview: q,
     opens: tap.lines,
     async tap(auth: Authenticator): Promise<CFItemApplied> {
       if (used) throw Error("Ceremony already used");
@@ -204,4 +271,116 @@ export async function itemChange(api: Api, v: SealView, item: CFItemView | undef
       return out;
     },
   };
+}
+
+// ---- the page's helpers ----
+
+/** Seal the pasted token to a fresh broker key for the item (or the new item's ID) and ask
+ * Cloudflare about it through the broker, which also applies the one-account rule. The
+ * plaintext buffer is zeroed after sealing. */
+export async function cfItemCheck(api: Api, v: SealView, setId: string, token: string): Promise<ItemPasted> {
+  const t = token.trim();
+  if (!t) throw Error("Paste the token");
+  if (/\s/.test(t)) throw Error("A token is one word: no spaces or line breaks");
+  if (!/^[0-9a-f]{32}$/.test(setId)) throw Error("Invalid set ID");
+  if (!api.cloudflareItemsPost) throw Error("This page cannot check Cloudflare tokens");
+  const { sent, recipient } = await upload(api, v, "cf-proxy", setId, new TextEncoder().encode(JSON.stringify({ token: t })));
+  const c = await api.cloudflareItemsPost<CFTokenCheck>("token/check", { set_id: setId, ...sent });
+  if (!c || typeof c.digest !== "string" || !Array.isArray(c.accounts) || !Array.isArray(c.dangerous)) throw Error("Invalid answer from the server");
+  if (c.accounts.length !== 1) throw Error(`The token reaches ${c.accounts.length} Cloudflare accounts: an item is one account`);
+  return { attempt_id: sent.attempt_id, recipient, check: c };
+}
+
+/** Cloudflare's prefilled token form for an item. An account-owned token (recommended) is made
+ * under the account itself; a user token's link names the account instead of every account
+ * (`accountId=*`), and leaves the zones for the owner to limit to that account. */
+export function itemTokenURL(kind: "user" | "account", name: string, account = ""): string {
+  const keys = PERMISSIONS.filter((p) => p.key).map((p) => ({ key: p.key, type: p.type }));
+  const q = "permissionGroupKeys=" + encodeURIComponent(JSON.stringify(keys));
+  const n = "&name=" + encodeURIComponent(name);
+  const acct = /^[0-9a-f]{32}$/.test(account) ? account : "";
+  if (kind === "account") return `https://dash.cloudflare.com/?to=/${acct || ":account"}/api-tokens&${q}${n}`;
+  return `https://dash.cloudflare.com/profile/api-tokens?${q}&accountId=${acct || "*"}${acct ? "" : "&zoneId=all"}${n}`;
+}
+
+/** The guard rails: one setting of the account, shared by every item on it (design item 2). */
+export interface CFRails {
+  protected_access_hostnames: string[];
+  protected_dns_names: string[];
+  traefik_origin: string;
+  traefik_plain_origins: string[];
+  email_forward_allow: string[];
+}
+export const railsOf = (c: CFWebConfig): CFRails => ({ protected_access_hostnames: [...c.protected_access_hostnames], protected_dns_names: [...c.protected_dns_names], traefik_origin: c.traefik_origin, traefik_plain_origins: [...c.traefik_plain_origins], email_forward_allow: [...c.email_forward_allow] });
+export const sameRails = (a: CFWebConfig, b: CFWebConfig) => canonicalJSON(railsOf(normalConfig(a))) === canonicalJSON(railsOf(normalConfig(b)));
+export const withRails = (c: CFWebConfig, r: CFRails): CFWebConfig => normalConfig({ ...c, ...railsOf({ ...c, ...r }) });
+
+/** Where an account's guard rails come from: the personal item's configuration when it is on
+ * the account (read-only everywhere else), else the items already on it. null: a new account. */
+export function accountRails(view: CFItemsView, personal: CFWebView | null | undefined, account: string, except = ""): { rails: CFRails; from: string[]; personal: boolean } | null {
+  if (account && view.personal_account === account && personal?.config) return { rails: railsOf(personal.config), from: [view.personal_path], personal: true };
+  const on = view.items.filter((x) => x.account_id === account && x.set_id !== except && x.config);
+  return on.length ? { rails: railsOf(on[0]!.config!), from: on.map((x) => x.path), personal: false } : null;
+}
+
+/** The accounts aqmas already knows (to prefill Cloudflare's links), with the items on each. */
+export function knownAccounts(view: CFItemsView): { id: string; name: string; paths: string[] }[] {
+  const out = new Map<string, { id: string; name: string; paths: string[] }>();
+  if (view.personal_account) out.set(view.personal_account, { id: view.personal_account, name: "", paths: [view.personal_path] });
+  for (const x of view.items) {
+    const a = out.get(x.account_id) ?? { id: x.account_id, name: "", paths: [] };
+    a.name ||= x.account_name;
+    a.paths.push(x.path);
+    out.set(x.account_id, a);
+  }
+  return [...out.values()].sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+}
+
+/** The organisation a path is in, by title where the view knows it. */
+export function orgTitleOf(view: CFItemsView, path: string): string {
+  const slug = path.split("/")[0] ?? "";
+  return view.organisations.find((o) => o.slug === slug)?.title ?? slug;
+}
+
+/** What the Vault's search finds an item by besides its title and path: the account's name
+ * and ID, and the names of the zones, tunnels and D1 databases agents may name. */
+export function itemWords(account: string, accountName: string, c: CFWebConfig | null | undefined): string[] {
+  return [accountName, account, ...(c ? [...c.zones, ...c.tunnels, ...c.d1_databases].map((o) => o.name) : [])].filter(Boolean);
+}
+
+/** A held item that one tap can confirm (its anchor moves, or it takes the account's rails). */
+export const confirmable = (x: CFItemView) => x.held_kind === "anchor" || x.held_kind === "rails";
+
+/** One line per field that differs between two configurations, for the review card. */
+export function configChanges(old: CFWebConfig | null, next: CFWebConfig | null): { label: string; old: string; next: string }[] {
+  const names = (xs: CFNamed[]) => xs.map((o) => `${o.name} (${o.id})`).join(", ");
+  const list = (xs: string[]) => xs.join(", ");
+  const scopes = (c: CFWebConfig) => Object.entries(c.scopes).map(([n, o]) => `${n}: ${[o.disabled && "off", o.no_auto_approve && "no auto", o.no_standing && "no approve-similar", o.max_ttl_seconds && `≤ ${o.max_ttl_seconds / 60} min`, o.extra_deny.length && `deny ${o.extra_deny.join(" ")}`].filter(Boolean).join(", ")}`).join("; ");
+  const fields: [string, (c: CFWebConfig) => string][] = [
+    ["Account", (c) => c.account_id],
+    ["Zones", (c) => names(c.zones)],
+    ["Tunnels", (c) => names(c.tunnels)],
+    ["D1 databases", (c) => names(c.d1_databases)],
+    ["Worker and Pages bindings", (c) => c.worker_bindings.map((b) => `${b.script ? "worker " + b.script : "pages " + b.pages_project}: ${b.allow.join(" ")}`).join("; ")],
+    ["Protected Access hostnames", (c) => list(c.protected_access_hostnames)],
+    ["Protected DNS names", (c) => list(c.protected_dns_names)],
+    ["Reverse-proxy origin", (c) => c.traefik_origin],
+    ["Plain origins", (c) => list(c.traefik_plain_origins)],
+    ["Email forwarding allowed to", (c) => list(c.email_forward_allow)],
+    ["Scope limits", scopes],
+  ];
+  const out: { label: string; old: string; next: string }[] = [];
+  for (const [label, f] of fields) {
+    const a = old ? f(old) : "", b = next ? f(next) : "";
+    if (a !== b) out.push({ label, old: a, next: b });
+  }
+  return out;
+}
+
+/** What a change ends, in the words the card shows above the tap. */
+export function itemEndsWords(p: CFItemPreview): string {
+  const c = p.counts;
+  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
+  if (p.action === "setup" || p.action === "token-replace" || p.action === "lookup") return p.ends ? "Ends " + p.ends : "";
+  return `Ends ${p.ends}. Now: ${n(c.grants, "grant")}, ${n(c.standing, "rule")}, ${n(c.requests, "pending request")}, ${n(c.windows, "open window")}.`;
 }

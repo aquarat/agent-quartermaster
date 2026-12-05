@@ -77,6 +77,7 @@ import { githubCards } from './githubPage';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
 import type { VaultState } from './vault';
 import { VaultView, type VaultViewHost } from './vaultView';
+import type { VaultCF } from './vaultItems';
 import { buildItems } from './vaultItems';
 import { PAGES, navBar, pageTitle, parseRoute, updateNav, type PageId } from './nav';
 import { readiness, readinessHeadline, readinessPanel } from './readiness';
@@ -88,6 +89,22 @@ import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPa
 
 const route = () => parseRoute(location.hash);
 function nav(label:string,hash:string,title:string) { const a=h('a',{title,'aria-label':title},label); a.href=hash; return a; }
+/** A Cloudflare item on a card: the signed path (the slugs agents use; titles are not unique
+ * across organisations) and the signed account from the scope binding, then the account's name
+ * and the token's digest as context the broker adds, not signed. */
+function cfItemFacts(f: Record<string, string | number> | undefined, item: string | undefined, cf?: PendingCloudflare): Child[] {
+  const signedPath = f && f.org_slug !== undefined ? `${f.org_slug}/${f.service_slug}/${f.set_slug}` : "";
+  const path = signedPath || item || "";
+  const acct = f?.account_id !== undefined ? String(f.account_id) : (cf?.account_id ?? "");
+  const ctx = (label: string, v: string) => fact(label, h("span", { class: "mono" }, vt(v)), " ", h("span", { class: "muted ctx" }, "(context, not signed)"));
+  return [
+    path ? fact("Item", h("bdi", { class: "mono cf-path" }, vt(path)), signedPath ? null : h("span", { class: "muted ctx" }, " (not signed)")) : null,
+    signedPath && item && item !== signedPath ? h("p", { class: "warn" }, "The broker names another item (", h("bdi", { class: "mono" }, vt(item)), ") than the signed one.") : null,
+    acct ? fact("Account", h("span", { class: "mono" }, vt(acct)), f?.account_id !== undefined ? null : h("span", { class: "muted ctx" }, " (not signed)")) : null,
+    cf?.account_name ? fact("Account name", h("bdi", null, vt(cf.account_name)), " ", h("span", { class: "muted ctx" }, "(context, not signed)")) : null,
+    cf?.token_digest ? ctx("Token digest", cf.token_digest) : null,
+  ];
+}
 function scopeHeading(f?:Record<string,string|number>){return f?h('h3',null,...['org_title','service_title','set_title'].map((k,i)=>h('span',null,i?' › ':'',h('bdi',null,vt(String(f[k]??'?')))))):null;}
 import { browserAuthenticator, type Authenticator } from "./webauthn";
 
@@ -192,6 +209,8 @@ export class App {
   private envState?:EnvState;
   /** Credential sets (docs/API.md "Vault"): undefined when this server has none. */
   private vaultState?: VaultState;
+  /** Cloudflare items and the personal item, for the Vault's list and search (when there are any). */
+  private vaultCF: VaultCF = {};
   private vaultView?: VaultView;
   private vaultHost(): VaultViewHost {
     return {
@@ -205,7 +224,7 @@ export class App {
   }
   private tray?: Tray;
   private search = new SearchBox(() => ({
-    items: buildItems(this.vaultState, this.catalogue, this.seal),
+    items: buildItems(this.vaultState, this.catalogue, this.seal, this.vaultCF),
     hosts: this.hosts,
     passkeys: this.state?.passkeys ?? [],
     pending: this.state?.pending ?? [],
@@ -351,6 +370,7 @@ export class App {
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
+      if(requested==='vault') this.vaultCF=await this.loadVaultCF();
       if(requested==='hosts') this.hosts=await this.api.hosts();
       if(requested==='settings') this.configView=s.catalogue_enabled&&this.api.configReview?await this.api.configReview().catch(()=>null):null;
       if(requested==='settings') this.setupView=this.api.setupGet?await this.api.setupGet<SetupView>('').catch(()=>null):null;
@@ -378,6 +398,14 @@ export class App {
       // A page torn down mid-refresh (tests restore the globals) has no location left.
       if (typeof location !== "undefined" && requested !== route().page) void this.refresh();
     }
+  }
+
+  /** What the Vault shows of Cloudflare: the items' view while there are items, the personal
+   * item's while its bucket exists. Either is left out on an error (an older broker). */
+  private async loadVaultCF(): Promise<VaultCF> {
+    const items = this.vaultState?.sets.some((s) => s.kind === "cloudflare-proxy") && this.api.cloudflareItems ? await this.api.cloudflareItems().catch(() => undefined) : undefined;
+    const personal = this.seal?.buckets?.some((b) => b.kind === "cf-proxy") && this.api.cloudflare ? await this.api.cloudflare().catch(() => undefined) : undefined;
+    return { items, personal };
   }
 
   /** Whether this broker seals its store (organisations then have encryption keys). */
@@ -895,7 +923,7 @@ export class App {
       case "vault": {
         const v = this.vaultState;
         this.section('vault',!!v,()=>v?[(this.vaultView??=new VaultView(this.vaultHost())).el]:[h('p',{class:'empty'},seal?.mode==='migration-required'?'Available after the move to per-credential buckets (Settings → Setup).':'The vault opens once organisations are active and the store is sealed (Settings → Setup).')]);
-        if(v&&seal)this.vaultView!.update(v,seal,this.catalogue,route().item);
+        if(v&&seal)this.vaultView!.update(v,seal,this.catalogue,route().item,this.vaultCF);
         break;
       }
       case "hosts":
@@ -1461,6 +1489,7 @@ export class App {
         odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
       ],
       facts: [
+        cfItemFacts(p.scoped_facts, cf?.item, cf),
         fact("Scope", h("span", { class: "mono" }, vt(cf?.scope ?? "?"))),
         v.pairs.map(([label, val]) => fact(label, h("bdi", { class: "param" }, vt(val)))),
         fact("Mode", token ? ["Real API token, usable only from ", h("span", { class: "mono" }, vt(cf?.ip_condition || "?"))] : "Through the aqmas proxy (no secret leaves aqmas)"),
@@ -1523,6 +1552,7 @@ export class App {
         h(
           "dl",
           { class: "facts" },
+          cfItemFacts(a.scoped_facts, a.item),
           fact("Scope", h("span", { class: "mono" }, vt(a.scope ?? "?"))),
           v.pairs.map(([label, val]) => fact(label, h("bdi", { class: "param" }, vt(val)))),
           fact("Mode", vt(modeWords(a.mode))),
@@ -1565,6 +1595,7 @@ export class App {
           "dl",
           { class: "facts" },
           g.requesting_host ? fact("Held by", h("bdi", { class: "host-name" }, vt(g.requesting_host))) : null,
+          cfItemFacts(g.scoped_facts, g.item),
           fact("Kind", "Cloudflare ", h("span", { class: "mono" }, vt(g.scope ?? "?"))),
           v.pairs.map(([label, val]) => fact(label, h("bdi", { class: "param" }, vt(val)))),
           fact("Mode", vt(modeWords(g.mode))),

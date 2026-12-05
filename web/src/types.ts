@@ -44,6 +44,13 @@ export interface PendingCloudflare {
   standing_allowed: boolean;
   permissions?: string[]; // token mode: the child token's policy in plain words
   notes?: string[];
+  /** The Cloudflare item's path and account (decision 261205-093808-01; also in the signed
+   * scope binding, scoped_facts); the account's name and the token's digest are context, not
+   * signed. */
+  item?: string;
+  account_id?: string;
+  account_name?: string;
+  token_digest?: string;
 }
 
 /** Bastion detail for kind "bastion" (api.PendingBastion, docs/BASTION-ACCESS.md). */
@@ -226,6 +233,8 @@ export interface StandingApproval {
   scope?: string;
   scope_params?: string;
   mode?: string;
+  /** kind "cloudflare": the item's path. */
+  item?: string;
 }
 
 export interface GrantSummary {
@@ -243,6 +252,8 @@ export interface GrantSummary {
   scope?: string;
   scope_params?: string;
   mode?: string;
+  /** kind "cloudflare": the item's path. */
+  item?: string;
   /** kind "ssh": the certificate carries no source-address (source_address = false). */
   not_address_bound?: boolean;
 }

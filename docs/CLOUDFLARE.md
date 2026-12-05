@@ -666,8 +666,9 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
 
 ### 8.1 From the approval page (sealed brokers)
 
-Decision `261203-141315-01`; wire contract: API.md §5.8. **Vault → Add item → Cloudflare**
-(also `#/vault/new-cloudflare`, search "Set up Cloudflare", Help). This section is about the
+Decision `261203-141315-01`; wire contract: API.md §5.8. Its guided setup is
+`#/vault/new-cloudflare-personal` (Vault → Add item points to it while the personal item is not
+set up). This section is about the
 **personal item** `personal/dns-cdn/proxy` (its token the record of that set's `cf-proxy`
 bucket): hosts admitted to the personal organisation may use it. Items in other organisations
 (or other services of the personal one) are §8.2. Only a sealed broker offers it: the token is kept in a sealed bucket, and an unsealed
@@ -757,8 +758,11 @@ When Cloudflare reports an expiry for the token, the broker reminds from ten day
 
 Decision `261205-093808-01`; wire contract: API.md §5.9. Any organisation may hold any number
 of Cloudflare items, in any application service (not `personal/dns-cdn`, which is the personal
-item's): **Vault → Add item → Cloudflare** asks for the organisation, the service (a new one on
-the way) and a name, then the steps of §8.1. Each item is one token and one Cloudflare account.
+item's): **Vault → Add item → Cloudflare API token** (`#/vault/new-cloudflare`) asks for the
+organisation, the service (a new one is made by the item's own tap) and a name, then the steps of
+§8.1, the scopes approved without a tap, and one tap. Each item is one token and one Cloudflare
+account, and has its own page in the Vault: its token, holds (Confirm, Confirm all), Look up,
+Configure, Replace, Remove, and the account's other items and shared guard rails.
 
 - **The token.** An account-owned token is recommended (Cloudflare binds it to one account). A
   user token is accepted only when Cloudflare shows it reaching one account: `GET /accounts`

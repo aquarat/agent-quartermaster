@@ -333,10 +333,10 @@ export function helpPage(c: HelpConfig) {
         return h("p", null, a);
       })(),
       h("h3", null, "Cloudflare"),
-      command('aqmas cf env --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy'),
-      p("Calls go through aqmas's Cloudflare proxy under a scope you approve; the API token stays in aqmas. On a sealed broker you set it up on this page (it belongs to the personal organisation): Vault → Add item → Cloudflare shows the permissions the token needs, checks it with Cloudflare, lists your zones, tunnels and D1 databases to pick from, and takes one tap."),
+      command('aqmas cf env acme/cloudflare/main --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy'),
+      p("Calls go through aqmas's Cloudflare proxy under a scope you approve; the API token stays in aqmas. Any organisation may hold Cloudflare API tokens, each one token and one account, named by its path in every request. On a sealed broker you add them on this page: Vault → Add item → Cloudflare API token shows the permissions the token needs, checks it with Cloudflare, lists the account's zones, tunnels and D1 databases to pick from, and takes one tap. Items on the same account share its guard rails."),
       (() => {
-        const a = h("a", { class: "btn small" }, "Set up Cloudflare…");
+        const a = h("a", { class: "btn small" }, "Add a Cloudflare API token…");
         a.href = "#/vault/new-cloudflare";
         return h("p", null, a);
       })(),
