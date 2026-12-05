@@ -149,6 +149,21 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 	if err != nil {
 		return nil, err
 	}
+	// Cloudflare items are application sets: a window covers them by their own set, as the
+	// personal item (decision 261205-093808-01 item 7).
+	items, err := q.CFItemSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cat.Orgs {
+		for j := range cat.Orgs[i].Services {
+			for k := range cat.Orgs[i].Services[j].Sets {
+				if set := &cat.Orgs[i].Services[j].Sets[k]; items[set.ID] {
+					set.Kind = store.KindCFItem
+				}
+			}
+		}
+	}
 	epoch, err := q.WindowEpoch(ctx)
 	if err != nil {
 		return nil, err
