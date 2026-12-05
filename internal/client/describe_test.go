@@ -60,14 +60,10 @@ func (f *fakeServer) setupDescribe(mux *http.ServeMux) {
 			apiErr(w, 404, api.ErrNotFound, "not found")
 			return
 		}
-		var cur describe.Description
-		if f.desc.current != nil {
-			cur = f.desc.current.Description
-		}
 		id := fmt.Sprintf("DESC%04dabcdef", len(f.desc.proposals)+1)
 		now := time.Now()
 		p := &describe.Proposal{ID: id, Ref: RefCode(id), Path: in.Path, Title: "Main token", Kind: "cloudflare-proxy", Host: host, Address: "127.0.0.1", Reason: in.Reason,
-			Proposed: describe.Merge(cur, in.Text, in.URL, in.Facts), Status: "pending", Created: now.UnixMilli(), Expires: now.Add(10 * time.Minute).UnixMilli()}
+			Sent: in.Parts(), Status: "pending", Created: now.UnixMilli(), Expires: now.Add(10 * time.Minute).UnixMilli()}
 		f.desc.proposals[id] = p
 		writeJSON(w, 200, p)
 	})

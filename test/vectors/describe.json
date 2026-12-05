@@ -123,6 +123,56 @@
       "text": "tab-free text with a   narrow space and é accents and an emoji 🐙",
       "url": "",
       "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com:65535/",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com:1",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com:080/x",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com/%41%2a%Fa",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://[2001:db8::1]:8443/x?y=1#z",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://a-b.example.com/a?b=c\u0026d=e;f#g/h?i",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "http://192.0.2.10/~user/(x)!$'*+,;=:@",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://EXAMPLE.com/Path_With-Dots.ext",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com?q",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com#f",
+      "facts": []
     }
   ],
   "invalid": [
@@ -266,6 +316,230 @@
       "description": {
         "text": "",
         "url": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com:99999/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com:0/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com:123456/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com:/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/%zz",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/%4",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://ex%41mple.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/#%",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/?%g0",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "HTTPS://example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/café",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://exämple.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com./",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://-a.example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://a-.example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/{x}",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/a|b",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/a^b",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/a[b]",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/a#b#c",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://@example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://user@example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "http:///x",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https:example.com",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://[fe80::1%25eth0]/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://exa_mple.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com\\x",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/\nx",
         "facts": []
       },
       "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"

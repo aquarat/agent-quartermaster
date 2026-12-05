@@ -18,7 +18,7 @@ import (
 // written_by is a JSON object: {} for the owner, {"host","enrollment","proposal","edited"}
 // for an accepted proposal.
 const describeDDL = `CREATE TABLE IF NOT EXISTS item_descriptions(set_id TEXT NOT NULL REFERENCES credential_sets(id),revision INTEGER NOT NULL CHECK(revision>0),text TEXT NOT NULL,url TEXT NOT NULL,facts TEXT NOT NULL,written_by TEXT NOT NULL,accepted_at INTEGER NOT NULL,PRIMARY KEY(set_id,revision)) STRICT;
-CREATE TABLE IF NOT EXISTS describe_proposals(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,set_id TEXT NOT NULL REFERENCES credential_sets(id),org_id TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL,peer TEXT NOT NULL,reason TEXT NOT NULL,proposed TEXT NOT NULL,base_revision INTEGER NOT NULL CHECK(base_revision>=0),status TEXT NOT NULL CHECK(status IN ('pending','accepted','discarded','cancelled','expired')),end_note TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,expires INTEGER NOT NULL,result_revision INTEGER NOT NULL DEFAULT 0,edited INTEGER NOT NULL DEFAULT 0 CHECK(edited IN (0,1))) STRICT;
+CREATE TABLE IF NOT EXISTS describe_proposals(id TEXT PRIMARY KEY,host INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,set_id TEXT NOT NULL REFERENCES credential_sets(id),org_id TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL,peer TEXT NOT NULL,reason TEXT NOT NULL,sent TEXT NOT NULL,base_revision INTEGER NOT NULL CHECK(base_revision>=0),status TEXT NOT NULL CHECK(status IN ('pending','accepted','discarded','cancelled','expired')),end_note TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,expires INTEGER NOT NULL,result_revision INTEGER NOT NULL DEFAULT 0,edited INTEGER NOT NULL DEFAULT 0 CHECK(edited IN (0,1))) STRICT;
 CREATE INDEX IF NOT EXISTS describe_proposals_by_set ON describe_proposals(set_id,status);
 CREATE INDEX IF NOT EXISTS describe_proposals_by_host ON describe_proposals(host,created);
 INSERT INTO item_descriptions(set_id,revision,text,url,facts,written_by,accepted_at) SELECT z.set_id,1,z.note,z.url,'[]','{}',z.created FROM secret_sets z WHERE (z.note!='' OR z.url!='') AND NOT EXISTS(SELECT 1 FROM item_descriptions d WHERE d.set_id=z.set_id);`
@@ -26,8 +26,55 @@ INSERT INTO item_descriptions(set_id,revision,text,url,facts,written_by,accepted
 // InitDescriptions creates the tables and gives every secret with a note or a link that
 // has no description yet its revision 1 (a secret's note and link are its description).
 func (s *Store) InitDescriptions(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, describeDDL)
-	return err
+	if _, err := s.db.ExecContext(ctx, describeDDL); err != nil {
+		return err
+	}
+	return s.Tx(ctx, func(q *Q) error { return q.reconcileSecretNotes(ctx) })
+}
+
+// reconcileSecretNotes takes, after a downgrade and upgrade, a secret's note and link that an
+// earlier binary wrote (it converted an env set that already had a description, so its
+// columns are newer than the description and say something else) as the description's next
+// revision, written by the owner at the time of that conversion; the facts are kept, and the
+// text too when its first line is the note.
+func (q *Q) reconcileSecretNotes(ctx context.Context) error {
+	type row struct {
+		set, note, link string
+		created         int64
+		cur             describe.Item
+	}
+	var rows []row
+	if err := q.rows(ctx, `SELECT z.set_id,z.note,z.url,z.created,d.set_id,d.revision,d.text,d.url,d.facts,d.written_by,d.accepted_at FROM secret_sets z JOIN item_descriptions d ON d.set_id=z.set_id WHERE d.revision=(SELECT max(revision) FROM item_descriptions x WHERE x.set_id=d.set_id)`, func(rs *sql.Rows) error {
+		var r row
+		var set, facts, by string
+		if err := rs.Scan(&r.set, &r.note, &r.link, &r.created, &set, &r.cur.Revision, &r.cur.Text, &r.cur.URL, &facts, &by, &r.cur.AcceptedAt); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(facts), &r.cur.Facts); err != nil {
+			return err
+		}
+		rows = append(rows, r)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.created <= r.cur.AcceptedAt || (r.note == "" && r.link == "") || (describe.Note(r.cur.Text) == r.note && r.cur.URL == r.link) {
+			continue
+		}
+		d := describe.Description{Text: r.note, URL: r.link, Facts: r.cur.Facts}
+		if describe.Note(r.cur.Text) == r.note {
+			d.Text = r.cur.Text
+		}
+		facts, err := json.Marshal(d.Normal().Facts)
+		if err != nil {
+			return err
+		}
+		if _, err = q.q.ExecContext(ctx, `INSERT INTO item_descriptions(set_id,revision,text,url,facts,written_by,accepted_at) VALUES(?,?,?,?,?,'{}',?)`, r.set, r.cur.Revision+1, d.Text, d.URL, string(facts), r.created); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // describeKind names an item's kind as descriptions do.
@@ -118,7 +165,7 @@ type writtenBy struct {
 	Edited     bool   `json:"edited,omitempty"`
 }
 
-const descriptionCols = `set_id,revision,text,url,facts,written_by,accepted_at FROM item_descriptions`
+const descriptionCols = `d.set_id,d.revision,d.text,d.url,d.facts,d.written_by,d.accepted_at FROM item_descriptions`
 
 func scanDescription(row interface{ Scan(...any) error }) (string, describe.Item, error) {
 	var set, facts, by string
@@ -141,7 +188,7 @@ func scanDescription(row interface{ Scan(...any) error }) (string, describe.Item
 // CurrentDescription is an item's newest description; Revision 0 (and empty) when it has
 // none.
 func (q *Q) CurrentDescription(ctx context.Context, set string) (describe.Item, error) {
-	_, d, err := scanDescription(q.q.QueryRowContext(ctx, `SELECT `+descriptionCols+` WHERE set_id=? ORDER BY revision DESC LIMIT 1`, set))
+	_, d, err := scanDescription(q.q.QueryRowContext(ctx, `SELECT `+descriptionCols+` d WHERE d.set_id=? ORDER BY d.revision DESC LIMIT 1`, set))
 	if errors.Is(err, sql.ErrNoRows) {
 		return describe.Item{Description: describe.Description{}.Normal()}, nil
 	}
@@ -213,26 +260,25 @@ type StagedDescribe struct {
 }
 
 func (q *Q) NewDescribeProposal(ctx context.Context, x StagedDescribe) error {
-	raw, err := json.Marshal(x.P.Proposed.Normal())
+	raw, err := json.Marshal(x.P.Sent)
 	if err != nil {
 		return err
 	}
-	return one(q.q.ExecContext(ctx, `INSERT INTO describe_proposals(id,host,host_name,set_id,org_id,path,title,kind,peer,reason,proposed,base_revision,status,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`, x.P.ID, x.HostID, x.P.Host, x.SetID, x.OrgID, x.P.Path, x.P.Title, x.P.Kind, x.P.Address, x.P.Reason, string(raw), x.P.BaseRevision, x.P.Created, x.P.Expires))
+	return one(q.q.ExecContext(ctx, `INSERT INTO describe_proposals(id,host,host_name,set_id,org_id,path,title,kind,peer,reason,sent,base_revision,status,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`, x.P.ID, x.HostID, x.P.Host, x.SetID, x.OrgID, x.P.Path, x.P.Title, x.P.Kind, x.P.Address, x.P.Reason, string(raw), x.P.BaseRevision, x.P.Created, x.P.Expires))
 }
 
-const describeProposalCols = `p.id,p.host,p.host_name,p.set_id,p.org_id,p.path,p.title,p.kind,p.peer,p.reason,p.proposed,p.base_revision,p.status,p.end_note,p.created,p.expires,p.result_revision,p.edited,coalesce(h.enrollment_id,'') FROM describe_proposals p LEFT JOIN hosts h ON h.id=p.host`
+const describeProposalCols = `p.id,p.host,p.host_name,p.set_id,p.org_id,p.path,p.title,p.kind,p.peer,p.reason,p.sent,p.base_revision,p.status,p.end_note,p.created,p.expires,p.result_revision,p.edited,coalesce(h.enrollment_id,'') FROM describe_proposals p LEFT JOIN hosts h ON h.id=p.host`
 
 func scanDescribeProposal(row interface{ Scan(...any) error }) (StagedDescribe, error) {
 	var x StagedDescribe
-	var proposed string
-	err := row.Scan(&x.P.ID, &x.HostID, &x.P.Host, &x.SetID, &x.OrgID, &x.P.Path, &x.P.Title, &x.P.Kind, &x.P.Address, &x.P.Reason, &proposed, &x.P.BaseRevision, &x.P.Status, &x.P.EndNote, &x.P.Created, &x.P.Expires, &x.P.Result, &x.P.Edited, &x.Enrollment)
+	var sent string
+	err := row.Scan(&x.P.ID, &x.HostID, &x.P.Host, &x.SetID, &x.OrgID, &x.P.Path, &x.P.Title, &x.P.Kind, &x.P.Address, &x.P.Reason, &sent, &x.P.BaseRevision, &x.P.Status, &x.P.EndNote, &x.P.Created, &x.P.Expires, &x.P.Result, &x.P.Edited, &x.Enrollment)
 	if err != nil {
 		return x, err
 	}
-	if err = json.Unmarshal([]byte(proposed), &x.P.Proposed); err != nil {
+	if err = json.Unmarshal([]byte(sent), &x.P.Sent); err != nil {
 		return x, err
 	}
-	x.P.Proposed = x.P.Proposed.Normal()
 	x.P.Ref = refOf(x.P.ID)
 	return x, nil
 }

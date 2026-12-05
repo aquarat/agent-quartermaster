@@ -1,3 +1,5 @@
+Partly superseded by 261205-110102-01-descriptions-review-fixes.md (items 2, 3 and 5).
+
 # Descriptions on Vault items: choices made while building them
 
 - Date: 2026-12-05

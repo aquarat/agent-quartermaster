@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/describe"
@@ -220,6 +221,8 @@ func TestDescribeSecretMigration(t *testing.T) {
 // uniform not_found (not_admitted for a host admitted nowhere).
 func TestDescribeHostShow(t *testing.T) {
 	v := newVault(t)
+	// The catalogue lists only a set with something stored; --show follows it.
+	v.commit(envset.Edit{Op: "merge", Entries: []envset.Entry{{Name: "APP_TOKEN", Value: "v"}}}, nil)
 	if st, fin := v.describeOwner(vSet, describe.Description{Text: "Staging values."}); st != 200 || fin != 200 {
 		t.Fatal("describe")
 	}
@@ -259,7 +262,7 @@ func TestDescribeProposals(t *testing.T) {
 	// Listing is off: a host admitted to the organisation may still propose.
 	p1, st, body := v.proposeDescription(v.agent, describe.ProposalRequest{Path: path, Text: str("First try.")})
 	mustStatus(t, "propose: "+body, st, 200)
-	if p1.Status != "pending" || p1.Host != "workload" || p1.Ref != ref(p1.ID) || p1.Kind != "env-set" || p1.BaseRevision != 0 || p1.Proposed.Text != "First try." || p1.Expires-p1.Created != describeTTL.Milliseconds() {
+	if p1.Status != "pending" || p1.Host != "workload" || p1.Ref != ref(p1.ID) || p1.Kind != "env-set" || p1.BaseRevision != 0 || p1.Sent.Text == nil || *p1.Sent.Text != "First try." || p1.Sent.URL != nil || p1.Sent.Facts != nil || p1.Expires-p1.Created != describeTTL.Milliseconds() {
 		t.Fatalf("proposal: %+v", p1)
 	}
 	if strings.Contains(body, `"old"`) {
@@ -295,8 +298,12 @@ func TestDescribeProposals(t *testing.T) {
 		t.Fatalf("signed: %s", c.Metadata)
 	}
 	got := v.describeProposal(v.agent, p2.ID)
-	if got.Status != "accepted" || !got.Edited || got.Result != 1 || got.Proposed.Text != "Second try." {
+	if got.Status != "accepted" || !got.Edited || got.Result != 1 || got.Sent.Text == nil || *got.Sent.Text != "Second try." {
 		t.Fatalf("accepted: %+v", got)
+	}
+	// What the owner accepted instead is not in the host's answer (listing is off).
+	if st, body := v.rawGet(v.agent, "/v2/describe/proposals/"+p2.ID); st != 200 || strings.Contains(body, "edited.") {
+		t.Fatalf("the host reads the owner's edit: %s", body)
 	}
 	if _, d := v.itemDescription(vSet); d == nil || d.Host != "workload" || !d.Edited || d.Text != accepted.Text {
 		t.Fatalf("written: %+v", d)
@@ -313,10 +320,18 @@ func TestDescribeProposals(t *testing.T) {
 	}
 
 	// Discard.
-	p4, st, _ := v.proposeDescription(v.other, describe.ProposalRequest{Path: path, URL: str("https://wiki.example.com/staging")})
+	p4, st, body4 := v.proposeDescription(v.other, describe.ProposalRequest{Path: path, URL: str("https://wiki.example.com/staging")})
 	mustStatus(t, "p4", st, 200)
-	if p4.BaseRevision != 1 || p4.Proposed.Text != accepted.Text || p4.Proposed.URL == "" {
-		t.Fatalf("merged proposal: %+v", p4)
+	// The host's answer holds only what it sent, never the current text (listing is off).
+	if p4.BaseRevision != 1 || p4.Sent.URL == nil || p4.Sent.Text != nil || strings.Contains(body4, "Second try") {
+		t.Fatalf("the host's view of its proposal: %s", body4)
+	}
+	if st, body := v.rawGet(v.other, "/v2/describe/proposals/"+p4.ID+"?wait=0"); st != 200 || strings.Contains(body, "Second try") {
+		t.Fatalf("the poll reads the current description: %s", body)
+	}
+	// The owner's view has the complete description it asks for.
+	if s := v.describeState(); len(s.Proposals) != 1 || s.Proposals[0].Proposed.Text != accepted.Text || s.Proposals[0].Proposed.URL != "https://wiki.example.com/staging" || s.Proposals[0].Problem != "" {
+		t.Fatalf("owner's view: %+v", s.Proposals)
 	}
 	if _, st, fin := v.decideDescribe(p4.ID, "describe-discard", nil); st != 200 || fin != 200 {
 		t.Fatalf("discard: %d %d", st, fin)
@@ -377,7 +392,6 @@ func TestDescribeProposalLimits(t *testing.T) {
 		"long":          {Path: path, Text: str(strings.Repeat("a", 1001))},
 		"link":          {Path: path, URL: str("javascript:alert(1)")},
 		"label":         {Path: path, Facts: &[]describe.Fact{{Label: "a=b", Value: "c"}}},
-		"changes none":  {Path: path, Text: str("")},
 		"too many":      {Path: path, Facts: &[]describe.Fact{fact("1", "a"), fact("2", "a"), fact("3", "a"), fact("4", "a"), fact("5", "a"), fact("6", "a"), fact("7", "a"), fact("8", "a"), fact("9", "a"), fact("10", "a"), fact("11", "a"), fact("12", "a"), fact("13", "a")}},
 		"newline label": {Path: path, Facts: &[]describe.Fact{{Label: "a\nb", Value: "c"}}},
 	} {
@@ -425,6 +439,12 @@ func TestDescribeBatch(t *testing.T) {
 	// Only accept, and only as proposed.
 	if _, st, _ := v.batch(map[string]any{"describe": []ordinaryChoice{{p.ID, "describe-discard", 0}}}); st != 400 {
 		t.Fatalf("discard in a batch: %d", st)
+	}
+	// Two proposals for one item: refused up front (accepting one ends the other).
+	twin, st, _ := v.proposeDescription(v.agent, describe.ProposalRequest{Path: "client-a/paas/staging", Text: str("Twin.")})
+	mustStatus(t, "twin", st, 200)
+	if _, st, _ := v.batch(map[string]any{"describe": []ordinaryChoice{{p.ID, "describe-accept", 0}, {twin.ID, "describe-accept", 0}}}); st != 400 {
+		t.Fatalf("two proposals for one item: %d", st)
 	}
 	canonical, cst, fst := v.batch(map[string]any{"env": []ordinaryChoice{{rel.ID, "approve", 600}}, "describe": []ordinaryChoice{{p.ID, "describe-accept", 0}}})
 	if cst != 200 || fst != 200 {
@@ -478,5 +498,75 @@ func TestDescribeNotVetted(t *testing.T) {
 		if strings.Contains(string(all), leak) {
 			t.Fatalf("%q reached a vetting input", leak)
 		}
+	}
+}
+
+// With listing off no answer depends on the current description: a proposal that changes
+// nothing waits like any other (and counts), and a stored part that fails today's rules does
+// not make a proposal fail; with listing on, a no-op is refused (the host can read it anyway).
+func TestDescribeNoOracle(t *testing.T) {
+	v := newVault(t)
+	path := "client-a/paas/staging"
+	// A legacy stored link (written before today's rules).
+	_, err := v.s.store.DB().Exec(`INSERT INTO item_descriptions(set_id,revision,text,url,facts,written_by,accepted_at) VALUES(?,1,'Old text.','https://example.com/café','[]','{}',1)`, vSet)
+	requireNoError(t, err)
+	p, st, body := v.proposeDescription(v.agent, describe.ProposalRequest{Path: path, Text: str("Old text.")})
+	if st != 200 || p.Status != "pending" {
+		t.Fatalf("no-op with listing off: %d %s", st, body)
+	}
+	p2, st, body := v.proposeDescription(v.agent, describe.ProposalRequest{Path: path, Facts: &[]describe.Fact{fact("Owner", "ops")}})
+	if st != 200 || p2.Status != "pending" {
+		t.Fatalf("a proposal over a legacy part: %d %s", st, body)
+	}
+	s := v.describeState()
+	if len(s.Proposals) != 1 || s.Proposals[0].Problem == "" || s.Proposals[0].Proposed.URL != "https://example.com/café" {
+		t.Fatalf("owner's view of a legacy part: %+v", s.Proposals)
+	}
+	// Accepting it as proposed is refused until the owner fixes the stored part.
+	if _, st, _ := v.decideDescribe(p2.ID, "describe-accept", &s.Proposals[0].Proposed); st != 400 {
+		t.Fatalf("accept with a legacy part: %d", st)
+	}
+	fixed := describe.Description{Text: "Old text.", URL: "https://example.com/caf%C3%A9", Facts: []describe.Fact{fact("Owner", "ops")}}
+	if _, st, fin := v.decideDescribe(p2.ID, "describe-accept", &fixed); st != 200 || fin != 200 {
+		t.Fatalf("accept fixed: %d %d", st, fin)
+	}
+	// No-ops count towards the hourly limit (two made above).
+	for i := range describePerHour - 2 {
+		_, st, body := v.proposeDescription(v.agent, describe.ProposalRequest{Path: path, URL: str(fixed.URL)})
+		mustStatus(t, fmt.Sprintf("no-op %d: %s", i, body), st, 200)
+	}
+	if _, st, _ := v.proposeDescription(v.agent, describe.ProposalRequest{Path: path, URL: str(fixed.URL)}); st != 429 {
+		t.Fatalf("eleventh no-op: %d", st)
+	}
+	// Listing on: a no-op is refused.
+	mustStatus(t, "listing on", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.Discovery = true }), 200)
+	if _, st, body := v.proposeDescription(v.other, describe.ProposalRequest{Path: path, Text: str("Old text.")}); st != 400 || !strings.Contains(body, "changes nothing") {
+		t.Fatalf("no-op with listing on: %d %s", st, body)
+	}
+	// --show answers only for what the catalogue lists: the set has nothing stored yet.
+	if st, _ := v.rawGet(v.other, "/v2/describe?path="+path); st != 404 {
+		t.Fatalf("show for an item the catalogue hides: %d", st)
+	}
+	v.commit(envset.Edit{Op: "merge", Entries: []envset.Entry{{Name: "APP_TOKEN", Value: "v"}}}, nil)
+	if st, _ := v.rawGet(v.other, "/v2/describe?path="+path); st != 200 {
+		t.Fatalf("show once listed: %d", st)
+	}
+}
+
+// A downgraded broker converted an env set with a description into a secret: at the next
+// start its newer note becomes the description's next revision.
+func TestDescribeReconcileConvert(t *testing.T) {
+	v := newVault(t)
+	if st, fin := v.describeOwner(vSet, describe.Description{Text: "Env text.\nMore.", Facts: []describe.Fact{fact("Owner", "ops")}}); st != 200 || fin != 200 {
+		t.Fatal("describe")
+	}
+	_, err := v.s.store.DB().Exec(`INSERT INTO secret_sets(set_id,note,url,created) VALUES(?,'Converted note','https://example.com/x',?)`, vSet, v.s.now().Add(time.Hour).UnixMilli())
+	requireNoError(t, err)
+	requireNoError(t, v.s.store.InitDescriptions(t.Context()))
+	requireNoError(t, v.s.store.InitDescriptions(t.Context()))
+	cur, err := v.s.store.Q().CurrentDescription(t.Context(), vSet)
+	requireNoError(t, err)
+	if cur.Revision != 2 || cur.Text != "Converted note" || cur.URL != "https://example.com/x" || len(cur.Facts) != 1 {
+		t.Fatalf("reconciled: %+v", cur)
 	}
 }

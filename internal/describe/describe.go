@@ -10,7 +10,8 @@
 package describe
 
 import (
-	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -89,15 +90,29 @@ func padded(s string) bool {
 	return s != "" && (strings.ContainsRune(" \n", rune(s[0])) || strings.ContainsRune(" \n", rune(s[len(s)-1])))
 }
 
-// LinkProblem is why a link is refused ("" = fine): empty, or an http(s) address of at most
-// 300 bytes with a host, no user or password, and nothing a page would reinterpret.
+// LinkRE is the one rule for a link, run before anything parses it (the page runs the same
+// expression, web/src/describe.ts): lower-case http or https; a host that is a DNS name of
+// letters, digits and inner hyphens, a dotted IPv4 address or a bracketed IPv6 literal (no
+// "%", no user or password); an optional port; then path, query and fragment of ASCII URI
+// characters, with every "%" starting a two-digit hex escape. Non-ASCII must be escaped.
+const LinkRE = `^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:/(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*)*(?:\?(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$`
+
+var linkRE = regexp.MustCompile(LinkRE)
+
+// LinkProblem is why a link is refused ("" = fine): empty, or at most 300 characters that
+// match LinkRE with a port, when given, of 1 to 65535.
 func LinkProblem(link string) string {
 	if link == "" {
 		return ""
 	}
-	u, err := url.Parse(link)
-	if err != nil || len(link) > MaxURL || !clean(link, false) || strings.ContainsAny(link, " \\\"<>`") || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+	m := linkRE.FindStringSubmatch(link)
+	if len(link) > MaxURL || m == nil {
 		return "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+	}
+	if m[1] != "" {
+		if port, err := strconv.Atoi(m[1]); err != nil || port < 1 || port > 65535 {
+			return "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+		}
 	}
 	return ""
 }
@@ -190,6 +205,28 @@ type Show struct {
 	Description *ForHost `json:"description"`
 }
 
+// Parts are the parts of a description a host sends: a part left out (nil) keeps the
+// current one; an empty string or list clears it.
+type Parts struct {
+	Text  *string `json:"text,omitempty"`
+	URL   *string `json:"url,omitempty"`
+	Facts *[]Fact `json:"facts,omitempty"`
+}
+
+// None reports whether no part was sent.
+func (p Parts) None() bool { return p.Text == nil && p.URL == nil && p.Facts == nil }
+
+// Problem checks only what was sent, never the parts kept: a stored part that fails today's
+// rules does not make a host's proposal fail (the owner fixes it on the card).
+func (p Parts) Problem() string {
+	return Merge(Description{}, p.Text, p.URL, p.Facts).Problem()
+}
+
+// Apply is the complete description the parts ask for over current.
+func (p Parts) Apply(current Description) Description {
+	return Merge(current, p.Text, p.URL, p.Facts)
+}
+
 // ProposalRequest is POST /v2/describe/proposals. A part left out (null) keeps the current
 // one; an empty string or list clears it.
 type ProposalRequest struct {
@@ -200,19 +237,23 @@ type ProposalRequest struct {
 	Facts  *[]Fact `json:"facts,omitempty"`
 }
 
-// Proposal is a description proposal as its host sees it. It never carries the item's
-// current description (the host may not be allowed to list it) nor what the owner accepted
-// when that differs from Proposed (Edited says so).
+// Parts is what the request sends.
+func (r ProposalRequest) Parts() Parts { return Parts{Text: r.Text, URL: r.URL, Facts: r.Facts} }
+
+// Proposal is a description proposal as its host sees it: only the parts it sent. It never
+// carries anything of the item's current description (the host may not be allowed to list
+// it), nor what the owner accepted when that differs (Edited says so). The owner's view adds
+// the complete description proposed.
 type Proposal struct {
-	ID       string      `json:"id"`
-	Ref      string      `json:"ref"`
-	Path     string      `json:"path"`
-	Title    string      `json:"title"`
-	Kind     string      `json:"kind"`
-	Host     string      `json:"host"`
-	Address  string      `json:"address"`
-	Reason   string      `json:"reason"`
-	Proposed Description `json:"proposed"`
+	ID      string `json:"id"`
+	Ref     string `json:"ref"`
+	Path    string `json:"path"`
+	Title   string `json:"title"`
+	Kind    string `json:"kind"`
+	Host    string `json:"host"`
+	Address string `json:"address"`
+	Reason  string `json:"reason"`
+	Sent    Parts  `json:"sent"`
 	// BaseRevision is the description revision the proposal was made against.
 	BaseRevision int `json:"base_revision"`
 	// Status: pending, accepted, discarded, cancelled, expired. EndNote says why an expired

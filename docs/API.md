@@ -1321,7 +1321,8 @@ env releases in a Batch only from 0.15.0.
 
 **Description proposals in a Batch (0.18.0).** The challenge also takes `describe: [{id,
 action: "describe-accept", ttl_seconds: 0}]`: pending description proposals of the batch's
-organisation (any host), accepted as proposed. Each such item in `items` is the complete v3
+organisation (any host), accepted as proposed; at most one per item (accepting one ends the
+item's others, so two are refused up front with 400). Each such item in `items` is the complete v3
 `vault` `describe-accept` text its own card would sign with `new` equal to `proposed` and
 `edited` false ("Descriptions"); it is sorted with the others by ID and re-derived at finish
 like an env item. Editing a proposal before accepting it, and discarding one, are individual
@@ -1803,8 +1804,13 @@ organisation-scoped brokers only (the Vault's own condition).
 * `text`: at most 1000 characters (Unicode code points), plain text; line breaks (LF) are
   kept; no other control character, no U+2028/U+2029, no bidirectional embedding, override or
   isolate control; no space or line break at either end. `""` = none.
-* `url`: `""` or one `http`/`https` address of at most 300 characters with a host, no user or
-  password, and none of `` \"<>` `` or space.
+* `url`: `""` or one link of at most 300 characters matching `describe.LinkRE` (the page runs
+  the same expression): lower-case `http://` or `https://`; a host that is a DNS name of
+  letters, digits and inner hyphens, a dotted IPv4 address or a bracketed IPv6 literal (no
+  `%`, no user or password); an optional port 1 to 65535; then path, query and fragment of
+  ASCII URI characters (`A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @ /`, and `?` after the
+  path), every `%` starting a two-digit hex escape. Anything else, non-ASCII included, is
+  refused; escape it.
 * `facts`: at most 12, in the order given; each `label` 1 to 40 characters on one line without
   `=` (the CLI's `--fact "Label=value"` splits at the first `=`), each `value` 1 to 200
   characters on one line; neither with a space at either end; each label at most once.
@@ -1824,7 +1830,9 @@ host catalogue and in the Vault's `state` for a secret.
 
 ## Host API (client certificate required)
 
-* `GET /v2/describe?path=ORG/SERVICE/SET` → `{path, kind, title, description}`;
+* `GET /v2/describe?path=ORG/SERVICE/SET` → `{path, kind, title, description}` for an item
+  the host catalogue lists (not an empty set, a target held for a configuration review, or
+  Cloudflare while it is off or held);
   `description` is `null` when the item has none, else `{untrusted: true, text, url, facts,
   revision}`. Only for an item of an organisation that admits the host **and** has "Hosts may
   list what they can ask for" on; anything else is the uniform `not_found` (or
@@ -1833,8 +1841,12 @@ host catalogue and in the Vault's `state` for a secret.
   object) when it has one. Who wrote it is never shown to hosts.
 * `POST /v2/describe/proposals` `{path, reason, text?, url?, facts?}` → a **Proposal**,
   status `pending`. A part left out keeps the current one; `""` or `[]` clears it; at least
-  one part, and the result must differ from the current description and pass the checks
-  above (400 otherwise, with the reason). `reason` as for env proposals (1 to 500 characters,
+  one part. Only the parts sent are checked (400 with the reason): a kept part stored before
+  today's rules never makes a proposal fail (the owner fixes it on the card). No answer
+  depends on the current description unless the host may read it: the five-pending and
+  hourly limits are checked first, and a proposal that changes nothing is refused (400) only
+  where listing is on; with listing off it waits like any other and counts towards the
+  limits. `reason` as for env proposals (1 to 500 characters,
   one line; shown as unverified). The host must be admitted to the item's organisation
   (listing may be off: accepted trade-off, as for env proposals, an admitted host can tell
   from the answer whether a path exists in its own organisation); otherwise `not_found`.
@@ -1848,14 +1860,14 @@ host catalogue and in the Vault's `state` for a secret.
   only; 409 afterwards).
 
 **Proposal** (`describe.Proposal`): `id, ref, path, title, kind, host, address, reason,
-proposed` (the complete description it asks for, the current one with the parts sent
-replaced), `base_revision` (the description revision it was made against), `status`
+sent` (exactly the parts the host sent, `{text?, url?, facts?}`), `base_revision` (the description revision it was made against), `status`
 (`pending`, `accepted`, `discarded`, `cancelled`, `expired`), `end_note` (why an expired one
 ended: `nobody decided in time`, `replaced by a newer proposal from the same host`, `the
 description changed meanwhile`, `the host's admission to the organisation ended`, `the item
 was removed`; else `""`), `created_at`, `expires_at` (ten minutes), `result_revision` (the
 revision written when accepted, else 0), `edited` (the owner changed it before accepting).
-The host's view never carries the current description or what the owner accepted instead.
+The host's view carries only what it sent: never anything of the current description, nor
+what the owner accepted instead.
 
 One pending proposal per item and host; proposals of several hosts for one item wait side by
 side. Any new revision of the description (an accepted proposal or the owner's own edit)
@@ -1877,8 +1889,11 @@ wants to describe acme/cloudflare/main [ref ABC123]").
   accepted_at}` (`host` `""` when the owner wrote it; otherwise the host whose proposal the
   owner accepted, `edited` when the owner changed it first).
 * `describe_proposals`: the pending proposals, newest first, each the Proposal plus `org_id,
-  org_title, set_id, enrollment, old` (the item's current description, `{text, url, facts}`)
-  and `old_revision`.
+  org_title, set_id, enrollment, proposed` (the complete description it asks for: the
+  current one with the parts sent replaced), `problem` (why `proposed` fails today's rules,
+  when a kept part was stored before them, else `""`: the owner edits it before accepting,
+  and the Batch does not offer it), `old` (the item's current description, `{text, url,
+  facts}`) and `old_revision`.
 
 Decisions are Vault actions (below): one passkey tap each, opening no bucket and ending
 nothing else. The owner's own edit is `describe`; a proposal is accepted with

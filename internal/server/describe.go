@@ -136,7 +136,7 @@ func (s *Server) reviewDescribe(ctx context.Context, q *store.Q, owner func(stri
 			return r, err
 		}
 		cur := current(t)
-		r = describeReview{Target: t.VaultTarget, Path: t.Path, Old: cur.Description, OldRevision: cur.Revision, Host: x.P.Host, Enrollment: x.Enrollment, Address: x.P.Address, Proposed: x.P.Proposed}
+		r = describeReview{Target: t.VaultTarget, Path: t.Path, Old: cur.Description, OldRevision: cur.Revision, Host: x.P.Host, Enrollment: x.Enrollment, Address: x.P.Address, Proposed: x.P.Sent.Apply(cur.Description)}
 		if c.Action == "describe-discard" {
 			if c.Text != "" || c.URL != "" || len(c.Facts) > 0 {
 				return r, errBad("a discard takes no description")
@@ -213,10 +213,15 @@ func okResult() any { return map[string]any{"ok": true} }
 // describeOwnerProposal is a pending proposal as the owner's page lists it.
 type describeOwnerProposal struct {
 	describe.Proposal
-	OrgID       string               `json:"org_id"`
-	OrgTitle    string               `json:"org_title"`
-	SetID       string               `json:"set_id"`
-	Enrollment  string               `json:"enrollment"`
+	OrgID      string `json:"org_id"`
+	OrgTitle   string `json:"org_title"`
+	SetID      string `json:"set_id"`
+	Enrollment string `json:"enrollment"`
+	// Proposed is the complete description the proposal asks for (the current one with the
+	// parts sent); Problem, when not empty, is why it fails today's rules (a stored part
+	// written before them): the owner edits it before accepting.
+	Proposed    describe.Description `json:"proposed"`
+	Problem     string               `json:"problem"`
 	Old         describe.Description `json:"old"`
 	OldRevision int                  `json:"old_revision"`
 }
@@ -248,7 +253,8 @@ func (s *Server) describeOwnerState(ctx context.Context, q *store.Q) ([]store.De
 		}
 		cur := current(t)
 		x.P.Kind, x.P.Path, x.P.Title = t.Kind, t.Path, t.SetTitle
-		out = append(out, describeOwnerProposal{Proposal: x.P, OrgID: t.OrgID, OrgTitle: t.OrgTitle, SetID: t.SetID, Enrollment: x.Enrollment, Old: cur.Description.Normal(), OldRevision: cur.Revision})
+		proposed := x.P.Sent.Apply(cur.Description)
+		out = append(out, describeOwnerProposal{Proposal: x.P, OrgID: t.OrgID, OrgTitle: t.OrgTitle, SetID: t.SetID, Enrollment: x.Enrollment, Proposed: proposed, Problem: proposed.Problem(), Old: cur.Description.Normal(), OldRevision: cur.Revision})
 	}
 	return items, out, nil
 }
@@ -280,7 +286,33 @@ func (s *Server) describeShow(ctx context.Context, q *store.Q, r *http.Request, 
 	if !listing {
 		return nil, errNotFound()
 	}
+	if ok, err := s.listable(ctx, q, t); err != nil || !ok {
+		return nil, errNotFound()
+	}
 	return describe.Show{Path: t.Path, Kind: t.Kind, Title: t.SetTitle, Description: forHost(t.Description)}, nil
+}
+
+// listable: the host catalogue lists the item (listing on assumed): an SSH target that is
+// configured and not held, Cloudflare while it serves, an application item with something
+// to ask for. --show answers for exactly those.
+func (s *Server) listable(ctx context.Context, q *store.Q, t store.DescribeTarget) (bool, error) {
+	switch t.Kind {
+	case "ssh-target":
+		x, ok := s.cfg.Target(t.SetSlug)
+		return ok && !s.heldTarget(x.Name), nil
+	case "cloudflare-proxy", "cloudflare-mint":
+		return s.cfr().conf.Enabled && s.cfHeldErr() == nil, nil
+	}
+	d, err := q.HostSetDetail(ctx, t.SetID)
+	if err != nil || !d.OK {
+		return false, err
+	}
+	if t.Kind == "github" {
+		if _, err := q.GitHubItem(ctx, t.SetID); err != nil {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // describePropose is POST /v2/describe/proposals.
@@ -292,8 +324,15 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
 		return nil, errBad("a reason is required: one line of 1 to 500 characters saying why")
 	}
-	if in.Text == nil && in.URL == nil && in.Facts == nil {
+	sent := in.Parts()
+	if sent.None() {
 		return nil, errBad("propose at least one part: text, url or facts")
+	}
+	// Only what the host sent is checked: a stored part that fails today's rules is the
+	// owner's to fix on the card, and nothing here may depend on the current description
+	// where the host may not read it.
+	if p := sent.Problem(); p != "" {
+		return nil, errBad(p)
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {
@@ -303,18 +342,11 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 	if err := q.SweepDescribe(ctx, now); err != nil {
 		return nil, err
 	}
-	t, _, err := s.hostDescribeTarget(ctx, q, h.ID, in.Path)
+	t, listing, err := s.hostDescribeTarget(ctx, q, h.ID, in.Path)
 	if err != nil {
 		return nil, err
 	}
 	cur := current(t)
-	proposed := describe.Merge(cur.Description, in.Text, in.URL, in.Facts)
-	if p := proposed.Problem(); p != "" {
-		return nil, errBad(p)
-	}
-	if describe.Equal(proposed, cur.Description.Normal()) {
-		return nil, errBad("the proposal changes nothing")
-	}
 	// A host's newer proposal for the item replaces its own earlier one.
 	replaced, err := q.ReplaceDescribeProposals(ctx, h.ID, t.SetID)
 	if err != nil {
@@ -330,6 +362,12 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 	} else if n >= describePerHour {
 		return nil, &apiErr{429, "rate_limited", "at most ten description proposals an hour"}
 	}
+	// "Changes nothing" only where the host may read the description anyway; with listing
+	// off a no-op waits like any proposal (the owner discards it), so no answer says
+	// anything about the current description.
+	if listing && describe.Equal(sent.Apply(cur.Description), cur.Description.Normal()) {
+		return nil, errBad("the proposal changes nothing")
+	}
 	enrollment, err := q.HostEnrollment(ctx, h.ID)
 	if err != nil {
 		return nil, err
@@ -337,7 +375,7 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 	id := ids.New()
 	x := store.StagedDescribe{HostID: h.ID, SetID: t.SetID, OrgID: t.OrgID, Enrollment: enrollment, P: describe.Proposal{
 		ID: id, Ref: ref(id), Path: t.Path, Title: t.SetTitle, Kind: t.Kind, Host: h.Name, Address: peer, Reason: in.Reason,
-		Proposed: proposed, BaseRevision: cur.Revision, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(describeTTL).UnixMilli(),
+		Sent: sent, BaseRevision: cur.Revision, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(describeTTL).UnixMilli(),
 	}}
 	if err = q.NewDescribeProposal(ctx, x); err != nil {
 		return nil, err
@@ -431,23 +469,34 @@ func isDescribeItem(text string) bool {
 }
 
 // describeBatchItem is a proposal accepted as proposed, as a Batch carries it: the same v3
-// vault text its own card would sign, and the organisation.
-func (s *Server) describeBatchItem(ctx context.Context, q *store.Q, sess string, pk int64, c ordinaryChoice) (string, string, error) {
+// vault text its own card would sign, the organisation and the item.
+func (s *Server) describeBatchItem(ctx context.Context, q *store.Q, sess string, pk int64, c ordinaryChoice) (string, string, string, error) {
 	if c.Action != "describe-accept" || c.TTL != 0 {
-		return "", "", errBad("a description proposal is accepted in a batch as proposed")
+		return "", "", "", errBad("a description proposal is accepted in a batch as proposed")
 	}
-	x, err := q.DescribeProposal(ctx, c.ID)
+	x, proposed, err := s.proposedNow(ctx, q, c.ID)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	meta, _, err := s.vaultReview(ctx, q, sess, pk, vaultChoice{Action: c.Action, ID: c.ID, Text: x.P.Proposed.Text, URL: x.P.Proposed.URL, Facts: x.P.Proposed.Facts}, false)
+	meta, _, err := s.vaultReview(ctx, q, sess, pk, vaultChoice{Action: c.Action, ID: c.ID, Text: proposed.Text, URL: proposed.URL, Facts: proposed.Facts}, false)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	m := s.reviewFields("vault", c.Action, c.ID)
 	m["metadata"] = meta
 	text, err := reviewJSON(m)
-	return text, x.OrgID, err
+	return text, x.OrgID, x.SetID, err
+}
+
+// proposedNow is a proposal and the complete description it asks for over the item's
+// current one.
+func (s *Server) proposedNow(ctx context.Context, q *store.Q, id string) (store.StagedDescribe, describe.Description, error) {
+	x, err := q.DescribeProposal(ctx, id)
+	if err != nil {
+		return x, describe.Description{}, err
+	}
+	cur, err := q.CurrentDescription(ctx, x.SetID)
+	return x, x.P.Sent.Apply(cur.Description), err
 }
 
 // applyDescribeBatch applies one signed describe-accept item of a batch after checking it is
@@ -459,18 +508,18 @@ func (s *Server) applyDescribeBatch(ctx context.Context, q *store.Q, sess string
 	if json.Unmarshal([]byte(text), &m) != nil {
 		return "", "", errBad("invalid batch member")
 	}
-	want, org, err := s.describeBatchItem(ctx, q, sess, pk, ordinaryChoice{ID: m.ID, Action: "describe-accept"})
+	want, org, _, err := s.describeBatchItem(ctx, q, sess, pk, ordinaryChoice{ID: m.ID, Action: "describe-accept"})
 	if err != nil {
 		return "", "", err
 	}
 	if !sameReview(want, text) {
 		return "", "", errConflict("description proposal changed; review again")
 	}
-	x, err := q.DescribeProposal(ctx, m.ID)
+	_, proposed, err := s.proposedNow(ctx, q, m.ID)
 	if err != nil {
 		return "", "", err
 	}
-	c := vaultChoice{Action: "describe-accept", ID: m.ID, Text: x.P.Proposed.Text, URL: x.P.Proposed.URL, Facts: x.P.Proposed.Facts}
+	c := vaultChoice{Action: "describe-accept", ID: m.ID, Text: proposed.Text, URL: proposed.URL, Facts: proposed.Facts}
 	r, err := s.reviewDescribe(ctx, q, func(string) error { return nil }, c)
 	if err != nil {
 		return "", "", err
@@ -496,8 +545,16 @@ func (s *Server) convertDescription(ctx context.Context, q *store.Q, set, note, 
 		if describe.Note(cur.Text) == note {
 			d.Text = cur.Text
 		}
-		_, err = q.WriteDescription(ctx, set, cur.Revision+1, d, store.DescriptionAuthor{}, now)
-		return err
+		ended, err := q.WriteDescription(ctx, set, cur.Revision+1, d, store.DescriptionAuthor{}, now)
+		if err != nil {
+			return err
+		}
+		for _, e := range ended {
+			if err = q.Audit(ctx, now, "system", "describe_proposal_expire", "describe:"+e, "set:"+set+" note="+describe.EndChanged); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if cur.Revision > 0 {
 		return q.SyncSecretNote(ctx, set, describe.Note(cur.Text), cur.URL)

@@ -139,6 +139,10 @@ default effort, and prices optional or automatic.
   the current one, any new revision (the owner's too) ends pending proposals, `--show` follows
   listing while proposing needs admission, batches accept as proposed only, a secret's note
   kept in step, proposal life and audit names, never vetted.
+- `261205-110102-01-descriptions-review-fixes.md`: a host's proposal holds only what it sent;
+  no answer depends on the current description with listing off (limits first, no-ops wait,
+  stored parts never fail a proposal); one link expression on both sides; one proposal per
+  item in a Batch; busy cards are not redrawn; `--show` follows the catalogue; downgrade.
 
 ## Env names (Forgejo #2, #3)
 

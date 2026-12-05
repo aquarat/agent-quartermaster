@@ -119,6 +119,7 @@ func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (
 	host := int64(-1)
 	items := []string{}
 	var needs []bucketNeed
+	described := map[string]bool{}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		pk, err := q.SessionPasskeyID(ctx, sess)
 		if err != nil {
@@ -129,9 +130,15 @@ func (s *Server) batchBegin(ctx context.Context, r *http.Request, sess string) (
 			var n []bucketNeed
 			if c.describe {
 				// Opens nothing.
-				if text, o, err = s.describeBatchItem(ctx, q, sess, pk, c.ordinaryChoice); err != nil {
+				var set string
+				if text, o, set, err = s.describeBatchItem(ctx, q, sess, pk, c.ordinaryChoice); err != nil {
 					return err
 				}
+				// Accepting one ends the item's others: one proposal per item in a batch.
+				if described[set] {
+					return errBad("two proposals for the same item: accept one of them (in the batch or on its card) and the other ends")
+				}
+				described[set] = true
 				vo, err := q.VaultOrg(ctx, o)
 				if err != nil {
 					return err
