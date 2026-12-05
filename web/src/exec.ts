@@ -79,6 +79,7 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     ref: k.ref(p.id),
     expires: k.until(p.expires_at),
     className: "exec",
+    setId: typeof p.scoped_facts?.set_id === "string" ? p.scoped_facts.set_id : undefined,
     attrs: { "data-id": p.id, "data-tier": high ? "high" : "ordinary", "aria-label": `Command request from ${vt(p.requesting_host)}` },
     above: [k.heading(p)],
     what: ["On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))],

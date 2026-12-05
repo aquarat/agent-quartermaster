@@ -74,6 +74,8 @@ import {TabWindow,envOrdinary,multiPanel,windowAdmin} from './approvals';
 import {envPanel,type EnvState} from './envsets';
 import { signCards } from './vaultPage';
 import { githubCards } from './githubPage';
+import { describeProposalCard } from './describePage';
+import { descriptionsKey, setDescriptions } from './describe';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
 import type { VaultState } from './vault';
 import { VaultView, type VaultViewHost } from './vaultView';
@@ -190,6 +192,8 @@ export class App {
   private seal?: SealView;
   private tab=new TabWindow();
   private envState?:EnvState;
+  /** descriptionsKey of the descriptions the cards were last drawn with. */
+  private describedKey = "";
   /** Credential sets (docs/API.md "Vault"): undefined when this server has none. */
   private vaultState?: VaultState;
   private vaultView?: VaultView;
@@ -346,6 +350,9 @@ export class App {
       this.browser.local=await this.browser.keys.current();
       this.envState=serving(this.seal)?await this.api.envState!():undefined;
       this.vaultState=serving(this.seal)&&s.catalogue_enabled&&this.api.vaultState?await this.api.vaultState().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
+      // Item descriptions are drawn on every card about an item (unsigned context): when one
+      // changed, those cards are drawn again once.
+      {const k=descriptionsKey(this.vaultState?.descriptions);setDescriptions(this.vaultState?.descriptions);if(k!==this.describedKey){this.describedKey=k;for(const n of ['pending','signing','github','env'])this.rendered.delete(n);}}
       // Organisation requests (404: a broker without them, or before the switch to organisations).
       const orq=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
@@ -738,7 +745,7 @@ export class App {
         main = h(
           "main",
           { class: "sections" },
-          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("orgreq", "Organisations hosts ask for"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
+          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("describe", "Descriptions hosts propose"), section("orgreq", "Organisations hosts ask for"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
           h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
         );
         break;
@@ -821,7 +828,7 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + this.orgRequests.length;
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length;
   }
 
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
@@ -873,7 +880,7 @@ export class App {
     const page = this.page, seal = this.seal, live = serving(seal);
     this.renderRootBanner();
     if(!this.sealOnTop()){this.root.querySelector('#sec-seal')?.remove();this.rendered.delete('seal');}
-    else{if(!this.root.querySelector('#sec-seal'))this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));const envBatch=(this.envState?.releases??[]).filter(envOrdinary);const batch=serving(seal)&&page==='approvals'&&((s.pending??[]).length>0||envBatch.length>0);this.section('seal',[seal!.mode,page,batch?s.pending:null,batch?envBatch:null,batch?seal!.epoch:null,this.tab.id()],()=>[sealBanner(seal!),batch&&multiPanel(this.api,this.auth,seal!,this.tab,(s.pending??[]).filter(p=>p.kind!=='bastion'&&p.kind!=='setup'),()=>this.changed(),envBatch)],!sealBanner(seal!)&&!batch);}
+    else{if(!this.root.querySelector('#sec-seal'))this.root.insertBefore(section('seal','Broker keys'),this.root.querySelector('main'));const envBatch=(this.envState?.releases??[]).filter(envOrdinary);const descBatch=this.vaultState?.describe_proposals??[];const batch=serving(seal)&&page==='approvals'&&((s.pending??[]).length>0||envBatch.length>0||descBatch.length>0);this.section('seal',[seal!.mode,page,batch?s.pending:null,batch?envBatch:null,batch?descBatch:null,batch?seal!.epoch:null,this.tab.id()],()=>[sealBanner(seal!),batch&&multiPanel(this.api,this.auth,seal!,this.tab,(s.pending??[]).filter(p=>p.kind!=='bastion'&&p.kind!=='setup'),()=>this.changed(),envBatch,{items:this.vaultState?.descriptions,proposals:descBatch})],!sealBanner(seal!)&&!batch);}
     const waiting = this.waiting();
     const ready = readiness(seal);
     this.tray?.update(seal, waiting, this.readinessNote());
@@ -1041,6 +1048,13 @@ export class App {
       // in `pending`, so no approval window or batch can select one.
       const e = this.envState, n = (e?.releases.length ?? 0) + (e?.drafts.length ?? 0) + (e?.standing?.length ?? 0) + (e?.proposals?.length ?? 0) + (e?.groups?.length ?? 0);
       this.section("env", [e, this.seal?.mode], () => (e && this.seal ? [envPanel(this.api, this.auth, this.seal, e, null, () => this.changed())] : []), n === 0, touching || !!this.root.querySelector("#sec-env [role=status] button"), n);
+    }
+    {
+      // Description proposals (docs/API.md "Descriptions"): newest first, each against the
+      // item's current description. Accepted with one tap each, or unedited in a Batch.
+      const v = this.vaultState, props = [...(v?.describe_proposals ?? [])].sort(newestFirst);
+      const busy = !!this.root.querySelector("#sec-describe .vault-confirm, #sec-describe .describe-edit");
+      this.section("describe", [props, v?.descriptions, this.seal?.epoch], () => (v && this.seal ? props.map((p) => describeProposalCard(this.vaultHost(), this.seal!, v.descriptions, p)) : []), props.length === 0, touching || busy, props.length);
     }
     {
       // Organisation requests: drawn from the catalogue as it is now; never in `pending`, so no
@@ -1414,6 +1428,7 @@ export class App {
       ref: refCode(p.id),
       expires: until(p.expires_at),
       attrs: { "data-id": p.id, "aria-label": `${kindLabel(p.kind)} request from ${vt(p.requesting_host)}` },
+      setId: setOf(p),
       above: [scopeHeading(p.scoped_facts)],
       what: ssh ? targetLine(ssh.login_user, ssh.target_host) : vt(p.kind),
       warnings: [
@@ -1452,6 +1467,7 @@ export class App {
       ref: refCode(p.id),
       expires: until(p.expires_at),
       className: `cloudflare${admin ? " cf-admin" : ""}`,
+      setId: setOf(p),
       attrs: { "data-id": p.id, "aria-label": `${admin ? "Break-glass " : ""}Cloudflare request from ${vt(p.requesting_host)}` },
       above: [scopeHeading(p.scoped_facts)],
       what: v.heading,
@@ -1742,6 +1758,12 @@ function updateCountdown(t: HTMLElement, now: number): void {
 /** Render description parts: canonical values isolated in <bdi>, our words as plain text. */
 function renderParts(parts: Part[]): Child[] {
   return parts.map((p) => (typeof p === "string" ? p : h("bdi", { class: "val" }, vt(p.value))));
+}
+
+/** The item a scoped request is about (its description is shown as context). */
+function setOf(p: PendingItem): string | undefined {
+  const id = p.scoped_facts?.set_id;
+  return typeof id === "string" ? id : undefined;
 }
 
 /** The untrusted, agent-written part of a request, visibly fenced off. */

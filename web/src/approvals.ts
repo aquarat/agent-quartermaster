@@ -10,6 +10,7 @@ import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
 import { newestFirst, visibleText } from "./format";
 import { isHigh, splitFlags } from "./execspec";
+import { batchExpectation, type DescribeItem, type DescribeProposal } from "./describe";
 export interface Settings {
   enabled: boolean;
   max_seconds: number;
@@ -171,6 +172,14 @@ export function envOrdinary(r: Release): boolean {
 }
 const envChoice = (s: EnvSelection) => ({ id: s.release.id, action: s.action, ttl_seconds: s.action === "approve" ? s.ttl_seconds : 0 });
 /** The item must be exactly the v3 text the release's own card would sign. */
+/** A description proposal accepted exactly as proposed (docs/API.md "Description proposals
+ * in a Batch"): editing or discarding one is an individual tap. */
+export type DescribeSelection = { proposal: DescribeProposal; items: DescribeItem[] | undefined };
+export function checkDescribeItem(text: string, s: DescribeSelection, v: SealView) {
+  checkReviewText(text, batchExpectation(s.items, s.proposal, v));
+  const p = s.proposal;
+  return [`Ref ${p.id.slice(-6)} · accept the description ${p.host} proposed for ${p.path}`, `Requester explanation (unverified): ${p.reason}`, text].join("\n");
+}
 export function checkEnvItem(text: string, s: EnvSelection, v: SealView) {
   const r = s.release, ttl = envChoice(s).ttl_seconds;
   if (!envOrdinary(r) || (s.action === "approve" && (ttl < 1 || ttl > r.ttl_seconds || (r.soft_cap_seconds > 0 && ttl > r.soft_cap_seconds))))
@@ -184,9 +193,10 @@ export async function batchReview(
   selected: Selection[],
   rp: string,
   envSelected: EnvSelection[] = [],
+  describeSelected: DescribeSelection[] = [],
 ) {
-  type Any = { id: string; s?: Selection; e?: EnvSelection };
-  const list: Any[] = [...structuredClone(selected).map((s) => ({ id: s.item.id, s })), ...structuredClone(envSelected).map((e) => ({ id: e.release.id, e }))].sort((a, b) => (a.id < b.id ? -1 : 1));
+  type Any = { id: string; s?: Selection; e?: EnvSelection; d?: DescribeSelection };
+  const list: Any[] = [...structuredClone(selected).map((s) => ({ id: s.item.id, s })), ...structuredClone(envSelected).map((e) => ({ id: e.release.id, e })), ...structuredClone(describeSelected).map((d) => ({ id: d.proposal.id, d }))].sort((a, b) => (a.id < b.id ? -1 : 1));
   if (
     list.length < 1 ||
     list.length > 10 ||
@@ -198,6 +208,7 @@ export async function batchReview(
   const b = await api.sealPost!<Review>("batch/challenge", {
     items: list.flatMap((x) => (x.s ? [choice(x.s)] : [])),
     ...(envSelected.length ? { env: list.flatMap((x) => (x.e ? [envChoice(x.e)] : [])) } : {}),
+    ...(describeSelected.length ? { describe: list.flatMap((x) => (x.d ? [{ id: x.d.proposal.id, action: "describe-accept", ttl_seconds: 0 }] : [])) } : {}),
   });
   if (new TextEncoder().encode(b.canonical).length > 32768)
     throw Error("Oversize batch");
@@ -215,6 +226,10 @@ export async function batchReview(
     if (x.e) {
       if (x.e.release.org !== c.org_id) throw Error("Mixed organisations");
       return checkEnvItem(t, x.e, v);
+    }
+    if (x.d) {
+      if (x.d.proposal.org_id !== c.org_id) throw Error("Mixed organisations");
+      return checkDescribeItem(t, x.d, v);
     }
     const s = x.s!;
     const a = checkOrdinary(t, s);
@@ -417,24 +432,27 @@ export function multiPanel(
   items: PendingItem[],
   refresh: () => void,
   releases: Release[] = [],
+  describe: { items: DescribeItem[] | undefined; proposals: DescribeProposal[] } = { items: undefined, proposals: [] },
 ) {
   const box = h("article", { class: "card" }),
     review = h("div", { role: "status" }),
     list: (() => Selection | undefined)[] = [],
-    envList: (() => EnvSelection | undefined)[] = [];
-  const count = () => list.filter((f) => f()).length + envList.filter((f) => f()).length;
+    envList: (() => EnvSelection | undefined)[] = [],
+    descList: (() => DescribeSelection | undefined)[] = [];
+  const count = () => list.filter((f) => f()).length + envList.filter((f) => f()).length + descList.filter((f) => f()).length;
   const go = button(
     "Approve selected (0)",
     async () => {
       const selected = list.flatMap((f) => f() ?? []);
       const env = envList.flatMap((f) => f() ?? []);
-      const p = await batchReview(api, v, selected, location.hostname, env);
+      const desc = descList.flatMap((f) => f() ?? []);
+      const p = await batchReview(api, v, selected, location.hostname, env, desc);
       replace(
         review,
         opensList(p.opens),
         h("pre", null, visibleText(p.text)),
         button(
-          `Decide ${selected.length + env.length} with passkey`,
+          `Decide ${selected.length + env.length + desc.length} with passkey`,
           async () => {
             await p.tap(auth);
             replace(review, "Applied.");
@@ -516,6 +534,16 @@ export function multiPanel(
       go.textContent = `Approve selected (${count()})`;
     };
     box.append(h("div", { "data-env-release": r.id }, h("label", null, on, ` Ref ${r.id.slice(-6)} · ${r.host} · ${r.path} (${r.mode})`), h("label", null, " seconds ", ttl), h("label", null, deny, " Deny")));
+  }
+  // Description proposals, accepted as proposed (never under a window: it has no button here).
+  for (const d of [...describe.proposals].sort(newestFirst)) {
+    if (!describe.items?.some((i) => i.set_id === d.set_id)) continue;
+    const on = h("input", { type: "checkbox" });
+    descList.push(() => (on.checked ? { proposal: d, items: describe.items } : undefined));
+    on.onchange = () => {
+      go.textContent = `Approve selected (${count()})`;
+    };
+    box.append(h("div", { "data-describe-proposal": d.id }, h("label", null, on, visibleText(` Ref ${d.id.slice(-6)} · ${d.host} · accept the description proposed for ${d.path}`))));
   }
   box.append(go, review);
   return box;

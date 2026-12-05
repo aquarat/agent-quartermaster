@@ -48,6 +48,8 @@ export interface VaultItem {
   bucket?: BucketInfo;
   /** The catalogue's kind for a set this page cannot edit (shown as a fact). */
   kind: string;
+  /** Its description's words (text and facts), for the search. */
+  about?: string;
 }
 
 export interface Filter {
@@ -120,6 +122,11 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
     const own = b.scope === INSTALLATION;
     items.push({ id: bucketItemId(b.id), type, title: b.label, path: b.label, orgId: own ? INSTALLATION : b.scope, orgTitle: b.scope_title || (own ? "Installation" : b.scope), serviceId: "", serviceTitle: "", sub: own ? "held by the broker" : "Cloudflare parent token", names: [], bucket: b, kind: b.kind });
   }
+  // Descriptions are searched too (their text and facts), never shown in the list itself.
+  for (const it of items) {
+    const d = vault?.descriptions?.find((x) => x.set_id === it.id)?.description;
+    if (d) it.about = [d.text, d.url, ...d.facts.flatMap((f) => [f.label, f.value])].join("\n");
+  }
   return items;
 }
 
@@ -127,7 +134,7 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
 export function matchesQuery(it: VaultItem, q: string): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names].join("\n").toLowerCase();
+  const hay = [it.title, it.path, it.orgTitle, it.serviceTitle, TYPE_WORDS[it.type].one, ...it.names, it.about ?? ""].join("\n").toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 

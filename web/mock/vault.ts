@@ -13,6 +13,8 @@ import { blockReason, renameStored, resolveReview, type NameReview } from "../sr
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
+import { type Description, type DescribeItem, type DescribeProposal, type ItemDescription, describeMetadataObject, descriptionProblem, normal, sameDescription } from "../src/describe";
+import { FLEET } from "./exec";
 import { type CFDiscovery, type CFTokenCheck, type CFTokenFacts, type CFWebConfig, ENDS_ALL, ENDS_NO_CHANGE, ENDS_NOTHING, normalConfig } from "../src/cfweb";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
@@ -275,6 +277,74 @@ export class MockVault {
   exampleProposal(): string {
     return this.addProposal("client-a/paas/staging", "import", { APP_SECRET: "mock-rotated-app-secret", DATABASE_URL: "postgres://app:mock-rotated@db.example.com:5432/staging", SMTP_PASSWORD: "mock rotated smtp pass", SENTRY_DSN: "https://mock@sentry.example.com/1" }, { reason: "rotate the staging credentials after the provider's key roll" });
   }
+  // ---- descriptions (docs/API.md "Descriptions on Vault items") ----
+
+  /** Per item: its current description (every revision is kept by the broker; here the last). */
+  describes = new Map<string, ItemDescription>();
+  /** Description proposals hosts made, every status; `state` lists the pending ones. */
+  describeProposals: DescribeProposal[] = [];
+  /** The Cloudflare item and the demo SSH targets are not application sets: their target
+   * fields come from here (the broker reads them from credential_sets). */
+  describeItems(): DescribeItem[] {
+    const out: DescribeItem[] = [];
+    const add = (t: Omit<DescribeItem, "path" | "description">) => out.push({ ...t, path: `${t.org_slug}/${t.service_slug}/${t.set_slug}`, description: this.describes.get(t.set_id) ?? null });
+    for (const s of this.sets) add({ ...this.target(s) });
+    for (const s of FLEET.sets) add({ org_id: FLEET.org.id, org_slug: FLEET.org.slug, org_title: FLEET.org.title, service_id: FLEET.service.id, service_slug: FLEET.service.slug, service_title: FLEET.service.title, set_id: s.id, set_slug: s.slug, set_title: s.title, kind: "ssh-target", revision: 1 });
+    const personal = this.orgs.find((o) => o.slug === "personal");
+    if (personal) add({ org_id: personal.id, org_slug: personal.slug, org_title: personal.title, service_id: id32("personal/dns-cdn"), service_slug: "dns-cdn", service_title: "DNS and CDN", set_id: CF_SET, set_slug: "proxy", set_title: "Cloudflare proxy", kind: "cloudflare-proxy", revision: this.cf.revision });
+    return out;
+  }
+  /** Writes a description revision (owner's edit or an accepted proposal); the item's other
+   * pending proposals end, as on the broker. A secret keeps its note and link in step. */
+  private describeWrite(item: DescribeItem, d: Description, by: { host: string; edited: boolean }, except = ""): number {
+    const revision = (item.description?.revision ?? 0) + 1;
+    this.describes.set(item.set_id, { ...normal(d), revision, host: by.host, edited: by.edited, accepted_at: Date.now() });
+    for (const p of this.describeProposals) if (p.set_id === item.set_id && p.status === "pending" && p.id !== except) Object.assign(p, { status: "expired", end_note: "the description changed meanwhile" });
+    const s = this.sets.find((x) => x.set_id === item.set_id && x.kind === "secret");
+    if (s) Object.assign(s, { note: d.text.split("\n")[0]!.slice(0, 200).trim(), url: d.url });
+    return revision;
+  }
+  /** A host proposes a description (as `aqmas describe PATH --why ...` would). Parts left
+   * out keep the current one. */
+  addDescribeProposal(path: string, parts: Partial<Description>, opts: { host?: string; reason?: string } = {}): string {
+    const item = this.describeItems().find((i) => i.path === path);
+    const hst = this.hosts.find((x) => x.name === (opts.host ?? "build-1"));
+    if (!item || !hst) throw new Error("no item or host for " + path);
+    const old = normal(item.description);
+    const proposed = normal({ ...old, ...parts });
+    const prob = descriptionProblem(proposed);
+    if (prob) throw new Error(prob);
+    // One pending proposal per item and host: a new one replaces the host's own.
+    for (const p of this.describeProposals) if (p.set_id === item.set_id && p.host === hst.name && p.status === "pending") Object.assign(p, { status: "expired", end_note: "replaced by a newer proposal from the same host" });
+    const now = Date.now();
+    const id = "01MOCKDESCRB" + String(this.describeProposals.length + 1).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    this.describeProposals.push({
+      id, ref: id.slice(-6).toUpperCase(), path, title: item.set_title, kind: item.kind, host: hst.name, address: hst.address, reason: opts.reason ?? "record what this item is for after listing it",
+      proposed, base_revision: item.description?.revision ?? 0, status: "pending", end_note: "", created_at: now, expires_at: now + 600_000, result_revision: 0, edited: false,
+      org_id: item.org_id, org_title: item.org_title, set_id: item.set_id, enrollment: hst.enrollment, old, old_revision: item.description?.revision ?? 0,
+    });
+    this.deps.audit("describe_proposed", "describe:" + id, `${path} base_revision=${item.description?.revision ?? 0} from=${hst.address}`);
+    return id;
+  }
+  /** The dev fixture's description proposal (`GET /mock/describe` adds another). */
+  exampleDescribeProposal(path = "client-a/paas/staging", host = "build-1"): string {
+    return this.addDescribeProposal(path, { text: "Staging stack for Client A's web shop.\nRotated by the deploy job every month.", facts: [{ label: "Environment", value: "staging" }, { label: "Owner", value: "platform team" }] }, { host, reason: "record what this set is for after a deploy" });
+  }
+  /** Pending proposals after the broker's sweeps: expiry, a changed description, a lost item. */
+  private pendingDescribe(): DescribeProposal[] {
+    const items = this.describeItems();
+    for (const p of this.describeProposals.filter((x) => x.status === "pending")) {
+      const it = items.find((i) => i.set_id === p.set_id);
+      const end = p.expires_at <= Date.now() ? "nobody decided in time" : !it ? "the item was removed" : (it.description?.revision ?? 0) !== p.base_revision ? "the description changed meanwhile" : "";
+      if (end) Object.assign(p, { status: "expired", end_note: end });
+    }
+    // The owner's view: the item's current description as "old".
+    return this.describeProposals.filter((x) => x.status === "pending").map((p) => {
+      const it = items.find((i) => i.set_id === p.set_id)!;
+      return { ...p, old: normal(it.description), old_revision: it.description?.revision ?? 0 };
+    });
+  }
+
   /** The host cancels its own pending proposal (`POST /v2/env/proposals/{id}/cancel`, Ctrl-C). */
   cancelProposal(id: string): void {
     const p = this.proposals.find((x) => x.id === id && x.status === "pending");
@@ -664,6 +734,14 @@ export class MockVault {
     // One host asks to store values, so the card is there to look at (it expires after ten
     // minutes like a real one; `GET /mock/propose` adds another).
     this.exampleProposal();
+    // Described items: an application set, a signing key, an SSH target and the Cloudflare
+    // item, and a description a host proposes (`GET /mock/describe` adds another).
+    const items = this.describeItems();
+    const at = (path: string) => items.find((i) => i.path === path)!;
+    this.describeWrite(at("personal/firmware/release-key"), { text: "Signs the firmware release manifests.\nThe public half is pinned in the bootloader.", url: "https://example.com/firmware/keys", facts: [{ label: "Used for", value: "release manifests" }] }, { host: "", edited: false });
+    this.describeWrite(at("fleet-demo/fleet/web-1"), { text: "The public web server.", url: "", facts: [{ label: "Owner", value: "web team" }] }, { host: "build-1", edited: false });
+    this.describeWrite(at("personal/dns-cdn/proxy"), { text: "Production DNS and the Pages site.", url: "https://dash.example.com/", facts: [{ label: "Cloudflare login", value: "ops@example.com" }, { label: "Used for", value: "example.com, example.dev" }] }, { host: "build-1", edited: true });
+    this.exampleDescribeProposal();
   }
 
   catalogue() {
@@ -756,6 +834,8 @@ export class MockVault {
       requests: this.requests.filter((r) => r.status === "pending" || r.status === "approved"),
       github: this.github.filter((r) => (r.status === "pending" && r.expires_at > Date.now()) || (r.status === "approved" && (r.until ?? 0) > Date.now())),
       capabilities: CAPABILITIES,
+      descriptions: this.describeItems(),
+      describe_proposals: this.pendingDescribe().sort((a, b) => (a.id < b.id ? 1 : -1)),
     };
   }
   private target(s: VaultSet) {
@@ -967,6 +1047,27 @@ export class MockVault {
         if (s.kind !== "env-set" || s.names.length !== 1) fail(409, "conflict", "only an env set with exactly one key becomes a secret; reload");
         if (typeof c.note !== "string" || typeof c.url !== "string") fail(400, "bad_request", "invalid secret");
         return { meta: { ...this.target(s), env_name: s.names[0], note: c.note, url: c.url }, facts };
+      }
+      case "describe": {
+        const it = this.describeItems().find((i) => i.set_id === c.id) ?? fail(404, "not_found", "not found");
+        const old = normal(it.description), oldRev = it.description?.revision ?? 0;
+        if (c.description_revision !== oldRev) fail(409, "conflict", "the description changed since you opened it; reload");
+        const next = normal({ text: c.text as string, url: c.url as string, facts: c.facts as Description["facts"] });
+        const prob = descriptionProblem(next);
+        if (prob) fail(400, "bad_request", prob);
+        if (sameDescription(old, next)) fail(400, "bad_request", "the description is unchanged");
+        return { meta: describeMetadataObject({ action: "describe", target: it, path: it.path, old, old_revision: oldRev, new: next }), facts };
+      }
+      case "describe-accept":
+      case "describe-discard": {
+        const p = this.pendingDescribe().find((x) => x.id === c.id) ?? fail(409, "conflict", "decision no longer available");
+        const it = this.describeItems().find((i) => i.set_id === p.set_id) ?? fail(409, "conflict", "the item was removed");
+        const base = { target: it, path: it.path, old: p.old, old_revision: p.old_revision, proposed: p.proposed, host: p.host, enrollment: p.enrollment, address: p.address };
+        if (c.action === "describe-discard") return { meta: describeMetadataObject({ action: "describe-discard", ...base }), facts };
+        const next = normal({ text: c.text as string, url: c.url as string, facts: c.facts as Description["facts"] });
+        const prob = descriptionProblem(next);
+        if (prob) fail(400, "bad_request", prob);
+        return { meta: describeMetadataObject({ action: "describe-accept", ...base, new: next }), facts };
       }
       case "standing-cap": {
         const s = setOf(c.id);
@@ -1317,6 +1418,9 @@ export class MockVault {
       if (c.object !== "vault") fail(409, "conflict", "wrong ceremony");
       const signed = JSON.parse(c.metadata as string) as Record<string, unknown>;
       const choice: Record<string, unknown> = { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
+      // The describe actions carry the description as signed (docs/API.md "Descriptions").
+      if (c.action === "describe") Object.assign(choice, { description_revision: signed.old_revision }, signed.new as object);
+      if (c.action === "describe-accept") Object.assign(choice, signed.new as object);
       let reviewed: Awaited<ReturnType<MockVault["review"]>>;
       try {
         reviewed = await this.review(session, choice, false);
@@ -1370,6 +1474,8 @@ export class MockVault {
           const edit = reviewed.facts.edit as Edit;
           const s: VaultSet = { org_id: m.org_id!, org_slug: m.org_slug!, org_title: m.org_title!, service_id: m.service_id!, service_slug: m.service_slug!, service_title: m.service_title!, set_id: m.set_id!, set_slug: m.set_slug!, set_title: m.set_title!, kind: "secret", revision: 1, names: [edit.entries[0]!.name], allow_reveal: true, signatures: 0, ...(m.note ? { note: m.note } : {}), ...(m.url ? { url: m.url } : {}) };
           this.sets.push(s);
+          // A secret's note and link are its description (revision 1, written by the owner).
+          if (m.note || m.url) this.describes.set(s.set_id, { text: m.note ?? "", url: m.url ?? "", facts: [], revision: 1, host: "", edited: false, accepted_at: Date.now() });
           this.values.set(s.set_id, new Map([[edit.entries[0]!.name, edit.entries[0]!.value]]));
           this.note(s.set_id, "vault_secret_create", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=1 env=${s.names[0]}`);
           return { set_id: s.set_id, path: `${s.org_slug}/${s.service_slug}/${s.set_slug}`, env_name: s.names[0] };
@@ -1377,7 +1483,29 @@ export class MockVault {
         case "secret-convert": {
           const s = this.sets.find((x) => x.set_id === c.id)!;
           Object.assign(s, { kind: "secret", ...(signed.note ? { note: signed.note } : {}), ...(signed.url ? { url: signed.url } : {}) });
+          if ((signed.note || signed.url) && !this.describes.has(s.set_id)) this.describes.set(s.set_id, { text: (signed.note as string) ?? "", url: (signed.url as string) ?? "", facts: [], revision: 1, host: "", edited: false, accepted_at: Date.now() });
           this.note(s.set_id, "vault_secret_convert", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=${s.revision} env=${s.names[0]}`);
+          return { ok: true };
+        }
+        case "describe": {
+          const it = this.describeItems().find((i) => i.set_id === c.id)!;
+          const revision = this.describeWrite(it, signed.new as Description, { host: "", edited: false });
+          this.deps.audit("vault_describe", "set:" + it.set_id, `${it.path} revision=${revision}`);
+          return { ok: true, revision };
+        }
+        case "describe-accept": {
+          const p = this.describeProposals.find((x) => x.id === c.id)!;
+          const it = this.describeItems().find((i) => i.set_id === p.set_id)!;
+          const edited = signed.edited as boolean;
+          const revision = this.describeWrite(it, signed.new as Description, { host: p.host, edited }, p.id);
+          Object.assign(p, { status: "accepted", result_revision: revision, edited });
+          this.deps.audit("vault_describe", "set:" + it.set_id, `${it.path} revision=${revision} host=${p.host} proposal=${p.id} edited=${edited}`);
+          return { ok: true, revision };
+        }
+        case "describe-discard": {
+          const p = this.describeProposals.find((x) => x.id === c.id)!;
+          p.status = "discarded";
+          this.deps.audit("describe_discarded", "describe:" + p.id, p.path);
           return { ok: true };
         }
         case "standing-cap": {

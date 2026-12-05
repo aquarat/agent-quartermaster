@@ -8,6 +8,7 @@
 
 import { h, type Child } from "./dom";
 import { visibleText as vt } from "./format";
+import { describedContext } from "./describe";
 
 export interface CardSpec {
   /** The kind badge: what is asked for ("SSH", "Env sets", "GitHub request", …). */
@@ -36,6 +37,9 @@ export interface CardSpec {
   facts?: Child[];
   /** What follows the details: lists, digests, token boxes. */
   more?: Child[];
+  /** The item the card is about: its description (if any) is shown as unsigned context,
+   * just above the host's reason. */
+  setId?: string;
   /** The host's own words: reasonBox or agentSays. */
   reason?: Child;
   /** Duration, "don't ask again", ticks: just above the buttons. */
@@ -88,6 +92,7 @@ export function approvalCard(c: CardSpec): HTMLElement {
     c.warnings ?? null,
     c.facts?.length ? h("dl", { class: "facts" }, c.facts) : null,
     c.more ?? null,
+    describedContext(c.setId),
     c.reason ?? null,
     c.controls?.length ? h("div", { class: "card-controls" }, c.controls) : null,
     c.actions.length ? h("div", { class: "actions" }, c.actions) : null,

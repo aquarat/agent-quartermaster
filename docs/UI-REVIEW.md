@@ -104,3 +104,17 @@ audit rows with last change and last use ([API.md](API.md#vault-web-form-reveal-
   is the alternative.
 * `web/screenshots/*.png` in the repository still show the old layout (`capture.ts` is updated;
   the pictures were left alone to keep this change free of binaries).
+
+## Descriptions on Vault items (0.18.0, 2026-12-05)
+
+Decision `261205-093808-01` items 10 and 11 ([API.md](API.md), "Descriptions on Vault items").
+A description is words about an item; it decides nothing, so it is drawn as text people and
+agents wrote: escaped, inside `<bdi>`, and on cards fenced like the agent's reason.
+
+| Page | Change |
+|---|---|
+| **Vault → item** | A *Description* card on every item the broker describes (env sets, secrets, signing keys, SSH keys, GitHub, Cloudflare, SSH targets): the text with its line breaks, the link as a real link (new tab, `noopener noreferrer`) only here, the facts, and who wrote it ("you", "build-1, accepted by you on 5 Dec", "build-1, edited and accepted by you"). **Description…** opens text, link and fact rows (suggested labels per kind as buttons); the broker's own reason shows before any tap; one passkey tap saves (`describe`). A secret's note and link are its description now and are no longer repeated in the secret's own card. |
+| **Vault → search** | Also matches a description's text, link and facts. |
+| **Approvals → Descriptions hosts propose** | A new section after the env cards, newest first, counted in the Approvals badge: the item, old → new for text, link and facts (unchanged parts marked), "written by HOST, not checked by aqmas", the reason (unverified), Ref and expiry; **Edit before accepting…** (the edited text is what is signed, recorded as edited), **Accept…** and **Discard…**, one tap each. |
+| **Approvals → every card about an item** | Env releases, env proposals, staged edits, signing and SSH key requests, GitHub requests, SSH, exec and Cloudflare requests: the item's description as "About this item, context only, not signed · written by …", above the agent's reason; its link is text, never a link. |
+| **Broker keys → Batch** | Description proposals may be ticked with the other ordinary decisions and accepted as proposed (an edit or a discard is its own tap); each is checked against the exact `describe-accept` text before the tap. |

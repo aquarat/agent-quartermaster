@@ -154,6 +154,10 @@ export interface VaultState {
   github?: import("./github").GHOwnerRequest[];
   /** The broker's capability catalogue (compared with the page's own in github.ts). */
   capabilities?: import("./ghaccess").Capability[];
+  /** Every live item with its description (docs/API.md "Descriptions"; absent before 0.18.0). */
+  descriptions?: import("./describe").DescribeItem[];
+  /** Pending description proposals, newest first (absent before 0.18.0). */
+  describe_proposals?: import("./describe").DescribeProposal[];
 }
 export const BIN_SECONDS = 604800;
 /** GET /api/ui/seal/vault/history: the item view's "recent activity" (0 = not in the rows read). */

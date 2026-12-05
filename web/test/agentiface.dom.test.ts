@@ -197,8 +197,11 @@ describe("agent interface, secrets and don't-ask-again in a DOM", () => {
     expect(page.el.querySelector(".vault-title")!.textContent).toContain("Secret · " + PATH);
     expect(main.textContent).toContain("Delivered as");
     expect(main.textContent).toContain("TAILNET_API_KEY");
-    expect(main.textContent).toContain("admin console key");
-    expect(main.querySelector<HTMLAnchorElement>("a")!.href).toBe("https://example.com/admin/keys");
+    // The note and link are the secret's description (0.18.0): its own card, not repeated here.
+    const about = page.el.querySelector<HTMLElement>(".vault-describe")!;
+    expect(about.textContent).toContain("admin console key");
+    expect(about.querySelector<HTMLAnchorElement>("a.describe-link")!.href).toBe("https://example.com/admin/keys");
+    expect(main.textContent).not.toContain("admin console key");
     expect(main.querySelector(".kv-row")).toBeNull(); // not an env set's key editor
     expect(main.textContent).not.toContain(VALUE);
     const use = page.el.querySelector(".vault-use")!.textContent!;

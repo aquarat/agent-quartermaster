@@ -3692,3 +3692,68 @@ dialog.search-dialog::backdrop {
     overflow-x: auto;
   }
 }
+
+/* Descriptions (docs/API.md "Descriptions"): words people and agents wrote about an item.
+   On cards they are context, fenced like the agent's reason; nothing in them is signed. */
+.describe-context {
+  position: relative;
+  background: var(--agent-bg);
+  color: var(--agent-ink);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px 12px 22px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.9375rem;
+  unicode-bidi: isolate;
+}
+.describe-context::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 10px;
+  border-radius: var(--radius-ctl) 0 0 var(--radius-ctl);
+  background: repeating-linear-gradient(-45deg, var(--agent-hatch) 0 4px, transparent 4px 8px);
+  border-right: 1px solid var(--agent-hatch);
+}
+.describe-body {
+  display: grid;
+  gap: 6px;
+}
+.describe-text,
+.describe-url,
+.describe-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.describe-link-text {
+  overflow-wrap: anywhere;
+}
+.describe-fact-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.describe-text-input {
+  width: 100%;
+}
+.describe-changes {
+  display: grid;
+  gap: 8px;
+}
+.describe-change .describe-part {
+  font-weight: 700;
+  margin: 0;
+}
+.describe-old {
+  opacity: 0.75;
+}
+.describe-proposal-edit .describe-edit {
+  margin-top: 8px;
+}
+@media (max-width: 480px) {
+  .describe-fact-row {
+    grid-template-columns: 1fr;
+  }
+}

@@ -63,6 +63,7 @@ const KINDS: Record<string, string> = {
   enrollment: "to enrol",
   "env-release": "env values",
   "env-proposal": "to store env values",
+  "describe-proposal": "to describe an item",
   sign: "signatures",
   "ssh-key": "SSH logins with a key",
   "ssh-handout": "a PRIVATE SSH key hand-out",
