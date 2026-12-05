@@ -178,7 +178,7 @@ export type DescribeSelection = { proposal: DescribeProposal; items: DescribeIte
 export function checkDescribeItem(text: string, s: DescribeSelection, v: SealView) {
   checkReviewText(text, batchExpectation(s.items, s.proposal, v));
   const p = s.proposal;
-  return [`Ref ${p.id.slice(-6)} · accept the description ${p.host} proposed for ${p.path}`, `Requester explanation (unverified): ${p.reason}`, text].join("\n");
+  return [`Ref ${p.id.slice(-6)} · accept the description ${p.host} proposed for ${p.path}`, `Requester explanation (unverified): ${p.reason}`, text].join("\n"); // shown in a <pre> through visibleText
 }
 export function checkEnvItem(text: string, s: EnvSelection, v: SealView) {
   const r = s.release, ttl = envChoice(s).ttl_seconds;
@@ -536,14 +536,19 @@ export function multiPanel(
     box.append(h("div", { "data-env-release": r.id }, h("label", null, on, ` Ref ${r.id.slice(-6)} · ${r.host} · ${r.path} (${r.mode})`), h("label", null, " seconds ", ttl), h("label", null, deny, " Deny")));
   }
   // Description proposals, accepted as proposed (never under a window: it has no button here).
+  // Accepting one ends the item's others, so at most one per item may be ticked; one whose
+  // complete description fails today's rules needs an edit on its own card first.
+  const descBoxes: { set: string; on: HTMLInputElement }[] = [];
   for (const d of [...describe.proposals].sort(newestFirst)) {
-    if (!describe.items?.some((i) => i.set_id === d.set_id)) continue;
+    if (!describe.items?.some((i) => i.set_id === d.set_id) || d.problem) continue;
     const on = h("input", { type: "checkbox" });
     descList.push(() => (on.checked ? { proposal: d, items: describe.items } : undefined));
+    descBoxes.push({ set: d.set_id, on });
     on.onchange = () => {
+      for (const x of descBoxes) if (x.on !== on && x.set === d.set_id) x.on.disabled = on.checked;
       go.textContent = `Approve selected (${count()})`;
     };
-    box.append(h("div", { "data-describe-proposal": d.id }, h("label", null, on, visibleText(` Ref ${d.id.slice(-6)} · ${d.host} · accept the description proposed for ${d.path}`))));
+    box.append(h("div", { "data-describe-proposal": d.id }, h("label", null, on, ` Ref ${d.id.slice(-6)} · `, h("bdi", null, visibleText(d.host)), " · accept the description proposed for ", h("bdi", null, visibleText(d.path)))));
   }
   box.append(go, review);
   return box;

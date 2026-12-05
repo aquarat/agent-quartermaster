@@ -263,4 +263,56 @@ describe("Descriptions in a DOM", () => {
     const edited = describeMetadata({ action: "describe-accept", target: it, path: p.path, old: p.old, old_revision: p.old_revision, proposed: p.proposed, new: { ...p.proposed, text: "other" }, host: p.host, enrollment: p.enrollment, address: p.address });
     expect(() => checkDescribeItem(canonicalJSON({ ...exp, metadata: edited, issued_at: "2026-12-05T10:00:00Z", nonce: "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ" }), { proposal: p, items: state.descriptions }, seal)).toThrow();
   });
+
+  test("the Batch panel takes one proposal per item, none that needs an edit, and isolates names", async () => {
+    const v = vault();
+    const a = v.exampleDescribeProposal("club/website/deploy", "build-1");
+    const b2 = v.exampleDescribeProposal("club/website/deploy", "web-1");
+    await reload();
+    const { multiPanel, TabWindow } = await import("../src/approvals");
+    const props = state.describe_proposals!;
+    const stale = { ...props.find((x) => x.id === a)!, id: "01MOCKSTALE0000000000000000", problem: "link: one http:// or https:// address of at most 300 characters, without spaces or a password" };
+    const panel = multiPanel(api, auth, seal, new TabWindow(), [], () => {}, [], { items: state.descriptions, proposals: [...props, stale] });
+    const one = panel.querySelector(`[data-describe-proposal="${a}"] input`) as HTMLInputElement;
+    const two = panel.querySelector(`[data-describe-proposal="${b2}"] input`) as HTMLInputElement;
+    expect(panel.querySelector(`[data-describe-proposal="${stale.id}"]`)).toBeNull();
+    one.checked = true;
+    one.dispatchEvent(new win.Event("change") as unknown as Event);
+    one.onchange?.(new win.Event("change") as unknown as Event);
+    expect(two.disabled).toBe(true);
+    one.checked = false;
+    one.onchange?.(new win.Event("change") as unknown as Event);
+    expect(two.disabled).toBe(false);
+    expect(panel.querySelector(`[data-describe-proposal="${a}"] bdi`)!.textContent).toBe("build-1");
+  });
+
+  test("opening the editor and accepting signs it unedited; a stored part that fails is named", async () => {
+    const v = vault();
+    // A label ending in a no-break space: valid for the broker, and not trimmed by the form.
+    const id = v.addDescribeProposal("club/website/deploy", { facts: [{ label: "Owner\u00a0", value: "web\u00a0team" }] }, { host: "laptop" });
+    await reload();
+    const p = state.describe_proposals!.find((x) => x.id === id)!;
+    const { describeProposalCard, descriptionCard } = await import("../src/describePage");
+    const b = box();
+    b.append(describeProposalCard(host, seal, state.descriptions, p));
+    click(b, "Edit before accepting…");
+    const seen = changed;
+    click(b, "Accept…");
+    await until(() => !!b.querySelector(".vault-confirm .confirm"));
+    expect(b.querySelector(".vault-confirm .confirm")!.textContent).toBe("Accept with passkey");
+    click(b, "Accept with passkey");
+    await until(() => changed > seen);
+    expect(v.describeProposals.find((x) => x.id === id)).toMatchObject({ status: "accepted", edited: false });
+    b.remove();
+    // The card names a proposal's stale part, and the item page a stored one.
+    const b3 = box();
+    b3.append(describeProposalCard(host, seal, state.descriptions, { ...p, problem: "link: bad" }));
+    expect(b3.querySelector(".describe-proposal-stale")!.textContent).toContain("link: bad");
+    expect(b3.querySelector(".describe-proposal-who bdi:last-of-type")).not.toBeNull();
+    await reload();
+    const item = state.descriptions!.find((x) => x.path === "club/website/deploy")!;
+    b3.replaceChildren(descriptionCard(host, seal, { ...item, description: { ...item.description!, url: "https://example.com/caf\u00e9" } }));
+    expect(b3.querySelector(".describe-stale")!.textContent).toContain("link:");
+    b3.remove();
+  });
 });

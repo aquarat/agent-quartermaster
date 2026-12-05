@@ -311,16 +311,17 @@ export class MockVault {
     const hst = this.hosts.find((x) => x.name === (opts.host ?? "build-1"));
     if (!item || !hst) throw new Error("no item or host for " + path);
     const old = normal(item.description);
-    const proposed = normal({ ...old, ...parts });
-    const prob = descriptionProblem(proposed);
+    // Like the broker: only the parts sent are checked; the rest is the current one.
+    const prob = descriptionProblem(normal(parts));
     if (prob) throw new Error(prob);
+    const proposed = normal({ ...old, ...parts });
     // One pending proposal per item and host: a new one replaces the host's own.
     for (const p of this.describeProposals) if (p.set_id === item.set_id && p.host === hst.name && p.status === "pending") Object.assign(p, { status: "expired", end_note: "replaced by a newer proposal from the same host" });
     const now = Date.now();
     const id = "01MOCKDESCRB" + String(this.describeProposals.length + 1).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
     this.describeProposals.push({
       id, ref: id.slice(-6).toUpperCase(), path, title: item.set_title, kind: item.kind, host: hst.name, address: hst.address, reason: opts.reason ?? "record what this item is for after listing it",
-      proposed, base_revision: item.description?.revision ?? 0, status: "pending", end_note: "", created_at: now, expires_at: now + 600_000, result_revision: 0, edited: false,
+      proposed, sent: { ...parts }, problem: "", base_revision: item.description?.revision ?? 0, status: "pending", end_note: "", created_at: now, expires_at: now + 600_000, result_revision: 0, edited: false,
       org_id: item.org_id, org_title: item.org_title, set_id: item.set_id, enrollment: hst.enrollment, old, old_revision: item.description?.revision ?? 0,
     });
     this.deps.audit("describe_proposed", "describe:" + id, `${path} base_revision=${item.description?.revision ?? 0} from=${hst.address}`);
@@ -341,7 +342,8 @@ export class MockVault {
     // The owner's view: the item's current description as "old".
     return this.describeProposals.filter((x) => x.status === "pending").map((p) => {
       const it = items.find((i) => i.set_id === p.set_id)!;
-      return { ...p, old: normal(it.description), old_revision: it.description?.revision ?? 0 };
+      const old = normal(it.description), proposed = normal({ ...old, ...(p.sent ?? {}) });
+      return { ...p, proposed, problem: descriptionProblem(proposed) ?? "", old, old_revision: it.description?.revision ?? 0 };
     });
   }
 

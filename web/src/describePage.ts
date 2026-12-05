@@ -81,10 +81,13 @@ export function descriptionForm(initial: Description, kind: string): { el: HTMLE
     refreshSuggest();
   };
   for (const f of initial.facts) addRow(f.label, f.value);
+  // Only what the broker itself refuses at the ends (a space or a line break) is trimmed, so
+  // opening the form and accepting changes nothing the host wrote.
+  const ends = (s: string) => s.replace(/^[ \n]+|[ \n]+$/g, "");
   const value = (): Description => ({
-    text: text.value.replace(/\r\n?/g, "\n").replace(/^[ \n]+|[ \n]+$/g, ""),
-    url: url.value.trim(),
-    facts: facts.map((f) => ({ label: f.label.value.trim(), value: f.value.value.trim() })).filter((f) => f.label !== "" || f.value !== ""),
+    text: ends(text.value.replace(/\r\n?/g, "\n")),
+    url: ends(url.value),
+    facts: facts.map((f) => ({ label: ends(f.label.value), value: ends(f.value.value) })).filter((f) => f.label !== "" || f.value !== ""),
   });
   const problem = () => descriptionProblem(value());
   for (const x of [text, url]) x.addEventListener("input", fire);
@@ -110,6 +113,9 @@ export function descriptionCard(host: VaultHost, seal: SealView, item: DescribeI
   const shown = normal(d);
   if (!d || isEmpty(shown)) replace(body, h("p", { class: "muted describe-none" }, "No description. Say what this item is for, where it was made, who to ask: you, and agents that list this organisation, see it here."));
   else replace(body, descriptionBody(shown, true), h("p", { class: "hint muted describe-by" }, "Written by ", h("bdi", null, vt(writtenBy(d))), ` · revision ${d.revision}`));
+  // A description stored before today's rules (a secret's old note or link): say what to fix.
+  const stale = d && !isEmpty(shown) ? descriptionProblem(shown) : null;
+  if (stale) body.append(h("p", { class: "warn describe-stale" }, "Stored before today's rules, so it must be changed before it can be saved again: ", vt(stale)));
   const open = btn("Description…", "small describe-open", () => {
     open.hidden = true;
     const form = descriptionForm(shown, item.kind);
@@ -216,10 +222,12 @@ export function describeProposalCard(host: VaultHost, seal: SealView, items: Des
     className: "describe-proposal",
     attrs: { "data-id": p.id, "data-describe-proposal": p.id },
     above: [h("p", { class: "mono" }, vt(p.path))],
-    what: h("h3", { class: "target describe-proposal-who" }, h("bdi", { class: "host-name" }, vt(p.host)), " proposes a description for ", h("bdi", null, vt(p.title)), ` (${kindWord(p.kind)}, ${vt(p.org_title)})`),
+    what: h("h3", { class: "target describe-proposal-who" }, h("bdi", { class: "host-name" }, vt(p.host)), " proposes a description for ", h("bdi", null, vt(p.title)), ` (${kindWord(p.kind)}, `, h("bdi", null, vt(p.org_title)), ")"),
     warnings: [
       h("p", { class: "warn describe-proposal-untrusted" }, "Written by ", h("bdi", { class: "host-name" }, vt(p.host)), ", not checked by aqmas. Once accepted it is shown to the agents of hosts that may list this organisation, marked as untrusted text; it never decides anything."),
       known ? null : h("p", { class: "error" }, "This page does not know that item. Reload; do not decide."),
+      // A part the host kept fails today's rules (stored before them): edit it before accepting.
+      p.problem ? h("p", { class: "warn describe-proposal-stale" }, "Part of the current description was stored before today's rules; edit it before accepting: ", vt(p.problem)) : null,
     ],
     more: [changesList(old, proposed)],
     reason: reasonBox(p.reason),

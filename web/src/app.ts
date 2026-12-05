@@ -194,6 +194,8 @@ export class App {
   private envState?:EnvState;
   /** descriptionsKey of the descriptions the cards were last drawn with. */
   private describedKey = "";
+  /** Sections to draw once more (their cards show descriptions) when they are next not busy. */
+  private redrawWanted = new Set<string>();
   /** Credential sets (docs/API.md "Vault"): undefined when this server has none. */
   private vaultState?: VaultState;
   private vaultView?: VaultView;
@@ -352,7 +354,7 @@ export class App {
       this.vaultState=serving(this.seal)&&s.catalogue_enabled&&this.api.vaultState?await this.api.vaultState().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       // Item descriptions are drawn on every card about an item (unsigned context): when one
       // changed, those cards are drawn again once.
-      {const k=descriptionsKey(this.vaultState?.descriptions);setDescriptions(this.vaultState?.descriptions);if(k!==this.describedKey){this.describedKey=k;for(const n of ['pending','signing','github','env'])this.rendered.delete(n);}}
+      {const k=descriptionsKey(this.vaultState?.descriptions);setDescriptions(this.vaultState?.descriptions);if(k!==this.describedKey){this.describedKey=k;for(const n of ['pending','signing','github','env'])this.redrawWanted.add(n);}}
       // Organisation requests (404: a broker without them, or before the switch to organisations).
       const orq=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
@@ -1347,6 +1349,11 @@ export class App {
   private section(name: string, data: unknown, build: () => Child[], hidden = false, defer = false, count?: number): void {
     const key = JSON.stringify(data) ?? "undefined";
     const sec = $(`#sec-${name}`, this.root);
+    // A description changed: draw again, but never a section that is busy (mid-tap).
+    if (this.redrawWanted.has(name) && !(defer && this.rendered.has(name))) {
+      this.redrawWanted.delete(name);
+      this.rendered.delete(name);
+    }
     if (this.rendered.get(name) === key) return;
     if (defer && this.rendered.has(name)) return;
     sec.hidden = hidden;

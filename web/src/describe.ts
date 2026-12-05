@@ -78,6 +78,10 @@ export interface DescribeProposal {
   enrollment: string;
   old: Description;
   old_revision: number;
+  /** The parts the host sent (absent ones keep the current); `proposed` is the result. */
+  sent?: { text?: string; url?: string; facts?: Fact[] };
+  /** Why `proposed` fails today's rules (a stored part written before them), or "". */
+  problem?: string;
 }
 
 export const EMPTY: Description = { text: "", url: "", facts: [] };
@@ -109,24 +113,25 @@ function clean(s: string, allowNewline: boolean): boolean {
 }
 const padded = (s: string) => s !== "" && (s[0] === " " || s[0] === "\n" || s[s.length - 1] === " " || s[s.length - 1] === "\n");
 const chars = (s: string) => [...s].length;
-const utf8Length = (s: string) => new TextEncoder().encode(s).length;
 
 export const TEXT_PROBLEM = "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end";
 export const LINK_PROBLEM = "link: one http:// or https:// address of at most 300 characters, without spaces or a password";
 
-/** Why a link is refused (null = fine). */
+/** The one rule for a link (internal/describe LinkRE, the same expression): lower-case http
+ * or https, a DNS name, dotted IPv4 or bracketed IPv6 host (no "%", no user), an optional
+ * port, then ASCII URI characters with every "%" a two-digit hex escape. */
+export const LINK_RE = /^https?:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?(?:\/(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*)*(?:\?(?:[A-Za-z0-9._~!$&'()*+,;=:@\/?-]|%[0-9A-Fa-f]{2})*)?(?:#(?:[A-Za-z0-9._~!$&'()*+,;=:@\/?-]|%[0-9A-Fa-f]{2})*)?$/;
+
+/** Why a link is refused (null = fine): at most 300 characters matching LINK_RE, a given
+ * port 1 to 65535. */
 export function linkProblem(link: string): string | null {
   if (link === "") return null;
-  let u: URL;
-  try {
-    u = new URL(link);
-  } catch {
-    return LINK_PROBLEM;
+  const m = LINK_RE.exec(link);
+  if (link.length > MAX_URL || !m) return LINK_PROBLEM;
+  if (m[1] !== undefined) {
+    const port = Number(m[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return LINK_PROBLEM;
   }
-  // The host and user as Go's url.Parse reads them from the text itself (the WHATWG parser
-  // repairs "http:///x" and "https:host", which Go leaves without a host).
-  const auth = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(link)?.[1] ?? "";
-  if (utf8Length(link) > MAX_URL || !clean(link, false) || /[ \\"<>`]/.test(link) || (u.protocol !== "https:" && u.protocol !== "http:") || !u.host || auth === "" || auth.includes("@") || u.username || u.password) return LINK_PROBLEM;
   return null;
 }
 
@@ -308,7 +313,7 @@ export function describedContext(setId: string | undefined | null): HTMLElement 
   return h(
     "div",
     { class: "describe-context", role: "group", "aria-label": "About this item (context, not part of what you approve)" },
-    h("p", { class: "agent-label" }, "About this item", h("span", { class: "muted" }, `, context only, not signed · written by ${vt(writtenBy(d))}`)),
+    h("p", { class: "agent-label" }, "About this item", h("span", { class: "muted" }, ", context only, not signed · written by ", h("bdi", null, vt(writtenBy(d))))),
     descriptionBody(normal(d), false),
   );
 }
