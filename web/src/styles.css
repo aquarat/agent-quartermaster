@@ -3555,6 +3555,8 @@ dialog.search-dialog::backdrop {
 
 .gh-wizard .gh-step {
   display: grid;
+  /* One column no wider than the card: a wide table scrolls inside it instead of widening it. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 .gh-wizard .gh-step[hidden] {
