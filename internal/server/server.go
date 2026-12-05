@@ -465,6 +465,7 @@ func (s *Server) sweeper(ctx context.Context) {
 				s.refreshNoticeTopic(ctx)
 				s.ghExpirySweep(ctx) // GitHub tokens near or past their expiry (github_guide.go)
 				s.cfExpirySweep(ctx) // the Cloudflare token near or past its expiry (cfweb.go)
+				s.cfItemsSweep(ctx)  // the other Cloudflare items: daily token check, expiry notices (cfitemweb.go)
 			}
 			if q := s.store.Q(); q.Scoped() {
 				if n, err := q.SweepOrgRequests(ctx, s.now()); err != nil {

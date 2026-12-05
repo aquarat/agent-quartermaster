@@ -73,7 +73,9 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 			l.Hard = min(l.Hard, 7200)
 		}
 		l.DefaultTTL = min(sc.DefaultTTL, l.Hard)
-		if b.PolicyRevision > 1 {
+		if b.PolicyRevision > 1 || !s.cfIsPersonalSet(b.SetID) {
+			// An item outside the personal organisation takes its organisation's default
+			// from the start (decision 261205-093808-01 item 4), within the scope's limits.
 			l.DefaultTTL = p.Default
 		}
 		l.Auto = r.Auto && sc.AutoApprove

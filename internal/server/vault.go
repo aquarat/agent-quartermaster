@@ -197,6 +197,7 @@ func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/vault/attempt", s.vaultAttempt)
 	s.githubWebRoutes(m)
 	s.cloudflareWebRoutes(m)
+	s.cloudflareItemRoutes(m)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
 		s.sealedEndpoint(m, path, fn)
 	}

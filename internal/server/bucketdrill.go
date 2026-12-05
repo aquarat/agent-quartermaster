@@ -86,7 +86,8 @@ func DrillBackup(path, recipient string, identity []byte, cf *config.Cloudflare)
 				k.Destroy()
 				return "", fmt.Errorf("%s did not open", row.Label)
 			}
-			if row.Kind == seal.RoleCFProxy && !cfg.Cloudflare.Enabled {
+			_, item := s.cfItems().bySet[row.Ref]
+			if row.Kind == seal.RoleCFProxy && !item && !cfg.Cloudflare.Enabled {
 				nUnchecked++
 			} else {
 				err = s.checkRecords(ctx, q, row, b, bk)

@@ -96,7 +96,8 @@ type cfItemState struct {
 	anchor    map[string]cfAnchorEntry // what the anchor file says (the heads applied last)
 	holds     map[string]cfItemHold    // sticky holds by set
 	limiter   *cfproxy.Limiter
-	lastCheck map[string]int64 // set -> unix ms of the last daily token check
+	lastCheck map[string]int64  // set -> unix ms of the last daily token check
+	noticeDay map[string]string // set -> local day of the last expiry notice (this process)
 }
 
 type cfAnchorEntry struct {

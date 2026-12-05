@@ -406,3 +406,36 @@ func (q *Q) SetPath(ctx context.Context, set string) (string, error) {
 	err := q.q.QueryRowContext(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug FROM credential_sets s JOIN services v ON v.id=s.service_id JOIN organisations o ON o.id=v.org_id WHERE s.id=?`, set).Scan(&p)
 	return p, notFound(err)
 }
+
+// AppServices lists an organisation's live application services (where items may be made).
+func (q *Q) AppServices(ctx context.Context, org string) ([]CFItemService, error) {
+	out := []CFItemService{}
+	err := q.rows(ctx, `SELECT id,slug,title FROM services WHERE org_id=? AND provider='application' AND NOT archived ORDER BY slug`, func(rs *sql.Rows) error {
+		var v CFItemService
+		err := rs.Scan(&v.ID, &v.Slug, &v.Title)
+		out = append(out, v)
+		return err
+	}, org)
+	return out, err
+}
+
+// SetSlugTaken reports whether a live or archived set of service already has slug.
+func (q *Q) SetSlugTaken(ctx context.Context, service, slug string) (bool, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM credential_sets WHERE service_id=? AND slug=?`, service, slug).Scan(&n)
+	return n > 0, err
+}
+
+// SetExists reports whether a set (or service) row with this ID exists.
+func (q *Q) CatalogueIDTaken(ctx context.Context, id string) (bool, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM credential_sets WHERE id=?1)+(SELECT count(*) FROM services WHERE id=?1)+(SELECT count(*) FROM organisations WHERE id=?1)`, id).Scan(&n)
+	return n > 0, err
+}
+
+// PersonalOrg is the personal organisation's ID.
+func (q *Q) PersonalOrg(ctx context.Context) (string, error) {
+	var org string
+	err := q.q.QueryRowContext(ctx, `SELECT org_id FROM personal_cutover WHERE singleton=1`).Scan(&org)
+	return org, notFound(err)
+}
