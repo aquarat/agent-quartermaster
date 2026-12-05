@@ -108,6 +108,9 @@ func (s *Store) migrate(ctx context.Context) error {
 			if _, err := s.db.ExecContext(ctx, execDDL); err != nil {
 				return err
 			}
+			if _, err := s.db.ExecContext(ctx, cfItemsDDL); err != nil {
+				return err
+			}
 			return upgradeRequestsView(ctx, s.db)
 		}
 		return fmt.Errorf("store: database schema version %d is newer than this binary (%d)", ver, len(migrations))
@@ -681,6 +684,9 @@ type Grant struct {
 	TokenID        string
 	TokenDelivered bool
 	TokenDeletedAt *time.Time
+	// SetID is the set the grant's request was bound to (filled by ActiveProxyGrants on a
+	// scoped store: the Cloudflare item the proxy serves it with).
+	SetID string
 }
 
 // Active reports whether the grant is usable at now (not revoked, inside its validity).
@@ -841,6 +847,9 @@ func (q *Q) ActiveProxyGrants(ctx context.Context, hostID int64, ids []string, n
 		if err != nil {
 			return nil, err
 		}
+		if g.SetID, err = q.RequestSet(ctx, g.RequestID); err != nil {
+			return nil, err
+		}
 		out = append(out, g)
 	}
 	return out, nil
@@ -849,23 +858,30 @@ func (q *Q) ActiveProxyGrants(ctx context.Context, hostID int64, ids []string, n
 // HasActiveCFGrant reports whether hostID holds any active Cloudflare grant (either mode).
 // CountActiveCFGrantsLike counts hostID's active Cloudflare grants with this scope, canonical
 // params and mode (caps auto-approved grants: an agent should reuse one, not mint many).
-func (q *Q) CountActiveCFGrantsLike(ctx context.Context, hostID int64, scope, scopeParams, mode string, now time.Time) (int, error) {
+// On a scoped store only grants bound to set count (the cap is per Cloudflare item).
+func (q *Q) CountActiveCFGrantsLike(ctx context.Context, hostID int64, set, scope, scopeParams, mode string, now time.Time) (int, error) {
 	var n int
 	query, args := q.personalOnly("SELECT count(*) FROM grants WHERE host_id = ? AND scope = ? AND scope_params = ? AND mode = ? AND "+activeCF, []any{hostID, scope, scopeParams, mode, ms(now), ms(now)}, "request_id", hostID, now)
+	if q.scoped {
+		query += " AND request_id IN (SELECT request_id FROM request_bindings WHERE set_id=?)"
+		args = append(args, set)
+	}
 	err := q.q.QueryRowContext(ctx, query, args...).Scan(&n)
 	return n, err
 }
 
 // ActiveCFScopes lists the distinct scopes of hostID's active Cloudflare grants (either mode).
 func (q *Q) ActiveCFScopes(ctx context.Context, hostID int64, now time.Time) ([]string, error) {
-	return q.CFScopesAt(ctx, hostID, now, "")
+	return q.CFScopesAt(ctx, hostID, now, "", "")
 }
 
-func (q *Q) CFScopesAt(ctx context.Context, hostID int64, now time.Time, peer string) ([]string, error) {
+// CFScopesAt lists the scopes of hostID's active Cloudflare grants; on a scoped store only
+// those requested from peer and bound to set (one Cloudflare item).
+func (q *Q) CFScopesAt(ctx context.Context, hostID int64, now time.Time, peer, set string) ([]string, error) {
 	query, args := q.personalOnly("SELECT DISTINCT scope FROM grants WHERE host_id = ? AND "+activeCF, []any{hostID, ms(now), ms(now)}, "request_id", hostID, now)
 	if q.scoped {
-		query += " AND peer_address=?"
-		args = append(args, peer)
+		query += " AND peer_address=? AND request_id IN (SELECT request_id FROM request_bindings WHERE set_id=?)"
+		args = append(args, peer, set)
 	}
 	rows, err := q.q.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -946,6 +962,9 @@ type Standing struct {
 	Scope       string
 	ScopeParams string
 	Mode        string
+	// SetID is the set the source request was bound to (scoped stores; "" otherwise): a
+	// rule approves requests for that set only.
+	SetID string
 }
 
 const standingCols = "id, host_id, host_name, kind, target_host, login_user, max_ttl, created_at, expires_at, revoked_at, uses, source_request_id, peer_address, scope, scope_params, mode"
@@ -990,16 +1009,26 @@ func (q *Q) ActiveStanding(ctx context.Context, hostID int64, now time.Time) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []*Standing
 	for rows.Next() {
 		s, err := scanStanding(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range out {
+		if st.SetID, err = q.RequestSet(ctx, st.SourceRequestID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // UseStanding increments the use counter of an active standing approval.

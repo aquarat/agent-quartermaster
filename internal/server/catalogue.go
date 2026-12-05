@@ -21,7 +21,6 @@ var catalogueTitle = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$`)
 var initialPolicy = api.DurationPolicy{Default: 3600, Soft: 86400, Indefinite: true, StandingDefault: 3600, StandingSoft: 86400, StandingIndefinite: true}
 
 func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk int64) (api.Catalogue, error) {
-	rt := s.cfr()
 	var empty api.Catalogue
 	if s.seal != nil {
 		if err := s.sealOwner(ctx, q, sess, pk); err != nil {
@@ -55,10 +54,17 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 		if err != nil {
 			return c, err
 		}
+		// A Cloudflare item: an application set with a cf_items row.
+		cfItems, err := q.CFItemSets(ctx)
+		if err != nil {
+			return c, err
+		}
 		for i := range c.Orgs {
 			for j := range c.Orgs[i].Services {
 				for k := range c.Orgs[i].Services[j].Sets {
-					if set := &c.Orgs[i].Services[j].Sets[k]; sshKeys[set.ID] {
+					if set := &c.Orgs[i].Services[j].Sets[k]; cfItems[set.ID] {
+						set.Kind = store.KindCFItem
+					} else if sshKeys[set.ID] {
 						set.Kind = "ssh-key"
 					} else if signers[set.ID] {
 						set.Kind = "signer"
@@ -75,6 +81,8 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 			if !r.Auto {
 				continue
 			}
+			// The catalogue of the rule's own item (the personal one for its set).
+			rt := s.cfCatalogueRT(r.Set)
 			if rt.cat == nil {
 				return c, errConflict("unavailable automatic scope")
 			}
@@ -126,7 +134,6 @@ func (s *Server) catalogueHandler(w http.ResponseWriter, r *http.Request, sess s
 }
 
 func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api.CatalogueChange) error {
-	rt := s.cfr()
 	bad := errConflict("catalogue or admission changed; reload and review again")
 	if cat.OwnerID != c.Owner || !slices.Contains(canon.CatalogueActions[obj], action) {
 		return bad
@@ -238,6 +245,7 @@ func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api
 					}
 					continue
 				}
+				rt := s.cfCatalogueRT(r.Set)
 				if rt.cat == nil {
 					return bad
 				}

@@ -25,6 +25,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
 	"github.com/aquarat/agent-quartermaster/internal/server/policy"
 	"github.com/aquarat/agent-quartermaster/internal/server/secretfile"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
@@ -74,6 +75,9 @@ type cfRuntime struct {
 	cat    *cfscope.Catalogue // nil: Cloudflare is not enabled
 	proxy  cfProxy
 	minter tokenMinter // nil: token mode off
+	// item is the set of the Cloudflare item this runtime serves ("" for the personal item,
+	// decision 261205-093808-01).
+	item string
 }
 
 // cfState is the Cloudflare part of a Server.
@@ -90,6 +94,10 @@ type cfState struct {
 	// cfweb.go: the last Look up and the last hourly look for expiry notices.
 	lookMu                   sync.Mutex
 	lastLook, lastExpiryLook time.Time
+	// The Cloudflare items outside the personal organisation (cfitems.go): their runtimes,
+	// swapped as a whole, and their anchor and holds.
+	items atomic.Pointer[cfItemSet]
+	it    cfItemState
 }
 
 // cfr is the current Cloudflare runtime (never nil).
@@ -162,10 +170,15 @@ func (s *Server) buildCF(cf *config.Cloudflare, start bool) (*cfRuntime, error) 
 	if newProxy == nil {
 		newProxy = func(po cfproxy.Options) (cfProxy, error) { return cfproxy.New(po) }
 	}
+	set := ""
+	if s.store.Q().Scoped() {
+		set = s.cfSetID()
+	}
 	p, err := newProxy(cfproxy.Options{
 		Config:      cf,
 		Catalogue:   cat,
-		Grants:      cfGrantSource{s},
+		Grants:      cfGrantSource{s: s, set: set},
+		Limiter:     s.cfLimiter(),
 		ProxyToken:  proxyTok,
 		Parent:      provider,
 		SnapshotDir: snapDir,
@@ -248,20 +261,40 @@ func readSecretFile(path string, strict bool) ([]byte, error) {
 
 // ---- GrantSource for the proxy ----
 
-type cfGrantSource struct{ s *Server }
+// cfGrantSource serves one item's proxy: only grants bound to its set (on a scoped store),
+// so a grant of one item is never served with another item's token or account.
+type cfGrantSource struct {
+	s    *Server
+	set  string // the item's set ("" on an unscoped store)
+	item bool   // a Cloudflare item outside the personal organisation
+}
 
 var _ cfproxy.GrantSource = cfGrantSource{}
+
+// cfLimiter is the per-host rate limit every item's proxy shares.
+func (s *Server) cfLimiter() *cfproxy.Limiter {
+	s.cf.it.mu.Lock()
+	defer s.cf.it.mu.Unlock()
+	if s.cf.it.limiter == nil {
+		s.cf.it.limiter = cfproxy.NewLimiter()
+	}
+	return s.cf.it.limiter
+}
 
 func (gs cfGrantSource) ProxyGrants(ctx context.Context, hostID int64, gids []string, now time.Time) ([]cfproxy.Grant, error) {
 	if len(gids) > 16 {
 		gids = gids[:16] // the proxy accepts at most 8; never let a header fan out into many queries
 	}
-	gl, err := gs.s.store.Q().ActiveProxyGrants(ctx, hostID, gids, now)
+	q := gs.s.store.Q()
+	gl, err := q.ActiveProxyGrants(ctx, hostID, gids, now)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]cfproxy.Grant, 0, len(gl))
 	for _, g := range gl {
+		if q.Scoped() && g.SetID != gs.set || !q.Scoped() && gs.item {
+			continue // another item's grant: never served here
+		}
 		out = append(out, cfproxy.Grant{ID: g.ID, HostID: g.HostID, HostName: g.HostName, PeerAddress: g.PeerAddress,
 			Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode, NotAfter: g.NotAfter, Ref: ref(g.RequestID)})
 	}
@@ -273,7 +306,7 @@ var _ cfproxy.ScopeLister = cfGrantSource{}
 // ActiveScopes lists the scopes of the host's active Cloudflare grants (sensitive snapshots).
 func (gs cfGrantSource) ActiveScopes(ctx context.Context, hostID int64, now time.Time) ([]string, error) {
 	peer, _ := ctx.Value(snapshotPeerKey{}).(string)
-	return gs.s.store.Q().CFScopesAt(ctx, hostID, now, peer)
+	return gs.s.store.Q().CFScopesAt(ctx, hostID, now, peer, gs.set)
 }
 
 type snapshotPeerKey struct{}
@@ -321,27 +354,35 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 	// Checked and bound under one runtime: a web change swaps its runtime with this held off.
 	s.cf.swapMu.RLock()
 	defer s.cf.swapMu.RUnlock()
-	rt := s.cfr()
-	if err := s.cfHeldErr(); err != nil {
-		s.writeErr(w, r, err)
+	if in.Cloudflare == nil || in.SSH != nil {
+		s.writeErr(w, r, errBad(`kind "cloudflare" needs a cloudflare object and no ssh object`))
 		return
 	}
-	if s.store.Q().Scoped() {
-		alias, kind := "proxy", "cloudflare-proxy"
-		if in.Cloudflare != nil && in.Cloudflare.Mode == api.CFModeToken {
-			alias, kind = "mint", "cloudflare-mint"
-		}
-		if _, err := s.store.Q().PersonalResource(r.Context(), h.ID, kind, alias, s.now()); err != nil {
-			s.writeErr(w, r, mapNotFound(err))
+	ctx := r.Context()
+	// The item the request names (decision 261205-093808-01 item 6): by path within the
+	// organisations admitting the host, else its only item.
+	tg, err := s.cfResolve(ctx, s.store.Q(), h.ID, in.Cloudflare.Item, in.Cloudflare.Mode == api.CFModeToken)
+	if err != nil {
+		s.writeErr(w, r, s.hostNotFound(ctx, h, mapNotFound(err)))
+		return
+	}
+	if tg.personal && s.store.Q().Scoped() {
+		if err := s.store.Q().PersonalAdmission(ctx, h.ID, s.now()); err != nil {
+			s.writeErr(w, r, s.hostNotFound(ctx, h, err))
 			return
 		}
 	}
-	if rt.cat == nil {
-		s.writeErr(w, r, errBad("Cloudflare is not enabled on this aqmasd; the owner sets it up on the approval page (Vault → Add item → Cloudflare)"))
+	if err := s.cfHeldFor(tg.set); err != nil {
+		s.writeErr(w, r, err)
 		return
 	}
-	if in.Cloudflare == nil || in.SSH != nil {
-		s.writeErr(w, r, errBad(`kind "cloudflare" needs a cloudflare object and no ssh object`))
+	rt, err := s.cfRTFor(tg.set)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	if rt.cat == nil {
+		s.writeErr(w, r, errBad("Cloudflare is not enabled on this aqmasd; the owner sets it up on the approval page (Vault → Add item → Cloudflare)"))
 		return
 	}
 	res, err := rt.cat.Resolve(*in.Cloudflare)
@@ -349,7 +390,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		s.writeErr(w, r, errBad(err.Error()))
 		return
 	}
-	if res.Mode == api.CFModeToken && rt.minter == nil {
+	if res.Mode == api.CFModeToken && (rt.minter == nil || !tg.personal) {
 		s.writeErr(w, r, errBad("child tokens are not configured on this aqmasd (no minter token): use mode proxy"))
 		return
 	}
@@ -380,21 +421,33 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		req.IPCondition = s.ipCondition()
 	}
 	what := cfDesc(req.Scope, req.ScopeParams)
-	ctx := r.Context()
+	if !tg.personal {
+		what = tg.path + " " + what
+	}
 	var cfHolds []bucketHold
 	err = s.store.Tx(ctx, func(q *store.Q) error {
 		auto, standing := res.Scope.AutoApprove, res.Scope.StandingAllowed
 		if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
 			return err
 		}
+		var b organisations.Resource
 		if q.Scoped() {
-			kind, alias := "cloudflare-proxy", "proxy"
-			if req.Mode == api.CFModeToken {
-				kind, alias = "cloudflare-mint", "mint"
+			// The binding again, inside the transaction: the same set as resolved.
+			var err error
+			if tg.personal {
+				kind, alias := "cloudflare-proxy", "proxy"
+				if req.Mode == api.CFModeToken {
+					kind, alias = "cloudflare-mint", "mint"
+				}
+				b, err = q.PersonalResource(ctx, h.ID, kind, alias, s.now())
+			} else {
+				b, err = q.CFItemResource(ctx, h.ID, tg.set, s.now())
 			}
-			b, err := q.PersonalResource(ctx, h.ID, kind, alias, s.now())
 			if err != nil {
 				return mapNotFound(err)
+			}
+			if b.SetID != tg.set {
+				return errConflict("the Cloudflare item changed; ask again")
 			}
 			l, err := s.limits(ctx, q, b, req.Scope)
 			if err != nil {
@@ -410,20 +463,27 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		} else if in.Indefinite {
 			return errBad("indefinite requires activated organisation policy")
 		}
+		insert := func() error {
+			if tg.personal {
+				return q.InsertPersonalRequest(ctx, req)
+			}
+			return q.InsertCFItemRequest(ctx, req, b)
+		}
 		approve := func(note string) (*store.Grant, error) {
 			req.Status, req.DecidedAt, req.DecisionNote = api.StatusApproved, &now, note
-			if err := q.InsertPersonalRequest(ctx, req); err != nil {
+			if err := insert(); err != nil {
 				return nil, err
 			}
 			return s.issueCFGrant(ctx, q, req, ttl, now)
 		}
-		// Without a tap only while the proxy parent's bucket is open (§5).
-		parentOpen := res.Mode == api.CFModeProxy && s.cfBucketOpen(ctx, q)
+		// Without a tap only while the item's bucket is open (§5).
+		parentOpen := res.Mode == api.CFModeProxy && s.cfOpenFor(ctx, q, tg.set)
 		// cf.read and cf.cache.purge in proxy mode need no approval.
 		if parentOpen && auto {
-			// Auto-approval needs no owner, so cap how many identical grants a host may hold:
-			// the CLI reuses an active grant; a flood is a sign of a loop or a compromise.
-			if n, err := q.CountActiveCFGrantsLike(ctx, h.ID, req.Scope, req.ScopeParams, req.Mode, now); err != nil {
+			// Auto-approval needs no owner, so cap how many identical grants a host may hold
+			// on this item: the CLI reuses an active grant; a flood is a sign of a loop or a
+			// compromise.
+			if n, err := q.CountActiveCFGrantsLike(ctx, h.ID, tg.set, req.Scope, req.ScopeParams, req.Mode, now); err != nil {
 				return err
 			} else if n >= MaxAutoCFGrants {
 				return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited,
@@ -444,10 +504,10 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 			if err != nil {
 				return err
 			}
-			cand := policy.Candidate{HostID: h.ID, PeerAddress: peer, Kind: req.Kind, Scope: req.Scope, ScopeParams: req.ScopeParams, Mode: req.Mode, TTL: ttl}
+			cand := policy.Candidate{HostID: h.ID, PeerAddress: peer, Kind: req.Kind, Scope: req.Scope, ScopeParams: req.ScopeParams, Mode: req.Mode, TTL: ttl, SetID: b.SetID}
 			for _, st := range rules {
 				rule := policy.Rule{HostID: st.HostID, PeerAddress: st.PeerAddress, Kind: st.Kind, Target: st.TargetHost, LoginUser: st.LoginUser,
-					MaxTTL: st.MaxTTL, ExpiresAt: st.ExpiresAt, Revoked: st.RevokedAt != nil, Scope: st.Scope, ScopeParams: st.ScopeParams, Mode: st.Mode}
+					MaxTTL: st.MaxTTL, ExpiresAt: st.ExpiresAt, Revoked: st.RevokedAt != nil, Scope: st.Scope, ScopeParams: st.ScopeParams, Mode: st.Mode, SetID: st.SetID}
 				if !policy.Matches(rule, cand, now) {
 					continue
 				}
@@ -469,7 +529,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		} else if n >= MaxPendingPerHost {
 			return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending requests from this host"}
 		}
-		if err := q.InsertPersonalRequest(ctx, req); err != nil {
+		if err := insert(); err != nil {
 			return err
 		}
 		return q.Audit(ctx, now, "host:"+h.Name, "request", "request:"+req.ID,
@@ -480,7 +540,7 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if len(cfHolds) > 0 {
-		s.holdCF(ctx, cfHolds...)
+		s.holdCFSet(ctx, tg.set, cfHolds...)
 	}
 	s.bcast.notify()
 	s.vetEnqueue("cloudflare", req.ID) // shadow vote: after commit, never blocks
@@ -492,10 +552,13 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		}
 		if req.Scope == api.CFScopeAdmin {
 			text = "aqmas: BREAK-GLASS cf.admin for " + h.Name
+			if !tg.personal {
+				text += " on " + tg.path
+			}
 		}
 		s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: pkCloudflare})
 	}
-	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
+	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt, Item: tg.path})
 }
 
 // cfDesc is "<scope> <scope_params>" (or the scope alone when it has no parameters).
@@ -523,8 +586,12 @@ func fmtTTL(sec int) string {
 // cfCheckApprovable re-validates a stored Cloudflare request against the current config: the
 // scope and its parameters must still resolve, and token mode needs the minter and an unchanged
 // IP condition (the owner signs ip_condition; the token must carry exactly it).
-func (s *Server) cfCheckApprovable(r *store.Request) (*cfscope.Resolved, error) {
-	rt := s.cfr()
+func (s *Server) cfCheckApprovable(ctx context.Context, q *store.Q, r *store.Request) (*cfscope.Resolved, error) {
+	set := s.cfSetOfRequest(ctx, q, r.ID)
+	if err := s.cfHeldFor(set); err != nil {
+		return nil, err
+	}
+	rt := s.cfRTOrEmpty(set)
 	if rt.cat == nil {
 		return nil, errConflict("Cloudflare is no longer enabled on this aqmasd")
 	}
@@ -533,7 +600,7 @@ func (s *Server) cfCheckApprovable(r *store.Request) (*cfscope.Resolved, error) 
 		return nil, errConflict("the scope or its parameters are no longer valid: " + err.Error())
 	}
 	if r.Mode == api.CFModeToken {
-		if rt.minter == nil {
+		if rt.minter == nil || rt.item != "" {
 			return nil, errConflict("child tokens are no longer configured on this aqmasd")
 		}
 		if r.IPCondition != s.ipCondition() {
@@ -546,7 +613,12 @@ func (s *Server) cfCheckApprovable(r *store.Request) (*cfscope.Resolved, error) 
 // issueCFGrant records the grant for an approved Cloudflare request inside the caller's
 // transaction. Validity starts at approval (now).
 func (s *Server) issueCFGrant(ctx context.Context, q *store.Q, req *store.Request, ttl int, now time.Time) (*store.Grant, error) {
-	rt := s.cfr()
+	// The runtime of the item the request was bound to (it is in this transaction already).
+	set := s.cfSetOfRequest(ctx, q, req.ID)
+	if err := s.cfHeldFor(set); err != nil {
+		return nil, err
+	}
+	rt := s.cfRTOrEmpty(set)
 	if rt.cat == nil {
 		return nil, errConflict("Cloudflare is no longer enabled on this aqmasd")
 	}
@@ -581,12 +653,14 @@ func (s *Server) issueCFGrant(ctx context.Context, q *store.Q, req *store.Reques
 // ---- grant delivery ----
 
 // cfGrantView is the agent-facing Cloudflare grant (never the token value).
-func (s *Server) cfGrantView(g *store.Grant) *api.Grant {
-	rt := s.cfr()
+func (s *Server) cfGrantView(ctx context.Context, q *store.Q, g *store.Grant) *api.Grant {
+	// The account and path of the grant's own item, never a broker-wide value.
+	set := s.cfSetOfRequest(ctx, q, g.RequestID)
+	rt := s.cfRTOrEmpty(set)
 	cg := &api.CloudflareGrant{
 		Scope: g.Scope, ScopeParams: g.ScopeParams, Mode: g.Mode,
 		AccountID: rt.conf.AccountID, ProxyPath: cfproxy.PathPrefix,
-		TokenID: g.TokenID, TokenDelivered: g.TokenDelivered,
+		TokenID: g.TokenID, TokenDelivered: g.TokenDelivered, Item: s.cfItemPath(ctx, q, set),
 	}
 	if p, err := cfscope.ParseParams(g.ScopeParams); err == nil && len(p) > 0 {
 		cg.Params = p
@@ -775,9 +849,6 @@ func (s *Server) afterGrantRevoke(ctx context.Context, id string) {
 // upstream orphan check (every 15 minutes) and snapshot pruning (hourly).
 func (s *Server) cfSweep(ctx context.Context) {
 	rt := s.cfr()
-	if rt.cat == nil {
-		return
-	}
 	now := s.now()
 	if rt.minter != nil && now.Sub(s.cf.lastTokenSweep) >= cfTokenSweepEvery {
 		s.cf.lastTokenSweep = now
@@ -787,10 +858,19 @@ func (s *Server) cfSweep(ctx context.Context) {
 		s.cf.lastOrphanSweep = now
 		s.sweepOrphans(ctx)
 	}
-	if rt.proxy != nil && now.Sub(s.cf.lastPrune) >= cfPruneEvery {
+	if now.Sub(s.cf.lastPrune) >= cfPruneEvery {
 		s.cf.lastPrune = now
-		if err := rt.proxy.Prune(ctx, now); err != nil {
-			s.log.Warn("cloudflare: snapshot prune failed", "error", err)
+		if rt.proxy != nil {
+			if err := rt.proxy.Prune(ctx, now); err != nil {
+				s.log.Warn("cloudflare: snapshot prune failed", "error", err)
+			}
+		}
+		for _, x := range s.cfItems().bySet {
+			if x.rt != nil && x.rt.proxy != nil {
+				if err := x.rt.proxy.Prune(ctx, now); err != nil {
+					s.log.Warn("cloudflare: snapshot prune failed", "item", x.Path, "error", err)
+				}
+			}
 		}
 	}
 }
@@ -914,15 +994,31 @@ func (s *Server) cfCaller(r *http.Request, h *store.Host) cfproxy.Caller {
 }
 
 // handleCFProxy serves ANY /cf/client/v4/... for an authenticated host. Uploads may be large
-// (100 MiB), so this route gets its own read/write deadlines instead of the API's 30 s.
+// (100 MiB), so this route gets its own read/write deadlines instead of the API's 30 s. One
+// item per call (decision 261205-093808-01 item 8): the offered grants must all belong to one
+// item (and to the item X-Aqmas-Item names, when it names one), and that item's proxy serves
+// the call with its own token, account, names and guard rails.
 func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	rt := s.cfr()
-	if err := s.cfHeldErr(); err != nil {
-		s.writeErr(w, r, err)
-		return
+	ctx := r.Context()
+	tg, err := s.cfProxyTarget(ctx, h, r)
+	if err == nil {
+		w.Header().Set(api.CFItemHeader, tg.path)
+		err = s.cfHeldFor(tg.set)
 	}
-	if rt.proxy == nil {
-		s.writeErr(w, r, errNotFound())
+	var rt *cfRuntime
+	if err == nil {
+		rt, err = s.cfRTFor(tg.set)
+	}
+	if err == nil && rt.proxy == nil {
+		err = errNotFound()
+	}
+	if err == nil && s.seal != nil {
+		// The parent token is decrypted per upstream call from the open bucket;
+		// refuse up front while it is closed so the agent keeps its deadline.
+		err = s.cfReadyFor(ctx, tg.set)
+	}
+	if err != nil {
+		s.writeCFErr(w, r, err)
 		return
 	}
 	rc := http.NewResponseController(w)
@@ -936,9 +1032,101 @@ func (s *Server) handleCFProxy(w http.ResponseWriter, r *http.Request, h *store.
 	rt.proxy.Serve(w, r, s.cfCaller(r, h))
 }
 
+// errMixedItems is the proxy's answer to grants of several items (or of another item than
+// the one named): an older CLI offers every grant the host holds.
+func errMixedItems(msg string) *apiErr {
+	return &apiErr{http.StatusBadRequest, api.CFErrMixedItems, msg}
+}
+
+// cfProxyTarget is the item a proxied call is for: the item of the offered grants, which
+// must be one item and the one X-Aqmas-Item names (when it names one); without grants the
+// item named, else the host's only item.
+func (s *Server) cfProxyTarget(ctx context.Context, h *store.Host, r *http.Request) (*cfTarget, error) {
+	q := s.store.Q()
+	named := strings.TrimSpace(r.Header.Get(api.CFItemHeader))
+	if !q.Scoped() {
+		if named != "" && named != cfProxyPath {
+			return nil, errNotFound()
+		}
+		return &cfTarget{path: cfProxyPath, personal: true}, nil
+	}
+	var ids []string
+	for _, part := range strings.Split(r.Header.Get(api.CFGrantHeader), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			ids = append(ids, part)
+		}
+	}
+	if len(ids) > 16 {
+		ids = ids[:16] // the proxy refuses more than 8 itself
+	}
+	sets := map[string]bool{}
+	if len(ids) > 0 {
+		gl, err := q.ActiveProxyGrants(ctx, h.ID, ids, s.now())
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range gl {
+			sets[g.SetID] = true
+		}
+	}
+	if len(sets) > 1 {
+		return nil, errMixedItems("the offered grants are for more than one Cloudflare item: offer one item's grants per call (upgrade aqmas, or end the other item's grants: aqmas list)")
+	}
+	var tg *cfTarget
+	var err error
+	if named != "" {
+		if tg, err = s.cfResolve(ctx, q, h.ID, named, false); err != nil {
+			return nil, err
+		}
+		for set := range sets {
+			if set != tg.set {
+				return nil, errMixedItems("the offered grants are not for " + named)
+			}
+		}
+	} else if len(sets) == 1 {
+		for set := range sets {
+			tg, err = s.cfTargetOfSet(ctx, q, h.ID, set)
+		}
+	} else {
+		tg, err = s.cfResolve(ctx, q, h.ID, "", false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if tg.personal {
+		if err := q.PersonalAdmission(ctx, h.ID, s.now()); err != nil {
+			return nil, err
+		}
+	}
+	return tg, nil
+}
+
+// cfAgentTarget is the item an agent's catalogue or snapshot call is for (?item=PATH, else
+// the host's only item).
+func (s *Server) cfAgentTarget(ctx context.Context, h *store.Host, r *http.Request) (*cfTarget, error) {
+	q := s.store.Q()
+	tg, err := s.cfResolve(ctx, q, h.ID, strings.TrimSpace(r.URL.Query().Get("item")), false)
+	if err != nil {
+		return nil, s.hostNotFound(ctx, h, mapNotFound(err))
+	}
+	if tg.personal && q.Scoped() {
+		if err := q.PersonalAdmission(ctx, h.ID, s.now()); err != nil {
+			return nil, s.hostNotFound(ctx, h, err)
+		}
+	}
+	return tg, nil
+}
+
 func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	rt := s.cfr()
-	if err := s.cfHeldErr(); err != nil {
+	tg, err := s.cfAgentTarget(r.Context(), h, r)
+	if err == nil {
+		err = s.cfHeldFor(tg.set)
+	}
+	var rt *cfRuntime
+	if err == nil {
+		rt, err = s.cfRTFor(tg.set)
+	}
+	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -947,13 +1135,11 @@ func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *st
 		return
 	}
 	cat := rt.cat.API()
+	cat.Item = tg.path
 	if s.store.Q().Scoped() {
 		ctx := r.Context()
 		err := s.store.Tx(ctx, func(q *store.Q) error {
-			b, err := q.PersonalResource(ctx, h.ID, "cloudflare-proxy", "proxy", s.now())
-			if err != nil {
-				return mapNotFound(err)
-			}
+			b := tg.b
 			for i := range cat.Scopes {
 				sc := &cat.Scopes[i]
 				l, err := s.limits(ctx, q, b, sc.Name)
@@ -977,90 +1163,106 @@ func (s *Server) handleCFCatalogue(w http.ResponseWriter, r *http.Request, h *st
 	writeJSON(w, http.StatusOK, cat)
 }
 
-// cfSnapshotAccess: snapshots need Cloudflare enabled and an active Cloudflare grant.
-func (s *Server) cfSnapshotAccess(rt *cfRuntime, r *http.Request, h *store.Host) error {
-	if err := s.cfHeldErr(); err != nil {
+// cfSnapshotAccess: snapshots need the item served and an active grant on that item.
+func (s *Server) cfSnapshotAccess(tg *cfTarget, rt *cfRuntime, r *http.Request, h *store.Host) error {
+	if err := s.cfHeldFor(tg.set); err != nil {
 		return err
 	}
 	if rt.proxy == nil {
 		return errNotFound()
 	}
 	if s.seal != nil {
-		// As v0.4.1 required unlock: snapshots are served only while the proxy
-		// parent's bucket is open (423 while closed, so the agent keeps waiting).
-		if err := s.cfParentReady(r.Context()); err != nil {
+		// As v0.4.1 required unlock: snapshots are served only while the item's
+		// bucket is open (423 while closed, so the agent keeps waiting).
+		if err := s.cfReadyFor(r.Context(), tg.set); err != nil {
 			return err
 		}
 	}
-	ok, err := (cfGrantSource{s}).HasActiveGrant(r.Context(), h.ID, s.now())
+	gs := cfGrantSource{s: s, set: tg.set, item: !tg.personal}
+	ok, err := gs.HasActiveGrant(r.Context(), h.ID, s.now())
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return errForbidden("reading snapshots needs an active Cloudflare grant (cf.read is auto-approved)")
+		return errForbidden("reading snapshots needs an active Cloudflare grant on this item (cf.read is auto-approved)")
 	}
 	return nil
 }
 
-func (s *Server) handleCFSnapshots(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	rt := s.cfr()
+func (s *Server) cfSnapshotTarget(w http.ResponseWriter, r *http.Request, h *store.Host) (*cfRuntime, *http.Request, bool) {
 	r = r.WithContext(context.WithValue(r.Context(), snapshotPeerKey{}, peerIP(r)))
-	if err := s.cfSnapshotAccess(rt, r, h); err != nil {
-		s.writeErr(w, r, err)
-		return
+	tg, err := s.cfAgentTarget(r.Context(), h, r)
+	var rt *cfRuntime
+	if err == nil {
+		rt, err = s.cfRTFor(tg.set)
 	}
-	rt.proxy.ServeSnapshotList(w, r, s.cfCaller(r, h))
+	if err == nil {
+		err = s.cfSnapshotAccess(tg, rt, r, h)
+	}
+	if err != nil {
+		s.writeErr(w, r, err)
+		return nil, r, false
+	}
+	return rt, r, true
+}
+
+func (s *Server) handleCFSnapshots(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	rt, r, ok := s.cfSnapshotTarget(w, r, h)
+	if ok {
+		rt.proxy.ServeSnapshotList(w, r, s.cfCaller(r, h))
+	}
 }
 
 func (s *Server) handleCFSnapshot(w http.ResponseWriter, r *http.Request, h *store.Host) {
-	rt := s.cfr()
-	r = r.WithContext(context.WithValue(r.Context(), snapshotPeerKey{}, peerIP(r)))
-	if err := s.cfSnapshotAccess(rt, r, h); err != nil {
-		s.writeErr(w, r, err)
-		return
+	rt, r, ok := s.cfSnapshotTarget(w, r, h)
+	if ok {
+		rt.proxy.ServeSnapshotGet(w, r, s.cfCaller(r, h), r.PathValue("id"))
 	}
-	rt.proxy.ServeSnapshotGet(w, r, s.cfCaller(r, h), r.PathValue("id"))
 }
 
 // requireHostCF is requireHost for the proxy: refusals get a Cloudflare-shaped body so tools
-// such as wrangler print the reason (docs/API.md 5.5).
+// such as wrangler print the reason (docs/API.md 5.5). The host must be admitted somewhere;
+// which item it may use is the handler's question.
 func (s *Server) requireHostCF(next func(http.ResponseWriter, *http.Request, *store.Host)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.hostFromTLS(r)
-		if err == nil {
-			err = s.hostNotFound(r.Context(), h, s.store.Q().PersonalAdmission(r.Context(), h.ID, s.now()))
-		}
 		if err == nil && s.store.Q().Scoped() {
-			_, err = s.store.Q().PersonalResource(r.Context(), h.ID, "cloudflare-proxy", "proxy", s.now())
-			err = mapNotFound(err)
-		}
-		if err == nil && s.seal != nil {
-			// The parent token is decrypted per upstream call from the open bucket;
-			// refuse up front while it is closed so the agent keeps its deadline.
-			err = s.cfParentReady(r.Context())
-		}
-		if err == nil {
-			next(w, r, h)
-			return
+			var ok bool
+			if ok, err = s.store.Q().Admitted(r.Context(), h.ID); err == nil && !ok {
+				err = errNotAdmitted()
+			}
+		} else if err == nil {
+			err = s.store.Q().PersonalAdmission(r.Context(), h.ID, s.now())
 		}
 		if err != nil {
-			var ae *apiErr
-			if !errors.As(err, &ae) {
-				s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-				ae = errInternal()
-			}
-			body, _ := json.Marshal(map[string]any{
-				"success":  false,
-				"errors":   []map[string]any{{"code": api.CFErrorNumeric, "message": "aqmas " + ae.code + ": " + ae.msg}},
-				"messages": []any{},
-				"result":   nil,
-			})
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(ae.status)
-			w.Write(body)
+			s.writeCFErr(w, r, err)
 			return
 		}
+		next(w, r, h)
 	})
+}
+
+// writeCFErr writes err in Cloudflare's shape.
+func (s *Server) writeCFErr(w http.ResponseWriter, r *http.Request, err error) {
+	var ae *apiErr
+	if errors.Is(err, store.ErrNotFound) {
+		ae = errNotFound()
+	} else if !errors.As(err, &ae) {
+		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		ae = errInternal()
+	}
+	body, _ := json.Marshal(map[string]any{
+		"success":  false,
+		"errors":   []map[string]any{{"code": api.CFErrorNumeric, "message": "aqmas " + ae.code + ": " + ae.msg}},
+		"messages": []any{},
+		"result":   nil,
+	})
+	if ae.code == api.CFErrMixedItems || ae.code == api.ErrHeld {
+		w.Header().Set(api.CFErrorHeader, ae.code)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(ae.status)
+	w.Write(body)
 }
 
 // isCFProxyPath reports whether the request is for the proxy. The ESCAPED path is checked so a

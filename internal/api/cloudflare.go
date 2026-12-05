@@ -87,6 +87,11 @@ const (
 	// so the CLI can tell the agent what to request. Absent when no scope (other than
 	// cf.admin) allows it; "cf.admin" when only the break-glass scope does.
 	CFNeedsScopeHeader = "X-Aqmas-Needs-Scope"
+	// CFItemHeader (request and response, decision 261205-093808-01 item 8): the path of the
+	// Cloudflare item ("org/service/name") the call is for. In a request it is optional (the
+	// item of the offered grants, else the host's only item); every grant offered must belong
+	// to it. aqmasd sets it on every answer the proxy gives for an item, refusals included.
+	CFItemHeader = "X-Aqmas-Item"
 )
 
 // Proxy refusal codes (CFErrorHeader; also errors[0].message prefix "aqmas <code>: ").
@@ -98,6 +103,9 @@ const (
 	CFErrBadRequest  = "bad_request"  // 400: e.g. method-override header, body too large/unparseable
 	CFErrRateLimited = "rate_limited" // 429
 	CFErrUpstream    = "upstream"     // 502: Cloudflare unreachable / snapshot GET failed
+	// CFErrMixedItems (400): the offered grants belong to more than one Cloudflare item, or not
+	// to the item X-Aqmas-Item names (an older CLI offers every grant the host holds).
+	CFErrMixedItems = "mixed_items"
 )
 
 // CFErrorNumeric is errors[0].code in aqmasd's Cloudflare-shaped error bodies (a number, as
@@ -109,6 +117,11 @@ type CloudflareRequest struct {
 	Scope  string            `json:"scope"`            // a CFScope* name
 	Params map[string]string `json:"params,omitempty"` // CFParam* keys
 	Mode   string            `json:"mode,omitempty"`   // CFModeProxy (default when empty) or CFModeToken
+	// Item is the path of the Cloudflare item ("org/service/name", decision 261205-093808-01
+	// item 6). Empty: the host's only Cloudflare item (not_found when it has none or several).
+	// The answer echoes the resolved path in RequestCreated.Item; a client that sent Item
+	// refuses an answer without it (an older broker ignores the field).
+	Item string `json:"item,omitempty"`
 }
 
 // CloudflareGrant is Grant.Cloudflare.
@@ -118,6 +131,9 @@ type CloudflareGrant struct {
 	ScopeParams string            `json:"scope_params"` // canonical form, as signed
 	Mode        string            `json:"mode"`
 	AccountID   string            `json:"account_id"`
+	// Item is the path of the Cloudflare item the grant is for (a broker before 0.18.0 leaves
+	// it out: its one item).
+	Item string `json:"item,omitempty"`
 	// ProxyPath is the path prefix of the proxy on the agent API ("/cf/client/v4"): proxy
 	// URL = <server> + ProxyPath + "/<cloudflare path>". Set in both modes (a token grant can
 	// still read snapshots, not proxy).
@@ -164,6 +180,9 @@ type PendingCloudflare struct {
 // CFCatalogue describes the scopes this aqmasd offers (after config narrowing) and the named
 // objects scope parameters may refer to.
 type CFCatalogue struct {
+	// Item is the path of the item described (GET /v1/cf/catalogue?item=PATH; without it the
+	// host's only item). A broker before 0.18.0 leaves it out.
+	Item        string        `json:"item,omitempty"`
 	AccountID   string        `json:"account_id"`
 	Zones       []CFNamedID   `json:"zones"`
 	Tunnels     []CFNamedID   `json:"tunnels"`
@@ -227,4 +246,26 @@ type CFSnapshot struct {
 // CFSnapshotList is the body of GET /v1/cf/snapshots (newest first, without Content).
 type CFSnapshotList struct {
 	Snapshots []CFSnapshot `json:"snapshots"`
+}
+
+// ---- GET /v1/cf/items (decision 261205-093808-01 item 9) ----
+
+// CFItemList is the body of GET /v1/cf/items: the Cloudflare items of the organisations that
+// admit the calling host and have "Hosts may list what they can ask for" on, by path. An
+// organisation with listing off contributes nothing (as in GET /v2/catalogue).
+type CFItemList struct {
+	Items []CFItemInfo `json:"items"`
+}
+
+// CFItemInfo is one Cloudflare item a host may name. Names only: the IDs stay on the broker.
+type CFItemInfo struct {
+	Path        string   `json:"path"` // org/service/name: the first argument of every aqmas cf command
+	Title       string   `json:"title"`
+	AccountID   string   `json:"account_id"`
+	AccountName string   `json:"account_name,omitempty"`
+	Zones       []string `json:"zones"`
+	Tunnels     []string `json:"tunnels"`
+	D1Databases []string `json:"d1_databases"`
+	// Held: the item answers 409 held until the owner acts (the reason in words).
+	Held string `json:"held,omitempty"`
 }

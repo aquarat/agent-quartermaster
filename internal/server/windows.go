@@ -174,10 +174,10 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 						if !ok || t.HighRisk || t.Unbound() || r.Scope != "" || s.heldTarget(t.Name) {
 							continue
 						}
-					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" || s.cfHeldErr() != nil {
+					} else if set.Kind != "cloudflare-proxy" || r.Scope != "cf.read" && r.Scope != "cf.cache.purge" || s.cfHeldFor(set.ID) != nil {
 						continue
 					}
-					l, err := s.resourceLimits(organisations.Resource{Kind: set.Kind, SetSlug: set.Slug, PolicyRevision: o.Revision, Class: "agent"}, r, o.Policy)
+					l, err := s.resourceLimits(organisations.Resource{Kind: set.Kind, SetID: set.ID, SetSlug: set.Slug, PolicyRevision: o.Revision, Class: "agent"}, r, o.Policy)
 					if err != nil {
 						return nil, err
 					}

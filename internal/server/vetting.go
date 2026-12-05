@@ -628,11 +628,12 @@ func decisionPath(status, standing, note string) string {
 }
 
 func (v *vetFeed) buildRequest(ctx context.Context, e vetEvent, p *vetParts) error {
-	rt := v.s.cfr()
 	r, err := v.s.store.Q().GetRequest(ctx, e.id)
 	if err != nil {
 		return err
 	}
+	// The catalogue of the request's own Cloudflare item.
+	rt := v.s.cfRTOrEmpty(v.s.cfSetOfRequest(ctx, v.s.store.Q(), e.id))
 	if r.Kind != e.kind {
 		return fmt.Errorf("request %s is of kind %s", e.id, r.Kind)
 	}

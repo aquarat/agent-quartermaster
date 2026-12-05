@@ -50,6 +50,11 @@ const (
 	// SSH target, Cloudflare) and the owner has not reviewed the change yet. Asking again does
 	// not help until the owner has (docs/ORGANISATIONS.md "Configuration changes").
 	ErrConfigReview = "config_review"
+	// ErrHeld (HTTP 409, decision 261205-093808-01): the Cloudflare item is held (its
+	// configuration chain does not match its anchor, its token reaches another account, or its
+	// guard rails differ from the account's) until the owner acts in the Vault. Asking again
+	// does not help.
+	ErrHeld = "held"
 )
 
 // Request kinds. KindSSH since milestone 1; KindCloudflare since milestone 2 (cloudflare.go).
@@ -128,6 +133,10 @@ type RequestCreated struct {
 	ApproveURL  string    `json:"approve_url"`
 	PollAfterMS int       `json:"poll_after_ms"`
 	ExpiresAt   time.Time `json:"expires_at"` // when an undecided request expires
+	// Item (kind "cloudflare"): the path of the Cloudflare item the request was bound to
+	// (decision 261205-093808-01 item 6). A client that named an item refuses an answer
+	// without it.
+	Item string `json:"item,omitempty"`
 }
 
 type SSHGrant struct {
@@ -180,6 +189,8 @@ type GrantSummary struct {
 	Scope       string `json:"scope,omitempty"`
 	ScopeParams string `json:"scope_params,omitempty"`
 	Mode        string `json:"mode,omitempty"`
+	// Item (kind "cloudflare"): the path of the Cloudflare item the grant is for.
+	Item string `json:"item,omitempty"`
 	// NotAddressBound (web UI state, kind "ssh"): the issued certificate carries no
 	// source-address option (a target with source_address = false): a copy works from any
 	// address until it expires.

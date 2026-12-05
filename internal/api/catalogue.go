@@ -126,6 +126,9 @@ type HostCredential struct {
 	// A GitHub item: the login the calls act as and the item's bounds.
 	Login        string           `json:"login,omitempty"`
 	GitHubBounds *ghaccess.Bounds `json:"github_bounds,omitempty"`
+	// A Cloudflare item (kind "cloudflare-proxy"): its account and the names it may be asked
+	// about (decision 261205-093808-01 item 9).
+	Cloudflare *CFItemInfo `json:"cloudflare,omitempty"`
 	// FileDelivery (0.15.0; an env set or a secret): what `aqmas checkout --file` can do
 	// with the current revision, by key name (docs/API.md "Checkout files").
 	FileDelivery *envset.FileDelivery `json:"file_delivery,omitempty"`

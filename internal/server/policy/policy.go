@@ -59,6 +59,9 @@ type Rule struct {
 	Scope       string
 	ScopeParams string
 	Mode        string
+	// SetID is the set the rule's source request was bound to (scoped stores): a rule made
+	// for one Cloudflare item never approves another's request (decision 261205-093808-01).
+	SetID string
 }
 
 // Candidate is a new request that might be auto-approved.
@@ -72,6 +75,7 @@ type Candidate struct {
 	Scope       string
 	ScopeParams string
 	Mode        string
+	SetID       string // the set the request is bound to ("" on an unscoped store)
 }
 
 // KindCloudflare mirrors api.KindCloudflare; ModeProxy mirrors api.CFModeProxy.
@@ -96,6 +100,7 @@ func Matches(r Rule, c Candidate, now time.Time) bool {
 		r.Scope == c.Scope &&
 		r.ScopeParams == c.ScopeParams &&
 		r.Mode == c.Mode &&
+		r.SetID == c.SetID &&
 		(c.Kind != KindCloudflare || (c.Mode == ModeProxy && c.Scope != "")) &&
 		c.TTL > 0 && c.TTL <= r.MaxTTL
 }

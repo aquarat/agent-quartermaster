@@ -798,6 +798,11 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if err != nil {
 			return "", nil, err
 		}
+		if t.Kind == store.KindCFItem {
+			// Its configuration chain and anchor are ended by its own removal (decision
+			// 261205-093808-01 item 3), never by the bin.
+			return "", nil, errBad("a Cloudflare item is removed on its Cloudflare page (Remove…), not deleted here")
+		}
 		if err = owner(t.OrgID); err != nil {
 			return "", nil, err
 		}

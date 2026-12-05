@@ -1112,9 +1112,10 @@ func (s *Server) cfText(pl *cfPlan, issued, nonce string) (string, error) {
 func (s *Server) cfCounts(ctx context.Context) api.CFEndCounts {
 	var c api.CFEndCounts
 	db, now := s.store.DB(), s.now().UnixMilli()
-	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM grants WHERE kind='cloudflare' AND revoked_at IS NULL AND not_after>?`, now).Scan(&c.Grants)
-	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM standing WHERE kind='cloudflare' AND revoked_at IS NULL AND expires_at>?`, now).Scan(&c.Standing)
-	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM requests WHERE kind='cloudflare' AND status='pending'`).Scan(&c.Requests)
+	// The personal item's: never the other Cloudflare items' (decision 261205-093808-01).
+	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM grants WHERE kind='cloudflare' AND revoked_at IS NULL AND not_after>? AND request_id NOT IN (`+cfItemRequests+`)`, now).Scan(&c.Grants)
+	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM standing WHERE kind='cloudflare' AND revoked_at IS NULL AND expires_at>? AND source_request_id NOT IN (`+cfItemRequests+`)`, now).Scan(&c.Standing)
+	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM requests WHERE kind='cloudflare' AND status='pending' AND id NOT IN (`+cfItemRequests+`)`).Scan(&c.Requests)
 	c.Windows = len(s.cfWindows(s.cfSetID()))
 	return c
 }
@@ -1434,6 +1435,7 @@ func (s *Server) cfApply(ctx context.Context, r *http.Request, sess string, pl *
 			s.log.Warn("WAL checkpoint after removing the Cloudflare token failed")
 		}
 	}
+	s.cfPersonalChanged(ctx, pl.old, pl.new)
 	s.reconcileHolds(ctx)
 	s.bcast.notify()
 	s.cfAnnounce(r, pl, ended)
@@ -1453,16 +1455,25 @@ func pinnedCloudflare(p *organisations.Pinned) (*config.Cloudflare, error) {
 	return c, c.Validate()
 }
 
-// cfEndAll ends every Cloudflare grant, rule and request (a confirmation after a rollback:
-// the database may have brought back what had ended).
+// cfItemRequests selects the requests bound to a Cloudflare item outside the personal
+// organisation (SQL, for NOT IN).
+const cfItemRequests = `SELECT b.request_id FROM request_bindings b JOIN cf_items c ON c.set_id=b.set_id`
+
+// cfEndAll ends every Cloudflare grant, rule and request of the personal item (a confirmation
+// after a rollback: the database may have brought back what had ended). The other items'
+// are not the pin's: they stay.
 func cfEndAll(ctx context.Context, q *store.Q, now time.Time, note string) error {
+	not := ""
+	if q.Scoped() {
+		not = ` AND %s NOT IN (` + cfItemRequests + `)`
+	}
 	for _, x := range []struct {
 		sql  string
 		args []any
 	}{
-		{`UPDATE requests SET status=CASE status WHEN 'approved' THEN 'revoked' ELSE 'expired' END,decision_note=? WHERE kind='cloudflare' AND status IN ('approved','pending')`, []any{note}},
-		{`UPDATE grants SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL`, []any{now.UnixMilli()}},
-		{`UPDATE standing SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL`, []any{now.UnixMilli()}},
+		{`UPDATE requests SET status=CASE status WHEN 'approved' THEN 'revoked' ELSE 'expired' END,decision_note=? WHERE kind='cloudflare' AND status IN ('approved','pending')` + fmt.Sprintf(not, "id"), []any{note}},
+		{`UPDATE grants SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL` + fmt.Sprintf(not, "request_id"), []any{now.UnixMilli()}},
+		{`UPDATE standing SET revoked_at=? WHERE kind='cloudflare' AND revoked_at IS NULL` + fmt.Sprintf(not, "source_request_id"), []any{now.UnixMilli()}},
 	} {
 		if _, err := q.Raw().ExecContext(ctx, x.sql, x.args...); err != nil {
 			return err
@@ -1534,6 +1545,7 @@ func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk 
 	}
 	s.cf.swapMu.Unlock()
 	s.cfEndWindows(ctx, pl.setID, "Cloudflare configuration confirmed after a rollback")
+	s.cfPersonalChanged(ctx, nil, pl.old)
 	s.reconcileHolds(ctx)
 	s.bcast.notify()
 	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: the Cloudflare configuration found after a rollback (%s) was confirmed on the approval page %s; every Cloudflare grant ended. If this was not you, remove Cloudflare in the Vault and sign out everywhere.", ref(rb.SHA), s.whereFrom(r)), "/#/vault", "")

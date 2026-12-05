@@ -71,8 +71,25 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 				if !rt.conf.Enabled || s.cfHeldErr() != nil {
 					continue
 				}
-				out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes"})
+				c := api.HostCredential{Path: path, Kind: x.Kind, Title: x.SetTitle, Approval: "per-scope", Use: "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\""}
+				if x.Kind == "cloudflare-mint" {
+					c.Use = "aqmas cf token SCOPE [key=value...] --why \"...\""
+				} else {
+					c.Cloudflare = cfItemInfo(path, x.SetTitle, cfWebFrom(rt.conf), "", "")
+				}
+				out.Credentials = append(out.Credentials, c)
 			case "env-set":
+				if it := s.cfItems().bySet[x.SetID]; it != nil {
+					// A Cloudflare item (decision 261205-093808-01): used through the proxy,
+					// named by its path; a held one is listed with why.
+					out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: store.KindCFItem, Title: x.SetTitle, Approval: "per-scope",
+						Use:        "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\"",
+						Cloudflare: cfItemInfo(path, x.SetTitle, it.Web, it.AccountName, it.Held)})
+					continue
+				}
+				if ok, err := q.IsCFItem(ctx, x.SetID); err != nil || ok {
+					continue // an item the broker does not serve (archived meanwhile)
+				}
 				if !vault {
 					continue
 				}

@@ -36,7 +36,6 @@ func (s *Server) limits(ctx context.Context, q *store.Q, b organisations.Resourc
 }
 
 func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p api.DurationPolicy) (limits, error) {
-	rt := s.cfr()
 	class := s.cfg.TTL.ForHost(b.Class)
 	l := limits{DurationPolicy: p, DefaultTTL: p.Default, Standing: r.Standing, StandingMax: class.MaxStandingHours}
 	switch b.Kind {
@@ -53,9 +52,11 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		}
 		l.Standing = l.Standing && !t.HighRisk && !t.Unbound()
 	case "cloudflare-proxy":
-		if err := s.cfHeldErr(); err != nil {
+		// The limits of the set's own item (its catalogue, its scope overrides).
+		if err := s.cfHeldFor(b.SetID); err != nil {
 			return l, err
 		}
+		rt := s.cfRTOrEmpty(b.SetID)
 		if rt.cat == nil {
 			return l, errNotFound()
 		}

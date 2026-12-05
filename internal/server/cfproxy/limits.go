@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// Limiter is the per-host rate limit several proxies share (NewLimiter).
+type Limiter = limiter
+
+// NewLimiter makes a Limiter for Options.Limiter.
+func NewLimiter() *Limiter { return newLimiter() }
+
 // limiter: per-host token buckets (capacity = the per-minute rate, refilled continuously).
 type limiter struct {
 	mu      sync.Mutex

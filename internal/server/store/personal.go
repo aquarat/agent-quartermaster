@@ -42,11 +42,20 @@ func (q *Q) CountBoundSimilar(ctx context.Context, id string, since time.Time) (
 
 func (q *Q) BoundResource(ctx context.Context, host int64, id string, now time.Time) (organisations.Resource, error) {
 	r, err := organisations.PersonalRequest(ctx, q.q, host, id, now)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A request bound to a Cloudflare item (decision 261205-093808-01).
+		return scanResource(q.q.QueryRowContext(ctx, `SELECT `+cfResourceCols+` FROM cf_item_requests WHERE host_id=? AND request_id=? AND host_not_after>?`, host, id, ms(now)))
+	}
 	return r, notFound(err)
 }
 
 func (q *Q) RecordedResource(ctx context.Context, id string) (organisations.Resource, error) {
 	r, err := organisations.RecordedResource(ctx, q.q, id)
+	if err == nil && r.Kind == "env-set" {
+		if ok, _ := q.IsCFItem(ctx, r.SetID); ok {
+			r.Kind = KindCFItem
+		}
+	}
 	return r, notFound(err)
 }
 
@@ -92,7 +101,10 @@ func (q *Q) personalOnly(query string, args []any, source string, host int64, no
 	if !q.scoped {
 		return query, args
 	}
-	return query + ` AND ` + source + ` IN (SELECT request_id FROM personal_requests WHERE host_id=? AND host_not_after>?)`, append(args, host, ms(now))
+	// The personal organisation's requests, and those bound to a Cloudflare item of an
+	// organisation that admits the host (decision 261205-093808-01; a previous binary's
+	// personal_requests never shows them).
+	return query + ` AND ` + source + ` IN (SELECT request_id FROM personal_requests WHERE host_id=? AND host_not_after>? UNION ALL SELECT request_id FROM cf_item_requests WHERE host_id=? AND host_not_after>?)`, append(args, host, ms(now), host, ms(now))
 }
 
 func (q *Q) IsOrgOwner(ctx context.Context, org, session string, signer int64, now time.Time) error {

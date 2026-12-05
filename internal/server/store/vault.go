@@ -100,7 +100,7 @@ func (t VaultTarget) Path() string { return t.OrgSlug + "/" + t.ServiceSlug + "/
 
 // vaultCols selects one application set. A binned set is read with the slug it
 // had (deleted_sets keeps it; the row itself carries a tombstone slug).
-const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
+const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0),EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
 
 // vaultLive and vaultBinned complete vaultCols: the sets in use, and the bin.
 const (
@@ -110,12 +110,16 @@ const (
 
 func scanVault(row interface{ Scan(...any) error }) (t VaultTarget, err error) {
 	var names string
-	var secret, sshKey bool
-	if err = row.Scan(&t.OrgID, &t.OrgSlug, &t.OrgTitle, &t.ServiceID, &t.ServiceSlug, &t.ServiceTitle, &t.SetID, &t.SetSlug, &t.SetTitle, &t.Revision, &t.ServiceRevision, &t.PolicyRevision, &names, &t.AllowReveal, &t.Scheme, &t.PublicKey, &t.Origin, &t.Created, &t.Signatures, &secret, &t.Note, &t.URL, &t.StandingCap, &sshKey, &t.Comment, &t.Handout); err != nil {
+	var secret, sshKey, cfItem bool
+	if err = row.Scan(&t.OrgID, &t.OrgSlug, &t.OrgTitle, &t.ServiceID, &t.ServiceSlug, &t.ServiceTitle, &t.SetID, &t.SetSlug, &t.SetTitle, &t.Revision, &t.ServiceRevision, &t.PolicyRevision, &names, &t.AllowReveal, &t.Scheme, &t.PublicKey, &t.Origin, &t.Created, &t.Signatures, &secret, &t.Note, &t.URL, &t.StandingCap, &sshKey, &t.Comment, &t.Handout, &cfItem); err != nil {
 		return t, err
 	}
 	t.Kind = "env-set"
-	if t.Scheme == GitHubScheme {
+	if cfItem {
+		// A Cloudflare item (decision 261205-093808-01): listed like a secret, never
+		// delivered, changed only on its Cloudflare page.
+		t.Kind, t.StandingCap = KindCFItem, 0
+	} else if t.Scheme == GitHubScheme {
 		t.Kind, t.StandingCap = api.KindGitHub, 0
 	} else if t.Scheme != "" {
 		t.Kind, t.StandingCap = "signer", 0
@@ -181,9 +185,12 @@ func (q *Q) CreateSecret(ctx context.Context, t VaultTarget, now time.Time) erro
 	return q.MarkSecret(ctx, t.SetID, t.Note, t.URL, now)
 }
 
+// KindCFItem is the Vault kind of a Cloudflare item outside the personal organisation.
+const KindCFItem = "cloudflare-proxy"
+
 // MarkSecret turns an existing one-key env set into a secret.
 func (q *Q) MarkSecret(ctx context.Context, set, note, url string, now time.Time) error {
-	return one(q.q.ExecContext(ctx, `INSERT INTO secret_sets(set_id,note,url,created) SELECT s.id,?,?,? FROM credential_sets s WHERE s.id=? AND s.kind='env-set' AND s.provider='application' AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id)`, note, url, ms(now), set))
+	return one(q.q.ExecContext(ctx, `INSERT INTO secret_sets(set_id,note,url,created) SELECT s.id,?,?,? FROM credential_sets s WHERE s.id=? AND s.kind='env-set' AND s.provider='application' AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id) AND NOT EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id)`, note, url, ms(now), set))
 }
 
 type VaultOrg struct {

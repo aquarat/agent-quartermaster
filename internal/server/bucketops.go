@@ -140,7 +140,11 @@ func (s *Server) cfRow(ctx context.Context, q *store.Q) (store.BucketRow, error)
 }
 
 // CFRecordFields are the context fields of a cf-proxy record (§3.2).
+// A Cloudflare item's record is bound to its own account, from its configuration chain.
 func (s *Server) cfRecordFields(row store.BucketRow) [][]byte {
+	if _, item := s.cfItems().bySet[row.Ref]; item {
+		return s.cfItemFields(row)
+	}
 	return s.cfFields(row.OrgID, row.ServiceID, row.Ref)
 }
 func (s *Server) cfFields(org, service, set string) [][]byte {
@@ -211,6 +215,9 @@ func (s *Server) cfAutoHold(ctx context.Context, q *store.Q) bucketHold {
 // scope the catalogue allows: the "auto" hold lives only while it does (§5).
 func (s *Server) cfAutoOn(ctx context.Context, q *store.Q, set string) (bool, error) {
 	rt := s.cfr()
+	if !s.cfIsPersonalSet(set) {
+		rt = s.cfRTOrEmpty(set)
+	}
 	if rt.cat == nil {
 		return false, nil
 	}
@@ -670,10 +677,19 @@ func (s *Server) matchingStanding(ctx context.Context, q *store.Q, r *store.Requ
 		return nil, err
 	}
 	cand := policy.Candidate{HostID: r.HostID, PeerAddress: r.PeerAddress, Kind: r.Kind, Target: r.TargetHost, LoginUser: r.LoginUser, TTL: r.TTLRequested, Scope: r.Scope, ScopeParams: r.ScopeParams, Mode: r.Mode}
+	if r.Kind == api.KindCloudflare {
+		// A rule approves requests for its own Cloudflare item only.
+		if cand.SetID, err = q.RequestSet(ctx, r.ID); err != nil {
+			return nil, err
+		}
+	}
 	var out []*store.Standing
 	for _, st := range rules {
 		rule := policy.Rule{HostID: st.HostID, PeerAddress: st.PeerAddress, Kind: st.Kind, Target: st.TargetHost, LoginUser: st.LoginUser,
 			MaxTTL: st.MaxTTL, ExpiresAt: st.ExpiresAt, Revoked: st.RevokedAt != nil, Scope: st.Scope, ScopeParams: st.ScopeParams, Mode: st.Mode}
+		if r.Kind == api.KindCloudflare {
+			rule.SetID = st.SetID
+		}
 		if !policy.Matches(rule, cand, now) {
 			continue
 		}
@@ -758,7 +774,11 @@ func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) 
 		if r.Mode != api.CFModeProxy {
 			return nil, nil
 		}
-		row, err := s.cfRow(ctx, q)
+		set, err := q.RequestSet(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		row, err := s.cfRowOf(ctx, q, set)
 		if err != nil {
 			return nil, err
 		}
@@ -768,7 +788,7 @@ func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) 
 		}
 		holds = append(holds, s.cfGrantHold(r.ID, grantUntil))
 		if s.cfAutoFor(ctx, q, r) {
-			h := s.cfAutoHold(ctx, q)
+			h := s.cfAutoHoldOf(ctx, q, set)
 			h.Reason = "re-arms Cloudflare auto-approval until restart"
 			holds = append(holds, h)
 		}
@@ -916,8 +936,16 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 		if err != nil {
 			return nil, err
 		}
+		// A cf-proxy bucket is one Cloudflare item's: only what is bound to its set.
+		ofItem := func(request string) bool {
+			if !q.Scoped() {
+				return true
+			}
+			set, err := q.RequestSet(ctx, request)
+			return err == nil && (set == row.Ref || set == "" && s.cfIsPersonalSet(row.Ref))
+		}
 		for _, st := range rules {
-			if row.Kind == seal.RoleSSHCA && (st.Kind == api.KindSSH || st.Kind == api.KindExec) || row.Kind == seal.RoleCFProxy && st.Kind == api.KindCloudflare && st.Mode == api.CFModeProxy {
+			if row.Kind == seal.RoleSSHCA && (st.Kind == api.KindSSH || st.Kind == api.KindExec) || row.Kind == seal.RoleCFProxy && st.Kind == api.KindCloudflare && st.Mode == api.CFModeProxy && ofItem(st.SourceRequestID) {
 				out = append(out, standingHold(st))
 			}
 		}
@@ -927,7 +955,7 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 				return nil, err
 			}
 			for _, g := range gs {
-				if g.Kind == api.KindCloudflare && g.Mode == api.CFModeProxy {
+				if g.Kind == api.KindCloudflare && g.Mode == api.CFModeProxy && ofItem(g.RequestID) {
 					out = append(out, s.cfGrantHold(g.RequestID, g.NotAfter))
 				}
 			}

@@ -86,6 +86,9 @@ type Options struct {
 	// row (LLM vetting, shadow mode: docs/LLM-VETTING.md). It is called after the audit row
 	// and must not block; nothing it does changes the answer.
 	OnWrite func(WriteEvent)
+	// Limiter, when set, is shared with the proxies of the broker's other Cloudflare items:
+	// rate limits are per host across all items (decision 261205-093808-01 item 8).
+	Limiter *Limiter
 }
 
 // WriteEvent describes one write for LLM vetting. The body is never passed on as it is: Fields
@@ -297,8 +300,12 @@ type Proxy struct {
 	vmu                sync.Mutex
 	versions           map[verKey]int64 // tunnel config version each host last read
 	zmu                sync.Mutex
-	zoneNames          map[string]string // unconfigured zone id -> name (cf.admin)
+	zoneNames          map[string]string    // unconfigured zone id -> name (cf.admin)
+	zoneOwned          map[string]time.Time // unconfigured zone id -> when it was found in the account (cf.admin)
 }
+
+// zoneOwnedFor is how long a zone found in the item's account stays known (cf.admin).
+const zoneOwnedFor = time.Hour
 
 type verKey struct {
 	host   int64
@@ -339,7 +346,11 @@ func New(o Options) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{o: o, cfg: cfg, cat: o.Catalogue, base: base, client: &client, log: o.Log, lim: newLimiter(), snaps: st,
+	lim := o.Limiter
+	if lim == nil {
+		lim = newLimiter()
+	}
+	p := &Proxy{o: o, cfg: cfg, cat: o.Catalogue, base: base, client: &client, log: o.Log, lim: lim, snaps: st, zoneOwned: map[string]time.Time{},
 		rate: cfg.RatePerMinute, writeRate: cfg.WriteRatePerMinute, maxBody: cfg.MaxBodyBytes, uploadMax: cfg.UploadMaxBodyBytes,
 		retentionDays: cfg.SnapshotRetentionDays, versions: map[verKey]int64{}, zoneNames: map[string]string{}}
 	if p.rate <= 0 {
@@ -570,6 +581,21 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)
 		return
 	}
+	if admin {
+		// cf.admin reaches zones the item does not name, but only zones of the item's own
+		// account: a user token may reach other accounts' zones (decision 261205-093808-01
+		// item 8).
+		if segs := cfscope.SplitPath(call.Path); len(segs) >= 2 && segs[0] == "zones" {
+			if rf := p.checkZoneOwned(ctx, strings.ToLower(segs[1])); rf != nil {
+				p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)
+				return
+			}
+		}
+	}
+	if call.Method == http.MethodGet && call.Path == "/zones" {
+		// The zone list is the item's account's (a user token's zones can be anyone's).
+		call.Query = withAccount(call.Query, p.cfg.AccountID)
+	}
 	if route.Write {
 		// JWT asset uploads (many per deploy) count only towards the all-calls limit.
 		if !route.JWTPassthrough {
@@ -653,6 +679,46 @@ func (p *Proxy) zoneName(ctx context.Context, id string) (string, error) {
 	p.zoneNames[id] = n
 	p.zmu.Unlock()
 	return n, nil
+}
+
+// withAccount sets account.id in a raw query (a GET /zones).
+func withAccount(raw, acct string) string {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		q = url.Values{}
+	}
+	q.Set("account.id", acct)
+	return q.Encode()
+}
+
+// checkZoneOwned refuses a zone id the item does not name unless Cloudflare, asked with the
+// item's token, says it belongs to the item's account. Known zones are remembered an hour.
+func (p *Proxy) checkZoneOwned(ctx context.Context, id string) *refusal {
+	if p.cat.ZoneName(id) != "" {
+		return nil
+	}
+	now := p.now()
+	p.zmu.Lock()
+	at, ok := p.zoneOwned[id]
+	p.zmu.Unlock()
+	if ok && now.Sub(at) < zoneOwnedFor && !now.Before(at) {
+		return nil
+	}
+	ar, err := p.get(ctx, "/zones/"+id)
+	if err != nil {
+		return refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare unreachable")
+	}
+	res := obj(ar.result)
+	if !ar.ok() || str(obj(res["account"])["id"]) != p.cfg.AccountID {
+		return refuse(http.StatusForbidden, api.CFErrDenied, "zone "+asciiOnly(id)+" is not in this item's Cloudflare account")
+	}
+	p.zmu.Lock()
+	p.zoneOwned[id] = now
+	if n := strings.ToLower(str(res["name"])); n != "" {
+		p.zoneNames[id] = n
+	}
+	p.zmu.Unlock()
+	return nil
 }
 
 // ---- synthetic endpoints (docs/CLOUDFLARE.md 3.2) ----

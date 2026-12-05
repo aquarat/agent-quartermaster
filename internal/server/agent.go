@@ -52,21 +52,26 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /v1/enroll/{id}", s.handleEnrollStatus)
 	create := s.handleCreateRequest
-	mux.Handle("POST /v1/requests", s.requirePersonal(create))
+	// Cloudflare requests may name an item in any organisation that admits the host
+	// (decision 261205-093808-01): these routes need an admission somewhere; SSH and exec
+	// requests still need the personal organisation's (handleCreateRequest), and status,
+	// cancel and the grant list show only requests the host may see (personalOnly).
+	mux.Handle("POST /v1/requests", s.requireAdmitted(create))
 	if s.store.Q().Scoped() {
 		mux.Handle("POST /v2/personal/requests", s.requirePersonal(create))
 	}
-	mux.Handle("GET /v1/requests/{id}", s.requirePersonal(s.handleRequestStatus))
-	mux.Handle("POST /v1/requests/{id}/cancel", s.requirePersonal(s.handleCancel))
-	mux.Handle("GET /v1/grants", s.requirePersonal(s.handleGrants))
+	mux.Handle("GET /v1/requests/{id}", s.requireAdmitted(s.handleRequestStatus))
+	mux.Handle("POST /v1/requests/{id}/cancel", s.requireAdmitted(s.handleCancel))
+	mux.Handle("GET /v1/grants", s.requireAdmitted(s.handleGrants))
 	mux.Handle("GET /v1/ssh-ca", s.requirePersonal(s.handleSSHCA))
 	mux.Handle("GET /v1/ssh-target", s.requirePersonal(s.handleResolveTarget))
 	s.bastionAgentRoutes(mux)
 	mux.Handle("GET /v2/catalogue", s.requireHost(s.handleHostCatalogue))
 	// Milestone 2 (404 when cloudflare.enabled is false).
-	mux.Handle("GET /v1/cf/catalogue", s.requirePersonal(s.handleCFCatalogue))
-	mux.Handle("GET /v1/cf/snapshots", s.requirePersonal(s.handleCFSnapshots))
-	mux.Handle("GET /v1/cf/snapshots/{id}", s.requirePersonal(s.handleCFSnapshot))
+	mux.Handle("GET /v1/cf/catalogue", s.requireAdmitted(s.handleCFCatalogue))
+	mux.Handle("GET /v1/cf/snapshots", s.requireAdmitted(s.handleCFSnapshots))
+	mux.Handle("GET /v1/cf/snapshots/{id}", s.requireAdmitted(s.handleCFSnapshot))
+	mux.Handle("GET /v1/cf/items", s.requireHost(s.handleCFItems))
 	proxy := s.requireHostCF(s.handleCFProxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -90,6 +95,28 @@ func (s *Server) AgentHandler() http.Handler {
 func (s *Server) requirePersonal(next func(http.ResponseWriter, *http.Request, *store.Host)) http.Handler {
 	return s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
 		if err := s.store.Q().PersonalAdmission(r.Context(), h.ID, s.now()); err != nil {
+			s.writeErr(w, r, s.hostNotFound(r.Context(), h, err))
+			return
+		}
+		next(w, r, h)
+	})
+}
+
+// requireAdmitted is requirePersonal for routes that serve items of any organisation: an
+// unscoped broker still needs the personal admission (it has nothing else), a scoped one an
+// active admission to some organisation.
+func (s *Server) requireAdmitted(next func(http.ResponseWriter, *http.Request, *store.Host)) http.Handler {
+	return s.requireHost(func(w http.ResponseWriter, r *http.Request, h *store.Host) {
+		q := s.store.Q()
+		var err error
+		if !q.Scoped() {
+			err = q.PersonalAdmission(r.Context(), h.ID, s.now())
+		} else if ok, e := q.Admitted(r.Context(), h.ID); e != nil {
+			err = e
+		} else if !ok {
+			err = errNotAdmitted()
+		}
+		if err != nil {
 			s.writeErr(w, r, s.hostNotFound(r.Context(), h, err))
 			return
 		}
@@ -392,6 +419,11 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.handleCreateCloudflare(w, r, h, &in)
 		return
 	}
+	// SSH and exec are the personal organisation's targets.
+	if err := s.store.Q().PersonalAdmission(r.Context(), h.ID, s.now()); err != nil {
+		s.writeErr(w, r, s.hostNotFound(r.Context(), h, err))
+		return
+	}
 	if in.Kind == api.KindExec {
 		s.handleCreateExec(w, r, h, &in)
 		return
@@ -637,7 +669,7 @@ func (s *Server) requestStatus(ctx context.Context, q *store.Q, req *store.Reque
 		return nil, errNotFound()
 	}
 	if g.Kind == api.KindCloudflare {
-		out.Grant = s.cfGrantView(g)
+		out.Grant = s.cfGrantView(ctx, q, g)
 		return out, nil
 	}
 	// An issued certificate for a target held for a configuration review is not

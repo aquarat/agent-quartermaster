@@ -16,6 +16,10 @@ import (
 type CipherRecord struct{ Blob, Payload, Wrap []byte }
 
 func (s *Store) InitEnv(ctx context.Context) error {
+	// The env queries exclude Cloudflare items: their tables exist wherever env sets do.
+	if _, err := s.db.ExecContext(ctx, cfItemsDDL); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS env_revisions(set_id TEXT NOT NULL REFERENCES credential_sets(id),revision INTEGER NOT NULL,names TEXT NOT NULL,blob BLOB NOT NULL UNIQUE,payload BLOB,wrap BLOB,PRIMARY KEY(set_id,revision)) STRICT;
 CREATE TABLE IF NOT EXISTS env_drafts(id TEXT PRIMARY KEY,session TEXT NOT NULL REFERENCES web_sessions(hash) ON DELETE CASCADE,host INTEGER NOT NULL REFERENCES hosts(id),set_id TEXT NOT NULL REFERENCES credential_sets(id),expires INTEGER NOT NULL,ticket_hash TEXT UNIQUE,metadata TEXT NOT NULL,blob BLOB UNIQUE,payload BLOB,wrap BLOB) STRICT;
 CREATE TABLE IF NOT EXISTS env_releases(id TEXT PRIMARY KEY,grant_id TEXT UNIQUE,host INTEGER NOT NULL REFERENCES hosts(id),set_id TEXT NOT NULL REFERENCES credential_sets(id),binding TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('process','file','shell')),peer TEXT NOT NULL,reason TEXT NOT NULL,ttl INTEGER NOT NULL,deadline INTEGER NOT NULL,until_ms INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL CHECK(status IN ('pending','approved','expired','cancelled','denied','revoked')),consumed INTEGER NOT NULL DEFAULT 0) STRICT;
@@ -402,7 +406,7 @@ func (q *Q) SweepEnv(ctx context.Context, now time.Time) error {
 func (q *Q) EnvBinding(ctx context.Context, host int64, path string, now time.Time) (envset.Binding, error) {
 	var b envset.Binding
 	var names string
-	err := q.q.QueryRowContext(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug,o.title||' / '||v.title||' / '||s.title,o.id,v.id,s.id,s.revision,v.revision,o.revision,a.generation,h.enrollment_id,h.name,e.class,coalesce(r.names,'[]'),p.default_seconds,p.soft_cap,p.indefinite FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN enrollments e ON e.id=h.enrollment_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id JOIN org_policies p ON p.org_id=o.id AND p.revision=o.revision LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision WHERE h.id=? AND o.slug||'/'||v.slug||'/'||s.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND s.kind='env-set' AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND (s.revision=0 OR r.wrap IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id)`, host, path, ms(now)).Scan(&b.Path, &b.Title, &b.Org, &b.Service, &b.Set, &b.Revision, &b.ServiceRevision, &b.PolicyRevision, &b.Generation, &b.Enrollment, &b.Host, &b.Class, &names, &b.Default, &b.Soft, &b.Forever)
+	err := q.q.QueryRowContext(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug,o.title||' / '||v.title||' / '||s.title,o.id,v.id,s.id,s.revision,v.revision,o.revision,a.generation,h.enrollment_id,h.name,e.class,coalesce(r.names,'[]'),p.default_seconds,p.soft_cap,p.indefinite FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN enrollments e ON e.id=h.enrollment_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id JOIN org_policies p ON p.org_id=o.id AND p.revision=o.revision LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision WHERE h.id=? AND o.slug||'/'||v.slug||'/'||s.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND s.kind='env-set' AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND (s.revision=0 OR r.wrap IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id) AND NOT EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id)`, host, path, ms(now)).Scan(&b.Path, &b.Title, &b.Org, &b.Service, &b.Set, &b.Revision, &b.ServiceRevision, &b.PolicyRevision, &b.Generation, &b.Enrollment, &b.Host, &b.Class, &names, &b.Default, &b.Soft, &b.Forever)
 	if err == nil {
 		err = json.Unmarshal([]byte(names), &b.Names)
 	}
@@ -658,7 +662,7 @@ func (q *Q) sweepEnvGroups(ctx context.Context, now time.Time) error {
 // the host is admitted to, as EnvBinding would resolve them; nothing for any other.
 func (q *Q) OrgEnvPaths(ctx context.Context, host int64, org string, now time.Time) ([]string, error) {
 	out := []string{}
-	err := q.rows(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id WHERE h.id=? AND o.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND s.kind='env-set' AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id) ORDER BY 1`, func(rs *sql.Rows) error {
+	err := q.rows(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id WHERE h.id=? AND o.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND s.kind='env-set' AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND NOT EXISTS(SELECT 1 FROM signer_keys k WHERE k.set_id=s.id) AND NOT EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) ORDER BY 1`, func(rs *sql.Rows) error {
 		var p string
 		err := rs.Scan(&p)
 		out = append(out, p)

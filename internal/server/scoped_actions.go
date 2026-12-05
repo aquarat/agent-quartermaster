@@ -13,7 +13,6 @@ import (
 // Build the card, challenge and transactional recheck from the same committed
 // request binding. Never use a host or organisation asserted by the client.
 func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (canon.Action, error) {
-	rt := s.cfr()
 	if !q.Scoped() {
 		return a, nil
 	}
@@ -59,7 +58,12 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 		}
 	}
 	if r.Kind == api.KindCloudflare {
-		if err := s.cfHeldErr(); err != nil {
+		// The hold of the request's own item: one held item holds no other.
+		set, err := q.RequestSet(ctx, source)
+		if err != nil {
+			return a, err
+		}
+		if err := s.cfHeldFor(set); err != nil {
 			return a, err
 		}
 	}
@@ -114,6 +118,9 @@ func (s *Server) bindAction(ctx context.Context, q *store.Q, a canon.Action) (ca
 			return s.bindExec(ctx, q, a, r)
 		}
 	case api.KindCloudflare:
+		// The catalogue and account of the item the request was bound to (decision
+		// 261205-093808-01 item 7), never a broker-wide value.
+		rt := s.cfRTOrEmpty(b.SetID)
 		if b.Kind != "cloudflare-proxy" || rt.cat == nil {
 			return a, errConflict("Cloudflare authority changed")
 		}

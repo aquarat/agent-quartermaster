@@ -309,6 +309,13 @@ func New(o Options) (*Server, error) {
 			return nil, err
 		}
 	}
+	if st.Q().Scoped() && !s.maintenance && !o.SealSetup && !o.Recovery {
+		// The Cloudflare items outside the personal organisation: verified, anchored and
+		// built now; a failure holds the items, never the broker.
+		if err := s.loadCFItems(context.Background()); err != nil {
+			s.log.Error("cloudflare items could not be loaded: they are held", "error", err)
+		}
+	}
 	return s, nil
 }
 

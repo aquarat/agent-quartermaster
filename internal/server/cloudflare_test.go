@@ -612,7 +612,7 @@ func TestCFApproveStandingAndRevoke(t *testing.T) {
 	}
 
 	// Grant revoke: the proxy stops accepting it at once.
-	src := cfGrantSource{e.s}
+	src := cfGrantSource{s: e.s}
 	ha, _ := e.s.Store().Q().ActiveHostByName(context.Background(), "hosta")
 	if gs, _ := src.ProxyGrants(context.Background(), ha.ID, []string{gid}, e.clock.Now()); len(gs) == 0 {
 		t.Fatalf("grant %s not active before revoke", gid)
@@ -1126,7 +1126,7 @@ func TestCFGrantSource(t *testing.T) {
 	mustStatus(t, "approve ssh", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve"}), 200)
 	sshG, _ := q.GrantByRequest(ctx, rc.ID)
 
-	src := cfGrantSource{e.s}
+	src := cfGrantSource{s: e.s}
 	now := e.clock.Now()
 	gs, err := src.ProxyGrants(ctx, ha.ID, []string{b1, "nope", aRev, aTok, sshG.ID, a2, a1, a2, aShort}, now)
 	if err != nil {

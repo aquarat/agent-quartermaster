@@ -67,6 +67,15 @@ func TestEnrolledButNotAdmitted(t *testing.T) {
 	expect := func(when, code string) {
 		t.Helper()
 		for name, call := range calls {
+			if name == "grants" && code == api.ErrNotFound {
+				// A host admitted anywhere lists its own grants (Cloudflare items of any
+				// organisation, decision 261205-093808-01): an empty list tells it nothing.
+				var gl api.GrantList
+				if st, err := agentDo(t, lc, "GET", e.agent.URL+"/v1/grants", nil, &gl); err != nil || st != 200 || len(gl.Grants) != 0 {
+					t.Fatalf("%s, grants: %d %+v", when, st, gl)
+				}
+				continue
+			}
 			st, body := call(lc)
 			if st != http.StatusNotFound || body.Code != code {
 				t.Fatalf("%s, %s: got %d %q (%s), want 404 %q", when, name, st, body.Code, body.Message, code)

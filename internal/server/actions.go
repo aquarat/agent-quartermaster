@@ -191,7 +191,7 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 				}
 				return s.bindAction(ctx, q, a)
 			}
-			a, err = s.buildCFRequestAction(a, r, in, s.cfg.TTL.ForHost(h.Class).MaxStandingHours)
+			a, err = s.buildCFRequestAction(ctx, q, a, r, in, s.cfg.TTL.ForHost(h.Class).MaxStandingHours)
 			if err != nil {
 				return a, err
 			}
@@ -357,7 +357,7 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 }
 
 // buildCFRequestAction is buildAction for a pending Cloudflare request (docs/API.md 5.4).
-func (s *Server) buildCFRequestAction(a canon.Action, r *store.Request, in api.ChallengeRequest, maxStanding int) (canon.Action, error) {
+func (s *Server) buildCFRequestAction(ctx context.Context, q *store.Q, a canon.Action, r *store.Request, in api.ChallengeRequest, maxStanding int) (canon.Action, error) {
 	a.RequestingHost, a.Kind, a.Scope, a.ScopeParams, a.Mode, a.IPCondition = r.HostName, r.Kind, r.Scope, r.ScopeParams, r.Mode, r.IPCondition
 	if in.Action != canon.ActionApprove {
 		if in.TTLSeconds != 0 || in.StandingHours != 0 {
@@ -365,7 +365,7 @@ func (s *Server) buildCFRequestAction(a canon.Action, r *store.Request, in api.C
 		}
 		return a, nil
 	}
-	res, err := s.cfCheckApprovable(r)
+	res, err := s.cfCheckApprovable(ctx, q, r)
 	if err != nil {
 		return a, err
 	}
@@ -388,7 +388,7 @@ func (s *Server) buildCFRequestAction(a canon.Action, r *store.Request, in api.C
 // applyCFApprove approves a Cloudflare request inside apply's transaction, re-checking the
 // signed values against the current config and policy.
 func (s *Server) applyCFApprove(ctx context.Context, q *store.Q, r *store.Request, a canon.Action, detail string, now time.Time, maxStanding int) error {
-	res, err := s.cfCheckApprovable(r)
+	res, err := s.cfCheckApprovable(ctx, q, r)
 	if err != nil {
 		return err
 	}

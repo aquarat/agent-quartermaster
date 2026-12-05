@@ -764,7 +764,8 @@ func (s *Server) requestItem(ctx context.Context, rq *store.Request) (*api.Pendi
 
 // cfRequestItem is the approval card of a Cloudflare request (docs/API.md 5.7).
 func (s *Server) cfRequestItem(ctx context.Context, rq *store.Request) (*api.PendingItem, error) {
-	rt := s.cfr()
+	// The catalogue of the request's own item.
+	rt := s.cfRTOrEmpty(s.cfSetOfRequest(ctx, s.store.Q(), rq.ID))
 	var similar int
 	var err error
 	since := s.now().Add(-7 * 24 * time.Hour)
