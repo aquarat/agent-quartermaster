@@ -78,9 +78,23 @@ describe("Cloudflare cards", () => {
       expect(t).toContain("Acme Ltd (context, not signed)");
       expect(t).toContain(`${digest} (context, not signed)`);
     }
-    // A request without a signed binding: its item and account say they are not signed.
-    const legacy = card("01JDEMO0CF0ITEM0ACME00016").textContent!;
-    expect(legacy).toContain("client-a/cloudflare/main (not signed)");
+    // The mock's item request is bound as the broker binds it: the signed path and account.
+    const item = card("01JDEMO0CF0ITEM0ACME00016").textContent!;
+    expect(item).toContain("client-a/cloudflare/main");
+    expect(item).not.toContain("(not signed)");
+    // A personal request without a signed binding says its item and account are not signed.
+    expect(card("01JDEMO0CF0DNS0EDIT000009").textContent!).toContain("personal/dns-cdn/proxy (not signed)");
+  });
+
+  test("an item request is approved over its v2 text, which leads with the signed path and account", async () => {
+    const dlg = await openApprove("01JDEMO0CF0ITEM0ACME00016");
+    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    expect(dlg.querySelector(".headline")!.textContent).toContain("client-a/cloudflare/main (Client A › Cloudflare › Acme production), account acce55acce55acce55acce55acce55ac");
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ v: 2, scope: "cf.dns.edit", org_slug: "client-a", set_slug: "main", account_id: "acce55acce55acce55acce55acce55ac" });
+    expect(m.store.grants.find((g) => g.item === "client-a/cloudflare/main")).toBeTruthy();
   });
 
   test("a DNS card reads in plain words, each parameter on its own", () => {

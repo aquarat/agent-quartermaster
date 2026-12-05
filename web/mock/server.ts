@@ -151,6 +151,19 @@ export function mockScopeParams(p: Record<string, string>): string {
     .join(";");
 }
 
+/** The signed scope binding (scoped_facts) of a request for a Cloudflare item, as aqmasd binds
+ * it (canon v2): the item's organisation, service and set, its account, the host. */
+export function mockCFItemFacts(path: string, titles: [string, string, string], account: string, host = { id: "01MOCKENROLLMENT00000AGENT", address: "192.0.2.50" }): Record<string, string | number | boolean> {
+  const [org, service, set] = path.split("/") as [string, string, string];
+  const id = (s: string) => createHash("sha256").update("mock-id:" + s).digest("hex").slice(0, 32);
+  return {
+    org_id: id("org:" + org), org_slug: org, org_title: titles[0], service_id: id(`${org}/${service}`), service_slug: service, service_title: titles[1], set_id: id(path), set_slug: set, set_title: titles[2],
+    set_revision: 1, service_revision: 1, policy_revision: 1, admission_generation: 1, host_id: host.id, class: "agent", address: host.address, profile_revision: "f".repeat(64), max_standing_hours: 8,
+    soft_cap: 28800, hard_cap: 28800, standing_soft_cap: 28800, standing_default: 3600, offers_indefinite: false, offers_standing: true, offers_standing_indefinite: false,
+    account_id: account, resource_ids: "", ip_condition: "",
+  };
+}
+
 /** PendingItem.cloudflare as aqmasd builds it (API.md 5.7). */
 export function mockPendingCloudflare(scope: string, params: Record<string, string> = {}, mode: "proxy" | "token" = "proxy"): PendingCloudflare {
   const sc = MOCK_CF_SCOPES[scope] ?? { title: scope, description: "", risk: "high" as const, standing: false, maxTTL: 3600 };
@@ -541,8 +554,11 @@ export class MockStore {
       expires_at: iso(9 * m),
       reason: "wrangler deploy for the shopfront API (wrangler's asset upload needs a real token).",
     });
-    // A request for an item outside the personal organisation (mock/cfitems.ts).
+    // A request for an item outside the personal organisation (mock/cfitems.ts), bound as the
+    // broker binds item requests (canon v2: the signed path and account in scoped_facts).
     this.spawnCloudflare({ ...mockPendingCloudflare("cf.dns.edit", { zone: "acme.example", name: "_acme-challenge.acme.example" }), item: "client-a/cloudflare/main", account_id: "acce55acce55acce55acce55acce55ac", account_name: "Acme", token_digest: "9c1e44d0b7a2f315" }, {
+      scoped_facts: mockCFItemFacts("client-a/cloudflare/main", ["Client A", "Cloudflare", "Acme production"], "acce55acce55acce55acce55acce55ac") as Record<string, string | number>,
+      max_standing_hours: 8,
       id: "01JDEMO0CF0ITEM0ACME00016",
       created_at: iso(-60_000),
       expires_at: iso(9 * m),
@@ -868,6 +884,29 @@ export function startMock(opts: MockOptions = {}) {
         const cf = p.cloudflare!;
         // API.md 5.4: standing_hours only where the scope allows it, proxy mode only.
         if (standing > 0 && (!cf.standing_allowed || cf.mode !== "proxy")) throw new HttpError(400, "bad_request", "standing approvals are not allowed for this request");
+        const f = p.scoped_facts as Record<string, unknown> | undefined;
+        if (f) {
+          // An item request: canon v2 with the scope binding (aqmasd's scoped request text).
+          const seconds = action === "approve" ? Number(body.standing_seconds ?? 0) : 0;
+          if (!Number.isSafeInteger(seconds) || seconds < 0 || (seconds > 0 && (standing > 0 || !f.offers_standing))) throw new HttpError(400, "bad_request", "invalid standing_seconds choice");
+          return {
+            ...base,
+            v: 2,
+            requesting_host: p.requesting_host,
+            kind: "cloudflare",
+            scope: cf.scope,
+            scope_params: cf.scope_params,
+            mode: cf.mode,
+            ttl_seconds: ttl,
+            standing_hours: standing,
+            indefinite: false,
+            standing_indefinite: false,
+            beyond_soft_cap: ttl > Number(f.soft_cap),
+            standing_beyond_soft_cap: Math.max(seconds, standing * 3600) > Number(f.standing_soft_cap),
+            standing_seconds: seconds,
+            ...f,
+          };
+        }
         return {
           ...base,
           requesting_host: p.requesting_host,
@@ -962,6 +1001,7 @@ export function startMock(opts: MockOptions = {}) {
         grant.scope = cf.scope;
         if (cf.scope_params) grant.scope_params = cf.scope_params;
         grant.mode = cf.mode;
+        if (cf.item) grant.item = cf.item;
       }
       store.grants.unshift(grant);
       store.audit(
@@ -982,6 +1022,7 @@ export function startMock(opts: MockOptions = {}) {
           scope: cf.scope,
           scope_params: cf.scope_params || undefined,
           mode: cf.mode,
+          item: cf.item,
           max_ttl_seconds: ttl,
           expires_at: new Date(now + (c.standing_hours as number) * 3600_000).toISOString(),
           uses: 0,
@@ -1315,7 +1356,7 @@ export function startMock(opts: MockOptions = {}) {
           const p = store.pending.find((x) => x.id === id)!;
           const ttl = Number(canonical.ttl_seconds ?? 0);
           const until = (s: number) => new Date(Date.now() + s * 1000).toISOString().replace(/\.\d+Z$/, "Z");
-          const b = p.kind === "enrollment" ? store.buckets.find("internal-ca") : p.kind === "cloudflare" ? store.buckets.find("cf-proxy") : store.buckets.find("ssh-ca");
+          const b = p.kind === "enrollment" ? store.buckets.find("internal-ca") : p.kind === "cloudflare" ? (store.buckets.buckets.find((x) => x.kind === "cf-proxy" && x.label === p.cloudflare?.item) ?? store.buckets.find("cf-proxy")) : store.buckets.find("ssh-ca");
           const hold = p.kind === "cloudflare" ? { hold: "grant", until: until(ttl || 3600) } : Number(canonical.standing_hours) > 0 ? { hold: "standing", until: until(Number(canonical.standing_hours) * 3600) } : { hold: "instant", until: "" };
           if (b) return json(await store.buckets.bucketOffer(req, text, canonical, session, { buckets: [{ id: b.id, ...hold }] }));
         }

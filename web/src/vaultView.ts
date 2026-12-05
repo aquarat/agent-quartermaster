@@ -190,7 +190,7 @@ export class VaultView {
 
   private drawList(): void {
     const shown = filterItems(this.items, this.filter);
-    const key = JSON.stringify([shown.map((i) => [i.id, i.title, i.sub, i.orgTitle, i.serviceTitle, i.bucket?.open, i.bucket?.paused.length, i.held]), this.selected]);
+    const key = JSON.stringify([shown.map((i) => [i.id, i.title, i.account, i.sub, i.orgTitle, i.serviceTitle, i.bucket?.open, i.bucket?.paused.length, i.held]), this.selected]);
     if (key === this.keys.list) return;
     this.keys.list = key;
     const focused = (document.activeElement as HTMLElement | null)?.dataset?.["item"];
@@ -208,7 +208,7 @@ export class VaultView {
                 { class: "item-text" },
                 h("span", { class: "item-title" }, h("bdi", null, vt(it.title))),
                 h("span", { class: "item-where muted" }, h("bdi", null, vt(it.orgTitle)), it.serviceTitle ? [" › ", h("bdi", null, vt(it.serviceTitle))] : null),
-                h("span", { class: "item-sub muted" }, TYPE_WORDS[it.type].one, " · ", vt(it.sub)),
+                h("span", { class: "item-sub muted" }, TYPE_WORDS[it.type].one, " · ", it.account ? [h("bdi", null, vt(it.account)), " · "] : null, vt(it.sub)),
               ),
               it.held ? h("span", { class: "badge warn" }, "Held") : null,
               it.bucket?.open ? h("span", { class: "badge open" }, "Open") : null,

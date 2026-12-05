@@ -297,11 +297,12 @@ describe("Cloudflare items in a DOM", () => {
   });
 
   test("a preview that lies about what the owner chose is refused", async () => {
+    await reload();
     const setId = newSetId();
     const pasted = await cfItemCheck(api, seal, setId, "cf-lie-token-0123456789");
     const ch: CFItemChange = { action: "setup", set_id: setId, chain_sha256: "", token_revision: 0, attempt_id: pasted.attempt_id, account_id: CF_FRESH, acknowledged: [], config: { ...emptyConfig(CF_FRESH), protected_access_hostnames: ["id.fresh.example"] }, org_id: orgId("client-a"), service: "paas", name: "lie", title: "Lie", auto: ["cf.read"] };
     const svc = catalogue!.organisations.find((o) => o.slug === "client-a")!.services.find((v) => v.slug === "paas")!.id;
-    const ex = { path: "client-a/paas/lie", serviceId: svc, items: cf.items!.items };
+    const ex = { path: "client-a/paas/lie", serviceId: svc, view: cf.items!, personal: cf.personal?.config ?? null };
     const lies: [string, (p: CFItemPreview) => void][] = [
       ["path", (p) => (p.path = "personal/paas/lie")],
       ["organisation", (p) => (p.org_id = orgId("personal"))],
@@ -310,6 +311,7 @@ describe("Cloudflare items in a DOM", () => {
       ["title", (p) => (p.title = "Other")],
       ["new service", (p) => ((p.new_service = true), (p.service_title = "PaaS"))],
       ["auto", (p) => (p.auto = ["cf.cache.purge", "cf.read"])],
+      ["shared with", (p) => (p.shared_with = ["client-a/cloudflare/main"])],
     ];
     try {
       for (const [what, lie] of lies) {
@@ -321,6 +323,11 @@ describe("Cloudflare items in a DOM", () => {
       cfm.lie = undefined;
       const ok = await itemChange(api, seal, undefined, ch, pasted, new URL(m.url).hostname, ex);
       expect(ok.preview.path).toBe("client-a/paas/lie");
+      // Hosts are the broker's to know, but there are none for scopes that need a tap.
+      cfm.lie = (p) => (p.hosts = ["intruder"]);
+      let hostsErr = "";
+      await itemChange(api, seal, undefined, { ...ch, auto: [] }, pasted, new URL(m.url).hostname, ex).catch((e: Error) => (hostsErr = e.message));
+      expect(hostsErr).toContain("hosts for scopes that need a tap");
       // A confirm whose preview names another item than the one chosen.
       const held = setOf("client-a/cloudflare/staging");
       const main = setOf("client-a/cloudflare/main");
@@ -328,13 +335,28 @@ describe("Cloudflare items in a DOM", () => {
       let err = "";
       await itemChange(api, seal, undefined, { action: "confirm", set_id: held.set_id, chain_sha256: "", token_revision: 0 }, undefined, new URL(m.url).hostname, ex).catch((e: Error) => (err = e.message));
       expect(err).toContain("other items than the ones you chose");
-      // A configure whose preview adds an item of another account to the shared ones.
+      // Configure: the shared list is the page's own (every other item on the account when the
+      // owner's edit changes the rails, none otherwise), and so is shared_with.
       const fresh = cfm.itemView(setOf("client-a/dns/fresh-dns"));
       const view = cfm.itemView(main);
-      cfm.lie = (p) => p.shared.push({ set_id: fresh.set_id, path: fresh.path, chain_n: fresh.chain_n, chain_sha256: fresh.chain_sha256, config_sha256: "" });
-      err = "";
-      await itemChange(api, seal, view, { action: "configure", set_id: view.set_id, chain_sha256: view.chain_sha256, token_revision: view.token_revision, config: { ...view.config!, protected_dns_names: ["acme.example"] } }, undefined, new URL(m.url).hostname, { items: [...cf.items!.items, fresh] }).catch((e: Error) => (err = e.message));
-      expect(err).toContain("not on this account");
+      const railsEdit: CFItemChange = { action: "configure", set_id: view.set_id, chain_sha256: view.chain_sha256, token_revision: view.token_revision, config: { ...view.config!, protected_dns_names: ["acme.example"] } };
+      const zonesEdit: CFItemChange = { ...railsEdit, config: { ...view.config!, zones: [] } };
+      const configureLies: [string, CFItemChange, (p: CFItemPreview) => void, string][] = [
+        ["an item of another account", railsEdit, (p) => p.shared.push({ set_id: fresh.set_id, path: fresh.path, chain_n: fresh.chain_n, chain_sha256: fresh.chain_sha256, config_sha256: "" }), "guard rails change"],
+        ["the list cut short", railsEdit, (p) => (p.shared = p.shared.slice(1)), "guard rails change"],
+        ["another hash for a shared item", railsEdit, (p) => (p.shared[0]!.config_sha256 = "0".repeat(64)), "guard rails change"],
+        ["shared items when the rails stay", zonesEdit, (p) => p.shared.push({ set_id: fresh.set_id, path: fresh.path, chain_n: fresh.chain_n, chain_sha256: fresh.chain_sha256, config_sha256: "" }), "guard rails change"],
+        ["shared_with", railsEdit, (p) => (p.shared_with = []), "shared with"],
+      ];
+      for (const [what, change, lie, words] of configureLies) {
+        cfm.lie = lie;
+        err = "";
+        await itemChange(api, seal, view, change, undefined, new URL(m.url).hostname, ex).catch((e: Error) => (err = e.message));
+        expect([what, err]).toEqual([what, expect.stringContaining(words)]);
+      }
+      cfm.lie = undefined;
+      const fine = await itemChange(api, seal, view, railsEdit, undefined, new URL(m.url).hostname, ex);
+      expect(fine.preview.shared.map((r) => r.path)).toEqual(["personal/cloudflare/acme-dns", "personal/cloudflare/acme-two"]);
     } finally {
       cfm.lie = undefined;
     }
@@ -370,5 +392,52 @@ describe("Cloudflare items in a DOM", () => {
     buttonOf(p, "Remove with passkey").click();
     await until(() => !cfm.items.some((x) => cfm.pathOf(x) === "client-a/cloudflare/staging"));
     expect(m.store.vault.sets.some((s) => s.set_slug === "staging" && s.kind === "cloudflare-proxy")).toBe(false);
+  });
+
+  test("holds on the personal item's account and holds that cannot be confirmed", async () => {
+    // An item on the personal item's account whose rails differ: held "rails"; confirming takes
+    // the personal item's rails, whose hash the page computes itself.
+    const home = cfm.add("client-a", "cloudflare", "Cloudflare", "home", "Home", "0123456789abcdef0123456789abcdef", { protected_access_hostnames: ["stale.example"] }, { held_kind: "rails", held: "its guard rails are not the account's" });
+    Object.assign(setOf("personal/cloudflare/acme-two"), { held_kind: "chain", held: "row 2 does not verify" });
+    let p = await openItem("client-a/cloudflare/home");
+    expect(hasButton(p, "Configure…")).toBe(false);
+    expect(hasButton(p, "Confirm…")).toBe(true);
+    // The chain-held item is not among "Confirm all" (only this one can be confirmed).
+    expect([...p.querySelectorAll("button")].some((b) => (b.textContent ?? "").startsWith("Confirm all"))).toBe(false);
+    // A preview naming another hash for the rails row is refused.
+    const ex = { view: cf.items!, personal: cf.personal?.config ?? null };
+    const x = cf.items!.items.find((i) => i.set_id === home.set_id)!;
+    cfm.lie = (pv) => (pv.items[0]!.config_sha256 = "0".repeat(64));
+    let err = "";
+    await itemChange(api, seal, x, { action: "confirm", set_id: x.set_id, chain_sha256: x.chain_sha256, token_revision: x.token_revision }, undefined, new URL(m.url).hostname, ex).catch((e: Error) => (err = e.message));
+    cfm.lie = undefined;
+    expect(err).toContain("items to confirm otherwise");
+    buttonOf(p, "Confirm…").click();
+    await until(() => hasButton(p, "Confirm with passkey"));
+    expect(p.querySelector(".vault-confirm")!.textContent).toContain("takes the account's guard rails");
+    buttonOf(p, "Confirm with passkey").click();
+    await until(() => !home.held_kind);
+    expect(home.config.protected_access_hostnames).toEqual(["id.example.com"]);
+    // Not held now: Configure shows the personal item's rails, read-only.
+    p = await openItem("client-a/cloudflare/home");
+    buttonOf(p, "Configure…").click();
+    expect(p.querySelector<HTMLTextAreaElement>("#cf-pah")!.readOnly).toBe(true);
+    expect(p.querySelector<HTMLTextAreaElement>("#cf-pah")!.value).toBe("id.example.com");
+    // A chain that does not verify: no Confirm, the way out in words.
+    p = await openItem("personal/cloudflare/acme-two");
+    expect(hasButton(p, "Confirm…")).toBe(false);
+    expect(p.querySelector(".cf-held")!.textContent).toContain("remove the item and make it again");
+    Object.assign(setOf("personal/cloudflare/acme-two"), { held_kind: "", held: "" });
+  });
+
+  test("Replace says what must be ticked before the review", async () => {
+    const p = await openItem("client-a/cloudflare/main");
+    buttonOf(p, "Replace the token…").click();
+    setIn(p, "#cf-item-token-new", "cf-acme-admin-third-0123456789");
+    buttonOf(p, "Check with Cloudflare").click();
+    await until(() => hasButton(p, "Review…"));
+    buttonOf(p, "Review…").click();
+    expect(p.querySelector(".cf-replace .error")!.textContent).toContain("Tick each red finding");
+    expect(hasButton(p, "Replace with passkey")).toBe(false);
   });
 });

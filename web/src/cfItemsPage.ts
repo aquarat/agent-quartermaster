@@ -23,7 +23,7 @@ import {
   accountRails,
   cfItemCheck,
   configChanges,
-  confirmable,
+  confirmableIn,
   itemChange,
   itemEndsWords,
   itemTokenURL,
@@ -52,6 +52,9 @@ const HELD_WORDS: Record<string, string> = {
 };
 
 const mono = (s: string) => h("span", { class: "mono" }, vt(s));
+/** Text isolated where no element may go (an <option> holds text only): FSI … PDI, the
+ * characters <bdi> stands for, around the visible text. */
+const isolate = (s: string) => "\u2068" + vt(s) + "\u2069";
 const path = (s: string) => h("bdi", { class: "mono cf-path" }, vt(s));
 const field = (label: string, el: HTMLElement, hint?: Child) => h("div", { class: "field" }, h("label", { for: el.id }, label), el, hint ? h("p", { class: "hint muted" }, hint) : null);
 const fact = (dt: string, ...dd: Child[]) => [h("dt", null, dt), h("dd", null, dd)];
@@ -82,6 +85,8 @@ interface ReviewContext {
   view: CFItemsView;
   item?: CFItemView;
   pasted?: ItemPasted;
+  /** The personal item's view: its guard rails are its account's. */
+  personal?: CFWebView | null;
   /** setup: the path and existing service the owner chose (the text is built from them). */
   expect?: ItemExpect;
 }
@@ -138,7 +143,7 @@ function reviewParts(p: CFItemPreview, rc: ReviewContext): Child[] {
       out.push(h("p", null, "Opens ", path(p.path), "'s bucket for an instant and asks Cloudflare what its token can see. Nothing changes."));
       break;
     case "confirm":
-      out.push(h("p", null, "Confirms, as they are now:"), h("ul", { class: "cf-also" }, p.items.map((r) => h("li", null, path(r.path), r.reason ? h("span", { class: "muted" }, " (held: ", vt(r.reason), ")") : null, r.config_sha256 ? h("span", { class: "muted" }, " · takes the account's guard rails") : null))));
+      out.push(h("p", null, "Confirms, as they are now:"), h("ul", { class: "cf-also" }, p.items.map((r) => h("li", null, path(r.path), r.reason ? h("span", { class: "muted" }, " (held: ", h("bdi", null, vt(r.reason)), ")") : null, r.config_sha256 ? h("span", { class: "muted" }, " · takes the account's guard rails") : null))));
       break;
   }
   if (p.warnings.length) out.push(h("ul", { class: "findings" }, p.warnings.map((w) => h("li", { class: "warn" }, vt(w)))));
@@ -154,7 +159,7 @@ function itemCeremony(host: VaultHost, seal: SealView, slot: HTMLElement, label:
     label,
     cls,
     async () => {
-      const r = await itemChange(host.api, seal, rc.item, build(), rc.pasted, location.hostname, { items: rc.view.items, ...rc.expect });
+      const r = await itemChange(host.api, seal, rc.item, build(), rc.pasted, location.hostname, { view: rc.view, personal: rc.personal?.config ?? null, ...rc.expect });
       preview = r.preview;
       return { detail: itemEndsWords(r.preview), opens: r.opens, tap: r.tap };
     },
@@ -226,17 +231,19 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
   };
   const err0 = h("p", { class: "error", role: "alert" });
   /** The place and name as they are now, or words saying what is missing. */
-  const where = (): { pl: CFItemPlace; slug: string; title: string } | string => {
+  // Words for what is missing; names in them are isolated (<bdi>).
+  const where = (): { pl: CFItemPlace; slug: string; title: string } | { msg: Child[] } => {
     const pl = place();
-    if (typeof pl === "string") return pl;
+    if (typeof pl === "string") return { msg: [h("bdi", null, vt(pl))] };
     const org = view.organisations.find((o) => o.id === pl.org.id);
-    if (!org) return "That organisation cannot hold a Cloudflare item.";
-    if (org.scope === "missing") return `${pl.org.title} has no encryption key yet: create it first (Add item makes it).`;
-    if (org.scope === "untested") return `${pl.org.title}'s encryption key has not been tested yet: test it under Security → Buckets first.`;
-    if (pl.service.slug === "dns-cdn" && (pl.org.slug === "personal" || view.personal_path.startsWith(pl.org.slug + "/dns-cdn/"))) return "personal/dns-cdn is the personal Cloudflare item's service: choose another service.";
+    const name = h("bdi", null, vt(pl.org.title));
+    if (!org) return { msg: ["That organisation cannot hold a Cloudflare item."] };
+    if (org.scope === "missing") return { msg: [name, " has no encryption key yet: create it first (Add item makes it)."] };
+    if (org.scope === "untested") return { msg: [name, "'s encryption key has not been tested yet: test it under Security → Buckets first."] };
+    if (pl.service.slug === "dns-cdn" && (pl.org.slug === "personal" || view.personal_path.startsWith(pl.org.slug + "/dns-cdn/"))) return { msg: ["personal/dns-cdn is the personal Cloudflare item's service: choose another service."] };
     const t = title.value.trim(), s = slug.value;
-    if (!TITLE_RE.test(t) || !SLUG_RE.test(s)) return "The item: a name (letters, digits, spaces, dot, dash, underscore) and a slug (lower-case letters, digits and dashes).";
-    if (view.items.some((x) => x.path === `${pl.org.slug}/${pl.service.slug}/${s}`)) return `${pl.org.slug}/${pl.service.slug}/${s} exists already: choose another name.`;
+    if (!TITLE_RE.test(t) || !SLUG_RE.test(s)) return { msg: ["The item: a name (letters, digits, spaces, dot, dash, underscore) and a slug (lower-case letters, digits and dashes)."] };
+    if (view.items.some((x) => x.path === `${pl.org.slug}/${pl.service.slug}/${s}`)) return { msg: [path(`${pl.org.slug}/${pl.service.slug}/${s}`), " exists already: choose another name."] };
     return { pl, slug: s, title: t };
   };
   showPath();
@@ -252,8 +259,8 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
       actions(
         btn("Start", "approve", () => {
           const w = where();
-          err0.textContent = typeof w === "string" ? w : "";
-          if (typeof w !== "string") go(1);
+          replace(err0, "msg" in w ? w.msg : null);
+          if (!("msg" in w)) go(1);
         }),
       ),
     ),
@@ -261,7 +268,7 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
 
   // 2. The token: account-owned recommended; the links name the chosen account.
   const known = knownAccounts(view);
-  const acctPick = h("select", { class: "text", id: "cf-item-acct" }, h("option", { value: "" }, "Another account (or not sure)"), known.map((a) => h("option", { value: a.id }, vt(`${a.name || "Account"} (${a.id.slice(0, 8)}…), used by ${a.paths.join(", ")}`))));
+  const acctPick = h("select", { class: "text", id: "cf-item-acct" }, h("option", { value: "" }, "Another account (or not sure)"), known.map((a) => h("option", { value: a.id }, isolate(a.name || "Account"), ` (${a.id.slice(0, 8)}…), used by `, a.paths.map((x, i) => [i ? ", " : "", isolate(x)]))));
   const acctId = h("input", { type: "text", class: "text mono", id: "cf-item-acct-id", maxlength: "32", spellcheck: "false", autocomplete: "off", placeholder: "account ID (32 hex), from the dashboard's address" });
   const links = h("div", { class: "cf-links" });
   const date = new Date().toISOString().slice(0, 10);
@@ -407,8 +414,8 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
   const review = btn("Review…", "approve", () => {
     error.textContent = "";
     const w = where();
-    if (typeof w === "string") {
-      error.textContent = w;
+    if ("msg" in w) {
+      replace(error, w.msg);
       return;
     }
     let cfg: CFWebConfig;
@@ -439,7 +446,7 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
       title: w.title,
       auto: autos.filter((a) => a.box.checked).map((a) => a.box.value).sort(),
     };
-    itemCeremony(host, seal, slot, "Create with passkey", "approve", { view, pasted: p, expect: { path: `${w.pl.org.slug}/${w.pl.service.slug}/${w.slug}`, serviceId: w.pl.service.id } }, () => ch, () => {
+    itemCeremony(host, seal, slot, "Create with passkey", "approve", { view, personal, pasted: p, expect: { path: `${w.pl.org.slug}/${w.pl.service.slug}/${w.slug}`, serviceId: w.pl.service.id } }, () => ch, () => {
       pasted = undefined;
       host.changed();
       created(setId);
@@ -490,13 +497,16 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
   if (!x) return replace(root, h("h4", null, "Cloudflare"), h("p", { class: "muted" }, "This item is not on the broker (any more)."));
   const slot = h("div", { class: "vault-slot" });
   const result = h("div", { role: "status" });
-  const rc: ReviewContext = { view, item: x };
+  const rc: ReviewContext = { view, item: x, personal };
   const done = () => (host.changed(), reload());
   const t = x.token;
   const expiry = t ? expiryNote(t.expires_on) : null;
   const shared = x.shared_with.length > 0;
   const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
   const held = x.held !== "" || x.held_kind !== "";
+  // Only holds the broker accepts a confirmation for (a chain that does not verify, a token
+  // hold or rails the account's items disagree about need another change).
+  const confirmable = (i: CFItemView) => confirmableIn(view, i);
   const heldAll = view.items.filter(confirmable);
 
   // Holds: why, and the one change that ends it.
@@ -505,14 +515,15 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
         "div",
         { class: "card bad cf-held", role: "alert" },
         h("p", null, h("strong", null, "Held: "), "requests for this item and its proxy calls are refused until this is resolved."),
-        h("p", null, vt(HELD_WORDS[x.held_kind] ?? "")),
-        x.held ? h("p", { class: "muted" }, "aqmas says: ", vt(x.held)) : null,
+        h("p", null, vt(x.held_kind === "rails" && !confirmable(x) ? "Its guard rails differ from those of the other items on its account. Make them the same with Configure… on one of the items (that ends the grants of every item on the account)." : (HELD_WORDS[x.held_kind] ?? ""))),
+        x.held_kind === "chain" || (x.held_kind !== "" && x.held_kind !== "token" && !x.config) ? h("p", { class: "bad" }, "This hold cannot be confirmed: remove the item and make it again.") : null,
+        x.held ? h("p", { class: "muted" }, "aqmas says: ", h("bdi", null, vt(x.held))) : null,
         h(
           "div",
           { class: "actions start" },
           confirmable(x) ? btn("Confirm…", "approve small", () => itemCeremony(host, seal, slot, "Confirm with passkey", "approve", rc, () => ({ action: "confirm", set_id: x.set_id, chain_sha256: x.chain_sha256, token_revision: x.token_revision }), done)) : null,
           confirmable(x) && heldAll.length > 1
-            ? btn(`Confirm all ${heldAll.length} held items…`, "small", () => itemCeremony(host, seal, slot, "Confirm all with passkey", "approve", { view }, () => ({ action: "confirm", set_id: "", chain_sha256: "", token_revision: 0, set_ids: heldAll.map((i) => i.set_id).sort() }), done))
+            ? btn(`Confirm all ${heldAll.length} held items…`, "small", () => itemCeremony(host, seal, slot, "Confirm all with passkey", "approve", { view, personal }, () => ({ action: "confirm", set_id: "", chain_sha256: "", token_revision: 0, set_ids: heldAll.map((i) => i.set_id).sort() }), done))
             : null,
         ),
         confirmable(x) ? h("p", { class: "hint muted" }, "Confirming ends this item's grants, rules, pending requests and open windows: they may have been approved under a configuration you did not see.") : null,
@@ -562,7 +573,10 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
   let editor: ConfigEditor | undefined;
   const configure = btn("Configure…", "approve small", () => {
     const others = x.shared_with.filter((p) => p !== x.rails_from);
-    editor = configEditor(x.account_id, x.config, view.scopes, "", x.rails_from ? { railsLocked: [h("p", null, "The personal item's (", path(x.rails_from), "): read-only here.")] } : others.length ? { railsNote: h("div", { class: "cf-shared-note bad", role: "note" }, h("p", null, h("strong", null, "Shared by every item on this account. "), "If you change them, these items get the same guard rails and their grants, rules, pending requests and open windows end too:"), itemList(view, others)) } : {});
+    // On the personal item's account the rails are its, read-only here, whatever this item's
+    // chain holds.
+    const initial = x.rails_from && x.config && personal?.config && personal.config.account_id === x.config.account_id ? withRails(x.config, railsOf(personal.config)) : x.config;
+    editor = configEditor(x.account_id, initial, view.scopes, "", x.rails_from ? { railsLocked: [h("p", null, "The personal item's (", path(x.rails_from), "): read-only here.")] } : others.length ? { railsNote: h("div", { class: "cf-shared-note bad", role: "note" }, h("p", null, h("strong", null, "Shared by every item on this account. "), "If you change them, these items get the same guard rails and their grants, rules, pending requests and open windows end too:"), itemList(view, others)) } : {});
     if (found) editor.discovered(found);
     const error = h("p", { class: "error", role: "alert" });
     const form = h("div", { class: "cf-configure" });
@@ -594,7 +608,9 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
   const remove = btn("Remove…", "deny small", () => itemCeremony(host, seal, slot, "Remove with passkey", "deny", rc, () => ({ action: "remove", set_id: x.set_id, chain_sha256: x.chain_sha256, token_revision: x.token_revision }), () => (host.changed(), (location.hash = vaultHash()))));
   // What the broker accepts while held (cfItemDerive): Configure only for a rails hold, Replace
   // not for an anchor or chain hold, Look up not while the chain does not verify.
-  configure.hidden = !x.config || ["anchor", "chain", "token"].includes(x.held_kind);
+  // A rails hold on the personal item's account is ended by Confirm (it takes the personal
+  // item's rails); the broker refuses a Configure that changes them there.
+  configure.hidden = !x.config || ["anchor", "chain", "token"].includes(x.held_kind) || (x.held_kind === "rails" && !!x.rails_from);
   replaceBtn.hidden = x.held_kind === "anchor" || x.held_kind === "chain";
   lookup.hidden = x.held_kind === "chain" || !t;
   const use = `aqmas cf request ${x.path} cf.read --why "…"`;
@@ -648,11 +664,16 @@ function replaceFlow(host: VaultHost, seal: SealView, view: CFItemsView, x: CFIt
       if (acct.id !== x.account_id) throw Error(`The new token is for account ${acct.id}, not this item's ${x.account_id}: a Replace keeps the account (for another account, add another item)`);
       const acks = [...p.check.dangerous].sort();
       const boxes = acks.map((d) => h("label", { class: "bad" }, h("input", { type: "checkbox", class: "cf-ack" }), " ", DANGEROUS_WORDS[d] ?? vt(d), " I understand."));
+      const need = h("p", { class: "error", role: "alert" });
       const go = btn("Review…", "approve", () => {
-        if (boxes.some((b) => !b.querySelector("input")!.checked)) return;
+        need.textContent = "";
+        if (boxes.some((b) => !b.querySelector("input")!.checked)) {
+          need.textContent = "Tick each red finding above first: the token can do more than a proxy parent should, and you go on only knowingly.";
+          return;
+        }
         itemCeremony(host, seal, slot, "Replace with passkey", "approve", { view, item: x, pasted: p }, () => ({ action: "token-replace", set_id: x.set_id, chain_sha256: x.chain_sha256, token_revision: x.token_revision, attempt_id: p.attempt_id, account_id: x.account_id, acknowledged: acks }), done, el);
       });
-      replace(out, h("p", null, "Token ", mono(p.check.token_id), " (digest ", mono(p.check.digest), "), ", vt(p.check.status), p.check.expires_on ? `, expires ${vt(p.check.expires_on)}` : ", no expiry", "."), p.check.warnings.map((w) => h("p", { class: "warn" }, vt(w))), boxes, h("div", { class: "actions start" }, go));
+      replace(out, h("p", null, "Token ", mono(p.check.token_id), " (digest ", mono(p.check.digest), "), ", vt(p.check.status), p.check.expires_on ? `, expires ${vt(p.check.expires_on)}` : ", no expiry", "."), p.check.warnings.map((w) => h("p", { class: "warn" }, vt(w))), boxes, need, h("div", { class: "actions start" }, go));
     } catch (e) {
       replace(out, h("p", { class: "error", role: "alert" }, "Not checked: ", message(e), ". Nothing changed."));
     }

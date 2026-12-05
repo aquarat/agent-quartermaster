@@ -187,9 +187,22 @@ export interface ItemExpect {
    * service's ID when it exists already (a new one's is derived from the set ID). */
   path?: string;
   serviceId?: string;
-  /** Every item as the page shows it: a configure's shared items and a confirm's items must be
-   * among them, at the chain heads shown. */
-  items?: CFItemView[];
+  /** The items as the page loaded them (with the personal item's account): the other items on
+   * an account, a configure's shared items and a confirm's items are derived from it. */
+  view?: CFItemsView;
+  /** The personal item's configuration while it is set up: its guard rails are its account's. */
+  personal?: CFWebConfig | null;
+}
+
+/** The personal item's path, as the broker names it in shared lists (cfProxyPath). */
+export const PERSONAL_PATH = "personal/dns-cdn/proxy";
+
+/** The other items on an account as the page sees them, by path (the broker's cfSharedWith):
+ * items with a configuration on that account, and the personal item when it is on it. */
+export function sharedWithOf(view: CFItemsView, account: string, except: string): string[] {
+  const out = view.items.filter((x) => x.set_id !== except && x.config?.account_id === account).map((x) => x.path);
+  if (account && view.personal_account === account) out.push(PERSONAL_PATH);
+  return out.sort();
 }
 
 const sha256hex = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -203,7 +216,12 @@ export const newServiceId = async (setId: string) => (await sha256hex("aqmas-cf-
 export async function expectedPreview(ch: CFItemChange, p: CFItemPreview, item: CFItemView | undefined, ex: ItemExpect): Promise<CFItemPreview> {
   const q: CFItemPreview = { ...p, action: ch.action };
   const conf = ch.config ? normalConfig(ch.config) : null;
-  const known = (r: CFItemRef) => ex.items?.find((x) => x.set_id === r.set_id && x.path === r.path && x.chain_n === r.chain_n && x.chain_sha256 === r.chain_sha256);
+  const view = ex.view;
+  const needView = () => {
+    if (!view) throw Error("The page has not loaded the items: reload");
+    return view;
+  };
+  const same = (a: string[], b: string[]) => canonicalJSON(a) === canonicalJSON(b);
   switch (ch.action) {
     case "setup": {
       if (!ex.path || !conf || !ch.org_id || !ch.name || !ch.service || !ch.title) throw Error("The change is incomplete");
@@ -211,12 +229,33 @@ export async function expectedPreview(ch: CFItemChange, p: CFItemPreview, item: 
       if (svc !== ch.service || name !== ch.name) throw Error("The change does not match its path");
       Object.assign(q, { set_id: ch.set_id, path: ex.path, org_id: ch.org_id, service_id: ch.service_title ? await newServiceId(ch.set_id) : (ex.serviceId ?? ""), new_service: !!ch.service_title, service_title: ch.service_title ?? "", title: ch.title, token_revision: 1, new: conf, config_sha256: await sha256hex(canonicalJSON(conf)), auto: [...(ch.auto ?? [])].sort() });
       if (!q.service_id) throw Error("The service is unknown");
+      // The other items on the account, from the page's own view (signed as shared_with).
+      q.shared_with = sharedWithOf(needView(), conf.account_id, "");
+      // The hosts admitted are the broker's to know; the card shows exactly the signed list,
+      // and there is none without a scope approved without a tap.
+      if (!q.auto.length && p.hosts.length) throw Error("The server listed hosts for scopes that need a tap");
       break;
     }
     case "confirm": {
       const want = [...new Set([ch.set_id, ...(ch.set_ids ?? [])].filter(Boolean))].sort();
       if (p.items.map((x) => x.set_id).sort().join() !== want.join()) throw Error("The server described other items than the ones you chose");
-      if (ex.items && !p.items.every(known)) throw Error("The server described an item other than the one shown here: reload");
+      // Each item as the page shows it; a rails hold appends a row with the personal item's
+      // guard rails, whose hash the page computes itself (cfItemConfirmDerive).
+      const v = needView();
+      const items: CFItemRef[] = [];
+      for (const set of want) {
+        const x = v.items.find((i) => i.set_id === set);
+        if (!x?.config || !confirmableIn(v, x)) throw Error("An item chosen cannot be confirmed: reload");
+        const ref: CFItemRef = { set_id: x.set_id, path: x.path, chain_n: x.chain_n, chain_sha256: x.chain_sha256, config_sha256: "", reason: x.held };
+        if (x.held_kind === "rails") {
+          if (!ex.personal || ex.personal.account_id !== x.config.account_id) throw Error("The page does not know the account's guard rails: reload");
+          ref.config_sha256 = await sha256hex(canonicalJSON(withRails(x.config, railsOf(ex.personal))));
+        }
+        if (!ref.reason) delete ref.reason;
+        items.push(ref);
+      }
+      if (canonicalJSON(p.items) !== canonicalJSON(items)) throw Error("The server described the items to confirm otherwise than this page shows them: reload");
+      q.items = items;
       break;
     }
     default: {
@@ -226,8 +265,16 @@ export async function expectedPreview(ch: CFItemChange, p: CFItemPreview, item: 
       if (ch.action === "configure") {
         if (!conf) throw Error("The change is incomplete");
         Object.assign(q, { new: conf, config_sha256: await sha256hex(canonicalJSON(conf)) });
-        // The items whose rails change too: other items on this item's account, as shown here.
-        if (ex.items && !p.shared.every((r) => r.set_id !== item.set_id && known(r)?.account_id === item.account_id)) throw Error("The server listed an item that is not on this account: reload");
+        const v = needView();
+        q.shared_with = sharedWithOf(v, conf.account_id, item.set_id);
+        // Whether the guard rails change is the owner's own edit; when they do, every other item
+        // on the account (as the page shows them) gets a row with the new rails.
+        const shared: CFItemRef[] = [];
+        if (item.config && !sameRails(conf, item.config))
+          for (const y of v.items.filter((i) => i.set_id !== item.set_id && i.config?.account_id === conf.account_id).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)))
+            shared.push({ set_id: y.set_id, path: y.path, chain_n: y.chain_n, chain_sha256: y.chain_sha256, config_sha256: await sha256hex(canonicalJSON(withRails(y.config!, railsOf(conf)))) });
+        if (canonicalJSON(p.shared) !== canonicalJSON(shared)) throw Error("The server listed other items whose guard rails change than this page shows: reload");
+        q.shared = shared;
       }
       if (ch.action === "token-replace") q.token_revision = item.token_revision + 1;
       if (ch.action === "lookup") q.token_revision = item.token_revision;
@@ -239,7 +286,7 @@ export async function expectedPreview(ch: CFItemChange, p: CFItemPreview, item: 
 }
 
 /** The fields of a preview the owner chose or the page shows; any difference is refused. */
-const CHOSEN: (keyof CFItemPreview)[] = ["set_id", "path", "org_id", "service_id", "new_service", "service_title", "title", "chain_n", "chain_sha256", "config_sha256", "token_revision", "old", "new", "auto", "ends"];
+const CHOSEN: (keyof CFItemPreview)[] = ["set_id", "path", "org_id", "service_id", "new_service", "service_title", "title", "chain_n", "chain_sha256", "config_sha256", "token_revision", "old", "new", "auto", "shared_with", "ends"];
 
 /** One item change: preview (checked against what the owner chose and what the page shows),
  * challenge (the text built from those, checked byte for byte before the tap), finish. */
@@ -253,6 +300,7 @@ export async function itemChange(api: Api, v: SealView, item: CFItemView | undef
   if (ch.action !== "lookup" && p.ends !== q.ends) throw Error("The server described other consequences than this page expects");
   for (const k of CHOSEN) {
     if (ch.action === "confirm" || (ch.action === "lookup" && k === "ends")) break;
+    if (k === "shared_with" && ch.action !== "setup" && ch.action !== "configure") continue;
     if (canonicalJSON(p[k] ?? null) !== canonicalJSON(q[k] ?? null) && !(k === "old" || k === "new" ? sameConfig(p[k] ?? undefined, q[k] ?? undefined) : false)) throw Error(`The server described another ${String(k).replace(/_/g, " ")} than this page expects`);
   }
   const body: CFItemChange = { ...ch, config: (ch.action === "setup" || ch.action === "configure") && q.new ? q.new : undefined };
@@ -348,8 +396,11 @@ export function itemWords(account: string, accountName: string, c: CFWebConfig |
   return [accountName, account, ...(c ? [...c.zones, ...c.tunnels, ...c.d1_databases].map((o) => o.name) : [])].filter(Boolean);
 }
 
-/** A held item that one tap can confirm (its anchor moves, or it takes the account's rails). */
-export const confirmable = (x: CFItemView) => x.held_kind === "anchor" || x.held_kind === "rails";
+/** A held item that one tap can confirm, as the broker accepts it (cfItemConfirmDerive): an
+ * anchor hold (the anchor moves), or a rails hold on the personal item's account (it takes the
+ * personal item's rails), and only with a configuration. A chain that does not verify, a
+ * token hold or rails the account's items disagree about cannot be confirmed. */
+export const confirmableIn = (view: CFItemsView, x: CFItemView) => !!x.config && (x.held_kind === "anchor" || (x.held_kind === "rails" && !!view.personal_account && view.personal_account === x.config.account_id));
 
 /** One line per field that differs between two configurations, for the review card. */
 export function configChanges(old: CFWebConfig | null, next: CFWebConfig | null): { label: string; old: string; next: string }[] {

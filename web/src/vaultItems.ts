@@ -55,6 +55,8 @@ export interface VaultItem {
   words?: string[];
   /** A Cloudflare item held until the owner acts (its page says why). */
   held?: boolean;
+  /** A Cloudflare item: its account's name (drawn isolated, before `sub`). */
+  account?: string;
   /** Its description's words (text and facts), for the search. */
   about?: string;
 }
@@ -107,7 +109,7 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
       // A Cloudflare item: a token on a path, used only through the proxy (cfItemsPage.ts).
       const x = cf.items?.items.find((i) => i.set_id === s.set_id);
       const zones = x?.config?.zones.length ?? 0;
-      items.push({ id: s.set_id, type: "cloudflare", title: s.set_title, path, orgId: s.org_id, orgTitle: s.org_title, serviceId: s.service_id, serviceTitle: s.service_title, sub: x ? `${x.account_name || x.account_id} · ${plural(zones, "zone")}${x.held_kind || x.held ? " · held" : ""}${x.shared_with.length ? " · shared account" : ""}` : "API token", names: [], set: s, bucket: takeBucket(path), kind: s.kind, words: x ? itemWords(x.account_id, x.account_name, x.config) : [], held: !!x && (x.held !== "" || x.held_kind !== "") });
+      items.push({ id: s.set_id, type: "cloudflare", title: s.set_title, path, orgId: s.org_id, orgTitle: s.org_title, serviceId: s.service_id, serviceTitle: s.service_title, account: x ? x.account_name || x.account_id : undefined, sub: x ? `${plural(zones, "zone")}${x.held_kind || x.held ? " · held" : ""}${x.shared_with.length ? " · shared account" : ""}` : "API token", names: [], set: s, bucket: takeBucket(path), kind: s.kind, words: x ? itemWords(x.account_id, x.account_name, x.config) : [], held: !!x && (x.held !== "" || x.held_kind !== "") });
       continue;
     }
     items.push({
