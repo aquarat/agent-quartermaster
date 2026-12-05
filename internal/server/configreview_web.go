@@ -176,6 +176,19 @@ func (s *Server) configReviewFinish(ctx context.Context, r *http.Request, sess s
 		return nil, err
 	}
 	now := s.now()
+	// The personal item's Cloudflare section before and after: a change of its account or
+	// guard rails ends the other items' grants on those accounts at once (cfPersonalChanged).
+	var oldCF, newCF *api.CFWebConfig
+	if rv.Held.Cloudflare && s.store.Q().Scoped() {
+		if p, err := organisations.LoadPinned(ctx, s.store.DB(), s.verifyRepin); err == nil {
+			if c, err := pinnedCloudflare(p); err == nil && c != nil {
+				oldCF = cfWebFrom(c)
+			}
+		}
+		if c := st.plan.Public().Cloudflare; c != nil && c.Enabled {
+			newCF = cfWebFrom(c)
+		}
+	}
 	// The SSH CA (opened for an instant by this tap on a sealed broker) signs
 	// the history row; the transaction runs inside the loan, after the CA's
 	// bucket row was read, so it holds the store's only connection alone.
@@ -210,6 +223,9 @@ func (s *Server) configReviewFinish(ctx context.Context, r *http.Request, sess s
 	repins := st.repins
 	st.mu.Unlock()
 	s.repinned(repins, rv.Config)
+	if rv.Held.Cloudflare && s.store.Q().Scoped() && (oldCF != nil || newCF != nil) {
+		s.cfPersonalChanged(ctx, oldCF, newCF)
+	}
 	s.bcast.notify()
 	if s.seal != nil {
 		s.reconcileHolds(ctx) // ended auto-approvals and grants release their holds

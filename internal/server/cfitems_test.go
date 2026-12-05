@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 )
 
 // Cloudflare items in any organisation (decision 261205-093808-01). The failures that must not
@@ -31,6 +32,9 @@ const (
 	cfTokB    = "item-token-BBBB-0123456789abcdef0123"
 	cfTokC    = "item-token-CCCC-0123456789abcdef0123"
 	cfTokWide = "item-token-WIDE-0123456789abcdef0123"
+	cfTokOdd  = "item-token-ODDN-0123456789abcdef0123" // reaches a second account whose name aqmas cannot show
+	cfTokMany = "item-token-MANY-0123456789abcdef0123" // a user token with more zone pages than aqmas reads
+	cfAcctOdd = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
 	cfOrgB    = "dddddddddddddddddddddddddddddddd"
 	cfItemA   = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 	cfItemB   = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
@@ -60,8 +64,10 @@ func newCFMulti() *cfMulti {
 			cfTokC:    {"tok-c", "user", []string{cfAcct1}},
 			cfTokB:    {"tok-b", "account", []string{cfAcct2}},
 			cfTokWide: {"tok-w", "user", []string{cfAcct1, cfAcct2}},
+			cfTokOdd:  {"tok-o", "user", []string{cfAcct1, cfAcctOdd}},
+			cfTokMany: {"tok-m", "user", []string{cfAcct1}},
 		},
-		names: map[string]string{cfAcct1: "Acme", cfAcct2: "Client B"},
+		names: map[string]string{cfAcct1: "Acme", cfAcct2: "Client B", cfAcctOdd: "bad\x01name"},
 		zones: []cfMultiZone{{cfZone1, "example.com", cfAcct1}, {cfZone1b, "example.net", cfAcct1}, {cfZone2, "example.com", cfAcct2}},
 	}
 }
@@ -116,6 +122,13 @@ func (f *cfMulti) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, out)
 	case path == "/user/tokens" || path == "/memberships":
 		reply(403, nil)
+	case path == "/zones" && tok == cfTokMany && r.URL.Query().Get("account.id") == "":
+		out := []any{}
+		for i := 0; i < 50; i++ {
+			out = append(out, zone(f.zones[0]))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": out, "result_info": map[string]any{"page": 1, "total_pages": 500}})
 	case path == "/zones":
 		out := []any{}
 		want := r.URL.Query().Get("account.id")
@@ -598,6 +611,16 @@ func TestCFItemsAdminZoneOwnership(t *testing.T) {
 	if st, body, _ := c.proxied(c.agent, g, pathA, "GET", "/zones/"+cfZone2+"/dns_records"); st != 403 || !strings.Contains(body, "not in this item") {
 		t.Fatalf("admin on another account's zone: %d %s", st, body)
 	}
+	// Upper case does not get around it.
+	c.fake.take()
+	if st, body, _ := c.proxied(c.agent, g, pathA, "GET", "/ZONES/"+cfZone2+"/dns_records"); st == 200 {
+		t.Fatalf("admin on another account's zone in upper case: %d %s", st, body)
+	}
+	for _, call := range c.fake.take() {
+		if strings.Contains(strings.ToLower(call.path), cfZone2+"/dns_records") {
+			t.Fatalf("another account's zone reached Cloudflare: %+v", call)
+		}
+	}
 }
 
 func TestCFItemsRemove(t *testing.T) {
@@ -670,5 +693,84 @@ func TestCFItemsBucketsAndSnapshots(t *testing.T) {
 	requireNoError(t, c.s.store.Q().UpdateBucketPayload(t.Context(), rc.ID, ra.Payload))
 	if _, err := c.s.cfItemToken(t.Context(), cfItemC); err == nil {
 		t.Fatal("A's record opened as C's")
+	}
+}
+
+func TestCFItemsRailsHoldEndsGrants(t *testing.T) {
+	c := threeItems(t)
+	ctx := t.Context()
+	ga := c.grant(c.agent, pathA, api.CFScopeRead, nil)
+	old := c.s.cf.rt.Load()
+	t.Cleanup(func() { c.s.cf.rt.Store(old) })
+	// The personal item comes to account 1 with other rails (a reviewed file change): A and C
+	// are held for their rails and what they had ends at once.
+	personal := &config.Cloudflare{Enabled: true, AccountID: cfAcct1, ProtectedDNSNames: []string{"other.example.com"}}
+	c.s.cf.rt.Store(&cfRuntime{conf: personal})
+	c.s.cfPersonalChanged(ctx, nil, cfWebFrom(personal))
+	for _, set := range []string{cfItemA, cfItemC} {
+		if x := c.s.cfItems().bySet[set]; x.HeldKind != cfHeldRails {
+			t.Fatalf("%s not held for its rails: %+v", set, x)
+		}
+	}
+	if c.s.cfItems().bySet[cfItemB].Held != "" {
+		t.Fatal("B (another account) held")
+	}
+	// The rails agree again before any Confirm: the hold lifts, the grant stays ended.
+	c.s.cf.rt.Store(old)
+	requireNoError(t, c.s.rebuildCFItems(ctx))
+	if x := c.s.cfItems().bySet[cfItemA]; x.Held != "" {
+		t.Fatalf("A still held: %+v", x)
+	}
+	if st, _, _ := c.proxied(c.agent, ga, pathA, "GET", "/zones"); st == 200 {
+		t.Fatal("a grant revived when the rails agreed again")
+	}
+	// The same when only the rebuild sees the difference (a restart, a file change): the
+	// first rebuild that holds an item ends its grants.
+	gc := c.grant(c.agent, pathC, api.CFScopeRead, nil)
+	c.s.cf.rt.Store(&cfRuntime{conf: personal})
+	requireNoError(t, c.s.rebuildCFItems(ctx))
+	c.s.cf.rt.Store(old)
+	requireNoError(t, c.s.rebuildCFItems(ctx))
+	if st, _, _ := c.proxied(c.agent, gc, pathC, "GET", "/zones"); st == 200 {
+		t.Fatal("C's grant survived its rails hold")
+	}
+}
+
+func TestCFItemsOneAccountEdges(t *testing.T) {
+	c := newCFItems(t)
+	// A second account whose name aqmas cannot show still counts.
+	if _, _, st := c.check(cfItemA, cfTokOdd); st != 400 {
+		t.Fatalf("a token reaching an unnamed second account: %d", st)
+	}
+	// More zone pages than aqmas reads: it cannot tell, so it refuses.
+	if _, _, st := c.check(cfItemA, cfTokMany); st != 400 {
+		t.Fatalf("a token with too many zones to check: %d", st)
+	}
+}
+
+func TestCFItemsHeldWordsForHosts(t *testing.T) {
+	c := threeItems(t)
+	x := c.s.cfItems().bySet[cfItemB]
+	secret := "its token reaches account " + cfAcct1 + ", not the item's"
+	c.s.cfItemHoldToken(t.Context(), x, secret)
+	c.seen.Reset()
+	var rc api.RequestCreated
+	st := c.host(c.other, "POST", "/v1/requests", api.AccessRequest{Kind: api.KindCloudflare, Reason: "t", Cloudflare: &api.CloudflareRequest{Scope: api.CFScopeRead, Item: pathB}}, &rc)
+	if st != 409 {
+		t.Fatalf("held B: %d", st)
+	}
+	var l api.CFItemList
+	mustStatus(t, "items", c.host(c.other, "GET", "/v1/cf/items", nil, &l), 200)
+	cat, _ := c.hostCatalogue(c.other)
+	if len(l.Items) != 1 || l.Items[0].Held != cfHeldWords || strings.Contains(c.seen.String(), cfAcct1) {
+		t.Fatalf("a host learned why: %+v / %+v", l, cat)
+	}
+	// The owner sees why.
+	var v api.CFItemsView
+	mustStatus(t, "view", c.web("GET", "/api/ui/cloudflare/items", nil, &v), 200)
+	for _, it := range v.Items {
+		if it.SetID == cfItemB && it.Held != secret {
+			t.Fatalf("the owner's view: %+v", it)
+		}
 	}
 }

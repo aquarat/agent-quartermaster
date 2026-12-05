@@ -86,7 +86,17 @@ func DrillBackup(path, recipient string, identity []byte, cf *config.Cloudflare)
 				k.Destroy()
 				return "", fmt.Errorf("%s did not open", row.Label)
 			}
-			_, item := s.cfItems().bySet[row.Ref]
+			// A Cloudflare item's record is bound to its own account, read from its chain
+			// (cfRecordCandidates); only the personal item's needs the configuration.
+			item := false
+			if row.Kind == seal.RoleCFProxy {
+				chain, err := q.CFItemChain(ctx, row.Ref)
+				if err != nil {
+					k.Destroy()
+					return "", err
+				}
+				item = len(chain) > 0
+			}
 			if row.Kind == seal.RoleCFProxy && !item && !cfg.Cloudflare.Enabled {
 				nUnchecked++
 			} else {

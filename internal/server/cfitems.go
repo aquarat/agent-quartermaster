@@ -450,6 +450,9 @@ func (s *Server) rebuildCFItemsLocked(ctx context.Context) error {
 			}
 		}
 	}
+	// An item newly held for its rails ends what it had at once: it was approved under other
+	// rails, and the hold may lift later (the rails agree again) without a Confirm.
+	s.cfEndNewRailsHolds(ctx, old, m)
 	// Runtimes for the items that serve; an unchanged item keeps its runtime (its proxy's
 	// tunnel versions and zone checks stay).
 	for set, x := range m.bySet {
@@ -557,13 +560,16 @@ func (s *Server) cfHeldFor(set string) error {
 		return errNotFound()
 	}
 	if x.Held != "" {
-		return errHeld(x.Path, x.Held)
+		return errHeld(x.Path)
 	}
 	return nil
 }
 
-func errHeld(path, why string) *apiErr {
-	return &apiErr{http.StatusConflict, api.ErrHeld, "the Cloudflare item " + path + " is held: " + why + ". The owner confirms or replaces it in the Vault; asking again does not help until then"}
+// cfHeldWords is what hosts learn about a held item: the owner sees why in the Vault.
+const cfHeldWords = "held until the owner confirms or replaces it in the Vault"
+
+func errHeld(path string) *apiErr {
+	return &apiErr{http.StatusConflict, api.ErrHeld, "the Cloudflare item " + path + " is " + cfHeldWords + "; asking again does not help until then"}
 }
 
 // cfRTFor is the runtime of the item of set (the personal runtime for the personal set),
@@ -577,7 +583,7 @@ func (s *Server) cfRTFor(set string) (*cfRuntime, error) {
 		return nil, errNotFound()
 	}
 	if x.Held != "" || x.rt == nil {
-		return nil, errHeld(x.Path, x.Held)
+		return nil, errHeld(x.Path)
 	}
 	return x.rt, nil
 }
@@ -822,7 +828,7 @@ func (s *Server) cfHostItems(ctx context.Context, q *store.Q, host int64) ([]api
 		}
 		held := ""
 		if x.Held != "" {
-			held = x.Held
+			held = cfHeldWords
 		}
 		out = append(out, *cfItemInfo(it.Path, it.SetTitle, x.Web, x.AccountName, held))
 	}
@@ -936,5 +942,47 @@ func (s *Server) cfPersonalChanged(ctx context.Context, old, new *api.CFWebConfi
 	}
 	if err := s.rebuildCFItems(ctx); err != nil {
 		s.log.Error("cloudflare items: rebuild failed", "error", err)
+	}
+}
+
+// cfEndNewRailsHolds ends the grants, rules, requests and windows of the items m holds for
+// their guard rails that old did not (decision 261205-093808-01 item 2).
+func (s *Server) cfEndNewRailsHolds(ctx context.Context, old, m *cfItemSet) {
+	var sets []string
+	q := s.store.Q()
+	for set, x := range m.bySet {
+		if x.HeldKind != cfHeldRails {
+			continue
+		}
+		if o := old.bySet[set]; o != nil && o.HeldKind == cfHeldRails {
+			continue
+		}
+		g, st, rq, err := q.CFSetCounts(ctx, set, s.now())
+		if err != nil || g+st+rq == 0 && len(s.cfWindows(set)) == 0 {
+			continue
+		}
+		sets = append(sets, set)
+	}
+	if len(sets) == 0 {
+		return
+	}
+	now := s.now()
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		for _, set := range sets {
+			if err := q.EndCFSet(ctx, set, now, "the guard rails of its Cloudflare account changed"); err != nil {
+				return err
+			}
+			if err := q.Audit(ctx, now, "system", "cf_item_end", "set:"+set, "held: its guard rails are not its account's"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.log.Error("cloudflare items: could not end a held item's grants", "error", err)
+		return
+	}
+	for _, set := range sets {
+		s.cfEndWindows(ctx, set, "the guard rails of its Cloudflare account changed")
 	}
 }

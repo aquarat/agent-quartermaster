@@ -84,7 +84,7 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					// named by its path; a held one is listed with why.
 					out.Credentials = append(out.Credentials, api.HostCredential{Path: path, Kind: store.KindCFItem, Title: x.SetTitle, Approval: "per-scope",
 						Use:        "aqmas cf scopes " + path + "; aqmas cf request " + path + " SCOPE [key=value...] --why \"...\"",
-						Cloudflare: cfItemInfo(path, x.SetTitle, it.Web, it.AccountName, it.Held)})
+						Cloudflare: cfItemInfo(path, x.SetTitle, it.Web, it.AccountName, heldWords(it.Held))})
 					continue
 				}
 				if ok, err := q.IsCFItem(ctx, x.SetID); err != nil || ok {
@@ -146,4 +146,12 @@ func catalogueDelivery(records []byte) *envset.FileDelivery {
 	}
 	d := deliveredFiles(recs)
 	return &d
+}
+
+// heldWords is what a host learns about a held item (the owner sees why).
+func heldWords(held string) string {
+	if held == "" {
+		return ""
+	}
+	return cfHeldWords
 }

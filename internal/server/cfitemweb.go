@@ -208,28 +208,58 @@ func (s *Server) cfItemSetOK(ctx context.Context, q *store.Q, set string) error 
 	return nil
 }
 
-// cfOneAccount checks the rule of item 1: an account-owned token reaches its one account by
-// construction; a user token is accepted only when GET /accounts lists exactly one account
-// and an unfiltered GET /zones lists only zones of it. It returns the account's zones' count
-// of other accounts ("" when fine) in words.
-func (s *Server) cfOneAccount(ctx context.Context, base, tok string, facts api.CFTokenFacts, accts []api.CFNamed) string {
-	if len(accts) != 1 {
-		return fmt.Sprintf("the token reaches %d Cloudflare accounts: an item is one account. Make an account-owned token (Manage Account → API Tokens), or a user token limited to the one account", len(accts))
+// cfListAll pages through a whole list (at most maxPages pages of perPage); ok=false when
+// Cloudflare did not answer every page or there are more.
+func (s *Server) cfListAll(ctx context.Context, base, tok, path string, perPage, maxPages int) ([]map[string]any, bool) {
+	var out []map[string]any
+	for page := 1; page <= maxPages; page++ {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		st, env := s.cfGet(ctx, base, tok, fmt.Sprintf("%s%spage=%d&per_page=%d", path, sep, page, perPage))
+		if st != http.StatusOK || env == nil || !env.Success {
+			return nil, false
+		}
+		var items []map[string]any
+		if json.Unmarshal(env.Result, &items) != nil {
+			return nil, false
+		}
+		out = append(out, items...)
+		if env.ResultInfo.TotalPages <= page && len(items) < perPage || env.ResultInfo.TotalPages > 0 && env.ResultInfo.TotalPages <= page {
+			return out, true
+		}
+	}
+	return nil, false // more than aqmas reads: it cannot tell
+}
+
+// cfOneAccount checks the rule of item 1: the token reaches exactly one account. GET
+// /accounts must list exactly one account (every entry counts, also one whose name or ID aqmas
+// cannot use), the one accts names; for a user token an unfiltered GET /zones must list only
+// zones of it, every page of it. why says what is wrong ("" when fine); unsure: Cloudflare did
+// not answer in full, so aqmas cannot tell (refused at setup, retried by the daily check).
+func (s *Server) cfOneAccount(ctx context.Context, base, tok string, facts api.CFTokenFacts, accts []api.CFNamed) (why string, unsure bool) {
+	raw, ok := s.cfListAll(ctx, base, tok, "/accounts", 50, 20)
+	if !ok {
+		return "Cloudflare did not list the token's accounts in full, so aqmas cannot tell which accounts it reaches; try again, or make an account-owned token", true
+	}
+	if len(raw) != 1 || len(accts) != 1 || cfStr(raw[0], "id") != accts[0].ID {
+		return fmt.Sprintf("the token reaches %d Cloudflare accounts: an item is one account. Make an account-owned token (Manage Account → API Tokens), or a user token limited to the one account", len(raw)), false
 	}
 	if facts.Kind != "user" {
-		return ""
+		return "", false
 	}
-	st, zones := s.cfList(ctx, base, tok, "/zones", 50)
-	if st != http.StatusOK {
-		return "Cloudflare did not list the token's zones, so aqmas cannot tell which accounts it reaches; give the token Zone: Zone Read, or make an account-owned token"
+	zones, ok := s.cfListAll(ctx, base, tok, "/zones", 50, 100)
+	if !ok {
+		return "Cloudflare did not list the token's zones in full, so aqmas cannot tell which accounts it reaches; give the token Zone: Zone Read, or make an account-owned token", true
 	}
 	for _, z := range zones {
 		a, _ := z["account"].(map[string]any)
 		if id, _ := a["id"].(string); id != accts[0].ID {
-			return "the token reaches zones of another Cloudflare account: limit its zone resources to the one account (\"All zones from an account\"), or make an account-owned token"
+			return "the token reaches zones of another Cloudflare account: limit its zone resources to the one account (\"All zones from an account\"), or make an account-owned token", false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // cfItemTokenCheck is POST /api/ui/cloudflare/items/token/check {set_id, attempt_id, enc,
@@ -272,7 +302,7 @@ func (s *Server) cfItemTokenCheck(ctx context.Context, r *http.Request, sess str
 	if len(accts) == 0 {
 		return nil, errBad("the token reaches no account (it needs Account: Account Settings Read)")
 	}
-	if why := s.cfOneAccount(ctx, base, tok, facts, accts); why != "" {
+	if why, _ := s.cfOneAccount(ctx, base, tok, facts, accts); why != "" {
 		return nil, errBad(why)
 	}
 	out := &api.CFTokenCheck{CFTokenFacts: facts, Accounts: accts, Dangerous: s.cfDangerousFor(ctx, base, tok), Warnings: []string{}}
@@ -1161,9 +1191,12 @@ func (s *Server) cfItemLookup(ctx context.Context, pl *cfItemPlan, pk int64, non
 	s.cf.lookMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
 	defer cancel()
-	facts, reach, d, verr := s.cfItemCheck(ctx, x)
+	facts, reach, unsure, d, verr := s.cfItemCheck(ctx, x)
 	if d == nil {
 		return nil, verr
+	}
+	if unsure {
+		d.Notes = append(d.Notes, "Cloudflare did not list the token's accounts or zones in full: aqmas cannot tell whether it reaches only the item's account")
 	}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		if err := q.CheckedCFItem(ctx, store.CFItem{SetID: x.SetID, Revision: x.Revision, Kind: facts.Kind, TokenID: facts.TokenID, Digest: facts.Digest, Status: facts.Status, NotBefore: facts.NotBefore, ExpiresOn: facts.ExpiresOn}, now); err != nil {
@@ -1186,28 +1219,31 @@ func (s *Server) cfItemLookup(ctx context.Context, pl *cfItemPlan, pk int64, non
 
 // cfItemCheck asks Cloudflare about an item's token with the open bucket: its facts, whether
 // it reaches another account ("" when not) and what it sees in the item's account.
-func (s *Server) cfItemCheck(ctx context.Context, x *cfItem) (api.CFTokenFacts, string, *api.CFDiscovery, error) {
+// unsure: Cloudflare did not answer in full, so aqmas cannot tell (never a pass).
+func (s *Server) cfItemCheck(ctx context.Context, x *cfItem) (facts api.CFTokenFacts, reach string, unsure bool, d *api.CFDiscovery, verr error) {
 	tok, err := s.cfItemToken(ctx, x.SetID)
 	if err != nil {
-		return api.CFTokenFacts{}, "", nil, err
+		return api.CFTokenFacts{}, "", false, nil, err
 	}
 	base := s.cfWebBase()
 	if x.Conf != nil {
 		base = x.Conf.APIBase
 	}
-	facts, accts, verr := s.cfVerify(ctx, base, tok)
-	var d *api.CFDiscovery
-	reach := ""
+	var accts []api.CFNamed
+	facts, accts, verr = s.cfVerify(ctx, base, tok)
 	if verr == nil || facts.TokenID != "" {
 		if len(accts) == 1 && accts[0].ID != x.AccountID {
 			reach = "its token reaches account " + accts[0].ID + ", not the item's"
-		} else if why := s.cfOneAccount(ctx, base, tok, facts, accts); why != "" && len(accts) > 0 {
-			reach = why
+		} else {
+			reach, unsure = s.cfOneAccount(ctx, base, tok, facts, accts)
+			if unsure {
+				reach = ""
+			}
 		}
 		d = s.cfDiscover(ctx, base, tok, x.AccountID)
 	}
 	tok = ""
-	return facts, reach, d, verr
+	return facts, reach, unsure, d, verr
 }
 
 // cfItemHoldToken holds an item whose token reaches another account (pushed once).
@@ -1261,10 +1297,14 @@ func (s *Server) cfItemsSweep(ctx context.Context) {
 		st.lastCheck[x.SetID] = now.UnixMilli()
 		st.mu.Unlock()
 		cctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
-		facts, reach, _, verr := s.cfItemCheck(cctx, x)
+		facts, reach, unsure, _, verr := s.cfItemCheck(cctx, x)
 		cancel()
-		if verr != nil && facts.TokenID == "" {
-			s.log.Warn("cloudflare items: the daily token check failed", "item", x.Path, "error", verr)
+		if verr != nil && facts.TokenID == "" || unsure {
+			// Not a pass: tried again in an hour.
+			s.log.Warn("cloudflare items: the daily token check could not tell which accounts the token reaches", "item", x.Path, "error", verr)
+			st.mu.Lock()
+			st.lastCheck[x.SetID] = now.Add(-23 * time.Hour).UnixMilli()
+			st.mu.Unlock()
 			continue
 		}
 		if err := s.store.Q().CheckedCFItem(ctx, store.CFItem{SetID: x.SetID, Revision: x.Revision, Kind: facts.Kind, TokenID: facts.TokenID, Digest: facts.Digest, Status: facts.Status, NotBefore: facts.NotBefore, ExpiresOn: facts.ExpiresOn}, now); err != nil {

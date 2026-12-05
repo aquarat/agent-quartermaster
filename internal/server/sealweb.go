@@ -743,7 +743,20 @@ func (s *Server) rekeyBucket(ctx context.Context, q *store.Q, row store.BucketRo
 			return err
 		}
 	case seal.RoleCFProxy:
-		if payload, err = reseal(row.Kind, s.cfRecordFields(row), row.Payload); err != nil {
+		cands, warn, cerr := s.cfRecordCandidates(ctx, q, row)
+		if cerr != nil {
+			return cerr
+		}
+		if warn != "" && s.log != nil {
+			s.log.Warn(warn)
+		}
+		for _, f := range cands {
+			// Re-sealed under the binding it opened with.
+			if payload, err = reseal(row.Kind, f, row.Payload); err == nil {
+				break
+			}
+		}
+		if err != nil {
 			return err
 		}
 	case "env-set":

@@ -121,7 +121,15 @@ in-place re-binding of a stored token in format 2. On the approval page (CLOUDFL
 decision `261203-141315-01`) a new token is sealed to the bucket's public key, bound to the
 account the owner chose, so another account means pasting a new token there (no seal import);
 the broker never re-binds a stored token without it. With the file's `[cloudflare]`, treat
-`api_base` and `account_id` as fixed for the life of the sealed store. An env revision is a list of
+`api_base` and `account_id` as fixed for the life of the sealed store. A Cloudflare item outside
+the personal organisation (CLOUDFLARE.md §8.2) binds its record to the broker's API base and
+**its own account, read from its configuration chain**: rekey, `seal-recover` and both drills
+take it from the chain in the store, not from the loaded items or the file. With the SSH CA's
+public key the chain must verify: online, a forged chain stops its organisation's rekey and the
+drill with the item named ("remove the item or confirm its configuration"); `seal-recover`
+goes on for everything else, tries the chain's newest account and the one `cf_items` records,
+and logs the item (it is held at the next start). The offline drill has no CA and tries the
+same two accounts (a wrong one only fails to open). An env revision is a list of
 entry references; an unchanged entry keeps its ciphertext, so merges and unsets need no open
 bucket. A value's length is the record length minus 81, which is how size limits are checked
 without decrypting.

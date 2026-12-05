@@ -140,12 +140,70 @@ func (s *Server) cfRow(ctx context.Context, q *store.Q) (store.BucketRow, error)
 }
 
 // CFRecordFields are the context fields of a cf-proxy record (§3.2).
-// A Cloudflare item's record is bound to its own account, from its configuration chain.
+// The personal item's record (cfParentToken; items use cfItemToken).
 func (s *Server) cfRecordFields(row store.BucketRow) [][]byte {
-	if _, item := s.cfItems().bySet[row.Ref]; item {
-		return s.cfItemFields(row)
-	}
 	return s.cfFields(row.OrgID, row.ServiceID, row.Ref)
+}
+
+// cfRecordCandidates are the context fields a cf-proxy record may be bound to, for the
+// record checks of rekey, recovery and the drills. A Cloudflare item's record is bound to its
+// own account, from its configuration chain (decision 261205-093808-01 item 5) — read from the
+// store, so that a broker that has not loaded its items (recovery, a drill of a backup) binds
+// it the same way. With the SSH CA's public key the chain must verify; a chain that does not
+// is refused with the item named, except in recovery, which must stay possible for everything
+// else: there (and in an offline drill, which has no CA) the newest configuration's account,
+// and the one cf_items records, are tried (a wrong one only fails to open), and warn says so.
+func (s *Server) cfRecordCandidates(ctx context.Context, q *store.Q, row store.BucketRow) (cands [][][]byte, warn string, err error) {
+	if x := s.cfItems().bySet[row.Ref]; x != nil && x.Conf != nil {
+		return [][][]byte{cfFieldsFor(x.Conf, row.OrgID, row.ServiceID, row.Ref)}, "", nil
+	}
+	rows, err := q.CFItemChain(ctx, row.Ref)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(rows) == 0 {
+		return [][][]byte{s.cfFields(row.OrgID, row.ServiceID, row.Ref)}, "", nil
+	}
+	path, _ := q.SetPath(ctx, row.Ref)
+	if path == "" {
+		path = row.Label
+	}
+	issuer := &config.Cloudflare{APIBase: s.cfWebBase()}
+	fieldsOf := func(acct string) [][]byte {
+		c := *issuer
+		c.AccountID = acct
+		return cfFieldsFor(&c, row.OrgID, row.ServiceID, row.Ref)
+	}
+	if s.pki != nil && s.pki.SSHPublic != nil {
+		head, verr := s.verifyCFChain(row.Ref, rows, row.OrgID, row.ServiceID)
+		if verr == nil && head != nil {
+			return [][][]byte{fieldsOf(head.AccountID)}, "", nil
+		}
+		if verr == nil {
+			verr = errors.New("it was removed")
+		}
+		if !s.recovery {
+			return nil, "", errConflict("the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "): remove the item or confirm its configuration in the Vault first")
+		}
+		warn = "the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "); it is held after recovery until the owner confirms or removes it"
+	}
+	var accts []string
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].AccountID != "" {
+			accts = append(accts, rows[i].AccountID)
+			break
+		}
+	}
+	if a := q.CFItemAccount(ctx, row.Ref); a != "" && !slices.Contains(accts, a) {
+		accts = append(accts, a)
+	}
+	for _, a := range accts {
+		cands = append(cands, fieldsOf(a))
+	}
+	if len(cands) == 0 {
+		return nil, warn, errConflict("the Cloudflare item " + path + " names no account")
+	}
+	return cands, warn, nil
 }
 func (s *Server) cfFields(org, service, set string) [][]byte {
 	rt := s.cfr()

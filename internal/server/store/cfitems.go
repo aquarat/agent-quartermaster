@@ -439,3 +439,29 @@ func (q *Q) PersonalOrg(ctx context.Context) (string, error) {
 	err := q.q.QueryRowContext(ctx, `SELECT org_id FROM personal_cutover WHERE singleton=1`).Scan(&org)
 	return org, notFound(err)
 }
+
+// CFItemChain reads one item's chain, rows in order (none: the set is not an item).
+func (q *Q) CFItemChain(ctx context.Context, set string) ([]CFItemConfig, error) {
+	var out []CFItemConfig
+	err := q.rows(ctx, `SELECT set_id,n,prev_sha256,config,sha256,org_id,service_id,account_id,signed,signer,assertion,signature,at FROM cf_item_configs WHERE set_id=? ORDER BY n`, func(rs *sql.Rows) error {
+		var c CFItemConfig
+		var at int64
+		err := rs.Scan(&c.SetID, &c.N, &c.Prev, &c.Config, &c.SHA, &c.OrgID, &c.ServiceID, &c.AccountID, &c.Signed, &c.Signer, &c.Assertion, &c.Signature, &at)
+		c.At = fromMS(at)
+		out = append(out, c)
+		return err
+	}, set)
+	if err != nil && strings.Contains(err.Error(), "no such table") {
+		return nil, nil // a store from before Cloudflare items
+	}
+	return out, err
+}
+
+// CFItemAccount is the account cf_items records for set ("" when none).
+func (q *Q) CFItemAccount(ctx context.Context, set string) string {
+	var a string
+	if err := q.q.QueryRowContext(ctx, `SELECT account_id FROM cf_items WHERE set_id=?`, set).Scan(&a); err != nil {
+		return ""
+	}
+	return a
+}

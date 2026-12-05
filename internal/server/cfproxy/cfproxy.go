@@ -585,7 +585,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		// cf.admin reaches zones the item does not name, but only zones of the item's own
 		// account: a user token may reach other accounts' zones (decision 261205-093808-01
 		// item 8).
-		if segs := cfscope.SplitPath(call.Path); len(segs) >= 2 && segs[0] == "zones" {
+		if segs := cfscope.SplitPath(call.Path); len(segs) >= 2 && strings.EqualFold(segs[0], "zones") {
 			if rf := p.checkZoneOwned(ctx, strings.ToLower(segs[1])); rf != nil {
 				p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)
 				return

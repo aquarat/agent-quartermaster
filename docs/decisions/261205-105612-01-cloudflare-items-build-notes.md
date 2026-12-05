@@ -75,3 +75,24 @@ items, secrets, the pin anchor).
     an interop run with a second item (the interop owner drives the pages, which do not exist
     yet; the Go tests use a multi-account fake Cloudflare instead); seal import of items (a seal
     import moves the file's personal token only; items exist only on sealed brokers).
+
+## After an independent review (2026-12-05)
+
+16. **Record binding without loaded items.** Recovery and the offline drill run without the
+    item map (the first version bound an item's record to the personal item's account there, so
+    `seal-recover` and `aqmas seal-drill` failed once an item existed). Every record check
+    (rekey, recovery, both drills) now reads the item's account from its chain in the store
+    (`cfRecordCandidates`); BUCKETS.md §3.2 says what happens to a forged chain in each.
+17. **The personal item's file change ends at once.** Approving a reviewed file change of the
+    personal item's account or rails (Settings → Configuration) calls the same ending as a web
+    change; and the first rebuild that holds an item for its rails ends its grants, rules,
+    requests and windows, so a rails hold that later lifts (the rails agree again) never brings
+    anything back.
+18. **The one-account rule counts everything.** Every entry of `GET /accounts` counts (also one
+    whose name or ID aqmas cannot use), every page of an unfiltered `GET /zones` is read (at
+    most 100 pages of 50); when Cloudflare does not answer in full the setup is refused and the
+    daily check does not pass (it tries again within the hour).
+19. **Hosts learn only that an item is held** ("held until the owner confirms or replaces it in
+    the Vault"); the reason (which may name another account) is the owner's, on the page.
+20. The cf.admin zone check matches the `zones` segment in any case.
+

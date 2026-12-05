@@ -420,7 +420,19 @@ func (s *Server) checkRecords(ctx context.Context, q *store.Q, row store.BucketR
 	case seal.RoleSSHCA, seal.RoleInternalCA:
 		return open(row.Kind, nil, row.Payload)
 	case seal.RoleCFProxy:
-		return open(row.Kind, s.cfRecordFields(row), row.Payload)
+		cands, warn, err := s.cfRecordCandidates(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		if warn != "" && s.log != nil {
+			s.log.Warn(warn)
+		}
+		for _, f := range cands {
+			if open(row.Kind, f, row.Payload) == nil {
+				return nil
+			}
+		}
+		return bad
 	case "env-set":
 		rev, err := q.SetRevision(ctx, row.Ref)
 		if err != nil || rev == 0 {
