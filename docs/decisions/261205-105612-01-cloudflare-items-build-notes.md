@@ -92,8 +92,8 @@ items, secrets, the pin anchor).
     whose name or ID aqmas cannot use), every page of an unfiltered `GET /zones` is read (at
     most 100 pages of 50); when Cloudflare does not answer in full the setup is refused and the
     daily check does not pass (it tries again within the hour).
-19. **Hosts learn only that an item is held** ("held until the owner confirms or replaces it in
-    the Vault"); the reason (which may name another account) is the owner's, on the page.
+19. **Hosts learn only that an item is held** ("held until the owner acts on it in the Vault",
+    after the final review); the reason (which may name another account) is the owner's, on the page.
 20. The cf.admin zone check matches the `zones` segment in any case.
 
 ## The pages (branch `cf-web`)
@@ -135,4 +135,14 @@ items, secrets, the pin anchor).
 27. **An item's page has no "More"** (reveal policy, "don't ask again", conversion to a secret
     do not apply to a token that is never delivered); a Description card will go between the
     configuration and the end of the page (items 10-11, another branch).
+
+## After the final review (2026-12-05)
+
+21. **The owner's words follow the hold's kind** (`cfHeldAction`): confirm it (anchor, rails),
+    replace its token (token), remove it and make it again (a chain that does not verify: no
+    confirmation vouches for a history the CA did not sign). Rekey, recovery and drill errors
+    say the same.
+22. **Descriptions of items.** An item's description kind is `cloudflare-proxy`; `--show`
+    follows the item map (served, not held), never the personal item's state; removing an
+    item deletes its descriptions and ends its pending proposals in the same transaction.
 

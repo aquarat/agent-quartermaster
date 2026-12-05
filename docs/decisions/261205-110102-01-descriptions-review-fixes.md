@@ -41,3 +41,17 @@
    else) as the next revision, written by the owner at the conversion's time, facts kept.
    `secret-convert` on this binary audits the proposals it ends. Migrated notes and links
    are not checked against today's rules when stored; they show up as in 2.
+
+## Note after the final review (2026-12-05)
+
+- **The `describe_proposals` column `proposed` became `sent`** inside its `CREATE TABLE IF NOT
+  EXISTS` without a migration (commit 8561e79). A store made by the build before that commit
+  would keep the old column and fail on every proposal; that build never ran outside tests, so
+  no migration was added. A store from it should be recreated, not upgraded.
+- **With listing off, a host's proposal answers say nothing about the description**: no
+  `base_revision`, and `ended` instead of "the description changed meanwhile" (amends item 1:
+  the host's view also left out what changed).
+- **Cloudflare items**: described as kind `cloudflare-proxy`; `--show` lists them while the
+  item is served; their descriptions and pending proposals go with the item when it is removed
+  (`261205-105612-01` item 22).
+

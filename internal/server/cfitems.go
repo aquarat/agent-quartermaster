@@ -567,7 +567,19 @@ func (s *Server) cfHeldFor(set string) error {
 }
 
 // cfHeldWords is what hosts learn about a held item: the owner sees why in the Vault.
-const cfHeldWords = "held until the owner confirms or replaces it in the Vault"
+const cfHeldWords = "held until the owner acts on it in the Vault"
+
+// cfHeldAction is what the owner does about a hold, by its kind.
+func cfHeldAction(kind string) string {
+	switch kind {
+	case cfHeldAnchor, cfHeldRails:
+		return "confirm it (Vault → the item → Confirm…)"
+	case cfHeldToken:
+		return "replace its token (Vault → the item → Replace the token…)"
+	}
+	// cfHeldChain: no confirmation can vouch for a history the CA did not sign.
+	return "remove it and make it again (its configuration history does not verify)"
+}
 
 func errHeld(path string) *apiErr {
 	return &apiErr{http.StatusConflict, api.ErrHeld, "the Cloudflare item " + path + " is " + cfHeldWords + "; asking again does not help until then"}

@@ -308,8 +308,13 @@ func TestDescribeProposals(t *testing.T) {
 	if _, d := v.itemDescription(vSet); d == nil || d.Host != "workload" || !d.Edited || d.Text != accepted.Text {
 		t.Fatalf("written: %+v", d)
 	}
-	if got := v.describeProposal(v.other, p3.ID); got.Status != "expired" || got.EndNote != describe.EndChanged {
+	// Listing is off: the other host learns that its proposal ended, not that the
+	// description changed, nor any revision.
+	if got := v.describeProposal(v.other, p3.ID); got.Status != "expired" || got.EndNote != describeEndedWords || got.BaseRevision != 0 {
 		t.Fatalf("the other: %+v", got)
+	}
+	if st, body := v.rawGet(v.other, "/v2/describe/proposals/"+p3.ID); st != 200 || strings.Contains(body, "base_revision") || strings.Contains(body, describe.EndChanged) {
+		t.Fatalf("the other's raw answer: %s", body)
 	}
 	if !v.audited("vault_describe", "host=workload proposal="+p2.ID+" edited=true") {
 		t.Fatal("accept not audited")
@@ -322,8 +327,9 @@ func TestDescribeProposals(t *testing.T) {
 	// Discard.
 	p4, st, body4 := v.proposeDescription(v.other, describe.ProposalRequest{Path: path, URL: str("https://wiki.example.com/staging")})
 	mustStatus(t, "p4", st, 200)
-	// The host's answer holds only what it sent, never the current text (listing is off).
-	if p4.BaseRevision != 1 || p4.Sent.URL == nil || p4.Sent.Text != nil || strings.Contains(body4, "Second try") {
+	// The host's answer holds only what it sent, never the current text nor its revision
+	// (listing is off); the owner's view keeps the revision.
+	if p4.BaseRevision != 0 || strings.Contains(body4, "base_revision") || p4.Sent.URL == nil || p4.Sent.Text != nil || strings.Contains(body4, "Second try") {
 		t.Fatalf("the host's view of its proposal: %s", body4)
 	}
 	if st, body := v.rawGet(v.other, "/v2/describe/proposals/"+p4.ID+"?wait=0"); st != 200 || strings.Contains(body, "Second try") {
@@ -362,7 +368,7 @@ func TestDescribeProposals(t *testing.T) {
 	if st, fin := v.describeOwner(vSet, describe.Description{Text: "Owner's."}); st != 200 || fin != 200 {
 		t.Fatal("owner's edit")
 	}
-	if got := v.describeProposal(v.agent, p6.ID); got.Status != "expired" || got.EndNote != describe.EndChanged {
+	if got := v.describeProposal(v.agent, p6.ID); got.Status != "expired" || got.EndNote != describeEndedWords {
 		t.Fatalf("after the owner's edit: %+v", got)
 	}
 	// The host's admission ends: its proposal ends.

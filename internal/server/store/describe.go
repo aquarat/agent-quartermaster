@@ -78,7 +78,7 @@ func (q *Q) reconcileSecretNotes(ctx context.Context) error {
 }
 
 // describeKind names an item's kind as descriptions do.
-const describeKind = `CASE WHEN v.provider='fleet' THEN 'ssh-target' WHEN v.provider='cloudflare' THEN s.kind WHEN k.scheme='` + GitHubScheme + `' THEN 'github' WHEN y.set_id IS NOT NULL THEN 'ssh-key' WHEN k.set_id IS NOT NULL THEN 'signer' WHEN z.set_id IS NOT NULL THEN 'secret' ELSE 'env-set' END`
+const describeKind = `CASE WHEN v.provider='fleet' THEN 'ssh-target' WHEN v.provider='cloudflare' THEN s.kind WHEN EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) THEN '` + KindCFItem + `' WHEN k.scheme='` + GitHubScheme + `' THEN 'github' WHEN y.set_id IS NOT NULL THEN 'ssh-key' WHEN k.set_id IS NOT NULL THEN 'signer' WHEN z.set_id IS NOT NULL THEN 'secret' ELSE 'env-set' END`
 
 const describeJoins = ` JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id`
 
@@ -400,4 +400,23 @@ func (q *Q) HostEnrollment(ctx context.Context, host int64) (string, error) {
 func (q *Q) SyncSecretNote(ctx context.Context, set, note, link string) error {
 	_, err := q.q.ExecContext(ctx, `UPDATE secret_sets SET note=?,url=? WHERE set_id=?`, note, link, set)
 	return err
+}
+
+// ForgetDescriptions forgets what was written about a removed Cloudflare item (decision
+// 261205-093808-01: removal ends the item; nothing purges it later as the bin does): its
+// descriptions are deleted and its pending proposals end ("the item was removed"). It returns
+// the ended proposals' audit lines (id, detail).
+func (q *Q) ForgetDescriptions(ctx context.Context, set string) ([][2]string, error) {
+	var ended [][2]string
+	err := q.rows(ctx, `UPDATE describe_proposals SET status='expired',end_note=? WHERE status='pending' AND set_id=? RETURNING id,path||' host='||host_name||' note='||end_note`, func(rs *sql.Rows) error {
+		var g [2]string
+		err := rs.Scan(&g[0], &g[1])
+		ended = append(ended, g)
+		return err
+	}, describe.EndRemoved, set)
+	if err != nil {
+		return nil, err
+	}
+	_, err = q.q.ExecContext(ctx, `DELETE FROM item_descriptions WHERE set_id=?`, set)
+	return ended, err
 }

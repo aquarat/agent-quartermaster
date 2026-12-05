@@ -545,7 +545,7 @@ func (s *Server) cfItemDerive(ctx context.Context, sess string, in api.CFItemCha
 			return nil, errConflict("the item's configuration cannot be verified: remove it and make it again")
 		}
 		if x.Held != "" && x.HeldKind != cfHeldRails {
-			return nil, errConflict("the item is held: confirm it first")
+			return nil, errConflict("the item is held: " + cfHeldAction(x.HeldKind) + " first")
 		}
 		w, c, err := webConf(x.Web.AccountID)
 		if err != nil {
@@ -566,7 +566,7 @@ func (s *Server) cfItemDerive(ctx context.Context, sess string, in api.CFItemCha
 			}
 			for _, y := range s.cfItemsOnAccount(w.AccountID, x.SetID) {
 				if y.Web == nil || y.HeldKind == cfHeldChain || y.HeldKind == cfHeldAnchor {
-					return nil, errConflict(y.Path + " shares this account and is held: confirm or remove it first")
+					return nil, errConflict(y.Path + " shares this account and is held: " + cfHeldAction(y.HeldKind) + " first")
 				}
 				yc := withRails(*y.Web, r)
 				if _, err := s.cfConfFromWeb(yc); err != nil {
@@ -586,7 +586,7 @@ func (s *Server) cfItemDerive(ctx context.Context, sess string, in api.CFItemCha
 	case "token-replace":
 		x := pl.item
 		if x.HeldKind == cfHeldChain || x.HeldKind == cfHeldAnchor {
-			return nil, errConflict("the item is held: confirm or remove it first")
+			return nil, errConflict("the item is held: " + cfHeldAction(x.HeldKind) + " first")
 		}
 		if err := pasted(x.SetID); err != nil {
 			return nil, err
@@ -1045,6 +1045,17 @@ func (s *Server) cfItemApply(ctx context.Context, r *http.Request, sess string, 
 				}
 				if err := q.RemoveCFItem(ctx, pl.item.SetID, pl.item.SetSlug, pl.item.SetRevision); err != nil {
 					return conflictOr(err, "the item changed since the review: reload and try again")
+				}
+				// What was written about it goes with it (nothing purges it later, as the
+				// bin does for other items).
+				ended, err := q.ForgetDescriptions(ctx, pl.item.SetID)
+				if err != nil {
+					return err
+				}
+				for _, g := range ended {
+					if err := q.Audit(ctx, now, "system", "describe_proposal_expire", "describe:"+g[0], g[1]); err != nil {
+						return err
+					}
 				}
 			}
 			action := map[string]string{"setup": "cf_setup", "configure": "cf_configure", "remove": "cf_remove", "confirm": "cf_confirm"}[pl.in.Action]

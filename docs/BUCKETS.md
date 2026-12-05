@@ -126,7 +126,8 @@ the personal organisation (CLOUDFLARE.md §8.2) binds its record to the broker's
 **its own account, read from its configuration chain**: rekey, `seal-recover` and both drills
 take it from the chain in the store, not from the loaded items or the file. With the SSH CA's
 public key the chain must verify: online, a forged chain stops its organisation's rekey and the
-drill with the item named ("remove the item or confirm its configuration"); `seal-recover`
+drill with the item named ("remove it and make it again": no confirmation vouches for a history
+the CA did not sign); `seal-recover`
 goes on for everything else, tries the chain's newest account and the one `cf_items` records,
 and logs the item (it is held at the next start). The offline drill has no CA and tries the
 same two accounts (a wrong one only fails to open). An env revision is a list of

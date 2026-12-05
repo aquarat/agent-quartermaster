@@ -144,7 +144,7 @@ func TestCFItemsRecoveryTamperedChain(t *testing.T) {
 	}
 	// Online, a forged chain stops the drill and the scope's rekey with the item named.
 	c.restart(c.logs)
-	if err := c.drill(); err == nil || !strings.Contains(err.Error(), pathC) || !strings.Contains(err.Error(), "remove the item or confirm") {
+	if err := c.drill(); err == nil || !strings.Contains(err.Error(), pathC) || !strings.Contains(err.Error(), "remove it and make it again") {
 		t.Fatalf("online drill with a forged chain: %v", err)
 	}
 }

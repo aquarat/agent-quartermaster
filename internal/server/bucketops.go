@@ -183,9 +183,9 @@ func (s *Server) cfRecordCandidates(ctx context.Context, q *store.Q, row store.B
 			verr = errors.New("it was removed")
 		}
 		if !s.recovery {
-			return nil, "", errConflict("the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "): remove the item or confirm its configuration in the Vault first")
+			return nil, "", errConflict("the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "): " + cfHeldAction(cfHeldChain) + " in the Vault first")
 		}
-		warn = "the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "); it is held after recovery until the owner confirms or removes it"
+		warn = "the Cloudflare item " + path + ": its configuration history does not verify (" + verr.Error() + "); it is held after recovery until the owner removes it and makes it again"
 	}
 	var accts []string
 	for i := len(rows) - 1; i >= 0; i-- {

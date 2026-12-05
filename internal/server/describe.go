@@ -296,6 +296,14 @@ func (s *Server) describeShow(ctx context.Context, q *store.Q, r *http.Request, 
 // configured and not held, Cloudflare while it serves, an application item with something
 // to ask for. --show answers for exactly those.
 func (s *Server) listable(ctx context.Context, q *store.Q, t store.DescribeTarget) (bool, error) {
+	// A Cloudflare item outside the personal organisation: listed while it is served, as
+	// the host catalogue and aqmas cf items list it (a held item answers only "held" there).
+	if ok, err := q.IsCFItem(ctx, t.SetID); err != nil {
+		return false, err
+	} else if ok {
+		x := s.cfItems().bySet[t.SetID]
+		return x != nil && x.Held == "" && x.rt != nil, nil
+	}
 	switch t.Kind {
 	case "ssh-target":
 		x, ok := s.cfg.Target(t.SetSlug)
@@ -397,7 +405,44 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 		}
 	}
 	// Never vetted: a description is not given to an LLM vetter.
-	return x.P, nil
+	view := hostProposal{Proposal: x.P}
+	if listing {
+		rev := x.P.BaseRevision
+		view.BaseRevision = &rev
+	} else {
+		view.Proposal.BaseRevision = 0
+	}
+	return view, nil
+}
+
+// hostProposal is a proposal as its host is answered: where its organisation does not let
+// hosts list, nothing in it says whether the item has a description or that it changed
+// (no base revision, a neutral end note). The owner's view is complete.
+type hostProposal struct {
+	describe.Proposal
+	BaseRevision *int `json:"base_revision,omitempty"`
+}
+
+// describeEndedWords is the end note a host without listing gets for a proposal that ended
+// because the description changed.
+const describeEndedWords = "ended"
+
+func (s *Server) hostProposalView(ctx context.Context, q *store.Q, host int64, p describe.Proposal) hostProposal {
+	listing := false
+	if _, l, err := s.hostDescribeTarget(ctx, q, host, p.Path); err == nil {
+		listing = l
+	}
+	out := hostProposal{Proposal: p}
+	if listing {
+		rev := p.BaseRevision
+		out.BaseRevision = &rev
+		return out
+	}
+	out.Proposal.BaseRevision = 0
+	if out.EndNote == describe.EndChanged {
+		out.EndNote = describeEndedWords
+	}
+	return out
 }
 
 // visibleDescribe is a proposal as its own host sees it, from the address it was made from.
@@ -422,7 +467,7 @@ func (s *Server) describeCancel(ctx context.Context, q *store.Q, r *http.Request
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 		c.after = s.bcast.notify
 	}
-	return x.P, q.Audit(ctx, s.now(), "host:"+h.Name, "describe_proposal_cancel", "describe:"+x.P.ID, x.P.Path)
+	return s.hostProposalView(ctx, q, h.ID, x.P), q.Audit(ctx, s.now(), "host:"+h.Name, "describe_proposal_cancel", "describe:"+x.P.ID, x.P.Path)
 }
 
 // describePoll is GET /v2/describe/proposals/{id}[?wait=SECONDS]: reads only, like the env
@@ -434,6 +479,7 @@ func (s *Server) describePoll(w http.ResponseWriter, r *http.Request, h *store.H
 		return
 	}
 	var out describe.Proposal
+	var view hostProposal
 	err := s.longPoll(ctx, parseWait(r.URL.Query().Get("wait")), func() (bool, error) {
 		q := s.store.Q()
 		if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
@@ -447,13 +493,14 @@ func (s *Server) describePoll(w http.ResponseWriter, r *http.Request, h *store.H
 		if out.Status == "pending" && s.now().UnixMilli() >= out.Expires {
 			out.Status, out.EndNote = "expired", describe.EndTimeout
 		}
+		view = s.hostProposalView(ctx, q, h.ID, out)
 		return out.Status != "pending", nil
 	})
 	if err != nil {
 		s.writeErr(w, r, s.hostNotFound(ctx, h, err))
 		return
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, view)
 }
 
 // ---- batch ----

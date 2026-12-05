@@ -1962,7 +1962,11 @@ line, cut to 200 bytes), so an earlier binary keeps showing them. `note`/`url` s
 host catalogue and in the Vault's `state` for a secret.
 
 **Kinds** as descriptions name them: `env-set`, `secret`, `signer`, `ssh-key`, `github`,
-`ssh-target` (a set of the personal `fleet` service), `cloudflare-proxy`, `cloudflare-mint`.
+`ssh-target` (a set of the personal `fleet` service), `cloudflare-proxy` (the personal item and
+every Cloudflare item of any organisation, API.md §5.9), `cloudflare-mint`. `--show` answers for
+a Cloudflare item while the catalogue lists it: listing on, and the item served (not held).
+Removing a Cloudflare item deletes its descriptions and ends its pending proposals (`expired`,
+"the item was removed", audited `describe_proposal_expire`).
 
 ## Host API (client certificate required)
 
@@ -2003,7 +2007,10 @@ description changed meanwhile`, `the host's admission to the organisation ended`
 was removed`; else `""`), `created_at`, `expires_at` (ten minutes), `result_revision` (the
 revision written when accepted, else 0), `edited` (the owner changed it before accepting).
 The host's view carries only what it sent: never anything of the current description, nor
-what the owner accepted instead.
+what the owner accepted instead. Where the item's organisation does not let hosts list, the
+host's view (propose, poll, cancel) also leaves out `base_revision` and says `ended` instead
+of "the description changed meanwhile", so it cannot tell whether the item has a description
+or watch it change; the owner's view is complete.
 
 One pending proposal per item and host; proposals of several hosts for one item wait side by
 side. Any new revision of the description (an accepted proposal or the owner's own edit)
