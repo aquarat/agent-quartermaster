@@ -233,7 +233,9 @@ it yet: its fields and a withholding group for repository names are a follow-up.
 
 * **Never in an input**: env and secret values, private keys, CA material, tokens, certificates,
   the request's SSH public key, passkey or session data, signing payload bytes, Cloudflare
-  response bodies, and Cloudflare request bodies as such.
+  response bodies, and Cloudflare request bodies as such; nor any item's **description**
+  (0.18.0): neither the owner's nor one a host proposed reaches a vetter, and a description
+  proposal is not vetted (decision `261205-093808-01` item 10).
 * **A Cloudflare write is described by an allow-list**, not by redaction: always the body's
   SHA-256 and size; besides that only the fields `cfproxy.vetAllow` names for the write's route
   (for example a DNS record's name, type, TTL and proxied flag, and its content only for A, AAAA

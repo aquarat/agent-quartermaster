@@ -1,0 +1,691 @@
+{
+  "about": "Descriptions on Vault items (docs/API.md \"Descriptions on Vault items\"). valid: accepted by internal/describe Problem; invalid: refused with exactly that problem; notes: describe.Note (a secret's one-line note); metadata: the signed metadata of the describe Vault actions (describeReview.metadata, reviewJSON). Checked by internal/server/describe_vector_test.go and web/test/describe.test.ts.",
+  "valid": [
+    {
+      "text": "",
+      "url": "",
+      "facts": []
+    },
+    {
+      "text": "Production DNS and the Pages site for Acme.",
+      "url": "",
+      "facts": []
+    },
+    {
+      "text": "Two lines:\nthe second one.\n\nAnd a paragraph.",
+      "url": "https://dash.example.com/acme?x=1#y",
+      "facts": [
+        {
+          "label": "Cloudflare login",
+          "value": "ops@example.com"
+        },
+        {
+          "label": "Used for",
+          "value": "acme.example, acme.dev"
+        }
+      ]
+    },
+    {
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "url": "",
+      "facts": []
+    },
+    {
+      "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "url": "",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "http://192.0.2.10:8080/path",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "facts": []
+    },
+    {
+      "text": "",
+      "url": "",
+      "facts": [
+        {
+          "label": "Label a",
+          "value": "value"
+        },
+        {
+          "label": "Label b",
+          "value": "value"
+        },
+        {
+          "label": "Label c",
+          "value": "value"
+        },
+        {
+          "label": "Label d",
+          "value": "value"
+        },
+        {
+          "label": "Label e",
+          "value": "value"
+        },
+        {
+          "label": "Label f",
+          "value": "value"
+        },
+        {
+          "label": "Label g",
+          "value": "value"
+        },
+        {
+          "label": "Label h",
+          "value": "value"
+        },
+        {
+          "label": "Label i",
+          "value": "value"
+        },
+        {
+          "label": "Label j",
+          "value": "value"
+        },
+        {
+          "label": "Label k",
+          "value": "value"
+        },
+        {
+          "label": "Label l",
+          "value": "value"
+        }
+      ]
+    },
+    {
+      "text": "",
+      "url": "",
+      "facts": [
+        {
+          "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+          "value": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+        }
+      ]
+    },
+    {
+      "text": "",
+      "url": "",
+      "facts": [
+        {
+          "label": "Where the public key is installed",
+          "value": "git.example.com deploy keys = read-only"
+        }
+      ]
+    },
+    {
+      "text": "tab-free text with a   narrow space and é accents and an emoji 🐙",
+      "url": "",
+      "facts": []
+    }
+  ],
+  "invalid": [
+    {
+      "description": {
+        "text": " leading space",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "trailing newline\n",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "\nleading newline",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "a tab\there",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "carriage\r\nreturn",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "bidi ‮ override",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "isolate ⁦x⁩",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "line\u2028separator",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "C1  control",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "del ",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: plain text (line breaks allowed), no control or direction characters, no space or blank line at either end"
+    },
+    {
+      "description": {
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "url": "",
+        "facts": []
+      },
+      "problem": "text: at most 1000 characters"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "ftp://example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://user:pass@example.com/",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/a b",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/\u003cx\u003e",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "example.com",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "facts": []
+      },
+      "problem": "link: one http:// or https:// address of at most 300 characters, without spaces or a password"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "Label a",
+            "value": "value"
+          },
+          {
+            "label": "Label b",
+            "value": "value"
+          },
+          {
+            "label": "Label c",
+            "value": "value"
+          },
+          {
+            "label": "Label d",
+            "value": "value"
+          },
+          {
+            "label": "Label e",
+            "value": "value"
+          },
+          {
+            "label": "Label f",
+            "value": "value"
+          },
+          {
+            "label": "Label g",
+            "value": "value"
+          },
+          {
+            "label": "Label h",
+            "value": "value"
+          },
+          {
+            "label": "Label i",
+            "value": "value"
+          },
+          {
+            "label": "Label j",
+            "value": "value"
+          },
+          {
+            "label": "Label k",
+            "value": "value"
+          },
+          {
+            "label": "Label l",
+            "value": "value"
+          },
+          {
+            "label": "Label m",
+            "value": "value"
+          }
+        ]
+      },
+      "problem": "facts: at most 12"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "",
+            "value": "v"
+          }
+        ]
+      },
+      "problem": "fact label: 1 to 40 characters on one line, without \"=\" or a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "l",
+            "value": ""
+          }
+        ]
+      },
+      "problem": "fact value: 1 to 200 characters on one line, without a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "a=b",
+            "value": "v"
+          }
+        ]
+      },
+      "problem": "fact label: 1 to 40 characters on one line, without \"=\" or a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+            "value": "v"
+          }
+        ]
+      },
+      "problem": "fact label: 1 to 40 characters on one line, without \"=\" or a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "l",
+            "value": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+          }
+        ]
+      },
+      "problem": "fact value: 1 to 200 characters on one line, without a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": " l",
+            "value": "v"
+          }
+        ]
+      },
+      "problem": "fact label: 1 to 40 characters on one line, without \"=\" or a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "l",
+            "value": "v "
+          }
+        ]
+      },
+      "problem": "fact value: 1 to 200 characters on one line, without a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "l",
+            "value": "two\nlines"
+          }
+        ]
+      },
+      "problem": "fact value: 1 to 200 characters on one line, without a space at either end"
+    },
+    {
+      "description": {
+        "text": "",
+        "url": "",
+        "facts": [
+          {
+            "label": "Same",
+            "value": "1"
+          },
+          {
+            "label": "Same",
+            "value": "2"
+          }
+        ]
+      },
+      "problem": "facts: each label at most once"
+    }
+  ],
+  "notes": [
+    {
+      "text": "",
+      "note": ""
+    },
+    {
+      "text": "one line",
+      "note": "one line"
+    },
+    {
+      "text": "first\nsecond",
+      "note": "first"
+    },
+    {
+      "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "note": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    },
+    {
+      "text": " x",
+      "note": "x"
+    },
+    {
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé",
+      "note": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "metadata": [
+    {
+      "name": "owner's first description",
+      "action": "describe",
+      "target": {
+        "kind": "ssh-target",
+        "org_id": "11111111111111111111111111111111",
+        "org_slug": "personal",
+        "org_title": "Personal",
+        "revision": 1,
+        "service_id": "22222222222222222222222222222222",
+        "service_slug": "fleet",
+        "service_title": "Fleet",
+        "set_id": "33333333333333333333333333333333",
+        "set_slug": "web-1",
+        "set_title": "web-1"
+      },
+      "path": "personal/fleet/web-1",
+      "old": {
+        "text": "",
+        "url": "",
+        "facts": []
+      },
+      "old_revision": 0,
+      "new": {
+        "text": "New text\nwith \"quotes\" and \u003c/script\u003e",
+        "url": "",
+        "facts": [
+          {
+            "label": "Cloudflare login",
+            "value": "ops@example.com"
+          },
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "metadata": "{\"kind\":\"ssh-target\",\"new\":{\"facts\":[{\"label\":\"Cloudflare login\",\"value\":\"ops@example.com\"},{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"New text\\nwith \\\"quotes\\\" and \u003c/script\u003e\",\"url\":\"\"},\"old\":{\"facts\":[],\"text\":\"\",\"url\":\"\"},\"old_revision\":0,\"org_id\":\"11111111111111111111111111111111\",\"org_slug\":\"personal\",\"org_title\":\"Personal\",\"path\":\"personal/fleet/web-1\",\"result_revision\":1,\"revision\":1,\"service_id\":\"22222222222222222222222222222222\",\"service_slug\":\"fleet\",\"service_title\":\"Fleet\",\"set_id\":\"33333333333333333333333333333333\",\"set_slug\":\"web-1\",\"set_title\":\"web-1\"}"
+    },
+    {
+      "name": "owner's edit",
+      "action": "describe",
+      "target": {
+        "kind": "cloudflare-proxy",
+        "org_id": "5b0e0000000000000000000000000001",
+        "org_slug": "acme",
+        "org_title": "Acme \u003cLtd\u003e \u0026 Co",
+        "revision": 2,
+        "service_id": "8d2a0000000000000000000000000002",
+        "service_slug": "cloudflare",
+        "service_title": "Cloudflare",
+        "set_id": "c41e0000000000000000000000000003",
+        "set_slug": "main",
+        "set_title": "Main token"
+      },
+      "path": "acme/cloudflare/main",
+      "old": {
+        "text": "Old text.",
+        "url": "https://example.com/old",
+        "facts": []
+      },
+      "old_revision": 3,
+      "new": {
+        "text": "",
+        "url": "",
+        "facts": []
+      },
+      "metadata": "{\"kind\":\"cloudflare-proxy\",\"new\":{\"facts\":[],\"text\":\"\",\"url\":\"\"},\"old\":{\"facts\":[],\"text\":\"Old text.\",\"url\":\"https://example.com/old\"},\"old_revision\":3,\"org_id\":\"5b0e0000000000000000000000000001\",\"org_slug\":\"acme\",\"org_title\":\"Acme \u003cLtd\u003e \u0026 Co\",\"path\":\"acme/cloudflare/main\",\"result_revision\":4,\"revision\":2,\"service_id\":\"8d2a0000000000000000000000000002\",\"service_slug\":\"cloudflare\",\"service_title\":\"Cloudflare\",\"set_id\":\"c41e0000000000000000000000000003\",\"set_slug\":\"main\",\"set_title\":\"Main token\"}"
+    },
+    {
+      "name": "accept as proposed",
+      "action": "describe-accept",
+      "target": {
+        "kind": "cloudflare-proxy",
+        "org_id": "5b0e0000000000000000000000000001",
+        "org_slug": "acme",
+        "org_title": "Acme \u003cLtd\u003e \u0026 Co",
+        "revision": 2,
+        "service_id": "8d2a0000000000000000000000000002",
+        "service_slug": "cloudflare",
+        "service_title": "Cloudflare",
+        "set_id": "c41e0000000000000000000000000003",
+        "set_slug": "main",
+        "set_title": "Main token"
+      },
+      "path": "acme/cloudflare/main",
+      "old": {
+        "text": "Old text.",
+        "url": "https://example.com/old",
+        "facts": []
+      },
+      "old_revision": 3,
+      "new": {
+        "text": "Proposed text.",
+        "url": "https://example.com/new",
+        "facts": [
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "proposed": {
+        "text": "Proposed text.",
+        "url": "https://example.com/new",
+        "facts": [
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "host": "build-1",
+      "enrollment": "01JC0000000000000000000000",
+      "address": "192.0.2.31",
+      "metadata": "{\"address\":\"192.0.2.31\",\"edited\":false,\"enrollment\":\"01JC0000000000000000000000\",\"host\":\"build-1\",\"kind\":\"cloudflare-proxy\",\"new\":{\"facts\":[{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"Proposed text.\",\"url\":\"https://example.com/new\"},\"old\":{\"facts\":[],\"text\":\"Old text.\",\"url\":\"https://example.com/old\"},\"old_revision\":3,\"org_id\":\"5b0e0000000000000000000000000001\",\"org_slug\":\"acme\",\"org_title\":\"Acme \u003cLtd\u003e \u0026 Co\",\"path\":\"acme/cloudflare/main\",\"proposed\":{\"facts\":[{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"Proposed text.\",\"url\":\"https://example.com/new\"},\"result_revision\":4,\"revision\":2,\"service_id\":\"8d2a0000000000000000000000000002\",\"service_slug\":\"cloudflare\",\"service_title\":\"Cloudflare\",\"set_id\":\"c41e0000000000000000000000000003\",\"set_slug\":\"main\",\"set_title\":\"Main token\"}"
+    },
+    {
+      "name": "accept edited",
+      "action": "describe-accept",
+      "target": {
+        "kind": "cloudflare-proxy",
+        "org_id": "5b0e0000000000000000000000000001",
+        "org_slug": "acme",
+        "org_title": "Acme \u003cLtd\u003e \u0026 Co",
+        "revision": 2,
+        "service_id": "8d2a0000000000000000000000000002",
+        "service_slug": "cloudflare",
+        "service_title": "Cloudflare",
+        "set_id": "c41e0000000000000000000000000003",
+        "set_slug": "main",
+        "set_title": "Main token"
+      },
+      "path": "acme/cloudflare/main",
+      "old": {
+        "text": "Old text.",
+        "url": "https://example.com/old",
+        "facts": []
+      },
+      "old_revision": 3,
+      "new": {
+        "text": "New text\nwith \"quotes\" and \u003c/script\u003e",
+        "url": "",
+        "facts": [
+          {
+            "label": "Cloudflare login",
+            "value": "ops@example.com"
+          },
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "proposed": {
+        "text": "Proposed text.",
+        "url": "https://example.com/new",
+        "facts": [
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "host": "build-1",
+      "enrollment": "01JC0000000000000000000000",
+      "address": "2001:db8::1",
+      "metadata": "{\"address\":\"2001:db8::1\",\"edited\":true,\"enrollment\":\"01JC0000000000000000000000\",\"host\":\"build-1\",\"kind\":\"cloudflare-proxy\",\"new\":{\"facts\":[{\"label\":\"Cloudflare login\",\"value\":\"ops@example.com\"},{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"New text\\nwith \\\"quotes\\\" and \u003c/script\u003e\",\"url\":\"\"},\"old\":{\"facts\":[],\"text\":\"Old text.\",\"url\":\"https://example.com/old\"},\"old_revision\":3,\"org_id\":\"5b0e0000000000000000000000000001\",\"org_slug\":\"acme\",\"org_title\":\"Acme \u003cLtd\u003e \u0026 Co\",\"path\":\"acme/cloudflare/main\",\"proposed\":{\"facts\":[{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"Proposed text.\",\"url\":\"https://example.com/new\"},\"result_revision\":4,\"revision\":2,\"service_id\":\"8d2a0000000000000000000000000002\",\"service_slug\":\"cloudflare\",\"service_title\":\"Cloudflare\",\"set_id\":\"c41e0000000000000000000000000003\",\"set_slug\":\"main\",\"set_title\":\"Main token\"}"
+    },
+    {
+      "name": "discard",
+      "action": "describe-discard",
+      "target": {
+        "kind": "cloudflare-proxy",
+        "org_id": "5b0e0000000000000000000000000001",
+        "org_slug": "acme",
+        "org_title": "Acme \u003cLtd\u003e \u0026 Co",
+        "revision": 2,
+        "service_id": "8d2a0000000000000000000000000002",
+        "service_slug": "cloudflare",
+        "service_title": "Cloudflare",
+        "set_id": "c41e0000000000000000000000000003",
+        "set_slug": "main",
+        "set_title": "Main token"
+      },
+      "path": "acme/cloudflare/main",
+      "old": {
+        "text": "Old text.",
+        "url": "https://example.com/old",
+        "facts": []
+      },
+      "old_revision": 3,
+      "proposed": {
+        "text": "Proposed text.",
+        "url": "https://example.com/new",
+        "facts": [
+          {
+            "label": "Used for",
+            "value": "acme.example"
+          }
+        ]
+      },
+      "host": "build-1",
+      "enrollment": "01JC0000000000000000000000",
+      "address": "192.0.2.31",
+      "metadata": "{\"address\":\"192.0.2.31\",\"enrollment\":\"01JC0000000000000000000000\",\"host\":\"build-1\",\"kind\":\"cloudflare-proxy\",\"old\":{\"facts\":[],\"text\":\"Old text.\",\"url\":\"https://example.com/old\"},\"old_revision\":3,\"org_id\":\"5b0e0000000000000000000000000001\",\"org_slug\":\"acme\",\"org_title\":\"Acme \u003cLtd\u003e \u0026 Co\",\"path\":\"acme/cloudflare/main\",\"proposed\":{\"facts\":[{\"label\":\"Used for\",\"value\":\"acme.example\"}],\"text\":\"Proposed text.\",\"url\":\"https://example.com/new\"},\"revision\":2,\"service_id\":\"8d2a0000000000000000000000000002\",\"service_slug\":\"cloudflare\",\"service_title\":\"Cloudflare\",\"set_id\":\"c41e0000000000000000000000000003\",\"set_slug\":\"main\",\"set_title\":\"Main token\"}"
+    }
+  ]
+}

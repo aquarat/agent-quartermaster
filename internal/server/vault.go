@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
@@ -251,6 +252,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		Requests []signer.Request      `json:"requests"`
 		GitHub   []api.GHOwnerRequest  `json:"github"`
 		Caps     []ghaccess.Capability `json:"capabilities"`
+		// Descriptions (0.18.0): every live item with its description, and what hosts propose.
+		Descriptions []store.DescribeTarget  `json:"descriptions"`
+		Proposals    []describeOwnerProposal `json:"describe_proposals"`
 	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
@@ -293,6 +297,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		}
 		for _, d := range binned {
 			out.Deleted = append(out.Deleted, newDeletedView(d))
+		}
+		if out.Descriptions, out.Proposals, err = s.describeOwnerState(ctx, q); err != nil {
+			return err
 		}
 		out.Requests, err = q.OwnerSignRequests(ctx)
 		return err
@@ -396,6 +403,11 @@ type vaultChoice struct {
 	Level           string           `json:"level,omitempty"`
 	Caps            []string         `json:"caps,omitempty"`
 	StandingSeconds int              `json:"standing_seconds,omitempty"`
+	// describe, describe-accept: the description written (url above is its link);
+	// describe: the description revision the page showed.
+	Text                string          `json:"text,omitempty"`
+	Facts               []describe.Fact `json:"facts,omitempty"`
+	DescriptionRevision *int            `json:"description_revision,omitempty"`
 }
 
 func targetFields(t store.VaultTarget) map[string]any {
@@ -833,6 +845,13 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if m, err = s.reviewGitHub(ctx, q, sess, owner, &c, begin); err != nil {
 			return "", nil, err
 		}
+	case "describe", "describe-accept", "describe-discard":
+		r, err := s.reviewDescribe(ctx, q, owner, c)
+		if err != nil {
+			return "", nil, err
+		}
+		meta, err = r.metadata(c.Action)
+		return meta, facts, err
 	case "sign-approve", "sign-deny", "sign-revoke":
 		v, host, err := q.SignRequest(ctx, c.ID, false)
 		if err != nil {
@@ -1064,6 +1083,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 		Handout     *bool       `json:"handout"`
 		Revision    *int        `json:"revision"`
 		Rename      [][2]string `json:"rename"`
+		// describe, describe-accept: what is written, and the revision it replaces.
+		New         *describe.Description `json:"new"`
+		OldRevision *int                  `json:"old_revision"`
 	}
 	if json.Unmarshal([]byte(m.Metadata), &f) != nil {
 		err = errBad("invalid vault decision")
@@ -1101,10 +1123,17 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 		choice.Handout = f.Handout
 	case "delete":
 		choice.Revision = f.Revision
+	case "describe", "describe-accept":
+		if f.New == nil || f.OldRevision == nil {
+			err = errBad("invalid vault decision")
+			return nil, err
+		}
+		choice.Text, choice.URL, choice.Facts, choice.DescriptionRevision = f.New.Text, f.New.URL, f.New.Facts, f.OldRevision
 	}
 	var out any = api.OK{OK: true}
 	var evict []seal.ID // buckets of a deleted or purged item: closed after commit
 	var note, auditObject, detail string
+	auditAction := "vault_" + strings.ReplaceAll(m.Action, "-", "_")
 	defer func() {
 		if f.Attempt != "" { // spent whether or not the decision applied
 			if p := s.seal.vault.get(s.now(), sess, f.Attempt, true); p != nil {
@@ -1322,6 +1351,12 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if err = s.writeRevision(ctx, q, t.Binding(), row, sealed); err != nil {
 				return err
 			}
+			// A secret's note and link are its description (revision 1).
+			if f.Note != "" || f.URL != "" {
+				if _, err = q.WriteDescription(ctx, t.SetID, 1, describe.Description{Text: f.Note, URL: f.URL}, store.DescriptionAuthor{}, now); err != nil {
+					return err
+				}
+			}
 			path := t.OrgSlug + "/" + t.ServiceSlug + "/" + t.SetSlug
 			out = map[string]any{"set_id": t.SetID, "path": path, "env_name": f.EnvName}
 			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s revision=1 env=%s commitment=%s", path, f.EnvName, p.commit), fmt.Sprintf("Created secret %s", path)
@@ -1357,6 +1392,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			}
 			if err = q.MarkSecret(ctx, t.SetID, f.Note, f.URL, now); err != nil {
 				return errConflict("the set changed; reload")
+			}
+			if err = s.convertDescription(ctx, q, t.SetID, f.Note, f.URL, now); err != nil {
+				return err
 			}
 			path := t.OrgSlug + "/" + t.ServiceSlug + "/" + t.SetSlug
 			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s revision=%d env=%s", path, t.Revision, f.EnvName), fmt.Sprintf("%s is now a secret", path)
@@ -1401,6 +1439,14 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			}
 			evict = sealIDs(p.Buckets)
 			auditObject, detail, note = "set:"+m.ID, purgeDetail(p), fmt.Sprintf("Purged %s for good", p.Path)
+		case "describe", "describe-accept", "describe-discard":
+			r, err := s.reviewDescribe(ctx, q, func(string) error { return nil }, choice)
+			if err != nil {
+				return err
+			}
+			if out, auditAction, auditObject, detail, note, err = s.applyDescribe(ctx, q, pk, m.Action, m.ID, r, now); err != nil {
+				return err
+			}
 		case "sign-approve":
 			v, _, err := q.SignRequest(ctx, m.ID, false)
 			if err != nil {
@@ -1438,7 +1484,7 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 				detail, note = v.Path+" host="+v.Host+" use="+v.Use, fmt.Sprintf("SSH key %s for %s: %s", v.Path, v.Host, status)
 			}
 		}
-		return q.Audit(ctx, now, "owner", "vault_"+strings.ReplaceAll(m.Action, "-", "_"), auditObject, fmt.Sprintf("passkey=%d nonce=%s %s", pk, canonNonce(c.Canonical), detail))
+		return q.Audit(ctx, now, "owner", auditAction, auditObject, fmt.Sprintf("passkey=%d nonce=%s %s", pk, canonNonce(c.Canonical), detail))
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {

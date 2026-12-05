@@ -397,7 +397,10 @@ func (q *Q) SweepEnv(ctx context.Context, now time.Time) error {
 	if err := q.sweepEnvGroups(ctx, now); err != nil {
 		return err
 	}
-	return q.sweepEnvProposals(ctx, now)
+	if err := q.sweepEnvProposals(ctx, now); err != nil {
+		return err
+	}
+	return q.SweepDescribe(ctx, now)
 }
 func (q *Q) EnvBinding(ctx context.Context, host int64, path string, now time.Time) (envset.Binding, error) {
 	var b envset.Binding

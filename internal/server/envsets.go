@@ -105,6 +105,7 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 	})
 	route("POST /v2/env/grants/{id}/checkin", false, s.envEnd)
 	route("POST /v2/grants/{id}/collect", true, s.envCollect)
+	s.describeAgentRoutes(m, route)
 }
 
 // envSetView is GET /v2/env/set: the Binding and, since 0.15.0, what `aqmas checkout
@@ -952,8 +953,12 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 			return 0, err
 		}
 		p += gr
+		d, err := q.DescribePending(ctx, host, now)
+		if err != nil {
+			return 0, err
+		}
 		gh, err := q.GHPending(ctx, host, now)
-		return n + e + g + p + gh, err
+		return n + e + g + p + d + gh, err
 	}
 	return n, err
 }

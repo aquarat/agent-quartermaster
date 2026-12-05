@@ -134,6 +134,11 @@ default effort, and prices optional or automatic.
   the item's path; the
   proxy serves one item per call; descriptions (text, link, facts) on every Vault item, edited
   by the owner with a tap and proposed by agents, shown to hosts only where listing is on.
+- `261205-103715-01-descriptions-build-notes.md`: the three `describe` Vault actions and their
+  nested signed shape, `ssh-target` as a kind, limits in code points, a part left out keeps
+  the current one, any new revision (the owner's too) ends pending proposals, `--show` follows
+  listing while proposing needs admission, batches accept as proposed only, a secret's note
+  kept in step, proposal life and audit names, never vetted.
 
 ## Env names (Forgejo #2, #3)
 
