@@ -439,7 +439,11 @@ ok 'signed activation and personal SSH approval from the legacy CLI'
 
 owner catalogue create
 owner catalogue remove
-if "$AQMAS" list >"$T/foreign.out" 2>&1; then fail 'client-a admission conferred personal access'; fi
+# Admitted to client-a only: its own grant list (it may hold Cloudflare grants there, decision
+# 261205-093808-01), empty, since the removal ended its personal grants.
+"$AQMAS" list --json >"$T/foreign.json" 2>"$T/foreign-list.err" || fail "a host admitted elsewhere cannot list its own grants: $(cat "$T/foreign-list.err")"
+bun -e 'if((await Bun.file(process.argv[1]).json()).grants.length)process.exit(1)' "$T/foreign.json" || fail 'client-a admission conferred personal access'
+if "$AQMAS" cert testhost --fresh --why "foreign" </dev/null >"$T/foreign.out" 2>&1; then fail 'client-a admission conferred personal SSH access'; fi
 # Admitted elsewhere: what it cannot see is a plain "not found", never a hint about its state.
 grep -q 'not_found' "$T/foreign.out" && ! grep -q 'not admitted' "$T/foreign.out" || fail "a host admitted elsewhere was told more than not_found: $(cat "$T/foreign.out")"
 owner catalogue readmit
