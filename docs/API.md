@@ -777,7 +777,8 @@ own item's account and `item` its path.
 
 - Every route takes `?item=PATH` (without it: the host's only item, as 5.1).
 - `GET /v1/cf/items` -> `CFItemList {items: [CFItemInfo {path, title, account_id,
-  account_name?, zones[], tunnels[], d1_databases[] (names), held?}]}`: the items of the
+  account_name?, zones[], tunnels[], d1_databases[] (names), held?, description?}]}`
+  (`description` as on a credential, marked untrusted: "Descriptions on Vault items"): the items of the
   organisations that admit the host **and** list (`Hosts may list what they can ask for`), the
   personal item included while it is set up; nothing of other organisations. 404 from a broker
   before this version. `GET /v2/catalogue` lists the same items as `HostCredential {kind:
