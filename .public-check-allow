@@ -1,2 +1,4 @@
 # Intended matches for the fleet public-safety check (type names, not secrets).
 line:secret-assignment token:[ ]?CFStoredToken
+line:secret-assignment token:[ ]?CFTokenFacts
+line:secret-assignment token_digest: "[0-9a-f]{16}"
