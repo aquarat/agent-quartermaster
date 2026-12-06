@@ -118,12 +118,12 @@ func withWebTargets(file, live []config.Target) []config.Target {
 // hostKeyAlgos are the host key algorithms the broker asks for when it reads a key, by the
 // key type an agent supplied ("" when it supplied none: the usual preference).
 var hostKeyAlgos = map[string][]string{
-	"":                  {ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+	"":                  {ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
 	ssh.KeyAlgoED25519:  {ssh.KeyAlgoED25519},
 	ssh.KeyAlgoECDSA256: {ssh.KeyAlgoECDSA256},
 	ssh.KeyAlgoECDSA384: {ssh.KeyAlgoECDSA384},
 	ssh.KeyAlgoECDSA521: {ssh.KeyAlgoECDSA521},
-	ssh.KeyAlgoRSA:      {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
+	ssh.KeyAlgoRSA:      {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
 }
 
 // parseHostKey reads one public host key line ("TYPE BASE64 [comment]") of a type the broker
@@ -153,6 +153,9 @@ func checkProposed(in api.ProposedTarget, ttl config.TTL) (api.ProposedTarget, e
 	}
 	if !sshtarget.ValidHost(in.Address) {
 		return out, errBad("address: an IP address or a host name")
+	}
+	if ip := net.ParseIP(strings.Trim(in.Address, "[]")); ip != nil && (ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()) || strings.EqualFold(in.Address, "localhost") {
+		return out, errBad("address: a machine's own LAN or public address (not loopback, link-local, multicast or unspecified)")
 	}
 	if out.Port == 0 {
 		out.Port = 22
@@ -396,12 +399,14 @@ func (s *Server) targetsBlocked() string {
 	s.pin.mu.RLock()
 	defer s.pin.mu.RUnlock()
 	switch {
+	case s.pin.rollback != nil && s.seal != nil:
+		return "the configuration in the broker's database is older than the one it applied last (a restored backup?): confirm it in the Vault (Cloudflare) first; the SSH targets added on this page are not served until then"
+	case s.pin.rollback != nil:
+		return "the configuration in the broker's database is older than the one it applied last (a restored backup?), so the SSH targets added on this page are not served. If you restored a backup on purpose, delete config-pin.head in aqmasd's data directory (as root) and restart aqmasd; if you did not, someone changed the database"
 	case s.pin.review != nil:
 		return "a configuration change waits for your review (Settings → Configuration): approve it first"
 	case s.pin.restartTTL || s.pin.restartCF:
 		return "an approved configuration change takes effect when aqmasd restarts: restart it first"
-	case s.pin.rollback != nil:
-		return "the configuration in the broker's database is older than the one it applied last: confirm it in the Vault (Cloudflare) first"
 	}
 	return ""
 }
@@ -508,6 +513,14 @@ func (s *Server) checkKey(ctx context.Context, t api.ProposedTarget) *api.Target
 		scan = keyscan
 	}
 	got, err := scan(ctx, t.Address, t.Port, algos)
+	if err != nil && want != nil {
+		// The machine may simply not offer the agent's key type: then it does not have the
+		// agent's key. Only a machine that cannot be reached at all leaves the agent's key
+		// standing (review finding: an unoffered type must not read as "unreachable").
+		if k, err2 := scan(ctx, t.Address, t.Port, hostKeyAlgos[""]); err2 == nil {
+			got, err = k, nil
+		}
+	}
 	if err != nil {
 		c.ScanError = err.Error()
 	} else {
@@ -585,6 +598,26 @@ func (s *Server) targetDerive(ctx context.Context, sess string, in api.TargetCha
 		}
 		if slices.ContainsFunc(live, func(c config.Target) bool { return c.Name == t.Name }) {
 			pl.problems = append(pl.problems, "a target named "+t.Name+" exists already")
+		}
+		if err := s.store.Q().PersonalAdmission(ctx, x.Host, now); err != nil {
+			pl.problems = append(pl.problems, "the host that proposed it is no longer admitted to the personal organisation")
+		}
+		// Another target at the same address and port: a user both may log in as would make
+		// the address ambiguous for that user (asking by address then fails), and a different
+		// pinned key means another machine answers there than the one pinned (review finding).
+		for _, o := range live {
+			if sshtarget.Key(o.Address) != sshtarget.Key(t.Address) || o.Port != t.Port {
+				continue
+			}
+			where := fmt.Sprintf("%s:%d", t.Address, t.Port)
+			if u := slices.IndexFunc(t.Users, o.AllowsUser); u >= 0 {
+				pl.problems = append(pl.problems, fmt.Sprintf("the target %s is at %s for the same login user %s: asking for that address would no longer say which target", o.Name, where, t.Users[u]))
+			} else {
+				pl.warnings = append(pl.warnings, fmt.Sprintf("The target %s is at the same address (%s) with other login users.", o.Name, where))
+			}
+			if o.HostKey != "" && pinKey.Pinned != "" && keyFingerprint(o.HostKey) != keyFingerprint(pinKey.Pinned) {
+				pl.problems = append(pl.problems, fmt.Sprintf("the target %s at the same address pins a different host key (%s): another machine answers there now, or one of them is wrong", o.Name, keyFingerprint(o.HostKey)))
+			}
 		}
 		if pinKey.Pinned != "" {
 			add := proposedTarget(t, pinKey.Pinned)

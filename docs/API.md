@@ -2453,7 +2453,7 @@ Agent API (client certificate; the store must be cut over, else 404):
 * `POST /v2/target-proposals` `{name, address, port?, users[], aliases?, host_key?,
   exec_helper?, high_risk?, max_ttl_seconds?, reason}` → `TargetProposal` (pending, ten minutes,
   as an env proposal). Only a host with an active admission to the personal organisation (else
-  403 `not_admitted`). Checks: the name as a target name, the address as a host, port 1-65535
+  403 `not_admitted`). Checks: the name as a target name, the address as a host (not loopback, unspecified, link-local or multicast), port 1-65535
   (default 22), 1-8 distinct login users, at most 8 aliases, `host_key` one public key line
   (`ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, or `ssh-rsa` of at least 2048 bits; a comment
   is dropped), `exec_helper` an absolute path, `max_ttl_seconds` 0 or at least `[ttl]
@@ -2495,11 +2495,12 @@ ask again"):
   | `match` | both, equal | the key |
   | `scanned` | the agent gave none | the broker's |
   | `supplied` | the broker could not reach the target | the agent's (a warning says unchecked) |
-  | `mismatch` | both, different | none: cannot be approved |
+  | `mismatch` | both, different (also when the machine does not offer the agent's key type) | none: cannot be approved |
   | `none` | neither | none: cannot be approved |
 
   `problems` say why it cannot be approved (a name in use, a clash with the served targets'
-  names, aliases, addresses or principals, a key problem above, a waiting configuration review
+  names, aliases, addresses or principals, another target at the same address and port for a
+  shared login user or with a different pinned key, a host no longer admitted, a key problem above, a waiting configuration review
   or restart, a pin that cannot be read back); Deny is always possible. `review` is the
   configuration review the tap signs: exactly one target `added` (or `removed`), nothing else.
   `proposal_text` and `target_text` are the signed text's fields of those names, verbatim.

@@ -10,7 +10,7 @@ agent_iface_scenario() {
   # The guide is in the CLI itself, for people and for programs.
   "$AQMAS" guide >"$w/guide.md"
   grep -q 'aqmas run' "$w/guide.md" && grep -q 'claude mcp add aqmas -- aqmas mcp' "$w/guide.md" && grep -q 'not_admitted' "$w/guide.md" || fail 'aqmas guide lacks the essentials'
-  "$AQMAS" guide --json | bun -e 'const g=await Bun.stdin.json(); if(!g.commands.some(c=>c.name==="get")||!g.exit_codes["3"]||g.mcp.tools.length!==15||!g.mcp.tools.includes("aqmas_describe")||!g.mcp.tools.includes("aqmas_ssh_exec")||!g.mcp.tools.includes("aqmas_request_org")||!g.commands.some(c=>c.name==="org request")||!g.commands.some(c=>c.name==="ssh-agent")||!g.commands.some(c=>c.name==="gh")||!g.commands.some(c=>c.name==="exec"))process.exit(1)' || fail 'aqmas guide --json'
+  "$AQMAS" guide --json | bun -e 'const g=await Bun.stdin.json(); if(!g.commands.some(c=>c.name==="get")||!g.exit_codes["3"]||g.mcp.tools.length!==16||!g.mcp.tools.includes("aqmas_propose_target")||!g.mcp.tools.includes("aqmas_describe")||!g.mcp.tools.includes("aqmas_ssh_exec")||!g.mcp.tools.includes("aqmas_request_org")||!g.commands.some(c=>c.name==="org request")||!g.commands.some(c=>c.name==="target propose")||!g.commands.some(c=>c.name==="ssh-agent")||!g.commands.some(c=>c.name==="gh")||!g.commands.some(c=>c.name==="exec"))process.exit(1)' || fail 'aqmas guide --json'
   "$AQMAS" help | grep -q 'aqmas guide' || fail 'aqmas help does not point to the guide'
 
   # Discovery is off until the owner turns it on, per organisation.
