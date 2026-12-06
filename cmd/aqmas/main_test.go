@@ -64,7 +64,7 @@ func TestCommandHelp(t *testing.T) {
 	// Every command the dispatcher knows has its lines in the usage text, aliases included.
 	for _, cmd := range []string{"guide", "mcp", "ls", "catalogue", "targets", "reap-checkouts", "run", "get", "checkout", "co",
 		"checkout-shell", "cos", "signer", "sign", "ssh-agent", "ssh-key", "ci", "checkin", "cis", "checkin-shell", "upgrade",
-		"update", "autoupgrade", "help", "version", "enroll", "ssh", "cert", "mosh", "bastion", "status", "list", "cf", "ssh-config", "set", "describe", "target"} {
+		"update", "autoupgrade", "help", "version", "enroll", "ssh", "cert", "mosh", "bastion", "status", "list", "cf", "ssh-config", "set", "describe", "target", "config"} {
 		text, ok := commandUsage(cmd)
 		if !ok || !strings.Contains(text, "aqmas ") {
 			t.Errorf("no usage lines for %q", cmd)

@@ -141,6 +141,13 @@ func mcpTools() []mcpTool {
 				"why":                      propWhy,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpProposeTarget},
+		{Name: "aqmas_propose_config", Description: "Propose a new version of aqmas's own configuration file (like `aqmas config propose --from FILE --why ...`). Get the current file with `aqmas config show --out FILE` (it also writes FILE.base, the version you edit), change only what you must, then propose. The owner sees every changed line on a red card; on approval the bastion's root runner writes the file and restarts aqmas, and the owner approves SSH target, [ttl] or Cloudflare changes once more in Settings. Only [[targets]], [ttl], Cloudflare zones, tunnels, guard rails and scopes, owner_name, client_cert_days, tls_sans and agent_api_url may change; anything else is refused. Returns the outcome and the runner's result." + blocks,
+			InputSchema: schema([]string{"file", "why"}, map[string]any{
+				"file":                     prop("string", "Path of the edited configuration file on this host (from aqmas config show --out FILE)."),
+				"base":                     prop("string", "The SHA-256 of the version you edited (default: read from FILE.base)."),
+				"why":                      propWhy,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpProposeConfig},
 		{Name: "aqmas_with_ssh_key", Description: "Run a command on this host with an SSH key that stays in aqmas (like `aqmas ssh-agent PATH --why ... -- COMMAND`): git clone/fetch/push over SSH, ssh, scp, rsync -e ssh. The command gets SSH_AUTH_SOCK pointing at a private agent socket that offers exactly that key; each login is signed by the broker under one approved grant, and a grant that is still open is reused without asking. The command is started directly, without a shell; there is nobody to answer prompts, so pass options such as -o BatchMode=yes to ssh. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). No tool hands out a private key." + blocks,
 			InputSchema: schema([]string{"path", "why", "command"}, map[string]any{
 				"path":                     prop("string", "organisation/service/key of an SSH key (kind ssh-key in aqmas_list_credentials, which also shows its public line)."),
@@ -891,6 +898,24 @@ func mcpProposeTarget(ctx context.Context, e *Env, raw json.RawMessage) (string,
 	}
 	return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "target": r.Target, "approved": r.Status == api.TargetProposalApproved, "pinned_host_key": r.PinnedKey,
 		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
+}
+
+// mcpProposeConfig is aqmas_propose_config.
+func mcpProposeConfig(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
+	var a struct {
+		File, Base, Why string
+		Approval        int `json:"approval_timeout_seconds"`
+	}
+	if err := mcpArgs(raw, &a); err != nil {
+		return "", err
+	}
+	err := approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) error {
+		return e.ConfigPropose(actx, ConfigOptions{From: a.File, Base: a.Base, Why: a.Why})
+	})
+	if err != nil {
+		return "", err
+	}
+	return resultJSON(map[string]any{"status": "applied", "notes": strings.TrimSpace(e.Stderr.(*progressWriter).String()), "result": strings.TrimSpace(e.Stdout.(interface{ String() string }).String())})
 }
 
 // mcpSSH is the deprecated aqmas_ssh_exec: a login certificate and the remote login shell. It

@@ -164,3 +164,12 @@ type PendingSetup struct {
 	// Blocked says why the task cannot be approved right now ("" when it can).
 	Blocked string `json:"blocked,omitempty"`
 }
+
+// ConfigFile is GET /v2/config (a host admitted to the personal organisation) and GET
+// /api/ui/config/file (the owner): the configuration file as it is on the machine now.
+type ConfigFile struct {
+	Text     string `json:"text"`
+	SHA256   string `json:"sha256"` // of Text: a proposal's old_sha256
+	Path     string `json:"path"`
+	MaxBytes int    `json:"max_bytes"`
+}

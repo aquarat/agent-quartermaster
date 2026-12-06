@@ -60,6 +60,14 @@ those decisions in their "owner decisions" sections.
   restart; the broker reads the host key itself and a different key from the agent's cannot be
   approved; Remove… in Settings; no existence oracle; no automatic test login.
 
+## Configuration proposals
+
+- `261206-150000-01-config-proposals.md`: an agent proposes a whole new configuration file
+  against a named version (`aqmas config show|propose`, `aqmas_propose_config`); the agent-queued
+  task `config-apply`, approved with a pinned passkey on a red card showing every changed line;
+  the root runner checks it again, writes it and restarts aqmasd; trust anchors locked
+  (`config.ProposalLocked`); a second tap re-pins targets, `[ttl]` and Cloudflare.
+
 ## Env sets: one request for a stack (Forgejo #7)
 
 - `261202-003000-01-env-groups.md`: several env sets of one organisation in one request

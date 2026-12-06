@@ -314,7 +314,7 @@ func (s *Server) setupView(ctx context.Context, sess string) (setupView, error) 
 			if !s.cfg.Bastion.Enabled() {
 				t.State, t.Blocked, t.Rerunnable = "blocked", "Access to the bastion is not installed.", false
 			}
-		case maint.TaskOSUpdate, maint.TaskReboot, maint.TaskRestartTunnel, maint.TaskRestartBroker, maint.TaskDiskUsage, maint.TaskJournalVacuum:
+		case maint.TaskOSUpdate, maint.TaskReboot, maint.TaskRestartTunnel, maint.TaskRestartBroker, maint.TaskDiskUsage, maint.TaskJournalVacuum, maint.TaskConfigApply:
 			t.Rerunnable = true
 		case maint.TaskVetting:
 			t.Rerunnable = true
@@ -529,7 +529,13 @@ func (s *Server) setupParams(ctx context.Context, task string, raw json.RawMessa
 		v = p
 	default:
 		// The bastion and routine tasks: typed, strict, validated by Canonical below.
-		if v, err = maint.Decode(task, raw); err != nil {
+		if v, err = maint.Decode(task, raw); err == nil && task == maint.TaskConfigApply {
+			err = s.checkConfigProposal(v.(maint.ConfigApplyParams))
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		if err != nil {
 			if _, known := maint.Lookup(task); !known {
 				return "", nil, errNotFound()
 			}

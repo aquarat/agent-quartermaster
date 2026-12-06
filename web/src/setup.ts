@@ -387,6 +387,10 @@ export function canonicalParams(task: string, params: Record<string, unknown>): 
     case "journal-vacuum":
       out = `{"keep_days":${f.int("keep_days", 1, 365)}}`;
       break;
+    // A configuration proposal (decision 261206-150000-01): the base digest and the whole file.
+    case "config-apply":
+      out = `{"old_sha256":${f.str("old_sha256")},"config":${f.str("config")}}`;
+      break;
     case "bastion-access-remove":
     case "reboot":
     case "restart-cloudflared":
@@ -460,6 +464,8 @@ export function paramLines(task: string, p: Record<string, unknown>): string[] {
       return [p["kernel"] === true ? "Including the kernel and boot chain." : "The kernel and boot chain are left alone."];
     case "journal-vacuum":
       return [`Keep the last ${String(p["keep_days"])} day${p["keep_days"] === 1 ? "" : "s"} of the journal; older entries are deleted.`];
+    case "config-apply":
+      return [`Replaces the whole configuration file (${String(p["config"] ?? "").length} characters) with the version shown below, made against the file with SHA-256 ${String(p["old_sha256"])}.`];
     default:
       return [];
   }

@@ -84,6 +84,15 @@ Usage:
       the card; --host-key (a .pub line or ssh-keyscan output) must match it, or the card
       cannot be approved. Prints the Ref and waits; Ctrl-C withdraws. Exit 0 approved (the
       target is served at once), 3 denied, 4 expired or superseded.
+  aqmas config show [--out FILE]
+  aqmas config propose --from FILE [--base SHA256] --why REASON
+      Read aqmas's own configuration file (show --out also writes FILE.base, its SHA-256),
+      edit it, and propose the whole new file. The owner sees every changed line on a red
+      card; on approval the bastion's root runner writes it and restarts aqmasd (then the
+      owner approves SSH target, [ttl] or Cloudflare changes once more in Settings). Only
+      [[targets]], [ttl], Cloudflare zones/tunnels/guard rails/scopes, owner_name,
+      client_cert_days, tls_sans and agent_api_url may change. Needs an admission to the
+      personal organisation. Exit 0 applied, 1 failed or refused, 3 denied, 4 expired.
   aqmas status [REQUEST-ID]   enrollment + cached certificates, or one request
   aqmas list [--json]         this host's active grants on the server
   aqmas ssh-config [USER@]HOST...  print an opt-in ~/.ssh/config snippet (read its notes)
@@ -314,6 +323,8 @@ func run(args []string) int {
 		return runOrg(ctx, env, rest)
 	case "target":
 		return runTarget(ctx, env, rest)
+	case "config":
+		return runConfig(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
 		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true})
 		if err != nil {
@@ -903,6 +914,35 @@ func runOrg(ctx context.Context, env *client.Env, rest []string) int {
 		return fail(err)
 	}
 	return bad(fmt.Sprintf("org needs ls, request or create, not %q", op))
+}
+
+// runConfig is `aqmas config show|propose` (docs/API.md "Configuration proposals").
+func runConfig(ctx context.Context, env *client.Env, rest []string) int {
+	bad := func(msg string) int { return fail(&client.UsageError{Msg: msg}) }
+	if len(rest) == 0 {
+		return bad("config needs show or propose")
+	}
+	f, err := parseFlags(rest[1:], map[string]bool{"out": true, "from": true, "base": true, "why": true})
+	if err != nil {
+		return fail(err)
+	}
+	if len(f.pos) > 0 || f.cmd != nil {
+		return bad("usage: aqmas config show [--out FILE] | aqmas config propose --from FILE [--base SHA256] --why \"...\"")
+	}
+	o := client.ConfigOptions{Out: f.str["out"], From: f.str["from"], Base: f.str["base"], Why: f.str["why"]}
+	switch rest[0] {
+	case "show":
+		if o.From != "" || o.Base != "" || o.Why != "" {
+			return bad("config show takes only --out")
+		}
+		return fail(env.ConfigShow(ctx, o))
+	case "propose":
+		if o.Out != "" {
+			return bad("config propose takes --from, --base and --why")
+		}
+		return fail(env.ConfigPropose(ctx, o))
+	}
+	return bad(fmt.Sprintf("config needs show or propose, not %q", rest[0]))
 }
 
 // runTarget is `aqmas target propose` (docs/API.md "SSH target proposals").

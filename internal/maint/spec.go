@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/release"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
@@ -40,18 +42,25 @@ const (
 	TaskRestartBroker = "restart-broker"
 	TaskDiskUsage     = "disk-usage"
 	TaskJournalVacuum = "journal-vacuum"
+	// A configuration file an agent proposed (decision 261206-150000-01).
+	TaskConfigApply = "config-apply"
 )
 
 // Groups place a task on the page: "" is the Setup queue, the others Settings → Bastion access.
 const (
 	GroupBastion = "bastion"
 	GroupRoutine = "routine"
+	// GroupAgent: only ever started from an agent's proposal card, never from a page list.
+	GroupAgent = "agent"
 )
 
 // AgentTasks are the only tasks an enrolled host may queue for the owner's approval
 // (POST /v1/setup-requests). Nothing here installs trust, changes who may approve, or
 // changes what the bastion runs beyond the distribution's own package updates.
-var AgentTasks = []string{TaskOSUpdate, TaskReboot, TaskRestartTunnel, TaskRestartBroker, TaskDiskUsage, TaskJournalVacuum}
+var AgentTasks = append(slices.Clone(BastionTasks), TaskConfigApply)
+
+// BastionTasks are the routine bastion tasks among them (`aqmas bastion task NAME`).
+var BastionTasks = []string{TaskOSUpdate, TaskReboot, TaskRestartTunnel, TaskRestartBroker, TaskDiskUsage, TaskJournalVacuum}
 
 // Spec is the fixed, owner-facing description of a task. Nothing here comes from a request.
 type Spec struct {
@@ -143,6 +152,12 @@ var Specs = []Spec{
 		Summary:    "Rotates the system journal and deletes entries older than the number of days you choose.",
 		Steps:      []string{"Rotate the journal", "Delete entries older than the chosen age", "Report the space freed"},
 		Reversible: "No: deleted log entries are gone."},
+	{ID: TaskConfigApply, Group: GroupAgent, Title: "Change aqmas's configuration",
+		Summary: "Replaces aqmas's configuration file (/etc/aqmas/config.toml) with the file shown, exactly as shown, and restarts the broker. Only SSH targets, [ttl], Cloudflare zones, tunnels, guard rails and scopes, owner_name, client_cert_days, tls_sans and agent_api_url may change; trust anchors (seal, update sources, bastion, Access, notifications, addresses and token files) are refused.",
+		Steps: []string{"Check that the file on the machine is still the one the proposal was made against", "Check the new file: it parses and changes nothing that is locked",
+			"Keep a root-only copy of the current file and write the new one", "Restart the broker and check it is healthy", "Afterwards: approve the change of the pinned configuration in Settings → Configuration (a second tap)"},
+		Reversible: "Yes: the previous file is kept as a backup and restored automatically if the broker is not healthy. To undo later, propose or restore the previous file.",
+		Warning:    "This changes aqmas itself and restarts it: every open bucket closes and every approval window ends. Check every line of the difference."},
 }
 
 // Lookup finds a compiled-in task.
@@ -252,6 +267,33 @@ func AgentAllowed(task string, params any) error {
 		if p.KeepDays < 7 {
 			return errors.New("a queued journal trim keeps at least 7 days")
 		}
+	}
+	return nil
+}
+
+// ConfigApplyParams is a whole new configuration file and the SHA-256 (hex) of the file it
+// replaces: the runner refuses it when the file on the machine is no longer that one.
+type ConfigApplyParams struct {
+	OldSHA256 string `json:"old_sha256"`
+	Config    string `json:"config"`
+}
+
+// ConfigApplyMax is the largest configuration file a proposal may carry.
+const ConfigApplyMax = 32 << 10
+
+func (p ConfigApplyParams) validate() error {
+	if !release.ValidHash(p.OldSHA256) {
+		return errors.New("old_sha256 must be the SHA-256 (hex) of the current configuration file")
+	}
+	// Printable text, tabs and line feeds only: the page and the broker then encode it alike,
+	// and nothing in it can hide from the owner's eyes (no carriage returns, no controls).
+	if len(p.Config) == 0 || len(p.Config) > ConfigApplyMax || !utf8.ValidString(p.Config) || strings.IndexFunc(p.Config, func(r rune) bool {
+		return r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029')
+	}) >= 0 {
+		return fmt.Errorf("config must be the whole configuration file: UTF-8 text with tabs and line feeds only, at most %d bytes", ConfigApplyMax)
+	}
+	if _, err := config.Parse([]byte(p.Config)); err != nil {
+		return err
 	}
 	return nil
 }
@@ -446,6 +488,8 @@ func blank(task string) (any, error) {
 		return DiskUsageParams{}, nil
 	case TaskJournalVacuum:
 		return JournalVacuumParams{}, nil
+	case TaskConfigApply:
+		return ConfigApplyParams{}, nil
 	case TaskVetting:
 		return VettingParams{}, nil
 	case TaskVettingRemove:
@@ -498,6 +542,9 @@ func Decode(task string, raw []byte) (any, error) {
 		err, v = strict(&p), p
 	case TaskJournalVacuum:
 		var p JournalVacuumParams
+		err, v = strict(&p), p
+	case TaskConfigApply:
+		var p ConfigApplyParams
 		err, v = strict(&p), p
 	case TaskVetting:
 		var p VettingParams

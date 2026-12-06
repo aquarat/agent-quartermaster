@@ -3831,3 +3831,47 @@ dialog.search-dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* A configuration proposal's line difference (configProposal.ts): every changed character is
+   shown, wrapped; + and - are written out, never colour alone. */
+.config-diff-file .diff-body {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.25rem 0;
+  font-size: 0.85rem;
+  max-width: 100%;
+}
+.config-diff-file .diff-line {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0 0.5rem;
+  min-width: 0;
+}
+.config-diff-file .diff-op {
+  flex: none;
+  width: 1ch;
+  font-weight: 700;
+}
+.config-diff-file .diff-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.config-diff-file .diff-add {
+  background: var(--ev-approve-bg);
+  color: var(--ev-approve);
+}
+.config-diff-file .diff-del {
+  background: var(--ev-deny-bg);
+  color: var(--ev-deny);
+}
+.config-diff-file .diff-skip {
+  padding: 0 0.5rem 0 calc(1ch + 1rem);
+  font-style: italic;
+}
+.config-proposal pre.cmd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}

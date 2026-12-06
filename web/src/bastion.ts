@@ -11,6 +11,7 @@ import { h, replace, type Child } from "./dom";
 import { explainError, nothingChanged, targetForGrant, type ActionTarget } from "./flows";
 import { absoluteTime, ago, countdown, duration, isPlainName, ttlChoices, visibleText as vt } from "./format";
 import { warningIcon } from "./icons";
+import { configProposalPanel } from "./configProposal";
 import { completeSetupTask, paramLines, prepareSetupTask, queuedParams, type PreparedSetup, type SetupTask, type SetupView } from "./setup";
 import { Invalid, SetupPage, type Collected } from "./setupPage";
 import type { BastionDecision, BastionHost, BastionSession, BastionView, PendingItem } from "./types";
@@ -310,7 +311,9 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
     replace(
       box,
       h("h4", null, "Check, then confirm"),
-      h("p", { class: "headline pos" }, "Run “", h("bdi", { class: "val" }, vt(s!.title)), "” on the bastion."),
+      s!.task === "config-apply"
+        ? h("p", { class: "headline pos" }, "Replace aqmas's configuration file with the version shown, and restart aqmas.")
+        : h("p", { class: "headline pos" }, "Run “", h("bdi", { class: "val" }, vt(s!.title)), "” on the bastion."),
       read!.lines.map((l) => h("p", null, vt(l))),
       s!.warning ? h("p", { class: "warn setup-warning" }, vt(s!.warning)) : null,
       h("p", { class: "muted" }, "This needs a passkey that is pinned for maintenance. The root runner checks the signature itself."),
@@ -321,8 +324,10 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
   };
   idle();
   // The task's own two-step confirmation lives in `box`, where the button row goes.
+  const config = s?.task === "config-apply";
   return approvalCard({
-    kind: "Maintenance",
+    kind: config ? "aqmas configuration" : "Maintenance",
+    high: config ? "Changes aqmas itself" : undefined,
     host: p.requesting_host,
     address: p.requesting_address,
     ref: k.ref(p.id),
@@ -333,6 +338,7 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
     warnings: [h("p", null, vt(s?.summary ?? "")), s?.warning ? h("p", { class: "warn setup-warning" }, vt(s.warning)) : null],
     more: [
       read?.lines.length ? h("ul", { class: "queued-params" }, read.lines.map((l) => h("li", null, vt(l)))) : null,
+      config && read ? configProposalPanel(api, read.params) : null,
       h(
         "details",
         { class: "setup-more" },

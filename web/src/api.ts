@@ -107,6 +107,7 @@ export interface Api {
   configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
   targets?(): Promise<import('./targetProposals').OwnerTargets>;
+  configFile?(): Promise<import('./configProposal').ConfigFile>;
   targetPost?<T>(path: 'preview' | 'challenge' | 'finish', body: unknown): Promise<T>;
   /** Every organisation's command templates (docs/EXEC.md §7). */
   execTemplates?(): Promise<import('./types').ExecTemplates[]>;
@@ -216,6 +217,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     configReview: () => call('GET','/api/ui/config/review'),
     configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
     targets: () => call('GET','/api/ui/targets'),
+    configFile: () => call('GET','/api/ui/config/file'),
     targetPost: (path, body) => call('POST', `/api/ui/targets/${path}`, body),
     execTemplates: () => call('GET','/api/ui/exec-templates'),
     help: () => call('GET','/api/ui/help'),

@@ -29,12 +29,19 @@ const (
 func (s *Server) handleSetupRequestCreate(w http.ResponseWriter, r *http.Request, h *store.Host) {
 	// Off until the owner has installed access to the bastion: before that no host can put
 	// a maintenance card in front of the owner.
-	if _, err := s.bastionCfg(); err != nil {
+	var in api.SetupRequest
+	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	var in api.SetupRequest
-	if err := decode(r, &in); err != nil {
+	// A configuration proposal changes aqmas itself, not the bastion's sshd: it needs the
+	// maintenance runner, not bastion access (decision 261206-150000-01).
+	if in.Task == maint.TaskConfigApply {
+		if _, ok := s.runnerStatus(); !ok {
+			s.writeErr(w, r, errConflict("the maintenance runner is not installed on this machine, so the owner cannot apply a configuration proposal"))
+			return
+		}
+	} else if _, err := s.bastionCfg(); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -55,6 +62,12 @@ func (s *Server) handleSetupRequestCreate(w http.ResponseWriter, r *http.Request
 	if err := maint.AgentAllowed(in.Task, typed); err != nil {
 		s.writeErr(w, r, errForbidden(err.Error()))
 		return
+	}
+	if p, ok := typed.(maint.ConfigApplyParams); ok {
+		if err := s.checkConfigProposal(p); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
 	}
 	params, err := maint.Canonical(in.Task, typed)
 	if err != nil {

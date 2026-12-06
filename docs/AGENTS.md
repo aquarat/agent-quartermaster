@@ -227,6 +227,29 @@ for access to it as for any other (`aqmas exec`, `aqmas ssh`). `--exec-helper
 propose. The answer is the same whether or not a target of that name exists: the owner's
 card says so. Changing or removing a target stays the owner's.
 
+### Propose a change to aqmas's own configuration
+
+aqmas's configuration file (on the bastion, `/etc/aqmas/config.toml`) is the owner's, but you
+may propose a new version of it from a host admitted to the personal organisation:
+
+```sh
+aqmas config show --out aqmas.toml        # also writes aqmas.toml.base (the version you edit)
+# edit aqmas.toml: change only what the task needs, keep everything else byte for byte
+aqmas config propose --from aqmas.toml --why "add the second photo frame as an SSH target"
+```
+
+The owner sees every changed line on a red card and approves it with a passkey; the bastion's
+root runner then checks the file again, writes it and restarts aqmas (open buckets close).
+Changes to SSH targets, `[ttl]` or Cloudflare are then held until the owner approves them once
+more in Settings → Configuration. Only `[[targets]]`, `[ttl]`, the Cloudflare zones, tunnels,
+guard rails and scopes, `owner_name`, `client_cert_days`, `tls_sans` and `agent_api_url` may
+change: the seal, update sources, bastion, Access, notifications, addresses, data directory
+and token files are refused (they are trust anchors; the owner changes them on the machine).
+A proposal against an older version than the file on the machine is refused: show it again
+and redo the edit. For a single new SSH target, `aqmas target propose` is simpler.
+Keep proposals small and plain: one purpose per proposal, no reformatting, comments that say
+why. The owner reads every line.
+
 ### Run a command with a secret or an env set
 
 ```sh
@@ -645,7 +668,7 @@ or, for any client that reads an `mcpServers` map:
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
 `aqmas_list_targets`, `aqmas_list_orgs` (`aqmas org ls`), `aqmas_request_org` and
 `aqmas_create_org` (`aqmas org request` and `aqmas org create`), `aqmas_propose_target`
-(`aqmas target propose`), `aqmas_run`, `aqmas_sign`,
+(`aqmas target propose`), `aqmas_propose_config` (`aqmas config propose`), `aqmas_run`, `aqmas_sign`,
 `aqmas_with_ssh_key`, `aqmas_describe` (`aqmas describe PATH --why ...` above), `aqmas_exec` (one
 command on an SSH target, as `aqmas exec` above), `aqmas_store_env` (an `aqmas set import`
 of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; refusals and
@@ -656,7 +679,7 @@ the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAN
 will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
 `aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_describe`, `aqmas_with_github`,
-`aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`) **block until the owner decides** or
+`aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`, `aqmas_propose_config`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

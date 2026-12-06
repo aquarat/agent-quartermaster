@@ -302,7 +302,7 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	if a.Object == "update" && (!release.Newer(a.ToVersion, a.FromVersion) || !release.ValidCommit(a.FromCommit) || !release.ValidCommit(a.ToCommit) || a.ID != a.ToCommit || a.ToCommit == a.FromCommit || !a.Sums().Valid()) {
 		return "", errors.New("invalid update fields")
 	}
-	if a.Object == ObjectSetup && (len(a.Params) > 16<<10 || !json.Valid([]byte(a.Params)) || a.SecretsHash != "" && !release.ValidHash(a.SecretsHash)) {
+	if a.Object == ObjectSetup && (len(a.Params) > setupParamsMax(a.ID) || !json.Valid([]byte(a.Params)) || a.SecretsHash != "" && !release.ValidHash(a.SecretsHash)) {
 		return "", errors.New("invalid setup fields")
 	}
 	if a.Object == ObjectVetting && (len(a.Params) > 4<<10 || !json.Valid([]byte(a.Params)) || a.Params == "" || a.Params[0] != '{') {
@@ -483,4 +483,13 @@ func validateBastion(a Action) error {
 		return errors.New("canon: invalid bastion duration")
 	}
 	return nil
+}
+
+// setupParamsMax bounds a setup task's parameters: 16 KiB, and 48 KiB for config-apply, whose
+// parameters carry a whole configuration file (at most 32 KiB, JSON-escaped).
+func setupParamsMax(task string) int {
+	if task == "config-apply" {
+		return 48 << 10
+	}
+	return 16 << 10
 }

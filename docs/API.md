@@ -2524,6 +2524,50 @@ NAME ...] [--host-key LINE | --host-key-file FILE] [--exec-helper PATH] [--high-
 0 approved, 3 denied, 4 expired or superseded, 130 withdrawn. Push and ntfy kind
 `target-proposal`.
 
+
+## Configuration proposals (0.19.0)
+
+A host admitted to the personal organisation may propose a whole new version of aqmas's own
+configuration file (decision `261206-150000-01`). It is an agent-queued maintenance task,
+`config-apply`, on the existing `POST /v1/setup-requests` path; the owner approves it on its
+card with a pinned passkey (setup/run, as every queued task), and the root runner writes it.
+
+* `GET /v2/config` → `{text, sha256, path, max_bytes}`: the file on the machine and the
+  SHA-256 (hex) of `text`. 409 when the broker was not started from a file, the file does not
+  parse, or it holds `[ntfy] topic_url` (a credential: such a file is never handed out or
+  proposed against; a sealed broker keeps the topic in its store).
+* `POST /v1/setup-requests` `{task: "config-apply", params: {old_sha256, config}, reason,
+  requester}`: `config` is the whole new file, UTF-8 text with tabs and line feeds only (no
+  carriage returns, controls or format characters), at most 32 KiB; `old_sha256` the digest of
+  the version it was edited from. Refused before the owner is asked: no maintenance runner
+  (409); `old_sha256` not the file on the machine now (409); the file unchanged (400); a file
+  that does not parse (400); a change to a locked part (403, naming it). Locked:
+  `[seal]`, `[updates]`, `[bastion]`, `[vetting]`, `[access]`, `[ntfy]`, `public_base_url`,
+  `data_dir`, `listen_agent`, `listen_web`, `cli_download_base_url`, and in `[cloudflare]`
+  `api_base`, `allow_insecure_api_base`, the token credentials and files and `snapshot_dir`;
+  any key not named as allowed is locked too. Allowed: `[[targets]]`, `[ttl]`, the rest of
+  `[cloudflare]`, `owner_name`, `client_cert_days`, `tls_sans`, `agent_api_url`. Not counted
+  against `aqmas bastion task`'s list: `GET /v1/bastion` `tasks` lists the bastion tasks only.
+* The pending item is an ordinary queued maintenance request (`setup.task` `config-apply`,
+  `setup.params` the canonical `{"old_sha256":…,"config":…}`). The page shows the line
+  difference against `GET /api/ui/config/file` (`{text, sha256, path, max_bytes}`, the owner's
+  session), but only after checking that file's SHA-256 is the signed `old_sha256`; otherwise
+  it says the proposal would be refused. The card is marked "Changes aqmas itself".
+* The signed setup canonical's `params` may be up to 48 KiB for `config-apply` (16 KiB for
+  every other task).
+* The runner checks again, itself: the file on the machine has `old_sha256`, the new one
+  parses and changes nothing locked; it keeps a root-only copy of the old file, writes the new
+  one, restarts aqmasd and checks its health, and restores the old file (and restarts again)
+  when the broker is not healthy. Result: `old_sha256`, `new_sha256`.
+* After the restart, a change to SSH targets, `[ttl]` or Cloudflare is held as any edit of the
+  file is, until the owner approves it in Settings → Configuration (a second tap: the runner
+  only trusts setup signatures, and a re-pin needs the SSH CA opened by its own tap).
+
+CLI: `aqmas config show [--out FILE]` (also writes `FILE.base`, the SHA-256 the edit is based
+on), `aqmas config propose --from FILE [--base SHA256] --why TEXT` (waits like `aqmas bastion
+task`: exit 0 applied, 1 failed or refused, 3 denied, 4 expired). MCP `aqmas_propose_config`
+`{file, base?, why, approval_timeout_seconds?}`.
+
 ## Transport encryption
 
 Values and private keys cross the edge as one RFC 9180 HPKE base-mode message

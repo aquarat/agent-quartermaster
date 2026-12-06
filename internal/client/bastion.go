@@ -540,7 +540,14 @@ func (e *Env) BastionTask(ctx context.Context, o TaskOptions) error {
 	if err != nil {
 		return err
 	}
-	why, err := checkWhy(o.Why)
+	return e.queueTask(ctx, o.Task, params, string(params), o.Why)
+}
+
+// queueTask sends one agent-queued maintenance request (shown in the log as shown), waits for
+// the owner's decision and follows the runner.
+func (e *Env) queueTask(ctx context.Context, task string, params json.RawMessage, shown, why string) error {
+	o := TaskOptions{Task: task}
+	why, err := checkWhy(why)
 	if err != nil {
 		return err
 	}
@@ -557,7 +564,7 @@ func (e *Env) BastionTask(ctx context.Context, o TaskOptions) error {
 		return fmt.Errorf("server returned an invalid request id %q", sanitize(created.ID))
 	}
 	what := "task request " + created.ID
-	e.logf("request %s (Ref %s): bastion task %s %s by %s on %s: %s", created.ID, RefCode(created.ID), o.Task, params, req.Requester.Tool, cfg.HostName, why)
+	e.logf("request %s (Ref %s): bastion task %s %s by %s on %s: %s", created.ID, RefCode(created.ID), o.Task, shown, req.Requester.Tool, cfg.HostName, why)
 	e.logf("approve at: %s  (waiting; Ctrl-C cancels; nothing runs before the owner's tap)", sanitize(created.ApproveURL))
 
 	var deadline time.Time

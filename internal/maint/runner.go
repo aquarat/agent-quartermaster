@@ -311,6 +311,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		done, err = r.diskUsage(ctx)
 	case JournalVacuumParams:
 		done, err = r.journalVacuum(ctx, p)
+	case ConfigApplyParams:
+		done, err = r.configApply(ctx, p)
 	case VettingParams:
 		done, err = r.vettingSetup(ctx, p, secrets)
 	case VettingRemoveParams:

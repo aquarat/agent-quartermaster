@@ -109,6 +109,7 @@ func (s *Server) bastionAgentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/bastion/requests", s.requirePersonal(s.handleBastionCreate))
 	mux.Handle("GET /v1/bastion/requests/{id}", s.requirePersonal(s.handleBastionStatus))
 	mux.Handle("POST /v1/bastion/requests/{id}/cancel", s.requirePersonal(s.handleBastionCancel))
+	mux.Handle("GET /v2/config", s.requirePersonal(s.handleConfigShow))
 	mux.Handle("POST /v1/setup-requests", s.requirePersonal(s.handleSetupRequestCreate))
 	mux.Handle("GET /v1/setup-requests/{id}", s.requirePersonal(s.handleSetupRequestStatus))
 	mux.Handle("POST /v1/setup-requests/{id}/cancel", s.requirePersonal(s.handleSetupRequestCancel))
@@ -123,7 +124,7 @@ func (s *Server) handleBastionInfo(w http.ResponseWriter, r *http.Request, h *st
 	allowed := s.bastionAllowed(h.EnrollmentID, peerIP(r))
 	writeJSON(w, http.StatusOK, api.BastionInfo{Name: b.Name, Address: b.Address, Port: b.Port, InspectUser: config.InspectUser, AdminUser: b.AdminUser,
 		RootAllowed: allowed, InspectMaxSeconds: s.bastionMax(api.LevelInspect, h.Class), InspectDefault: min(bastionInspectDefault, s.bastionMax(api.LevelInspect, h.Class)),
-		RootMaxSeconds: canon.BastionRootMaxSeconds, Tasks: maint.AgentTasks})
+		RootMaxSeconds: canon.BastionRootMaxSeconds, Tasks: maint.BastionTasks})
 }
 
 // validReason: a bastion request always says why.
@@ -738,6 +739,7 @@ func (s *Server) bastionItem(ctx context.Context, rq *store.Request) (*api.Pendi
 func (s *Server) bastionWebRoutes(m *http.ServeMux) {
 	m.Handle("GET /api/ui/bastion", s.requireSession(s.handleBastionView))
 	m.Handle("POST /api/ui/setup-requests/{id}/dismiss", s.requireSession(s.handleSetupRequestDismiss))
+	m.Handle("GET /api/ui/config/file", s.requireSession(s.ownerConfigFile))
 }
 
 func (s *Server) handleBastionView(w http.ResponseWriter, r *http.Request, _ string) {

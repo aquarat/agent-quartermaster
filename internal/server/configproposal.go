@@ -1,0 +1,101 @@
+package server
+
+// Configuration proposals (decision 261206-150000-01, docs/API.md "Configuration
+// proposals"). An agent reads the configuration file (GET /v2/config), edits it and proposes
+// the whole new file as the agent-queued maintenance task config-apply. The owner sees the
+// exact difference on a red card and approves it with a pinned passkey; the root runner
+// checks the file again and writes it, and the broker restarts. What changed in the pinned
+// configuration (SSH targets, [ttl], Cloudflare) is then approved in Settings →
+// Configuration, as for a hand edit.
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/maint"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
+)
+
+// configFile reads the configuration file as the broker sees it now. A file that holds a
+// notification topic URL (an unsealed broker keeps it there; it is a credential) is never
+// handed out or proposed against.
+func (s *Server) configFile() ([]byte, *config.Config, error) {
+	if s.configPath == "" {
+		return nil, nil, errConflict("this broker was not started from a configuration file")
+	}
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		return nil, nil, errConflict("the configuration file cannot be read")
+	}
+	cfg, err := config.Parse(raw)
+	if err != nil {
+		return nil, nil, errConflict("the configuration file on the machine does not parse: the owner has to fix it")
+	}
+	if cfg.Ntfy.TopicURL != "" {
+		return nil, nil, errConflict("the configuration file holds the notification topic URL (a credential), so it is not handed out or proposed against; the owner moves it to the sealed store first (Settings → Notifications)")
+	}
+	return raw, cfg, nil
+}
+
+// checkConfigProposal refuses what the runner would refuse, before the owner is asked: a
+// proposal against another file, one that changes nothing, or one that changes a locked part.
+// The runner checks all of it again itself.
+func (s *Server) checkConfigProposal(p maint.ConfigApplyParams) error {
+	raw, cur, err := s.configFile()
+	if err != nil {
+		return err
+	}
+	if sha256Hex(raw) != p.OldSHA256 {
+		return errConflict("the configuration file changed since it was read: read it again (aqmas config show) and propose against the current file")
+	}
+	if p.Config == string(raw) {
+		return errBad("the proposed file is the current file: nothing to propose")
+	}
+	next, err := config.Parse([]byte(p.Config))
+	if err != nil {
+		return errBad(err.Error())
+	}
+	if locked := config.ProposalLocked(cur, next); len(locked) > 0 {
+		return errForbidden("a proposal may not change " + strings.Join(locked, ", ") + ": only the owner changes those, on the machine")
+	}
+	return nil
+}
+
+// handleConfigShow is GET /v2/config: the configuration file for a host admitted to the
+// personal organisation, with its SHA-256 (what a proposal is made against).
+func (s *Server) handleConfigShow(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	raw, _, err := s.configFile()
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, 200, api.ConfigFile{Text: string(raw), SHA256: sha256Hex(raw), Path: config.DefaultPath, MaxBytes: maint.ConfigApplyMax})
+}
+
+// ownerConfigFile is GET /api/ui/config/file: the same for the owner's page, which shows a
+// proposal's difference against it and checks its digest against the signed old_sha256.
+func (s *Server) ownerConfigFile(w http.ResponseWriter, r *http.Request, sess string) {
+	// After the switch to organisations, the global owner; before it every session is the
+	// owner's (as for the Setup page).
+	if s.store.Q().Scoped() {
+		if err := s.configOwner(r.Context(), sess); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	}
+	if s.configPath == "" {
+		s.writeErr(w, r, errNotFound())
+		return
+	}
+	raw, err := os.ReadFile(s.configPath)
+	if err != nil {
+		s.writeErr(w, r, errors.New("the configuration file cannot be read"))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, api.ConfigFile{Text: string(raw), SHA256: sha256Hex(raw), Path: config.DefaultPath, MaxBytes: maint.ConfigApplyMax})
+}
