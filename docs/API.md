@@ -10,7 +10,9 @@ Errors: non-2xx with `api.Error` `{"error": "<code>", "message": "<human text>"}
 `expired` (410), `locked` (423: a sealed bucket is closed, [Buckets](#buckets)),
 `rate_limited` (429), `denied`, `internal` (500), `config_review` (409: what was asked for, an
 SSH target or Cloudflare, is held until the owner reviews a configuration change; see
-[Configuration change review](#configuration-change-review); the CLI exits 3).
+[Configuration change review](#configuration-change-review); the CLI exits 3),
+`command_unreadable` (400, 0.18.0: the static analysis refused an exec command before the
+owner was asked; see [Exec](#exec-command-bound-ssh); the CLI exits 2).
 
 `not_admitted` (404) replaces `not_found` on the agent API for one case only: the calling
 host is enrolled but has no active admission to any organisation (the owner admits it under
@@ -3186,7 +3188,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `kind` | `facts` | `action` (enforced exactly) | other `claims` |
 |---|---|---|---|
 | `ssh` | target {name, high_risk, max_ttl_seconds, `not_address_bound` (only when true: a target with `source_address = false`)}, login_user, login_is_root, ttl_seconds, cert_profile (`no-source-address;…` for such a target) | — | — |
-| `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision}; command and parsed both group `commands` | — |
+| `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision, analysis (the signed findings, 0.18.0)}; command and parsed both group `commands` | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
 | `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
@@ -3419,8 +3421,15 @@ and templates: `internal/execspec`. Exec exists only after the organisation cut-
   `*_OPTS`, `*RC`, `*_HOME`, ...); values as argv words. `stdin`: at most 65536 bytes. The
   worst-case encoded ticket (EXEC.md §2) must fit 24 KiB. A violation is 400 naming the item.
 * `reason` is required. `ttl_seconds`, `indefinite`, `ssh` and `cloudflare` must be absent.
+* **Static analysis** (0.18.0, EXEC.md §5.1, `internal/cmdcheck`): after the checks above, the
+  argv, the scripts embedded in it and a script on stdin are analysed. A command the analysis
+  refuses (too dynamic or obfuscated to read, over its limits) is **400 `command_unreadable`**,
+  never pending; the message is one line: `the command is too hard to read to put before the
+  owner: <where>: <what>; ... Write a plainer command: ...` (where: `word N "text"`, `word N at
+  "text"` or `stdin line N "text"`). Audited `exec_refused` (host, login user, target, argv,
+  stdin size, the findings). A high finding adds the flag `analysis`: high tier.
 * `201 RequestCreated`; `status` is already `approved` when a template, an exec "don't ask
-  again" rule or an SSH standing rule decided it.
+  again" rule or an SSH standing rule decided it (never for the high tier).
 
 **Status.** `GET /v1/requests/{id}?wait=` → `RequestStatus {id, kind:"exec", status,
 decided_at?, decision_note?, decided_by?, grant?}`, `decided_by` `owner`, `template:<name>` or
@@ -3487,7 +3496,8 @@ v2 SSH key set (v1 SSH keys, duration keys, SSH scope keys) plus:
 | `cwd` | all | the directory, `""` for none |
 | `env` | all | compact JSON array of `NAME=value`, sorted by `NAME`; `[]` for none |
 | `stdin_bytes`, `stdin_sha256` | all | size, and lowercase hex SHA-256 (`""` with size 0) |
-| `exec_flags` | request | sorted comma-joined subset of `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, the argv (program names in command positions only, EXEC.md §5), the env names and whether there is stdin) |
+| `exec_flags` | request | sorted comma-joined subset of `analysis`, `env`, `high-risk-target`, `indirect`, `interpreter`, `privilege`, `root`, `stdin-write`; `""` for none; must equal the derivation (`execspec.Flags` over the login user, the target's `high_risk`, the argv (program names in command positions only, EXEC.md §5), the env names and whether there is stdin) plus `analysis` exactly when `exec_analysis` holds a `high` finding (`execspec.WithAnalysis`) |
+| `exec_analysis` | request | (0.18.0) the static analysis findings the card showed: `cmdcheck.Encode`, a compact JSON array of `{"code","severity","word","start","end"}` in this key order, sorted by word (stdin, `-1`, first), start, end, code, distinct, at most 32; `"[]"` for none. `code` is a key of `internal/cmdcheck/codes.json` and `severity` its own (`info`, `warn` or `high`; `refuse` is never signed); `word` an argv index or `-1` for stdin (only with stdin); `start`..`end` byte offsets inside that word (or stdin) |
 | `exec_helper` | request | the target's `exec_helper` |
 | `template`, `template_revision` | request | the template the card names, or `""` and 0 |
 
@@ -3495,6 +3505,18 @@ v2 SSH key set (v1 SSH keys, duration keys, SSH scope keys) plus:
 deny; `standing_hours` and the indefinite choices are zero; `standing_seconds` ("don't ask again
 for exactly this command") is zero whenever `exec_flags` is not empty. Exec never
 builds at v1.
+
+**Compatibility of `exec_analysis`.** It is a new key of the fixed key set, at canonical v2
+(no new version: the key set is chosen by object and kind, as for `exec` itself). The broker
+derives the findings again from the stored command when it builds a challenge and when it
+applies a decision, and refuses (409) text whose findings or flags differ. A page from before
+0.18.0 (a tab left open across the upgrade) refuses the text, "canonical action has fields this
+page can't show (exec_analysis)": reloading fixes it. A challenge issued before the upgrade and
+answered after it no longer parses ("wrong key set"): the owner taps again. A request stored by
+an older broker whose command this broker's analysis refuses can only be denied (409 on
+approve). Nothing fails open. The page accepts signed flags that hold every flag it derives
+itself plus `analysis` exactly when a signed finding is high; fewer flags, another extra flag,
+or `analysis` without a high finding (or the reverse) is refused.
 
 ## Command templates
 
@@ -3522,7 +3544,10 @@ every listed target, `auto` on a high-risk target.
 Pending items of kind `exec`: `exec{target_host, target_address, target_port, login_user,
 principal, key_fingerprint, argv[], cwd, env[], stdin (base64), stdin_sha256, exec_flags[],
 exec_helper, tier: "ordinary"|"high", template?, template_name?, template_revision?,
-template_note?}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max` = 60.
+template_note?, analysis[]}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max` = 60.
+`analysis` (0.18.0) is `api.ExecFinding {code, severity, word, start, end, message}`: the
+findings the canonical's `exec_analysis` carries, with the broker's words for each code (the
+page shows its own copy of the same table, `web/src/cmdcheckcodes.json`).
 `POST /api/ui/requests/{id}/challenge {action, ttl_seconds?: 0|60, standing_seconds?}`.
 
 ## CLI and MCP
@@ -3544,6 +3569,12 @@ refuses targets that offer exec): `target, why, command[]`, optional `cwd,
 env[], stdin` (text), `timeout_seconds, approval_timeout_seconds` → `{exit_code, stdout, stderr,
 truncated?, timed_out?, note?, ref, decided_by?, phase: "command"}`; a failure before the
 command runs is a tool error with the CLI's message and exit code.
+
+`aqmas exec --check` (0.18.0) also prints the static analysis: `analysis  VERDICT, N findings`
+(`plain`, `script` or `unreadable`), one line per finding (severity, where, words, code), and
+for a refused command `refused   ...` and exit 2. `aqmas exec` (and `aqmas_exec`) runs the same
+analysis before it asks and refuses such a command itself, exit 2; a broker's
+`command_unreadable` is reported the same way.
 
 # GitHub proxy
 
