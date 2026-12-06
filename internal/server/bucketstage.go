@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -905,7 +904,7 @@ func (s *Server) sealDrill(w http.ResponseWriter, r *http.Request, sess string) 
 func (s *Server) activateStage(ctx context.Context, sess string, row int64, canonical string, assertion []byte) error {
 	if s.configPath != "" {
 		current, err := config.Load(s.configPath)
-		if err != nil || !reflect.DeepEqual(s.cfg, current) {
+		if err != nil || !s.cfg.SameFile(current) {
 			return errConflict("configuration changed during staging")
 		}
 	}

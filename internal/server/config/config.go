@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -240,6 +241,14 @@ type LiveTargets struct {
 // list a previous server made with the same Config is dropped.
 func (c *Config) Live() {
 	c.live = &LiveTargets{}
+}
+
+// SameFile reports whether c and o hold the same configuration as read from a file: the live
+// target list a serving broker keeps (Live) is not part of it.
+func (c *Config) SameFile(o *Config) bool {
+	a, b := *c, *o
+	a.live, b.live = nil, nil
+	return reflect.DeepEqual(a, b)
 }
 
 // TargetList is a copy of the targets served now.
