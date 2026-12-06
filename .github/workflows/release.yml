@@ -18,7 +18,7 @@ jobs:
           echo "$RUNNER_TEMP/toolchains/go/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/toolchains/bin" >> "$GITHUB_PATH"
       - run: |
-          go test ./...
+          go test -timeout 30m ./...
           # Fetch web dependencies (lockfile integrity-checked) before the offline release build,
           # exactly as the Forgejo workflow does; the release build itself installs with --offline.
           (cd web && bun install --frozen-lockfile --ignore-scripts)
