@@ -3,6 +3,7 @@
 //   bun run mock            build web/dist, serve it plus fake data on http://localhost:8787
 //   bun run mock:fresh      same, with no passkey registered (first-run flow; code printed)
 //   bun mock/server.ts --port 9000 --fresh
+//   bun mock/server.ts --overflow   include long, unbroken approval and review fixtures
 //   GET /mock/spawn         adds a new pending SSH request (dev convenience)
 //   GET /mock/propose       adds an env proposal: a host asks to store values (sealed view)
 //   GET /mock/describe?path=&host=   a host proposes a description for an item (sealed view)
@@ -205,6 +206,7 @@ interface ChallengeRec {
 }
 
 export interface MockOptions {
+  overflow?: boolean;
   port?: number;
   hostname?: string;
   /** Start with no passkey registered (first-run flow). */
@@ -766,7 +768,7 @@ export function startMock(opts: MockOptions = {}) {
   store.configReview = new MockConfigReview(reviewDeps);
   if (opts.configChange) store.configReview.change();
   // SSH target proposals share the configuration review's ceremony (mock/targets.ts).
-  store.targets = new MockTargets(reviewDeps);
+  store.targets = new MockTargets(reviewDeps, opts.overflow ? "ssh-rsa " + "A".repeat(720) : undefined);
   store.targets.propose();
   store.notifications.revealDeps = {
     issue: (text, canonical, session) => {
@@ -832,6 +834,27 @@ export function startMock(opts: MockOptions = {}) {
   );
   store.vault.buckets = store.buckets;
   store.buckets.seed(store.vault.orgs, store.vault.sets);
+  if (opts.overflow) {
+    const host = "h".repeat(300);
+    const path = "/" + "p".repeat(300);
+    const reason = "Approval context:\n" + "context".repeat(200);
+    const key = "ENV_" + "K".repeat(240);
+    const argv = ["x".repeat(2000), ...Array.from({ length: 80 }, (_, i) => `argument-${i}`)];
+    const name = "template-" + "t".repeat(240);
+    const templateArgv = ["mock", "  two  spaces  ", "y".repeat(1000), ...argv.slice(1, 60)];
+    store.spawnRequest({ requesting_host: host, requester: { tool: "mock", user: "alice", cwd: path }, reason });
+    store.spawnCloudflare(mockPendingCloudflare("cf.dns.edit", { zone: "z".repeat(240) + ".example" }), { reason });
+    store.exec.spawn({ argv, cwd: path, env: [key + "=mock"], reason, template: { id: "long-command", name, revision: 1, note: reason } });
+    // Also exercise a successful confirmation: the deliberately oversized word above exceeds execspec's limit.
+    store.exec.spawn({ argv: templateArgv, cwd: path, reason });
+    store.exec.templates.set(FLEET.org.id, { revision: 1, templates: [{
+      id: "a".repeat(32), name: name.slice(0, 64), targets: [FLEET.sets[0]!.id], users: ["alice"],
+      argv: templateArgv, params: [], cwd: path, approval: "tap", max_per_hour: 1, note: "",
+    }] });
+    const context = store.vault.describes.get(FLEET.sets[0]!.id);
+    if (context) Object.assign(context, { text: reason, facts: [{ label: key, value: path }] });
+    store.vault.addProposal("client-a/paas/staging", "put", { [key]: "mock" }, { reason });
+  }
   store.buckets.enabled = store.vault.enabled;
   store.passkeyFlows = new MockPasskeyFlows({ buckets: store.buckets, store, fail: (status, code, message) => { throw new HttpError(status, code, message); } });
 
@@ -1502,6 +1525,7 @@ if (import.meta.main) {
     log: !args.includes("--quiet"),
     bastion: !args.includes("--no-bastion"),
     exec: !args.includes("--no-exec"),
+    overflow: args.includes("--overflow"),
   });
   const url = m.url.replace("127.0.0.1", "localhost");
   console.log(`aqmas mock on ${url}  (open http://localhost:${m.server.port}: WebAuthn needs "localhost", not an IP)`);

@@ -16,13 +16,13 @@ export class MockTargets {
   proposals: TargetProposal[] = [];
   web: WebTarget[] = [];
 
-  constructor(private deps: ConfigReviewDeps) {}
+  constructor(private deps: ConfigReviewDeps, private key = KEY) {}
 
   /** One proposal from a build host (the mock's example). */
   propose(): void {
     const now = Date.now();
     const id = "01KBTARGET" + randomBytes(8).toString("hex").toUpperCase();
-    this.proposals.push({ id, ref: id.slice(-6), host: "build-1", address: "192.0.2.21", target: { name: "frame-2", address: "192.0.2.98", port: 22, users: ["root"], host_key: KEY }, reason: "the second photo frame: agents deploy the slideshow to it", status: "pending", created: now, expires: now + 600_000 });
+    this.proposals.push({ id, ref: id.slice(-6), host: "build-1", address: "192.0.2.21", target: { name: "frame-2", address: "192.0.2.98", port: 22, users: ["root"], host_key: this.key }, reason: "the second photo frame: agents deploy the slideshow to it", status: "pending", created: now, expires: now + 600_000 });
   }
 
   view(): OwnerTargets {
@@ -56,8 +56,8 @@ export class MockTargets {
     const p = this.proposals.find((x) => x.id === body.id) ?? d.fail(404, "not_found", "not found");
     const proposal_text = json({ id: p.id, ref: p.ref, host: p.host, address: p.address, target: p.target });
     if (action === "deny") return { action, pinned_sha256: this.pin, proposal_text, problems: [], warnings: [] };
-    const r = this.review(p.target.name, "added", { ...p.target, host_key: KEY });
-    return { action, pinned_sha256: this.pin, config_sha256: r.config_sha256, review: JSON.stringify(r), proposal_text, key: { match: "match", scanned: KEY, scanned_fingerprint: FP, supplied: KEY, supplied_fingerprint: FP, pinned: KEY, pinned_fingerprint: FP }, problems: [], warnings: ["A login user is root: certificates for it give full control of the machine."] };
+    const r = this.review(p.target.name, "added", { ...p.target, host_key: this.key });
+    return { action, pinned_sha256: this.pin, config_sha256: r.config_sha256, review: JSON.stringify(r), proposal_text, key: { match: "match", scanned: this.key, scanned_fingerprint: FP, supplied: this.key, supplied_fingerprint: FP, pinned: this.key, pinned_fingerprint: FP }, problems: [], warnings: ["A login user is root: certificates for it give full control of the machine."] };
   }
 
   private last = new Map<string, TargetPreview>();
@@ -93,7 +93,7 @@ export class MockTargets {
       else {
         const p = this.proposals.find((x) => x.id === id);
         this.proposals = this.proposals.filter((x) => x.id !== id);
-        if (p && c.action === "add") this.web.push({ ...p.target, host_key: KEY, host_key_fingerprint: FP });
+        if (p && c.action === "add") this.web.push({ ...p.target, host_key: this.key, host_key_fingerprint: FP });
       }
       if (c.action !== "deny") this.pin = String(c.config_sha256);
       d.audit("target_" + String(c.action), "target:" + id, "");

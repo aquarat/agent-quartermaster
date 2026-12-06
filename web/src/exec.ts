@@ -15,15 +15,16 @@ import type { PendingItem } from "./types";
  * finding of the command analysis points into are marked (and say so to a screen reader). */
 export function commandWords(argv: readonly string[], small = false, flagged: ReadonlySet<number> = new Set()): HTMLElement {
   return h(
-    "p",
+    "span",
     { class: `exec-cmd${small ? " small" : ""}`, "aria-label": "Command, word by word" },
-    argv.map((w, i) =>
+    argv.map((w, i) => [
+      i ? " " : "",
       h(
         "bdi",
         { class: `exec-word${w === "" ? " empty" : ""}${flagged.has(i) ? " flagged" : ""}`, ...(flagged.has(i) ? { title: `word ${i + 1}: see what the command analysis found` } : {}) },
         w === "" ? "''" : vt(w),
       ),
-    ),
+    ]),
   );
 }
 
