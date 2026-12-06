@@ -4,19 +4,42 @@
 
 import { approvalCard, fact } from "./card";
 import { EXEC_ONCE, type ExecFacts } from "./canonical";
+import { cardFindings, findingsBlock, flaggedWords, type Finding } from "./cmdcheck";
 import { h, type Child } from "./dom";
 import { MAX_STDIN, flagSentence, isHigh } from "./execspec";
 import { stdinBytes } from "./flows";
 import { duration, isPlainName, visibleText as vt } from "./format";
 import type { PendingItem } from "./types";
 
-/** One box per word, each value isolated; an empty word shows as ''. */
-export function commandWords(argv: readonly string[], small = false): HTMLElement {
+/** One box per word, each value isolated; an empty word shows as ''. Words a high or warn
+ * finding of the command analysis points into are marked (and say so to a screen reader). */
+export function commandWords(argv: readonly string[], small = false, flagged: ReadonlySet<number> = new Set()): HTMLElement {
   return h(
     "p",
     { class: `exec-cmd${small ? " small" : ""}`, "aria-label": "Command, word by word" },
-    argv.map((w) => h("bdi", { class: `exec-word${w === "" ? " empty" : ""}` }, w === "" ? "''" : vt(w))),
+    argv.map((w, i) =>
+      h(
+        "bdi",
+        { class: `exec-word${w === "" ? " empty" : ""}${flagged.has(i) ? " flagged" : ""}`, ...(flagged.has(i) ? { title: `word ${i + 1}: see what the command analysis found` } : {}) },
+        w === "" ? "''" : vt(w),
+      ),
+    ),
   );
+}
+
+/** The stdin bytes of a card, or null when there are none or they cannot be read. */
+function cardStdin(b64: string | null | undefined): Uint8Array | null {
+  try {
+    const b = stdinBytes(b64 ?? "");
+    return b.length ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The analysis block of a card or a confirmation. */
+export function analysisView(fs: readonly Finding[], argv: readonly string[], stdin: Uint8Array | null): HTMLElement | null {
+  return findingsBlock(fs, argv, stdin);
 }
 
 /** What stdin shows: text when it is printable UTF-8 (newlines and tabs allowed), otherwise
@@ -71,6 +94,7 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
   const flags = x?.exec_flags ?? [];
   const high = p.risk === "high" || x?.tier === "high" || isHigh(flags);
   const odd = !isPlainName(p.requesting_host) || (x && (!isPlainName(x.login_user) || !isPlainName(x.target_host)));
+  const findings = cardFindings(x?.analysis);
   return approvalCard({
     kind: "Command",
     high: high ? "High risk" : undefined,
@@ -84,10 +108,11 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     above: [k.heading(p)],
     what: ["On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))],
     warnings: [
-    commandWords(x?.argv ?? []),
+    commandWords(x?.argv ?? [], false, flaggedWords(findings)),
     x?.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(x.cwd))) : null,
     (x?.env ?? []).length ? h("ul", { class: "exec-env" }, (x?.env ?? []).map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
     x ? stdinView(x.stdin, x.stdin_sha256) : null,
+    x ? analysisView(findings, x.argv, cardStdin(x.stdin)) : null,
     flagLines(flags),
     high ? h("p", { class: "warn" }, "High risk: needs this tap every time. No template, window, batch or standing rule can approve it.") : null,
     templateLine(p),
@@ -116,7 +141,8 @@ export function execSummary(p: PendingItem): HTMLElement {
     "div",
     { class: "summary" },
     h("p", { class: "target" }, "On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))),
-    commandWords(x?.argv ?? []),
+    commandWords(x?.argv ?? [], false, flaggedWords(cardFindings(x?.analysis))),
+    x ? analysisView(cardFindings(x.analysis), x.argv, cardStdin(x.stdin)) : null,
     flagLines(x?.exec_flags ?? []),
     h("p", null, "Command requested by ", h("bdi", { class: "host-name" }, vt(p.requesting_host)), " ", h("span", { class: "addr" }, vt(p.requesting_address))),
   );
@@ -169,9 +195,10 @@ export function execConfirmBlock(f: ExecFacts, stdinB64: string | undefined): HT
   return h(
     "div",
     { class: `exec-block${f.high ? " high" : ""}`, role: "group", "aria-label": "The command" },
-    commandWords(f.argv),
+    commandWords(f.argv, false, flaggedWords(f.analysis)),
     f.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(f.cwd))) : null,
     f.env.length ? h("ul", { class: "exec-env" }, f.env.map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
     f.object === "request" ? stdinView(stdinB64 ?? "", f.stdinSHA256) : null,
+    f.object === "request" ? analysisView(f.analysis, f.argv, cardStdin(stdinB64)) : null,
   );
 }

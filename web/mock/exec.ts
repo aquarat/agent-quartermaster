@@ -3,8 +3,9 @@
 // organisation's command templates (GET /api/ui/exec-templates, exec_templates:replace).
 
 import { createHash, randomBytes } from "node:crypto";
-import type { ExecTemplate, PendingItem } from "../src/types";
+import type { ExecFindingWire, ExecTemplate, PendingItem } from "../src/types";
 import { execFlags } from "../src/execspec";
+import { encodeFindings, findingWords } from "../src/cmdcheck";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const nowISO = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -71,11 +72,15 @@ export class MockExec {
   }
 
   /** A pending command. `stdin` is raw text (sent as base64, as Go's []byte). */
-  spawn(o: { id?: string; target?: "web-1" | "db-1"; user?: string; argv: string[]; cwd?: string; env?: string[]; stdin?: string; reason?: string; template?: { id: string; name: string; revision: number; note?: string } }): PendingItem {
+  spawn(o: { id?: string; target?: "web-1" | "db-1"; user?: string; argv: string[]; cwd?: string; env?: string[]; stdin?: string; reason?: string; template?: { id: string; name: string; revision: number; note?: string }; analysis?: ExecFindingWire[] }): PendingItem {
     const set = FLEET.sets.find((s) => s.slug === (o.target ?? "web-1"))!;
     const user = o.user ?? "alice";
     // The classification is the broker's (execspec.Flags); the page's mirror computes the same.
+    // The analysis findings are given (internal/cmdcheck's, for the seeded commands): a high
+    // one adds the flag "analysis".
+    const analysis = (o.analysis ?? []).map((f) => ({ ...f, message: findingWords(f.code) }));
     const flags = execFlags(user, set.high_risk, o.argv, o.env ?? [], (o.stdin ?? "") !== "");
+    if (analysis.some((f) => f.severity === "high")) flags.push("analysis"), flags.sort();
     const high = flags.length > 0;
     const key = "SHA256:" + randomBytes(32).toString("base64").replace(/=+$/, "");
     const stdin = Buffer.from(o.stdin ?? "", "utf8");
@@ -94,7 +99,7 @@ export class MockExec {
       exec: {
         target_host: set.slug, target_address: set.slug === "db-1" ? "192.0.2.61" : "192.0.2.10", target_port: 22, login_user: user, principal: `${user}@${set.slug}`,
         key_fingerprint: key, argv: o.argv, cwd: o.cwd ?? "", env: [...(o.env ?? [])].sort(), stdin: stdin.toString("base64"), stdin_sha256: stdin.length ? sha256hex(stdin) : "",
-        exec_flags: flags, exec_helper: ".local/bin/aqmas", tier: high ? "high" : "ordinary",
+        exec_flags: flags, exec_helper: ".local/bin/aqmas", tier: high ? "high" : "ordinary", analysis,
         ...(o.template ? { template: o.template.id, template_name: o.template.name, template_revision: o.template.revision, template_note: o.template.note ?? "" } : {}),
       },
       ttl_requested: 60,
@@ -112,6 +117,14 @@ export class MockExec {
     this.spawn({ id: "01MOCKEXEC0ORDINARY000001", argv: ["systemctl", "status", "--no-pager", "nginx.service"] });
     this.spawn({ id: "01MOCKEXEC0STDIN000000002", argv: ["crontab", "-"], stdin: "17 3 * * * /usr/local/bin/backup --quiet\n", reason: "install the nightly backup job" });
     this.spawn({ id: "01MOCKEXEC0HIGH000000003", target: "db-1", argv: ["sudo", "systemctl", "restart", "postgresql.service"], reason: "restart postgres after the config change" });
+    this.spawn({
+      id: "01MOCKEXEC0ANALYSIS000004", argv: ["sh", "-c", "systemctl stop sshd.service && rm -rf /srv/app/cache/* && curl -fsS https://example.com/health"], reason: "clear the cache and check the health endpoint",
+      analysis: [
+        { code: "service.stop-critical", severity: "high", word: 2, start: 15, end: 27 },
+        { code: "destructive.rm-broad", severity: "high", word: 2, start: 38, end: 54 },
+        { code: "network.external", severity: "warn", word: 2, start: 68, end: 94 },
+      ],
+    });
   }
 
   /** The canonical v2 object of a decision on a pending command (as aqmasd builds it). */
@@ -129,7 +142,7 @@ export class MockExec {
       requesting_host: p.requesting_host, kind: "exec", target: x.target_host, login_user: x.login_user, key_fingerprint: x.key_fingerprint,
       ttl_seconds: action === "approve" ? 60 : 0, standing_hours: 0,
       argv: list(x.argv), cwd: x.cwd, env: list(x.env ?? []), stdin_bytes: stdin.length, stdin_sha256: x.stdin_sha256,
-      exec_flags: (x.exec_flags ?? []).join(","), exec_helper: x.exec_helper, template: x.template ?? "", template_revision: x.template_revision ?? 0,
+      exec_flags: (x.exec_flags ?? []).join(","), exec_analysis: encodeFindings(x.analysis ?? []), exec_helper: x.exec_helper, template: x.template ?? "", template_revision: x.template_revision ?? 0,
       indefinite: false, standing_indefinite: false, beyond_soft_cap: false, standing_beyond_soft_cap: standing > Number(f.standing_soft_cap), standing_seconds: standing,
       ...f,
     };

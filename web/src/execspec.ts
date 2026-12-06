@@ -17,6 +17,8 @@ export const MAX_ENV = 16;
 export const MAX_CWD_BYTES = 1024;
 export const MAX_STDIN = 64 << 10;
 
+/** Added by the broker for a high finding of the static analysis (not derived here). */
+export const FLAG_ANALYSIS = "analysis";
 export const FLAG_ENV = "env";
 export const FLAG_HIGH_RISK = "high-risk-target";
 export const FLAG_INDIRECT = "indirect";
@@ -34,6 +36,7 @@ export const FLAG_WORDS: Record<string, string> = {
   [FLAG_INDIRECT]: "runs another program or code it is given",
   [FLAG_ENV]: "sets environment variables that can change how programs run",
   [FLAG_STDIN_WRITE]: "writes the stdin shown below somewhere",
+  [FLAG_ANALYSIS]: "the command analysis found something high-risk (listed with the command)",
 };
 
 /** A flag as a sentence of its own: "Runs a shell or interpreter: it can do anything." */

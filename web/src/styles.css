@@ -3447,6 +3447,52 @@ dialog.search-dialog::backdrop {
 .exec-word.empty {
   color: var(--muted);
 }
+/* A long word (a whole sh -c script) wraps inside the card, every character visible. */
+.exec-word {
+  max-width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.exec-word.flagged {
+  border: 2px solid var(--risk-high);
+}
+/* What the command analysis found (docs/EXEC.md §5.1), grouped by severity. */
+.exec-findings {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.exec-findings-head {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+.exec-finding-group h4 {
+  margin: 6px 0 2px;
+  font-size: 0.9em;
+}
+.exec-finding-group.high h4,
+.exec-finding.high .exec-finding-words {
+  color: var(--risk-high);
+  font-weight: 600;
+}
+.exec-finding-group.warn h4 {
+  color: var(--risk-medium);
+}
+.exec-finding-group ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.exec-finding-at {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--bg);
+}
 .exec-stdin-text {
   font-family: var(--mono);
   font-size: 0.85em;

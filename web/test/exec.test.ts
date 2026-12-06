@@ -7,6 +7,7 @@ import { execFlags, matchWords, templateProblem, validEnvName } from "../src/exe
 import { goJSON, parseTemplatesPlan, templatePlanRows, templatesPlan } from "../src/execplan";
 import { completeAction, completeLogin, FlowError, prepareAction, prepareLogin, targetForPending } from "../src/flows";
 import { canonicalV2 } from "../mock/exec";
+import { decodeFindings, encodeFindings } from "../src/cmdcheck";
 import { startMock } from "../mock/server";
 import type { ExecTemplate, PendingItem } from "../src/types";
 import { fakeAuth, jarFetch } from "./helpers";
@@ -21,7 +22,7 @@ function base(over: Fields = {}): Fields {
     kind: "exec", requesting_host: "builder", address: "192.0.2.5", target: "web-1", target_address: "192.0.2.61", target_port: 22,
     login_user: "alice", principal: "alice@web-1", key_fingerprint: "SHA256:k", ttl_seconds: 60, standing_hours: 0,
     argv: '["systemctl","status","nginx.service"]', cwd: "", env: "[]", stdin_bytes: 0, stdin_sha256: "",
-    exec_flags: "", exec_helper: ".local/bin/aqmas", template: "", template_revision: 0,
+    exec_flags: "", exec_analysis: "[]", exec_helper: ".local/bin/aqmas", template: "", template_revision: 0,
     indefinite: false, standing_indefinite: false, beyond_soft_cap: false, standing_beyond_soft_cap: false, standing_seconds: 0,
     org_id: "a".repeat(32), org_slug: "personal", org_title: "personal", service_id: "b".repeat(32), service_slug: "fleet", service_title: "fleet",
     set_id: "c".repeat(32), set_slug: "web-1", set_title: "web-1", set_revision: 1, service_revision: 1, policy_revision: 1, admission_generation: 3,
@@ -91,7 +92,7 @@ describe("canonical text of a command decision", () => {
 
   test("every command field must equal the card", () => {
     const c = parseCanonical(text());
-    const card = { argv: ["systemctl", "status", "nginx.service"], cwd: "", env: [], stdin_bytes: 0, stdin_sha256: "", exec_flags: [], exec_helper: ".local/bin/aqmas", template: "", template_revision: 0 };
+    const card = { argv: ["systemctl", "status", "nginx.service"], cwd: "", env: [], stdin_bytes: 0, stdin_sha256: "", exec_flags: [], exec_analysis: "[]", exec_helper: ".local/bin/aqmas", template: "", template_revision: 0 };
     const b = base();
     const scoped_facts = Object.fromEntries(["org_id", "org_slug", "org_title", "service_id", "service_slug", "service_title", "set_id", "set_slug", "set_title", "set_revision", "service_revision", "policy_revision", "admission_generation", "host_id", "class", "address", "profile_revision", "max_standing_hours", "soft_cap", "hard_cap", "standing_soft_cap", "standing_default", "offers_indefinite", "offers_standing", "offers_standing_indefinite", "ssh_ca", "host_key", "cert_profile", "principal", "target_address", "target_port", "key_fingerprint"].map((k) => [k, b[k] as string | number | boolean]));
     const e = { action: "approve", object: "request", id: "01REQ", kind: "exec", exec: card, scoped_facts, ttl_seconds: 60 };
@@ -99,6 +100,69 @@ describe("canonical text of a command decision", () => {
     expect(mismatches(c, { ...e, exec: { ...card, argv: ["systemctl", "stop", "nginx.service"] } }).join(" ")).toContain("argv");
     expect(mismatches(c, { ...e, exec: { ...card, exec_helper: "/usr/local/bin/aqmas" } }).join(" ")).toContain("exec_helper");
     expect(mismatches(c, { action: "approve", object: "request", id: "01REQ", kind: "exec", scoped_facts, ttl_seconds: 60 }).join(" ")).toContain("did not show the command");
+    // The findings the card showed are what is signed.
+    const rm = '[{"code":"destructive.rm-broad","severity":"high","word":2,"start":0,"end":1}]';
+    const signed = parseCanonical(text({ argv: '["rm","-rf","/"]', exec_flags: "analysis", exec_analysis: rm }));
+    const shown = { ...card, argv: ["rm", "-rf", "/"], exec_flags: ["analysis"], exec_analysis: rm };
+    expect(mismatches(signed, { ...e, exec: shown })).toEqual([]);
+    expect(mismatches(signed, { ...e, exec: { ...shown, exec_analysis: "[]" } }).join(" ")).toContain("exec_analysis");
+  });
+
+  // The static command analysis (docs/EXEC.md §5.1): the page cannot run it, so it checks the
+  // signed findings against the command and requires the flag "analysis" exactly when one is
+  // high; the signed flags may hold more than this page derives (that flag), never fewer.
+  describe("signed analysis findings", () => {
+    const rm = '[{"code":"destructive.rm-broad","severity":"high","word":2,"start":0,"end":1}]';
+    test("a high finding with its flag parses, and is shown", () => {
+      const c = parseCanonical(text({ argv: '["rm","-rf","/"]', exec_flags: "analysis", exec_analysis: rm }));
+      const f = execFacts(c);
+      expect(f.high).toBe(true);
+      expect(f.analysis).toEqual([{ code: "destructive.rm-broad", severity: "high", word: 2, start: 0, end: 1 }]);
+      const d = describeCanonical(c);
+      expect(d.warnings.join(" ")).toContain("The command analysis found 1 thing (1 high risk, 0 to check, 0 notes)");
+      expect(d.warnings.join(" ")).toContain("The command analysis found something high-risk");
+      expect(d.fields.some(([k]) => k === "Analysis findings")).toBe(true);
+      // With other flags, and on stdin.
+      parseCanonical(text({ argv: '["sudo","rm","-rf","/"]', exec_flags: "analysis,privilege", exec_analysis: '[{"code":"destructive.rm-broad","severity":"high","word":3,"start":0,"end":1}]' }));
+      parseCanonical(text({ argv: '["sh"]', stdin_bytes: 20, stdin_sha256: "b".repeat(64), exec_flags: "analysis,interpreter", exec_analysis: '[{"code":"service.reboot","severity":"high","word":-1,"start":0,"end":6}]' }));
+      // Info and warn findings add no flag.
+      parseCanonical(text({ argv: '["rm","-r","/tmp/x"]', exec_analysis: '[{"code":"destructive.rm-recursive","severity":"info","word":2,"start":0,"end":6}]' }));
+    });
+    const bad: Record<string, Fields> = {
+      "a high finding without the flag": { argv: '["rm","-rf","/"]', exec_analysis: rm },
+      "the flag without a high finding": { exec_flags: "analysis" },
+      "the analysis key missing": { exec_analysis: undefined },
+      "not a list": { exec_analysis: "{}" },
+      "whitespace": { exec_analysis: "[ ]" },
+      "unknown code": { argv: '["rm","-rf","/"]', exec_flags: "analysis", exec_analysis: '[{"code":"x.y","severity":"high","word":2,"start":0,"end":1}]' },
+      "a code with another severity": { argv: '["rm","-rf","/"]', exec_analysis: '[{"code":"destructive.rm-broad","severity":"info","word":2,"start":0,"end":1}]' },
+      "a refuse finding": { exec_analysis: '[{"code":"dynamic.eval","severity":"refuse","word":0,"start":0,"end":1}]' },
+      "a span outside its word": { exec_flags: "analysis", exec_analysis: '[{"code":"service.reboot","severity":"high","word":0,"start":0,"end":99}]' },
+      "a word outside the command": { exec_flags: "analysis", exec_analysis: '[{"code":"service.reboot","severity":"high","word":3,"start":0,"end":0}]' },
+      "stdin without stdin": { exec_flags: "analysis", exec_analysis: '[{"code":"service.reboot","severity":"high","word":-1,"start":0,"end":0}]' },
+      "keys in another order": { argv: '["rm","-rf","/"]', exec_flags: "analysis", exec_analysis: '[{"severity":"high","code":"destructive.rm-broad","word":2,"start":0,"end":1}]' },
+      "a classifier flag dropped": { argv: '["sudo","rm","-rf","/"]', exec_flags: "analysis", exec_analysis: '[{"code":"destructive.rm-broad","severity":"high","word":3,"start":0,"end":1}]' },
+      "another flag added": { argv: '["rm","-rf","/"]', exec_flags: "analysis,interpreter", exec_analysis: rm },
+      "unsorted flags": { argv: '["sudo","rm","-rf","/"]', exec_flags: "privilege,analysis", exec_analysis: '[{"code":"destructive.rm-broad","severity":"high","word":3,"start":0,"end":1}]' },
+      "standing with a high finding": { argv: '["rm","-rf","/"]', exec_flags: "analysis", exec_analysis: rm, standing_seconds: 60 },
+    };
+    for (const [name, over] of Object.entries(bad)) {
+      test(`refuses: ${name}`, () => {
+        const o = { ...over };
+        const b = base(o);
+        if (Object.hasOwn(o, "exec_analysis") && o.exec_analysis === undefined) delete b.exec_analysis;
+        expect(() => parseCanonical(canonicalV2(b))).toThrow(CanonicalError);
+      });
+    }
+    test("the encoding is Go's, and decoding checks it", () => {
+      const fs = [{ code: "destructive.rm-broad", severity: "high" as const, word: 2, start: 0, end: 1 }];
+      expect(encodeFindings(fs)).toBe(rm);
+      expect(decodeFindings(rm, ["rm", "-rf", "/"], 0)).toEqual(fs);
+      expect(encodeFindings([])).toBe("[]");
+      // Byte offsets: a span after a two-byte character.
+      expect(decodeFindings('[{"code":"service.reboot","severity":"high","word":0,"start":2,"end":3}]', ["éx"], 0)).toHaveLength(1);
+      expect(() => decodeFindings('[{"code":"service.reboot","severity":"high","word":0,"start":0,"end":4}]', ["éx"], 0)).toThrow();
+    });
   });
 
   test("flags mirror execspec.Flags (every word, case-folded, values after =)", () => {
