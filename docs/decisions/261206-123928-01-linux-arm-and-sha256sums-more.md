@@ -58,3 +58,11 @@
     with a 32-bit userland reports `aarch64` and gets `aqmas-linux-arm64`, a static binary that
     runs there too. `aqmas autoupgrade enable` needs systemd; a target without it (Alpine's
     OpenRC) upgrades by hand.
+
+**Review fixes (same day, an independent review of the branch).** The name pattern and the
+4096-byte cap of `SHA256SUMS.more` can never be widened (every reader refuses a file outside
+them), so the pattern is now any plain file name (`[A-Za-z0-9][A-Za-z0-9._+-]{0,127}`: variants,
+signatures and SBOMs fit), and a record's `more` is checked for the builds this version knows
+only; other names are neither checked nor used. `make vet` also vets the CLI's packages for
+32-bit ARM. The Help page says the install command needs curl (busybox systems: `apk add
+curl`).

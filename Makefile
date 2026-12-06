@@ -76,6 +76,8 @@ check-private:
 
 vet: check-private
 	$(GO) vet ./...
+	# The 32-bit ARM CLI (aqmas-linux-arm): int sizes and 64-bit atomics differ there.
+	GOOS=linux GOARCH=arm GOARM=6 $(GO) vet ./cmd/aqmas ./internal/client/... ./internal/release ./internal/execspec ./internal/api
 	@test -z "$$(gofmt -l cmd internal deploy test)" || { gofmt -l cmd internal deploy test; echo "gofmt needed"; exit 1; }
 
 test: vet
