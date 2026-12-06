@@ -90,15 +90,35 @@ export interface ExecCardHooks {
 }
 
 /** A pending command: red when it is in the high tier. */
+/** aqmasd's own exec helper: only the bastion's root target ([bastion] exec) has it (the
+ * broker refuses it for any configured target), so a signed exec_helper of this path means the
+ * command runs as root on aqmas itself (decision 261206-160000-01). */
+export const AQMAS_SELF_HELPER = "/usr/local/bin/aqmasd";
+
+/** The red block of a command that runs as root on aqmas itself. */
+export function aqmasSelfBlock(): HTMLElement {
+  return h(
+    "div",
+    { class: "root-block aqmas-self", role: "group", "aria-label": "Root on aqmas itself" },
+    h("p", { class: "root-band" }, "ROOT ON AQMAS ITSELF"),
+    h(
+      "p",
+      { class: "root-consequences" },
+      "This command runs as root on the bastion that runs aqmas. Root there can read every credential that is open, mint certificates for the whole fleet and replace aqmas itself. Approve it only if you understand every word of it.",
+    ),
+  );
+}
+
 export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
   const x = p.exec;
   const flags = x?.exec_flags ?? [];
   const high = p.risk === "high" || x?.tier === "high" || isHigh(flags);
   const odd = !isPlainName(p.requesting_host) || (x && (!isPlainName(x.login_user) || !isPlainName(x.target_host)));
   const findings = cardFindings(x?.analysis);
+  const self = x?.exec_helper === AQMAS_SELF_HELPER;
   return approvalCard({
-    kind: "Command",
-    high: high ? "High risk" : undefined,
+    kind: self ? "Command on aqmas" : "Command",
+    high: self ? "ROOT ON AQMAS" : high ? "High risk" : undefined,
     host: p.requesting_host,
     address: p.requesting_address,
     ref: k.ref(p.id),
@@ -109,6 +129,7 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     above: [k.heading(p)],
     what: ["On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))],
     warnings: [
+    self ? aqmasSelfBlock() : null,
     commandWords(x?.argv ?? [], false, flaggedWords(findings)),
     x?.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(x.cwd))) : null,
     (x?.env ?? []).length ? h("ul", { class: "exec-env" }, (x?.env ?? []).map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
@@ -142,6 +163,7 @@ export function execSummary(p: PendingItem): HTMLElement {
     "div",
     { class: "summary" },
     h("p", { class: "target" }, "On ", h("bdi", { class: "host" }, vt(x?.target_host ?? "?")), " as ", h("bdi", { class: "user" }, vt(x?.login_user ?? "?"))),
+    x?.exec_helper === AQMAS_SELF_HELPER ? aqmasSelfBlock() : null,
     commandWords(x?.argv ?? [], false, flaggedWords(cardFindings(x?.analysis))),
     x ? analysisView(cardFindings(x.analysis), x.argv, cardStdin(x.stdin)) : null,
     flagLines(x?.exec_flags ?? []),
@@ -196,6 +218,7 @@ export function execConfirmBlock(f: ExecFacts, stdinB64: string | undefined): HT
   return h(
     "div",
     { class: `exec-block${f.high ? " high" : ""}`, role: "group", "aria-label": "The command" },
+    f.helper === AQMAS_SELF_HELPER ? aqmasSelfBlock() : null,
     commandWords(f.argv, false, flaggedWords(f.analysis)),
     f.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(f.cwd))) : null,
     f.env.length ? h("ul", { class: "exec-env" }, f.env.map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,

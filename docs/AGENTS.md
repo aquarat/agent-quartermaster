@@ -646,6 +646,22 @@ aqmas bastion task disk-usage --why "the disk alert fired"
 Agents do not work on the bastion. The read-only inspect commands and the routine
 maintenance tasks above exist so that you never need a shell there.
 
+**A command as root on aqmas itself** (only when the owner turned it on, and only from a host
+on the bastion's root allowlist):
+
+```sh
+aqmas exec BASTION --why "the broker did not pick up the new certificate" -- systemctl restart aqmasd.service
+```
+
+It is always the high tier: a red card that says "ROOT ON AQMAS ITSELF", a fresh tap every
+time, never a template, window or "don't ask again". The owner reads every word, so a command
+here must be **static and obvious**: one program and its literal arguments, no `sh -c`, no
+pipes, no variables, globs or command substitution, no `curl | sh`, no editing files with
+`sed -i` (propose the change instead: `aqmas config propose` for aqmas's configuration). If a
+task needs several steps, ask for them one by one, each with its own `--why`. The command
+analysis refuses what it cannot read and marks what is risky; a refused command is not worth
+rephrasing to slip past it: split it, simplify it, or ask the owner.
+
 ## Exit codes and what to do
 
 | Code | Meaning | What to do |

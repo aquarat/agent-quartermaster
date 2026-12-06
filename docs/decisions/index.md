@@ -65,7 +65,8 @@ those decisions in their "owner decisions" sections.
 - `261206-160000-01-bastion-exec.md`: `[bastion] exec` (bastion-access task) derives an exec-only
   SSH target for root on the bastion; aqmasd's own exec helper; root's principals file follows the
   root allowlist with `restrict`; allowlist checked at request, challenge and apply; always high
-  tier; a signed `aqmas` flag and a red card; part of the pinned configuration.
+  tier; the signed `exec_helper` (aqmasd's path, reserved) marks the red "root on aqmas itself"
+  card; never a login certificate; part of the pinned configuration.
 
 ## Configuration proposals
 

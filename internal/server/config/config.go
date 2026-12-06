@@ -502,6 +502,11 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: target %q host_key: %v", tg.Name, err)
 			}
 		}
+		if tg.ExecHelper == BastionExecHelper {
+			// Reserved for the bastion's own root target: the signed exec_helper then tells
+			// the page that a command runs on aqmas itself.
+			return fmt.Errorf("config: target %q: exec_helper %s is aqmasd on the bastion; set [bastion] exec instead (the bastion-access task)", tg.Name, BastionExecHelper)
+		}
 		if tg.ExecHelper != "" && !strings.HasPrefix(tg.ExecHelper, "/") && !tg.ExecHelperUserOwned {
 			return fmt.Errorf("config: target %q: exec_helper %q is inside the login user's home, where the account itself (and so an approved command) can replace it; install aqmas root-owned (e.g. /usr/local/bin/aqmas) or set exec_helper_user_owned = true to accept that", tg.Name, tg.ExecHelper)
 		}

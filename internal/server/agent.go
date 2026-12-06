@@ -446,6 +446,13 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		s.writeErr(w, r, errBad(err.Error()))
 		return
 	}
+	// The bastion's own root target runs exact commands only (decision 261206-160000-01): a
+	// login certificate for it is never issued (aqmas ssh BASTION means inspect or a root
+	// session).
+	if tgt.Source == config.SourceBastion {
+		s.writeErr(w, r, errBad("the bastion's root target runs exact commands only: use aqmas exec "+tgt.Name+" --why ... -- COMMAND, or aqmas ssh "+tgt.Name+" for inspect or a root session"))
+		return
+	}
 	// Only the organisations canonical signs the certificate profile, so only there can the
 	// owner approve a certificate that is not bound to the requesting host.
 	if tgt.Unbound() && !s.store.Q().Scoped() {

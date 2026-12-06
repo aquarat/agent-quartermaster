@@ -130,6 +130,11 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 		if err != nil {
 			return mapNotFound(err)
 		}
+		// Root on the bastion itself (decision 261206-160000-01): only hosts on root's own
+		// allowlist, from their listed address, as for root sessions.
+		if err := s.bastionExecAllowed(tgt, h.EnrollmentID, req.PeerAddress); err != nil {
+			return err
+		}
 		// Only now, for a target this host may see: say whether it runs exec at all.
 		_, helper, err := s.execTarget(tgt.Name)
 		if err != nil {
@@ -215,8 +220,11 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 	url := s.approveURL(req.ID)
 	if req.Status == api.StatusPending {
 		// ntfy as before, and a Web Push snapshot (docs/NOTIFICATIONS.md).
-		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to run on %s as %s: %s", h.Name, req.TargetHost, req.LoginUser, execShort(spec.Argv)), URL: url,
-			ID: req.ID, Host: h.Name, Kind: pkExec})
+		text := fmt.Sprintf("aqmas: %s wants to run on %s as %s: %s", h.Name, req.TargetHost, req.LoginUser, execShort(spec.Argv))
+		if tgt.Source == config.SourceBastion {
+			text = fmt.Sprintf("aqmas: %s wants to RUN A COMMAND AS ROOT ON AQMAS ITSELF: %s", h.Name, execShort(spec.Argv))
+		}
+		s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: pkExec})
 	}
 	writeJSON(w, http.StatusCreated, api.RequestCreated{ID: req.ID, Status: req.Status, ApproveURL: url, PollAfterMS: PollAfterMS, ExpiresAt: req.ExpiresAt})
 }
@@ -443,6 +451,15 @@ func (s *Server) execAction(ctx context.Context, q *store.Q, r *store.Request, i
 	if _, _, err := s.execTarget(r.TargetHost); err != nil && in.Action == canon.ActionApprove {
 		return a, errConflict(err.Error())
 	}
+	if t, ok := s.cfg.Target(r.TargetHost); ok && in.Action == canon.ActionApprove {
+		h, err := q.GetHost(ctx, r.HostID)
+		if err != nil {
+			return a, errConflict("the requesting host's identity was revoked")
+		}
+		if err := s.bastionExecAllowed(t, h.EnrollmentID, r.PeerAddress); err != nil {
+			return a, errConflict("this host is no longer on the bastion's root allowlist")
+		}
+	}
 	a.Address, a.Principal, a.TargetAddress, a.TargetPort = r.PeerAddress, r.Principal, r.TargetAddress, r.TargetPort
 	a.RequestingHost, a.Kind, a.Target, a.LoginUser, a.KeyFingerprint = r.HostName, r.Kind, r.TargetHost, r.LoginUser, r.KeyFingerprint
 	if in.Action == canon.ActionApprove {
@@ -500,6 +517,15 @@ func (s *Server) applyExecApprove(ctx context.Context, q *store.Q, r *store.Requ
 	}
 	if a.StandingSeconds > 0 && execspec.High(rec.Flags) {
 		return errConflict("no standing rule for a high-tier command")
+	}
+	if t, ok := s.cfg.Target(r.TargetHost); ok {
+		h, err := q.GetHost(ctx, r.HostID)
+		if err != nil {
+			return errConflict("the requesting host's identity was revoked")
+		}
+		if err := s.bastionExecAllowed(t, h.EnrollmentID, r.PeerAddress); err != nil {
+			return errConflict("this host is no longer on the bastion's root allowlist")
+		}
 	}
 	if err := q.DecideRequest(ctx, r.ID, api.StatusApproved, "approved by owner", now); err != nil {
 		return decideErr(err)
@@ -821,4 +847,16 @@ func (s *Server) execTemplatesApply(ctx context.Context, sess string, pk int64, 
 		return q.Audit(ctx, s.now(), "owner", "exec_templates_replace", "organisation:"+sg.ID,
 			fmt.Sprintf("signer=%d nonce=%s revision=%d->%d templates=%s plan_sha256=%s", pk, sg.Nonce[:8], c.Org.Revision, c.ResultRevision, strings.Join(names, ","), hex.EncodeToString(sum[:])))
 	})
+}
+
+// bastionExecAllowed refuses a command as root on the bastion itself ([bastion] exec, decision
+// 261206-160000-01) from a host or address not on root's own allowlist. Any other target: nil.
+func (s *Server) bastionExecAllowed(t config.Target, enrollment, address string) error {
+	if t.Source != config.SourceBastion {
+		return nil
+	}
+	if !s.bastionAllowed(enrollment, address) {
+		return errForbidden("this host (at this address) is not allowed to run commands as root on the bastion; the owner sets that under Settings → Bastion access")
+	}
+	return nil
 }

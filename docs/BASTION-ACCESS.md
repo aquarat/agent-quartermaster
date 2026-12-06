@@ -207,8 +207,8 @@ machine with `PermitRootLogin no` refuses them and nothing runs.
 What the exec path adds for this target: the host must be on root's allowlist, from its listed
 address, at request, at challenge and inside the apply transaction (as for root sessions); the
 request is always the high tier (root and `high_risk` flags, so never a template, window,
-batch or "don't ask again"); the signed flags include `aqmas` and the card says, in red, that
-the command runs as root on aqmas itself; the static command analysis runs as for every exec
+batch or "don't ask again"); the signed `exec_helper` is aqmasd's path, which no configured
+target may use, and the card says, in red, that the command runs as root on aqmas itself; the static command analysis runs as for every exec
 and its findings are on the card; the owner is notified when one is requested.
 
 ## 4. Requests and approvals

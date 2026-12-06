@@ -324,6 +324,9 @@ exec request when it is made, and again wherever the broker builds the card or t
   ([SETUP.md](SETUP.md#changing-the-configuration)). Not allowed on a target with a `principal`
   override (Forgejo) or with `source_address = false` (exec certificates are always bound to
   the requesting address).
+* `/usr/local/bin/aqmasd` is reserved: it is the helper of the bastion's own root target
+  (`[bastion] exec`, BASTION-ACCESS.md), and no configured target may name it, so a signed
+  `exec_helper` of that path tells the card the command runs as root on aqmas itself.
 * On a system where common programs are links to busybox or toybox, every exec is high tier:
   the helper classifies what the links resolve to.
 
