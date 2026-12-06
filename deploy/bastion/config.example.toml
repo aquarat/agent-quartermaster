@@ -8,7 +8,7 @@ public_base_url = "https://approvals.example.com" # approve links, WebAuthn RP I
 agent_api_url   = "https://192.0.2.10:8443"       # client-facing URL for the Help page; must match a TLS SAN
 # Help page install commands download the CLI from the public GitHub release of the running
 # version by default (the fork named by [updates.github] api). Set this only to serve the
-# same files (aqmas-<os>-<arch> + SHA256SUMS) from somewhere else:
+# same files (aqmas-<os>-<arch> + SHA256SUMS, SHA256SUMS.extra, SHA256SUMS.more) from somewhere else:
 # cli_download_base_url = "https://downloads.example.com/releases/current"
 owner_name      = "alice"
 # SANs of the agent-API server certificate (issued by the internal CA; clients pin that CA).

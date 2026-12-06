@@ -13,10 +13,18 @@ import (
 )
 
 // fakeExtraSource serves any release version with SHA256SUMS and, when extra() is not "", a
-// SHA256SUMS.extra, in GitHub's API shape or the Forgejo/Gitea one.
+// SHA256SUMS.extra, in GitHub's API shape or the Forgejo/Gitea one, with a fixed
+// SHA256SUMS.more (fakeMoreSource varies that).
 func fakeExtraSource(t *testing.T, github bool, sums, extra func() string) *httptest.Server {
 	t.Helper()
-	const id1, id2 = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+	more := testMore("9").MoreText()
+	return fakeMoreSource(t, github, sums, extra, func() string { return more })
+}
+
+// fakeMoreSource is fakeExtraSource with SHA256SUMS.more served when more() is not "".
+func fakeMoreSource(t *testing.T, github bool, sums, extra, more func() string) *httptest.Server {
+	t.Helper()
+	const id1, id2, id3 = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/releases/tags/v"):
@@ -25,11 +33,16 @@ func fakeExtraSource(t *testing.T, github bool, sums, extra func() string) *http
 			if extra() != "" {
 				assets += fmt.Sprintf(`,{"name":%q,"id":2,"uuid":%q}`, ExtraSums, id2)
 			}
+			if more() != "" {
+				assets += fmt.Sprintf(`,{"name":%q,"id":3,"uuid":%q}`, MoreSums, id3)
+			}
 			fmt.Fprintf(w, `{"tag_name":%q,"assets":[%s]}`, tag, assets)
 		case github && strings.HasSuffix(r.URL.Path, "/releases/assets/1"), !github && r.URL.Path == "/attachments/"+id1:
 			fmt.Fprint(w, sums())
 		case github && strings.HasSuffix(r.URL.Path, "/releases/assets/2"), !github && r.URL.Path == "/attachments/"+id2:
 			fmt.Fprint(w, extra())
+		case github && strings.HasSuffix(r.URL.Path, "/releases/assets/3"), !github && r.URL.Path == "/attachments/"+id3:
+			fmt.Fprint(w, more())
 		default:
 			http.NotFound(w, r)
 		}
@@ -81,6 +94,13 @@ func TestMakefileManifests(t *testing.T) {
 	if got := names(ExtraSums); !slices.Equal(got, ExtraAssets[:]) {
 		t.Fatalf("%s lists %v, want %v", ExtraSums, got, ExtraAssets)
 	}
+	if got := names(MoreSums); !slices.Equal(got, MoreAssets[:]) {
+		t.Fatalf("%s lists %v, want %v", MoreSums, got, MoreAssets)
+	}
+	// The 32-bit ARM build names its GOARM: the default depends on the build host.
+	if !strings.Contains(string(b), "GOOS=linux GOARCH=arm GOARM=6 $(GOBUILD) -o bin/"+LinuxARM+" ./cmd/aqmas") {
+		t.Fatal("make build does not build " + LinuxARM + " with GOARM=6")
+	}
 	for _, a := range CLIAssets {
 		if !strings.Contains(string(b), "-o bin/"+a+" ./cmd/aqmas") {
 			t.Fatalf("make build does not build %s", a)
@@ -103,7 +123,8 @@ func TestSourcesFillExtra(t *testing.T) {
 	if err := both.Fill(t.Context(), &m); err != nil || !m.Valid() || m.Compared() != 2 || m.Hash(DarwinAMD) == "" {
 		t.Fatalf("two agreeing sources: %v %+v", err, m)
 	}
-	// A release before 0.9.3 has no such file at any source: no extra hashes.
+	// A release before 0.9.3 has no such file at any source: no extra hashes. (The fake
+	// sources serve SHA256SUMS.more for every version, which such a release ignores.)
 	ghExtra, secondExtra = "", ""
 	for _, v := range []string{"0.9.2", "0.8.10"} {
 		old := Metadata{Version: v, Commit: m.Commit}

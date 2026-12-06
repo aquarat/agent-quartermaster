@@ -25,15 +25,19 @@ pins:
 release: pins
 	$(MAKE) build WEB_INSTALL='--production --offline --ignore-scripts'
 	mkdir -p dist
-	cp bin/aqmasd-linux-arm64 bin/aqmas-linux-arm64 bin/aqmas-linux-amd64 bin/aqmas-darwin-arm64 bin/aqmas-darwin-amd64 dist/
+	cp bin/aqmasd-linux-arm64 bin/aqmas-linux-arm64 bin/aqmas-linux-amd64 bin/aqmas-darwin-arm64 bin/aqmas-darwin-amd64 bin/aqmas-linux-arm dist/
 	# SHA256SUMS keeps exactly its four names: brokers 0.9.0-0.9.2 refuse any other line.
-	# Builds added since are listed in SHA256SUMS.extra (internal/release ExtraSums).
+	# SHA256SUMS.extra keeps exactly its one (internal/release ExtraSums): brokers to 0.17.1
+	# refuse any other line there. Builds added from 0.18.0 on are listed in SHA256SUMS.more
+	# (internal/release MoreSums), whose readers skip names they do not know.
 	cd dist && sha256sum aqmas-darwin-arm64 aqmas-linux-amd64 aqmas-linux-arm64 aqmasd-linux-arm64 > SHA256SUMS
 	cd dist && sha256sum aqmas-darwin-amd64 > SHA256SUMS.extra
+	cd dist && sha256sum aqmas-linux-arm > SHA256SUMS.more
 
 verify-release:
 	@set -e; expected=$$(mktemp); trap 'rm -f "$$expected"' EXIT; cp '$(SUMS)' "$$expected"; $(MAKE) release; cmp "$$expected" dist/SHA256SUMS
 	@if [ -f '$(SUMS).extra' ]; then cmp '$(SUMS).extra' dist/SHA256SUMS.extra; fi
+	@if [ -f '$(SUMS).more' ]; then cmp '$(SUMS).more' dist/SHA256SUMS.more; fi
 
 build: aqmasd aqmas
 
@@ -45,6 +49,8 @@ aqmas:
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o bin/aqmas-linux-amd64 ./cmd/aqmas
 	GOOS=darwin GOARCH=arm64 $(GOBUILD) -o bin/aqmas-darwin-arm64 ./cmd/aqmas
 	GOOS=darwin GOARCH=amd64 $(GOBUILD) -o bin/aqmas-darwin-amd64 ./cmd/aqmas
+	# 32-bit ARM Linux for older SSH targets: GOARM=6 (hard-float) runs on ARMv6 and later.
+	GOOS=linux GOARCH=arm GOARM=6 $(GOBUILD) -o bin/aqmas-linux-arm ./cmd/aqmas
 
 # Build the TypeScript UI into web/dist (embedded into aqmasd by the webui target).
 web:

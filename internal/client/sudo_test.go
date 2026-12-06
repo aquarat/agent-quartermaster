@@ -182,7 +182,7 @@ func TestUpgradeElevatesOnceAndLate(t *testing.T) {
 				t.Fatal(err)
 			}
 			var log strings.Builder
-			env := Env{Stderr: &log, Environ: func() []string { return nil }}
+			env := Env{Stderr: &log, Environ: func() []string { return nil }, goos: "linux", goarch: "arm64"} // a SHA256SUMS build, whatever runs the test
 			env.Elevate = func() error {
 				// Root is taken back while the installed executable is still the old one.
 				if b, _ := os.ReadFile(p); string(b) != "old" {
@@ -218,7 +218,7 @@ func TestUpgradeElevatesOnceAndLate(t *testing.T) {
 	if err := os.WriteFile(p, []byte("old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := Env{Stderr: &strings.Builder{}, Environ: func() []string { return nil }, Elevate: func() error { return errors.New("no root") }}
+	env := Env{Stderr: &strings.Builder{}, Environ: func() []string { return nil }, Elevate: func() error { return errors.New("no root") }, goos: "linux", goarch: "arm64"}
 	if err := env.upgrade(t.Context(), api, release.Source{API: gh.URL}, p, "0.1.9", false, true, false, digest, false); err == nil || !strings.Contains(err.Error(), "no root") {
 		t.Fatalf("failed elevation: %v", err)
 	}

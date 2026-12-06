@@ -131,8 +131,8 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 	if e.goos != "" {
 		asset = "aqmas-" + e.goos + "-" + e.goarch
 	}
-	var gh, extra release.Sums
-	extraOK := true
+	var gh, extra, more release.Sums
+	extraOK, moreOK := true, true
 	fetch := func() {
 		gh, err = source.Hashes(ctx, m.Version, true)
 		// A build listed in SHA256SUMS.extra (macOS x86-64) is checked against GitHub's copy of
@@ -140,6 +140,13 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 		if err == nil && slices.Contains(release.ExtraAssets[:], asset) {
 			if extra, err = source.ExtraHashes(ctx, m.Version, true); err == nil && !maps.Equal(extra, m.Extra) {
 				extraOK = false
+			}
+		}
+		// So is a build listed in SHA256SUMS.more (32-bit ARM Linux): this one build's line.
+		// The bastion records only the builds it knows; other lines are not compared here.
+		if err == nil && slices.Contains(release.MoreAssets[:], asset) {
+			if more, err = source.MoreHashes(ctx, m.Version, true); err == nil && more[asset] != m.More[asset] {
+				moreOK = false
 			}
 		}
 	}
@@ -153,6 +160,9 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 	if !extraOK {
 		return "", errors.New("the bastion's verified release and GitHub's " + release.ExtraSums + " disagree (or the bastion has no record of " + asset + " for this release yet)")
 	}
+	if !moreOK {
+		return "", errors.New("the bastion's verified release and GitHub's " + release.MoreSums + " disagree on " + asset + " (or the bastion has no record of it for this release: a bastion before 0.18.0 records none)")
+	}
 	switch {
 	case single && errors.Is(err, release.ErrOffline):
 		e.logf("WARNING: SINGLE SOURCE — GitHub unreachable; trusting only the bastion")
@@ -165,7 +175,7 @@ func (e *Env) upgradeRelease(ctx context.Context, c *APIClient, source release.S
 	}
 	want := m.Hash(asset)
 	if want == "" {
-		if slices.Contains(release.ExtraAssets[:], asset) {
+		if slices.Contains(release.ExtraAssets[:], asset) || slices.Contains(release.MoreAssets[:], asset) {
 			return "", fmt.Errorf("the bastion has no verified record of %s for %s (it is recorded from the bastion's next update on); install that release by hand from the Help page", asset, m.Version)
 		}
 		return "", errors.New("unsupported platform")

@@ -294,6 +294,11 @@ func (r *Runner) seed(ctx context.Context, u config.Updates, f Facts) (release.M
 	if m.Extra != nil {
 		names = append(names, release.ExtraAssets[:]...)
 	}
+	for _, a := range release.MoreAssets {
+		if m.More[a] != "" {
+			names = append(names, a)
+		}
+	}
 	for _, name := range names {
 		// Whichever source delivers it: the bytes are checked against the agreed digest.
 		b, err := src.GitHub.Asset(ctx, m.Version, name, true, 128<<20)
@@ -317,6 +322,12 @@ func (r *Runner) seed(ctx context.Context, u config.Updates, f Facts) (release.M
 	}
 	if m.Extra != nil {
 		if err = writeOwned(filepath.Join(stage, release.ExtraSums), []byte(m.Extra.ExtraText()), 0, 0, 0644); err != nil {
+			return m, err
+		}
+	}
+	// The cache's SHA256SUMS.more lists the builds this broker knows and recorded.
+	if m.More != nil {
+		if err = writeOwned(filepath.Join(stage, release.MoreSums), []byte(m.More.MoreText()), 0, 0, 0644); err != nil {
 			return m, err
 		}
 	}

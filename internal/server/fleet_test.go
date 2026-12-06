@@ -201,6 +201,14 @@ func TestFleetOrderAndCheckin(t *testing.T) {
 	if o.Version != "1.2.3" || o.Asset != "aqmas-darwin-amd64" || o.SHA256 != "" {
 		t.Fatalf("order without a digest: %+v", o)
 	}
+	arm := in
+	arm.Arch = "arm" // a 32-bit ARM CLI: not in this record (no SHA256SUMS.more)
+	o = api.FleetOrder{}
+	mustStatus(t, "checkin", fleetDo(t, c, "POST", checkin, "", "", arm, &o), 200)
+	if o.Version != "1.2.3" || o.Asset != release.LinuxARM || o.SHA256 != "" {
+		t.Fatalf("order without a digest: %+v", o)
+	}
+	mustStatus(t, "checkin", fleetDo(t, c, "POST", checkin, "", "", in, nil), 200)
 	h := fleetHost(t, e.fleetView(), "web-1")
 	if !h.Behind || h.CheckinAt == nil || h.AutoUpgrade != "user" {
 		t.Fatalf("host: %+v", h)

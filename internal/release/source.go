@@ -148,9 +148,12 @@ func (s Sources) Names() []string {
 // ExtraSums is filled the same way. A release before 0.9.3 has none (Extra stays nil); from
 // 0.9.3 on a source without it is refused. Where one source has the file and another does
 // not, or they differ, that is a disagreement like any other.
+//
+// MoreSums too, from 0.18.0 on: the sources must publish the same entries, every one of them
+// (names this version does not know included), and the record keeps the known ones.
 func (s Sources) Fill(ctx context.Context, m *Metadata) error {
 	var e error
-	m.Second, m.Extra = nil, nil
+	m.Second, m.Extra, m.More = nil, nil, nil
 	if m.GitHub, e = s.GitHub.Hashes(ctx, m.Version, true); e != nil {
 		return fmt.Errorf("GitHub: %w", e)
 	}
@@ -159,6 +162,13 @@ func (s Sources) Fill(ctx context.Context, m *Metadata) error {
 	}
 	if m.Extra == nil && NeedsExtra(m.Version) {
 		return errors.New("GitHub: release " + m.Version + " has no " + ExtraSums + " (every release from " + ExtraSince + " publishes one)")
+	}
+	more, e := s.GitHub.MoreHashes(ctx, m.Version, true)
+	if e != nil {
+		return fmt.Errorf("GitHub: %w", e)
+	}
+	if more == nil && NeedsMore(m.Version) {
+		return errors.New("GitHub: release " + m.Version + " has no " + MoreSums + " (every release from " + MoreSince + " publishes one)")
 	}
 	if s.HasSecond() {
 		if m.Second, e = s.Second.Hashes(ctx, m.Version, false); e != nil {
@@ -174,7 +184,15 @@ func (s Sources) Fill(ctx context.Context, m *Metadata) error {
 		if (extra == nil) != (m.Extra == nil) || extra != nil && !maps.Equal(extra, m.Extra) {
 			return errors.New("release hashes (" + ExtraSums + ") disagree between GitHub and the second source (" + s.Second.Host() + ")")
 		}
+		second, e := s.Second.MoreHashes(ctx, m.Version, false)
+		if e != nil {
+			return fmt.Errorf("second source (%s): %w", s.Second.Host(), e)
+		}
+		if (second == nil) != (more == nil) || second != nil && !maps.Equal(second, more) {
+			return errors.New("release hashes (" + MoreSums + ") disagree between GitHub and the second source (" + s.Second.Host() + ")")
+		}
 	}
+	m.More = more.KnownMore()
 	return nil
 }
 
@@ -214,6 +232,19 @@ func (s Source) ExtraHashes(ctx context.Context, version string, github bool) (S
 		return nil, e
 	}
 	return ParseExtra(b)
+}
+
+// MoreHashes is every entry of the release's MoreSums (KnownMore keeps the builds this
+// version knows), or nil for a release that has none.
+func (s Source) MoreHashes(ctx context.Context, version string, github bool) (Sums, error) {
+	b, e := s.Asset(ctx, version, MoreSums, github, 4096)
+	if errors.Is(e, ErrNoAsset) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	return ParseMore(b)
 }
 
 // Asset downloads one named release attachment (bounded). The caller verifies its digest.

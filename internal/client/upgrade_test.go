@@ -50,7 +50,8 @@ func TestUpgradeVerifiesBeforeReplacing(t *testing.T) {
 				t.Fatal(e)
 			}
 			var log bytes.Buffer
-			env := Env{StdinIsTTY: true, Stdin: strings.NewReader(tc.reply), Stderr: &log, Environ: func() []string {
+			// goos/goarch: a SHA256SUMS build, whatever platform runs the test.
+			env := Env{StdinIsTTY: true, Stdin: strings.NewReader(tc.reply), Stderr: &log, goos: "linux", goarch: "arm64", Environ: func() []string {
 				if tc.agent {
 					return []string{"OPENCODE_X=1"}
 				}
@@ -157,7 +158,7 @@ func TestUpgradeBastionModes(t *testing.T) {
 				t.Fatal(e)
 			}
 			var log bytes.Buffer
-			env := Env{Stderr: &log, Environ: func() []string { return nil }}
+			env := Env{Stderr: &log, Environ: func() []string { return nil }, goos: "linux", goarch: "arm64"}
 			err := env.upgrade(t.Context(), &APIClient{base: bastion.URL, http: bastion.Client(), maxRsp: 4096}, release.Source{API: gh.URL}, p, "0.8.1", true, false, false, "", false)
 			if (err == nil) != tc.ok || tc.ok && !strings.Contains(log.String(), tc.says) {
 				t.Fatalf("%v\n%s", err, log.String())

@@ -104,10 +104,28 @@ if jq -e 'has("extra")' "$out/metadata" >/dev/null; then extra=(aqmas-darwin-amd
 if (( ${#extra[@]} == 0 )) && "${box[@]}" /usr/bin/test -e "$dist/SHA256SUMS.extra"; then
   echo "the release builds SHA256SUMS.extra but the verified metadata has no extra digests" >&2; exit 1
 fi
-status "Built $v. Checking all $(( ${#sums[@]} + ${#extra[@]} )) binaries against the approved digests."
+# Builds added from 0.18.0 on are in SHA256SUMS.more, which may list builds this installer
+# does not know (a later release's): those are neither copied nor checked. Of the ones it
+# knows, each the rebuilt tree lists must have an approved digest under "more".
+known_more=(aqmas-linux-arm)
+more=()
+for a in "${known_more[@]}"; do
+  if jq -e --arg a "$a" '.more // {} | has($a)' "$out/metadata" >/dev/null; then more+=("$a"); fi
+done
+: > "$out/built.more"
+if "${box[@]}" /usr/bin/test -e "$dist/SHA256SUMS.more"; then
+  "${box[@]}" /usr/bin/timeout 30 /usr/bin/head -c 4097 "$dist/SHA256SUMS.more" > "$out/built.more"
+  [[ $(wc -c < "$out/built.more") -le 4096 ]]
+fi
+for a in "${known_more[@]}"; do
+  if [[ " ${more[*]-} " != *" $a "* && -n $(awk -v a="$a" '$2 == a' "$out/built.more") ]]; then
+    echo "the release builds $a but the verified metadata has no digest for it" >&2; exit 1
+  fi
+done
+status "Built $v. Checking all $(( ${#sums[@]} + ${#extra[@]} + ${#more[@]} )) binaries against the approved digests."
 mkdir "$out/assets"
-for a in "${sums[@]}" ${extra[@]+"${extra[@]}"}; do
-  key=github; [[ $a == aqmas-darwin-amd64 ]] && key=extra
+for a in "${sums[@]}" ${extra[@]+"${extra[@]}"} ${more[@]+"${more[@]}"}; do
+  key=github; [[ $a == aqmas-darwin-amd64 ]] && key=extra; [[ " ${known_more[*]} " == *" $a "* ]] && key=more
   "${box[@]}" /usr/bin/timeout 30 /usr/bin/head -c 134217729 "$dist/$a" > "$out/assets/$a"
   [[ $(wc -c < "$out/assets/$a") -le 134217728 ]]
   [[ $(sha256sum "$out/assets/$a"|cut -d' ' -f1) == "$(jq -er --arg k "$key" --arg a "$a" '.[$k][$a]' "$out/metadata")" ]]
@@ -120,6 +138,15 @@ if (( ${#extra[@]} )); then
   cmp -s "$out/built.extra" "$out/assets/SHA256SUMS.extra" || { echo "the rebuilt SHA256SUMS.extra differs from the approved digests" >&2; exit 1; }
   rm -- "$out/built.extra"
 fi
+if (( ${#more[@]} )); then
+  # The cache's SHA256SUMS.more lists the known builds; the rebuilt tree's own file must
+  # list each of them exactly once, with the approved digest.
+  (cd "$out/assets" && sha256sum "${more[@]}" > SHA256SUMS.more)
+  for a in "${more[@]}"; do
+    [[ $(awk -v a="$a" '$2 == a' "$out/built.more") == "$(jq -er --arg a "$a" '.more[$a]' "$out/metadata")  $a" ]] || { echo "the rebuilt SHA256SUMS.more differs from the approved digest of $a" >&2; exit 1; }
+  done
+fi
+rm -- "$out/built.more"
 # END check-assets
 install -m 0755 "$out/assets/aqmasd-linux-arm64" "$installstage/new"; rm "$out/assets/aqmasd-linux-arm64"
 chmod 0755 "$out/assets"; chmod 0644 "$out/assets/"* "$out/metadata"

@@ -84,8 +84,9 @@ func newUpdateLab(t *testing.T) *updateLab {
 		l.sums[a] = strings.Repeat("a", 64)
 	}
 	l.secondSums = maps.Clone(l.sums)
-	const id, id2 = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+	const id, id2, id3 = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003"
 	extra := release.Sums{release.DarwinAMD: strings.Repeat("e", 64)}.ExtraText()
+	more := release.Sums{release.LinuxARM: strings.Repeat("d", 64)}.MoreText()
 	serve := func(github bool, sums func() release.Sums) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "" {
@@ -93,11 +94,13 @@ func newUpdateLab(t *testing.T) *updateLab {
 			}
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/releases/tags/v1.0.1"):
-				fmt.Fprintf(w, `{"tag_name":"v1.0.1","assets":[{"name":"SHA256SUMS","id":1,"uuid":%q},{"name":"SHA256SUMS.extra","id":2,"uuid":%q}]}`, id, id2)
+				fmt.Fprintf(w, `{"tag_name":"v1.0.1","assets":[{"name":"SHA256SUMS","id":1,"uuid":%q},{"name":"SHA256SUMS.extra","id":2,"uuid":%q},{"name":"SHA256SUMS.more","id":3,"uuid":%q}]}`, id, id2, id3)
 			case github && strings.HasSuffix(r.URL.Path, "/releases/assets/1"), !github && r.URL.Path == "/attachments/"+id:
 				fmt.Fprint(w, sums().Text())
 			case github && strings.HasSuffix(r.URL.Path, "/releases/assets/2"), !github && r.URL.Path == "/attachments/"+id2:
 				fmt.Fprint(w, extra)
+			case github && strings.HasSuffix(r.URL.Path, "/releases/assets/3"), !github && r.URL.Path == "/attachments/"+id3:
+				fmt.Fprint(w, more)
 			default:
 				http.NotFound(w, r)
 			}

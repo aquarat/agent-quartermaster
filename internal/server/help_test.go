@@ -79,6 +79,15 @@ func TestHelpInstallFields(t *testing.T) {
 	if _, ok := help(record("1.2.3", commit)).CLISHA256[release.DarwinAMD]; ok {
 		t.Fatal("a record without extra gave a macOS x86-64 hash")
 	}
+	// A record with SHA256SUMS.more adds the 32-bit ARM Linux hash (0.18.0 on). A build this
+	// broker does not know, recorded by a newer one, is not offered.
+	more := strings.Repeat("d", 64)
+	if v := help(`{"version":"1.2.3","commit":"` + commit + `","github":` + string(text) + `,"extra":{"aqmas-darwin-amd64":"` + extra + `"},"more":{"aqmas-linux-arm":"` + more + `","aqmas-linux-riscv64":"` + more + `"},"sources":1}`); len(v.CLISHA256) != 5 || v.CLISHA256[release.LinuxARM] != more || v.CLISHA256[release.DarwinAMD] != extra {
+		t.Fatalf("record with more: %+v", v)
+	}
+	if _, ok := help(record("1.2.3", commit)).CLISHA256[release.LinuxARM]; ok {
+		t.Fatal("a record without more gave a 32-bit ARM hash")
+	}
 
 	for name, latest := range map[string]string{
 		"no record":         "",

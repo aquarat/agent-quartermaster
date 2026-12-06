@@ -836,7 +836,13 @@ func (b *lab) releases(versions ...string) {
 	extraSum := sha256.Sum256(extraBody)
 	assets[release.DarwinAMD] = extraBody
 	assets[release.ExtraSums] = []byte(release.Sums{release.DarwinAMD: hex.EncodeToString(extraSum[:])}.ExtraText())
-	names := []string{"SHA256SUMS", "aqmas-darwin-arm64", "aqmas-linux-amd64", "aqmas-linux-arm64", release.ExtraSums, release.DarwinAMD}
+	// So is one listed in SHA256SUMS.more (0.18.0 on); a build this broker does not know (a
+	// later release's) is listed there but neither fetched nor recorded.
+	moreBody := []byte("binary " + release.LinuxARM)
+	moreSum := sha256.Sum256(moreBody)
+	assets[release.LinuxARM] = moreBody
+	assets[release.MoreSums] = []byte(release.Sums{release.LinuxARM: hex.EncodeToString(moreSum[:])}.MoreText() + strings.Repeat("f", 64) + "  aqmas-linux-riscv64\n")
+	names := []string{"SHA256SUMS", "aqmas-darwin-arm64", "aqmas-linux-amd64", "aqmas-linux-arm64", release.ExtraSums, release.DarwinAMD, release.MoreSums, release.LinuxARM}
 	b.forge = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		want := map[string]string{"/api/v1/repos/example/aqmas": secretForge, "/gh/repos/example/aqmas": secretHub}
 		second := strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/attachments/")
@@ -965,6 +971,10 @@ func TestEnableUpdatesAndUpgrade(t *testing.T) {
 		t.Fatal("release cache not seeded")
 	case b.read("releases", "0.3.0", release.DarwinAMD) != "binary "+release.DarwinAMD || b.read("releases", "0.3.0", release.ExtraSums) == "" || !strings.Contains(b.read("releases", "latest.json"), `"extra":{"aqmas-darwin-amd64":`):
 		t.Fatal("SHA256SUMS.extra build not seeded or recorded")
+	case b.read("releases", "0.3.0", release.LinuxARM) != "binary "+release.LinuxARM || !strings.Contains(b.read("releases", "latest.json"), `"more":{"aqmas-linux-arm":`) || strings.Contains(b.read("releases", "latest.json"), "riscv64"):
+		t.Fatal("SHA256SUMS.more build not seeded or recorded")
+	case b.read("releases", "0.3.0", release.MoreSums) != release.Sums{release.LinuxARM: hex.EncodeToString(func() []byte { s := sha256.Sum256([]byte("binary " + release.LinuxARM)); return s[:] }())}.MoreText():
+		t.Fatal("the cache's SHA256SUMS.more does not list exactly the recorded builds: " + b.read("releases", "0.3.0", release.MoreSums))
 	}
 	for path, want := range map[string]os.FileMode{b.path("releases", "0.3.0"): 0755, b.path("releases", "0.3.0", "aqmas-linux-amd64"): 0644, b.path("releases", "0.3.0", "SHA256SUMS"): 0644,
 		b.path("releases", "latest.json"): 0644, b.l.status(): 0644, b.path("etc", "known_hosts"): 0644, b.path("etc", "github-read-token"): 0440, b.path("etc", "repo-key"): 0440, b.l.pins(): 0600, b.l.key(): 0600} {
