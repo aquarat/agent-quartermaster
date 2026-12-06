@@ -127,6 +127,20 @@ func mcpTools() []mcpTool {
 				"why":                      propWhy,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpOrgRequest(true)},
+		{Name: "aqmas_propose_target", Description: "Propose a new SSH target (like `aqmas target propose NAME --address ... --user ... --why ...`), once the machine trusts the aqmas SSH CA (TrustedUserCAKeys, and an AuthorizedPrincipalsFile listing USER@NAME for each login user). Needs an admission to the personal organisation. The owner sees the target on a card; the broker reads the machine's host key itself and a different host_key from yours cannot be approved. Approving adds the target at once: then ask for access as for any target (aqmas_exec, or `aqmas ssh`). Returns the status, the Ref, the target and the pinned host key." + blocks,
+			InputSchema: schema([]string{"name", "address", "users", "why"}, map[string]any{
+				"name":                     prop("string", "The target's name: lowercase letters, digits and hyphens (certificates name USER@NAME)."),
+				"address":                  prop("string", "IP address or host name the bastion and the hosts reach it at."),
+				"port":                     prop("integer", "SSH port (default 22)."),
+				"users":                    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 8, "description": "Login users certificates may be issued for."},
+				"aliases":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 8, "description": "Other names agents may use for it."},
+				"host_key":                 prop("string", "The host key you read (a .pub line, or one ssh-keyscan line), e.g. from ssh-keyscan -t ed25519 ADDRESS over a connection you trust."),
+				"exec_helper":              prop("string", "Absolute path of a root-owned aqmas binary on the target, to offer bound commands (aqmas_exec)."),
+				"high_risk":                prop("boolean", "Mark the target high-risk (no auto-approval, red cards)."),
+				"max_ttl_seconds":          prop("integer", "Cap on certificate lifetimes for this target (default: the broker's maximum)."),
+				"why":                      propWhy,
+				"approval_timeout_seconds": propApprove,
+			}), call: mcpProposeTarget},
 		{Name: "aqmas_with_ssh_key", Description: "Run a command on this host with an SSH key that stays in aqmas (like `aqmas ssh-agent PATH --why ... -- COMMAND`): git clone/fetch/push over SSH, ssh, scp, rsync -e ssh. The command gets SSH_AUTH_SOCK pointing at a private agent socket that offers exactly that key; each login is signed by the broker under one approved grant, and a grant that is still open is reused without asking. The command is started directly, without a shell; there is nobody to answer prompts, so pass options such as -o BatchMode=yes to ssh. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). No tool hands out a private key." + blocks,
 			InputSchema: schema([]string{"path", "why", "command"}, map[string]any{
 				"path":                     prop("string", "organisation/service/key of an SSH key (kind ssh-key in aqmas_list_credentials, which also shows its public line)."),
@@ -848,6 +862,35 @@ func mcpOrgRequest(create bool) func(context.Context, *Env, json.RawMessage) (st
 		}
 		return resultJSON(out)
 	}
+}
+
+// mcpProposeTarget is aqmas_propose_target.
+func mcpProposeTarget(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
+	var a struct {
+		Name, Address, Why string
+		Port               int
+		Users, Aliases     []string
+		HostKey            string `json:"host_key"`
+		ExecHelper         string `json:"exec_helper"`
+		HighRisk           bool   `json:"high_risk"`
+		MaxTTL             int    `json:"max_ttl_seconds"`
+		Approval           int    `json:"approval_timeout_seconds"`
+	}
+	if err := mcpArgs(raw, &a); err != nil {
+		return "", err
+	}
+	o := TargetOptions{Why: a.Why, ProposedTarget: api.ProposedTarget{Name: a.Name, Address: a.Address, Port: a.Port, Users: a.Users, Aliases: a.Aliases,
+		HostKey: a.HostKey, ExecHelper: a.ExecHelper, HighRisk: a.HighRisk, MaxTTLSeconds: a.MaxTTL}}
+	var r api.TargetProposal
+	err := approval(ctx, seconds(a.Approval, 600, 3600), func(actx context.Context) (err error) {
+		r, err = e.TargetPropose(actx, o)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return resultJSON(map[string]any{"status": r.Status, "ref": r.Ref, "target": r.Target, "approved": r.Status == api.TargetProposalApproved, "pinned_host_key": r.PinnedKey,
+		"notes": strings.TrimSpace(e.Stderr.(*progressWriter).String())})
 }
 
 // mcpSSH is the deprecated aqmas_ssh_exec: a login certificate and the remote login shell. It
