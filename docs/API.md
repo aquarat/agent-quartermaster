@@ -3481,7 +3481,8 @@ it are root-owned and not group- or other-writable. The child's environment is `
 `LOGNAME`, `PATH`, `SHELL`, `SSH_CONNECTION`, `SSH_CLIENT` from the helper's own plus the
 ticket's `env`. `PATH` lookup uses absolute entries only. Exit 126 on any refusal (ownership,
 signature, target, user, expiry plus 60 s skew, stdin size or digest, missing `cwd`, a resolved
-program of a higher tier than the ticket's, replay) and when the program cannot be executed
+program of a higher tier than the ticket's, an ordinary ticket whose command `cmdcheck.Analyze`
+finds high or refuses, as asked or as resolved (0.18.0), replay) and when the program cannot be executed
 (permission denied, exec format error); 127 only when the program is not found; else the
 program's status (128+signal when killed).
 
@@ -3544,7 +3545,9 @@ every listed target, `auto` on a high-risk target.
 Pending items of kind `exec`: `exec{target_host, target_address, target_port, login_user,
 principal, key_fingerprint, argv[], cwd, env[], stdin (base64), stdin_sha256, exec_flags[],
 exec_helper, tier: "ordinary"|"high", template?, template_name?, template_revision?,
-template_note?, analysis[]}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max` = 60.
+template_note?, analysis[], analysis_refused?}`; `risk` is `high` on the high tier; `ttl_requested` = `ttl_max` = 60.
+`analysis_refused` (0.18.0): this broker's analysis refuses the stored command (asked before an
+upgrade), with the refusal message; such a request can only be denied (409 on approve).
 `analysis` (0.18.0) is `api.ExecFinding {code, severity, word, start, end, message}`: the
 findings the canonical's `exec_analysis` carries, with the broker's words for each code (the
 page shows its own copy of the same table, `web/src/cmdcheckcodes.json`).

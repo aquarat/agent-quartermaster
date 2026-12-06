@@ -46,7 +46,8 @@ aqmas exec web-1 --check -- systemctl status --no-pager nginx.service   # asks n
   it exits 2 for a command the analysis refuses.
 * Exit status: the command's (128+signal when it was killed). **127** only when the program
   (or the helper itself) is not found on the target; **126** when the target's aqmas refused
-  (ticket, target, replay, stdin, missing directory, a program of a higher tier than approved)
+  (ticket, target, replay, stdin, missing directory, a program of a higher tier than approved,
+  a high finding of the command analysis on an ordinary ticket, §5.1)
   or the program could not be executed (permission denied, exec format error); **255** is
   ssh's own. Before the command runs: aqmas's 2 (also: the analysis refused the command,
   §5.1), 3, 4, 5, 130.
@@ -93,7 +94,8 @@ The certificate's `force-command` critical option is
      and relative entries are skipped);
   5. **the tier of what actually runs**: the program after the PATH lookup and every symlink is
      classified again (§5); a ticket approved as ordinary whose program classifies higher (a
-     `status` that links to a shell, a `PATH` entry pointing at busybox) is refused;
+     `status` that links to a shell, a `PATH` entry pointing at busybox) is refused, and so is
+     an ordinary ticket whose command the static analysis (§5.1) finds high or refuses;
   6. the nonce is unused (single use: an `O_EXCL` file per nonce hash in the state directory,
      default `~/.local/state/aqmas/exec`, kept a day).
 
@@ -206,17 +208,30 @@ behave are refused outright (`PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `EDITOR`, `*_P
 easy to read for the owner on a phone and for a static check. `internal/cmdcheck` reads every
 exec request when it is made, and again wherever the broker builds the card or the signed text:
 
-* **What it reads.** The argv as the helper runs it (no shell), looking through wrappers
-  (`sudo`, `doas`, `env`, `nice`, `timeout`, `nohup`, `setsid`, `runuser`, `chroot`,
-  `systemd-run`, `xargs`, `find -exec`, `docker`/`podman exec|run`, `kubectl exec`, `busybox`,
-  ...), and every shell script in it, parsed with `mvdan.cc/sh/v3/syntax` (bash, POSIX sh,
-  mksh, zsh): `sh|bash|dash|zsh|ksh -c SCRIPT` (also `bash -lc`, `busybox sh -c`), `su -c`,
-  `flock -c`, `script -c`, `watch`'s command, ssh's remote command (the words after the host,
-  joined as the remote shell joins them), a script a shell reads on stdin (`sh`, `bash -s`,
-  `ssh HOST` with stdin), a here-document or here-string fed to a shell, and scripts inside those
-  scripts (at most three deep). Inside a script every simple command goes through the same
-  rules as an argv. Interpreter code (`python -c`, `perl -e`, `node -e`, awk programs, ...) is
-  not read, only reported.
+* **What it reads.** The argv as the helper runs it (no shell). Options are parsed getopt
+  style per program (clusters such as `curl -sSLo FILE`, attached values such as `-o/path` or
+  `-T/etc/passwd`, options after operands). Every program `classify.json` lists as a wrapper is
+  looked through (a test checks it): `sudo`, `doas`, `pkexec`, `run0`, `setpriv`, `capsh --`,
+  `sg`, `env`, `nice`, `timeout`, `nohup`, `setsid`, `runuser`, `chroot`, `nsenter`,
+  `unshare`, `systemd-run`, `systemd-nspawn`, `machinectl shell`, `bwrap`, `firejail`, `proot`,
+  `chpst`, `strace`, `perf`, `xargs`, `parallel`, `find -exec`, `tmux new`, `screen`,
+  `busybox`, ...; also `docker`/`podman exec|run`, `kubectl exec`, `rsh`, `mosh`, `sshpass`.
+  Every shell script in it is parsed with `mvdan.cc/sh/v3/syntax` (bash, POSIX sh, mksh):
+  `sh|bash|dash|ksh -c SCRIPT` (also `bash -lc`, `bash -cO extglob`, `busybox sh -c`), `su -c`,
+  `flock -c`, `script -c`, `sg`, `watch`'s and `tmux`'s commands, ssh's remote command (the
+  words after the host, joined as the remote shell joins them; OpenSSH's options after the
+  host are skipped as ssh skips them), command-valued options and settings (`ProxyCommand=`,
+  `--rsh=`, `--to-command=`, `core.pager=`, `alias.x=`), a script a shell reads on stdin
+  (`sh`, `bash -s`, `bash /dev/stdin`, `ssh HOST` with stdin), a here-document or here-string
+  fed to a shell, and scripts inside those scripts (at most three deep). Inside a script every
+  simple command goes through the same rules as an argv, and a pipe's output reaches every
+  command of a subshell or block it feeds. A word with a glob, a brace expansion or an
+  expansion is matched as a pattern against the credential and system files the rules know
+  (`cat /etc/shad*`, `cat ~/.ssh/*`, `cat /proc/$$/environ`, `> /etc/pass*`). Interpreter code
+  (`python -c`, `perl -e`, `node -e`, awk programs, ...) is not read, only reported (and an
+  awk program with `system()`, a sed script with `e`, a `vim -c '!..'`, `sqlite3 .shell` are
+  high). zsh, fish, csh and PowerShell scripts are refused: zsh's glob qualifiers, parameter
+  flags and precommand modifiers run code in ways the bash parser does not model.
 * **Findings** have a code, a severity and a place: the argv word (or stdin) and the byte range
   in it. The codes and their words are data, `internal/cmdcheck/codes.json` (the page's
   `web/src/cmdcheckcodes.json` is a byte-identical copy, checked by a test). Classes:
@@ -228,26 +243,45 @@ exec request when it is made, and again wherever the broker builds the card or t
     (`base64 -d | sh`, `xxd -r | bash`, `printf '\x..' | sh`, `python -c "exec(b64decode(..))"`);
     downloads run as code (`curl ... | sh`, `bash <(curl ...)`, `bash -c "$(curl ...)"`,
     `source <(curl ...)`); a shell or interpreter reading code from a pipe; here-documents fed
-    to interpreters; functions and aliases defined and then called; `trap`; `PATH=` changes;
-    `env -S`; long encoded blobs; long lines, long pipelines, long scripts, deep nesting;
+    to interpreters; functions and aliases defined and then called; `trap`; `PATH=` changes and
+    `hash -p`; `env -S`; long encoded blobs; long lines, long pipelines, long scripts, deep
+    nesting; refused: a program name that is a glob or a brace expansion (`{rm,-rf,/}`,
+    `/???/?m`) or has characters outside printable ASCII (homoglyphs, invisible characters); a
+    file the same command wrote and then runs or sources; text with `$(...)` inside an array
+    subscript (`'a[$(id)]'`, run when bash reads it as a number); `${x@P}` and `mapfile -C`;
+    `enable -f`; a variable that makes the shell or the loader run code (`LD_PRELOAD`,
+    `BASH_ENV`, `ENV`, `PS4`, `PROMPT_COMMAND`, ...), and any exported or prefix assignment
+    (also `env NAME=...`) of a name the exec request itself may not set (the env blocklist;
+    the locale, `TZ`, `TERM` and a pager of `cat` pass);
   * *destructive*: `rm -r` at `/`, a home directory, `.`, a wildcard, a top-level or system
     directory, or a path computed at run time (also through `xargs` and `find -exec`);
     `--no-preserve-root`; `mkfs*`, `mkswap`; `dd of=/dev/...`; `wipefs`, `shred`, `blkdiscard`;
     partition tools; removing, truncating or overwriting system files; recursive
-    `chmod`/`chown`/`chgrp` at `/` or a system directory; `find -delete` at `/` or a top-level
-    directory; `git clean -f`, `git reset --hard`, `git push --force` (warnings); writes under
-    `/etc` (a warning);
+    `chmod`/`chown`/`chgrp` at `/` or a system directory; loosening the mode or changing the
+    owner or attributes of an account, sudo, SSH or credential file; `find -delete` (or `find
+    -exec rm`) at `/` or a top-level directory; `rsync --delete` into `/` or a system directory;
+    unpacking an archive (`tar -x -C`, `unzip -d`) into `/`, a home directory, `~/.ssh` or a
+    system directory; `git clean -f`, `git reset --hard`, `git push --force` (warnings); writes
+    under `/etc` (a warning). Write targets include `-o`/`--output-dir` of curl, `-O`/`-P` of
+    wget, the destination directory of `cp`/`mv`/`install`/`ln` (with each source's name),
+    `>&` redirections, and `sudoedit`;
   * *persistence and privilege*: crontab changes (not `crontab -l`), `at`/`batch`, `systemctl
     enable|link|edit|...`, unit files, `authorized_keys` and `ssh-copy-id`, sshd's
-    configuration, sudoers, profile and rc files (`/etc/profile.d`, `~/.bashrc`,
-    `/etc/ld.so.preload`, ...), setuid and setgid modes, account tools (`useradd`, `usermod`,
+    configuration, anything in `~/.ssh` (`rc`, `environment`, `config`, keys), sudoers,
+    profile and rc files (`/etc/profile.d`, `~/.bashrc`, `~/.bash_aliases`, `~/.gitconfig`,
+    `.git/hooks/`, `~/.config/autostart/`, `~/bin`, `/etc/ld.so.preload`, ...), `git config` of
+    a command-valued key, `loginctl enable-linger`, setuid and setgid modes, account tools (`useradd`, `usermod`,
     `passwd`, ...) and files (`/etc/passwd`, `/etc/group`, PAM), aqmas's own helper, CA file and
     replay state (§9), containers given the host (`--privileged`, `-v /:/host`, `--pid=host`);
-  * *credential access*: SSH private keys (also archiving `~/.ssh`), `/etc/shadow`, aqmas's
-    data (`/var/lib/aqmas`, `/etc/aqmas`, `~/.config/aqmas`, the exec state), cloud, registry,
-    git, database and GnuPG credential files, TLS private keys, `/proc/*/environ`, environment
-    dumps (`env` and `printenv` alone, `set` alone, `export -p`, `declare -p`), `ps e`;
-    listing such a place (`ls`, `stat`, ...) is a warning;
+  * *credential access*: any key file in `~/.ssh` (also archiving `~/.ssh`), `/etc/shadow`,
+    aqmas's data (`/var/lib/aqmas`, `/etc/aqmas`, `~/.config/aqmas`, the exec state), cloud,
+    registry, git, database, Kubernetes (`/etc/kubernetes/*.conf`, `k3s.yaml`), WireGuard,
+    Tailscale and GnuPG credential files, `.env` files, shell histories, TLS private keys,
+    `/proc/*/environ`, `file://` URLs of these, the cloud metadata service (`169.254.169.254`),
+    files uploaded or given as configuration (`curl -d @FILE`, `-K FILE`), environment dumps
+    (`env` and `printenv` alone, `set` alone, `export -p`, `declare -p`, `systemctl
+    show-environment`), `ps e`, `gpg --export-secret-keys`; listing such a place (`ls`, `stat`,
+    ...) is a warning;
   * *network egress*: `curl`, `wget`, `nc`, `socat`, `telnet`, `ssh`, `scp`, `sftp`, `rsync`:
     to localhost or a local network (a private address, a name without a dot, `.local`,
     `.lan`, `.internal`, `.home.arpa`, ...) a note, to any other host a warning, to a host
@@ -257,9 +291,12 @@ exec request when it is made, and again wherever the broker builds the card or t
     `/proc/sysrq-trigger`; `systemctl stop|disable|mask|kill` (and `service ... stop`) of a unit
     the host needs to stay reachable (sshd, aqmasd, networking, NetworkManager, resolved, dbus,
     docker, tailscaled, cloudflared, the firewall, ...) high, of another unit a note; restarting
-    such a unit a warning; `iptables -F|-X|-P`, `nft flush`, `iptables-restore`, `ufw
-    disable|reset`; interfaces, addresses or routes taken down; `kill -1`, `kill 1`,
-    `killall`/`pkill` of such a process (others a warning).
+    such a unit a warning (a unit pattern such as `'*'` counts as such a unit);
+    `iptables -F|-X|-P`, a `DROP`/`REJECT` rule without a source or on port 22, `nft flush` or
+    a drop rule, `iptables-restore`, `ufw disable|reset|default deny|deny 22`; interfaces,
+    addresses or routes taken down (`ip route del|replace default`, `tailscale down`, `wg-quick
+    down`); `kill -1`, `kill 1`, `killall`/`pkill` of such a process (also `pkill -f` patterns
+    that match one, or everything; others a warning).
 * **Severities.** `info` and `warn` are shown on the card. **`high`** is shown and adds the
   flag `analysis`: the high tier, so no template, rule, window or batch approves it, there is
   no "don't ask again" for it, and the ticket's tier is high. **`refuse`** turns the request
@@ -268,14 +305,24 @@ exec request when it is made, and again wherever the broker builds the card or t
   paths, one step per request; AGENTS.md "Writing commands that pass"). The CLI and the MCP
   tool run the same analysis first and refuse with exit 2. A refusal is audited
   (`exec_refused`).
-* **Refused** (never shown to the owner): `eval`; a computed program name; a spliced or escaped
-  program name; a computed script, sourced file or decoded/downloaded code run by a shell or
-  interpreter; `$IFS`; a script that does not parse (or is for fish, csh, PowerShell, ...);
-  binary stdin fed to a shell; limits: a script over 16 KiB, over 4000 syntax nodes in all, a
-  line over 512 bytes, nesting over 10, scripts more than three deep, more than 32 findings.
+* **Refused** (never shown to the owner): `eval`; a computed, spliced, escaped, globbed or
+  non-ASCII program name; a computed script, sourced file or decoded/downloaded code run by a
+  shell or interpreter (also `xargs sh -c` without a script); a file the command wrote and then
+  runs; `$IFS`; subscript injection, `${x@P}`, `mapfile -C`, `enable -f`; variables that make
+  the shell or loader run code; a script that does not parse, or is for zsh, fish, csh,
+  PowerShell, ...; binary stdin fed to a shell; limits: a script over 64 KiB (all that stdin
+  carries), over 60000 syntax nodes in all, a line over 512 bytes, nesting over 10, scripts
+  more than three deep, more than 32 findings (notes of one kind count at most three times).
 * **Only up.** The analysis adds findings and at most one flag; it never removes a flag or
   lowers a tier, and it approves nothing. The classifier above is unchanged and still decides
-  the other flags; the helper still checks the resolved program.
+  the other flags.
+* **On the target too.** The exec helper runs the same analysis on an ordinary-tier ticket,
+  on the command as asked and as it resolves (after the PATH lookup and symlinks, with the
+  approved env and stdin), and refuses it (126) when anything is high or refused: an ordinary
+  ticket from a broker that left a finding out, or from an older broker, does not run. A
+  high-tier ticket is not checked again (the owner tapped for it).
+* **After an upgrade.** A pending request whose command this broker's analysis refuses (it was
+  asked before the upgrade) can only be denied; its card says so and offers no approval.
 * **Signed.** The findings are part of the card and of the owner's signed text
   (`exec_analysis`, API.md), and the broker derives them again from the stored command when it
   applies the decision. The page cannot run the analysis: it checks that the signed findings
@@ -432,7 +479,9 @@ is ordinary tier. Templates should name the programs they intend.
   class, through wrappers, ssh, `su -c`, `watch`, containers, `xargs`, `find -exec`, stdin
   scripts), the exact spans in scripts and on stdin, the limits, determinism, the canonical
   encoding and its checks, the page's copy of the codes, and a fuzz target (no panic, spans
-  always inside the command, findings that decode).
+  always inside the command, findings that decode); `review_test.go`: every bypass an
+  independent review confirmed, ordinary commands those fixes must leave alone, and every
+  `classify.json` wrapper looked through.
 * `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
   stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
   tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the
@@ -441,7 +490,8 @@ is ordinary tier. Templates should name the programs they intend.
   forced command, templates (whole-argv classification), the web copy of the lists.
 * `internal/client`: the helper (single use, concurrent replay, refusals incl. wrong target
   and extra stdin bytes, ownership check, environment allowlist, resolved-program tier,
-  `PATH` without `.`, exit codes 126/127) and the CLI's certificate check.
+  `PATH` without `.`, the analysis re-run on an ordinary ticket, exit codes 126/127) and the
+  CLI's certificate check.
 * `internal/server`: the analysis (refused 400 `command_unreadable`, audited, never pending;
   a high finding high tier, on the card, signed, the ticket high, an auto template not
   applied, a note-only command still templated), create, card, signed text, one-time delivery, late collection, refusals
