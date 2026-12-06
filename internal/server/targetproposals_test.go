@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -474,5 +477,73 @@ func TestTargetProposalSealed(t *testing.T) {
 	}
 	if tg, ok := x.s.cfg.Target("frame-2"); !ok || tg.HostKey != line {
 		t.Fatalf("after restart %+v", tg)
+	}
+}
+
+// Review findings: a key type the machine does not offer is a mismatch, not "unreachable"; a
+// shared address with a shared user, or a different key at the same address, cannot be
+// approved; loopback addresses are refused.
+func TestTargetProposalReviewFindings(t *testing.T) {
+	x := newTargetEnv(t)
+	k, _ := hostKey(t)
+	x.keys["192.0.2.98"] = k // ed25519 only
+	ec, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	requireNoError(t, err)
+	eck, _ := ssh.NewPublicKey(&ec.PublicKey)
+	_, p, _ := x.propose(frame(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(eck)))), targetReason)
+	pv, _ := x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if pv.Key.Match != "mismatch" || pv.Key.Pinned != "" || len(pv.Problems) == 0 {
+		t.Fatalf("an unoffered key type: %+v %+v", pv.Key, pv.Problems)
+	}
+	x.tap(api.TargetChange{Action: "deny", ID: p.ID})
+
+	// db-1 is 192.0.2.61:22 for alice, with a pinned key.
+	dbKey, _ := x.s.cfg.Target("db-1")
+	pk, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(dbKey.HostKey))
+	x.keys["192.0.2.61"] = pk
+	_, p, _ = x.propose(api.ProposedTarget{Name: "db-1-new", Address: "192.0.2.61", Users: []string{"alice"}}, targetReason)
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if !strings.Contains(strings.Join(pv.Problems, " "), "same login user alice") {
+		t.Fatalf("shared address and user: %v", pv.Problems)
+	}
+	x.tap(api.TargetChange{Action: "deny", ID: p.ID})
+	_, p, _ = x.propose(api.ProposedTarget{Name: "db-1-ops", Address: "192.0.2.61", Users: []string{"ops"}}, targetReason)
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if len(pv.Problems) != 0 || !strings.Contains(strings.Join(pv.Warnings, " "), "same address") {
+		t.Fatalf("shared address, other user: %v %v", pv.Problems, pv.Warnings)
+	}
+	other, _ := hostKey(t)
+	x.keys["192.0.2.61"] = other
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if !strings.Contains(strings.Join(pv.Problems, " "), "different host key") {
+		t.Fatalf("another key at the same address: %v", pv.Problems)
+	}
+	for _, a := range []string{"127.0.0.1", "localhost", "0.0.0.0", "169.254.1.1", "::1", "ff02::1"} {
+		if st, _, _ := x.propose(api.ProposedTarget{Name: "lo", Address: a, Users: []string{"root"}}, targetReason); st != 400 {
+			t.Fatalf("%s: %d", a, st)
+		}
+	}
+}
+
+// Review finding: an older database (the pin behind its anchor) does not bring back a web
+// target, and the page says why nothing can change.
+func TestTargetProposalRollbackHoldsWebTargets(t *testing.T) {
+	x := newTargetEnv(t)
+	k, line := hostKey(t)
+	x.keys["192.0.2.98"] = k
+	_, p, _ := x.propose(frame(line), targetReason)
+	_, fst, _ := x.tap(api.TargetChange{Action: "add", ID: p.ID})
+	mustStatus(t, "approve", fst, 200)
+	// The anchor names a later pin than the database holds (as after restoring a backup).
+	requireNoError(t, os.WriteFile(x.s.pinAnchorPath(), []byte(`{"repins":5,"sha256":"`+strings.Repeat("ab", 32)+`"}`), 0o600))
+	x.restartTargets()
+	if _, ok := x.s.cfg.Target("frame-2"); ok {
+		t.Fatal("a web target is served while the pin is behind its anchor")
+	}
+	if st, _ := x.ask("frame-2", "root", 600); st == 201 {
+		t.Fatal("an agent can ask for it")
+	}
+	if got := x.owner(); !strings.Contains(got.Reason, "config-pin.head") {
+		t.Fatalf("reason %q", got.Reason)
 	}
 }

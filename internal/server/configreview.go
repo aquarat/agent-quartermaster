@@ -79,19 +79,25 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 	// A Cloudflare configuration made on the approval page lives in the pin
 	// (cfweb.go): without an enabled [cloudflare] in the file, it is served.
 	s.cfWebOverlay(p)
-	// So do the SSH targets approved on the page (targetproposals.go).
-	s.webTargetsOverlay(p)
+	var rollback *pinRollback
+	if !(s.sealSetup || s.bucketMigrate || s.recovery || mode == modeMigration || mode == modeSetup) {
+		if rollback = s.anchorPin(p); rollback != nil {
+			s.log.Error("the configuration pin is older than the one this broker applied last: Cloudflare and the SSH targets added on the approval page are held until the owner confirms or re-applies the configuration", "reason", rollback.Reason)
+		}
+	}
+	// So are the SSH targets approved on the page (targetproposals.go), unless the pin is
+	// behind its anchor: an older database must not bring back a target the owner removed
+	// since (they then show as removed in the configuration review).
+	if rollback == nil {
+		s.webTargetsOverlay(p)
+	}
 	plan, err := organisations.CurrentConfig(s.cfg, s.ownerID, s.sshPin(), s.pki.CAPin())
 	if err != nil {
 		return err
 	}
 	c := &s.pin
 	c.sha, c.chain, c.plan, c.pinned, c.repins, c.last = p.SHA, p.Chain, plan, p.Config.TargetDefs(), p.Repins, p.Last
-	if !(s.sealSetup || s.bucketMigrate || s.recovery || mode == modeMigration || mode == modeSetup) {
-		if c.rollback = s.anchorPin(p); c.rollback != nil {
-			s.log.Error("the configuration pin is older than the one this broker applied last: Cloudflare is held until the owner confirms or re-applies its configuration", "reason", c.rollback.Reason)
-		}
-	}
+	c.rollback = rollback
 	if plan.ConfigHash == p.SHA {
 		return nil
 	}

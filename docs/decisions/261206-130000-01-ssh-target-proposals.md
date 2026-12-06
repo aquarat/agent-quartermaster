@@ -83,3 +83,20 @@ target is served at once. Wire contract: docs/API.md "SSH target proposals".
 **Why not reuse Settings → Configuration as is.** It reviews a file the owner edited as root on
 the bastion; the point of the issue is that adding a routine machine should not need a root
 shell there.
+
+**Review fixes (same day, an independent review of the branch).**
+
+10. **A key type the machine does not offer is a mismatch**, not "unreachable": when the read
+    for the agent's key type fails, the broker reads again with its usual list, and any key it
+    gets is compared (and differs). Before, an agent could give a key of a type the machine
+    lacks and have its own key pinned with only the "unchecked" warning. Legacy `ssh-rsa`
+    (SHA-1) signatures are accepted for the read, last, so an old server is not left unread.
+11. **A pin behind its anchor** (an older database put back) **does not bring web targets
+    back**: they are not served (the configuration review shows them as removed) until the
+    rollback is resolved: on a sealed broker by confirming in the Vault, on an unsealed one by
+    deleting `config-pin.head` as root and restarting (the page says so).
+12. **Another target at the same address and port**: a shared login user cannot be approved
+    (asking by address would become ambiguous and fail for the existing target); a different
+    pinned host key there cannot be approved; otherwise a warning names the other target.
+13. The proposing host must still be admitted to the personal organisation at approval;
+    loopback, unspecified, link-local and multicast addresses (and `localhost`) are refused.
