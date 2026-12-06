@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/maint"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfaccess"
@@ -92,6 +93,9 @@ type Server struct {
 	// pin is the configuration pin of a cut-over broker and any configuration change
 	// waiting for the owner's review (configreview.go).
 	pin configState
+	// keyscan reads an SSH target's host key for a proposal's review (targetproposals.go);
+	// nil: the real one. Tests replace it.
+	keyscan func(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error)
 	// bastionOn: the bastion tables exist and the bastion endpoints serve (normal serving
 	// only: never during a cutover, a seal import, a migration or recovery).
 	bastionOn bool
@@ -256,6 +260,9 @@ func New(o Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
+	// From here on target lookups answer from the live list: a target approved or removed
+	// on the approval page changes it without a restart (targetproposals.go).
+	s.cfg.Live()
 	if sealed {
 		if err = s.loadSeal(mode); err == nil {
 			err = s.setupSealedNotices()
@@ -470,6 +477,11 @@ func (s *Server) sweeper(ctx context.Context) {
 			if q := s.store.Q(); q.Scoped() {
 				if n, err := q.SweepOrgRequests(ctx, s.now()); err != nil {
 					s.log.Warn("organisation request sweep failed", "error", err)
+				} else if n > 0 {
+					s.bcast.notify()
+				}
+				if n, err := q.SweepTargetProposals(ctx, s.now()); err != nil {
+					s.log.Warn("SSH target proposal sweep failed", "error", err)
 				} else if n > 0 {
 					s.bcast.notify()
 				}

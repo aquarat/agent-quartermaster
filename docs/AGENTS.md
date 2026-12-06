@@ -204,6 +204,29 @@ address". Their certificate works from any address until it expires (an hour at 
 ask for the shortest `--ttl` that does the job, never copy the cached key or certificate
 anywhere, and expect a passkey tap for every certificate.
 
+### Add a new machine as an SSH target
+
+When a new machine should be reachable through aqmas, prepare it and then propose it to the
+owner; you do not need the bastion or its configuration file. On the machine (as root):
+install the SSH CA as `TrustedUserCAKeys` and an `AuthorizedPrincipalsFile` that lists
+`USER@NAME` for each login user (NAME is the target name you propose), check `sshd -t`, and
+reload sshd. Then, from a host admitted to the personal organisation:
+
+```sh
+ssh-keyscan -t ed25519 192.0.2.98 > frame.key       # over a network path you trust
+aqmas target propose frame-2 --address 192.0.2.98 --user root \
+  --host-key-file frame.key --why "the second photo frame: agents deploy the slideshow to it"
+```
+
+It prints a Ref and waits for the owner (Ctrl-C withdraws). The broker reads the machine's
+host key itself when the owner opens the card: a `--host-key` that differs cannot be
+approved, so give the key you actually read, or none. Approving adds the target at once; ask
+for access to it as for any other (`aqmas exec`, `aqmas ssh`). `--exec-helper
+/usr/local/bin/aqmas` offers bound commands when aqmas is installed root-owned there;
+`--port`, `--alias`, `--high-risk` and `--max-ttl SECONDS` are the other settings an agent may
+propose. The answer is the same whether or not a target of that name exists: the owner's
+card says so. Changing or removing a target stays the owner's.
+
 ### Run a command with a secret or an env set
 
 ```sh
@@ -621,7 +644,8 @@ or, for any client that reads an `mcpServers` map:
 
 Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
 `aqmas_list_targets`, `aqmas_list_orgs` (`aqmas org ls`), `aqmas_request_org` and
-`aqmas_create_org` (`aqmas org request` and `aqmas org create`), `aqmas_run`, `aqmas_sign`,
+`aqmas_create_org` (`aqmas org request` and `aqmas org create`), `aqmas_propose_target`
+(`aqmas target propose`), `aqmas_run`, `aqmas_sign`,
 `aqmas_with_ssh_key`, `aqmas_describe` (`aqmas describe PATH --why ...` above), `aqmas_exec` (one
 command on an SSH target, as `aqmas exec` above), `aqmas_store_env` (an `aqmas set import`
 of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; refusals and
@@ -632,7 +656,7 @@ the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAN
 will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
 `aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_describe`, `aqmas_with_github`,
-`aqmas_request_org`, `aqmas_create_org`) **block until the owner decides** or
+`aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

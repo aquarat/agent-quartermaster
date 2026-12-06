@@ -1010,6 +1010,7 @@ func (s *Server) cfDerive(ctx context.Context, sess string, in api.CFChange) (*c
 		return nil, err
 	}
 	cfg := *s.cfg
+	cfg.Targets = s.cfg.TargetList() // with the targets approved on the page since the start
 	cfg.Cloudflare = config.Cloudflare{}
 	if pl.newConf != nil {
 		cfg.Cloudflare = *pl.newConf

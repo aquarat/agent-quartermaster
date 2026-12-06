@@ -106,6 +106,8 @@ export interface Api {
   /** Settings → Configuration changed: the waiting review (null when none). */
   configReview?(): Promise<import('./configReview').ConfigView | null>;
   configPost?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
+  targets?(): Promise<import('./targetProposals').OwnerTargets>;
+  targetPost?<T>(path: 'preview' | 'challenge' | 'finish', body: unknown): Promise<T>;
   /** Every organisation's command templates (docs/EXEC.md §7). */
   execTemplates?(): Promise<import('./types').ExecTemplates[]>;
   migration?():Promise<{id:string;plan:string;recovery_sha256:string}|null>;
@@ -213,6 +215,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     orgScopeKey: (id, body) => call('POST', `/api/ui/org-requests/${seg(id)}/scope-key`, body),
     configReview: () => call('GET','/api/ui/config/review'),
     configPost: (path, body) => call('POST', `/api/ui/config/review/${path}`, body),
+    targets: () => call('GET','/api/ui/targets'),
+    targetPost: (path, body) => call('POST', `/api/ui/targets/${path}`, body),
     execTemplates: () => call('GET','/api/ui/exec-templates'),
     help: () => call('GET','/api/ui/help'),
     state: () => call<UIState>("GET", "/api/ui/state"),

@@ -521,6 +521,16 @@ func (f *recoveryFlow) commit(ctx context.Context, text string, assertion []byte
 				return err
 			}
 		}
+		// And SSH target proposals.
+		var targetProposals int
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='target_proposals'`).Scan(&targetProposals); err != nil {
+			return err
+		}
+		if targetProposals > 0 {
+			if _, err = tx.ExecContext(ctx, `UPDATE target_proposals SET status='superseded' WHERE status='pending'`); err != nil {
+				return err
+			}
+		}
 		// Rekey every scope (§10): the retired passkeys' wraps, and copies of
 		// them in old backups, open only the old scope keys. Every bucket gets
 		// a new key pair under the new scope key and every record is

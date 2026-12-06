@@ -934,6 +934,12 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 			return 0, err
 		}
 		n += o
+		// So do SSH target proposals (targetproposals.go).
+		t, err := q.TargetProposalsPending(ctx, host, now)
+		if err != nil {
+			return 0, err
+		}
+		n += t
 	}
 	if s.seal != nil && err == nil {
 		e, err := q.EnvPending(ctx, host, now)

@@ -75,6 +75,15 @@ Usage:
       title defaults to ORG). The answer is the same whether or not it exists; the owner
       decides on a card: admit, create and admit, or deny. Prints the Ref and waits;
       Ctrl-C withdraws. Exit 0 admitted, 3 denied, 4 expired or superseded.
+  aqmas target propose NAME --address ADDR --user USER [--user USER2 ...] --why REASON
+         [--port 22] [--alias NAME ...] [--host-key "TYPE BASE64" | --host-key-file FILE]
+         [--exec-helper /usr/local/bin/aqmas] [--high-risk] [--max-ttl SECONDS]
+      Propose a new SSH target once the machine trusts the SSH CA (TrustedUserCAKeys and
+      an AuthorizedPrincipalsFile listing USER@NAME). Needs an admission to the personal
+      organisation. The broker reads the machine's host key itself when the owner reviews
+      the card; --host-key (a .pub line or ssh-keyscan output) must match it, or the card
+      cannot be approved. Prints the Ref and waits; Ctrl-C withdraws. Exit 0 approved (the
+      target is served at once), 3 denied, 4 expired or superseded.
   aqmas status [REQUEST-ID]   enrollment + cached certificates, or one request
   aqmas list [--json]         this host's active grants on the server
   aqmas ssh-config [USER@]HOST...  print an opt-in ~/.ssh/config snippet (read its notes)
@@ -303,6 +312,8 @@ func run(args []string) int {
 		return fail(env.Describe(ctx, o))
 	case "org":
 		return runOrg(ctx, env, rest)
+	case "target":
+		return runTarget(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
 		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true})
 		if err != nil {
@@ -892,6 +903,43 @@ func runOrg(ctx context.Context, env *client.Env, rest []string) int {
 		return fail(err)
 	}
 	return bad(fmt.Sprintf("org needs ls, request or create, not %q", op))
+}
+
+// runTarget is `aqmas target propose` (docs/API.md "SSH target proposals").
+func runTarget(ctx context.Context, env *client.Env, rest []string) int {
+	bad := func(msg string) int {
+		return fail(&client.UsageError{Msg: msg})
+	}
+	if len(rest) == 0 || rest[0] != "propose" {
+		return bad("target needs propose (aqmas targets lists the targets)")
+	}
+	f, err := parseFlags(rest[1:], map[string]bool{"why": true, "address": true, "port": true, "user": true, "alias": true, "host-key": true, "host-key-file": true, "exec-helper": true, "high-risk": false, "max-ttl": true})
+	if err != nil {
+		return fail(err)
+	}
+	if f.cmd != nil {
+		return bad("target propose takes no -- COMMAND")
+	}
+	if len(f.pos) != 1 {
+		return bad("target propose needs one target name")
+	}
+	if strings.TrimSpace(f.str["why"]) == "" {
+		return bad("target propose needs --why \"...\": what the machine is and why agents need to reach it, shown to the owner")
+	}
+	o := client.TargetOptions{Why: f.str["why"], HostKeyFile: f.str["host-key-file"]}
+	o.Name, o.Address, o.Users, o.Aliases = f.pos[0], f.str["address"], f.multi["user"], f.multi["alias"]
+	o.HostKey, o.ExecHelper, o.HighRisk = f.str["host-key"], f.str["exec-helper"], f.bool["high-risk"]
+	for flag, dst := range map[string]*int{"port": &o.Port, "max-ttl": &o.MaxTTLSeconds} {
+		if v, ok := f.str[flag]; ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return bad("--" + flag + " is a positive whole number (seconds for --max-ttl)")
+			}
+			*dst = n
+		}
+	}
+	_, err = env.TargetPropose(ctx, o)
+	return fail(err)
 }
 
 type flags struct {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -55,6 +56,9 @@ type Config struct {
 	// vetting service for shadow votes (docs/LLM-VETTING.md). It never changes a decision. It is
 	// not part of the personal catalogue's configuration fingerprint.
 	Vetting Vetting `toml:"vetting"`
+
+	// live, when set (Live), is the target list lookups answer from in a serving broker.
+	live *LiveTargets
 }
 
 // Vetting configures the broker's side of LLM vetting (shadow mode).
@@ -178,6 +182,12 @@ type Target struct {
 	// refuses to run unless it and its directories are root-owned and not group- or
 	// other-writable (docs/EXEC.md §6, §9).
 	ExecHelperUserOwned bool `toml:"exec_helper_user_owned" json:",omitempty"`
+	// Source is "" for a target read from the configuration file and SourceWeb for one an
+	// agent proposed and the owner approved on the approval page (decision
+	// 261206-130000-01): that one lives in the configuration pin, never in the file (no TOML
+	// key). Empty is left out of the JSON form, so every fingerprint made before the field
+	// existed is unchanged.
+	Source string `toml:"-" json:",omitempty"`
 }
 
 // Exec returns how the target starts its exec helper; ok is false when it offers no exec.
@@ -218,9 +228,50 @@ func (t Target) Principal(u string) string {
 	return u + "@" + t.Name
 }
 
+// LiveTargets is the target list a serving broker answers from once the owner approved or
+// removed a target on the approval page (without a restart; every other part of the
+// configuration stays what it was at start). Until then it is empty and c.Targets is used.
+// Copies of a Config share it.
+type LiveTargets struct {
+	p atomic.Pointer[[]Target]
+}
+
+// Live starts an empty live list (call it before serving: a lookup never races with it). A
+// list a previous server made with the same Config is dropped.
+func (c *Config) Live() {
+	c.live = &LiveTargets{}
+}
+
+// TargetList is a copy of the targets served now.
+func (c *Config) TargetList() []Target {
+	if c.live != nil {
+		if p := c.live.p.Load(); p != nil {
+			return slices.Clone(*p)
+		}
+	}
+	return slices.Clone(c.Targets)
+}
+
+// ReplaceTargets changes the served targets (after a re-pin that added or removed one).
+func (c *Config) ReplaceTargets(t []Target) {
+	if c.live == nil {
+		c.Live()
+	}
+	t = slices.Clone(t)
+	c.live.p.Store(&t)
+}
+
+// ValidateTargets checks a target list as Validate checks a file's (names, addresses, users,
+// principals, aliases, host keys, exec helpers and the [bastion] name), against the given
+// [ttl] and [bastion]. The targets are normalised in place (port 22 by default).
+func ValidateTargets(ttl TTL, bastion Bastion, targets []Target) error {
+	c := Config{PublicBaseURL: "https://validate.invalid", DataDir: "/", ClientCertDays: 1, TTL: ttl, Bastion: bastion, Targets: targets}
+	return c.Validate()
+}
+
 // Target looks up a target by name.
 func (c *Config) Target(name string) (Target, bool) {
-	for _, t := range c.Targets {
+	for _, t := range c.TargetList() {
 		if t.Name == name {
 			return t, true
 		}
@@ -491,7 +542,7 @@ func (c *Config) Resolve(selector, user string) (Target, error) {
 		return Target{}, err
 	}
 	var matches []Target
-	for _, t := range c.Targets {
+	for _, t := range c.TargetList() {
 		if port != 0 && port != t.Port {
 			continue
 		}

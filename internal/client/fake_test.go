@@ -141,6 +141,7 @@ type fakeServer struct {
 	prop    fakeProps
 	orgs    fakeOrgs     // organisation requests (orgs_test.go)
 	desc    fakeDescribe // descriptions (describe_test.go)
+	targets fakeTargets  // SSH target proposals (targets_test.go)
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -202,6 +203,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	f.setupFleet(mux)
 	f.setupOrgs(mux)
 	f.setupDescribe(mux)
+	f.setupTargets(mux)
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // handshake failures are expected in some tests
 

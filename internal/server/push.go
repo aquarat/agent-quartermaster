@@ -61,6 +61,7 @@ const (
 	pkExec        = "exec"   // a command-bound exec request (docs/EXEC.md)
 	pkGitHub      = "github" // a GitHub proxy grant request (docs/GITHUB.md)
 	pkOrgRequest  = "org-request"
+	pkTargetProp  = "target-proposal" // an SSH target proposal (targetproposals.go)
 )
 
 var pendingWords = map[string]string{
@@ -68,7 +69,7 @@ var pendingWords = map[string]string{
 	pkSetup: "a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store env values",
 	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
 	pkExec: "to run a command", pkGitHub: "GitHub access", pkSSHUnbound: "SSH access NOT bound to its address",
-	pkOrgRequest: "to join or create an organisation",
+	pkOrgRequest: "to join or create an organisation", pkTargetProp: "to add an SSH target",
 }
 
 func kindWords(k string) string {

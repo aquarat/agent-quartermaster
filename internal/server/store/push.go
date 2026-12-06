@@ -121,7 +121,7 @@ type PendingNote struct {
 // time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','org_requests','describe_proposals')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','org_requests','describe_proposals','target_proposals')`)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +171,10 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	}
 	if have["org_requests"] {
 		parts = append(parts, `SELECT id,host_name,'org-request',created,'' FROM org_requests WHERE status='pending' AND expires>?`)
+		args = append(args, t)
+	}
+	if have["target_proposals"] {
+		parts = append(parts, `SELECT id,host_name,'target-proposal',created,'' FROM target_proposals WHERE status='pending' AND expires>?`)
 		args = append(args, t)
 	}
 	if have["describe_proposals"] {

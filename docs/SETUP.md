@@ -93,6 +93,11 @@ parts come back as they were, and there is nothing to approve. A change of the C
 If the file is edited again before you approve, the approval is refused: restart aqmasd and
 review the new difference. Details: [ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes).
 
+**A new SSH target an agent prepared** needs none of this (0.18.0): the agent proposes it
+(`aqmas target propose`), and you approve it on its card under Approvals with one tap; it is
+served at once and kept in the pinned configuration rather than the file
+([HOSTS.md](HOSTS.md#adding-a-target-without-editing-the-file-0180)).
+
 **Enabling LLM vetting** (`[vetting] socket`, off by default) is the task "Set up LLM vetting"
 on Settings → Shadow votes (above); it writes `[vetting]` itself. `[vetting]` is not part of the
 configuration fingerprint, so setting it needs no review. Doing it by hand instead is described

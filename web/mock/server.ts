@@ -41,6 +41,7 @@ import { MockNotifications } from "./notifications";
 import { MockBuckets } from "./buckets";
 import { MockPasskeyFlows } from "./passkeys";
 import { MockConfigReview } from "./configreview";
+import { MockTargets } from "./targets";
 import { FLEET, MockExec } from "./exec";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
@@ -284,6 +285,7 @@ export class MockStore {
   buckets!: MockBuckets;
   passkeyFlows!: MockPasskeyFlows;
   configReview!: MockConfigReview;
+  targets!: MockTargets;
   /** Hosts → aqmas on each host: the owner's fleet upgrade order. */
   fleet: { mode: string; version: string; setAt: string; revision: number } = { mode: "off", version: "", setAt: "", revision: 0 };
 
@@ -743,7 +745,7 @@ export function startMock(opts: MockOptions = {}) {
     audit: (action, object, detail) => store.audit("owner", action, object, detail),
   });
   store.vault.enabled = opts.vault === true;
-  store.configReview = new MockConfigReview({
+  const reviewDeps: ConstructorParameters<typeof MockConfigReview>[0] = {
     issue: (text, canonical, session) => {
       const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
       return { id, challenge: rec.challenge };
@@ -760,8 +762,12 @@ export function startMock(opts: MockOptions = {}) {
     },
     audit: (action, object, detail) => store.audit("owner", action, object, detail),
     seal: () => (store.vault.enabled ? { installation: store.buckets.installation, epoch: store.buckets.epoch } : null),
-  });
+  };
+  store.configReview = new MockConfigReview(reviewDeps);
   if (opts.configChange) store.configReview.change();
+  // SSH target proposals share the configuration review's ceremony (mock/targets.ts).
+  store.targets = new MockTargets(reviewDeps);
+  store.targets.propose();
   store.notifications.revealDeps = {
     issue: (text, canonical, session) => {
       const { id, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
@@ -1201,6 +1207,11 @@ export function startMock(opts: MockOptions = {}) {
     if (/^\/api\/ui\/(seal|catalogue|github|cloudflare)(\/|$)/.test(p)) {
       needSession();
       const out = await store.vault.handle(req, url, body, session);
+      if (out !== undefined) return json(out);
+    }
+    if (/^\/api\/ui\/targets(\/|$)/.test(p)) {
+      needSession();
+      const out = store.targets.handle(req, p, body, session, canonicalJSON);
       if (out !== undefined) return json(out);
     }
     if (/^\/api\/ui\/config\/review(\/|$)/.test(p)) {
