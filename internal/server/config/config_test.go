@@ -186,3 +186,20 @@ func TestTargetJSONFormIsStable(t *testing.T) {
 		t.Fatalf("unbound target JSON: %s", b)
 	}
 }
+
+// A serving broker's live target list is not part of the file's configuration.
+func TestSameFileIgnoresLive(t *testing.T) {
+	a, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := Parse([]byte(example))
+	a.Live()
+	if !a.SameFile(b) {
+		t.Fatal("Live made the configuration differ from its file")
+	}
+	b.OwnerName = "someone else"
+	if a.SameFile(b) {
+		t.Fatal("a changed file compares equal")
+	}
+}
