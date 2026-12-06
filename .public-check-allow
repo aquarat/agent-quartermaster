@@ -2,3 +2,10 @@
 line:secret-assignment token:[ ]?CFStoredToken
 line:secret-assignment token:[ ]?CFTokenFacts
 line:secret-assignment token_digest: "[0-9a-f]{16}"
+# aqmas's own documented default paths (the product's data and configuration directories).
+match:private-path (/var/lib/aqmas|/etc/aqmas|~/\.config/aqmas)
+# The command analysis names an example home directory, private and metadata addresses it must
+# recognise; its tests use RFC 1918 and loopback examples.
+path:home-path,private-ip internal/cmdcheck/*
+path:private-ip internal/server/targetproposals_test.go
+match:private-ip 169\.254\.169\.254
