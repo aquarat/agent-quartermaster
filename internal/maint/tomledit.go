@@ -2,9 +2,9 @@ package maint
 
 import (
 	"errors"
-	"slices"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
