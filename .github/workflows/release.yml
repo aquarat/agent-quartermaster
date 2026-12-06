@@ -44,13 +44,16 @@ jobs:
           set -euo pipefail
           cd dist
           files=(aqmas-darwin-arm64 aqmas-linux-amd64 aqmas-linux-arm64 aqmasd-linux-arm64)
-          # SHA256SUMS keeps its four names (brokers 0.9.0-0.9.2 refuse any other line);
-          # builds added since are listed in SHA256SUMS.extra.
+          # SHA256SUMS keeps its four names (brokers 0.9.0-0.9.2 refuse any other line) and
+          # SHA256SUMS.extra its one (brokers to 0.17.1 refuse any other line there); builds
+          # added from 0.18.0 on are listed in SHA256SUMS.more.
           extra=(aqmas-darwin-amd64)
-          for f in "${files[@]}" "${extra[@]}" SHA256SUMS SHA256SUMS.extra; do [[ -f $f && ! -L $f ]]; done
+          more=(aqmas-linux-arm)
+          for f in "${files[@]}" "${extra[@]}" "${more[@]}" SHA256SUMS SHA256SUMS.extra SHA256SUMS.more; do [[ -f $f && ! -L $f ]]; done
           sha256sum "${files[@]}" | cmp - SHA256SUMS
           sha256sum "${extra[@]}" | cmp - SHA256SUMS.extra
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${files[@]}" "${extra[@]}" SHA256SUMS SHA256SUMS.extra --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          sha256sum "${more[@]}" | cmp - SHA256SUMS.more
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${files[@]}" "${extra[@]}" "${more[@]}" SHA256SUMS SHA256SUMS.extra SHA256SUMS.more --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
   # Optional: compare with the same release built independently by a second source (for
   # example the Forgejo workflow in .forgejo/workflows/release.yml running on another forge).
   # Where that is comes only from this repository's settings, never from the code: the
@@ -104,6 +107,21 @@ jobs:
               404) if [ "$served" = 1 ]; then echo 'The second source published SHA256SUMS but no SHA256SUMS.extra.'; exit 1; fi
                    echo "::notice::The second source did not serve SHA256SUMS.extra to this runner (status $code)." ;;
               000|401|403) echo "::notice::The second source did not serve SHA256SUMS.extra to this runner (status $code)." ;;
+              *) echo "Unexpected status $code from the second source"; exit 1 ;;
+            esac
+          fi
+          # So is SHA256SUMS.more (every release from 0.18.0).
+          need_more=0
+          if [ "$(printf '%s\n' 0.18.0 "$v" | sort -V | head -n1)" = 0.18.0 ]; then need_more=1; fi
+          if [ "$need_more" = 1 ]; then
+            gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.more
+            code=$(curl --max-time 30 -s -L --proto '=https' --proto-redir '=https' --max-redirs 5 -o second.more -w '%{http_code}' "$base/$GITHUB_REF_NAME/SHA256SUMS.more" 2>/dev/null) || code=000
+            case "$code" in
+              200) cmp -s SHA256SUMS.more second.more || { echo 'The second source published a different SHA256SUMS.more.'; exit 1; }
+                   echo 'The second source published the same SHA256SUMS.more.' ;;
+              404) if [ "$served" = 1 ]; then echo 'The second source published SHA256SUMS but no SHA256SUMS.more.'; exit 1; fi
+                   echo "::notice::The second source did not serve SHA256SUMS.more to this runner (status $code)." ;;
+              000|401|403) echo "::notice::The second source did not serve SHA256SUMS.more to this runner (status $code)." ;;
               *) echo "Unexpected status $code from the second source"; exit 1 ;;
             esac
           fi

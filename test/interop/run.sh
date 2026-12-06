@@ -228,17 +228,17 @@ ok "enrolled interop-host (Ref ${EID: -6})"
 v=$(cat "$ROOT/VERSION")
 make -C "$ROOT" release >/dev/null
 mkdir -p "$T/releases/$v" "$T/upgrade"
-cp "$ROOT/dist/"aqmas-* "$ROOT/dist/SHA256SUMS" "$ROOT/dist/SHA256SUMS.extra" "$T/releases/$v/"
+cp "$ROOT/dist/"aqmas-* "$ROOT/dist/SHA256SUMS" "$ROOT/dist/SHA256SUMS.extra" "$ROOT/dist/SHA256SUMS.more" "$T/releases/$v/"
 for port in "$PF" "$PG"; do
   bun "$ROOT/test/interop/release-source.ts" "$port" "$v" "$T/releases/$v/SHA256SUMS" & PIDS+=($!)
   for _ in {1..50}; do curl -fsS "http://127.0.0.1:$port/releases/tags/v$v" >/dev/null 2>&1 && break; sleep 0.1; done
 done
 # Both sources must serve the same manifest before it becomes the cached release identity.
 bun -e 'const [v,commit,...ports]=process.argv.slice(1);const get=async(p,n)=>{const r=await (await fetch(`http://127.0.0.1:${p}/releases/tags/v${v}`)).json();const a=r.assets.find(a=>a.name===n);return await (await fetch(`http://127.0.0.1:${p}/releases/assets/${a.id}`)).text()};
-const parse=t=>Object.fromEntries(t.trim().split("\n").map(l=>l.split("  ").reverse()));const sums=[],extra=[];for(const p of ports){sums.push(await get(p,"SHA256SUMS"));extra.push(await get(p,"SHA256SUMS.extra"))}
-if(sums[0]!==sums[1]||extra[0]!==extra[1])process.exit(1);const m=parse(sums[0]);console.log(JSON.stringify({version:v,commit,github:m,second:m,extra:parse(extra[0]),sources:2}))' "$v" "$(git -C "$ROOT" rev-parse HEAD)" "$PF" "$PG" > "$T/releases/latest-two.json"
+const parse=t=>Object.fromEntries(t.trim().split("\n").map(l=>l.split("  ").reverse()));const sums=[],extra=[],more=[];for(const p of ports){sums.push(await get(p,"SHA256SUMS"));extra.push(await get(p,"SHA256SUMS.extra"));more.push(await get(p,"SHA256SUMS.more"))}
+if(sums[0]!==sums[1]||extra[0]!==extra[1]||more[0]!==more[1])process.exit(1);const m=parse(sums[0]);console.log(JSON.stringify({version:v,commit,github:m,second:m,extra:parse(extra[0]),more:parse(more[0]),sources:2}))' "$v" "$(git -C "$ROOT" rev-parse HEAD)" "$PF" "$PG" > "$T/releases/latest-two.json"
 # Brokers and CLIs of 0.9.2 read this release's SHA256SUMS and the bastion's record of it
-# (with its new "extra" member) with their own, strict parser: the one from the 0.9.2 commit.
+# (with its "extra" and "more" members) with their own, strict parser: the one from the 0.9.2 commit.
 # v0.9.2, by commit: the test must not depend on a tag existing. Missing history is a failure.
 OLD_TAG=0ba281b29076898ba5f117ae7b0b5f4754724d10
 git -C "$ROOT" cat-file -e "$OLD_TAG^{commit}" 2>/dev/null || fail "0.9.2 ($OLD_TAG) is not in this clone; fetch the full history (git fetch --unshallow)"
@@ -274,7 +274,7 @@ func TestNewReleaseReadsAsOld(t *testing.T) {
 }
 GO
   (cd "$T/old-release" && SUMS="$T/releases/$v/SHA256SUMS" LATEST="$T/releases/latest-two.json" GOFLAGS=-mod=mod GOTOOLCHAIN=local go test -count=1 . >"$T/old-release/out" 2>&1) || fail "0.9.2 parser: $(cat "$T/old-release/out")"
-  ok "0.9.2's parser accepts this release's SHA256SUMS and the record with SHA256SUMS.extra"
+  ok "0.9.2's parser accepts this release's SHA256SUMS and the record with SHA256SUMS.extra and SHA256SUMS.more"
 }
 bun -e 'const m=await Bun.file(process.argv[1]).json();delete m.second;m.sources=1;console.log(JSON.stringify(m))' "$T/releases/latest-two.json" > "$T/releases/latest.json"
 (cd "$ROOT" && CGO_ENABLED=0 go build -tags interop -trimpath -buildvcs=false -ldflags '-X github.com/aquarat/agent-quartermaster/internal/client.Version=0.0.0' -o "$T/upgrade/aqmas" ./cmd/aqmas)
@@ -313,8 +313,8 @@ fi
 "$T/upgrade/aqmas" version | grep -F "aqmas $v " >/dev/null
 "$T/upgrade/aqmas.prev" version | grep -F 'aqmas 0.0.0 ' >/dev/null
 ok 'old CLI verified the release (bastion with one source, then two) against GitHub, replaced itself and retained runnable previous version'
-# A real 0.9.2 CLI (built from its commit) upgrades from this bastion: the record now has an
-# "extra" member and the release a SHA256SUMS.extra, neither of which it knows.
+# A real 0.9.2 CLI (built from its commit) upgrades from this bastion: the record now has
+# "extra" and "more" members and the release SHA256SUMS.extra and .more, none of which it knows.
 {
   git -C "$ROOT" worktree add --detach "$T/wt-old" "$OLD_TAG" >/dev/null 2>&1 || fail "git worktree add $OLD_TAG"
   mkdir "$T/upgrade-old"
@@ -322,7 +322,7 @@ ok 'old CLI verified the release (bastion with one source, then two) against Git
   "$T/upgrade-old/aqmas" upgrade --yes --expect-sha256 "$want" </dev/null 2>"$T/upgrade-old/err" || fail "0.9.2 CLI upgrade: $(cat "$T/upgrade-old/err")"
   "$T/upgrade-old/aqmas" version | grep -F "aqmas $v " >/dev/null || fail "0.9.2 CLI did not install $v"
   git -C "$ROOT" worktree remove --force "$T/wt-old"
-  ok "0.9.2 CLI upgraded itself to $v from a bastion whose record has SHA256SUMS.extra"
+  ok "0.9.2 CLI upgraded itself to $v from a bastion whose record has SHA256SUMS.extra and SHA256SUMS.more"
 }
 
 # --- ssh: first request, approved for 10 min ---

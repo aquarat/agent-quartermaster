@@ -234,6 +234,11 @@ cp "$AQMASD" "$T/rel-good/aqmasd-linux-arm64"
 echo "cli aqmas-darwin-amd64" >"$T/rel-good/aqmas-darwin-amd64"
 (cd "$T/rel-good" && sha256sum aqmas-darwin-amd64 >SHA256SUMS.extra)
 cp "$T/rel-good/SHA256SUMS.extra" "$T/rel-bad/SHA256SUMS.extra"
+# So is one listed in SHA256SUMS.more (0.18.0 on); a build the broker does not know (a later
+# release's) is listed there too, and neither fetched nor recorded.
+echo "cli aqmas-linux-arm" >"$T/rel-good/aqmas-linux-arm"
+(cd "$T/rel-good" && sha256sum aqmas-linux-arm >SHA256SUMS.more && printf '%s  aqmas-linux-riscv64\n' "$(printf 'e%.0s' {1..64})" >>SHA256SUMS.more)
+cp "$T/rel-good/SHA256SUMS.more" "$T/rel-bad/SHA256SUMS.more"
 sed "s/^[0-9a-f]\{64\}  aqmasd-linux-arm64/$(printf 'f%.0s' {1..64})  aqmasd-linux-arm64/" "$T/rel-good/SHA256SUMS" >"$T/rel-bad/SHA256SUMS"
 serve_release() { # GITHUB_DIR [SECOND_DIR]: what GitHub ($PG) and the second source ($PF) publish
 	for p in "${REL_PIDS[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null || true; done
@@ -282,6 +287,7 @@ grep -q "^repo = \"$HTTP_REPO\"" "$L/etc/config.toml" && grep -q '^cache_dir' "$
 grep -q '"sources":1' "$L/releases/latest.json" && ! grep -q '"second"' "$L/releases/latest.json" && grep -q "\"commit\":\"$COMMIT\"" "$L/releases/latest.json" || fail "GitHub-only release identity: $(cat "$L/releases/latest.json")"
 [[ $(cat "$L/releases/$VERSION/aqmas-linux-amd64") == "cli aqmas-linux-amd64" && $(cat "$L/releases/$VERSION/aqmas-darwin-amd64") == "cli aqmas-darwin-amd64" ]] || fail "release cache not seeded"
 cmp -s "$T/rel-good/SHA256SUMS.extra" "$L/releases/$VERSION/SHA256SUMS.extra" && grep -q '"extra":{"aqmas-darwin-amd64"' "$L/releases/latest.json" || fail "SHA256SUMS.extra not recorded: $(cat "$L/releases/latest.json")"
+[[ $(cat "$L/releases/$VERSION/aqmas-linux-arm") == "cli aqmas-linux-arm" && $(cat "$L/releases/$VERSION/SHA256SUMS.more") == "$(head -n1 "$T/rel-good/SHA256SUMS.more")" ]] && grep -q '"more":{"aqmas-linux-arm"' "$L/releases/latest.json" && ! grep -q riscv64 "$L/releases/latest.json" || fail "SHA256SUMS.more not recorded: $(cat "$L/releases/latest.json")"
 owner login >/dev/null
 # Nothing serves the repository, so the check for a new release cannot succeed: the upgrade
 # task says so (first check pending, or failed) and never reads "idle" (shown as "Up to date").

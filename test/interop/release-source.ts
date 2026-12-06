@@ -1,10 +1,11 @@
 // Loopback release API, including GitHub's authenticated asset API shape. Serves SHA256SUMS
-// and, when they exist beside it, SHA256SUMS.extra and the binaries both list.
+// and, when they exist beside it, SHA256SUMS.extra, SHA256SUMS.more and the binaries they list.
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 const [port,version,file]=process.argv.slice(2);
-// SHA256SUMS.extra and the build it lists (macOS x86-64) are served only where they exist.
-const names=['SHA256SUMS','aqmas-darwin-arm64','aqmas-linux-amd64','aqmas-linux-arm64','SHA256SUMS.extra','aqmas-darwin-amd64'];
+// SHA256SUMS.extra, SHA256SUMS.more and the builds they list (macOS x86-64, 32-bit ARM Linux)
+// are served only where they exist. (uuid() takes up to nine names.)
+const names=['SHA256SUMS','aqmas-darwin-arm64','aqmas-linux-amd64','aqmas-linux-arm64','SHA256SUMS.extra','aqmas-darwin-amd64','SHA256SUMS.more','aqmas-linux-arm'];
 const uuid=(i:number)=>`00000000-0000-0000-0000-00000000000${i+1}`;
 const path=(n:string)=>n==='SHA256SUMS'?file!:join(dirname(file!),n);
 Bun.serve({hostname:'127.0.0.1',port:Number(port), fetch(req){
