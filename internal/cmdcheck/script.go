@@ -110,7 +110,7 @@ func (s *scriptRun) prepass(f *syntax.File) bool {
 		case *syntax.BinaryCmd:
 			if x.Op == syntax.Pipe || x.Op == syntax.PipeAll {
 				if p := lastCall(x.X); p != nil {
-					s.pipeIn[firstStmt(x.Y)] = p
+					s.feed(firstStmt(x.Y), p)
 				}
 				if n := stages(x); n > longest {
 					longest, longPipe = n, x
@@ -136,6 +136,26 @@ func (s *scriptRun) prepass(f *syntax.File) bool {
 		s.a.add("readability.long-script", s.at)
 	}
 	return true
+}
+
+// feed records that st reads the output of p; inside a subshell or a block every statement
+// may read it.
+func (s *scriptRun) feed(st *syntax.Stmt, p *syntax.CallExpr) {
+	s.pipeIn[st] = p
+	var inner []*syntax.Stmt
+	switch x := st.Cmd.(type) {
+	case *syntax.Subshell:
+		inner = x.Stmts
+	case *syntax.Block:
+		inner = x.Stmts
+	case *syntax.BinaryCmd:
+		if x.Op == syntax.AndStmt || x.Op == syntax.OrStmt {
+			inner = []*syntax.Stmt{x.X, x.Y}
+		}
+	}
+	for _, c := range inner {
+		s.feed(firstStmt(c), p)
+	}
 }
 
 func isPipe(st *syntax.Stmt) (*syntax.BinaryCmd, bool) {
@@ -200,23 +220,28 @@ func (s *scriptRun) visit(n syntax.Node) bool {
 			s.a.add("dynamic.substitution", s.span(x))
 		}
 	case *syntax.ParamExp:
-		if x.Param != nil && x.Param.Value == "IFS" {
+		switch {
+		case x.Param != nil && x.Param.Value == "IFS":
 			s.a.add("obfuscation.ifs", s.span(x))
-		} else if x.Excl {
+		case x.Exp != nil && x.Exp.Op == syntax.OtherParamOps && x.Exp.Word != nil && strings.Contains(x.Exp.Word.Lit(), "P"):
+			s.a.add("dynamic.expand-eval", s.span(x)) // ${x@P}: prompt expansion runs $(...) in the value
+		case x.Excl:
 			s.a.add("dynamic.indirect", s.span(x))
 		}
 	case *syntax.SglQuoted:
 		if x.Dollar && numericEscape(x.Value) && !s.named[x] {
 			s.a.add("obfuscation.escapes", s.span(x))
 		}
-	case *syntax.Assign:
-		if x.Name != nil {
-			switch x.Name.Value {
-			case "IFS":
-				s.a.add("obfuscation.ifs", s.span(x))
-			case "PATH":
-				s.a.add("dynamic.path-change", s.span(x))
-			}
+		if subscriptInjection(x.Value) {
+			s.a.add("obfuscation.arith-injection", s.span(x))
+		}
+	case *syntax.Lit:
+		if subscriptInjection(x.Value) {
+			s.a.add("obfuscation.arith-injection", s.span(x))
+		}
+	case *syntax.CallExpr:
+		for _, as := range x.Assigns {
+			s.assign(as, len(x.Args) > 0)
 		}
 	case *syntax.DeclClause:
 		s.decl(x)
@@ -224,10 +249,30 @@ func (s *scriptRun) visit(n syntax.Node) bool {
 	return true
 }
 
+// subscriptInjection: literal text with a command substitution inside an array subscript
+// ('a[$(id)]'), which bash runs when the text is read as a number (declare -i, test -v,
+// printf -v, read, unset, [[ -eq ]], (( ))).
+func subscriptInjection(v string) bool {
+	return strings.Contains(v, "[$(") || strings.Contains(v, "[`") || strings.Contains(v, "[\\$(")
+}
+
+// assign: NAME=value in a script; exported (a prefix of a command, export, declare -x) it
+// reaches the programs the script starts.
+func (s *scriptRun) assign(as *syntax.Assign, exported bool) {
+	if as.Name == nil {
+		return
+	}
+	v := ""
+	if as.Value != nil {
+		v, _, _, _, _ = literal(as.Value)
+	}
+	s.a.envAssign(as.Name.Value, v, s.span(as), exported)
+}
+
 // decl: export/declare/typeset without names list the environment.
 func (s *scriptRun) decl(d *syntax.DeclClause) {
 	v := d.Variant.Value
-	if v != "export" && v != "declare" && v != "typeset" {
+	if v != "export" && v != "declare" && v != "typeset" && v != "local" && v != "readonly" {
 		return
 	}
 	names, flags := 0, ""
@@ -238,7 +283,16 @@ func (s *scriptRun) decl(d *syntax.DeclClause) {
 		}
 		names++
 	}
-	if names == 0 && (v == "export" || flags == "" || strings.ContainsAny(flags, "px")) {
+	exported := v == "export" || strings.Contains(flags, "x")
+	for _, as := range d.Args {
+		if as.Name != nil && !as.Naked {
+			s.assign(as, exported)
+		}
+	}
+	for _, as := range d.Assigns {
+		s.assign(as, true)
+	}
+	if names == 0 && (v == "export" || v == "declare" || v == "typeset") && (v == "export" || flags == "" || strings.ContainsAny(flags, "px")) {
 		s.a.add("credential.env-dump", s.span(d.Variant))
 	}
 }
@@ -253,11 +307,22 @@ func (s *scriptRun) stmt(st *syntax.Stmt) {
 		switch r.Op {
 		case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.AppClob, syntax.RdrAll, syntax.RdrAllClob, syntax.AppAll, syntax.RdrInOut:
 			if r.Word != nil {
-				w := s.cword(r.Word)
-				s.a.write(w.val, w.at, w.lit)
+				s.a.write(s.cword(r.Word))
 			}
 			if r.Op == syntax.RdrInOut && r.Word != nil {
 				s.readRedirect(r.Word)
+			}
+		case syntax.DplOut, syntax.DplIn:
+			// >& FILE (not >&2, >&-): bash writes stdout and stderr to FILE.
+			if r.Word != nil {
+				w := s.cword(r.Word)
+				if !(w.lit && (isNumber(w.val) || w.val == "-" || isNumber(strings.TrimSuffix(w.val, "-")))) {
+					if r.Op == syntax.DplOut {
+						s.a.write(w)
+					} else {
+						s.readRedirect(r.Word)
+					}
+				}
 			}
 		case syntax.RdrIn:
 			if r.Word != nil {
@@ -364,6 +429,9 @@ func (s *scriptRun) cword(w *syntax.Word) cword {
 	at := s.span(w)
 	val, lit, exact, base, glob := literal(w)
 	c := cword{val: val, lit: lit, glob: glob, at: at, src: w}
+	if !lit {
+		c.pattern = patternOf(w)
+	}
 	if lit && exact {
 		c.sub = func(x, y int) span { return s.loc(base+x, base+y) }
 	} else {
@@ -388,11 +456,11 @@ func (s *scriptRun) producer(c *syntax.CallExpr) input {
 		if !ok {
 			break
 		}
-		i := skipOptions(ws, 1, spec)
-		if i >= len(ws) {
+		_, ops, _ := parseOpts(ws, 1, spec.optSpec)
+		if len(ops) <= spec.positional {
 			break
 		}
-		ws = ws[i:]
+		ws = ops[spec.positional:]
 	}
 	in.from = ws[0].at
 	in.producer = producerKind(ws)
@@ -527,7 +595,7 @@ func literal(w *syntax.Word) (val string, lit, exact bool, base int, glob bool) 
 	for _, p := range w.Parts {
 		switch x := p.(type) {
 		case *syntax.Lit:
-			if strings.ContainsAny(x.Value, "*?[") {
+			if globLit(x.Value) {
 				glob = true
 			}
 			if strings.ContainsRune(x.Value, '\\') {
@@ -566,6 +634,61 @@ func literal(w *syntax.Word) (val string, lit, exact bool, base int, glob bool) 
 		}
 	}
 	return b.String(), true, exact, base, glob
+}
+
+// patternOf: a word with expansions as a glob of the values it can take: $HOME is a home
+// directory, any other expansion anything (*). "" when it does not start with literal text.
+func patternOf(w *syntax.Word) string {
+	var b strings.Builder
+	var add func(parts []syntax.WordPart)
+	add = func(parts []syntax.WordPart) {
+		for _, p := range parts {
+			switch x := p.(type) {
+			case *syntax.Lit:
+				b.WriteString(unescape(x.Value, false))
+			case *syntax.SglQuoted:
+				if !x.Dollar {
+					b.WriteString(x.Value)
+				} else {
+					b.WriteString("*")
+				}
+			case *syntax.DblQuoted:
+				add(x.Parts)
+			case *syntax.ParamExp:
+				if x.Param != nil && x.Param.Value == "HOME" && x.Exp == nil && x.Repl == nil && x.Slice == nil && !x.Length && !x.Excl {
+					b.WriteString("/home/u")
+				} else {
+					b.WriteString("*")
+				}
+			default:
+				b.WriteString("*")
+			}
+		}
+	}
+	add(w.Parts)
+	p := b.String()
+	if strings.HasPrefix(p, "*") || !strings.Contains(p, "/") {
+		return ""
+	}
+	return p
+}
+
+// globLit: unquoted text the shell expands into several words or file names: * ? [..] or a
+// brace expansion {a,b} / {a..b}. A lone "[" (the test command) is not one.
+func globLit(v string) bool {
+	if strings.ContainsAny(v, "*?") {
+		return true
+	}
+	if i := strings.IndexByte(v, '['); i >= 0 && strings.IndexByte(v[i+1:], ']') >= 0 && v != "[[" && v != "]]" {
+		return true
+	}
+	if i := strings.IndexByte(v, '{'); i >= 0 {
+		if j := strings.IndexByte(v[i:], '}'); j > 0 {
+			in := v[i+1 : i+j]
+			return strings.Contains(in, ",") || strings.Contains(in, "..")
+		}
+	}
+	return false
 }
 
 // unescape removes the shell's backslashes: any escaped character outside quotes, only

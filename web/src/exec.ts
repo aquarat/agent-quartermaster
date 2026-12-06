@@ -113,6 +113,9 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     (x?.env ?? []).length ? h("ul", { class: "exec-env" }, (x?.env ?? []).map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
     x ? stdinView(x.stdin, x.stdin_sha256) : null,
     x ? analysisView(findings, x.argv, cardStdin(x.stdin)) : null,
+    x?.analysis_refused
+      ? h("p", { class: "warn exec-refused" }, "aqmas now refuses this command (it was asked before an upgrade): it can only be denied. ", h("span", { class: "muted" }, vt(x.analysis_refused)))
+      : null,
     flagLines(flags),
     high ? h("p", { class: "warn" }, "High risk: needs this tap every time. No template, window, batch or standing rule can approve it.") : null,
     templateLine(p),
@@ -129,7 +132,7 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
     reason: k.agentSays(p),
     actions: [
       h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
-      h("button", { class: "btn approve", type: "button", disabled: !x, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
+      h("button", { class: "btn approve", type: "button", disabled: !x || !!x.analysis_refused, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
     ],
   });
 }

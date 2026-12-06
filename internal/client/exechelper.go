@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/aquarat/agent-quartermaster/internal/cmdcheck"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 )
 
@@ -200,6 +201,18 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 	words := append([]string{real}, t.Argv[1:]...)
 	if t.Tier == execspec.TierOrdinary && execspec.High(execspec.Flags(t.User, false, words, t.Env, t.StdinBytes > 0)) {
 		return refuse("%s resolves to %s, which needs an individual approval (high tier); this ticket was approved as ordinary", t.Argv[0], real)
+	}
+	// The static analysis too (docs/EXEC.md §5.1), on the command as asked and as it resolves:
+	// an ordinary ticket runs nothing with a high or refused finding, also when the broker that
+	// signed it left one out.
+	if t.Tier == execspec.TierOrdinary {
+		for _, argv := range [][]string{t.Argv, words} {
+			r := cmdcheck.Analyze(argv, t.Env, stdin)
+			if r.Max().Rank() >= cmdcheck.High.Rank() {
+				f := r.Findings[slices.IndexFunc(r.Findings, func(f cmdcheck.Finding) bool { return f.Severity.Rank() >= cmdcheck.High.Rank() })]
+				return refuse("the command analysis finds what needs an individual approval (high tier): %s (%s); this ticket was approved as ordinary", f.Message, f.Code)
+			}
+		}
 	}
 	if err := recordTicket(resolveHome(stateDir, h.Home), t, h.Now()); err != nil {
 		return refuse("%v", err)
