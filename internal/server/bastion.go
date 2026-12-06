@@ -751,7 +751,7 @@ func (s *Server) handleBastionView(w http.ResponseWriter, r *http.Request, _ str
 		return
 	}
 	if b := s.cfg.Bastion; b.Enabled() {
-		v.Enabled, v.Name, v.Address, v.Port, v.AdminUser = true, b.Name, b.Address, b.Port, b.AdminUser
+		v.Enabled, v.Name, v.Address, v.Port, v.AdminUser, v.Exec = true, b.Name, b.Address, b.Port, b.AdminUser, b.Exec
 	}
 	q := s.store.Q()
 	now := s.now()

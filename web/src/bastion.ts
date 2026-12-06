@@ -515,7 +515,7 @@ export class BastionPanel {
 
   private formKey(t: SetupTask): unknown {
     const v = this.view;
-    if (t.id === "bastion-access") return [v?.ssh_ca, v?.enabled, v?.name, v?.address, v?.port, v?.admin_user];
+    if (t.id === "bastion-access") return [v?.ssh_ca, v?.enabled, v?.name, v?.address, v?.port, v?.admin_user, v?.exec];
     if (t.id === "bastion-allow") return [v?.hosts, v?.admin_user, v?.name];
     return null;
   }
@@ -531,9 +531,10 @@ export class BastionPanel {
         const address = text("192.0.2.10", b.address ?? "");
         const port = text("22", String(b.port ?? 22));
         const admin = text("alice", b.admin_user ?? "");
+        const exec = h("input", { type: "checkbox", id: "bastion-exec", checked: b.exec === true });
         port.inputMode = "numeric";
         const collect = (): Collected => {
-          const p = { name: name.value.trim(), address: address.value.trim(), port: Number(port.value.trim()), admin_user: admin.value.trim(), ssh_ca: b.ssh_ca };
+          const p = { name: name.value.trim(), address: address.value.trim(), port: Number(port.value.trim()), admin_user: admin.value.trim(), ssh_ca: b.ssh_ca, exec: exec.checked };
           if (!NAME_RE.test(p.name)) throw new Invalid("The name is a plain lowercase host name, like “bastion”.");
           if (!IPV4_RE.test(p.address) && !(p.address.includes(":") && IPV6_RE.test(p.address))) throw new Invalid("The address is a literal IP address, the one fleet hosts reach this machine on.");
           if (!Number.isInteger(p.port) || p.port < 1 || p.port > 65535 || String(p.port) !== port.value.trim()) throw new Invalid("The port is a number from 1 to 65535.");
@@ -544,6 +545,9 @@ export class BastionPanel {
               h("p", { class: "headline pos" }, "Let this machine's sshd accept aqmas certificates: read-only inspect as ", h("bdi", { class: "val" }, vt(b.inspect_user)), ", and root as ", h("bdi", { class: "val" }, vt(p.admin_user)), " behind the red card."),
               paramLines(t.id, p).map((l) => h("p", null, vt(l))),
               h("p", { class: "warn" }, "Check the SSH CA fingerprint against one you trust (for example a fleet host's /etc/ssh/aqmas_user_ca.pub). Nobody can ask for root until you also set who may."),
+              p.exec
+                ? h("p", { class: "warn" }, "Commands as root: after this task, approve the new SSH target “", h("bdi", null, vt(p.name)), "” (root, exec only) in Settings → Configuration. Root's own login then accepts aqmas certificates from the listed hosts only, and only for one approved command each.")
+                : null,
             ],
           };
         };
@@ -552,6 +556,12 @@ export class BastionPanel {
           field("Address fleet hosts reach this machine on", address),
           field("SSH port", port),
           field("Your admin account on this machine", admin, "It has sudo. A root session logs in as this account."),
+          h(
+            "label",
+            { class: "setup-check", for: "bastion-exec" },
+            exec,
+            h("span", null, h("strong", null, "Also let agents ask to run exact commands as root here. "), "Each command is a red card that shows it word by word, needs its own tap, runs once within a minute through aqmasd's exec helper and only from the hosts you allow for root. Commands as root can read every open credential, mint certificates for the whole fleet and replace aqmas itself."),
+          ),
           h("p", null, "SSH user CA that will be trusted: ", h("span", { class: "mono" }, vt(b.ssh_ca))),
           run(label, collect),
         ]);

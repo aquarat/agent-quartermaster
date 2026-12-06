@@ -198,7 +198,16 @@ func (r *Runner) uninstallTrust(ctx context.Context) error {
 
 // writePrincipals writes the admin account's principals file from root's allowlist: one
 // line that sshd honours only from the listed addresses. No list, no file, no root login.
+// With [bastion] exec, root's own file is written the same way ("restrict": no pty, no
+// forwarding; the command is the certificate's force-command, the exec helper), and removed
+// otherwise.
 func (l Layout) writePrincipals(b config.Bastion, allowed []AllowedHost) error {
+	root := filepath.Join(l.principalsDir(), "root")
+	if !b.Exec || len(allowed) == 0 {
+		if err := os.Remove(root); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	path := filepath.Join(l.principalsDir(), b.AdminUser)
 	if len(allowed) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -218,7 +227,13 @@ func (l Layout) writePrincipals(b config.Bastion, allowed []AllowedHost) error {
 	if err := os.Chmod(l.principalsDir(), 0755); err != nil {
 		return err
 	}
-	return writeOwned(path, []byte(`from="`+strings.Join(from, ",")+`" `+b.Principal(config.LevelRoot)+"\n"), 0, 0, 0644)
+	if err := writeOwned(path, []byte(`from="`+strings.Join(from, ",")+`" `+b.Principal(config.LevelRoot)+"\n"), 0, 0, 0644); err != nil {
+		return err
+	}
+	if !b.Exec {
+		return nil
+	}
+	return writeOwned(root, []byte(`from="`+strings.Join(from, ",")+`",restrict root@`+b.Name+"\n"), 0, 0, 0644)
 }
 
 // purgePrincipals removes every principals file except those of the named accounts. On the
@@ -281,7 +296,7 @@ func (r *Runner) bastionAccess(ctx context.Context, p BastionAccessParams) (stri
 	if err != nil {
 		return "", errors.New("this machine's SSH host key could not be read")
 	}
-	b := config.Bastion{Name: p.Name, Address: p.Address, Port: p.Port, AdminUser: p.AdminUser, HostKey: hostKey}
+	b := config.Bastion{Name: p.Name, Address: p.Address, Port: p.Port, AdminUser: p.AdminUser, HostKey: hostKey, Exec: p.Exec}
 	// The new configuration is built and proved before anything on the machine changes.
 	oldRaw, old := slices.Clone(r.raw), r.cfg.Bastion
 	newRaw, err := addBastion(r.raw, b)
@@ -313,7 +328,7 @@ func (r *Runner) bastionAccess(ctx context.Context, p BastionAccessParams) (stri
 	}
 	// No principals file but the two this task writes may survive (an earlier admin account,
 	// an interrupted removal): a stale one would still be honoured for its account.
-	if err := r.l.purgePrincipals(config.InspectUser, b.AdminUser); err != nil {
+	if err := r.l.purgePrincipals(config.InspectUser, b.AdminUser, "root"); err != nil {
 		undo()
 		return "", err
 	}

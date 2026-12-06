@@ -267,9 +267,10 @@ describe("bastion flows against the mock", () => {
 
 describe("parameters of the bastion and routine tasks (maint.Canonical's encoding)", () => {
   test("each task's exact text", () => {
-    expect(canonicalParams("bastion-access", { ssh_ca: "SHA256:" + "A".repeat(43), admin_user: "alice", port: 22, address: "192.0.2.10", name: "bastion" })).toBe(
-      '{"name":"bastion","address":"192.0.2.10","port":22,"admin_user":"alice","ssh_ca":"SHA256:' + "A".repeat(43) + '"}',
+    expect(canonicalParams("bastion-access", { exec: false, ssh_ca: "SHA256:" + "A".repeat(43), admin_user: "alice", port: 22, address: "192.0.2.10", name: "bastion" })).toBe(
+      '{"name":"bastion","address":"192.0.2.10","port":22,"admin_user":"alice","ssh_ca":"SHA256:' + "A".repeat(43) + '","exec":false}',
     );
+    expect(canonicalParams("bastion-access", { exec: true, ssh_ca: "SHA256:" + "A".repeat(43), admin_user: "alice", port: 22, address: "192.0.2.10", name: "bastion" })).toContain(',"exec":true}');
     expect(canonicalParams("bastion-access-remove", {})).toBe("{}");
     expect(canonicalParams("bastion-allow", { hosts: [] })).toBe('{"hosts":[]}');
     expect(canonicalParams("bastion-allow", { hosts: [{ address: "192.0.2.22", name: "web-1", id: "01B" }, { id: "01A", name: "dev-1", address: "192.0.2.21" }] })).toBe(

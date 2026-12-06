@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aquarat/agent-quartermaster/internal/client"
 	"github.com/aquarat/agent-quartermaster/internal/inspect"
 	"github.com/aquarat/agent-quartermaster/internal/maint"
 	"github.com/aquarat/agent-quartermaster/internal/server"
@@ -68,6 +69,9 @@ as the bastion's inspect account (docs/BASTION-ACCESS.md; sshd's forced command,
   inspect               run the read-only command in $SSH_ORIGINAL_COMMAND (logs, status,
                         failed, disk, version, help); reads no configuration
 
+as root on the bastion, when [bastion] exec is on (docs/EXEC.md; sshd's forced command):
+  exec-helper ...       run exactly the one command an owner-approved exec ticket names
+
 Run every command as the aqmas user (sudo -u aqmas aqmasd ...).
 `
 
@@ -75,6 +79,18 @@ func main() {
 	syscall.Umask(0o077)
 	if len(os.Args) > 1 && os.Args[1] == "inspect" {
 		os.Exit(inspectCommand(os.Args[2:], os.Getenv("SSH_ORIGINAL_COMMAND"), os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "exec-helper" {
+		// The forced command of an exec certificate for the bastion itself ([bastion] exec,
+		// decision 261206-160000-01): the same helper as `aqmas exec-helper` on fleet targets,
+		// run as root by sshd. It checks the ticket, the binary's ownership and the program
+		// itself before anything runs (docs/EXEC.md §2).
+		h, err := client.DefaultExecHelperEnv()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "aqmasd exec-helper: %v\n", err)
+			os.Exit(126)
+		}
+		os.Exit(client.ExecHelper(os.Args[2:], h))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "vet" {
 		// First, before anything is read: the operator commands run as the vetting service's

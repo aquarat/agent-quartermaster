@@ -126,6 +126,8 @@ export interface BastionView {
   address?: string;
   port?: number;
   admin_user?: string;
+  /** Agents may ask to run exact commands as root here ([bastion] exec). */
+  exec?: boolean;
   inspect_user: string;
   ssh_ca: string;
   sealed: boolean;

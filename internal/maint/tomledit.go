@@ -2,6 +2,7 @@ package maint
 
 import (
 	"errors"
+	"slices"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -165,7 +166,11 @@ func removeBastion(raw []byte) ([]byte, error) {
 		end = loc[0][1] + next[0]
 	}
 	s = s[:loc[0][0]] + s[end:]
-	return checked(old, []byte(s), func(c *config.Config) { c.Bastion = config.Bastion{} })
+	return checked(old, []byte(s), func(c *config.Config) {
+		c.Bastion = config.Bastion{}
+		// Without the table there is no derived exec target either.
+		c.Targets = config.WithoutBastionTarget(c.Targets)
+	})
 }
 
 // addBastion records this machine as a destination: the old configuration plus exactly the
@@ -183,9 +188,18 @@ func addBastion(raw []byte, b config.Bastion) ([]byte, error) {
 	q := strconv.Quote
 	out := ensureNewline(raw) + "\n[bastion]\nname = " + q(b.Name) + "\naddress = " + q(b.Address) + "\nport = " + strconv.Itoa(b.Port) +
 		"\nadmin_user = " + q(b.AdminUser) + "\nhost_key = " + q(b.HostKey) + "\n"
+	if b.Exec {
+		out += "exec = true\n"
+	}
 	if _, err := config.Parse([]byte(out)); err != nil {
 		// Say why: a name or principal that collides with a target is the owner's to fix.
 		return nil, errors.New("the configuration would not be valid with this bastion entry: " + strings.TrimPrefix(err.Error(), "config: "))
 	}
-	return checked(old, []byte(out), func(c *config.Config) { c.Bastion = b })
+	return checked(old, []byte(out), func(c *config.Config) {
+		c.Bastion = b
+		if b.Exec {
+			// Parsing derives the bastion's own exec target from the table.
+			c.Targets = append(slices.Clone(c.Targets), b.ExecTarget())
+		}
+	})
 }

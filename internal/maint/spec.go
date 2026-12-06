@@ -218,6 +218,9 @@ type BastionAccessParams struct {
 	Port      int    `json:"port"`
 	AdminUser string `json:"admin_user"`
 	SSHCA     string `json:"ssh_ca"`
+	// Exec also lets agents ask to run exact commands as root here (decision
+	// 261206-160000-01): [bastion] exec = true and root's principals file, from the allowlist.
+	Exec bool `json:"exec"`
 }
 
 // AllowedHost is one enrolled host that may ask for root on the bastion: its enrollment ID,

@@ -364,7 +364,7 @@ export function canonicalParams(task: string, params: Record<string, unknown>): 
     }
     // Access to the bastion itself and routine maintenance (docs/BASTION-ACCESS.md §5).
     case "bastion-access":
-      out = `{"name":${f.str("name")},"address":${f.str("address")},"port":${f.int("port", 1, 65535)},"admin_user":${f.str("admin_user")},"ssh_ca":${f.str("ssh_ca")}}`;
+      out = `{"name":${f.str("name")},"address":${f.str("address")},"port":${f.int("port", 1, 65535)},"admin_user":${f.str("admin_user")},"ssh_ca":${f.str("ssh_ca")},"exec":${f.bool("exec")}}`;
       break;
     case "bastion-allow": {
       const hosts = f.list("hosts").map((x) => {
@@ -455,7 +455,13 @@ export function queuedParams(task: string, text: string): Record<string, unknown
 export function paramLines(task: string, p: Record<string, unknown>): string[] {
   switch (task) {
     case "bastion-access":
-      return [`Name agents use: ${String(p["name"])}`, `Address and port: ${String(p["address"])}, ${String(p["port"])}`, `Admin account (root level): ${String(p["admin_user"])}`, `SSH user CA: ${String(p["ssh_ca"])}`];
+      return [
+        `Name agents use: ${String(p["name"])}`,
+        `Address and port: ${String(p["address"])}, ${String(p["port"])}`,
+        `Admin account (root level): ${String(p["admin_user"])}`,
+        `SSH user CA: ${String(p["ssh_ca"])}`,
+        p["exec"] === true ? "Agents may also ask to RUN EXACT COMMANDS AS ROOT on this machine: each one a red card and its own tap, listed hosts only." : "No commands as root: agents may not ask to run commands as root here.",
+      ];
     case "bastion-allow": {
       const hosts = (p["hosts"] as Array<{ id: string; name: string; address: string }>) ?? [];
       return hosts.length ? hosts.map((x) => `${x.name} from ${x.address} (enrollment ${x.id})`) : ["Nobody: no host may ask for root."];

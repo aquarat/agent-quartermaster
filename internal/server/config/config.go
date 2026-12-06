@@ -86,6 +86,33 @@ type Bastion struct {
 	Port      int    `toml:"port"`       // default 22
 	AdminUser string `toml:"admin_user"` // the owner's account here (has sudo): level "root"
 	HostKey   string `toml:"host_key"`   // this machine's own SSH host key
+	// Exec lets agents ask to run exact commands as root on this machine (decision
+	// 261206-160000-01): the broker then serves the bastion itself as the SSH target
+	// ExecTarget, high risk, exec only. Written by the bastion-access Setup task.
+	Exec bool `toml:"exec"`
+}
+
+// WithoutBastionTarget is targets without the derived bastion exec target (nil when none is
+// left, as a file without [[targets]] parses).
+func WithoutBastionTarget(targets []Target) []Target {
+	out := slices.DeleteFunc(slices.Clone(targets), func(t Target) bool { return t.Source == SourceBastion })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SourceBastion marks the SSH target the broker derives from [bastion] exec = true.
+const SourceBastion = "bastion"
+
+// BastionExecHelper is the bastion's own exec helper: aqmasd, root-owned (docs/EXEC.md).
+const BastionExecHelper = "/usr/local/bin/aqmasd"
+
+// ExecTarget is the SSH target that runs exact commands as root on the bastion: its name and
+// address, root only, the pinned host key, high risk, exec only (its certificates are always
+// command-bound), never a login.
+func (b Bastion) ExecTarget() Target {
+	return Target{Name: b.Name, Address: b.Address, Port: b.Port, Users: []string{"root"}, HostKey: b.HostKey, ExecHelper: BastionExecHelper, HighRisk: true, Source: SourceBastion}
 }
 
 // Enabled reports whether bastion access is configured.
@@ -405,6 +432,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: tls_sans entry %q is neither an IP nor a host name", san)
 		}
 	}
+	// The bastion's own exec target is derived (ExecTarget), never configured: drop any copy
+	// and add it back after every check, so Validate can run again on its own result.
+	c.Targets = WithoutBastionTarget(c.Targets)
 	seen := map[string]bool{}
 	principals := map[string]string{} // principal -> target that issues it
 	for i := range c.Targets {
@@ -533,6 +563,11 @@ func (c *Config) Validate() error {
 			}
 			reserved[k] = tg.Name
 		}
+	}
+	if c.Bastion.Enabled() && c.Bastion.Exec {
+		c.Targets = append(c.Targets, c.Bastion.ExecTarget())
+	} else if c.Bastion.Exec {
+		return fmt.Errorf("config: [bastion] exec needs the rest of [bastion]")
 	}
 	return nil
 }

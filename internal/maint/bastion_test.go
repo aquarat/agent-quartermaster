@@ -629,7 +629,7 @@ func TestRoutineTasks(t *testing.T) {
 func TestBastionAndRoutineParams(t *testing.T) {
 	fp := "SHA256:" + strings.Repeat("A", 43)
 	ok := map[string]string{
-		TaskBastionAccess: `{"name":"bastion","address":"192.0.2.10","port":22,"admin_user":"alice","ssh_ca":"` + fp + `"}`,
+		TaskBastionAccess: `{"name":"bastion","address":"192.0.2.10","port":22,"admin_user":"alice","ssh_ca":"` + fp + `","exec":false}`,
 		TaskBastionRemove: `{}`,
 		TaskBastionAllow:  `{"hosts":[{"id":"01HZZZZZZZZZZZZZZZZZZZZZZA","name":"dev-1","address":"192.0.2.21"}]}`,
 		TaskOSUpdate:      `{"kernel":false}`,
@@ -850,5 +850,47 @@ func TestBootFingerprint(t *testing.T) {
 	}
 	if got := filepath.Base(b.l.bootMarker()); got != "boot-changed" {
 		t.Fatal(got)
+	}
+}
+
+// [bastion] exec (decision 261206-160000-01): the access task records it, root's principals
+// file follows the allowlist with "restrict", and turning it off or removing access removes it.
+func TestBastionExecAccess(t *testing.T) {
+	b := newBastionLab(t)
+	p := b.access()
+	p.Exec = true
+	if st, err := b.run(TaskBastionAccess, p); err != nil {
+		t.Fatalf("%v: %+v", err, st)
+	}
+	cfg, err := config.Load(b.l.Config)
+	if err != nil || !cfg.Bastion.Exec || !strings.Contains(b.read("etc", "config.toml"), "\nexec = true\n") {
+		t.Fatalf("config: %v %+v", err, cfg.Bastion)
+	}
+	if tg, ok := cfg.Target("bastion"); !ok || tg.Source != config.SourceBastion || tg.Users[0] != "root" || !tg.HighRisk || tg.ExecHelper != config.BastionExecHelper {
+		t.Fatalf("derived target %+v", tg)
+	}
+	root := b.path("sysroot", "etc", "ssh", "aqmas_principals", "root")
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("root principals file with an empty allowlist")
+	}
+	hosts := []AllowedHost{{ID: "01HZZZZZZZZZZZZZZZZZZZZZZA", Name: "dev-1", Address: "192.0.2.21"}}
+	if _, err := b.run(TaskBastionAllow, BastionAllowParams{Hosts: hosts}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.ssh("aqmas_principals", "root"); got != "from=\"192.0.2.21\",restrict root@bastion\n" {
+		t.Fatalf("root principals: %q", got)
+	}
+	// Access again without exec: root's file goes, the admin's stays.
+	if _, err := b.run(TaskBastionAccess, b.access()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("root principals file kept after exec was turned off")
+	}
+	if got := b.ssh("aqmas_principals", "alice"); !strings.HasPrefix(got, "from=\"192.0.2.21\"") {
+		t.Fatalf("admin principals: %q", got)
+	}
+	if cfg, _ := config.Load(b.l.Config); cfg.Bastion.Exec {
+		t.Fatal("exec still on")
 	}
 }
