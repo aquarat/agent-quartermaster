@@ -281,7 +281,7 @@ The owner sees every changed line on a red card and approves it with a passkey; 
 root runner then checks the file again, writes it and restarts aqmas (open buckets close).
 Changes to SSH targets, `[ttl]` or Cloudflare are then held until the owner approves them once
 more in Settings → Configuration. Only `[[targets]]`, `[ttl]`, the Cloudflare zones, tunnels,
-guard rails and scopes, `owner_name`, `client_cert_days`, `tls_sans` and `agent_api_url` may
+guard rails and scopes, and `agent_api_url` may
 change: the seal, update sources, bastion, Access, notifications, addresses, data directory
 and token files are refused (they are trust anchors; the owner changes them on the machine).
 A proposal against an older version than the file on the machine is refused: show it again

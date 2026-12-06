@@ -153,7 +153,7 @@ var Specs = []Spec{
 		Steps:      []string{"Rotate the journal", "Delete entries older than the chosen age", "Report the space freed"},
 		Reversible: "No: deleted log entries are gone."},
 	{ID: TaskConfigApply, Group: GroupAgent, Title: "Change aqmas's configuration",
-		Summary: "Replaces aqmas's configuration file (/etc/aqmas/config.toml) with the file shown, exactly as shown, and restarts the broker. Only SSH targets, [ttl], Cloudflare zones, tunnels, guard rails and scopes, owner_name, client_cert_days, tls_sans and agent_api_url may change; trust anchors (seal, update sources, bastion, Access, notifications, addresses and token files) are refused.",
+		Summary: "Replaces aqmas's configuration file (/etc/aqmas/config.toml) with the file shown, exactly as shown, and restarts the broker. Only SSH targets, [ttl], Cloudflare zones, tunnels, guard rails and scopes, and agent_api_url may change; trust anchors (seal, update sources, bastion, Access, notifications, addresses and token files) are refused.",
 		Steps: []string{"Check that the file on the machine is still the one the proposal was made against", "Check the new file: it parses and changes nothing that is locked",
 			"Keep a root-only copy of the current file and write the new one", "Restart the broker and check it is healthy", "Afterwards: approve the change of the pinned configuration in Settings → Configuration (a second tap)"},
 		Reversible: "Yes: the previous file is kept as a backup and restored automatically if the broker is not healthy. To undo later, propose or restore the previous file.",

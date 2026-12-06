@@ -49,3 +49,15 @@ broker is not healthy). Wire contract: docs/API.md "Configuration proposals".
    texts reach the audit log, the cards and the shadow vetting service.
 7. **Limits** are those of every queued maintenance request: one pending per host, three in
    all, a cooldown. A proposal needs the maintenance runner (not bastion access).
+
+**Review fixes (same day, an independent review).** `tls_sans` (on a sealed store a changed SAN
+list turns the agent API off until the leaf is renewed, and the runner's health check sees only
+the web listener), `client_cert_days` (unbounded, and not pinned) and `owner_name` (unbounded,
+used in passkey ceremonies) are locked too: a proposal may change `[[targets]]`, `[ttl]`, the
+Cloudflare zones, tunnels, guard rails, scopes and rates, and `agent_api_url`. Proposals are
+refused before the switch to organisations (nothing would be held for the second review). A
+proposed file may hold no multi-line strings and must keep `[bastion]` removable by the page
+(`maint.ConfigEditable`, checked by the broker and the runner), so a proposal cannot take away
+the owner's own later edits. The runner reads requests up to 256 KiB (the file is escaped three
+times on the way), reads the file again just before writing it, and says truthfully what a
+rollback did.

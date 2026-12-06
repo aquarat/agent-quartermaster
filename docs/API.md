@@ -2548,7 +2548,7 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   `data_dir`, `listen_agent`, `listen_web`, `cli_download_base_url`, and in `[cloudflare]`
   `api_base`, `allow_insecure_api_base`, the token credentials and files and `snapshot_dir`;
   any key not named as allowed is locked too. Allowed: `[[targets]]`, `[ttl]`, the rest of
-  `[cloudflare]`, `owner_name`, `client_cert_days`, `tls_sans`, `agent_api_url`. Not counted
+  `[cloudflare]`, `agent_api_url`. Not counted
   against `aqmas bastion task`'s list: `GET /v1/bastion` `tasks` lists the bastion tasks only.
 * The pending item is an ordinary queued maintenance request (`setup.task` `config-apply`,
   `setup.params` the canonical `{"old_sha256":…,"config":…}`). The page shows the line

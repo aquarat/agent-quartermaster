@@ -93,8 +93,7 @@ Usage:
       edit it, and propose the whole new file. The owner sees every changed line on a red
       card; on approval the bastion's root runner writes it and restarts aqmasd (then the
       owner approves SSH target, [ttl] or Cloudflare changes once more in Settings). Only
-      [[targets]], [ttl], Cloudflare zones/tunnels/guard rails/scopes, owner_name,
-      client_cert_days, tls_sans and agent_api_url may change. Needs an admission to the
+      [[targets]], [ttl], Cloudflare zones/tunnels/guard rails/scopes, and agent_api_url may change. Needs an admission to the
       personal organisation. Exit 0 applied, 1 failed or refused, 3 denied, 4 expired.
   aqmas status [REQUEST-ID]   enrollment + cached certificates, or one request
   aqmas list [--json]         this host's active grants on the server
