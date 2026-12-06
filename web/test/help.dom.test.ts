@@ -11,7 +11,7 @@ const saved: Record<string, unknown> = {};
 const GLOBALS = ["window", "document", "HTMLElement", "Node"];
 
 const base = "https://github.com/example/agent-quartermaster/releases/download/v1.2.3";
-const sums = { "aqmas-darwin-arm64": "d".repeat(64), "aqmas-darwin-amd64": "c".repeat(64), "aqmas-linux-amd64": "a".repeat(64), "aqmas-linux-arm64": "b".repeat(64) };
+const sums = { "aqmas-darwin-arm64": "d".repeat(64), "aqmas-darwin-amd64": "c".repeat(64), "aqmas-linux-amd64": "a".repeat(64), "aqmas-linux-arm64": "b".repeat(64), "aqmas-linux-arm": "9".repeat(64) };
 const cfg = (over: Partial<HelpConfig> = {}): HelpConfig => ({
   agent_api_url: "https://agent.example.com:8443",
   cli_download_base_url: base,
@@ -53,6 +53,10 @@ describe("Help: install the aqmas CLI", () => {
     expect(text).toContain('case "$os/$arch" in');
     expect(text).toContain("Linux/aarch64|Linux/arm64)");
     expect(text).toContain("Darwin/x86_64)");
+    expect(text).toContain("Linux/armv6l|Linux/armv7l|Linux/armv8l)");
+    expect(text).toContain("Builds exist for Linux aarch64, Linux x86_64, Darwin arm64, Darwin x86_64, Linux armv6l or armv7l.");
+    // Linux without sha256sum (none such is known) would fall back to shasum; busybox has it.
+    expect(text).toContain('check256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }');
     expect(text).toContain("sysctl -n hw.optional.arm64");
     expect(text).toMatch(/\*\) echo "aqmas: there is no build for \$os \$arch\. .*" >&2; exit 1 ;;/);
     // It says what it will do before doing it.
@@ -112,8 +116,8 @@ describe("Help: install the aqmas CLI", () => {
     const manual = cardOf(page, T).querySelector("details.manual-install")!;
     expect(manual.querySelector("summary")!.textContent).toContain("Manual steps");
     expect(manual.textContent).toContain("uname -sm");
-    expect([...manual.querySelectorAll("[data-platform]")].map((e) => e.getAttribute("data-platform"))).toEqual(["aqmas-linux-arm64", "aqmas-linux-amd64", "aqmas-darwin-arm64", "aqmas-darwin-amd64"]);
-    expect([...manual.querySelectorAll("h3")].map((e) => e.textContent)).toEqual(["Linux arm64", "Linux x86-64", "macOS (Apple Silicon)", "macOS (Intel)"]);
+    expect([...manual.querySelectorAll("[data-platform]")].map((e) => e.getAttribute("data-platform"))).toEqual(["aqmas-linux-arm64", "aqmas-linux-amd64", "aqmas-darwin-arm64", "aqmas-darwin-amd64", "aqmas-linux-arm"]);
+    expect([...manual.querySelectorAll("h3")].map((e) => e.textContent)).toEqual(["Linux arm64", "Linux x86-64", "macOS (Apple Silicon)", "macOS (Intel)", "Linux 32-bit ARM"]);
     for (const p of PLATFORMS) {
       const text = block(page, p.asset);
       const sum = p.asset.startsWith("aqmas-darwin-") ? "shasum -a 256" : "sha256sum";
@@ -142,7 +146,7 @@ describe("Help: install the aqmas CLI", () => {
   });
 
   test("a build the broker's record has no hash for is checked against its published file, and the page says so", () => {
-    // A broker upgraded from 0.9.2 recorded three hashes: aqmas-darwin-amd64 came later.
+    // A broker upgraded from 0.9.2 recorded no aqmas-darwin-amd64 hash: that build came later.
     const { ["aqmas-darwin-amd64"]: _, ...three } = sums;
     for (const c of [cfg({ cli_sha256: three }), cfg({ cli_sha256: { ...sums, "aqmas-darwin-amd64": "x'; rm -rf ~ #" } })]) {
       const page = helpPage(c);
@@ -159,6 +163,24 @@ describe("Help: install the aqmas CLI", () => {
       expect(block(page, "aqmas-darwin-amd64")).toContain(`-o SHA256SUMS.extra -- '${base}/SHA256SUMS.extra'\ngrep '  aqmas-darwin-amd64$' SHA256SUMS.extra > expected\nshasum -a 256 -c expected\n`);
       expect(block(page, "aqmas-linux-arm64")).toContain(`echo '${sums["aqmas-linux-arm64"]}  aqmas-linux-arm64'`);
     }
+  });
+
+  test("a broker upgraded from 0.17.x has no 32-bit ARM hash: that build is checked against SHA256SUMS.more", () => {
+    const { ["aqmas-linux-arm"]: _, ...four } = sums;
+    expect(sumsFile("aqmas-linux-arm")).toBe("SHA256SUMS.more");
+    const page = helpPage(cfg({ cli_sha256: four }));
+    const card = cardOf(page, T);
+    const text = setup(page);
+    expect(caseLine(text, "aqmas-linux-arm")).toBe("  Linux/armv6l|Linux/armv7l|Linux/armv8l) a=aqmas-linux-arm; h=; s=SHA256SUMS.more ;;");
+    for (const a of ["aqmas-linux-arm64", "aqmas-linux-amd64", "aqmas-darwin-arm64", "aqmas-darwin-amd64"] as const) expect(caseLine(text, a)).toContain(`h=${sums[a]}; s= ;;`);
+    expect(card.querySelector(".install-check")!.getAttribute("data-check")).toBe("mixed");
+    expect(card.textContent).toContain("no hash for Linux 32-bit ARM");
+    expect(card.textContent).toContain("SHA256SUMS.more file published beside it");
+    // The manual block picks its line out of the file (which may list builds added later).
+    expect(block(page, "aqmas-linux-arm")).toContain(`-o SHA256SUMS.more -- '${base}/SHA256SUMS.more'\ngrep '  aqmas-linux-arm$' SHA256SUMS.more > expected\nsha256sum -c expected\n`);
+    // Both newer builds missing: both files are named.
+    const { ["aqmas-darwin-amd64"]: __, ...three } = four;
+    expect(cardOf(helpPage(cfg({ cli_sha256: three })), T).textContent).toContain("SHA256SUMS.extra or SHA256SUMS.more file published beside it");
   });
 
   test("without broker hashes the command checks GitHub's published sums and says so", () => {

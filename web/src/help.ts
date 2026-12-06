@@ -38,11 +38,15 @@ export const PLATFORMS = [
   { asset: "aqmas-linux-amd64", title: "Linux x86-64", uname: "Linux x86_64", cases: ["Linux/x86_64", "Linux/amd64"] },
   { asset: "aqmas-darwin-arm64", title: "macOS (Apple Silicon)", uname: "Darwin arm64", cases: ["Darwin/arm64"] },
   { asset: "aqmas-darwin-amd64", title: "macOS (Intel)", uname: "Darwin x86_64", cases: ["Darwin/x86_64"] },
+  // 32-bit ARM (GOARM=6: ARMv6 and later), for older machines such as a Raspberry Pi Zero or an
+  // ARMv7 board. armv8l is a 64-bit CPU running a 32-bit system, which this build runs on too.
+  { asset: "aqmas-linux-arm", title: "Linux 32-bit ARM", uname: "Linux armv6l or armv7l", cases: ["Linux/armv6l", "Linux/armv7l", "Linux/armv8l"] },
 ] as const;
 
 /** The published checksum file that lists an asset. aqmas-darwin-amd64 came after the
- * four-line SHA256SUMS that brokers of 0.9.2 and earlier parse strictly, so it has its own. */
-export const sumsFile = (asset: string) => (asset === "aqmas-darwin-amd64" ? "SHA256SUMS.extra" : "SHA256SUMS");
+ * four-line SHA256SUMS that brokers of 0.9.2 and earlier parse strictly, so it has its own,
+ * which brokers up to 0.17.1 parse as strictly; builds added from 0.18.0 on are in a third. */
+export const sumsFile = (asset: string) => (asset === "aqmas-darwin-amd64" ? "SHA256SUMS.extra" : asset === "aqmas-linux-arm" ? "SHA256SUMS.more" : "SHA256SUMS");
 
 const sha256 = /^[0-9a-f]{64}$/;
 
@@ -250,7 +254,7 @@ function installCard(c: HelpConfig, card: (title: string, ...children: Child[]) 
   return card(
     title,
     p(
-      "On the machine that needs aqmas, paste this into a terminal (bash or zsh, Linux or macOS, arm64 or x86-64). It picks the build for the machine, says what it is about to do, installs ",
+      "On the machine that needs aqmas, paste this into a terminal (bash or zsh, Linux or macOS, arm64 or x86-64, or Linux on 32-bit ARM). It picks the build for the machine, says what it is about to do, installs ",
       code("~/.local/bin/aqmas"),
       " and prints its version; if another aqmas comes first on PATH it says so. ",
       c.agent_api_url
