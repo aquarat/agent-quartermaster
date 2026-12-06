@@ -60,6 +60,13 @@ those decisions in their "owner decisions" sections.
   restart; the broker reads the host key itself and a different key from the agent's cannot be
   approved; Remove… in Settings; no existence oracle; no automatic test login.
 
+## Commands as root on aqmas itself
+
+- `261206-160000-01-bastion-exec.md`: `[bastion] exec` (bastion-access task) derives an exec-only
+  SSH target for root on the bastion; aqmasd's own exec helper; root's principals file follows the
+  root allowlist with `restrict`; allowlist checked at request, challenge and apply; always high
+  tier; a signed `aqmas` flag and a red card; part of the pinned configuration.
+
 ## Configuration proposals
 
 - `261206-150000-01-config-proposals.md`: an agent proposes a whole new configuration file

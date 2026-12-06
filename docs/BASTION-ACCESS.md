@@ -10,6 +10,7 @@ update, a service to restart. This adds three controlled ways in, all approved w
 | **Inspect** | `aqmas-inspect`, an account that can only run a fixed set of read-only commands | amber (normal) | one tap, default 1 h |
 | **Root** | the owner's admin account, which has sudo | **red** | always a fresh tap, at most 1 h, only hosts on root's own allowlist |
 | **Routine task** | nobody logs in: the root maintenance runner runs a compiled-in task | normal Setup card | one tap by a pinned passkey |
+| **Command as root** (0.19.0, off by default) | nobody logs in: root runs exactly one approved command through `aqmasd exec-helper` | **red**, "aqmas itself" | always a fresh tap, one command, one minute, only hosts on root's own allowlist |
 
 Owner's stance: convenience is a legitimate trade-off, or the thing will not be used. The root
 rules below are deliberate and are not relaxed for convenience.
@@ -29,6 +30,12 @@ rules below are deliberate and are not relaxed for convenience.
 5. **Routine work:** the agent runs `aqmas bastion task os-update --why "…"` (or you press the
    task's button on the page); you get a normal card; tap with a pinned passkey; the result
    appears on the page and in the agent's terminal.
+6. **Optional: commands as root** (0.19.0). Run **Allow aqmas access to the bastion** again
+   with "Also let agents ask to run exact commands as root here" ticked, then approve the new
+   SSH target of the bastion's name in **Settings → Configuration**. An agent on an allowed
+   host then runs `aqmas exec bastion --why "…" -- systemctl restart aqmasd`; you get a red
+   card showing the command word by word, what the command analysis found, and that it runs
+   as root on aqmas itself; one tap runs it once.
 
 Your emergency key is never touched by any of this and stays the way in when aqmas is down.
 Before installing an aqmas older than this feature, run **Remove aqmas access to the
@@ -177,6 +184,32 @@ is not on the list, and a listed host asking from another address is refused.
 uninstalls the trust files (only files the installer wrote), ends the inspect account's
 sessions and deletes the account. A root session that is already open is an ordinary login of
 the admin account and is not ended; the card says so.
+
+### Commands as root (`[bastion] exec`, 0.19.0)
+
+Decision `261206-160000-01`. With `exec = true` in `[bastion]` (written only by the
+bastion-access task, its `exec` parameter; a configuration proposal cannot set it) the broker
+derives one more SSH target, `ExecTarget`: the bastion's name, address, port and pinned host
+key, login user `root` only, `high_risk`, `exec_helper = /usr/local/bin/aqmasd` (aqmasd's own
+`exec-helper`, the same code as `aqmas exec-helper`), `source: "bastion"`. It is part of the
+pinned configuration like any target, so turning it on (or off) is a configuration change the
+owner approves in Settings → Configuration. It is an exec-only target: an SSH login request
+for it is refused, and `aqmas ssh bastion` keeps meaning the inspect and root sessions above.
+
+On the machine the task writes root's principals file from root's allowlist,
+`from="<allowed addresses>",restrict root@<name>` (removed while the list is empty or exec is
+off): sshd accepts a root certificate only from those addresses, without a pty or forwarding,
+and runs the certificate's own forced command, the exec helper with its signed ticket. The
+principals line carries no `command=` (it would make the login fail). The machine's sshd must
+allow root key logins (`PermitRootLogin prohibit-password` or `forced-commands-only`); a
+machine with `PermitRootLogin no` refuses them and nothing runs.
+
+What the exec path adds for this target: the host must be on root's allowlist, from its listed
+address, at request, at challenge and inside the apply transaction (as for root sessions); the
+request is always the high tier (root and `high_risk` flags, so never a template, window,
+batch or "don't ask again"); the signed flags include `aqmas` and the card says, in red, that
+the command runs as root on aqmas itself; the static command analysis runs as for every exec
+and its findings are on the card; the owner is notified when one is requested.
 
 ## 4. Requests and approvals
 
