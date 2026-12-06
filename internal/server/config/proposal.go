@@ -17,8 +17,12 @@ import "reflect"
 //     and snapshot_dir: a proposal could otherwise send a file the broker can read to a
 //     server of its choosing as a "token".
 //
+//   - tls_sans (on a sealed store a changed SAN list turns the agent API off until the owner
+//     renews its certificate), client_cert_days (how long every new host certificate lives)
+//     and owner_name (shown on the page and in passkey ceremonies).
+//
 // What a proposal may change: [[targets]], [ttl], the rest of [cloudflare] (zones, tunnels,
-// guard rails, scopes, rates), owner_name, client_cert_days, tls_sans and agent_api_url.
+// guard rails, scopes, rates) and agent_api_url.
 
 // ProposalLocked lists the locked parts that differ between old and cur (nil: none). Both
 // must be parsed and validated configurations.
@@ -40,6 +44,9 @@ func ProposalLocked(old, cur *Config) []string {
 	diff("listen_agent", old.ListenAgent, cur.ListenAgent)
 	diff("listen_web", old.ListenWeb, cur.ListenWeb)
 	diff("cli_download_base_url", old.CLIDownloadBaseURL, cur.CLIDownloadBaseURL)
+	diff("tls_sans", old.TLSSANs, cur.TLSSANs)
+	diff("client_cert_days", old.ClientCertDays, cur.ClientCertDays)
+	diff("owner_name", old.OwnerName, cur.OwnerName)
 	a, b := old.Cloudflare, cur.Cloudflare
 	diff("cloudflare.api_base", a.APIBase, b.APIBase)
 	diff("cloudflare.allow_insecure_api_base", a.AllowInsecureAPIBase, b.AllowInsecureAPIBase)

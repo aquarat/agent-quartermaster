@@ -45,6 +45,11 @@ func (s *Server) configFile() ([]byte, *config.Config, error) {
 // proposal against another file, one that changes nothing, or one that changes a locked part.
 // The runner checks all of it again itself.
 func (s *Server) checkConfigProposal(p maint.ConfigApplyParams) error {
+	// Before the switch to organisations nothing is pinned, so an applied file would take
+	// effect at once on one tap, with nothing held for a second review (review finding).
+	if !s.store.Q().Scoped() {
+		return errConflict("configuration proposals need a broker that has switched to organisations (Settings → Setup): before that nothing would hold a changed target for your review")
+	}
 	raw, cur, err := s.configFile()
 	if err != nil {
 		return err
@@ -61,6 +66,9 @@ func (s *Server) checkConfigProposal(p maint.ConfigApplyParams) error {
 	}
 	if locked := config.ProposalLocked(cur, next); len(locked) > 0 {
 		return errForbidden("a proposal may not change " + strings.Join(locked, ", ") + ": only the owner changes those, on the machine")
+	}
+	if err := maint.ConfigEditable(cur, []byte(p.Config)); err != nil {
+		return errBad(err.Error())
 	}
 	return nil
 }

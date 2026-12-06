@@ -85,6 +85,9 @@ func main() {
 		// decision 261206-160000-01): the same helper as `aqmas exec-helper` on fleet targets,
 		// run as root by sshd. It checks the ticket, the binary's ownership and the program
 		// itself before anything runs (docs/EXEC.md §2).
+		// aqmasd keeps its own files private (umask 077 above); a command the owner approved
+		// runs with the usual 022, as `aqmas exec-helper` does on fleet targets.
+		syscall.Umask(0o022)
 		h, err := client.DefaultExecHelperEnv()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "aqmasd exec-helper: %v\n", err)

@@ -67,6 +67,11 @@ func (s *Server) issueGrant(ctx context.Context, q *store.Q, req *store.Request,
 	if sshProfile(tgt) != profile || tgt.Unbound() && (ttl > config.UnboundMaxTTLSeconds || !q.Scoped()) {
 		return nil, errConflict("the target's certificate profile is not the approved one")
 	}
+	// Defence in depth (decision 261206-160000-01): no login certificate for the bastion's own
+	// root target, and none that names a bastion principal, whatever the configuration says.
+	if b := s.cfg.Bastion; tgt.Source == config.SourceBastion || b.Enabled() && (req.Principal == "root@"+b.Name || req.Principal == b.Principal(config.LevelRoot) || req.Principal == b.Principal(config.LevelInspect)) {
+		return nil, errConflict("no login certificate for the bastion through an SSH target")
+	}
 	pub, err := sshcert.ParseEd25519(req.PublicKey)
 	if err != nil {
 		return nil, errConflict("stored public key invalid")

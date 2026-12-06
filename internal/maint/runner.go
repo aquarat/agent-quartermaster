@@ -145,7 +145,9 @@ func consume(spool string) (Request, error) {
 	if err = root.Remove(requestName); err != nil {
 		return req, err
 	}
-	b, err := release.ReadLimit(f, 64<<10)
+	// 256 KiB: a config-apply request carries a whole configuration file (32 KiB), escaped
+	// in its parameters, again in the canonical and again in this file.
+	b, err := release.ReadLimit(f, 256<<10)
 	if err != nil {
 		return req, err
 	}

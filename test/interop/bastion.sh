@@ -80,12 +80,12 @@ bastion_scenario() {
 	# --- a CA other than the one root can verify is refused; nothing changes ---
 	cp "$L/etc/config.toml" "$T/config.before-bastion"
 	bad="SHA256:$(printf 'A%.0s' {1..43})"
-	owner setup-run bastion-access "{\"name\":\"bastion\",\"address\":\"127.0.0.1\",\"port\":$PB,\"admin_user\":\"$ME\",\"ssh_ca\":\"$bad\"}"
+	owner setup-run bastion-access "{\"name\":\"bastion\",\"address\":\"127.0.0.1\",\"port\":$PB,\"admin_user\":\"$ME\",\"ssh_ca\":\"$bad\",\"exec\":false}"
 	owner setup-wait bastion-access failed 30 >/dev/null
 	cmp -s "$L/etc/config.toml" "$T/config.before-bastion" && [[ ! -e $L/sysroot/etc/ssh/aqmas_user_ca.pub && ! -e $T/inspect-account ]] || fail "a refused access task left changes behind"
 
 	# --- allow access: the real installer writes the files, the real sshd accepts them ---
-	owner setup-run bastion-access "{\"name\":\"bastion\",\"address\":\"127.0.0.1\",\"port\":$PB,\"admin_user\":\"$ME\",\"ssh_ca\":\"$CAFP\"}"
+	owner setup-run bastion-access "{\"name\":\"bastion\",\"address\":\"127.0.0.1\",\"port\":$PB,\"admin_user\":\"$ME\",\"ssh_ca\":\"$CAFP\",\"exec\":false}"
 	owner setup-wait bastion-access done 60 >/dev/null
 	grep -q '^\[bastion\]' "$L/etc/config.toml" && grep -q "^admin_user *= *\"$ME\"" "$L/etc/config.toml" && grep -q 'comments must survive' "$L/etc/config.toml" || fail "[bastion] not written: $(cat "$L/etc/config.toml")"
 	cmp -s <(cut -d' ' -f1-2 "$L/sysroot/etc/ssh/aqmas_user_ca.pub") <(cut -d' ' -f1-2 "$T/sshd/ca.pub") || fail "the installed CA is not the broker's SSH CA"

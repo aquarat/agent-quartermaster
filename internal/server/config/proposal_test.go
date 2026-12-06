@@ -59,3 +59,39 @@ func TestProposalLocked(t *testing.T) {
 		t.Fatal("Live")
 	}
 }
+
+// Review findings (decision 261206-160000-01): root@<bastion> is reserved with or without exec,
+// no alias takes the bastion's address while exec is on, and aqmasd's helper is reserved in
+// every spelling.
+func TestBastionReservations(t *testing.T) {
+	base := func(exec bool) *Config {
+		c, err := Parse([]byte(example))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Bastion = Bastion{Name: "bastion", Address: "192.0.2.10", Port: 22, AdminUser: "alice", HostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGilJAtWZP1K8q90h5+KBdPRC0+wBFVVtHkOZQLmI9jB", Exec: exec}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, exec := range []bool{false, true} {
+		c := base(exec)
+		c.Targets = append(c.Targets, Target{Name: "forge", Address: "192.0.2.51", Port: 2222, Users: []string{"git"}, PrincipalOverride: "root@bastion"})
+		if c.Validate() == nil {
+			t.Errorf("exec=%t: a target issuing root@bastion", exec)
+		}
+	}
+	c := base(true)
+	c.Targets[0].Aliases = []string{"192.0.2.10"}
+	if c.Validate() == nil {
+		t.Error("an alias of the bastion's address")
+	}
+	for _, h := range []string{"/usr/local/bin//aqmasd", "/usr/local/bin/./aqmasd", "/opt/aqmasd"} {
+		c := base(false)
+		c.Targets[0].ExecHelper = h
+		if c.Validate() == nil {
+			t.Errorf("helper %s", h)
+		}
+	}
+}

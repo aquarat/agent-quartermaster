@@ -26,6 +26,7 @@ users = ["alice"]
 // one as the queued task config-apply, and the broker refuses what the runner would refuse.
 func TestConfigProposals(t *testing.T) {
 	b := newBastion(t, nil)
+	organise(t, b.env)
 	file := filepath.Join(t.TempDir(), "config.toml")
 	requireNoError(t, os.WriteFile(file, []byte(proposalFile), 0o600))
 	b.s.configPath = file
@@ -61,6 +62,8 @@ func TestConfigProposals(t *testing.T) {
 		"locked":    {sum(proposalFile), strings.Replace(added, "approvals.example.com", "evil.example.com", 1), 403, "public_base_url"},
 		"ntfy":      {sum(proposalFile), added + "\n[ntfy]\ntopic_url = \"https://ntfy.example.com/x\"\n", 403, "[ntfy]"},
 		"invalid":   {sum(proposalFile), "public_base_url = 1", 400, ""},
+		"owner":     {sum(proposalFile), strings.Replace(added, `owner_name = "alice"`, `owner_name = "mallory"`, 1), 403, "owner_name"},
+		"multiline": {sum(proposalFile), added + "\n[[targets]]\nname = \"x\"\naddress = \"192.0.2.9\"\nusers = [\"a\"]\n# \"\"\"\n", 400, "multi-line"},
 		"controls":  {sum(proposalFile), added + "# ‮\n", 400, ""},
 	} {
 		if st, msg := propose(c.old, c.text); st != c.want || !strings.Contains(msg, c.says) {

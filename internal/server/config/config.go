@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -299,10 +300,23 @@ func (c *Config) ReplaceTargets(t []Target) {
 
 // ValidateTargets checks a target list as Validate checks a file's (names, addresses, users,
 // principals, aliases, host keys, exec helpers and the [bastion] name), against the given
-// [ttl] and [bastion]. The targets are normalised in place (port 22 by default).
+// [ttl] and [bastion]. The targets are normalised in place (port 22 by default; the derived
+// bastion exec target is left out of that).
 func ValidateTargets(ttl TTL, bastion Bastion, targets []Target) error {
 	c := Config{PublicBaseURL: "https://validate.invalid", DataDir: "/", ClientCertDays: 1, TTL: ttl, Bastion: bastion, Targets: targets}
-	return c.Validate()
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	// Validate worked on a copy without the derived target: copy the normalised ones back.
+	i := 0
+	for j := range targets {
+		if targets[j].Source == SourceBastion {
+			continue
+		}
+		targets[j] = c.Targets[i]
+		i++
+	}
+	return nil
 }
 
 // Target looks up a target by name.
@@ -502,7 +516,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: target %q host_key: %v", tg.Name, err)
 			}
 		}
-		if tg.ExecHelper == BastionExecHelper {
+		if tg.ExecHelper == BastionExecHelper || path.Base(path.Clean(tg.ExecHelper)) == "aqmasd" {
 			// Reserved for the bastion's own root target: the signed exec_helper then tells
 			// the page that a command runs on aqmas itself.
 			return fmt.Errorf("config: target %q: exec_helper %s is aqmasd on the bastion; set [bastion] exec instead (the bastion-access task)", tg.Name, BastionExecHelper)
@@ -535,9 +549,12 @@ func (c *Config) Validate() error {
 		if err != nil || len(opts) != 0 || len(rest) != 0 || key.Type() != ssh.KeyAlgoED25519 {
 			return fmt.Errorf("config: [bastion] host_key must be one ssh-ed25519 public key")
 		}
-		for _, level := range []string{LevelInspect, LevelRoot} {
-			if other, dup := principals[b.Principal(level)]; dup {
-				return fmt.Errorf("config: target %q would issue the bastion principal %q", other, b.Principal(level))
+		// root@<name> is reserved too, exec on or off: root's principals file on the bastion
+		// accepts it ([bastion] exec), and a configured target issuing it (a principal
+		// override) would be a login as root on aqmas (review finding, decision 261206-160000-01).
+		for _, p := range []string{b.Principal(LevelInspect), b.Principal(LevelRoot), "root@" + b.Name} {
+			if other, dup := principals[p]; dup {
+				return fmt.Errorf("config: target %q would issue the bastion principal %q", other, p)
 			}
 		}
 	}
@@ -559,6 +576,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: [bastion] name %q is also a target", c.Bastion.Name)
 		}
 		reserved[c.Bastion.Name] = c.Bastion.Name
+		if c.Bastion.Exec {
+			// The derived exec target answers at the bastion's address: no alias may take it.
+			if k := sshtarget.Key(c.Bastion.Address); reserved[k] == "" {
+				reserved[k] = c.Bastion.Name
+			}
+		}
 	}
 	for _, tg := range c.Targets {
 		for _, alias := range tg.Aliases {

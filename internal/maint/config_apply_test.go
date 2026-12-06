@@ -33,7 +33,7 @@ func TestConfigApply(t *testing.T) {
 	}
 	// The broker is not healthy with it: the previous file comes back.
 	b.write(0644, "", "unhealthy")
-	if st, err := b.run(TaskConfigApply, ConfigApplyParams{OldSHA256: sum(raw), Config: added}); err == nil || !strings.Contains(st.Message, "restored") {
+	if st, err := b.run(TaskConfigApply, ConfigApplyParams{OldSHA256: sum(raw), Config: added}); err == nil || !strings.Contains(st.Message, "written back") {
 		t.Fatalf("unhealthy: %v %+v", err, st)
 	}
 	if b.read("etc", "config.toml") != raw {

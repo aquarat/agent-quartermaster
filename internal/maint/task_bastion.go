@@ -323,8 +323,13 @@ func (r *Runner) bastionAccess(ctx context.Context, p BastionAccessParams) (stri
 	undo := func() {
 		if !old.Enabled() {
 			_ = os.Remove(filepath.Join(r.l.principalsDir(), b.AdminUser))
+			_ = os.Remove(filepath.Join(r.l.principalsDir(), "root"))
 			_ = r.uninstallTrust(ctx)
+			return
 		}
+		// Back to the principals files of the configuration that is restored (root's file
+		// goes when the old one had no exec).
+		_ = r.l.writePrincipals(old, ReadAllow(AllowPath(r.l.ConfigDir)))
 	}
 	// No principals file but the two this task writes may survive (an earlier admin account,
 	// an interrupted removal): a stale one would still be honoured for its account.
