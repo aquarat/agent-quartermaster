@@ -41,13 +41,15 @@ aqmas exec web-1 --check -- systemctl status --no-pager nginx.service   # asks n
   `--env` other than `NO_COLOR`, `SYSTEMD_COLORS`, `COLUMNS`, `LINES` makes the request high
   tier (§5).
 * `--why` is required. There is no `--ttl`: the certificate lives one minute (§3).
-* `--check` prints the flags, the tier and, when the organisation lets hosts list what they
-  may ask for, the template that would match. It sends no request.
+* `--check` prints the flags, the tier, the static analysis (§5.1) and, when the organisation
+  lets hosts list what they may ask for, the template that would match. It sends no request;
+  it exits 2 for a command the analysis refuses.
 * Exit status: the command's (128+signal when it was killed). **127** only when the program
   (or the helper itself) is not found on the target; **126** when the target's aqmas refused
   (ticket, target, replay, stdin, missing directory, a program of a higher tier than approved)
   or the program could not be executed (permission denied, exec format error); **255** is
-  ssh's own. Before the command runs: aqmas's 2, 3, 4, 5, 130.
+  ssh's own. Before the command runs: aqmas's 2 (also: the analysis refused the command,
+  §5.1), 3, 4, 5, 130.
 
 MCP: **`aqmas_exec`** (`target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds,
 approval_timeout_seconds`) returns `{exit_code, stdout, stderr, truncated?, timed_out?, note,
@@ -133,16 +135,20 @@ No shell-encoding fallback: a target without the helper is refused rather than g
 ## 4. The card and what is signed
 
 The card shows, from the signed fields: organisation and target, login user, requesting host
-and address, Ref; the command one word per box (each isolated, empty words as `''`), `cwd`,
-`env`, stdin (text, or size and SHA-256; the page checks the digest of the bytes it shows); the
-flags of §5 in words; a matching template ("matches template NAME", and why it did not decide);
+and address, Ref; the command one word per box (each isolated, empty words as `''`, a long
+word such as a `sh -c` script wrapped inside its box, every character shown), `cwd`, `env`,
+stdin (text, or size and SHA-256; the page checks the digest of the bytes it shows); the
+findings of the static analysis (§5.1), grouped by severity, each in the page's words with the
+exact text it points at (and the words they point into marked); the flags of §5 in words; a
+matching template ("matches template NAME", and why it did not decide);
 "Output goes to HOST. The certificate is valid for one minute and the target's aqmas runs this
 command once."; the reason, marked unverified; and, for the ordinary tier, "Don't ask again for
 exactly this command".
 
 Signed: canonical v2, kind `exec`: the SSH key set and scope binding (with `cert_profile`
 `source-address;force-command`) plus `argv`, `cwd`, `env`, `stdin_bytes`, `stdin_sha256`,
-`exec_flags`, `exec_helper`, `template`, `template_revision` (API.md). Standing and grant
+`exec_flags`, `exec_analysis` (the findings, since 0.18.0), `exec_helper`, `template`,
+`template_revision` (API.md). Standing and grant
 objects of kind `exec` carry the command too, so a revoke card names it.
 
 ## 5. Risk tiers
@@ -177,6 +183,7 @@ copy, checked by a test):
 | `env` | any env variable except `NO_COLOR`, `SYSTEMD_COLORS`, `COLUMNS`, `LINES` |
 | `root` | login user `root` |
 | `high-risk-target` | the target has `high_risk = true` |
+| `analysis` | the static analysis (§5.1) has a finding of severity high; added by the broker, signed with the findings |
 
 **Every flag puts the request in the high tier.** A word with a slash that happens to end in a
 program name (`/var/log/time`) is the remaining false positive: it costs a tap, never safety.
@@ -191,6 +198,96 @@ Environment names that change how programs, loaders, shells, pagers, editors, pr
 behave are refused outright (`PATH`, `LD_*`, `LESSOPEN`, `PAGER`, `EDITOR`, `*_PROXY`,
 `GIT_*`, `PYTHON*`, `KUBECONFIG`, `GLIBC_TUNABLES`, names ending in `PATH`, `_OPTS`, `RC`,
 `_HOME`, `_CONFIG`, ...: the lists in `classify.json`).
+
+### 5.1 Static command analysis
+
+**Since 0.18.0** (owner, 2026-12-06: raise the risk and warn, refuse the unreadable;
+`decisions/261206-140527-01-command-analysis.md`). Commands agents propose should be plain:
+easy to read for the owner on a phone and for a static check. `internal/cmdcheck` reads every
+exec request when it is made, and again wherever the broker builds the card or the signed text:
+
+* **What it reads.** The argv as the helper runs it (no shell), looking through wrappers
+  (`sudo`, `doas`, `env`, `nice`, `timeout`, `nohup`, `setsid`, `runuser`, `chroot`,
+  `systemd-run`, `xargs`, `find -exec`, `docker`/`podman exec|run`, `kubectl exec`, `busybox`,
+  ...), and every shell script in it, parsed with `mvdan.cc/sh/v3/syntax` (bash, POSIX sh,
+  mksh, zsh): `sh|bash|dash|zsh|ksh -c SCRIPT` (also `bash -lc`, `busybox sh -c`), `su -c`,
+  `flock -c`, `script -c`, `watch`'s command, ssh's remote command (the words after the host,
+  joined as the remote shell joins them), a script a shell reads on stdin (`sh`, `bash -s`,
+  `ssh HOST` with stdin), a here-document or here-string fed to a shell, and scripts inside those
+  scripts (at most three deep). Inside a script every simple command goes through the same
+  rules as an argv. Interpreter code (`python -c`, `perl -e`, `node -e`, awk programs, ...) is
+  not read, only reported.
+* **Findings** have a code, a severity and a place: the argv word (or stdin) and the byte range
+  in it. The codes and their words are data, `internal/cmdcheck/codes.json` (the page's
+  `web/src/cmdcheckcodes.json` is a byte-identical copy, checked by a test). Classes:
+  * *dynamic and unreadable*: `eval`; `source`/`.`; command and process substitution; a
+    program name that is a variable, a substitution or arithmetic (`$CMD`, `$(echo rm)`,
+    `/usr/bin/$x`); a script given to a shell that is computed (`bash -c "$S"`); `$IFS`;
+    `${!name}`; a program name spliced from quotes or backslashes (`r''m`, `\rm`); ANSI-C
+    quotes with hex, octal or unicode escapes; decoded or generated text run as code
+    (`base64 -d | sh`, `xxd -r | bash`, `printf '\x..' | sh`, `python -c "exec(b64decode(..))"`);
+    downloads run as code (`curl ... | sh`, `bash <(curl ...)`, `bash -c "$(curl ...)"`,
+    `source <(curl ...)`); a shell or interpreter reading code from a pipe; here-documents fed
+    to interpreters; functions and aliases defined and then called; `trap`; `PATH=` changes;
+    `env -S`; long encoded blobs; long lines, long pipelines, long scripts, deep nesting;
+  * *destructive*: `rm -r` at `/`, a home directory, `.`, a wildcard, a top-level or system
+    directory, or a path computed at run time (also through `xargs` and `find -exec`);
+    `--no-preserve-root`; `mkfs*`, `mkswap`; `dd of=/dev/...`; `wipefs`, `shred`, `blkdiscard`;
+    partition tools; removing, truncating or overwriting system files; recursive
+    `chmod`/`chown`/`chgrp` at `/` or a system directory; `find -delete` at `/` or a top-level
+    directory; `git clean -f`, `git reset --hard`, `git push --force` (warnings); writes under
+    `/etc` (a warning);
+  * *persistence and privilege*: crontab changes (not `crontab -l`), `at`/`batch`, `systemctl
+    enable|link|edit|...`, unit files, `authorized_keys` and `ssh-copy-id`, sshd's
+    configuration, sudoers, profile and rc files (`/etc/profile.d`, `~/.bashrc`,
+    `/etc/ld.so.preload`, ...), setuid and setgid modes, account tools (`useradd`, `usermod`,
+    `passwd`, ...) and files (`/etc/passwd`, `/etc/group`, PAM), aqmas's own helper, CA file and
+    replay state (§9), containers given the host (`--privileged`, `-v /:/host`, `--pid=host`);
+  * *credential access*: SSH private keys (also archiving `~/.ssh`), `/etc/shadow`, aqmas's
+    data (`/var/lib/aqmas`, `/etc/aqmas`, `~/.config/aqmas`, the exec state), cloud, registry,
+    git, database and GnuPG credential files, TLS private keys, `/proc/*/environ`, environment
+    dumps (`env` and `printenv` alone, `set` alone, `export -p`, `declare -p`), `ps e`;
+    listing such a place (`ls`, `stat`, ...) is a warning;
+  * *network egress*: `curl`, `wget`, `nc`, `socat`, `telnet`, `ssh`, `scp`, `sftp`, `rsync`:
+    to localhost or a local network (a private address, a name without a dot, `.local`,
+    `.lan`, `.internal`, `.home.arpa`, ...) a note, to any other host a warning, to a host
+    computed at run time high; uploads (`curl -T`, `-d @file`, `-F f=@file`, `wget
+    --post-file`), `/dev/tcp` and `/dev/udp`, `nc -e` and `socat EXEC:` high;
+  * *service disruption*: reboot, poweroff, shutdown, `systemctl isolate|rescue|...`,
+    `/proc/sysrq-trigger`; `systemctl stop|disable|mask|kill` (and `service ... stop`) of a unit
+    the host needs to stay reachable (sshd, aqmasd, networking, NetworkManager, resolved, dbus,
+    docker, tailscaled, cloudflared, the firewall, ...) high, of another unit a note; restarting
+    such a unit a warning; `iptables -F|-X|-P`, `nft flush`, `iptables-restore`, `ufw
+    disable|reset`; interfaces, addresses or routes taken down; `kill -1`, `kill 1`,
+    `killall`/`pkill` of such a process (others a warning).
+* **Severities.** `info` and `warn` are shown on the card. **`high`** is shown and adds the
+  flag `analysis`: the high tier, so no template, rule, window or batch approves it, there is
+  no "don't ask again" for it, and the ticket's tier is high. **`refuse`** turns the request
+  away before the owner is asked: 400 `command_unreadable` with a one-line message naming each
+  refused part and what to do (plain argv, no eval or command substitution, literal names and
+  paths, one step per request; AGENTS.md "Writing commands that pass"). The CLI and the MCP
+  tool run the same analysis first and refuse with exit 2. A refusal is audited
+  (`exec_refused`).
+* **Refused** (never shown to the owner): `eval`; a computed program name; a spliced or escaped
+  program name; a computed script, sourced file or decoded/downloaded code run by a shell or
+  interpreter; `$IFS`; a script that does not parse (or is for fish, csh, PowerShell, ...);
+  binary stdin fed to a shell; limits: a script over 16 KiB, over 4000 syntax nodes in all, a
+  line over 512 bytes, nesting over 10, scripts more than three deep, more than 32 findings.
+* **Only up.** The analysis adds findings and at most one flag; it never removes a flag or
+  lowers a tier, and it approves nothing. The classifier above is unchanged and still decides
+  the other flags; the helper still checks the resolved program.
+* **Signed.** The findings are part of the card and of the owner's signed text
+  (`exec_analysis`, API.md), and the broker derives them again from the stored command when it
+  applies the decision. The page cannot run the analysis: it checks that the signed findings
+  fit the command (known codes with their own severity, spans inside their word), shows them
+  in its own words, and accepts signed flags that hold every flag it derives itself plus
+  `analysis` exactly when a signed finding is high (more than it derives, never fewer).
+* **False positives** cost a tap or a rewrite, never safety; the benign corpus in
+  `internal/cmdcheck/cmdcheck_test.go` (status, logs, listings, `docker ps`, `git log`, `apt
+  list`, health checks to localhost, plain `sh -c` pipelines, ...) stays at notes. **False
+  negatives** remain: a program the rules do not name, interpreter code, a script file on the
+  target, and anything a program does with its arguments that the rules do not model. The
+  analysis makes the card easier to judge; the owner still judges it (§9).
 
 ## 6. What a target needs
 
@@ -270,6 +367,10 @@ template change if it still applies (`decisions/261130-150000-02-release-review-
   login users of every listed target, never `root`. `approval`: `auto` or `tap` (a labelled
   card). An `auto` template cannot name a high-risk target, and none of its literal words or
   enum values may carry a flag of §5 (a shell, a privilege tool, `nice`, `git`, ...). `max_per_hour` 1-600 (default 60).
+  The static analysis (§5.1) is not part of the template check (the page cannot run it): a
+  request whose own analysis has a high finding is high tier and never matched, so an auto
+  template `systemctl stop {unit}` approves `nginx.service` and asks the owner for
+  `sshd.service`.
 
 **Matching**, in the request's transaction, ordinary tier only, no env, no stdin: same number of
 words; literal words equal byte for byte; placeholder words have the literal prefix and suffix
@@ -327,6 +428,11 @@ is ordinary tier. Templates should name the programs they intend.
 
 ## 10. Tests
 
+* `internal/cmdcheck`: the benign corpus (nothing above a note), the dangerous corpus (every
+  class, through wrappers, ssh, `su -c`, `watch`, containers, `xargs`, `find -exec`, stdin
+  scripts), the exact spans in scripts and on stdin, the limits, determinism, the canonical
+  encoding and its checks, the page's copy of the codes, and a fuzz target (no panic, spans
+  always inside the command, findings that decode).
 * `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
   stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
   tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the
@@ -336,12 +442,16 @@ is ordinary tier. Templates should name the programs they intend.
 * `internal/client`: the helper (single use, concurrent replay, refusals incl. wrong target
   and extra stdin bytes, ownership check, environment allowlist, resolved-program tier,
   `PATH` without `.`, exit codes 126/127) and the CLI's certificate check.
-* `internal/server`: create, card, signed text, one-time delivery, late collection, refusals
+* `internal/server`: the analysis (refused 400 `command_unreadable`, audited, never pending;
+  a high finding high tier, on the card, signed, the ticket high, an auto template not
+  applied, a note-only command still templated), create, card, signed text, one-time delivery, late collection, refusals
   (incl. a ticket too large), high tier (never standing; refused by the batch/window decision
   path), standing rules, templates (caps, notes, high-risk and shell refusals), the sealed
   re-arm path (exec re-arms, SSH does not, Close all ends it), canonical vectors, the view
   upgrade.
-* `web/test`: canonical exec checks, the classifier mirror, the card, the template plan
+* `web/test`: canonical exec checks (the signed findings and the flag rule: more than derived,
+  never fewer), the classifier mirror, the card (findings grouped, pointing at their text, the
+  words marked, the script wrapped), the confirmation from the signed text, the template plan
   encoding and editor.
 * `test/interop/exec.sh` (real sshd, real binaries, the page's own code): owner-approved exec
   with literal words, env, cwd; stdin; a link to a shell refused as ordinary; a certificate

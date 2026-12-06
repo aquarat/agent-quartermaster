@@ -21,7 +21,8 @@ import {
   type CFRisk,
 } from "./cfscopes";
 import { duration, hours, isPlainName, kindLabel } from "./format";
-import { CERT_PROFILE, CERT_SECONDS, FLAG_HIGH_RISK, MAX_STDIN, flagSentence, decodeList, encodeList, execFlags, isHigh, sortEnv, specProblem, splitFlags, validHelper } from "./execspec";
+import { CERT_PROFILE, CERT_SECONDS, FLAG_ANALYSIS, FLAG_HIGH_RISK, MAX_STDIN, flagSentence, decodeList, encodeList, execFlags, isHigh, sortEnv, specProblem, splitFlags, validHelper } from "./execspec";
+import { anyHigh, decodeFindings, type Finding } from "./cmdcheck";
 import { parseTemplatesPlan, templatePlanRows } from "./execplan";
 import { describeOrgRequest, describeOrgRequestSettings, parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "./orgplan";
 
@@ -126,7 +127,7 @@ ALLOWED_KEYS["org_request_settings"] = [...COMMON_KEYS, "plan"];
 ALLOWED_ACTIONS["org_request_settings"] = ["replace"];
 // Kind "exec" (docs/EXEC.md §5): the SSH key set plus the command, at canonical v2 only.
 const EXEC_KEYS: Record<string, string[]> = {
-  request: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_helper", "template", "template_revision"],
+  request: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_analysis", "exec_helper", "template", "template_revision"],
   standing: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256"],
   grant: ["argv", "cwd", "env", "stdin_bytes", "stdin_sha256"],
 };
@@ -305,8 +306,23 @@ function checkExec(c: Canonical): void {
   if (c.cert_profile !== CERT_PROFILE) throw new CanonicalError("wrong certificate profile for a command");
   if (c.object !== "request") return;
   if (typeof c.exec_flags !== "string") throw new CanonicalError("invalid exec_flags");
-  const flags = execFlags(String(c.login_user ?? ""), splitFlags(c.exec_flags).includes(FLAG_HIGH_RISK), argv, env, n > 0);
-  if (flags.join(",") !== c.exec_flags) throw new CanonicalError("the risk flags do not match the command");
+  let findings: Finding[];
+  try {
+    findings = decodeFindings(c.exec_analysis, argv, n);
+  } catch (e) {
+    throw new CanonicalError((e as Error).message);
+  }
+  // The signed flags hold every flag this page derives (never fewer), plus "analysis" exactly
+  // when a signed finding is high: the analysis can raise the tier, never lower it.
+  const signed = splitFlags(c.exec_flags);
+  const derived = execFlags(String(c.login_user ?? ""), signed.includes(FLAG_HIGH_RISK), argv, env, n > 0);
+  if (signed.join(",") !== [...new Set(signed)].sort().join(",")) throw new CanonicalError("the risk flags are not canonical");
+  const missing = derived.filter((f) => !signed.includes(f));
+  if (missing.length) throw new CanonicalError(`the risk flags leave out ${missing.join(", ")}: the risk flags do not match the command`);
+  const extra = signed.filter((f) => !derived.includes(f));
+  if (extra.some((f) => f !== FLAG_ANALYSIS)) throw new CanonicalError("the risk flags do not match the command");
+  if (extra.includes(FLAG_ANALYSIS) !== anyHigh(findings)) throw new CanonicalError("the analysis flag does not match the signed findings");
+  const flags = signed;
   if (!validHelper(c.exec_helper)) throw new CanonicalError("invalid exec helper");
   const tr = c.template_revision;
   if (typeof c.template !== "string" || typeof tr !== "number" || !Number.isSafeInteger(tr) || tr < 0 || (c.template === "") !== (tr === 0) || (c.template !== "" && !/^[0-9a-f]{32}$/.test(c.template)))
@@ -568,6 +584,8 @@ export interface ExecExpect {
   stdin_bytes: number;
   stdin_sha256: string;
   exec_flags: readonly string[];
+  /** The analysis findings the card showed, encoded as exec_analysis is. */
+  exec_analysis: string;
   exec_helper: string;
   template: string;
   template_revision: number;
@@ -640,6 +658,7 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
       cmp("stdin_sha256", c.stdin_sha256, x.stdin_sha256);
       if (c.object === "request") {
         cmp("exec_flags", c.exec_flags, x.exec_flags.join(","));
+        cmp("exec_analysis", c.exec_analysis, x.exec_analysis);
         cmp("exec_helper", c.exec_helper, x.exec_helper);
         cmp("template", c.template, x.template);
         cmp("template_revision", c.template_revision, x.template_revision);
@@ -783,6 +802,7 @@ const FIELD_LABELS: Record<string, string> = {
   stdin_bytes: "Stdin bytes",
   stdin_sha256: "Stdin SHA-256",
   exec_flags: "Risk flags",
+  exec_analysis: "Analysis findings",
   exec_helper: "Target's aqmas",
   template: "Template",
   template_revision: "Template revision",
@@ -957,6 +977,8 @@ export interface ExecFacts {
   flags: string[];
   high: boolean;
   helper: string;
+  /** The signed analysis findings (requests only; [] otherwise). */
+  analysis: Finding[];
 }
 
 export const EXEC_ONCE = "The certificate is valid for one minute and the target's aqmas runs this command once.";
@@ -968,7 +990,17 @@ export function execFacts(c: Canonical): ExecFacts {
     action: c.action, object: c.object, host: c.requesting_host ?? "?", target: c.target ?? "?", user: c.login_user ?? "?",
     argv: decodeList(c.argv) ?? [], cwd: String(c.cwd ?? ""), env: decodeList(c.env) ?? [],
     stdinBytes: Number(c.stdin_bytes ?? 0), stdinSHA256: String(c.stdin_sha256 ?? ""), flags, high: isHigh(flags), helper: String(c.exec_helper ?? ""),
+    analysis: c.object === "request" && typeof c.exec_analysis === "string" ? signedFindings(c) : [],
   };
+}
+
+/** The findings of a parsed exec request (parseCanonical has checked them). */
+function signedFindings(c: Canonical): Finding[] {
+  try {
+    return decodeFindings(c.exec_analysis, decodeList(c.argv) ?? [], Number(c.stdin_bytes ?? 0));
+  } catch {
+    return [];
+  }
 }
 
 /** A command, word by word, each value isolated: "systemctl" "status" "nginx.service". */
@@ -1004,6 +1036,10 @@ function describeExec(c: Canonical): Description {
   const warnings: string[] = [];
   if (c.object === "request" && c.action === "approve") {
     for (const f of x.flags) warnings.push(flagSentence(f));
+    if (x.analysis.length) {
+      const n = (s: string) => x.analysis.filter((f) => f.severity === s).length;
+      warnings.push(`The command analysis found ${x.analysis.length} thing${x.analysis.length === 1 ? "" : "s"} (${n("high")} high risk, ${n("warn")} to check, ${n("info")} notes): they are listed with the command.`);
+    }
     if (x.high) warnings.push("High risk: this is never approved by a template, a window, a batch or a standing rule.");
     warnings.push(`Output goes to ${x.host}. ${EXEC_ONCE}`);
   }

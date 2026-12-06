@@ -55,6 +55,10 @@ const (
 	// guard rails differ from the account's) until the owner acts in the Vault. Asking again
 	// does not help.
 	ErrHeld = "held"
+	// ErrCommandUnreadable (HTTP 400, 0.18.0): the static analysis of an exec command
+	// (docs/EXEC.md §5.1) refused it before the owner was asked: it is too dynamic or too
+	// obfuscated to read. The message names what, and how to write a plainer command.
+	ErrCommandUnreadable = "command_unreadable"
 )
 
 // Request kinds. KindSSH since milestone 1; KindCloudflare since milestone 2 (cloudflare.go).

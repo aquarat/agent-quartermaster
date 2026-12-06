@@ -184,6 +184,45 @@ root, on high-risk targets, or that involve a shell, an interpreter, an editor o
 so do commands that write stdin somewhere (`tee`, `crontab -`). A target without the exec
 helper refuses `aqmas exec`; use `aqmas ssh` there.
 
+#### Writing commands that pass
+
+Every `aqmas exec` command is read by a static analysis before the owner sees it, and so are
+the shell scripts in it (`sh -c '...'`, ssh's remote command, a script on stdin). What it
+finds is shown on the owner's card next to the command. Some findings make the request high
+risk (the owner taps for it every time); a command that is too dynamic or obfuscated to read is
+**refused before the owner is asked**: `aqmas exec` exits 2 with what it could not read
+(`command_unreadable` from the broker, the same from `aqmas_exec`). `aqmas exec --check`
+shows the findings without asking anything. Write commands a person can read at a glance on a
+phone and a program can check:
+
+- **Plain argv, not `sh -c`.** `-- systemctl status --no-pager nginx.service`, not `-- sh -c
+  'systemctl status nginx'`. aqmas runs the words without a shell; you only need one for a pipe
+  or `&&`, and then keep the script short and literal.
+- **One step per request.** Split long pipelines and scripts into separate `aqmas exec` calls;
+  filter output on your side instead of piping on the target (`journalctl ... --no-pager`, then
+  read it, rather than `| grep | awk | sort`).
+- **No `eval`, no command substitution (`$(...)`, backticks), no `source`.** Run the command
+  itself. A program name must be written out: not `$CMD`, `"$(which x)"`, `r''m` or `\rm`.
+- **Literal paths and hosts.** `rm -r /srv/app/releases/2026-11-30`, not `rm -rf "$DIR"/` or a
+  wildcard; `curl http://localhost:8080/health`, not `curl "$URL"`.
+- **Never decode or download code and run it.** `curl ... | sh`, `base64 -d | bash`,
+  `python -c "exec(...)"` and the like are refused. Put a script in a file you can show, or
+  send it on `--stdin` to `sh`, written out in full.
+- **No obfuscation.** No `$IFS`, hex or octal escapes (`$'\x72'`), long encoded blobs or
+  aliases and functions that rename commands.
+
+Refused outright: `eval`; a program name that is a variable, a substitution or spliced from
+quotes; a computed script or sourced file; decoded or downloaded content run as code;
+`$IFS`; a script that does not parse as sh or bash (or is for fish, csh, PowerShell); a script
+over 16 KiB, a line over 512 bytes, deep nesting, scripts inside scripts inside scripts. High
+risk (shown, never auto-approved): destructive commands (`rm -r` at `/`, a home or system
+directory or a wildcard, `mkfs`, `dd of=/dev/...`), persistence (crontab, `systemctl enable`,
+`authorized_keys`, sudoers, rc files, setuid), credential reads (SSH keys, `/etc/shadow`,
+aqmas's own files, environment dumps), uploads and hosts computed at run time, and stopping
+sshd, aqmasd, networking or the firewall. When a command is refused, rewrite it plainly; do
+not try to get the same thing past the check another way, and do not split one dangerous
+command into harmless-looking pieces: the owner reads every request.
+
 ### SSH to another machine
 
 ```sh
@@ -639,6 +678,9 @@ Messages you may see:
 - `scope_untested`: the organisation's new key has not been tested yet. The owner taps Test
   (Security → Passkeys → Test, or Test its key… on the organisation's card); then run the
   command again. Exit 1.
+- `command_unreadable` (`aqmas exec`, exit 2): the command's analysis refused it before the
+  owner was asked; the message names what it could not read. Rewrite it plainly ("Writing
+  commands that pass" above) and run it again.
 - `upgrade_required`: the set holds names this aqmas version does not deliver (it predates
   0.13.0). Upgrade aqmas on this host (`aqmas upgrade`), then ask again.
 - `needs_process_delivery`, `needs_quote` (`aqmas checkout --file`, nothing was asked): the

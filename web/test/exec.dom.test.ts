@@ -30,7 +30,7 @@ describe("commands in a DOM", () => {
   const auth = fakeAuth(m.url);
   let root: HTMLElement;
   let doc: Document;
-  const ORD = "01MOCKEXEC0ORDINARY000001", STDIN = "01MOCKEXEC0STDIN000000002", HIGH = "01MOCKEXEC0HIGH000000003";
+  const ORD = "01MOCKEXEC0ORDINARY000001", STDIN = "01MOCKEXEC0STDIN000000002", HIGH = "01MOCKEXEC0HIGH000000003", ANALYSIS = "01MOCKEXEC0ANALYSIS000004";
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
   const bodies = (suffix: string) => f.log.filter((x) => x.url.endsWith(suffix)).map((x) => x.body as Record<string, unknown>);
@@ -120,6 +120,37 @@ describe("commands in a DOM", () => {
     expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
     expect(dlg.textContent).toContain("there is no “don't ask again” for it");
     dlg.close();
+  });
+
+  test("the analysis findings are on the card, grouped, pointing at the exact text", () => {
+    const c = card(ANALYSIS);
+    expect(c.classList.contains("high")).toBe(true);
+    const script = "systemctl stop sshd.service && rm -rf /srv/app/cache/* && curl -fsS https://example.com/health";
+    // Every character of the script stays on the card, in one wrapping word box.
+    expect([...c.querySelectorAll(".exec-word")].map((w) => w.textContent)).toEqual(["sh", "-c", script]);
+    expect([...c.querySelectorAll(".exec-word.flagged")].map((w) => w.textContent)).toEqual([script]);
+    const groups = [...c.querySelectorAll(".exec-finding-group h4")].map((x) => x.textContent);
+    expect(groups).toEqual(["High risk (2)", "Check (1)"]);
+    const items = [...c.querySelectorAll(".exec-finding")];
+    expect(items.map((x) => x.getAttribute("data-code"))).toEqual(["service.stop-critical", "destructive.rm-broad", "network.external"]);
+    expect(items.map((x) => x.querySelector(".exec-finding-at")!.textContent)).toEqual(["sshd.service", "/srv/app/cache/*", "https://example.com/health"]);
+    expect(items[0]!.textContent).toContain("Stops, disables or masks a service the host needs to stay reachable");
+    expect(items[0]!.textContent).toContain("(word 3: sshd.service)");
+    expect(c.textContent).toContain("The command analysis found something high-risk");
+  });
+
+  test("approving signs the findings the card showed; the confirmation shows them from the signed text", async () => {
+    card(ANALYSIS).querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = doc.querySelector("dialog")!;
+    await until(() => !!button(dlg, "Continue"));
+    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
+    button(dlg, "Continue").click();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    expect([...dlg.querySelectorAll(".exec-block .exec-finding")].map((x) => x.getAttribute("data-code"))).toEqual(["service.stop-critical", "destructive.rm-broad", "network.external"]);
+    expect(dlg.textContent).toContain("The command analysis found 3 things (2 high risk, 1 to check, 0 notes)");
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => !dlg.open);
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "exec", exec_flags: "analysis,interpreter", exec_analysis: expect.stringContaining('"code":"destructive.rm-broad"') });
   });
 
   test("the template editor proposes exactly the plan the broker expects", async () => {

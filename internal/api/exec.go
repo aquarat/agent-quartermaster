@@ -48,6 +48,21 @@ type PendingExec struct {
 	TemplateName     string   `json:"template_name,omitempty"`
 	TemplateRevision int      `json:"template_revision,omitempty"`
 	TemplateNote     string   `json:"template_note,omitempty"` // why a matching template did not decide
+	// Analysis: the static analysis findings (docs/EXEC.md §5.1), as the canonical's
+	// exec_analysis carries them; never nil.
+	Analysis []ExecFinding `json:"analysis"`
+}
+
+// ExecFinding is one finding of the static command analysis (internal/cmdcheck): its code
+// and severity (info, warn, high; refuse never reaches a card), the argv word it points into
+// (-1: stdin) and the byte range in that word, and the code's plain words.
+type ExecFinding struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Word     int    `json:"word"`
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Message  string `json:"message"`
 }
 
 // ExecParam is one typed parameter of a command template. Fields that do not belong to the

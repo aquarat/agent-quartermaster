@@ -172,7 +172,7 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpWithGitHub},
-		{Name: "aqmas_exec", Description: "Run exactly one command on an SSH target, once (like `aqmas exec USER@HOST --why ... -- COMMAND ARGS...`). The owner approves the command itself, or a command template the owner made approves it without a tap; the certificate can run nothing else and lives one minute, and the target's own aqmas runs the words directly, without a shell (so no pipes, globs or $VARIABLES: ask for [\"sh\",\"-c\",\"...\"] if you need a shell, which the owner sees as high risk). The target must have the exec helper (aqmas_list_targets shows exec: true and any templates; use a template's exact form to avoid a tap). Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). Exit 127: the program is not on the target; 126: the target's aqmas refused." + blocks,
+		{Name: "aqmas_exec", Description: "Run exactly one command on an SSH target, once (like `aqmas exec USER@HOST --why ... -- COMMAND ARGS...`). The owner approves the command itself, or a command template the owner made approves it without a tap; the certificate can run nothing else and lives one minute, and the target's own aqmas runs the words directly, without a shell (so no pipes, globs or $VARIABLES: ask for [\"sh\",\"-c\",\"...\"] if you need a shell, which the owner sees as high risk). The target must have the exec helper (aqmas_list_targets shows exec: true and any templates; use a template's exact form to avoid a tap). A static analysis reads the command (and any script in it): what it finds is shown to the owner, a high finding makes it high risk, and a command too dynamic or obfuscated to read (eval, a computed program name, command substitution feeding a shell, decode-and-run, curl | sh) is refused before the owner is asked; write plain argv, one step per call. Returns the exit code and the captured stdout and stderr (each truncated to 64 KiB). Exit 127: the program is not on the target; 126: the target's aqmas refused." + blocks,
 			InputSchema: schema([]string{"target", "why", "command"}, map[string]any{
 				"target":                   prop("string", "[USER@]HOST: a target name from aqmas_list_targets and one of its allowed users."),
 				"why":                      propWhy,
@@ -476,6 +476,8 @@ func mcpFailure(err error, notes string) string {
 		b.WriteString("What to do: the owner is probably away. Ask once more only if the task is worth another notification; otherwise report it and continue with something else.")
 	case code == ExitUnreachable:
 		b.WriteString("What to do: the bastion or the network is down. Do not look for another way in; report it.")
+	case isCommandRefused(err):
+		b.WriteString("What to do: write a plainer command and call again: plain argv rather than sh -c, no eval or command substitution, literal program names and paths, one step per call (aqmas_guide, \"Writing commands that pass\"). Do not try to get the same thing past the check another way.")
 	case code == ExitUsage:
 		b.WriteString("What to do: fix the arguments (aqmas_guide has examples).")
 	case plainNotFound(err):
@@ -485,6 +487,11 @@ func mcpFailure(err error, notes string) string {
 		b.WriteString("\n\n" + notes)
 	}
 	return b.String()
+}
+
+func isCommandRefused(err error) bool {
+	_, ok := errors.AsType[*CommandRefusedError](err)
+	return ok
 }
 
 func mcpArgs(raw json.RawMessage, v any) error {

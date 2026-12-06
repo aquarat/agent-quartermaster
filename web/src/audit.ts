@@ -100,6 +100,7 @@ const KNOWN: Record<string, EventInfo> = {
   // Commands (docs/EXEC.md).
   exec_auto_approve: { kind: "auto", label: "Command auto-approved", groups: ["decisions", "requests"] },
   exec_cert_delivered: { kind: "token", label: "Command certificate collected", groups: ["requests"] },
+  exec_refused: { kind: "warning", label: "Command refused as unreadable", groups: ["requests"] },
   exec_templates_replace: { kind: "system", label: "Command templates changed", groups: ["decisions"] },
   // Fleet CLI upgrades (docs/UPDATES.md "Automatic fleet upgrades").
   fleet_upgrade_set: { kind: "passkey", label: "Automatic fleet upgrades on", groups: ["decisions", "hosts"] },

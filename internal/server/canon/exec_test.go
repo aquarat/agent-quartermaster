@@ -13,7 +13,7 @@ import (
 func execAction() Action {
 	a := Action{Object: ObjectRequest, Action: ActionApprove, ID: "request", Kind: KindExec, TTLSeconds: 60, Class: "agent", Address: "192.0.2.5", RequestingHost: "builder",
 		Target: "web-1", TargetAddress: "192.0.2.61", TargetPort: 22, LoginUser: "alice", Principal: "alice@web-1", KeyFingerprint: "SHA256:k",
-		Argv: `["systemctl","status","nginx.service"]`, Env: `[]`, ExecFlags: "", ExecHelper: ".local/bin/aqmas",
+		Argv: `["systemctl","status","nginx.service"]`, Env: `[]`, ExecFlags: "", ExecAnalysis: `[]`, ExecHelper: ".local/bin/aqmas",
 		ScopeBinding: api.ScopeBinding{OrgID: strings.Repeat("a", 32), OrgTitle: "personal", OrgSlug: "personal", ServiceID: strings.Repeat("b", 32), ServiceTitle: "fleet", ServiceSlug: "fleet",
 			SetID: strings.Repeat("c", 32), SetSlug: "web-1", SetTitle: "web-1", PolicyRevision: 1, SetRevision: 1, ServiceRevision: 1, AdmissionGeneration: 3, HostID: "enrollment",
 			ProfileRevision: strings.Repeat("e", 64), SSHCA: "SHA256:ca", HostKey: "unpinned", CertProfile: execspec.CertProfile, SoftCap: 3600, HardCap: 7200, OffersStanding: true, StandingSoftCap: 86400}}
@@ -68,6 +68,67 @@ func TestExecRoundTrip(t *testing.T) {
 	b.LoginUser, b.Principal, b.ExecFlags = "root", "root@web-1", "root"
 	if _, err := Build(b, NewNonce(), time.Now()); err != nil {
 		t.Fatal("root exec:", err)
+	}
+}
+
+// The static analysis's findings are signed (exec_analysis); a high one adds the flag
+// "analysis", which is then required: the signed flags are exactly the classifier's plus it.
+func TestExecAnalysisSigned(t *testing.T) {
+	rm := `[{"code":"destructive.rm-broad","severity":"high","word":2,"start":0,"end":1}]`
+	ok := map[string]func(*Action){
+		"a high finding": func(a *Action) { a.Argv, a.ExecAnalysis, a.ExecFlags = `["rm","-rf","/"]`, rm, "analysis" },
+		"an info finding": func(a *Action) {
+			a.Argv, a.ExecAnalysis = `["rm","-r","/tmp/x"]`, `[{"code":"destructive.rm-recursive","severity":"info","word":2,"start":0,"end":6}]`
+		},
+		"with other flags": func(a *Action) {
+			a.Argv, a.ExecAnalysis, a.ExecFlags = `["sudo","rm","-rf","/"]`, `[{"code":"destructive.rm-broad","severity":"high","word":3,"start":0,"end":1}]`, "analysis,privilege"
+		},
+		"a finding on stdin": func(a *Action) {
+			a.Argv, a.StdinBytes, a.StdinSHA256, a.ExecAnalysis, a.ExecFlags = `["sh"]`, 20, strings.Repeat("a", 64), `[{"code":"service.reboot","severity":"high","word":-1,"start":0,"end":6}]`, "analysis,interpreter"
+		},
+	}
+	for name, f := range ok {
+		a := execAction()
+		f(&a)
+		text, err := Build(a, NewNonce(), time.Now())
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if s, err := Parse(text); err != nil || s.Action != a {
+			t.Errorf("%s: round trip: %v", name, err)
+		}
+	}
+	bad := map[string]func(*Action){
+		"high finding, flag missing":  func(a *Action) { a.Argv, a.ExecAnalysis = `["rm","-rf","/"]`, rm },
+		"flag without a high finding": func(a *Action) { a.ExecFlags = "analysis" },
+		"no analysis key value":       func(a *Action) { a.ExecAnalysis = "" },
+		"refuse signed": func(a *Action) {
+			a.ExecAnalysis = `[{"code":"dynamic.eval","severity":"refuse","word":0,"start":0,"end":1}]`
+		},
+		"wrong severity": func(a *Action) {
+			a.Argv, a.ExecAnalysis = `["rm","-rf","/"]`, `[{"code":"destructive.rm-broad","severity":"info","word":2,"start":0,"end":1}]`
+		},
+		"span outside the word": func(a *Action) {
+			a.ExecAnalysis, a.ExecFlags = `[{"code":"service.reboot","severity":"high","word":0,"start":0,"end":99}]`, "analysis"
+		},
+		"stdin finding without stdin": func(a *Action) {
+			a.ExecAnalysis, a.ExecFlags = `[{"code":"service.reboot","severity":"high","word":-1,"start":0,"end":0}]`, "analysis"
+		},
+		"other flag invented": func(a *Action) { a.Argv, a.ExecAnalysis, a.ExecFlags = `["rm","-rf","/"]`, rm, "analysis,interpreter" },
+	}
+	for name, f := range bad {
+		a := execAction()
+		f(&a)
+		if _, err := Build(a, NewNonce(), time.Now()); err == nil {
+			t.Errorf("%s: built", name)
+		}
+	}
+	// Only requests carry it.
+	a := execAction()
+	a.Object, a.Action, a.ExecHelper, a.ExecAnalysis, a.TTLSeconds = ObjectGrant, ActionRevoke, "", rm, 0
+	if _, err := Build(a, NewNonce(), time.Now()); err == nil {
+		t.Error("a grant carried exec_analysis")
 	}
 }
 

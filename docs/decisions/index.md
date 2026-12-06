@@ -75,6 +75,15 @@ those decisions in their "owner decisions" sections.
   the root runner checks it again, writes it and restarts aqmasd; trust anchors locked
   (`config.ProposalLocked`); a second tap re-pins targets, `[ttl]` and Cloudflare.
 
+## Exec command analysis
+
+- `261206-140527-01-command-analysis.md`: every exec command (and the shell scripts in it) is
+  read by `internal/cmdcheck` (`mvdan.cc/sh/v3/syntax`); findings are on the card and signed
+  (`exec_analysis`, canonical v2); a high finding adds the flag `analysis` (high tier); a
+  command too dynamic or obfuscated to read is refused before the owner is asked (400
+  `command_unreadable`, CLI exit 2). Decided by: the owner (raise risk and warn, refuse the
+  unreadable); design by an AI agent (`cmd-analysis` workstream).
+
 ## Env sets: one request for a stack (Forgejo #7)
 
 - `261202-003000-01-env-groups.md`: several env sets of one organisation in one request

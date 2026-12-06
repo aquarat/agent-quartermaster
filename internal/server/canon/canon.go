@@ -123,7 +123,7 @@ var cloudflareKeys = map[string][]string{
 const KindExec = "exec"
 
 var execKeys = map[string][]string{
-	ObjectRequest:  {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_helper", "template", "template_revision"},
+	ObjectRequest:  {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256", "exec_flags", "exec_analysis", "exec_helper", "template", "template_revision"},
 	ObjectStanding: {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256"},
 	ObjectGrant:    {"argv", "cwd", "env", "stdin_bytes", "stdin_sha256"},
 }
@@ -216,12 +216,16 @@ type Action struct {
 	AlertChannel bool `json:"alert_channel"`
 	// Kind "exec": the command (argv and env as canonical JSON arrays), the stdin bytes by
 	// size and SHA-256, the risk flags, the target's helper and a matching "tap" template.
-	Argv             string `json:"argv"`
-	Cwd              string `json:"cwd"`
-	Env              string `json:"env"`
-	StdinBytes       int    `json:"stdin_bytes"`
-	StdinSHA256      string `json:"stdin_sha256"`
-	ExecFlags        string `json:"exec_flags"`
+	Argv        string `json:"argv"`
+	Cwd         string `json:"cwd"`
+	Env         string `json:"env"`
+	StdinBytes  int    `json:"stdin_bytes"`
+	StdinSHA256 string `json:"stdin_sha256"`
+	ExecFlags   string `json:"exec_flags"`
+	// ExecAnalysis (requests, since 0.18.0): the static analysis findings the card showed,
+	// cmdcheck.Encode's canonical JSON array ("[]" for none). A high finding adds the flag
+	// "analysis" to ExecFlags.
+	ExecAnalysis     string `json:"exec_analysis"`
 	ExecHelper       string `json:"exec_helper"`
 	Template         string `json:"template"`
 	TemplateRevision int    `json:"template_revision"`
@@ -271,7 +275,7 @@ func (a Action) values() map[string]any {
 		"alert_channel":   a.AlertChannel,
 		// Kind "exec".
 		"argv": a.Argv, "cwd": a.Cwd, "env": a.Env, "stdin_bytes": a.StdinBytes, "stdin_sha256": a.StdinSHA256,
-		"exec_flags": a.ExecFlags, "exec_helper": a.ExecHelper, "template": a.Template, "template_revision": a.TemplateRevision,
+		"exec_flags": a.ExecFlags, "exec_analysis": a.ExecAnalysis, "exec_helper": a.ExecHelper, "template": a.Template, "template_revision": a.TemplateRevision,
 	}
 	bindingValues(a.ScopeBinding, m)
 	m["standing_seconds"] = a.StandingSeconds

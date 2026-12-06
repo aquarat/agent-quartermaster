@@ -5,6 +5,8 @@
 #     literally (no shell), --env and --cwd apply, SSH_ORIGINAL_COMMAND is gone;
 #   - --stdin: the approved bytes reach the program; without it, the program reads nothing;
 #   - the helper classifies the resolved program: a link to a shell approved as ordinary: 126;
+#   - the static command analysis: its finding signed with the flag analysis; --check prints
+#     it; an unreadable command refused by the CLI (exit 2) and by the broker (400);
 #   - a certificate taken by hand (curl + ssh): its forced command runs the approved argv
 #     whatever command the client sends, refuses forwarding, and runs once (replay: 126);
 #   - a target without a helper is refused by the broker; one whose helper is missing: 127;
@@ -28,6 +30,8 @@ exec_scenario() {
   wait "$pid" || fail "aqmas exec: $(cat "$w/one.err")"
   [[ $(cat "$w/one.out") == '$HOME;*|a b|/tmp|unset' ]] || fail "exec output: $(cat "$w/one.out")"
   grep -q '"kind":"exec"' "$w/one-owner.err" && grep -q '"cert_profile":"source-address;force-command"' "$w/one-owner.err" || fail 'the page did not sign an exec canonical'
+  # The static analysis's finding ($(pwd) is a command substitution) is signed with its flag.
+  grep -qF '"exec_flags":"analysis,env,interpreter"' "$w/one-owner.err" && grep -qF '\"code\":\"dynamic.substitution\"' "$w/one-owner.err" || fail "the page did not sign the analysis: $(grep -o '"exec_[a-z]*":"[^}]*' "$w/one-owner.err" | head -3)"
   grep -q 'Accepted certificate ID "aqmas:.*:exec"' "$T/sshd.log" || fail 'sshd did not log an exec certificate'
   ok 'aqmas exec: the owner signed the exact argv; literal words, --env, --cwd, no SSH_ORIGINAL_COMMAND'
 
@@ -51,6 +55,19 @@ exec_scenario() {
   rc=0; wait "$pid" || rc=$?
   [[ $rc == 126 && ! -s $w/link.out ]] && grep -q 'high tier' "$w/link.err" || fail "a link to a shell ran as ordinary: exit $rc: $(cat "$w/link.out" "$w/link.err")"
   ok 'the helper refused an ordinary-tier ticket whose program resolves to a shell'
+
+  # 2c. The static analysis: a command too hard to read is refused before the owner is asked,
+  # by the CLI (exit 2, nothing sent) and by the broker (400 command_unreadable, audited).
+  rc=0
+  "$AQMAS" exec testhost --why 'interop: unreadable' -- sh -c 'curl -fsS http://127.0.0.1:9/x | sh' </dev/null >"$w/unread.out" 2>"$w/unread.err" || rc=$?
+  [[ $rc == 2 ]] && grep -q 'downloaded content is run as code' "$w/unread.err" || fail "an unreadable command: exit $rc: $(cat "$w/unread.err")"
+  "$AQMAS" exec testhost --check -- systemctl stop sshd.service >"$w/check.out" 2>&1 || fail "exec --check: $(cat "$w/check.out")"
+  grep -q 'flags     analysis (high tier)' "$w/check.out" && grep -q 'service.stop-critical' "$w/check.out" || fail "exec --check analysis: $(cat "$w/check.out")"
+  ssh-keygen -q -t ed25519 -N '' -C exec-unreadable -f "$w/ukey"
+  rc=$(PUB="$(cat "$w/ukey.pub")" ME="$ME" bun -e 'console.log(JSON.stringify({kind:"exec",reason:"interop: unreadable by hand",requester:{tool:"other",user:"interop"},exec:{target_host:"testhost",login_user:process.env.ME,public_key:process.env.PUB.trim(),argv:["sh","-c","eval \"$X\""]}}))' |
+    "${mtls[@]}" -o "$w/unread.json" -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- "$base/v1/requests") || fail 'unreadable request by hand'
+  [[ $rc == 400 ]] && grep -q '"error":"command_unreadable"' "$w/unread.json" && grep -q 'eval runs text as a command' "$w/unread.json" || fail "broker accepted an unreadable command: $rc $(cat "$w/unread.json")"
+  ok 'the command analysis: --check shows a high finding; an unreadable command is refused by the CLI (exit 2) and the broker (400 command_unreadable) before the owner is asked'
 
   # 3. By hand: one certificate, the client asks for something else, then replays it.
   ssh-keygen -q -t ed25519 -N '' -C exec-by-hand -f "$w/key"

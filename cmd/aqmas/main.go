@@ -49,7 +49,10 @@ Usage:
       (or a command template the owner made does), the certificate can run nothing else
       and lives one minute, and the target's own aqmas runs the words without a shell.
       --stdin sends up to 64 KiB the owner sees on the card; otherwise stdin is empty.
-      --check prints the flags, tier and any matching template, and asks nothing.
+      --check prints the flags, tier, what the command analysis finds and any matching
+      template, and asks nothing. A command too dynamic or obfuscated to read (eval, a
+      computed program name, curl | sh, ...) is refused before the owner is asked (exit 2);
+      see aqmas guide, "Writing commands that pass".
       Exit status: the command's (127: not found on the target, 126: refused there).
   aqmas exec-helper ...       (on a target: the forced command of exec certificates)
   aqmas mosh [USER@]HOST[:PORT] [--ttl 30m] [--why "..."] [-- MOSH-OPTIONS...]

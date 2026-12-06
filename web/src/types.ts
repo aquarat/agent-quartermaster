@@ -160,6 +160,19 @@ export interface PendingExec {
   template_revision?: number;
   /** Why a matching template did not decide (server's words, shown as such). */
   template_note?: string;
+  /** The static analysis findings (docs/EXEC.md §5.1), as the canonical's exec_analysis
+   * carries them; message is the broker's words (the page shows its own). */
+  analysis?: ExecFindingWire[] | null;
+}
+
+/** api.ExecFinding. */
+export interface ExecFindingWire {
+  code: string;
+  severity: "info" | "warn" | "high";
+  word: number;
+  start: number;
+  end: number;
+  message?: string;
 }
 
 /** One typed parameter of a command template (api.ExecParam). Fields that do not belong to

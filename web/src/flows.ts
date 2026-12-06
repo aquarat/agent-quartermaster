@@ -8,6 +8,7 @@
 import { ApiError, type Api, type ObjectKind } from "./api";
 import { challengeCommitsTo, describe, mismatches, parseCanonical, type Canonical, type Description, type ExecExpect, type Expectation } from "./canonical";
 import { decode } from "./b64url";
+import { cardFindings, encodeFindings } from "./cmdcheck";
 import type { BastionDecision, BeginResponse, GrantSummary, PasskeyInfo, PendingItem, StandingApproval } from "./types";
 import { NoPrfError, prepareTap, type PreparedOpen, type Tap } from "./buckets";
 import {
@@ -125,6 +126,7 @@ export function execExpect(item: PendingItem): ExecExpect {
     stdin_bytes: n,
     stdin_sha256: x?.stdin_sha256 ?? "",
     exec_flags: x?.exec_flags ?? [],
+    exec_analysis: encodeFindings(cardFindings(x?.analysis)),
     exec_helper: x?.exec_helper ?? "",
     template: x?.template ?? "",
     template_revision: x?.template_revision ?? 0,
