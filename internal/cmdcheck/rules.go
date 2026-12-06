@@ -26,6 +26,15 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 	switch name {
 	case "eval":
 		a.add("dynamic.eval", ws[0].at)
+		for _, w := range args {
+			if !w.lit {
+				if p := wordProducer(w.src); p == prodDownload {
+					a.add("network.pipe-to-shell", w.at)
+				} else if p == prodDecode {
+					a.add("obfuscation.decode-exec", w.at)
+				}
+			}
+		}
 	case "source", ".":
 		if len(args) > 0 {
 			if !args[0].lit {

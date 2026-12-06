@@ -719,10 +719,10 @@ func TestExecCommandAnalysis(t *testing.T) {
 	if x.audited("exec_refused") != 1 {
 		t.Fatal("refusal not audited")
 	}
-	var pending []api.PendingItem
-	x.webDo("GET", "/api/ui/requests", nil, &pending)
-	if len(pending) != 0 {
-		t.Fatalf("a refused command is pending: %+v", pending)
+	var state api.UIState
+	mustStatus(t, "state", x.webDo("GET", "/api/ui/state", nil, &state), 200)
+	if len(state.Pending) != 0 {
+		t.Fatalf("a refused command is pending: %+v", state.Pending)
 	}
 	// A script on stdin is read too.
 	_, _, st = x.ask("db-1", "alice", []string{"sh"}, func(r *api.ExecRequest) { r.Stdin = []byte("eval \"$X\"\n") })
@@ -771,4 +771,21 @@ func TestExecCommandAnalysis(t *testing.T) {
 		sg.ExecAnalysis != `[{"code":"service.stop","severity":"info","word":2,"start":0,"end":15}]` {
 		t.Fatalf("plain signed %d %q %q", st, sg.ExecFlags, sg.ExecAnalysis)
 	}
+}
+
+// A command stored before an upgrade whose analysis now refuses it: the card still shows, the
+// owner can deny it, never approve it.
+func TestExecStoredCommandNowRefused(t *testing.T) {
+	x := newExecEnv(t)
+	rc, _, st := x.ask("db-1", "alice", []string{"bash", "-c", "uptime"}, nil)
+	mustStatus(t, "create", st, 201)
+	_, err := x.s.store.DB().Exec(`UPDATE exec_requests SET argv=? WHERE request_id=?`, `["bash","-c","eval uptime"]`, rc.ID)
+	requireNoError(t, err)
+	var item api.PendingItem
+	mustStatus(t, "card", x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item), 200)
+	if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve"}); st != 409 {
+		t.Fatalf("approve of a now-refused command: %d", st)
+	}
+	_, st = x.decideExec(rc.ID, api.ChallengeRequest{Action: "deny"})
+	mustStatus(t, "deny", st, 200)
 }

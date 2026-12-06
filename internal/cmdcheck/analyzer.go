@@ -273,13 +273,14 @@ func (a *analyzer) unwrap(name string, ws []cword, in input, depth int, dyn *boo
 	args := ws[1:]
 	switch name {
 	case "env":
-		for _, w := range args {
-			if w.lit && (w.val == "-S" || strings.HasPrefix(w.val, "--split-string") || strings.HasPrefix(w.val, "-S")) {
+		i := skipOptions(ws, 1, wrappers[name])
+		for _, w := range ws[1:min(i, len(ws))] {
+			// env's own options only: -S STRING, -vS..., --split-string=...
+			if w.lit && !strings.HasPrefix(w.val, "--") && strings.HasPrefix(w.val, "-") && strings.ContainsRune(w.val, 'S') || strings.HasPrefix(w.val, "--split-string") {
 				a.add("dynamic.env-split", w.at)
 				return nil, true
 			}
 		}
-		i := skipOptions(ws, 1, wrappers[name])
 		if i >= len(ws) {
 			a.add("credential.env-dump", ws[0].at)
 			return nil, true
