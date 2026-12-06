@@ -262,6 +262,9 @@ func Decode(text string, argv []string, stdinBytes int) ([]Finding, error) {
 			return nil, fmt.Errorf("exec_analysis: unknown code or wrong severity %q", s.Code)
 		}
 		size := stdinBytes
+		if s.Word == StdinWord && stdinBytes <= 0 {
+			return nil, errors.New("exec_analysis: a finding points at stdin, and there is none")
+		}
 		if s.Word != StdinWord {
 			if s.Word < 0 || s.Word >= len(argv) {
 				return nil, errors.New("exec_analysis: a finding points outside the command")

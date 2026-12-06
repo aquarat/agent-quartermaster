@@ -51,7 +51,10 @@ var interpreterRE = func() []*regexp.Regexp {
 }()
 
 // Flags. Every flag puts a request in the high tier; their sorted order is their byte order.
+// FlagAnalysis is not derived here: the broker adds it when the static command analysis
+// (internal/cmdcheck, docs/EXEC.md §5.1) has a high finding (WithAnalysis).
 const (
+	FlagAnalysis    = "analysis"
 	FlagEnv         = "env"
 	FlagHighRisk    = "high-risk-target"
 	FlagIndirect    = "indirect"
@@ -183,6 +186,20 @@ func Flags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin b
 		out = append(out, f)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// WithAnalysis returns flags (sorted, as Flags returns them) with FlagAnalysis added when the
+// static analysis had a high finding. It can only add: the analysis never removes a flag.
+func WithAnalysis(flags []string, high bool) []string {
+	out := slices.Clone(flags)
+	if out == nil {
+		out = []string{}
+	}
+	if high && !slices.Contains(out, FlagAnalysis) {
+		out = append(out, FlagAnalysis)
+		slices.Sort(out)
+	}
 	return out
 }
 

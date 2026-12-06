@@ -78,6 +78,9 @@ func (e *APIError) Error() string {
 	if e.NotAPI != "" {
 		return notAgentAPI(e.NotAPI, sanitize(e.Message))
 	}
+	if e.Code == api.ErrCommandUnreadable {
+		return "the broker refused the command before asking the owner: " + sanitize(e.Message)
+	}
 	if e.Code == api.ErrNotAdmitted {
 		return "this host is enrolled but not admitted to an organisation yet, so the broker shows it nothing. " +
 			"Ask to be admitted with aqmas org request ORG --why \"...\" (or propose a new organisation with aqmas org create ORG --why \"...\"); the owner decides with a passkey tap (or admits this host on its Hosts page). Then run the command again"
@@ -154,6 +157,9 @@ func ExitCode(err error) int {
 		}
 		return ExitError
 	case errors.As(err, &uerr):
+		return ExitUsage
+	}
+	if _, ok := errors.AsType[*CommandRefusedError](err); ok {
 		return ExitUsage
 	}
 	return ExitError

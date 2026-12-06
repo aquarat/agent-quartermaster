@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/cmdcheck"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
@@ -33,7 +34,9 @@ import (
 // and an argv; the certificate's forced command starts the target's own aqmas as the exec
 // helper with a ticket the SSH CA signed. Ordinary-tier requests may be approved by a
 // command template, an exec "don't ask again" rule or an SSH standing rule; the high tier
-// (root, high-risk target, interpreter, privilege) only ever by an individual owner tap.
+// (root, high-risk target, interpreter, privilege, a high finding of the static command
+// analysis) only ever by an individual owner tap. A command the analysis refuses is turned
+// away when it is asked for (execcheck.go).
 
 func (s *Server) execSpec(e *store.ExecRecord) execspec.Spec {
 	return execspec.Spec{Argv: e.Argv, Cwd: e.Cwd, Env: e.Env, Stdin: e.Stdin}
@@ -93,7 +96,18 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 		return
 	}
 	now := s.now()
-	flags := execspec.SpecFlags(e.LoginUser, tgt.HighRisk, spec)
+	// The static analysis (docs/EXEC.md §5.1): a command too dynamic or obfuscated to read is
+	// refused before the owner is asked; a high finding makes the request high tier.
+	report := execAnalysis(spec)
+	if err := commandRefusal(report, spec.Argv, spec.Stdin); err != nil {
+		_ = s.store.Tx(ctx, func(q *store.Q) error {
+			return q.Audit(ctx, now, "host:"+h.Name, "exec_refused", "host:"+h.Name, truncUTF8(fmt.Sprintf("exec %s@%s argv=%s stdin=%d findings=%s",
+				e.LoginUser, tgt.Name, execspec.EncodeArgv(spec.Argv), len(spec.Stdin), cmdcheck.Encode(report.Findings)), 12<<10))
+		})
+		s.writeErr(w, r, err)
+		return
+	}
+	flags := execspec.WithAnalysis(execspec.SpecFlags(e.LoginUser, tgt.HighRisk, spec), cmdcheck.AnyHigh(report.Signed()))
 	req := &store.Request{
 		ID: ids.New(), HostID: h.ID, HostName: h.Name, PeerAddress: peerIP(r), Kind: api.KindExec,
 		RequestedTarget: e.TargetHost, TargetHost: tgt.Name, TargetAddress: tgt.Address, TargetPort: tgt.Port,
@@ -229,7 +243,7 @@ func (s *Server) vetExecLookup(ctx context.Context, id string) (*vetExec, error)
 	parsed, err := json.Marshal(map[string]any{
 		"argv": rec.Argv, "cwd": rec.Cwd, "env": execspec.SortEnv(rec.Env),
 		"stdin_bytes": len(rec.Stdin), "stdin_sha256": execspec.StdinSHA256(rec.Stdin),
-		"flags": append([]string{}, rec.Flags...), "tier": execspec.Tier(rec.Flags),
+		"flags": append([]string{}, rec.Flags...), "tier": execspec.Tier(rec.Flags), "analysis": findingsJSON(execAnalysis(s.execSpec(rec)).Signed()),
 		"template": rec.TemplateID, "template_revision": rec.TemplateRevision,
 	})
 	if err != nil {
@@ -390,7 +404,7 @@ func (s *Server) issueExecGrant(ctx context.Context, q *store.Q, req *store.Requ
 		return nil, err
 	}
 	g.Serial = serial
-	tk := execspec.Ticket{V: 1, Grant: g.ID, Target: tgt.Name, User: req.LoginUser, Tier: execspec.Tier(execspec.SpecFlags(req.LoginUser, tgt.HighRisk, s.execSpec(rec))), Argv: rec.Argv, Cwd: rec.Cwd, Env: rec.Env,
+	tk := execspec.Ticket{V: 1, Grant: g.ID, Target: tgt.Name, User: req.LoginUser, Tier: execspec.Tier(execFlags(req.LoginUser, tgt.HighRisk, s.execSpec(rec))), Argv: rec.Argv, Cwd: rec.Cwd, Env: rec.Env,
 		StdinBytes: len(rec.Stdin), StdinSHA256: execspec.StdinSHA256(rec.Stdin), NotAfter: na.Unix(), Nonce: execspec.NewNonce()}
 	var cert *ssh.Certificate
 	var fc string
@@ -443,7 +457,7 @@ func (s *Server) execAction(ctx context.Context, q *store.Q, r *store.Request, i
 			return a, errConflict("exec request record missing")
 		}
 		t, ok := s.cfg.Target(r.TargetHost)
-		if execspec.High(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))) {
+		if execspec.High(execFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))) {
 			return a, errBad("no \"don't ask again\" for a high-tier command: each one needs its own approval")
 		}
 	}
@@ -460,9 +474,15 @@ func (s *Server) bindExec(ctx context.Context, q *store.Q, a canon.Action, r *st
 	a.StdinBytes, a.StdinSHA256 = len(rec.Stdin), execspec.StdinSHA256(rec.Stdin)
 	if a.Object == canon.ObjectRequest {
 		t, ok := s.cfg.Target(r.TargetHost)
-		a.ExecFlags = execspec.FlagText(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec)))
+		report := execAnalysis(s.execSpec(rec))
+		// A command stored by an older broker that this one's analysis refuses: deny only.
+		if report.Refused() && a.Action == canon.ActionApprove {
+			return a, errConflict("the command analysis refuses this command (aqmas was upgraded since it was asked): deny it, or let it expire")
+		}
+		flags := execFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
+		a.ExecFlags, a.ExecAnalysis = execspec.FlagText(flags), cmdcheck.Encode(report.Signed())
 		a.ExecHelper, a.Template, a.TemplateRevision = rec.Helper, rec.TemplateID, rec.TemplateRevision
-		if execspec.High(execspec.SpecFlags(r.LoginUser, !ok || t.HighRisk, s.execSpec(rec))) {
+		if execspec.High(flags) {
 			a.OffersStanding = false
 		}
 	}
@@ -574,10 +594,11 @@ func (s *Server) execItem(ctx context.Context, rq *store.Request, a canon.Action
 		return nil, err
 	}
 	t, ok := s.cfg.Target(rq.TargetHost)
-	flags := execspec.SpecFlags(rq.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
+	flags := execFlags(rq.LoginUser, !ok || t.HighRisk, s.execSpec(rec))
 	pe := &api.PendingExec{TargetHost: rq.TargetHost, TargetAddress: rq.TargetAddress, TargetPort: rq.TargetPort, LoginUser: rq.LoginUser, Principal: rq.Principal,
 		KeyFingerprint: rq.KeyFingerprint, Argv: rec.Argv, Cwd: rec.Cwd, Env: execspec.SortEnv(rec.Env), Stdin: rec.Stdin, StdinSHA256: execspec.StdinSHA256(rec.Stdin),
-		Flags: flags, Helper: rec.Helper, Tier: execspec.Tier(flags), Template: rec.TemplateID, TemplateRevision: rec.TemplateRevision, TemplateNote: rec.TemplateNote}
+		Flags: flags, Helper: rec.Helper, Tier: execspec.Tier(flags), Template: rec.TemplateID, TemplateRevision: rec.TemplateRevision, TemplateNote: rec.TemplateNote,
+		Analysis: findingsJSON(execAnalysis(s.execSpec(rec)).Signed())}
 	if pe.Stdin == nil {
 		pe.Stdin = []byte{}
 	}

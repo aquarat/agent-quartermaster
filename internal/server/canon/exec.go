@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/cmdcheck"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 )
 
@@ -40,8 +41,15 @@ func validateExec(a Action) error {
 	if a.Object != ObjectRequest {
 		return nil
 	}
+	// The flags are exactly the classifier's, plus "analysis" when (and only when) a signed
+	// finding is high: the analysis can raise the tier, never lower it.
+	findings, err := cmdcheck.Decode(a.ExecAnalysis, argv, a.StdinBytes)
+	if err != nil {
+		return errors.New("canon: " + err.Error())
+	}
 	high := slices.Contains(execspec.SplitFlags(a.ExecFlags), execspec.FlagHighRisk)
-	if execspec.FlagText(execspec.Flags(a.LoginUser, high, argv, env, a.StdinBytes > 0)) != a.ExecFlags {
+	want := execspec.WithAnalysis(execspec.Flags(a.LoginUser, high, argv, env, a.StdinBytes > 0), cmdcheck.AnyHigh(findings))
+	if execspec.FlagText(want) != a.ExecFlags {
 		return errors.New("canon: exec flags do not match the command")
 	}
 	if !execspec.ValidConfigPath(a.ExecHelper) {

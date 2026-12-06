@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/cmdcheck"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 )
 
@@ -87,7 +88,8 @@ func (e *Env) ExecCheck(ctx context.Context, o ExecOptions) error {
 			}
 		}
 	}
-	flags := execspec.SpecFlags(o.Target.User, high, s)
+	report := cmdcheck.Analyze(s.Argv, s.Env, s.Stdin)
+	flags := execspec.WithAnalysis(execspec.SpecFlags(o.Target.User, high, s), cmdcheck.AnyHigh(report.Signed()))
 	w := e.Stdout
 	fmt.Fprintf(w, "target    %s\n", o.Target)
 	fmt.Fprintf(w, "argv      %s\n", execspec.EncodeArgv(s.Argv))
@@ -106,6 +108,10 @@ func (e *Env) ExecCheck(ctx context.Context, o ExecOptions) error {
 		fl = "none"
 	}
 	fmt.Fprintf(w, "flags     %s (%s tier)\n", fl, tier)
+	printAnalysis(w, report, s)
+	if report.Refused() {
+		return &CommandRefusedError{Msg: report.RefusalMessage(s.Argv, s.Stdin)}
+	}
 	switch {
 	case !known:
 		fmt.Fprintln(w, "templates not listed (the owner has listing off, or the target is not one this host may see)")
@@ -131,6 +137,27 @@ func (e *Env) ExecCheck(ctx context.Context, o ExecOptions) error {
 	return nil
 }
 
+// CommandRefusedError: the static analysis refuses the command (the broker's, or the same
+// check run here first). Exit 2, like a usage error: write a plainer command.
+type CommandRefusedError struct{ Msg string }
+
+func (e *CommandRefusedError) Error() string { return e.Msg }
+
+// printAnalysis prints the static analysis for `aqmas exec --check`: the verdict, then each
+// finding with its severity, where it points and its words.
+func printAnalysis(w io.Writer, r cmdcheck.Report, s execspec.Spec) {
+	fmt.Fprintf(w, "analysis  %s, %d finding%s\n", r.Verdict, len(r.Findings), map[bool]string{true: "", false: "s"}[len(r.Findings) == 1])
+	for _, f := range r.Findings {
+		fmt.Fprintf(w, "  %-6s  %s: %s (%s)\n", f.Severity, sanitize(f.WhereStdin(s.Argv, s.Stdin)), f.Message, f.Code)
+	}
+	switch {
+	case r.Refused():
+		fmt.Fprintln(w, "refused   the broker refuses this command before the owner is asked. "+cmdcheck.Advice)
+	case r.High():
+		fmt.Fprintln(w, "          a high finding puts the request in the high tier: the owner taps for it every time")
+	}
+}
+
 // PrepareExec asks for an exec certificate, waits for the decision, checks the certificate
 // and its ticket against what was asked, and writes key and certificate to a private
 // directory. The caller runs Argv and then calls Close.
@@ -142,6 +169,11 @@ func (e *Env) PrepareExec(ctx context.Context, o ExecOptions) (*ExecRun, error) 
 	s := o.spec()
 	if err := s.Validate(); err != nil {
 		return nil, &UsageError{Msg: err.Error()}
+	}
+	// The broker refuses a command its static analysis cannot read (docs/EXEC.md §5.1); say
+	// so before asking, with what to simplify. The broker's own check still decides.
+	if r := cmdcheck.Analyze(s.Argv, s.Env, s.Stdin); r.Refused() {
+		return nil, &CommandRefusedError{Msg: r.RefusalMessage(s.Argv, s.Stdin)}
 	}
 	cfg, c, err := e.authedClient()
 	if err != nil {
@@ -174,6 +206,10 @@ func (e *Env) PrepareExec(ctx context.Context, o ExecOptions) (*ExecRun, error) 
 		Argv: s.Argv, Cwd: s.Cwd, Env: s.Env, Stdin: s.Stdin}}
 	created, err := c.CreateRequest(ctx, req)
 	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Code == api.ErrCommandUnreadable {
+			return nil, &CommandRefusedError{Msg: "the broker refused the command: " + ae.Message}
+		}
 		return nil, err
 	}
 	if !safeID(created.ID) {
