@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/aquarat/agent-quartermaster/internal/execspec"
 )
 
 // program applies the rules of one program (after wrappers were looked through) to its words.
@@ -13,14 +15,15 @@ import (
 func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn bool) {
 	args := ws[1:]
 	a.argChecks(name, args)
+	a.commandValues(name, args, depth)
 	if strings.HasPrefix(path.Clean(ws[0].val), "/etc/init.d/") && len(args) > 0 {
 		a.service(name, args[0])
 	}
-	if posixShells[name] || otherShells[name] {
-		a.shell(name, ws, in, depth)
+	if sh := shellName(name); sh != "" {
+		a.shell(sh, ws, in, depth, dyn)
 		return
 	}
-	if a.interpreter(name, ws, in) {
+	if a.interpreter(name, ws, in, depth) {
 		return
 	}
 	switch name {
@@ -36,11 +39,23 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 			}
 		}
 	case "source", ".":
-		if len(args) > 0 {
-			if !args[0].lit {
-				a.dynScript(args[0], "dynamic.source-computed")
-			} else {
-				a.add("dynamic.source", args[0].at)
+		ops := args
+		if len(ops) > 0 && ops[0].lit && ops[0].val == "--" {
+			ops = ops[1:]
+		}
+		if len(ops) > 0 {
+			f := ops[0]
+			switch {
+			case !f.lit:
+				a.dynScript(f, "dynamic.source-computed")
+			case stdinPath(f.val):
+				a.stdinScript(in, syntax.LangBash, depth+1, f.at)
+			case strings.HasPrefix(path.Clean(f.val), "/dev/fd/") || strings.HasPrefix(path.Clean(f.val), "/proc/"):
+				a.add("dynamic.source-computed", f.at)
+			case a.written[cleanWritten(f.val)]:
+				a.add("dynamic.write-exec", f.at)
+			default:
+				a.add("dynamic.source", f.at)
 			}
 		}
 	case "alias":
@@ -51,9 +66,83 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 			}
 		}
 	case "trap":
-		if len(args) > 0 && !(args[0].lit && (args[0].val == "" || args[0].val == "-" || strings.HasPrefix(args[0].val, "-"))) {
-			a.add("dynamic.trap", args[0].at)
-			a.scriptWord(args[0], syntax.LangBash, input{}, depth+1)
+		ops := args
+		for len(ops) > 0 && ops[0].lit && strings.HasPrefix(ops[0].val, "-") && ops[0].val != "-" {
+			if ops[0].val == "--" {
+				ops = ops[1:]
+				break
+			}
+			if ops[0].val == "-p" || ops[0].val == "-l" || ops[0].val == "-P" {
+				return
+			}
+			ops = ops[1:]
+		}
+		if len(ops) > 1 && !(ops[0].lit && (ops[0].val == "" || ops[0].val == "-")) {
+			a.add("dynamic.trap", ops[0].at)
+			a.scriptWord(ops[0], syntax.LangBash, input{}, depth+1)
+		}
+	case "read":
+		if _, ops, _ := parseOpts(ws, 1, optSpec{short: "adeinNptu", permute: true}); len(ops) > 0 {
+			for _, n := range ops {
+				a.envAssign(n.val, "", n.at, false)
+			}
+		}
+	case "printf":
+		if opts, _, _ := parseOpts(ws, 1, optSpec{short: "v"}); value(opts, "v") != nil {
+			v := value(opts, "v")
+			a.envAssign(v.val, "", v.at, false)
+		}
+	case "gpg", "gpg2":
+		if hasFlag(args, "", "export-secret-keys", "export-secret-subkeys", "export-ssh-key") {
+			a.add("credential.file", ws[0].at)
+		}
+	case "loginctl":
+		if len(args) > 0 && args[0].val == "enable-linger" {
+			a.add("persistence.systemd", args[0].at)
+		}
+	case "make", "gmake", "bmake":
+		if f := value(func() []opt {
+			o, _, _ := parseOpts(ws, 1, optSpec{short: "fCIjlo", long: []string{"file", "makefile", "directory"}, permute: true})
+			return o
+		}(), "f", "file", "makefile"); f != nil {
+			a.scriptFile(*f, input{}, 0, 0, false)
+		}
+	case "zip":
+		if v := value(func() []opt {
+			o, _, _ := parseOpts(ws, 1, optSpec{long: []string{"unzip-command"}, short: "bnPtxiOZ", permute: true})
+			return o
+		}(), "unzip-command"); v != nil {
+			a.scriptWord(*v, syntax.LangBash, input{}, depth+1)
+		}
+		for i, w := range args {
+			if w.val == "-TT" && i+1 < len(args) {
+				a.scriptWord(args[i+1], syntax.LangBash, input{}, depth+1)
+			}
+		}
+	case "man":
+		if p := value(func() []opt { o, _, _ := parseOpts(ws, 1, optSpec{short: "PCMLmSesp", permute: true}); return o }(), "P"); p != nil {
+			a.scriptWord(*p, syntax.LangBash, input{}, depth+1)
+		}
+	case "vi", "vim", "nvim", "view", "ex", "gvim", "sqlite3", "psql", "mysql", "mariadb", "gdb", "lldb", "dc", "ed", "redis-cli":
+		// Tools that run shell commands from their own command language.
+		for _, w := range args {
+			l := strings.ToLower(w.val)
+			if w.lit && (strings.Contains(l, "!") || strings.Contains(l, ".shell") || strings.Contains(l, ".system") || strings.Contains(l, "shell ") ||
+				strings.Contains(l, "system(") || strings.Contains(l, ":sh") || strings.HasPrefix(l, "+") && len(l) > 1 || strings.Contains(l, "\\!")) {
+				a.add("script.interpreter-code", w.at)
+			}
+		}
+	case "mapfile", "readarray":
+		if opts, _, _ := parseOpts(ws, 1, optSpec{short: "dnOsuCc", permute: true}); has(opts, "C") {
+			a.add("dynamic.expand-eval", ws[0].at)
+		}
+	case "hash":
+		if opts, _, _ := parseOpts(ws, 1, optSpec{short: "p", permute: true}); has(opts, "p") {
+			a.add("dynamic.path-change", ws[0].at)
+		}
+	case "enable":
+		if opts, _, _ := parseOpts(ws, 1, optSpec{short: "f", permute: true}); has(opts, "f") {
+			a.add("dynamic.load-code", ws[0].at)
 		}
 	case "set":
 		if len(args) == 0 {
@@ -68,6 +157,9 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 			a.add("credential.env-dump", ws[0].at)
 		}
 	case "ps":
+		if slices.ContainsFunc(args, func(w cword) bool { return strings.Contains(w.val, "environ") }) {
+			a.add("credential.process-env", ws[0].at)
+		}
 		for _, w := range args {
 			if w.lit && !strings.HasPrefix(w.val, "-") && strings.Contains(w.val, "e") && strings.Trim(w.val, "auxwefjlrTSHhcmnvZ") == "" {
 				a.add("credential.process-env", w.at)
@@ -75,7 +167,6 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 		}
 	case "rm", "unlink":
 		a.rm(ws, dyn)
-	case "rmdir":
 	case "mkswap", "mke2fs", "mkdosfs", "mkntfs", "mkexfatfs", "mkfatfs":
 		a.add("destructive.mkfs", ws[0].at)
 	case "wipefs":
@@ -90,37 +181,37 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 		}
 	case "dd":
 		for _, w := range args {
-			if v, ok := strings.CutPrefix(w.val, "of="); ok && w.lit {
-				a.write(v, w.sub(3, len(w.val)), true)
+			if strings.HasPrefix(w.val, "of=") && w.lit {
+				a.write(subWord(w, 3))
 			}
 		}
 	case "truncate":
-		for _, w := range nonOptions(args, "srS", "size", "reference") {
-			a.write(w.val, w.at, w.lit)
+		_, ops, _ := parseOpts(ws, 1, optSpec{short: "rs", long: []string{"size", "reference"}, permute: true})
+		for _, w := range ops {
+			a.write(w)
 		}
 	case "tee":
-		for _, w := range nonOptions(args, "", "output-error") {
-			a.write(w.val, w.at, w.lit)
+		_, ops, _ := parseOpts(ws, 1, optSpec{long: []string{"output-error"}, permute: true})
+		for _, w := range ops {
+			a.write(w)
 		}
-	case "cp", "install", "ln", "mv", "rsync":
-		a.copyLike(name, args)
+	case "cp", "install", "ln", "mv":
+		a.copyLike(name, ws)
+	case "rsync":
+		a.rsync(ws, depth)
+	case "tar", "bsdtar", "gtar":
+		a.tar(ws, depth)
+	case "unzip", "7z", "7za", "bsdunzip":
+		a.unzip(name, ws)
 	case "sed":
-		if hasFlag(args, "i", "in-place") {
-			files := nonOptions(args, "ef", "expression", "file")
-			if !slices.ContainsFunc(args, func(w cword) bool { return w.val == "-e" || w.val == "-f" || strings.HasPrefix(w.val, "--expression") }) && len(files) > 0 {
-				files = files[1:]
-			}
-			for _, w := range files {
-				a.write(w.val, w.at, w.lit)
-			}
-		}
-	case "chmod", "chown", "chgrp":
-		a.chmod(name, args)
+		a.sed(ws)
+	case "chmod", "chown", "chgrp", "setfacl", "chattr", "chcon":
+		a.chmod(name, ws)
 	case "git":
 		a.git(args)
 	case "crontab":
-		ops := nonOptions(args, "u", "user")
-		if len(ops) > 0 || !hasFlag(args, "l", "list") {
+		opts, ops, _ := parseOpts(ws, 1, optSpec{short: "u", long: []string{"user"}, permute: true})
+		if len(ops) > 0 || !has(opts, "l", "list") {
 			a.add("persistence.crontab", ws[0].at)
 		}
 	case "at", "batch":
@@ -128,9 +219,14 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 			a.add("persistence.at", ws[0].at)
 		}
 	case "systemctl":
-		a.systemctl(args)
+		a.systemctl(ws)
+		if slices.ContainsFunc(args, func(w cword) bool {
+			return w.val == "show-environment" || strings.EqualFold(w.val, "Environment") || w.val == "-pEnvironment"
+		}) {
+			a.add("credential.env-dump", ws[0].at)
+		}
 	case "service":
-		ops := nonOptions(args, "", "")
+		_, ops, _ := parseOpts(ws, 1, optSpec{})
 		if len(ops) >= 2 {
 			a.service(ops[0].val, ops[1])
 		}
@@ -143,23 +239,27 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 			a.add("service.reboot", ws[0].at)
 		}
 	case "iptables", "ip6tables", "iptables-legacy", "ip6tables-legacy", "iptables-nft", "ip6tables-nft", "ebtables", "arptables":
-		if hasFlag(args, "FXP", "flush", "delete-chain", "policy") {
-			a.add("service.firewall", ws[0].at)
-		}
-	case "iptables-restore", "ip6tables-restore", "iptables-legacy-restore", "iptables-nft-restore", "nft":
-		if name != "nft" || hasFlag(args, "f", "file") || slices.ContainsFunc(args, func(w cword) bool { return w.val == "flush" || w.val == "delete" }) {
-			a.add("service.firewall", ws[0].at)
-		}
+		a.iptables(ws)
+	case "iptables-restore", "ip6tables-restore", "iptables-legacy-restore", "iptables-nft-restore":
+		a.add("service.firewall", ws[0].at)
+	case "nft":
+		a.nft(ws)
 	case "ufw":
-		if slices.ContainsFunc(args, func(w cword) bool { return w.val == "disable" || w.val == "reset" }) {
-			a.add("service.firewall", ws[0].at)
-		}
+		a.ufw(ws)
 	case "ip":
 		a.ipCmd(ws)
 	case "ifdown":
 		a.add("service.network-down", ws[0].at)
 	case "ifconfig":
 		if slices.ContainsFunc(args, func(w cword) bool { return w.val == "down" }) {
+			a.add("service.network-down", ws[0].at)
+		}
+	case "tailscale":
+		if slices.ContainsFunc(args, func(w cword) bool { return w.val == "down" || w.val == "logout" }) {
+			a.add("service.network-down", ws[0].at)
+		}
+	case "wg-quick":
+		if len(args) > 0 && args[0].val == "down" {
 			a.add("service.network-down", ws[0].at)
 		}
 	case "nmcli":
@@ -173,28 +273,26 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 	case "kill":
 		a.kill(args)
 	case "killall", "pkill", "killall5":
-		crit := false
-		for _, w := range nonOptions(args, "usgtPUnOy", "user", "signal", "session", "pgroup", "parent", "ns", "older-than", "younger-than") {
-			if criticalProcess(w.val) {
-				crit = true
-			}
-		}
-		if crit || name == "killall5" {
-			a.add("service.kill-critical", ws[0].at)
-		} else {
-			a.add("service.kill", ws[0].at)
-		}
+		a.pkill(name, ws)
 	case "useradd", "adduser", "usermod", "userdel", "deluser", "groupadd", "addgroup", "groupmod", "groupdel", "delgroup", "gpasswd", "passwd", "chpasswd", "chsh", "chfn", "vipw", "vigr", "newusers", "chage":
 		if !(name == "chage" && hasFlag(args, "l", "list")) && !(name == "passwd" && hasFlag(args, "S", "status")) {
 			a.add("privilege.accounts", ws[0].at)
 		}
 	case "ssh-copy-id":
 		a.add("persistence.ssh-keys", ws[0].at)
-		if ops := nonOptions(args, "iopF", ""); len(ops) > 0 {
+		if _, ops, _ := parseOpts(ws, 1, optSpec{short: "iopFt", permute: true}); len(ops) > 0 {
 			a.host(ops[len(ops)-1], true)
 		}
-	case "curl", "wget", "http", "https", "xh", "httpie", "aria2c", "fetch", "lwp-request":
-		a.fetch(name, args)
+	case "curl":
+		a.curl(ws)
+	case "wget":
+		a.wget(ws)
+	case "http", "https", "xh", "httpie", "aria2c", "fetch", "lwp-request":
+		for _, w := range args {
+			if w.lit && !strings.HasPrefix(w.val, "-") {
+				a.host(w, false)
+			}
+		}
 	case "nc", "ncat", "netcat":
 		a.netcat(ws)
 	case "socat":
@@ -212,11 +310,12 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 		a.add(code, ws[0].at)
 	case "telnet":
 		a.add("network.raw", ws[0].at)
-		if ops := nonOptions(args, "lbneX", ""); len(ops) > 0 {
+		if _, ops, _ := parseOpts(ws, 1, optSpec{short: "lbneX"}); len(ops) > 0 {
 			a.host(ops[0], false)
 		}
 	case "scp", "sftp":
-		for _, w := range nonOptions(args, "cFiJloPSXBD", "") {
+		_, ops, _ := parseOpts(ws, 1, optSpec{short: "cFiJloPSXBD", permute: true})
+		for _, w := range ops {
 			if name == "sftp" || remoteSpec(w.val) || !w.lit {
 				a.host(w, true)
 			}
@@ -235,39 +334,72 @@ func vals(ws []cword) []string {
 	return out
 }
 
-// nonOptions are the operands: words that are not options, nor the value of a short option in
-// short or a long option in long (without "="), all words after "--".
-func nonOptions(ws []cword, short string, long ...string) []cword {
-	var out []cword
-	for i := 0; i < len(ws); i++ {
-		w := ws[i]
+// hasFlag reports whether the options (words up to "--") carry one of the given short
+// letters (in a cluster) or long names.
+func hasFlag(ws []cword, letters string, long ...string) bool {
+	for _, w := range ws {
 		v := w.val
-		if w.lit && v == "--" {
-			return append(out, ws[i+1:]...)
-		}
-		if !w.lit || len(v) < 2 || v[0] != '-' {
-			out = append(out, w)
-			continue
+		if v == "--" || !w.lit {
+			return false
 		}
 		if strings.HasPrefix(v, "--") {
-			n, _, eq := strings.Cut(v[2:], "=")
-			if !eq && slices.Contains(long, n) && n != "" {
-				i++
+			n, _, _ := strings.Cut(v[2:], "=")
+			if slices.Contains(long, n) {
+				return true
 			}
 			continue
 		}
-		if strings.IndexByte(short, v[len(v)-1]) >= 0 && strings.IndexByte(short, v[1]) >= 0 && len(v) == 2 {
-			i++
+		if letters != "" && len(v) > 1 && v[0] == '-' && strings.ContainsAny(v[1:], letters) {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
-// argChecks run on every argument of every program: credential paths, /dev/tcp, blobs.
+// commandValues: an option or setting whose value is a command line (classify.json
+// command_options and command_settings: --to-command=, --rsh, core.pager=, ProxyCommand=,
+// alias.x=) has that value read as a shell script.
+func (a *analyzer) commandValues(name string, args []cword, depth int) {
+	if name == "find" || name == "xargs" {
+		return
+	}
+	for i, w := range args {
+		if !w.lit {
+			continue
+		}
+		switch {
+		case execspec.CommandSetting(w.val):
+			if j := strings.IndexByte(w.val, '='); j >= 0 && j+1 < len(w.val) {
+				a.scriptWord(subWord(w, j+1), syntax.LangBash, input{}, depth+1)
+			}
+		case strings.HasPrefix(w.val, "-") && execspec.CommandOption(w.val):
+			var v *cword
+			if j := strings.IndexByte(w.val, '='); j >= 0 {
+				s := subWord(w, j+1)
+				v = &s
+			} else if i+1 < len(args) {
+				v = &args[i+1]
+			}
+			if v != nil && v.val != "" {
+				s := *v
+				if rest, ok := strings.CutPrefix(s.val, "exec="); ok && s.lit { // tar --checkpoint-action=exec=CMD
+					s = subWord(s, len(s.val)-len(rest))
+				}
+				a.scriptWord(s, syntax.LangBash, input{}, depth+1)
+			}
+		}
+	}
+}
+
+// argChecks run on every argument of every program: credential paths, /dev/tcp, blobs,
+// array-subscript injection.
 func (a *analyzer) argChecks(name string, args []cword) {
 	meta := metaOnly[name]
 	for _, w := range args {
 		if !w.lit {
+			if code := globCredential(w.pattern); w.pattern != "" && code != "" && code != "credential.ssh-dir" && !removers[name] && !meta {
+				a.add(code, w.at)
+			}
 			continue
 		}
 		for _, c := range pathCandidates(w) {
@@ -275,18 +407,23 @@ func (a *analyzer) argChecks(name string, args []cword) {
 				a.add("network.dev-tcp", c.at)
 				continue
 			}
-			if code := credentialPath(c.val); code != "" && !removers[name] {
-				if meta {
-					if code != "credential.ssh-dir" {
-						a.add("credential.listing", c.at)
-					}
-				} else if code == "credential.ssh-dir" {
-					if readers[name] {
-						a.add("credential.ssh-key", c.at)
-					}
-				} else {
-					a.add(code, c.at)
+			code := credentialPath(c.val)
+			if c.glob && code == "" {
+				code = globCredential(c.val)
+			}
+			if code == "" || removers[name] {
+				continue
+			}
+			switch {
+			case meta && code == "credential.ssh-dir":
+			case meta:
+				a.add("credential.listing", c.at)
+			case code == "credential.ssh-dir":
+				if readers[name] {
+					a.add("credential.ssh-key", c.at)
 				}
+			default:
+				a.add(code, c.at)
 			}
 		}
 		if encodedBlob(w.val) {
@@ -295,25 +432,25 @@ func (a *analyzer) argChecks(name string, args []cword) {
 	}
 }
 
-// pathCandidates: the word itself, and the value of --opt=VALUE or key=VALUE, when it has no
-// spaces (a script is analysed as a script, not as a path).
+// pathCandidates: the word itself, the value of --opt=VALUE or key=VALUE, and the path of a
+// file:// URL, when it has no spaces (a script is analysed as a script, not as a path).
 func pathCandidates(w cword) []cword {
 	if strings.ContainsAny(w.val, " \t\n") {
 		return nil
 	}
 	out := []cword{w}
 	if i := strings.IndexByte(w.val, '='); i >= 0 {
-		c := w
-		c.val = w.val[i+1:]
-		c.at = w.sub(i+1, len(w.val))
-		out = append(out, c)
+		out = append(out, subWord(w, i+1))
+	}
+	if strings.HasPrefix(strings.ToLower(w.val), "file://") {
+		out = append(out, subWord(w, len("file://")))
 	}
 	return out
 }
 
 // metaOnly programs look at names, owners or modes, not at contents.
 var metaOnly = set("ls", "stat", "du", "test", "[", "file", "dirname", "basename", "realpath", "readlink", "namei", "getfacl", "lsattr", "chmod",
-	"chown", "chgrp", "mkdir", "touch", "restorecon", "chcon", "setfacl", "find", "tree", "exa", "eza", "lsd", "wc", "md5sum", "sha256sum", "sha1sum", "b2sum", "cksum")
+	"chown", "chgrp", "mkdir", "touch", "restorecon", "chcon", "setfacl", "chattr", "find", "tree", "exa", "eza", "lsd", "wc", "md5sum", "sha256sum", "sha1sum", "b2sum", "cksum")
 
 // removers delete; that is judged by the destructive rules, not as reading.
 var removers = set("rm", "unlink", "shred", "rmdir")
@@ -322,12 +459,11 @@ var removers = set("rm", "unlink", "shred", "rmdir")
 var readers = set("tar", "bsdtar", "zip", "cp", "rsync", "scp", "cat", "base64", "xxd", "od", "hexdump", "cpio", "pax", "7z", "gzip", "grep", "rg", "find")
 
 func (a *analyzer) rm(ws []cword, dyn bool) {
-	args := ws[1:]
-	recursive := hasFlag(args, "rR", "recursive")
-	if hasFlag(args, "", "no-preserve-root") {
+	opts, targets, _ := parseOpts(ws, 1, optSpec{permute: true})
+	recursive := has(opts, "r", "R", "recursive")
+	if has(opts, "no-preserve-root") {
 		a.add("destructive.rm-broad", ws[0].at)
 	}
-	targets := nonOptions(args, "", "")
 	if dyn && recursive {
 		a.add("destructive.dynamic-path", ws[0].at)
 	}
@@ -335,6 +471,9 @@ func (a *analyzer) rm(ws []cword, dyn bool) {
 		code := ""
 		if t.lit {
 			code = writeCode(t.val)
+			if code == "" && t.glob {
+				code = globWrite(t.val)
+			}
 		}
 		switch {
 		case !t.lit:
@@ -357,42 +496,49 @@ func (a *analyzer) rm(ws []cword, dyn bool) {
 	}
 }
 
-// copyLike: cp/install/ln/mv/rsync write their destination (the last operand, or -t DIR);
-// mv also removes its sources.
-func (a *analyzer) copyLike(name string, args []cword) {
-	ops := nonOptions(args, "tSmogT", "target-directory", "suffix", "mode", "owner", "group")
-	var dest []cword
-	for i, w := range args {
-		if w.val == "-t" || w.val == "--target-directory" {
-			if i+1 < len(args) {
-				dest = append(dest, args[i+1])
-			}
-		} else if v, ok := strings.CutPrefix(w.val, "--target-directory="); ok {
-			c := w
-			c.val = v
-			dest = append(dest, c)
+// copyLike: cp/install/ln/mv write their destination (the last operand, or -t DIR); a
+// directory destination receives each source under its own name. mv also removes its sources.
+func (a *analyzer) copyLike(name string, ws []cword) {
+	spec := optSpec{short: "tSmogT", long: []string{"target-directory", "suffix", "mode", "owner", "group", "backup", "reflink", "sparse", "preserve", "context"}, permute: true}
+	if name == "ln" || name == "mv" || name == "cp" {
+		spec.short = "tS"
+	}
+	opts, ops, _ := parseOpts(ws, 1, spec)
+	dirs := []*cword{value(opts, "t", "target-directory")}
+	if name == "install" && has(opts, "d", "directory") {
+		for _, d := range ops {
+			a.write(d)
 		}
+		return
 	}
-	if len(dest) == 0 && len(ops) >= 1 && !(name == "install" && hasFlag(args, "d", "directory")) {
-		if len(ops) >= 2 || name == "ln" {
-			dest = ops[len(ops)-1:]
-			ops = ops[:len(ops)-1]
+	if dirs[0] == nil {
+		if len(ops) < 2 && name != "ln" || len(ops) == 0 {
+			return
 		}
-	}
-	if name == "install" && hasFlag(args, "d", "directory") {
-		dest = ops
-	}
-	for _, d := range dest {
-		if name == "rsync" && remoteSpec(d.val) {
-			a.host(d, true)
-			continue
+		dest := ops[len(ops)-1]
+		ops = ops[:len(ops)-1]
+		a.write(dest)
+		dirs[0] = &dest
+		if name == "ln" && len(ops) == 0 {
+			return
 		}
-		a.write(d.val, d.at, d.lit)
+	} else {
+		d := *dirs[0]
+		d.val = strings.TrimSuffix(d.val, "/") + "/"
+		a.write(d)
 	}
-	if name == "rsync" {
+	// A directory destination: each source arrives under its base name (a trailing slash
+	// says it is one; without one it may be, so both are checked).
+	d := dirs[0]
+	if d.lit && !d.glob {
 		for _, s := range ops {
-			if remoteSpec(s.val) {
-				a.host(s, true)
+			if s.lit && s.val != "" {
+				joined := *d
+				joined.val = path.Join(d.val, path.Base(s.val))
+				if code := writeCode(joined.val); code != "" && code != writeCode(d.val) {
+					a.add(code, d.at)
+				}
+				a.remember(joined.val)
 			}
 		}
 	}
@@ -405,32 +551,243 @@ func (a *analyzer) copyLike(name string, args []cword) {
 	}
 }
 
-// write: a program or redirection writes path.
-func (a *analyzer) write(p string, at span, lit bool) {
-	if !lit {
-		return
+func (a *analyzer) rsync(ws []cword, depth int) {
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "eBfMT", long: []string{"rsh", "rsync-path", "filter", "exclude", "include", "exclude-from", "include-from",
+		"files-from", "temp-dir", "partial-dir", "log-file", "password-file", "chmod", "chown", "usermap", "groupmap", "backup-dir", "suffix", "compare-dest",
+		"copy-dest", "link-dest", "port", "timeout", "contimeout", "bwlimit", "out-format", "max-size", "min-size", "info", "debug"}, permute: true})
+	if e := value(opts, "e"); e != nil {
+		a.scriptWord(*e, syntax.LangBash, input{}, depth+1)
 	}
-	if code := writeCode(p); code != "" {
-		a.add(code, at)
+	del := slices.ContainsFunc(opts, func(o opt) bool { return strings.HasPrefix(o.name, "delete") || o.name == "remove-source-files" })
+	for i, w := range ops {
+		if remoteSpec(w.val) || !w.lit {
+			a.host(w, true)
+		} else if i == len(ops)-1 && len(ops) >= 2 {
+			a.write(w)
+			switch {
+			case del && broadPath(w.val):
+				a.add("destructive.rm-broad", w.at)
+			case del && systemPath(w.val):
+				a.add("destructive.rm-system", w.at)
+			}
+		}
 	}
 }
 
-func (a *analyzer) chmod(name string, args []cword) {
-	ops := nonOptions(args, "", "reference", "from")
-	if name == "chmod" && len(ops) > 0 && setuidMode(ops[0].val) {
-		a.add("persistence.setuid", ops[0].at)
+// tar and unzip: unpacking into /, a home directory, ~/.ssh or a system directory can replace
+// any file there.
+func (a *analyzer) tar(ws []cword, depth int) {
+	extract := false
+	start := 1
+	if len(ws) > 1 && ws[1].lit && !strings.HasPrefix(ws[1].val, "-") {
+		// Old-style bundled first argument: "xzf" (the letters' values follow in order).
+		extract = strings.ContainsRune(ws[1].val, 'x')
+		if strings.ContainsRune(ws[1].val, 'C') {
+			n := strings.IndexByte(ws[1].val, 'C')
+			k := 2 + strings.Count(ws[1].val[:n], "f") + strings.Count(ws[1].val[:n], "b")
+			if k < len(ws) && extract && homeOrSystem(ws[k].val) {
+				a.add("destructive.extract", ws[k].at)
+			}
+		}
+		start = 2
 	}
-	if !hasFlag(args, "R", "recursive") {
-		return
+	opts, _, _ := parseOpts(ws, start, optSpec{short: "CfbTXIgKLNV", long: []string{"directory", "file", "files-from", "exclude-from", "use-compress-program",
+		"to-command", "checkpoint-action", "info-script", "new-volume-script", "transform", "xform", "owner", "group", "mode", "mtime", "newer", "exclude", "label"}, permute: true})
+	extract = extract || has(opts, "x", "extract", "get")
+	if c := value(opts, "I"); c != nil {
+		a.scriptWord(*c, syntax.LangBash, input{}, depth+1)
 	}
-	if len(ops) > 0 && !hasFlag(args, "", "reference") {
-		ops = ops[1:] // the mode or owner
+	if d := value(opts, "C", "directory"); d != nil && extract && d.lit && homeOrSystem(d.val) {
+		a.add("destructive.extract", d.at)
 	}
-	for _, t := range ops {
-		if !t.lit || broadPath(t.val) || systemPath(t.val) || t.glob {
-			a.add("destructive.chmod-recursive", t.at)
+}
+
+func (a *analyzer) unzip(name string, ws []cword) {
+	for i, w := range ws[1:] {
+		if !w.lit {
+			continue
+		}
+		var d *cword
+		switch {
+		case (name == "unzip" || name == "bsdunzip") && w.val == "-d" && i+2 < len(ws):
+			d = &ws[i+2]
+		case (name == "unzip" || name == "bsdunzip") && strings.HasPrefix(w.val, "-d") && len(w.val) > 2:
+			s := subWord(w, 2)
+			d = &s
+		case strings.HasPrefix(name, "7z") && strings.HasPrefix(w.val, "-o") && len(w.val) > 2:
+			s := subWord(w, 2)
+			d = &s
+		}
+		if d != nil && d.lit && homeOrSystem(d.val) {
+			a.add("destructive.extract", d.at)
 		}
 	}
+}
+
+// sed: -i edits files; the e command and the s///e flag run commands; w writes a file.
+func (a *analyzer) sed(ws []cword) {
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "efl", long: []string{"expression", "file", "line-length"}, permute: true})
+	var scripts []cword
+	for _, o := range opts {
+		if (o.name == "e" || o.name == "expression") && o.val != nil {
+			scripts = append(scripts, *o.val)
+		}
+	}
+	if len(scripts) == 0 && value(opts, "f", "file") == nil && len(ops) > 0 {
+		scripts, ops = ops[:1], ops[1:]
+	}
+	for _, s := range scripts {
+		if s.lit && sedRunsCommands(s.val) {
+			a.add("script.interpreter-code", s.at)
+		}
+	}
+	if has(opts, "i", "in-place") || slices.ContainsFunc(opts, func(o opt) bool { return o.long && strings.HasPrefix(o.name, "in-place") }) {
+		for _, w := range ops {
+			a.write(w)
+		}
+	}
+}
+
+// sedRunsCommands: a sed script with the e command, the e flag of s, or a w/W write.
+func sedRunsCommands(s string) bool {
+	for _, cmd := range strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == '\n' || r == '{' || r == '}' }) {
+		c := strings.TrimLeft(cmd, " \t0123456789,$!~")
+		if strings.HasPrefix(c, "/") {
+			if j := strings.IndexByte(c[1:], '/'); j >= 0 {
+				c = strings.TrimLeft(c[j+2:], " \t!")
+			}
+		}
+		switch {
+		case c == "e" || strings.HasPrefix(c, "e ") || strings.HasPrefix(c, "w ") || strings.HasPrefix(c, "W "):
+			return true
+		case len(c) > 3 && c[0] == 's':
+			d := c[1]
+			parts, esc := 0, false
+			for j := 2; j < len(c); j++ {
+				switch {
+				case esc:
+					esc = false
+				case c[j] == '\\':
+					esc = true
+				case c[j] == d:
+					parts++
+					if parts == 2 {
+						flags := c[j+1:]
+						if k := strings.IndexAny(flags, " \t"); k >= 0 {
+							flags = flags[:k]
+						}
+						if strings.ContainsAny(flags, "ew") {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// write: a program or redirection writes w. A pattern (a glob, or a word with expansions in
+// it) counts for every file of note it can name.
+func (a *analyzer) write(w cword) {
+	if !w.lit {
+		if w.pattern != "" {
+			if code := globWrite(w.pattern); code != "" {
+				a.add(code, w.at)
+			}
+		}
+		return
+	}
+	a.remember(w.val)
+	code := writeCode(w.val)
+	if w.glob {
+		if g := globWrite(w.val); g != "" && (code == "" || code == "destructive.etc-write") {
+			code = g
+		}
+	}
+	if code != "" {
+		a.add(code, w.at)
+	}
+}
+
+// chmod, chown, chgrp, setfacl, chattr: setuid modes; recursive changes at / or a system
+// directory; any change to an account, sudo, SSH or credential file.
+func (a *analyzer) chmod(name string, ws []cword) {
+	spec := optSpec{long: []string{"reference", "from"}, permute: true}
+	if name == "setfacl" {
+		spec.short = "mxMX"
+		spec.long = append(spec.long, "modify", "remove", "set", "modify-file", "remove-file", "set-file")
+	}
+	opts, ops, _ := parseOpts(ws, 1, spec)
+	// chmod -w FILE, chmod -x: a mode, not an option.
+	if name == "chmod" {
+		for _, o := range opts {
+			if !o.long && strings.Trim(o.word.val[1:], "rwxXst") == "" {
+				ops = append([]cword{o.word}, ops...)
+				break
+			}
+		}
+	}
+	loosens := name != "chmod"
+	targets := ops
+	if name == "chattr" {
+		// chattr -i FILE: the attributes look like options.
+		targets = slices.DeleteFunc(slices.Clone(ops), func(w cword) bool { return strings.HasPrefix(w.val, "+") || strings.HasPrefix(w.val, "=") })
+		for _, o := range opts {
+			if !o.long && strings.ContainsAny(o.name, "ia") {
+				a.add("destructive.permissions", o.word.at)
+			}
+		}
+	} else if (name == "chmod" || name == "chown" || name == "chgrp" || name == "chcon") && len(ops) > 0 && value(opts, "reference") == nil {
+		mode := ops[0]
+		targets = ops[1:]
+		if name == "chmod" && setuidMode(mode.val) {
+			a.add("persistence.setuid", mode.at)
+		}
+		if name == "chmod" {
+			loosens = loosensMode(mode.val)
+		}
+	}
+	recursive := has(opts, "R", "recursive")
+	for _, t := range targets {
+		switch {
+		case recursive && (!t.lit || broadPath(t.val) || systemPath(t.val) || t.glob):
+			a.add("destructive.chmod-recursive", t.at)
+		case t.lit && loosens && sensitiveFile(t.val) && !(name != "chmod" && writeCode(t.val) == "persistence.ssh-keys"):
+			a.add("destructive.permissions", t.at)
+		}
+	}
+}
+
+// loosensMode: a chmod mode that gives the group or others any access, or adds to them.
+func loosensMode(m string) bool {
+	if isNumber(m) {
+		if len(m) < 3 {
+			return false
+		}
+		return m[len(m)-2:] != "00"
+	}
+	for _, c := range strings.Split(m, ",") {
+		i := strings.IndexAny(c, "+=")
+		if i < 0 {
+			continue
+		}
+		who := c[:i]
+		if (who == "" || strings.ContainsAny(who, "goa")) && strings.ContainsAny(c[i+1:], "rwxX") {
+			return true
+		}
+	}
+	return false
+}
+
+// sensitiveFile: an account, sudo, SSH or credential file, whose owner or mode matters.
+func sensitiveFile(p string) bool {
+	switch writeCode(p) {
+	case "privilege.account-file", "persistence.sudoers", "persistence.ssh-keys", "persistence.sshd-config", "persistence.aqmas", "persistence.systemd", "persistence.crontab":
+		return true
+	}
+	c := credentialPath(p)
+	return c != "" && c != "credential.ssh-dir"
 }
 
 // setuidMode: an octal mode with the setuid or setgid bit, or a symbolic one that sets s.
@@ -472,11 +829,18 @@ func (a *analyzer) git(args []cword) {
 		if hasFlag(rest, "f", "force", "force-with-lease", "mirror") || slices.ContainsFunc(rest, func(w cword) bool { return strings.HasPrefix(w.val, "+") }) {
 			a.add("destructive.git-force-push", args[i].at)
 		}
+	case "config":
+		// git config [--global] KEY VALUE: a key whose value is a command.
+		_, ops, _ := parseOpts(rest, 0, optSpec{short: "f", long: []string{"file", "blob", "type", "default", "comment"}, permute: true})
+		if len(ops) >= 2 && ops[0].lit && execspec.CommandSetting(ops[0].val+"=x") {
+			a.add("persistence.startup-file", ops[0].at)
+		}
 	}
 }
 
-func (a *analyzer) systemctl(args []cword) {
-	ops := nonOptions(args, "HMtpsnoP", "host", "machine", "type", "property", "signal", "lines", "output", "root", "kill-whom", "kill-value", "job-mode", "what", "state", "timestamp", "boot-loader-entry", "message", "image", "when", "drop-in")
+func (a *analyzer) systemctl(ws []cword) {
+	_, ops, _ := parseOpts(ws, 1, optSpec{short: "HMtpsnoP", long: []string{"host", "machine", "type", "property", "signal", "lines", "output", "root", "kill-whom",
+		"kill-value", "job-mode", "what", "state", "timestamp", "boot-loader-entry", "message", "image", "when", "drop-in"}, permute: true})
 	if len(ops) == 0 {
 		return
 	}
@@ -500,6 +864,10 @@ func (a *analyzer) systemctl(args []cword) {
 			if !u.lit || criticalUnit(u.val) {
 				a.add("service.restart-critical", u.at)
 			}
+		}
+	case "set-property":
+		if len(units) > 0 && (!units[0].lit || criticalUnit(units[0].val)) {
+			a.add("service.restart-critical", units[0].at)
 		}
 	}
 }
@@ -525,9 +893,20 @@ var criticalUnits = set("ssh", "sshd", "openssh-server", "aqmasd", "systemd-netw
 	"nftables", "firewalld", "iptables", "ip6tables", "ufw", "wireguard", "network-online", "multi-user", "basic", "sockets", "init", "systemd",
 	"getty", "serial-getty", "netplan", "connman", "dhcpcd", "systemd-networkd-wait-online", "netfilter-persistent")
 
-// criticalUnit: a unit the host needs to stay reachable (or aqmas itself).
+// criticalUnit: a unit the host needs to stay reachable (or aqmas itself); a pattern that
+// matches one counts too.
 func criticalUnit(u string) bool {
 	u = strings.ToLower(path.Base(u))
+	if strings.ContainsAny(u, "*?[") {
+		for c := range criticalUnits {
+			for _, cand := range []string{c, c + ".service", c + ".socket", c + ".target"} {
+				if ok, _ := path.Match(u, cand); ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for _, s := range []string{".service", ".socket", ".target", ".timer", ".slice", ".scope"} {
 		u = strings.TrimSuffix(u, s)
 	}
@@ -544,125 +923,263 @@ func criticalProcess(p string) bool {
 	return criticalProcs[p] || strings.HasPrefix(p, "sshd") || strings.HasPrefix(p, "aqmas") || strings.HasPrefix(p, "systemd")
 }
 
+func (a *analyzer) pkill(name string, ws []cword) {
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "usgtPUnOyGFe", long: []string{"user", "signal", "session", "pgroup", "parent", "ns", "older-than", "younger-than",
+		"group", "terminal", "euid", "uid", "pidfile"}, permute: true})
+	full := has(opts, "f", "full")
+	crit := name == "killall5"
+	for _, w := range ops {
+		v := strings.ToLower(w.val)
+		if !w.lit || criticalProcess(w.val) {
+			crit = true
+		}
+		if full {
+			if len(strings.Trim(v, ".*^$ ")) == 0 {
+				crit = true
+			}
+			for c := range criticalProcs {
+				if strings.Contains(v, c) {
+					crit = true
+				}
+			}
+		}
+	}
+	if crit {
+		a.add("service.kill-critical", ws[0].at)
+	} else {
+		a.add("service.kill", ws[0].at)
+	}
+}
+
+// kill [-s SIG | -n NUM | -SIG] [--] PID...: PID -1 is every process, 1 is init.
 func (a *analyzer) kill(args []cword) {
 	i := 0
-	if i < len(args) && strings.HasPrefix(args[i].val, "-") && args[i].val != "--" && args[i].val != "-1" {
-		if args[i].val == "-s" || args[i].val == "-n" {
-			i++
+	if i < len(args) && args[i].lit && strings.HasPrefix(args[i].val, "-") && args[i].val != "--" {
+		switch args[i].val {
+		case "-l", "-L", "--list", "--table":
+			return
+		case "-s", "-n", "--signal":
+			i += 2
+		default:
+			i++ // -9, -KILL, -1 (SIGHUP)
 		}
+	}
+	if i < len(args) && args[i].val == "--" {
 		i++
-	} else if i < len(args) && args[i].val == "-1" && len(args) > 1 {
-		i++ // kill -1 PID: -1 is SIGHUP
 	}
 	for _, w := range args[min(i, len(args)):] {
-		if w.val == "--" {
-			continue
-		}
-		if w.val == "-1" || w.val == "1" {
+		if w.val == "-1" || w.val == "1" || !w.lit {
 			a.add("service.kill-critical", w.at)
 		}
 	}
 }
 
 func (a *analyzer) ipCmd(ws []cword) {
-	j := " " + strings.Join(vals(ws[1:]), " ") + " "
-	down := false
-	for _, x := range []string{" down ", " flush ", " del default", " delete default"} {
-		if strings.Contains(j, x) {
-			down = true
-		}
+	_, ops, _ := parseOpts(ws, 1, optSpec{short: "fbrnN", long: []string{"family", "batch", "netns", "rcvbuf"}})
+	if len(ops) < 2 {
+		return
 	}
-	if (strings.Contains(j, " link ") || strings.Contains(j, " l ")) && (strings.Contains(j, " del ") || strings.Contains(j, " delete ")) {
-		down = true
-	}
+	obj, cmd := ops[0].val, ops[1].val
+	j := " " + strings.Join(vals(ops), " ") + " "
+	prefix := func(word, full string) bool { return word != "" && strings.HasPrefix(full, word) }
+	down := strings.Contains(j, " down ") && prefix(obj, "link") ||
+		(prefix(cmd, "flush") && cmd != "f" || cmd == "f") && (prefix(obj, "address") || prefix(obj, "route") || prefix(obj, "neighbour") || obj == "neigh" || prefix(obj, "link")) ||
+		prefix(obj, "link") && (prefix(cmd, "delete") || cmd == "del") ||
+		prefix(obj, "route") && (prefix(cmd, "delete") || cmd == "del" || prefix(cmd, "replace") || prefix(cmd, "change")) && strings.Contains(j, " default ")
 	if down {
 		a.add("service.network-down", ws[0].at)
 	}
 }
 
-// fetch: curl, wget and friends. The hosts they reach, uploads, and where they write.
-func (a *analyzer) fetch(name string, args []cword) {
-	valueOpts := map[string]bool{}
-	for _, o := range []string{"-o", "--output", "-d", "--data", "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode", "--json", "-H", "--header",
-		"-A", "--user-agent", "-e", "--referer", "-u", "--user", "-x", "--proxy", "-X", "--request", "-T", "--upload-file", "-F", "--form", "--form-string",
-		"-b", "--cookie", "-c", "--cookie-jar", "-K", "--config", "-w", "--write-out", "--connect-timeout", "-m", "--max-time", "--retry", "-r", "--range",
-		"-E", "--cert", "--key", "--cacert", "--capath", "--resolve", "--connect-to", "--interface", "--limit-rate", "-C", "--continue-at", "-O", "--output-document",
-		"-P", "--directory-prefix", "--post-data", "--post-file", "--body-file", "--body-data", "--method", "-t", "--tries", "-T", "--timeout", "-U", "--header",
-		"--user", "--password", "--http-user", "--http-password", "-i", "--input-file", "-a", "--append-output", "--url", "--unix-socket", "--dns-servers"} {
-		valueOpts[o] = true
+// iptables: flushing, deleting chains or changing a policy; a rule that drops or rejects
+// incoming traffic without a narrow match (or on SSH's port).
+func (a *analyzer) iptables(ws []cword) {
+	opts, _, _ := parseOpts(ws, 1, optSpec{short: "ADIRLSFZNXPEtjgpsdiomw", long: []string{"append", "delete", "insert", "replace", "list", "flush", "zero",
+		"new-chain", "delete-chain", "policy", "rename-chain", "table", "jump", "goto", "protocol", "source", "destination", "in-interface", "out-interface",
+		"match", "dport", "sport", "destination-port", "source-port", "wait", "comment", "state", "ctstate", "to-ports", "dports", "sports"}, permute: true})
+	if has(opts, "F", "X", "P", "flush", "delete-chain", "policy") {
+		a.add("service.firewall", ws[0].at)
+		return
 	}
-	if name == "wget" {
-		delete(valueOpts, "-d")
-		delete(valueOpts, "-r")
-		delete(valueOpts, "-c")
-		delete(valueOpts, "-x")
-		delete(valueOpts, "-m")
-		delete(valueOpts, "-E")
-		delete(valueOpts, "-H")
-		delete(valueOpts, "-C")
-	} else {
-		delete(valueOpts, "-O")
-		delete(valueOpts, "-P")
-		delete(valueOpts, "-t")
-		delete(valueOpts, "-i")
-		delete(valueOpts, "-a")
+	j := value(opts, "j", "jump")
+	if !has(opts, "A", "I", "append", "insert", "R", "replace") || j == nil || !(strings.EqualFold(j.val, "DROP") || strings.EqualFold(j.val, "REJECT")) {
+		return
 	}
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		v := w.val
-		opt, val, eq := v, "", false
-		if strings.HasPrefix(v, "--") {
-			opt, val, eq = strings.Cut(v, "=")
+	port := value(opts, "dport", "destination-port", "dports")
+	if value(opts, "s", "source") == nil && (port == nil || port.val == "22" || port.val == "ssh" || strings.Contains(port.val, ":") || strings.Contains(port.val, ",22")) {
+		a.add("service.firewall", ws[0].at)
+	}
+}
+
+func (a *analyzer) nft(ws []cword) {
+	j := " " + strings.Join(vals(ws[1:]), " ") + " "
+	switch {
+	case strings.Contains(j, " -f ") || strings.Contains(j, " --file "), strings.Contains(j, " flush "), strings.Contains(j, " delete "):
+		a.add("service.firewall", ws[0].at)
+	case (strings.Contains(j, " add ") || strings.Contains(j, " insert ")) && (strings.Contains(j, " drop ") || strings.Contains(j, " reject ")) &&
+		(!strings.Contains(j, " dport ") || strings.Contains(j, " dport 22 ") || strings.Contains(j, " dport ssh ")) && !strings.Contains(j, " saddr "):
+		a.add("service.firewall", ws[0].at)
+	}
+}
+
+func (a *analyzer) ufw(ws []cword) {
+	_, ops, _ := parseOpts(ws, 1, optSpec{permute: true})
+	if len(ops) == 0 {
+		return
+	}
+	j := " " + strings.Join(vals(ops), " ") + " "
+	switch ops[0].val {
+	case "disable", "reset":
+		a.add("service.firewall", ws[0].at)
+	case "default":
+		if strings.Contains(j, " deny") || strings.Contains(j, " reject") {
+			a.add("service.firewall", ws[0].at)
 		}
-		takes := w.lit && valueOpts[opt]
-		var vw *cword
-		if takes && eq {
-			c := w
-			c.val = val
-			vw = &c
-		} else if takes && i+1 < len(args) {
-			i++
-			vw = &args[i]
+	case "deny", "reject", "limit", "insert", "prepend", "route":
+		if strings.Contains(j, " 22 ") || strings.Contains(j, " 22/") || strings.Contains(j, " ssh ") || strings.Contains(j, " OpenSSH ") ||
+			!strings.Contains(j, " port ") && len(ops) <= 2 && (ops[0].val == "deny" || ops[0].val == "reject") && !isNumber(strings.Split(ops[len(ops)-1].val, "/")[0]) {
+			a.add("service.firewall", ws[0].at)
 		}
-		if vw != nil {
-			switch opt {
-			case "-T", "--upload-file", "--post-file", "--body-file":
-				if !(name == "wget" && opt == "-T") {
-					a.add("network.upload", vw.at)
-				}
-			case "-d", "--data", "--data-binary", "--data-ascii", "--data-urlencode", "--json":
-				if strings.HasPrefix(vw.val, "@") || strings.Contains(vw.val, "=@") {
-					a.add("network.upload", vw.at)
-				}
-			case "-F", "--form":
-				if strings.Contains(vw.val, "=@") || strings.Contains(vw.val, "=<") {
-					a.add("network.upload", vw.at)
-				}
-			case "-o", "--output", "-O", "--output-document":
-				a.write(vw.val, vw.at, vw.lit)
-			case "--url":
-				a.host(*vw, false)
+	}
+}
+
+// curl: hosts, uploads (-T, -d @file, -F f=@file), where it writes (-o, --output-dir, -c,
+// -D), and the files it reads (-K, uploads).
+func (a *analyzer) curl(ws []cword) {
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "AbcCdDeEFHKmoPQrtTuUwxXyYz", long: []string{"output", "output-dir", "data", "data-binary", "data-raw",
+		"data-ascii", "data-urlencode", "json", "header", "user-agent", "referer", "user", "proxy", "request", "upload-file", "form", "form-string",
+		"cookie", "cookie-jar", "config", "write-out", "connect-timeout", "max-time", "retry", "range", "cert", "key", "cacert", "capath", "resolve",
+		"connect-to", "interface", "limit-rate", "continue-at", "url", "unix-socket", "dns-servers", "dump-header", "trace", "trace-ascii", "stderr",
+		"etag-save", "hsts", "alt-svc", "netrc-file", "proto", "variable", "expand-url", "aws-sigv4", "oauth2-bearer"}, permute: true})
+	for _, o := range opts {
+		if o.val == nil {
+			continue
+		}
+		v := *o.val
+		switch o.name {
+		case "T", "upload-file":
+			a.add("network.upload", v.at)
+			a.readFile(v)
+		case "d", "data", "data-binary", "data-ascii", "data-urlencode", "json":
+			if i := strings.Index(v.val, "@"); i == 0 || i > 0 && v.val[i-1] == '=' {
+				a.add("network.upload", v.at)
+				a.readFile(subWord(v, i+1))
 			}
-			continue
+		case "F", "form":
+			if i := strings.Index(v.val, "=@"); i >= 0 {
+				a.add("network.upload", v.at)
+				f := subWord(v, i+2)
+				f.val, _, _ = strings.Cut(f.val, ";")
+				a.readFile(f)
+			} else if i := strings.Index(v.val, "=<"); i >= 0 {
+				a.add("network.upload", v.at)
+				a.readFile(subWord(v, i+2))
+			}
+		case "K", "config", "netrc-file", "H", "header", "b", "cookie":
+			if strings.HasPrefix(v.val, "@") {
+				a.readFile(subWord(v, 1))
+			} else if o.name == "K" || o.name == "config" || o.name == "netrc-file" || o.name == "b" || o.name == "cookie" {
+				a.readFile(v)
+			}
+			if (o.name == "K" || o.name == "config") && credentialPath(v.val) == "" {
+				a.scriptFile(v, input{}, 0, 0, false) // options the card cannot show
+			}
+		case "o", "output", "c", "cookie-jar", "D", "dump-header", "trace", "trace-ascii", "stderr", "etag-save":
+			if v.val != "-" {
+				a.write(v)
+			}
+		case "output-dir":
+			a.writeDir(v)
+		case "url":
+			a.host(v, false)
 		}
-		if w.lit && strings.HasPrefix(v, "-") {
-			continue
-		}
+	}
+	for _, w := range ops {
 		a.host(w, false)
 	}
 }
 
+// wget: hosts, uploads (--post-file, --body-file), where it writes (-O, -o, -a, -P), and
+// the files it reads.
+func (a *analyzer) wget(ws []cword) {
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "oaOPtTwQeiBUlARDIX", long: []string{"output-file", "append-output", "output-document", "directory-prefix",
+		"tries", "timeout", "wait", "quota", "execute", "input-file", "base", "user-agent", "level", "accept", "reject", "domains", "include-directories",
+		"exclude-directories", "post-data", "post-file", "body-data", "body-file", "method", "header", "user", "password", "http-user", "http-password",
+		"load-cookies", "save-cookies", "certificate", "private-key", "ca-certificate", "config", "referer", "default-page", "bind-address"}, permute: true})
+	for _, o := range opts {
+		if o.val == nil {
+			continue
+		}
+		v := *o.val
+		switch o.name {
+		case "post-file", "body-file":
+			a.add("network.upload", v.at)
+			a.readFile(v)
+		case "O", "output-document", "o", "output-file", "a", "append-output", "save-cookies":
+			if v.val != "-" {
+				a.write(v)
+			}
+		case "P", "directory-prefix":
+			a.writeDir(v)
+		case "load-cookies", "config", "private-key", "i", "input-file":
+			a.readFile(v)
+		case "e", "execute":
+			if k, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(v.val)), "="); k == "output_document" || k == "dir_prefix" || k == "post_file" || k == "body_file" {
+				a.add("network.upload", v.at)
+			}
+		}
+	}
+	for _, w := range ops {
+		a.host(w, false)
+	}
+}
+
+// writeDir: a program writes files of its own naming into a directory.
+func (a *analyzer) writeDir(d cword) {
+	if !d.lit {
+		return
+	}
+	c := strings.TrimSuffix(d.val, "/") + "/x"
+	code := writeCode(c)
+	if code == "" && homeOrSystem(d.val) {
+		code = "destructive.extract"
+	}
+	if code == "" && credentialPath(d.val) == "credential.ssh-dir" {
+		code = "persistence.ssh-keys"
+	}
+	if code != "" {
+		a.add(code, d.at)
+	}
+}
+
+// readFile: a program reads the file w (to upload it, or as its configuration).
+func (a *analyzer) readFile(w cword) {
+	if !w.lit {
+		return
+	}
+	code := credentialPath(w.val)
+	if code == "" && w.glob {
+		code = globCredential(w.val)
+	}
+	if code == "credential.ssh-dir" {
+		code = "credential.ssh-key"
+	}
+	if code != "" {
+		a.add(code, w.at)
+	}
+}
+
 func (a *analyzer) netcat(ws []cword) {
-	args := ws[1:]
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "eciopsqwxXIOTPgG", long: []string{"exec", "sh-exec", "lua-exec", "proxy", "source", "wait"}, permute: true})
 	switch {
-	case hasFlag(args, "ec", "exec", "sh-exec", "lua-exec"):
+	case has(opts, "e", "c", "exec", "sh-exec", "lua-exec"):
 		a.add("network.reverse-shell", ws[0].at)
-	case hasFlag(args, "l", "listen"):
+	case has(opts, "l", "listen"):
 		a.add("network.listen", ws[0].at)
 	default:
 		a.add("network.raw", ws[0].at)
 	}
-	for _, w := range nonOptions(args, "eciopsqwxXIOTPgG", "exec", "sh-exec", "proxy", "source", "wait") {
+	for _, w := range ops {
 		if !isNumber(w.val) {
 			a.host(w, false)
 			break
@@ -670,17 +1187,23 @@ func (a *analyzer) netcat(ws []cword) {
 	}
 }
 
-// host classifies the host a command connects to: a URL, [user@]host[:path] or a name.
+// host classifies the host a command connects to: a URL, [user@]host[:path] or a name. A
+// file:// URL is a local read.
 func (a *analyzer) host(w cword, sshLike bool) {
 	if !w.lit {
 		a.add("network.dynamic-host", w.at)
 		return
+	}
+	if strings.HasPrefix(strings.ToLower(w.val), "file://") {
+		return // read as a path by argChecks
 	}
 	h := hostOf(w.val, sshLike)
 	if h == "" {
 		return
 	}
 	switch hostClass(h) {
+	case "metadata":
+		a.add("credential.cloud-metadata", w.at)
 	case "local":
 		a.add("network.local", w.at)
 	case "internal":
@@ -689,3 +1212,27 @@ func (a *analyzer) host(w cword, sshLike bool) {
 		a.add("network.external", w.at)
 	}
 }
+
+// envAssign: NAME=value given to a command's environment (env NAME=v, or a script's
+// exported or prefix assignment), or a plain script variable (exported false). Variables
+// that make a shell or the loader run code are refused either way; an exported name the exec
+// request itself may not set (execspec's blocklist) is refused too, apart from the locale, the
+// timezone, the terminal and a pager of cat or less.
+func (a *analyzer) envAssign(n, v string, at span, exported bool) {
+	switch {
+	case shellBehaviour[n] || strings.HasPrefix(n, "LD_") || strings.HasPrefix(n, "DYLD_") || n == "GLIBC_TUNABLES" || strings.HasPrefix(n, "GCONV_"):
+		a.add("dynamic.env-change", at)
+	case n == "PATH":
+		a.add("dynamic.path-change", at)
+	case n == "IFS":
+		a.add("obfuscation.ifs", at)
+	case !exported:
+	case n == "LANG" || n == "LANGUAGE" || strings.HasPrefix(n, "LC_") || n == "TZ" || n == "TERM" || n == "TMPDIR":
+	case strings.HasSuffix(n, "PAGER") && (v == "cat" || v == "" || v == "less" || v == "more"):
+	case !execspec.ValidEnvName(strings.ToUpper(n)):
+		a.add("dynamic.env-change", at)
+	}
+}
+
+// shellBehaviour: variables that make a shell (or every shell it starts) run code.
+var shellBehaviour = set("BASH_ENV", "ENV", "PS0", "PS4", "PROMPT_COMMAND", "BASH_LOADABLES_PATH", "SHELLOPTS", "BASHOPTS", "EXECIGNORE", "FPATH", "ZDOTDIR")

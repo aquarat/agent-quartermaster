@@ -153,6 +153,17 @@ describe("commands in a DOM", () => {
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "exec", exec_flags: "analysis,interpreter", exec_analysis: expect.stringContaining('"code":"destructive.rm-broad"') });
   });
 
+  test("a command this broker now refuses can only be denied, and the card says why", async () => {
+    const { execCard } = await import("../src/exec");
+    const it = m.store.exec.spawn({ id: "01MOCKEXEC0REFUSEDNOW0005", argv: ["sh", "-c", "eval uptime"] });
+    it.exec!.analysis_refused = "the command is too hard to read to put before the owner: word 2 at \"eval\": eval runs text as a command.";
+    const span = () => doc.createElement("span");
+    const c = execCard(it, { approve: () => {}, deny: () => {}, agentSays: span, until: span, since: span, ref: (id) => id.slice(-6), heading: () => null });
+    expect(c.querySelector(".exec-refused")!.textContent).toContain("can only be denied");
+    expect(c.querySelector<HTMLButtonElement>("button.approve")!.disabled).toBe(true);
+    expect(c.querySelector<HTMLButtonElement>("button.deny")!.disabled).toBe(false);
+  });
+
   test("the template editor proposes exactly the plan the broker expects", async () => {
     const { execTemplatesForm } = await import("../src/execTemplates");
     const fleet = m.store.exec.fleetService();

@@ -84,6 +84,11 @@ those decisions in their "owner decisions" sections.
   command too dynamic or obfuscated to read is refused before the owner is asked (400
   `command_unreadable`, CLI exit 2). Decided by: the owner (raise risk and warn, refuse the
   unreadable); design by an AI agent (`cmd-analysis` workstream).
+- `261206-151655-01-command-analysis-review-fixes.md`: after an independent review, options are
+  parsed getopt style (clusters, attached values), directory destinations and more startup and
+  credential files are modelled, glob and non-ASCII program names, zsh scripts, loader and shell
+  variables and write-then-run are refused, every classifier wrapper is looked through (a test
+  keeps them in step), and the exec helper re-runs the analysis on ordinary tickets.
 
 ## Env sets: one request for a stack (Forgejo #7)
 

@@ -79,8 +79,8 @@ func systemPath(p string) bool {
 		return parts[1] != "tmp"
 	case len(parts) == 3 && parts[0] == "usr" && parts[1] == "local" && (parts[2] == "bin" || parts[2] == "sbin" || parts[2] == "lib"):
 		return true
-	case len(parts) == 3 && parts[0] == "var" && parts[1] == "lib" && (parts[2] == "dpkg" || parts[2] == "rpm" || parts[2] == "apt" || parts[2] == "systemd"):
-		return true
+	case len(parts) == 3 && parts[0] == "var" && parts[1] == "lib":
+		return true // the state of a system service (docker, postgresql, dpkg, ...)
 	}
 	return false
 }
@@ -106,8 +106,9 @@ func systemFile(p string) bool {
 		strings.HasPrefix(c, "/usr/lib/") || strings.HasPrefix(c, "/lib/") || strings.HasPrefix(c, "/bin/") || strings.HasPrefix(c, "/sbin/")
 }
 
-var startupFiles = set(".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".kshrc",
-	".mkshrc", ".cshrc", ".tcshrc", ".login", ".xprofile", ".xsessionrc", ".pam_environment", ".inputrc", ".envrc")
+var startupFiles = set(".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+	".zlogout", ".kshrc", ".mkshrc", ".cshrc", ".tcshrc", ".login", ".xprofile", ".xsessionrc", ".xinitrc", ".pam_environment", ".inputrc", ".envrc", ".gitconfig",
+	".vimrc", ".exrc", ".tmux.conf", ".screenrc", ".wgetrc", ".curlrc", ".npmrc", ".pythonrc", ".perldb", ".gdbinit", ".lessfilter", ".selected_editor")
 
 var blockDevPrefixes = []string{"/dev/sd", "/dev/nvme", "/dev/vd", "/dev/xvd", "/dev/hd", "/dev/mmcblk", "/dev/mapper/", "/dev/md", "/dev/dm-", "/dev/loop", "/dev/disk/", "/dev/zram", "/dev/nbd", "/dev/rbd"}
 
@@ -138,7 +139,10 @@ func writeCode(p string) string {
 		return "destructive.system-file"
 	case c == "/proc/sysrq-trigger":
 		return "service.reboot"
-	case base == "authorized_keys" || base == "authorized_keys2" || strings.Contains(strings.ToLower(c), "authorized_principals") || strings.Contains(c, "AuthorizedPrincipals"):
+	case base == "authorized_keys" || base == "authorized_keys2" || strings.Contains(strings.ToLower(c), "authorized_principals") || strings.Contains(c, "AuthorizedPrincipals") ||
+		home && (rest == ".ssh" || strings.HasPrefix(rest, ".ssh/")) || strings.Contains(c, "/.ssh/") || strings.HasPrefix(c, "~/.ssh/") || strings.HasSuffix(c, "/.ssh"):
+		// authorized_keys, and anything else in ~/.ssh: rc and environment run at login,
+		// config runs ProxyCommand, keys are identities.
 		return "persistence.ssh-keys"
 	case c == "/etc/ssh/aqmas_user_ca.pub" || base == "aqmas" && (has("/usr/local/bin/", "/usr/bin/", "/usr/local/sbin/") || home && strings.HasPrefix(rest, ".local/bin/")):
 		return "persistence.aqmas"
@@ -155,7 +159,9 @@ func writeCode(p string) string {
 		return "persistence.systemd"
 	case has("/etc/profile", "/etc/profile.d/", "/etc/bash.bashrc", "/etc/bashrc", "/etc/zsh/", "/etc/zshrc", "/etc/zshenv", "/etc/zprofile", "/etc/environment",
 		"/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/ld.so.conf.d/", "/etc/xdg/autostart/", "/etc/security/pam_env.conf") ||
-		home && (startupFiles[rest] || strings.HasPrefix(rest, ".config/fish/") || strings.HasPrefix(rest, ".config/autostart/") || strings.HasPrefix(rest, ".config/environment.d/")):
+		home && (startupFiles[rest] || strings.HasPrefix(rest, ".config/fish/") || strings.HasPrefix(rest, ".config/autostart/") || strings.HasPrefix(rest, ".config/environment.d/") ||
+			strings.HasPrefix(rest, ".config/git/") || strings.HasPrefix(rest, ".config/nvim/") || strings.HasPrefix(rest, ".vim/plugin/") || strings.HasPrefix(rest, ".local/bin/") || strings.HasPrefix(rest, "bin/")) ||
+		strings.Contains(c+"/", "/.git/hooks/") || base == ".gitconfig" || base == ".envrc":
 		return "persistence.startup-file"
 	case has("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow", "/etc/pam.d/", "/etc/security/", "/etc/nsswitch.conf", "/etc/login.defs", "/etc/subuid", "/etc/subgid"):
 		return "privilege.account-file"
@@ -175,10 +181,15 @@ func credentialPath(p string) string {
 	lc := strings.ToLower(c)
 	rest, home := homeRel(c)
 	switch {
-	case strings.HasPrefix(base, "id_") && strings.HasSuffix(path.Dir(c), ".ssh") && !strings.HasSuffix(base, ".pub"),
-		strings.HasPrefix(c, "/etc/ssh/ssh_host_") && strings.HasSuffix(c, "_key"):
+	case strings.HasSuffix(path.Dir(c), "/.ssh") || path.Dir(c) == "~/.ssh" || home && path.Dir(rest) == ".ssh":
+		// Any key file in ~/.ssh (whatever its name), not the public files.
+		if strings.HasSuffix(base, ".pub") || base == "known_hosts" || base == "known_hosts.old" || base == "authorized_keys" || base == "authorized_keys2" || base == "config" {
+			return ""
+		}
 		return "credential.ssh-key"
-	case strings.HasSuffix(c, "/.ssh") || c == "~/.ssh" || home && rest == ".ssh":
+	case strings.HasPrefix(c, "/etc/ssh/ssh_host_") && strings.HasSuffix(c, "_key"):
+		return "credential.ssh-key"
+	case strings.HasSuffix(c, "/.ssh") || c == "~/.ssh" || c == ".ssh" || home && rest == ".ssh":
 		return "credential.ssh-dir"
 	case c == "/etc/shadow" || c == "/etc/gshadow" || c == "/etc/shadow-" || c == "/etc/gshadow-" || c == "/etc/master.passwd" || c == "/etc/security/opasswd":
 		return "credential.shadow"
@@ -191,10 +202,127 @@ func credentialPath(p string) string {
 	case strings.HasSuffix(c, ".aws/credentials") || strings.HasSuffix(c, ".docker/config.json") || strings.HasSuffix(c, ".kube/config") ||
 		base == ".netrc" || base == ".git-credentials" || base == ".pgpass" || base == ".my.cnf" || strings.HasSuffix(c, ".config/gh/hosts.yml") ||
 		base == ".npmrc" || base == ".pypirc" || base == ".vault-token" || strings.Contains(c, "/.gnupg") || strings.HasPrefix(c, "~/.gnupg") ||
-		strings.Contains(c, ".password-store") || strings.HasSuffix(c, ".config/rclone/rclone.conf") || base == "credentials.json" && home:
+		strings.Contains(c, ".password-store") || strings.HasSuffix(c, ".config/rclone/rclone.conf") || base == "credentials.json" && home ||
+		base == ".env" || strings.HasPrefix(base, ".env.") && !strings.HasSuffix(base, ".example") && !strings.HasSuffix(base, ".sample") && !strings.HasSuffix(base, ".template") ||
+		strings.HasPrefix(c, "/etc/kubernetes/") && strings.HasSuffix(c, ".conf") || base == "k3s.yaml" || strings.HasPrefix(c, "/etc/rancher/") ||
+		strings.HasPrefix(c, "/etc/wireguard/") || strings.HasPrefix(c, "/var/lib/tailscale/") || strings.Contains(c, "/.config/gcloud/") ||
+		strings.HasSuffix(base, "_history") || base == ".lesshst" || strings.Contains(c, "/.local/share/keyrings/") || strings.HasPrefix(c, "/etc/NetworkManager/system-connections/"):
 		return "credential.file"
 	case strings.HasPrefix(c, "/etc/ssl/private") || strings.Contains(lc, "/letsencrypt/") && strings.Contains(lc, "privkey") || strings.HasSuffix(lc, "/private/key.pem"):
 		return "credential.tls-key"
+	}
+	return ""
+}
+
+// The paths a glob or brace pattern is matched against: is it a way to name one of them?
+var credentialSamples = []string{"/etc/shadow", "/etc/gshadow", "/home/u/.ssh/id_rsa", "/home/u/.ssh/id_ed25519", "/root/.ssh/id_rsa", "/root/.ssh/id_ed25519",
+	"/etc/ssh/ssh_host_ed25519_key", "/etc/ssh/ssh_host_rsa_key", "/var/lib/aqmas/aqmas.db", "/etc/aqmas/aqmasd.toml", "/home/u/.config/aqmas/client.key",
+	"/proc/1/environ", "/proc/self/environ", "/home/u/.aws/credentials", "/home/u/.docker/config.json", "/home/u/.kube/config", "/home/u/.netrc",
+	"/home/u/.git-credentials", "/etc/kubernetes/admin.conf", "/etc/wireguard/wg0.conf", "/srv/app/.env", "/home/u/.bash_history"}
+var writeSamples = []string{"/home/u/.bashrc", "/home/u/.profile", "/home/u/.ssh/authorized_keys", "/root/.ssh/authorized_keys", "/etc/cron.d/x", "/etc/crontab",
+	"/etc/sudoers", "/etc/sudoers.d/x", "/etc/systemd/system/x.service", "/etc/profile.d/x.sh", "/etc/passwd", "/etc/shadow", "/etc/ld.so.preload",
+	"/usr/local/bin/aqmas", "/usr/bin/x", "/etc/ssh/sshd_config", "/home/u/.config/systemd/user/x.service"}
+
+// globMatch: a pattern with glob characters or brace alternatives that matches sample.
+func globMatch(pattern, sample string) bool {
+	for _, p := range braceExpand(pattern, 0) {
+		p = homeSample(p)
+		if ok, _ := path.Match(p, sample); ok {
+			return true
+		}
+		// A pattern of fewer components matches a directory above the sample.
+		if ok, _ := path.Match(p, path.Dir(sample)); ok && strings.HasSuffix(p, "*") {
+			return true
+		}
+	}
+	return false
+}
+
+// homeSample rewrites a home directory to the samples' /home/u.
+func homeSample(p string) string {
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		return "/home/u" + p[1:]
+	case strings.HasPrefix(p, "/home/"):
+		parts := strings.SplitN(p, "/", 4)
+		if len(parts) >= 3 && !strings.ContainsAny(parts[2], "*?[") {
+			parts[2] = "u"
+		}
+		return strings.Join(parts, "/")
+	}
+	return p
+}
+
+// braceExpand expands {a,b} alternatives (at most 64 results, a few levels deep).
+func braceExpand(p string, depth int) []string {
+	i := strings.IndexByte(p, '{')
+	if i < 0 || depth > 3 {
+		return []string{p}
+	}
+	j, n := -1, 0
+	for k := i; k < len(p); k++ {
+		switch p[k] {
+		case '{':
+			n++
+		case '}':
+			n--
+			if n == 0 {
+				j = k
+			}
+		}
+		if j >= 0 {
+			break
+		}
+	}
+	if j < 0 {
+		return []string{p}
+	}
+	var alts []string
+	n, start := 0, i+1
+	for k := i + 1; k < j; k++ {
+		switch p[k] {
+		case '{':
+			n++
+		case '}':
+			n--
+		case ',':
+			if n == 0 {
+				alts = append(alts, p[start:k])
+				start = k + 1
+			}
+		}
+	}
+	alts = append(alts, p[start:j])
+	if len(alts) < 2 {
+		return braceExpand(p[:i]+"\x00"+p[i+1:], depth+1) // a literal brace
+	}
+	var out []string
+	for _, a := range alts {
+		for _, e := range braceExpand(p[:i]+a+p[j+1:], depth+1) {
+			if len(out) < 64 {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// globCredential: a pattern that can name a credential file.
+func globCredential(p string) string {
+	for _, s := range credentialSamples {
+		if globMatch(p, s) {
+			return credentialPath(s)
+		}
+	}
+	return ""
+}
+
+// globWrite: a pattern that can name a file whose writing matters.
+func globWrite(p string) string {
+	for _, s := range writeSamples {
+		if globMatch(p, s) {
+			return writeCode(s)
+		}
 	}
 	return ""
 }
@@ -252,6 +380,9 @@ var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 // hostClass: "local" (this machine), "internal" (a private address or a name without a
 // public domain), or "external".
 func hostClass(h string) string {
+	if h == "169.254.169.254" || h == "fd00:ec2::254" || h == "metadata.google.internal" || h == "metadata" || h == "100.100.100.200" {
+		return "metadata"
+	}
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return "local"
 	}

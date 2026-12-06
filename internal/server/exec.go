@@ -625,7 +625,7 @@ func (s *Server) execItem(ctx context.Context, rq *store.Request, a canon.Action
 	pe := &api.PendingExec{TargetHost: rq.TargetHost, TargetAddress: rq.TargetAddress, TargetPort: rq.TargetPort, LoginUser: rq.LoginUser, Principal: rq.Principal,
 		KeyFingerprint: rq.KeyFingerprint, Argv: rec.Argv, Cwd: rec.Cwd, Env: execspec.SortEnv(rec.Env), Stdin: rec.Stdin, StdinSHA256: execspec.StdinSHA256(rec.Stdin),
 		Flags: flags, Helper: rec.Helper, Tier: execspec.Tier(flags), Template: rec.TemplateID, TemplateRevision: rec.TemplateRevision, TemplateNote: rec.TemplateNote,
-		Analysis: findingsJSON(report.Signed())}
+		Analysis: findingsJSON(report.Signed()), AnalysisRefused: report.RefusalMessage(rec.Argv, rec.Stdin)}
 	if pe.Stdin == nil {
 		pe.Stdin = []byte{}
 	}

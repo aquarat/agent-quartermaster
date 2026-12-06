@@ -237,6 +237,20 @@ func TestExecHelperResolution(t *testing.T) {
 	if code, out, _ := f.run(tok, ""); code != 0 || out != "approved\n" {
 		t.Fatalf("high-tier ticket: %d %q", code, out)
 	}
+	// The static analysis runs on the target too: an ordinary ticket for a command with a
+	// high finding (a broker that left it out) is refused; a high-tier one runs.
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Tier = []string{"printf", "%s", "/home/alice/.ssh/id_ed25519"}, execspec.TierOrdinary
+	})
+	if code, out, errs := f.run(tok, ""); code != execHelperRefused || out != "" || !strings.Contains(errs, "credential.ssh-key") {
+		t.Fatalf("ordinary ticket with a high finding: %d %q %q", code, out, errs)
+	}
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Tier = []string{"printf", "%s", "/home/alice/.ssh/id_ed25519"}, execspec.TierHigh
+	})
+	if code, out, _ := f.run(tok, ""); code != 0 || out != "/home/alice/.ssh/id_ed25519" {
+		t.Fatalf("high-tier ticket with the same finding: %d %q", code, out)
+	}
 	// A program in the working directory is not found through "." or an empty PATH entry.
 	os.WriteFile(filepath.Join(f.dir, "here"), []byte("#!/bin/sh\necho here\n"), 0o755)
 	f.path = ".::" + f.path

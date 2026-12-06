@@ -51,6 +51,9 @@ type PendingExec struct {
 	// Analysis: the static analysis findings (docs/EXEC.md §5.1), as the canonical's
 	// exec_analysis carries them; never nil.
 	Analysis []ExecFinding `json:"analysis"`
+	// AnalysisRefused: this broker's analysis refuses the stored command (it was asked before an
+	// upgrade); the request can only be denied. The refusal message, "" otherwise.
+	AnalysisRefused string `json:"analysis_refused,omitempty"`
 }
 
 // ExecFinding is one finding of the static command analysis (internal/cmdcheck): its code

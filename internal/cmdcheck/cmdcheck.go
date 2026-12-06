@@ -80,8 +80,8 @@ type Report struct {
 
 // Limits of the analysis; beyond them the command is refused.
 const (
-	MaxScriptBytes = 16 << 10 // one script (a -c word is at most 1 KiB; stdin may be 64 KiB)
-	MaxNodes       = 4000     // syntax nodes over all scripts
+	MaxScriptBytes = 64 << 10 // one script: as much as stdin may carry (a -c word is at most 1 KiB)
+	MaxNodes       = 60000    // syntax nodes over all scripts (a 64 KiB script of short commands)
 	MaxDepth       = 3        // a script inside a script inside a script
 	MaxNesting     = 10       // blocks, loops and substitutions inside each other
 	WarnNesting    = 5
@@ -89,8 +89,10 @@ const (
 	WarnLineBytes  = 160
 	MaxPipeline    = 5  // stages before readability.long-pipeline
 	MaxCommands    = 30 // simple commands in one script before readability.long-script
-	// MaxFindings is the most findings a card shows (and the signed text carries).
-	MaxFindings = 32
+	// MaxFindings is the most findings a card shows (and the signed text carries). Notes of one
+	// code are kept to MaxNotesPerCode first; only then does a command have too many.
+	MaxFindings     = 32
+	MaxNotesPerCode = 3
 )
 
 //go:embed codes.json
@@ -309,7 +311,7 @@ func compareFindings(a, b Finding) int {
 // the exact bytes on its stdin (nil for none). env is accepted for completeness: its values
 // reach the program literally, and are checked only for encoded blobs.
 func Analyze(argv []string, env []string, stdin []byte) Report {
-	a := &analyzer{funcs: map[string]bool{}}
+	a := &analyzer{funcs: map[string]bool{}, written: map[string]bool{}}
 	ws := make([]cword, len(argv))
 	for i, w := range argv {
 		ws[i] = argvWord(i, w)
@@ -335,6 +337,15 @@ func (a *analyzer) report() Report {
 	}
 	slices.SortFunc(fs, compareFindings)
 	fs = slices.CompactFunc(fs, func(x, y Finding) bool { return compareFindings(x, y) == 0 })
+	// Many notes of one kind (rm -r a1 ... a40) are summed up by the first few.
+	notes := map[string]int{}
+	fs = slices.DeleteFunc(fs, func(f Finding) bool {
+		if f.Severity != Info {
+			return false
+		}
+		notes[f.Code]++
+		return notes[f.Code] > MaxNotesPerCode
+	})
 	r := Report{Findings: fs, Verdict: VerdictPlain}
 	if a.scripts > 0 {
 		r.Verdict = VerdictScript

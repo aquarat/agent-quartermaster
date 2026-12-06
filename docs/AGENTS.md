@@ -211,10 +211,12 @@ phone and a program can check:
 - **No obfuscation.** No `$IFS`, hex or octal escapes (`$'\x72'`), long encoded blobs or
   aliases and functions that rename commands.
 
-Refused outright: `eval`; a program name that is a variable, a substitution or spliced from
-quotes; a computed script or sourced file; decoded or downloaded content run as code;
-`$IFS`; a script that does not parse as sh or bash (or is for fish, csh, PowerShell); a script
-over 16 KiB, a line over 512 bytes, deep nesting, scripts inside scripts inside scripts. High
+Refused outright: `eval`; a program name that is a variable, a substitution, a glob or brace
+expansion, spliced from quotes, or not plain ASCII; a computed script or sourced file; decoded
+or downloaded content run as code; a file the same command writes and then runs; `$IFS`;
+setting `LD_PRELOAD`, `BASH_ENV`, `PS4` and the other names `--env` may not set; a script that
+does not parse as sh or bash (zsh, fish, csh and PowerShell scripts are refused); a script over
+64 KiB, a line over 512 bytes, deep nesting, scripts inside scripts inside scripts. High
 risk (shown, never auto-approved): destructive commands (`rm -r` at `/`, a home or system
 directory or a wildcard, `mkfs`, `dd of=/dev/...`), persistence (crontab, `systemctl enable`,
 `authorized_keys`, sudoers, rc files, setuid), credential reads (SSH keys, `/etc/shadow`,

@@ -103,6 +103,18 @@ func commandSetting(w string) bool {
 	return match(k) || strings.HasPrefix(k, "o") && match(k[1:])
 }
 
+// CommandOption reports whether w is an option that takes a command (classify.json
+// command_options): "--to-command=...", "-exec", "--rsh".
+func CommandOption(w string) bool { return commandOption(w) }
+
+// CommandSetting reports whether w is a key=value setting whose value is a command
+// (classify.json command_settings): "ProxyCommand=...", "core.pager=...".
+func CommandSetting(w string) bool { return commandSetting(w) }
+
+// Wrappers are the programs classify.json lists as running the command that follows them.
+// The static analysis (internal/cmdcheck) looks through every one of them; its tests check it.
+func Wrappers() []string { return slices.Clone(classify.Wrappers) }
+
 // commandNames are the program names in a value that is a command line: its first field, and
 // any field with a slash.
 func commandNames(v string) []string {

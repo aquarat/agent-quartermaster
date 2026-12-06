@@ -163,6 +163,9 @@ export interface PendingExec {
   /** The static analysis findings (docs/EXEC.md §5.1), as the canonical's exec_analysis
    * carries them; message is the broker's words (the page shows its own). */
   analysis?: ExecFindingWire[] | null;
+  /** This broker's analysis refuses the stored command (asked before an upgrade): it can only
+   * be denied. The broker's message. */
+  analysis_refused?: string;
 }
 
 /** api.ExecFinding. */

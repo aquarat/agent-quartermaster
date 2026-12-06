@@ -783,6 +783,9 @@ func TestExecStoredCommandNowRefused(t *testing.T) {
 	requireNoError(t, err)
 	var item api.PendingItem
 	mustStatus(t, "card", x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item), 200)
+	if !strings.Contains(item.Exec.AnalysisRefused, "eval runs text as a command") {
+		t.Fatalf("the card does not say the command is refused now: %+v", item.Exec)
+	}
 	if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve"}); st != 409 {
 		t.Fatalf("approve of a now-refused command: %d", st)
 	}
