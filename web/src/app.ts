@@ -87,6 +87,7 @@ import { SearchBox } from './search';
 import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
+import { targetProposalCard, webTargetsPanel, type OwnerTargets } from './targetProposals';
 import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, scopeStateOf, settingsDraft, type CardDraft, type OrgRequest, type ScopeDeps, type SettingsDraft, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
@@ -260,6 +261,8 @@ export class App {
   private catalogue?: Catalogue|null;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
   private orgRequests: OrgRequest[] = [];
+  /** SSH targets hosts propose, and those added on the page (GET /api/ui/targets). */
+  private targetsView?: OwnerTargets;
   /** Their broker-wide settings (undefined: this broker has none). */
   private orgReqSettings?: SettingsView;
   /** What the owner typed on "Create and admit" cards, by request ID, kept across redraws. */
@@ -377,6 +380,8 @@ export class App {
       // Organisation requests (404: a broker without them, or before the switch to organisations).
       const orq=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
+      // SSH target proposals (404: a broker before them).
+      this.targetsView=s.catalogue_enabled&&this.api.targets?await this.api.targets().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='vault') this.vaultCF=await this.loadVaultCF();
@@ -775,7 +780,7 @@ export class App {
         main = h(
           "main",
           { class: "sections" },
-          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("describe", "Descriptions hosts propose"), section("orgreq", "Organisations hosts ask for"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
+          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("describe", "Descriptions hosts propose"), section("orgreq", "Organisations hosts ask for"), section("targets", "SSH targets hosts propose"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
           h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
         );
         break;
@@ -858,7 +863,7 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length;
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length + (this.targetsView?.proposals.length ?? 0);
   }
 
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
@@ -874,6 +879,12 @@ export class App {
     const st = scopeStateOf({ scopes: this.seal?.scopes }, o.id);
     if (this.seal && (st === "none" || st === "untested") && !this.newOrgs.some((x) => x.id === o.id)) this.newOrgs.push({ ...o, auto: false });
     this.changed();
+  }
+
+  /** What an SSH target card or the Settings list needs to tap. */
+  private targetDeps(tv: OwnerTargets) {
+    const seal = this.seal;
+    return { api: this.api, auth: this.auth, seal: seal ? { installation: seal.installation, epoch: seal.epoch } : null, pinned: tv.pinned_sha256, refresh: () => this.changed() };
   }
 
   /** The card's view of the scope keys, and how "Create and admit" stages a new one. */
@@ -952,7 +963,7 @@ export class App {
         // The reveal policy lines sign against the broker's current epoch.
         if (this.vaultState && seal) (this.vaultView ??= new VaultView(this.vaultHost())).forms.bind(this.vaultState, seal);
         this.section('notifications',!!this.notifyPanel,()=>this.notifyPanel?[this.notifyPanel.el]:[h('p',{class:'empty'},'This server has no notification settings.')],false,false,0);
-        this.section('config',[this.configView,seal?.epoch],()=>{const v=this.configView;return v?[configPinSummary(v),v.review&&configReviewCard(v.review,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()})]:[];},!this.configView,!!this.root.querySelector('#sec-config button:disabled'),0);
+        this.section('config',[this.configView,seal?.epoch,this.targetsView?.web,this.targetsView?.reason],()=>{const v=this.configView,tv=this.targetsView;return v?[configPinSummary(v),v.review&&configReviewCard(v.review,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()}),tv&&webTargetsPanel(tv,this.targetDeps(tv))]:[];},!this.configView,!!this.root.querySelector('#sec-config button:disabled, #sec-config .target-review > *'),0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);
         this.section('orgs',[this.catalogue,this.vaultState?.organisations,seal?.epoch,this.execTemplates,this.orgReqSettings],()=>this.orgsPage(),false,!!this.root.querySelector('#sec-orgs .vault-confirm, #sec-orgs .exec-editor'),this.catalogue?.organisations.length??0);
@@ -1119,6 +1130,12 @@ export class App {
         touching || busy,
         reqs.length,
       );
+    }
+    {
+      // SSH target proposals: each card reads the host key and the change when the owner asks.
+      const tv = this.targetsView, props = [...(tv?.proposals ?? [])].sort((a, b) => b.created - a.created);
+      const busy = !!this.root.querySelector("#sec-targets .target-review > *");
+      this.section("targets", [props, tv?.pinned_sha256, this.seal?.epoch], () => (tv ? props.map((p) => targetProposalCard(p, this.targetDeps(tv))) : []), props.length === 0, touching || busy, props.length);
     }
     this.section("enroll", enrolls, () => enrolls.map((p) => this.enrollCard(p)), enrolls.length === 0, touching);
     this.section(

@@ -2434,6 +2434,95 @@ does not lead from the cut-over's fingerprint to the pin, a row whose signature 
 against its SSH CA public key, and a row whose pinned text does not hash to its fingerprint. A
 start with a held change audits `config_changed` and pushes a notice.
 
+
+## SSH target proposals (0.18.0)
+
+A host admitted to the personal organisation may propose a new SSH target; the owner approves
+it on a card with one passkey tap (decision `261206-130000-01`, Forgejo issue #8). Approving
+is a configuration re-pin exactly as [Configuration change review](#configuration-change-review)
+makes one (same fingerprint rules, same catalogue effects and revision bumps, a history row
+signed by the SSH CA, the anchor file moved), with the target added as `Source: "web"`: it lives
+in the pinned configuration, never in the file, and is served at once, without a restart. A
+target of the same name in the file wins at the next start (the review then shows it as
+changed). The owner may remove a target added this way with another tap (Settings →
+Configuration). Changing one, and anything else about targets (principal overrides,
+`source_address`, user-owned exec helpers), stays a file edit.
+
+Agent API (client certificate; the store must be cut over, else 404):
+
+* `POST /v2/target-proposals` `{name, address, port?, users[], aliases?, host_key?,
+  exec_helper?, high_risk?, max_ttl_seconds?, reason}` → `TargetProposal` (pending, ten minutes,
+  as an env proposal). Only a host with an active admission to the personal organisation (else
+  403 `not_admitted`). Checks: the name as a target name, the address as a host, port 1-65535
+  (default 22), 1-8 distinct login users, at most 8 aliases, `host_key` one public key line
+  (`ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, or `ssh-rsa` of at least 2048 bits; a comment
+  is dropped), `exec_helper` an absolute path, `max_ttl_seconds` 0 or at least `[ttl]
+  min_seconds`, the reason one line of 1-500 characters, and the file's own rules for the
+  target on its own (400 otherwise). Refused: a second pending proposal of the same name from
+  the host (409), more than 10 proposals from the host in an hour (429 `rate_limited`) and the
+  shared pending cap (429). **No existence oracle:** a proposal whose name a target already has
+  is accepted like any other; the owner's card says it cannot be approved.
+* `GET /v2/target-proposals/{id}[?wait=SECONDS]` → `TargetProposal`, long-polled until it is no
+  longer pending; only by its host, from the address it was made from. `status`: `pending`,
+  `approved` (with `pinned_host_key`), `denied`, `cancelled`, `expired`, `superseded` (the host's
+  enrolment was revoked or replaced, or the owner's passkeys were recovered).
+* `POST /v2/target-proposals/{id}/cancel` withdraws a pending one (409 when it is not).
+
+`TargetProposal`: `{id, ref, host, address, target: {name, address, port, users, aliases?,
+host_key?, exec_helper?, high_risk?, max_ttl_seconds?}, reason, status, created, expires,
+pinned_host_key?}` (times in unix ms).
+
+Owner (session, the owner only; nothing here is decided by approval windows, batches or "don't
+ask again"):
+
+* `GET /api/ui/targets` → `{proposals: [TargetProposal], web: [{name, address, port, users,
+  aliases?, host_key?, host_key_fingerprint?, exec_helper?, high_risk?, max_ttl_seconds?}],
+  pinned_sha256, reason?}`: the pending proposals, the targets added on the page, the pin the
+  page reviews against, and `reason` when nothing can be added or removed now (a configuration
+  change waits for review, an approved change waits for a restart, or the pin is behind its
+  anchor).
+* `POST /api/ui/targets/preview` `{action: "add"|"deny"|"remove", id? (add, deny), name?
+  (remove), pinned_sha256}` → `{action, proposal?, target?, key?, pinned_sha256,
+  config_sha256?, review?, proposal_text?, target_text?, problems[], warnings[]}`. For `add`
+  the broker reads the target's host key itself (a TCP connection and an SSH key exchange from
+  the bastion, at most 10 s, asking for the agent's key type, or ed25519, ECDSA, RSA in that
+  order; it stops at the key and never logs in). `key`: `scanned` and its fingerprint (or
+  `scan_error`), `supplied` (the agent's) and its fingerprint, `match` and the key approving
+  pins:
+
+  | `match` | meaning | pinned |
+  |---|---|---|
+  | `match` | both, equal | the key |
+  | `scanned` | the agent gave none | the broker's |
+  | `supplied` | the broker could not reach the target | the agent's (a warning says unchecked) |
+  | `mismatch` | both, different | none: cannot be approved |
+  | `none` | neither | none: cannot be approved |
+
+  `problems` say why it cannot be approved (a name in use, a clash with the served targets'
+  names, aliases, addresses or principals, a key problem above, a waiting configuration review
+  or restart, a pin that cannot be read back); Deny is always possible. `review` is the
+  configuration review the tap signs: exactly one target `added` (or `removed`), nothing else.
+  `proposal_text` and `target_text` are the signed text's fields of those names, verbatim.
+* `POST /api/ui/targets/challenge` (same body) → a v3 challenge. The signed text: `{v: 3,
+  object: "target", action, id, installation?, epoch?, issued_at, nonce}` with, for `add`:
+  `proposal` (canonical JSON of `{id, ref, host, address, target}`; never the reason),
+  `host_key`, `host_key_check` (the `match` above), `pinned_sha256`, `config_sha256`, `review`;
+  for `deny`: `proposal`; for `remove` (`id` is the target name): `target` (canonical JSON of the
+  target), `pinned_sha256`, `config_sha256`, `review`. On a sealed broker an `add` or `remove`
+  tap opens the SSH CA for an instant (it signs the history row); a `deny` opens nothing. 409
+  when it cannot be approved, or the pin moved since the page read it.
+* `POST /api/ui/targets/finish` `{challenge_id, assertion, open?}` → `{ok, pinned_sha256}`. The
+  broker rebuilds the change from the store (the host key from the signed text: it is not read
+  again) and requires the same text byte for byte (409 otherwise). Audit `target_add` (with the
+  key's fingerprint and its check), `target_remove`, `target_proposal_deny`; host-side
+  `target_proposal`, `target_proposal_cancel`, and `target_proposal_expire`.
+
+CLI: `aqmas target propose NAME --address ADDR --user USER ... --why TEXT [--port N] [--alias
+NAME ...] [--host-key LINE | --host-key-file FILE] [--exec-helper PATH] [--high-risk]
+[--max-ttl SECONDS]` (a `.pub` line or `ssh-keyscan` output); MCP `aqmas_propose_target`. Exit
+0 approved, 3 denied, 4 expired or superseded, 130 withdrawn. Push and ntfy kind
+`target-proposal`.
+
 ## Transport encryption
 
 Values and private keys cross the edge as one RFC 9180 HPKE base-mode message

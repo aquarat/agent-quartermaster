@@ -88,8 +88,13 @@ describe("navigation", () => {
     // And the dev fixture's description proposal (docs/API.md "Descriptions").
     const described = m.store.vault.describeProposals.filter((p) => p.status === "pending").length;
     expect(described).toBe(1);
-    const waiting = m.store.pending.length + m.store.vault.requests.filter((r) => r.status === "pending").length + proposals + described;
+    // And the dev fixture's SSH target proposal (docs/API.md "SSH target proposals").
+    const targets = m.store.targets.proposals.length;
+    expect(targets).toBe(1);
+    const waiting = m.store.pending.length + m.store.vault.requests.filter((r) => r.status === "pending").length + proposals + described + targets;
     expect(root.querySelector('.tab[data-tab="approvals"] .tab-count')!.textContent).toBe(String(waiting));
+    expect(root.querySelectorAll("#sec-targets [data-target-proposal]").length).toBe(1);
+    expect(root.querySelector("#sec-targets .count")!.textContent).toBe("1");
     // The proposal's card is on the Approvals page with the env releases, counted in its section.
     expect(root.querySelectorAll("#sec-env [data-proposal]").length).toBe(1);
     // The description proposal has its own section, with its card (docs/API.md "Descriptions").
@@ -106,7 +111,7 @@ describe("navigation", () => {
   });
 
   test("each page holds its own sections and nothing else", async () => {
-    expect(sections()).toEqual(["signing", "github", "env", "describe", "orgreq", "pending", "enroll", "grants", "standing"]);
+    expect(sections()).toEqual(["signing", "github", "env", "describe", "orgreq", "targets", "pending", "enroll", "grants", "standing"]);
     const pages: [string, string, string[]][] = [
       ["#/vault", "Vault", ["vault"]],
       ["#/hosts", "Hosts", ["fleet", "hosts"]],
@@ -117,7 +122,7 @@ describe("navigation", () => {
       ["#/admin", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
       ["#/vetting", "Settings", []], // and so is Shadow votes
-      ["#/", "Approvals", ["signing", "github", "env", "describe", "orgreq", "pending", "enroll", "grants", "standing"]],
+      ["#/", "Approvals", ["signing", "github", "env", "describe", "orgreq", "targets", "pending", "enroll", "grants", "standing"]],
     ];
     for (const [hash, tab, want] of pages) {
       go(hash);
@@ -134,7 +139,7 @@ describe("navigation", () => {
     await until(() => current()[0] === "Hosts");
     expect((doc.activeElement as HTMLElement).dataset["tab"]).toBe("hosts");
     go("#/");
-    await until(() => current()[0] === "Approvals" && sections().length === 9);
+    await until(() => current()[0] === "Approvals" && sections().length === 10);
   });
 
   test("Vault: the address selects the item; no value without its own tap", async () => {

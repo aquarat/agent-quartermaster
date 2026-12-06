@@ -1,0 +1,73 @@
+[
+  {
+    "name": "add",
+    "change": {
+      "action": "add",
+      "id": "01KBTARGET0000000000000001",
+      "pinned_sha256": "aa"
+    },
+    "preview": {
+      "action": "add",
+      "key": {
+        "match": "match",
+        "pinned": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ"
+      },
+      "pinned_sha256": "aa",
+      "config_sha256": "bb",
+      "review": "{\"pinned_sha256\":\"aa\",\"config_sha256\":\"bb\",\"pinned_verified\":true,\"complete\":true,\"targets\":[{\"name\":\"frame-2\",\"change\":\"added\",\"fields\":[{\"key\":\"address\",\"old\":\"\",\"new\":\"\\\"192.0.2.98\\\"\"}]}],\"sections\":[],\"effects\":[{\"path\":\"personal/fleet/frame-2\",\"effect\":\"add\"}],\"held\":{\"targets\":[\"frame-2\"],\"all_targets\":false,\"cloudflare\":false,\"ttl\":false}}",
+      "proposal_text": "{\"address\":\"192.0.2.21\",\"host\":\"build-1\",\"id\":\"01KBTARGET0000000000000001\",\"ref\":\"000001\",\"target\":{\"address\":\"192.0.2.98\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\",\"name\":\"frame-2\",\"port\":22,\"users\":[\"root\"]}}",
+      "problems": [],
+      "warnings": []
+    },
+    "seal": {
+      "epoch": "ep-7",
+      "installation": "inst-1"
+    },
+    "issued_at": "2026-12-06T12:00:00Z",
+    "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "canonical": "{\"action\":\"add\",\"config_sha256\":\"bb\",\"epoch\":\"ep-7\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\",\"host_key_check\":\"match\",\"id\":\"01KBTARGET0000000000000001\",\"installation\":\"inst-1\",\"issued_at\":\"2026-12-06T12:00:00Z\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"object\":\"target\",\"pinned_sha256\":\"aa\",\"proposal\":\"{\\\"address\\\":\\\"192.0.2.21\\\",\\\"host\\\":\\\"build-1\\\",\\\"id\\\":\\\"01KBTARGET0000000000000001\\\",\\\"ref\\\":\\\"000001\\\",\\\"target\\\":{\\\"address\\\":\\\"192.0.2.98\\\",\\\"host_key\\\":\\\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\\\",\\\"name\\\":\\\"frame-2\\\",\\\"port\\\":22,\\\"users\\\":[\\\"root\\\"]}}\",\"review\":\"{\\\"pinned_sha256\\\":\\\"aa\\\",\\\"config_sha256\\\":\\\"bb\\\",\\\"pinned_verified\\\":true,\\\"complete\\\":true,\\\"targets\\\":[{\\\"name\\\":\\\"frame-2\\\",\\\"change\\\":\\\"added\\\",\\\"fields\\\":[{\\\"key\\\":\\\"address\\\",\\\"old\\\":\\\"\\\",\\\"new\\\":\\\"\\\\\\\"192.0.2.98\\\\\\\"\\\"}]}],\\\"sections\\\":[],\\\"effects\\\":[{\\\"path\\\":\\\"personal/fleet/frame-2\\\",\\\"effect\\\":\\\"add\\\"}],\\\"held\\\":{\\\"targets\\\":[\\\"frame-2\\\"],\\\"all_targets\\\":false,\\\"cloudflare\\\":false,\\\"ttl\\\":false}}\",\"v\":3}"
+  },
+  {
+    "name": "deny",
+    "change": {
+      "action": "deny",
+      "id": "01KBTARGET0000000000000001",
+      "pinned_sha256": "aa"
+    },
+    "preview": {
+      "action": "deny",
+      "pinned_sha256": "aa",
+      "proposal_text": "{\"address\":\"192.0.2.21\",\"host\":\"build-1\",\"id\":\"01KBTARGET0000000000000001\",\"ref\":\"000001\",\"target\":{\"address\":\"192.0.2.98\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\",\"name\":\"frame-2\",\"port\":22,\"users\":[\"root\"]}}",
+      "problems": [],
+      "warnings": []
+    },
+    "seal": null,
+    "issued_at": "2026-12-06T12:00:00Z",
+    "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "canonical": "{\"action\":\"deny\",\"id\":\"01KBTARGET0000000000000001\",\"issued_at\":\"2026-12-06T12:00:00Z\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"object\":\"target\",\"proposal\":\"{\\\"address\\\":\\\"192.0.2.21\\\",\\\"host\\\":\\\"build-1\\\",\\\"id\\\":\\\"01KBTARGET0000000000000001\\\",\\\"ref\\\":\\\"000001\\\",\\\"target\\\":{\\\"address\\\":\\\"192.0.2.98\\\",\\\"host_key\\\":\\\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\\\",\\\"name\\\":\\\"frame-2\\\",\\\"port\\\":22,\\\"users\\\":[\\\"root\\\"]}}\",\"v\":3}"
+  },
+  {
+    "name": "remove",
+    "change": {
+      "action": "remove",
+      "name": "frame-2",
+      "pinned_sha256": "aa"
+    },
+    "preview": {
+      "action": "remove",
+      "pinned_sha256": "aa",
+      "config_sha256": "bb",
+      "review": "{\"pinned_sha256\":\"aa\",\"config_sha256\":\"bb\",\"pinned_verified\":true,\"complete\":true,\"targets\":[{\"name\":\"frame-2\",\"change\":\"added\",\"fields\":[{\"key\":\"address\",\"old\":\"\",\"new\":\"\\\"192.0.2.98\\\"\"}]}],\"sections\":[],\"effects\":[{\"path\":\"personal/fleet/frame-2\",\"effect\":\"add\"}],\"held\":{\"targets\":[\"frame-2\"],\"all_targets\":false,\"cloudflare\":false,\"ttl\":false}}",
+      "target_text": "{\"address\":\"192.0.2.98\",\"host_key\":\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\",\"name\":\"frame-2\",\"port\":22,\"users\":[\"root\"]}",
+      "problems": [],
+      "warnings": []
+    },
+    "seal": {
+      "epoch": "ep-7",
+      "installation": "inst-1"
+    },
+    "issued_at": "2026-12-06T12:00:00Z",
+    "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "canonical": "{\"action\":\"remove\",\"config_sha256\":\"bb\",\"epoch\":\"ep-7\",\"id\":\"frame-2\",\"installation\":\"inst-1\",\"issued_at\":\"2026-12-06T12:00:00Z\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"object\":\"target\",\"pinned_sha256\":\"aa\",\"review\":\"{\\\"pinned_sha256\\\":\\\"aa\\\",\\\"config_sha256\\\":\\\"bb\\\",\\\"pinned_verified\\\":true,\\\"complete\\\":true,\\\"targets\\\":[{\\\"name\\\":\\\"frame-2\\\",\\\"change\\\":\\\"added\\\",\\\"fields\\\":[{\\\"key\\\":\\\"address\\\",\\\"old\\\":\\\"\\\",\\\"new\\\":\\\"\\\\\\\"192.0.2.98\\\\\\\"\\\"}]}],\\\"sections\\\":[],\\\"effects\\\":[{\\\"path\\\":\\\"personal/fleet/frame-2\\\",\\\"effect\\\":\\\"add\\\"}],\\\"held\\\":{\\\"targets\\\":[\\\"frame-2\\\"],\\\"all_targets\\\":false,\\\"cloudflare\\\":false,\\\"ttl\\\":false}}\",\"target\":\"{\\\"address\\\":\\\"192.0.2.98\\\",\\\"host_key\\\":\\\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoN0MHxkXUOSy5gzSs2fuFJPhkqzbHHmIGBfJEKUhvJ\\\",\\\"name\\\":\\\"frame-2\\\",\\\"port\\\":22,\\\"users\\\":[\\\"root\\\"]}\",\"v\":3}"
+  }
+]

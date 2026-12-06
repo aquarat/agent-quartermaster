@@ -83,11 +83,17 @@ type WebTarget struct {
 	MaxTTLSeconds int      `json:"max_ttl_seconds,omitempty"`
 }
 
+// WebTargetView is a WebTarget as GET /api/ui/targets lists it, with its key's fingerprint.
+type WebTargetView struct {
+	WebTarget
+	HostKeyFingerprint string `json:"host_key_fingerprint,omitempty"`
+}
+
 // OwnerTargets is GET /api/ui/targets: the pending proposals (oldest first) and the targets
 // added on the page. Reason says why nothing can be changed here now ("" when it can).
 type OwnerTargets struct {
 	Proposals []TargetProposal `json:"proposals"`
-	Web       []WebTarget      `json:"web"`
+	Web       []WebTargetView  `json:"web"`
 	PinnedSHA string           `json:"pinned_sha256"`
 	Reason    string           `json:"reason,omitempty"`
 }
@@ -129,6 +135,10 @@ type TargetPreview struct {
 	ConfigSHA string          `json:"config_sha256,omitempty"`
 	// Review is the configuration review (JSON text) the tap signs (add, remove).
 	Review string `json:"review,omitempty"`
+	// ProposalText (add, deny) and TargetText (remove) are the signed text's "proposal" and
+	// "target" fields exactly: the page shows what it parses from them.
+	ProposalText string `json:"proposal_text,omitempty"`
+	TargetText   string `json:"target_text,omitempty"`
 	// Problems: why it cannot be approved now (add, remove); Deny is always possible.
 	Problems []string `json:"problems"`
 	Warnings []string `json:"warnings"`

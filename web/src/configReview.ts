@@ -114,11 +114,11 @@ function targetWarnings(name: string, change: string, fields: FieldChange[]): st
 /** The change turns source-address binding off for this target. */
 const unbinds = (fields: FieldChange[]) => fields.some((f) => f.key === "source_address" && f.new === "false");
 
-function fieldTable(fields: FieldChange[], explicit: FieldChange[] = [], note: (f: FieldChange) => string | null = () => null): HTMLElement {
+function fieldTable(fields: FieldChange[], explicit: FieldChange[] = [], note: (f: FieldChange) => string | null = () => null, cols: [string, string] = ["Pinned", "In the file now"]): HTMLElement {
   return h(
     "table",
     { class: "config-diff" },
-    h("thead", null, h("tr", null, h("th", null, "Key"), h("th", null, "Pinned"), h("th", null, "In the file now"))),
+    h("thead", null, h("tr", null, h("th", null, "Key"), h("th", null, cols[0]), h("th", null, cols[1]))),
     h(
       "tbody",
       null,
@@ -152,6 +152,31 @@ export function configPinSummary(v: ConfigView): HTMLElement {
     `: ${v.repins === 0 ? "as at the switch to organisations" : `re-pinned ${v.repins} time${v.repins === 1 ? "" : "s"}${last}`}.`,
     v.restart_required ? h("strong", null, " Restart aqmasd to apply the last approved change.") : null,
   );
+}
+
+/** One review's target changes and what approving does, as the review card shows them (an SSH
+ * target added or removed on the page signs the same review). */
+export function reviewTargets(r: ConfigReview): HTMLElement[] {
+  const out: HTMLElement[] = r.targets.map((t) => {
+    const warnings = targetWarnings(t.name, t.change, t.fields);
+    return h(
+      "section",
+      { class: `config-target ${t.change}`, "data-target": t.name },
+      h("h4", null, `${CHANGE_WORDS[t.change]} SSH target `, h("bdi", null, visibleText(t.name))),
+      warnings.map((w) => h("p", { class: "warn" }, w)),
+      fieldTable(t.fields, [], () => null, ["Now", "After approving"]),
+    );
+  });
+  if (r.effects.length > 0)
+    out.push(
+      h(
+        "section",
+        { class: "config-effects" },
+        h("h4", null, "What approving does"),
+        h("ul", null, r.effects.map((e) => h("li", { "data-effect": e.effect }, h("code", null, visibleText(e.path)), ": ", EFFECT_WORDS[e.effect] ?? visibleText(e.effect)))),
+      ),
+    );
+  return out;
 }
 
 /** The review card. */

@@ -155,6 +155,20 @@ On a broker that has switched to organisations, an added, removed or changed tar
 back after the restart until you approve the change in **Settings → Configuration**
 ([SETUP.md](SETUP.md#changing-the-configuration)).
 
+### Adding a target without editing the file (0.18.0)
+
+An agent that prepared a machine (the CA in `TrustedUserCAKeys`, an `AuthorizedPrincipalsFile`
+listing `USER@NAME`, sshd reloaded) can propose it: `aqmas target propose NAME --address ADDR
+--user USER --host-key-file KEY --why "..."` from a host admitted to the personal
+organisation. The card on Approvals shows the target; **Review…** has the broker read the
+machine's host key itself and shows the exact configuration change. One passkey tap pins it
+and the broker serves the target at once. A key the broker reads that differs from the
+agent's cannot be approved. Such targets live in the pinned configuration, not in
+`config.toml`: Settings → Configuration lists them with **Remove…**, and a target of the same
+name added to the file replaces one at the next start. Agents may propose only `address`,
+`port`, `users`, `aliases`, `host_key`, an absolute `exec_helper`, `high_risk` and
+`max_ttl_seconds`; everything else is a file edit ([API.md](API.md#ssh-target-proposals-0180)).
+
 ### `source_address = false`: certificates not bound to the requesting host
 
 `source_address` (boolean, default `true`) says whether this target's certificates carry the

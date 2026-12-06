@@ -70,6 +70,7 @@ const KINDS: Record<string, string> = {
   exec: "to run a command",
   github: "GitHub access",
   "org-request": "to join or create an organisation",
+  "target-proposal": "to add an SSH target",
 };
 
 export function kindWords(kind: string): string {

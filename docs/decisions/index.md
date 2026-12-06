@@ -48,6 +48,15 @@ those decisions in their "owner decisions" sections.
   `scope`, `aqmas org ls` SCOPE, `scope_missing` / `scope_untested`; no "create and commit" on
   the import card. Supersedes part of `261201-141827-01`.
 
+## SSH target proposals (Forgejo #8)
+
+- `261206-130000-01-ssh-target-proposals.md`: a host admitted to the personal organisation
+  proposes an SSH target (`aqmas target propose`, `aqmas_propose_target`); the owner approves it
+  with one tap that re-pins the configuration (the target lives in the pin with `Source: "web"`,
+  never written to the file; the file wins on a name clash) and the broker serves it without a
+  restart; the broker reads the host key itself and a different key from the agent's cannot be
+  approved; Remove… in Settings; no existence oracle; no automatic test login.
+
 ## Env sets: one request for a stack (Forgejo #7)
 
 - `261202-003000-01-env-groups.md`: several env sets of one organisation in one request

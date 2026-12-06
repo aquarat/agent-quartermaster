@@ -409,7 +409,7 @@ func (s *Server) targetsBlocked() string {
 // ownerTargets is GET /api/ui/targets.
 func (s *Server) ownerTargets(w http.ResponseWriter, r *http.Request, sess string) {
 	ctx := r.Context()
-	out := api.OwnerTargets{Proposals: []api.TargetProposal{}, Web: []api.WebTarget{}}
+	out := api.OwnerTargets{Proposals: []api.TargetProposal{}, Web: []api.WebTargetView{}}
 	if !s.store.Q().Scoped() || s.maintenance || s.sealSetup {
 		writeJSON(w, 200, out)
 		return
@@ -428,10 +428,10 @@ func (s *Server) ownerTargets(w http.ResponseWriter, r *http.Request, sess strin
 	}
 	for _, t := range s.cfg.TargetList() {
 		if t.Source == config.SourceWeb {
-			out.Web = append(out.Web, webTargetView(t))
+			out.Web = append(out.Web, api.WebTargetView{WebTarget: webTargetView(t), HostKeyFingerprint: keyFingerprint(t.HostKey)})
 		}
 	}
-	slices.SortFunc(out.Web, func(a, b api.WebTarget) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out.Web, func(a, b api.WebTargetView) int { return strings.Compare(a.Name, b.Name) })
 	out.PinnedSHA, out.Reason = s.configPin(), s.targetsBlocked()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, out)
@@ -712,6 +712,9 @@ func (s *Server) targetPreview(ctx context.Context, r *http.Request, sess string
 	if pl.review != nil {
 		out.PinnedSHA, out.ConfigSHA, out.Review = pl.pinned.SHA, pl.cand.ConfigHash, pl.text
 	}
+	_, f := pl.fields()
+	out.ProposalText, _ = f["proposal"].(string)
+	out.TargetText, _ = f["target"].(string)
 	return out, nil
 }
 
