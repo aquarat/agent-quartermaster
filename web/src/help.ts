@@ -256,7 +256,7 @@ function installCard(c: HelpConfig, card: (title: string, ...children: Child[]) 
     p(
       "On the machine that needs aqmas, paste this into a terminal (bash or zsh, Linux or macOS, arm64 or x86-64, or Linux on 32-bit ARM). It picks the build for the machine, says what it is about to do, installs ",
       code("~/.local/bin/aqmas"),
-      " and prints its version; if another aqmas comes first on PATH it says so. ",
+      " and prints its version; if another aqmas comes first on PATH it says so. It needs curl (on Alpine and other busybox systems: apk add curl first). ",
       c.agent_api_url
         ? "Then it asks whether to enroll the machine with this broker and under which name (the hostname unless you type another), and runs the enrolment with this broker's agent API address and CA pin. Once the enrolment is approved it offers automatic upgrades (aqmas autoupgrade enable): the machine then follows the broker's release whenever you turn fleet upgrades on under Hosts."
         : "It does not enroll: this broker has no agent API address configured (agent_api_url), so ask the operator to set it.",

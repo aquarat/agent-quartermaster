@@ -34,16 +34,23 @@ func TestMoreManifest(t *testing.T) {
 	for _, bad := range []string{
 		"", "\n", text + text, // empty, duplicate
 		strings.Replace(text, "  ", " *", 1), strings.ToUpper(text), // binary-mode marker, upper-case digest
-		"xyz  " + LinuxARM + "\n",                  // a known name with a bad digest
-		text + "xyz  aqmas-linux-riscv64\n",        // an unknown name with a bad digest
-		text + hash + "  ../aqmas-linux-riscv64\n", // not a build name
-		text + hash + "  aqmas-linux\n", text + hash + "  aqmas-Linux-arm\n", text + hash + "  aqmas-linux-arm-v7\n",
-		text + hash + "  aqmas-darwin-amd64\n",                        // listed in SHA256SUMS.extra
-		text + hash + "  aqmas-linux-arm64\n",                         // listed in SHA256SUMS
-		text + hash + "  aqmas-" + strings.Repeat("x", 60) + "-arm\n", // too long
+		"xyz  " + LinuxARM + "\n",                                                    // a known name with a bad digest
+		text + "xyz  aqmas-linux-riscv64\n",                                          // an unknown name with a bad digest
+		text + hash + "  ../aqmas-linux-riscv64\n",                                   // not a build name
+		text + hash + "  .hidden\n", text + hash + "  a b\n", text + hash + "  -x\n", // not a plain file name
+		text + hash + "  aqmas-darwin-amd64\n",                     // listed in SHA256SUMS.extra
+		text + hash + "  aqmas-linux-arm64\n",                      // listed in SHA256SUMS
+		text + hash + "  aqmas-" + strings.Repeat("x", 130) + "\n", // too long
 	} {
 		if _, err := ParseMore([]byte(bad)); err == nil {
 			t.Fatalf("accepted %q", bad)
+		}
+	}
+	// Any plain file name a later release may add is skipped, not refused (the pattern can never
+	// be widened once readers exist).
+	for _, name := range []string{"aqmas-linux", "aqmas-Linux-arm", "aqmas-linux-amd64-v3", "aqmas-linux-arm.sig", "aqmas.sbom.json", "aqmas-windows-arm64.exe"} {
+		if all, err := ParseMore([]byte(text + hash + "  " + name + "\n")); err != nil || len(all.KnownMore()) != 1 {
+			t.Fatalf("%s: %v %v", name, all, err)
 		}
 	}
 	// Neither stricter file gains the line.
@@ -154,7 +161,14 @@ func TestMetadataMoreRecord(t *testing.T) {
 	if !newer.Valid() || newer.Hash("aqmas-linux-riscv64") != "" {
 		t.Fatal("a newer record refused")
 	}
-	for _, bad := range []Sums{{}, {LinuxARM: "x"}, {"aqmas-linux-riscv64": "x"}, {"../x": strings.Repeat("9", 64)}, {DarwinAMD: strings.Repeat("9", 64)}, {"aqmas-linux-arm64": strings.Repeat("9", 64)}} {
+	// Names this version does not know are neither checked nor used, whatever they look like:
+	// a build of SHA256SUMS or SHA256SUMS.extra is always read from its own member.
+	odd := m
+	odd.More = Sums{LinuxARM: strings.Repeat("9", 64), "aqmas-linux-riscv64": "x", "../x": "y", "aqmas-linux-arm64": strings.Repeat("8", 64)}
+	if !odd.Valid() || odd.Hash("aqmas-linux-arm64") != odd.GitHub["aqmas-linux-arm64"] || odd.Hash("../x") != "" {
+		t.Fatal("a record with names this version cannot judge")
+	}
+	for _, bad := range []Sums{{}, {LinuxARM: "x"}, {LinuxARM: "x", "aqmas-linux-riscv64": strings.Repeat("f", 64)}} {
 		if (Metadata{Version: "0.18.0", Commit: commit, GitHub: testSums("a"), More: bad}).Valid() {
 			t.Fatalf("invalid more %v accepted", bad)
 		}

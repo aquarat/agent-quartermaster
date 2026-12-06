@@ -63,14 +63,21 @@ func NeedsMore(v string) bool { return ValidVersion(v) && !Newer(MoreSince, v) }
 // CLIAssets are every CLI build a release may carry.
 var CLIAssets = [...]string{"aqmas-darwin-arm64", DarwinAMD, "aqmas-linux-amd64", "aqmas-linux-arm64", LinuxARM}
 
-// moreNameRE is every name MoreSums may list, known to this version or not: a CLI or broker
-// build for an OS and architecture (with ".exe" for a future Windows build).
-var moreNameRE = regexp.MustCompile(`^aqmasd?-[a-z0-9]+-[a-z0-9]+(\.exe)?$`)
+// moreNameRE is every name MoreSums may list, known to this version or not: any plain file
+// name (a CLI or broker build, and later perhaps a variant, a signature or an SBOM). It is as
+// wide as it can safely be because it can never be widened: a reader refuses a whole file with
+// a name outside it, so a later release that needed a wider pattern would be undiscoverable by
+// every reader of this one. The same holds for the file's size cap (4096 bytes, MoreMaxBytes).
+var moreNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+
+// MoreMaxBytes is the most a MoreSums file may hold (about 30 lines). Like moreNameRE it can
+// never be raised: a larger file is refused by every reader of this version.
+const MoreMaxBytes = 4096
 
 // ValidMoreName reports whether s may be listed in MoreSums. A build listed in SHA256SUMS or
 // ExtraSums never is: each build is in exactly one checksum file.
 func ValidMoreName(s string) bool {
-	return len(s) <= 64 && moreNameRE.MatchString(s) && !slices.Contains(Assets[:], s) && !slices.Contains(ExtraAssets[:], s)
+	return moreNameRE.MatchString(s) && !slices.Contains(Assets[:], s) && !slices.Contains(ExtraAssets[:], s)
 }
 
 var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -200,15 +207,16 @@ func (s Sums) KnownMore() Sums {
 	return k
 }
 
-// ValidMore reports whether s is acceptable as a record's MoreSums digests: at least one,
-// each a valid name and digest. The names need not be known to this version: a record may
-// come from a newer bastion, which knows more builds.
+// ValidMore reports whether s is acceptable as a record's MoreSums digests: at least one
+// entry, and a valid digest for every build this version knows. Other names are not checked
+// and never used: a record may come from a newer bastion, which knows builds (and perhaps
+// names) this version cannot judge.
 func (s Sums) ValidMore() bool {
 	if len(s) == 0 {
 		return false
 	}
-	for name, hash := range s {
-		if !ValidMoreName(name) || !ValidHash(hash) {
+	for _, name := range MoreAssets {
+		if h, ok := s[name]; ok && !ValidHash(h) {
 			return false
 		}
 	}
