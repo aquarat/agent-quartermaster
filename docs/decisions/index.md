@@ -34,6 +34,9 @@ those decisions in their "owner decisions" sections.
 - `261201-155838-01-release-checks-without-the-api.md`: without a token, GitHub release
   checksums and binaries come from the public download address, not the rate-limited REST API (no
   minted token: GitHub cannot mint one from a personal access token); a used-up limit is named.
+- `261206-123928-01-linux-arm-and-sha256sums-more.md`: a 32-bit ARM Linux CLI
+  (`aqmas-linux-arm`, GOARM=6) from 0.18.0, listed in `SHA256SUMS.more`, whose readers skip
+  well-formed names they do not know, so no later build needs a fourth checksum file.
 
 ## Organisation requests (Forgejo #4)
 

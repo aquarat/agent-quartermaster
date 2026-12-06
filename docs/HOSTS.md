@@ -71,6 +71,12 @@ installed **root-owned** (enrolling the target is not needed):
 sudo install -o root -g root -m 0755 aqmas /usr/local/bin/aqmas   # later: sudo aqmas upgrade
 ```
 
+`aqmas` is the release build for the target's platform (`uname -sm`): `aqmas-linux-arm64`,
+`aqmas-linux-amd64`, or, from 0.18.0, `aqmas-linux-arm` for an older 32-bit ARM target
+(`armv6l` or `armv7l`: a Raspberry Pi Zero or 1, an ARMv7 board). The helper and `aqmas
+upgrade` work the same on each. `aqmas autoupgrade enable` installs a systemd timer, so on a
+target without systemd (Alpine's OpenRC, for example) upgrade by hand with `sudo aqmas upgrade`.
+
 and aqmasd's `[[targets]]` entry names it:
 
 ```toml

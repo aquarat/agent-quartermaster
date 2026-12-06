@@ -28,7 +28,8 @@ server’s URL and CA pin. The review behind this layout is [docs/UI-REVIEW.md](
 ## Install the CLI on a machine
 
 Open **Help** on your broker's approval page. "Install aqmas and enroll a machine" has one
-copy-paste command for every supported machine: Linux arm64 and x86-64, macOS on Apple Silicon
+copy-paste command for every supported machine: Linux arm64, x86-64 and 32-bit ARM (ARMv6 and
+later, for older machines such as a Raspberry Pi Zero or an ARMv7 board), macOS on Apple Silicon
 and on Intel, in bash or zsh. It picks the build from `uname -sm` (an Apple Silicon Mac whose
 shell runs under Rosetta still gets the arm64 build), says what it is about to do, downloads the
 CLI of the release the broker runs from this repository's GitHub release, checks it against the
@@ -41,8 +42,9 @@ which name (the hostname, up to the first dot and lowercased, unless you type an
 broker; without `agent_api_url` it installs only and says so. A broker without a verified record
 of its release yet (before self-update is set up) checks against GitHub's published `SHA256SUMS`
 instead, and says that this is a check against GitHub only. The macOS Intel build
-(`aqmas-darwin-amd64`) is listed in its own `SHA256SUMS.extra`; a broker whose record predates
-it checks that one build against the published file and says so. Per-platform install blocks
+(`aqmas-darwin-amd64`) is listed in its own `SHA256SUMS.extra`, and the 32-bit ARM Linux build
+(`aqmas-linux-arm`, from 0.18.0) in `SHA256SUMS.more`; a broker whose record predates one of
+them checks that build against the published file and says so. Per-platform install blocks
 and the enroll-only command are on the same card for doing it by hand.
 
 Later, `aqmas upgrade` upgrades the CLI from the broker
