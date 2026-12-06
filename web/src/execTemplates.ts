@@ -87,19 +87,19 @@ function readParam(row: HTMLElement): ExecParam {
  * checked against the broker's rules. */
 export function templateEditor(o: Org, t: ExecTemplate | null, done: (t: ExecTemplate) => void, cancel: () => void): HTMLElement {
   const sets = sshSets(o);
-  const name = h("input", { type: "text", class: "text", name: "tpl-name", value: t?.name ?? "", placeholder: "unit-status", spellcheck: "false" });
+  const name = h("textarea", { class: "text", name: "tpl-name", placeholder: "unit-status", spellcheck: "false" }, t?.name ?? "");
   const boxes = sets.map((s) => {
     const box = h("input", { type: "checkbox", name: "tpl-target", value: s.id, checked: t?.targets.includes(s.id) ?? false });
     return h("label", { class: "check" }, box, " ", h("bdi", null, vt(s.label)));
   });
-  const users = h("input", { type: "text", class: "text", name: "tpl-users", value: (t?.users ?? []).join(" "), placeholder: "alice" });
+  const users = h("textarea", { class: "text", name: "tpl-users", placeholder: "alice" }, (t?.users ?? []).join(" "));
   const argv = h("textarea", { name: "tpl-argv", placeholder: "systemctl\nstatus\n--no-pager\n{unit}" });
   argv.value = (t?.argv ?? []).join("\n");
-  const cwd = h("input", { type: "text", class: "text", name: "tpl-cwd", value: t?.cwd ?? "", placeholder: "(none)" });
+  const cwd = h("textarea", { class: "text", name: "tpl-cwd", placeholder: "(none)" }, t?.cwd ?? "");
   const auto = h("input", { type: "radio", name: "tpl-approval", value: "auto", checked: (t?.approval ?? "tap") === "auto" });
   const tap = h("input", { type: "radio", name: "tpl-approval", value: "tap", checked: (t?.approval ?? "tap") === "tap" });
   const perHour = h("input", { type: "number", class: "text num", name: "tpl-max-per-hour", value: String(t?.max_per_hour ?? 60) });
-  const note = h("input", { type: "text", class: "text", name: "tpl-note", value: t?.note ?? "" });
+  const note = h("textarea", { class: "text", name: "tpl-note" }, t?.note ?? "");
   const params = h("div", { class: "exec-params" });
   const removeRow = (row: HTMLElement) => row.remove();
   for (const p of t?.params ?? []) params.append(paramRow(p, removeRow));
@@ -160,7 +160,7 @@ export function templateRow(t: ExecTemplate, setLabel: (id: string) => string, u
     "li",
     { class: `exec-tpl ${t.approval}`, "data-id": t.id },
     h("p", null, h("strong", null, vt(t.name)), " ", h("span", { class: `badge ${t.approval === "auto" ? "auto" : ""}` }, t.approval === "auto" ? "auto-approved" : "needs a tap"), uses ? h("span", { class: "muted" }, ` · ${uses} use${uses === 1 ? "" : "s"} in 24 h`) : null),
-    h("p", { class: "mono" }, vt(encodeList(t.argv))),
+    h("pre", { class: "mono" }, vt(encodeList(t.argv))),
     h("p", { class: "muted" }, "On ", t.targets.map(setLabel).join(", "), " as ", t.users.join(", "), t.cwd ? [" in ", h("bdi", null, vt(t.cwd))] : null, t.approval === "auto" ? ` · up to ${t.max_per_hour} an hour per host` : null),
     t.params.length ? h("ul", { class: "muted" }, t.params.map((p) => h("li", null, vt(paramText(p))))) : null,
     t.note ? h("p", { class: "muted" }, "Note: ", vt(t.note)) : null,
@@ -179,7 +179,7 @@ export function execTemplatesForm(cat: Catalogue, o: Org, all: ExecTemplates[] |
     return box;
   }
   const sets = new Map(sshSets(o).map((s) => [s.id, s.label]));
-  const label = (id: string) => sets.get(id) ?? `(set ${id.slice(0, 8)}…, no longer listed)`;
+  const label = (id: string) => sets.get(id) ?? `(set ${vt(id)}, no longer listed)`;
   const body = h("div", null);
   const show = () => {
     const add = h("button", { type: "button", class: "btn", on: { click: () => edit(null) } }, "Add template…");

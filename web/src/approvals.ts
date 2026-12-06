@@ -10,6 +10,7 @@ import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
 import { newestFirst, visibleText } from "./format";
 import { isHigh, splitFlags } from "./execspec";
+import { commandWords } from "./exec";
 import { batchExpectation, type DescribeItem, type DescribeProposal } from "./describe";
 export interface Settings {
   enabled: boolean;
@@ -496,7 +497,10 @@ export function multiPanel(
           "label",
           null,
           on,
-          ` Ref ${item.id.slice(-6)} · ${item.requesting_host} · ${item.exec ? `${item.exec.target_host}: ${item.exec.argv.join(" ")}` : (item.ssh?.target_host ?? item.cloudflare?.scope)}`,
+          ` Ref ${item.id.slice(-6)} · `,
+          h("bdi", null, visibleText(item.requesting_host)), " · ",
+          h("bdi", null, visibleText(item.exec?.target_host ?? item.ssh?.target_host ?? item.cloudflare?.scope ?? "")),
+          item.exec ? [":", commandWords(item.exec.argv, true)] : null,
         ),
         h("label", null, " seconds ", ttl),
         h("label", null, deny, " Deny"),

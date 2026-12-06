@@ -1202,7 +1202,7 @@ export class SetupPage {
           // Spell out every change, by identifier and key digest: a name alone can be imitated.
           ...chosen
             .filter((k) => !k.pinned)
-            .map((k) => h("p", { class: "warn" }, "Adding: ", h("bdi", { class: "val" }, vt(k.name)), " (credential ", h("span", { class: "mono" }, vt(k.credential.slice(0, 16)) + "…"), ", key ", h("span", { class: "mono" }, vt(k.key_sha256.slice(0, 16)) + "…"), "). Only add a passkey you registered yourself.")),
+            .map((k) => h("p", { class: "warn" }, "Adding: ", h("bdi", { class: "val" }, vt(k.name)), " (credential ", h("span", { class: "mono" }, vt(k.credential)), ", key ", h("span", { class: "mono" }, vt(k.key_sha256)), "). Only add a passkey you registered yourself.")),
           ...keys
             .filter((k, i) => k.pinned && !boxes[i]!.checked)
             .map((k) => h("p", { class: "warn" }, "Removing: ", h("bdi", { class: "val" }, vt(k.name)), ". It can no longer approve setup tasks or upgrades.")),

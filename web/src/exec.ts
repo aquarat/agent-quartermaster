@@ -13,9 +13,9 @@ import type { PendingItem } from "./types";
 /** One box per word, each value isolated; an empty word shows as ''. */
 export function commandWords(argv: readonly string[], small = false): HTMLElement {
   return h(
-    "p",
+    "span",
     { class: `exec-cmd${small ? " small" : ""}`, "aria-label": "Command, word by word" },
-    argv.map((w) => h("bdi", { class: `exec-word${w === "" ? " empty" : ""}` }, w === "" ? "''" : vt(w))),
+    argv.map((w, i) => [i ? " " : "", h("bdi", { class: `exec-word${w === "" ? " empty" : ""}` }, w === "" ? "''" : vt(w))]),
   );
 }
 
