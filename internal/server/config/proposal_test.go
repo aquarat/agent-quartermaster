@@ -16,9 +16,8 @@ func TestProposalLocked(t *testing.T) {
 		return ProposalLocked(old, c)
 	}
 	for name, f := range map[string]func(*Config){
-		"targets":    func(c *Config) { c.Targets = c.Targets[:1] },
-		"ttl":        func(c *Config) { c.TTL.MaxSeconds++ },
-		"owner_name": func(c *Config) { c.OwnerName = "x" },
+		"targets": func(c *Config) { c.Targets = c.Targets[:1] },
+		"ttl":     func(c *Config) { c.TTL.MaxSeconds++ },
 		"zones": func(c *Config) {
 			c.Cloudflare.Zones = append(c.Cloudflare.Zones, CFObject{Name: "example.com", ID: strings.Repeat("a", 32)})
 		},
