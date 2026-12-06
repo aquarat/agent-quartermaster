@@ -375,6 +375,11 @@ func fields(old, cur any, skip ...string) []change {
 			if tn == "" {
 				tn = jn
 			}
+			if tn == "-" {
+				// A key the file cannot set (Source: a target or [cloudflare] made on the
+				// approval page) is shown by its own name.
+				tn = strings.ToLower(jn)
+			}
 			names[jn] = tn
 			order = append(order, jn)
 		}

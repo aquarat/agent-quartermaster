@@ -63,6 +63,9 @@ func (s *Server) configOnDisk(want string) error {
 		}
 	}
 	if err == nil {
+		// So are the SSH targets approved on the page, where the file has no target of
+		// their name.
+		cfg.Targets = withWebTargets(cfg.Targets, s.cfg.TargetList())
 		var p *organisations.Plan
 		if p, err = organisations.CurrentConfig(cfg, s.ownerID, s.sshPin(), s.pki.CAPin()); err == nil && p.ConfigHash == want {
 			return nil

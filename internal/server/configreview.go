@@ -79,6 +79,8 @@ func (s *Server) verifyPersonalConfig(mode string) error {
 	// A Cloudflare configuration made on the approval page lives in the pin
 	// (cfweb.go): without an enabled [cloudflare] in the file, it is served.
 	s.cfWebOverlay(p)
+	// So do the SSH targets approved on the page (targetproposals.go).
+	s.webTargetsOverlay(p)
 	plan, err := organisations.CurrentConfig(s.cfg, s.ownerID, s.sshPin(), s.pki.CAPin())
 	if err != nil {
 		return err
