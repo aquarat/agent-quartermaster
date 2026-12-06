@@ -93,12 +93,12 @@ parts come back as they were, and there is nothing to approve. A change of the C
 If the file is edited again before you approve, the approval is refused: restart aqmasd and
 review the new difference. Details: [ORGANISATIONS.md](ORGANISATIONS.md#configuration-changes).
 
-**A change an agent proposes** (0.19.0): an agent may propose a whole new version of the file
+**A change an agent proposes** (0.18.0): an agent may propose a whole new version of the file
 (`aqmas config propose`). Its card on Approvals is marked "Changes aqmas itself" and shows every
 changed line; approving it (a pinned passkey) has the root runner check the file again, keep a
 copy of the old one, write the new one and restart aqmasd, then step 3 above applies. Trust
 anchors (seal, update sources, bastion, Access, notifications, addresses, token files) cannot
-be changed this way ([API.md](API.md#configuration-proposals-0190)).
+be changed this way ([API.md](API.md#configuration-proposals-0180)).
 
 **A new SSH target an agent prepared** needs none of this (0.18.0): the agent proposes it
 (`aqmas target propose`), and you approve it on its card under Approvals with one tap; it is

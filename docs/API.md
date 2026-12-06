@@ -2527,7 +2527,7 @@ NAME ...] [--host-key LINE | --host-key-file FILE] [--exec-helper PATH] [--high-
 `target-proposal`.
 
 
-## Configuration proposals (0.19.0)
+## Configuration proposals (0.18.0)
 
 A host admitted to the personal organisation may propose a whole new version of aqmas's own
 configuration file (decision `261206-150000-01`). It is an agent-queued maintenance task,

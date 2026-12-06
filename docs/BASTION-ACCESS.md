@@ -10,7 +10,7 @@ update, a service to restart. This adds three controlled ways in, all approved w
 | **Inspect** | `aqmas-inspect`, an account that can only run a fixed set of read-only commands | amber (normal) | one tap, default 1 h |
 | **Root** | the owner's admin account, which has sudo | **red** | always a fresh tap, at most 1 h, only hosts on root's own allowlist |
 | **Routine task** | nobody logs in: the root maintenance runner runs a compiled-in task | normal Setup card | one tap by a pinned passkey |
-| **Command as root** (0.19.0, off by default) | nobody logs in: root runs exactly one approved command through `aqmasd exec-helper` | **red**, "aqmas itself" | always a fresh tap, one command, one minute, only hosts on root's own allowlist |
+| **Command as root** (0.18.0, off by default) | nobody logs in: root runs exactly one approved command through `aqmasd exec-helper` | **red**, "aqmas itself" | always a fresh tap, one command, one minute, only hosts on root's own allowlist |
 
 Owner's stance: convenience is a legitimate trade-off, or the thing will not be used. The root
 rules below are deliberate and are not relaxed for convenience.
@@ -30,7 +30,7 @@ rules below are deliberate and are not relaxed for convenience.
 5. **Routine work:** the agent runs `aqmas bastion task os-update --why "…"` (or you press the
    task's button on the page); you get a normal card; tap with a pinned passkey; the result
    appears on the page and in the agent's terminal.
-6. **Optional: commands as root** (0.19.0). Run **Allow aqmas access to the bastion** again
+6. **Optional: commands as root** (0.18.0). Run **Allow aqmas access to the bastion** again
    with "Also let agents ask to run exact commands as root here" ticked, then approve the new
    SSH target of the bastion's name in **Settings → Configuration**. An agent on an allowed
    host then runs `aqmas exec bastion --why "…" -- systemctl restart aqmasd`; you get a red
@@ -185,7 +185,7 @@ uninstalls the trust files (only files the installer wrote), ends the inspect ac
 sessions and deletes the account. A root session that is already open is an ordinary login of
 the admin account and is not ended; the card says so.
 
-### Commands as root (`[bastion] exec`, 0.19.0)
+### Commands as root (`[bastion] exec`, 0.18.0)
 
 Decision `261206-160000-01`. With `exec = true` in `[bastion]` (written only by the
 bastion-access task, its `exec` parameter; a configuration proposal cannot set it) the broker

@@ -4,7 +4,7 @@
 - Decided by: the owner ("agents should be able to propose changes to aqmas configuration";
   whole-file proposals, chosen from three options); the design is an AI agent's
   (`config-propose` workstream)
-- Status: built on branch `config-propose`, for 0.19.0
+- Status: built on branch `config-propose`, for 0.18.0
 - Builds on: `261206-130000-01-ssh-target-proposals.md`, `261130-103833-03-config-change-review.md`,
   the agent-queued maintenance tasks (docs/BASTION-ACCESS.md §7)
 

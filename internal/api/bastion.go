@@ -101,7 +101,7 @@ type BastionView struct {
 	Address   string `json:"address,omitempty"`
 	Port      int    `json:"port,omitempty"`
 	AdminUser string `json:"admin_user,omitempty"`
-	// Exec: agents may ask to run exact commands as root here ([bastion] exec, 0.19.0).
+	// Exec: agents may ask to run exact commands as root here ([bastion] exec, 0.18.0).
 	Exec        bool   `json:"exec,omitempty"`
 	InspectUser string `json:"inspect_user"`
 	SSHCA       string `json:"ssh_ca"` // fingerprint the access task signs

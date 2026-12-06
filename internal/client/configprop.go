@@ -31,7 +31,7 @@ var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func configMissing(err error) error {
 	var ae *APIError
 	if errors.As(err, &ae) && ae.HTTPStatus == http.StatusNotFound && ae.Code == "http_404" {
-		return errors.New("the bastion does not take configuration proposals: it runs an aqmas older than 0.19.0")
+		return errors.New("the bastion does not take configuration proposals: it runs an aqmas older than 0.18.0")
 	}
 	return err
 }
