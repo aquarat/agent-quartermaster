@@ -62,6 +62,7 @@ env_scenario() {
   agent_iface_scenario
   ssh_key_scenario
   proposal_scenario
+  files_scenario
   exec_scenario
   github_scenario
   # No diagnostic, audit or SQLite WAL (including free pages) contains the value.

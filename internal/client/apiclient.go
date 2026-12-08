@@ -122,7 +122,10 @@ func ExitCode(err error) int {
 	var cfr *CFRefusalError
 	var cfs *CFStatusError
 	var ghr *GHRefusedError
+	var ce *ChildExit
 	switch {
+	case errors.As(err, &ce):
+		return ce.Code
 	case errors.As(err, &cfr), errors.As(err, &ghr):
 		return ExitDenied
 	case errors.As(err, &cfs):

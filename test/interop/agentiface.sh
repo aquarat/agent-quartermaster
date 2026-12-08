@@ -26,14 +26,16 @@ agent_iface_scenario() {
   "$AQMAS" targets >"$w/targets-off.out"; grep -q 'no SSH targets are listed' "$w/targets-off.out" || fail "personal has listing off, yet: $(cat "$w/targets-off.out")"
   owner catalogue policy:personal:discovery=on || fail 'turning listing on for personal'
   "$AQMAS" targets --json | bun -e 'const t=(await Bun.stdin.json()).targets.find(t=>t.name==="testhost"); if(!t||t.address!=="127.0.0.1"||!t.users.length||!t.path.startsWith("personal/fleet/"))process.exit(1)' || fail 'aqmas targets'
-  "$AQMAS" targets | grep -q testhost || fail 'aqmas targets (table)'
+  # Whole outputs into files: grep -q stops reading at its match, and under pipefail the
+  # writer's SIGPIPE would fail the pipeline.
+  "$AQMAS" targets >"$w/targets.out"; grep -q testhost "$w/targets.out" || fail 'aqmas targets (table)'
   ok 'aqmas guide; discovery off by default; the owner turns listing on per organisation; ls and targets list names only'
 
   # A secret: one value, created with one tap, listed by name.
   owner vault-secret "$path" TAILNET_API_KEY "$w/value" 'interop key' 'https://example.com/admin/keys' >"$w/secret.json" || fail 'creating the secret'
   owner vault-state | bun -e 'const s=(await Bun.stdin.json()).sets.find(s=>s.set_slug==="tailnet-api-key"); if(!s||s.kind!=="secret"||s.revision!==1||s.names.join()!=="TAILNET_API_KEY"||s.standing_cap_seconds!==3600)process.exit(1)' || fail 'state of the new secret'
   "$AQMAS" ls --json | bun -e 'const s=(await Bun.stdin.json()).credentials.find(x=>x.path===process.argv[1]); if(!s||s.kind!=="secret"||s.env!=="TAILNET_API_KEY"||s.names||s.note!=="interop key")process.exit(1)' "$path" || fail 'the secret in aqmas ls'
-  "$AQMAS" ls | grep -q "$path  *secret  *\$TAILNET_API_KEY" || fail "aqmas ls (table): $("$AQMAS" ls)"
+  "$AQMAS" ls >"$w/ls.out"; grep -q "$path  *secret  *\$TAILNET_API_KEY" "$w/ls.out" || fail "aqmas ls (table): $(cat "$w/ls.out")"
 
   # aqmas run injects it under its own name, or another with --env.
   "$AQMAS" run "$path" --why 'interop: use the key' -- sh -c '[ "$(printf %s "$TAILNET_API_KEY" | sha256sum | cut -d" " -f1)" = "$1" ]' sh "$sum" </dev/null >"$T/iface-run.out" 2>"$T/iface-run.err" & pid=$!

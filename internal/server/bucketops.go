@@ -395,6 +395,36 @@ type envRecord struct {
 	// record sealed earlier (unknown) and for an unset. Never part of what is sealed: it
 	// only decides whether a file checkout is refused before the owner is asked.
 	F string `json:"f,omitempty"`
+	// FN (0.19.0) is a file entry's file name (decision 261208-130000-01). A file entry is
+	// sealed under role env-file with the file name among its fields, so neither the file
+	// name nor the fact that it is a file can be changed without the record failing to
+	// open. F is empty for a file entry.
+	FN string `json:"fn,omitempty"`
+}
+
+// role is the seal role the record's ciphertext is bound to.
+func (r envRecord) role() string {
+	if r.FN != "" {
+		return seal.RoleEnvFile
+	}
+	return seal.RoleEnvEntry
+}
+
+// fields are the seal context fields of the record's ciphertext.
+func (r envRecord) fields(set string, id []byte) [][]byte {
+	f := entryFields(set, id, r.sealedAs())
+	if r.FN != "" {
+		f = append(f, []byte(r.FN))
+	}
+	return f
+}
+
+// maxRecordBytes is the longest ciphertext a record may hold (enc 65 + tag 16 + the value).
+func (r envRecord) maxRecordBytes() int {
+	if r.FN != "" {
+		return envset.MaxFileBytes + 81 + 16
+	}
+	return 8192 + 81 + 16
 }
 
 // sealedAs is the name the record's ciphertext is bound to.
@@ -449,12 +479,16 @@ func (s *Server) sealEntries(b seal.Bucket, set string, entries []envset.Entry) 
 		if _, err := rand.Read(id); err != nil {
 			return nil, err
 		}
-		c, err := b.Seal(seal.RoleEnvEntry, entryFields(set, id, e.Name), []byte(e.Value))
+		r := envRecord{N: e.Name, I: encodeID(id), FN: e.File}
+		c, err := b.Seal(r.role(), r.fields(set, id), []byte(e.Value))
 		if err != nil {
 			return nil, err
 		}
-		f, _ := envset.FileClass(e.Value)
-		out = append(out, envRecord{N: e.Name, I: encodeID(id), C: encodeID(c), F: f})
+		if e.File == "" {
+			r.F, _ = envset.FileClass(e.Value)
+		}
+		r.C = encodeID(c)
+		out = append(out, r)
 	}
 	return out, nil
 }
@@ -463,9 +497,33 @@ func (s *Server) sealEntries(b seal.Bucket, set string, entries []envset.Entry) 
 func fileDelivery(recs []envRecord) envset.FileDelivery {
 	d := envset.NewFileDelivery()
 	for _, r := range recs {
-		d.Add(r.N, r.F)
+		if r.FN == "" { // a file entry is delivered as a file, never in a .env
+			d.Add(r.N, r.F)
+		}
 	}
 	return d
+}
+
+// revisionFiles are the names of the revision's file entries, sorted (none for revision 0).
+func (s *Server) revisionFiles(ctx context.Context, q *store.Q, set string, revision int) ([]string, error) {
+	if revision == 0 {
+		return nil, nil
+	}
+	r, err := q.EnvCipher(ctx, set, revision)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := parseRecords(r.Payload, true)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range recs {
+		if r.FN != "" {
+			out = append(out, r.N)
+		}
+	}
+	return out, nil
 }
 
 // revisionDelivery is fileDelivery for a set's revision, without the names it withholds
@@ -495,15 +553,15 @@ func openEntries(b seal.Bucket, k *seal.Key, set string, recs []envRecord) ([]en
 	out := make([]envset.Entry, 0, len(recs))
 	for _, r := range recs {
 		id, err1 := strictB64(r.I, 32)
-		c, err2 := strictB64(r.C, 8192+81+16)
+		c, err2 := strictB64(r.C, r.maxRecordBytes())
 		if err1 != nil || err2 != nil || len(id) != 32 {
 			return nil, errConflict("damaged env record")
 		}
-		p, err := b.Open(k, seal.RoleEnvEntry, entryFields(set, id, r.sealedAs()), c)
+		p, err := b.Open(k, r.role(), r.fields(set, id), c)
 		if err != nil {
 			return nil, errConflict("env record failed authentication")
 		}
-		out = append(out, envset.Entry{Name: r.N, Value: string(p)})
+		out = append(out, envset.Entry{Name: r.N, Value: string(p), File: r.FN})
 		clear(p)
 	}
 	return out, nil
@@ -515,7 +573,7 @@ func parseRecords(payload []byte, values bool) ([]envRecord, error) {
 		return nil, errConflict("damaged env record list")
 	}
 	for i, r := range recs {
-		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) {
+		if i > 0 && recs[i-1].N >= r.N || (r.C != "") != values || values && r.I == "" || r.S != "" && (r.S == r.N || !envset.ValidName(r.S)) || r.FN != "" && (!envset.ValidFileName(r.FN) || r.F != "") {
 			return nil, errConflict("damaged env record list")
 		}
 		// The file class is advisory: one this broker does not know (a newer broker wrote
@@ -549,18 +607,32 @@ func checkRecordLimits(recs []envRecord) error {
 	if len(recs) > 64 {
 		return errBad("result exceeds env-set limits: too many keys")
 	}
-	size := 0
-	seen := map[string]bool{}
+	size, total := 0, 0
+	seen, files := map[string]bool{}, map[string]bool{}
 	for _, r := range recs {
-		c, err := strictB64(r.C, 8192+81+16)
-		if err != nil || len(c) < 81 || len(c)-81 > 8192 || !envset.ValidName(r.N) || seen[r.N] {
+		c, err := strictB64(r.C, r.maxRecordBytes())
+		if err != nil || len(c) < 81 || len(c)-81 > r.maxRecordBytes()-97 || !envset.ValidName(r.N) || seen[r.N] {
 			return errBad("result exceeds env-set limits")
 		}
 		seen[r.N] = true
+		if r.FN != "" {
+			if len(c) == 81 {
+				return errBad("result exceeds env-set limits: the file " + r.N + " is empty")
+			}
+			if files[r.FN] {
+				return errBad("result exceeds env-set limits: two files share the file name " + r.FN)
+			}
+			files[r.FN] = true
+			total += len(r.N) + len(r.FN) + len(c) - 81
+			continue
+		}
 		size += len(r.N) + len(c) - 81
 	}
 	if size > envset.MaxBytes {
 		return errBad("result exceeds env-set limits: environment too large")
+	}
+	if size+total > envset.MaxSetBytes {
+		return errBad(fmt.Sprintf("result exceeds env-set limits: more than %d KiB in all", envset.MaxSetBytes>>10))
 	}
 	return nil
 }

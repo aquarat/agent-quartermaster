@@ -185,16 +185,20 @@ func (st *sealStage) stageEnv(inst seal.ID, org, set string, revision int, entri
 	recs := make([]envRecord, 0, len(entries))
 	for _, e := range entries {
 		id := seal.RandomID()
-		fields := entryFields(set, id[:], e.Name)
+		r := envRecord{N: e.Name, I: encodeID(id[:]), FN: e.File}
+		fields := r.fields(set, id[:])
 		p := []byte(e.Value)
-		ct, err := sb.Seal(seal.RoleEnvEntry, fields, p)
+		ct, err := sb.Seal(r.role(), fields, p)
 		clear(p)
 		if err != nil {
 			return err
 		}
-		b.records = append(b.records, stageRecord{seal.RoleEnvEntry, fields, ct})
-		f, _ := envset.FileClass(e.Value)
-		recs = append(recs, envRecord{N: e.Name, I: encodeID(id[:]), C: encodeID(ct), F: f})
+		b.records = append(b.records, stageRecord{r.role(), fields, ct})
+		if e.File == "" {
+			r.F, _ = envset.FileClass(e.Value)
+		}
+		r.C = encodeID(ct)
+		recs = append(recs, r)
 	}
 	if b.payload, err = recordsJSON(recs); err != nil {
 		return err

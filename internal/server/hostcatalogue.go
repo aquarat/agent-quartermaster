@@ -127,7 +127,10 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					c.Use = "aqmas ssh-agent " + path + " --why \"...\" -- COMMAND (git, ssh, scp, rsync)"
 				case "secret":
 					c.Env, c.Note, c.URL, c.Use = d.Names[0], d.Note, d.URL, "aqmas run "+path+" --why \"...\" -- COMMAND"
-					c.FileDelivery = catalogueDelivery(d.Records)
+					c.FileDelivery, c.Files = catalogueDelivery(d.Records), catalogueFiles(d.Records)
+					if c.Files != nil {
+						c.Use = "aqmas run " + path + " --files --why \"...\" -- COMMAND (the variable holds the file's path), or aqmas get " + path + " --why \"...\" > FILE"
+					}
 				case api.KindGitHub:
 					g, err := q.GitHubItem(ctx, x.SetID)
 					if err != nil {
@@ -137,7 +140,10 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					c.Use = "aqmas gh --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" -- COMMAND (git, gh, curl)"
 				default:
 					c.Names, c.Use = d.Names, "aqmas run "+path+" --why \"...\" -- COMMAND"
-					c.FileDelivery = catalogueDelivery(d.Records)
+					c.FileDelivery, c.Files = catalogueDelivery(d.Records), catalogueFiles(d.Records)
+					if c.Files != nil {
+						c.Use = "aqmas run " + path + " --files [--only KEY,KEY] --why \"...\" -- COMMAND (file keys hold paths)"
+					}
 				}
 				out.Credentials = append(out.Credentials, c)
 			}
@@ -160,6 +166,21 @@ func catalogueDelivery(records []byte) *envset.FileDelivery {
 	}
 	d := deliveredFiles(recs)
 	return &d
+}
+
+// catalogueFiles are the keys of records that are files (nil: none).
+func catalogueFiles(records []byte) []string {
+	recs, err := parseRecords(records, true)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range recs {
+		if r.FN != "" {
+			out = append(out, r.N)
+		}
+	}
+	return out
 }
 
 // heldWords is what a host learns about a held item (the owner sees why).

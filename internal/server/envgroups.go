@@ -39,6 +39,12 @@ func (s *Server) deliverableAs(ctx context.Context, q *store.Q, b envset.Binding
 	if b.Revision == 0 || len(b.Names) == 0 || !slices.ContainsFunc(b.Names, envset.Deliverable) {
 		return errors.New("nothing in it is delivered"), nil
 	}
+	if files, err := s.revisionFiles(ctx, q, b.Set, b.Revision); err != nil {
+		return nil, err
+	} else if len(files) > 0 {
+		// Not yet (decision 261208-130000-01): release a set holding files on its own.
+		return &holdsFiles{files}, nil
+	}
 	if mode != "file" {
 		return nil, nil
 	}
@@ -47,6 +53,13 @@ func (s *Server) deliverableAs(ctx context.Context, q *store.Q, b envset.Binding
 		return nil, err
 	}
 	return d.Refusal(quote), nil
+}
+
+// holdsFiles is deliverableAs's answer for a set holding file entries.
+type holdsFiles struct{ files []string }
+
+func (h *holdsFiles) Error() string {
+	return "it holds files (" + strings.Join(h.files, ", ") + "): release it on its own with aqmas run or checkout --files"
 }
 
 // groupModes are the delivery modes a multi-set request may ask for (not `get`, which
@@ -159,6 +172,11 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 				return nil, &apiErr{409, code, b.Path + ": " + why.Error()}
 			}
 			// Not a member (it could not be delivered); the owner's card names it.
+			undeliverable = append(undeliverable, b.Path)
+		case errors.As(why, new(*holdsFiles)):
+			if listed {
+				return nil, &apiErr{409, "needs_files", b.Path + ": " + why.Error()}
+			}
 			undeliverable = append(undeliverable, b.Path)
 		}
 	}

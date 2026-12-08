@@ -51,9 +51,15 @@ type Upload struct {
 	Edit       Edit   `json:"edit"`
 	Commitment string `json:"commitment"`
 }
+
+// Entry is one key of a set. A file entry (File set, files.go) carries exact bytes in Value
+// and travels as {"name","file","data"} with the bytes in base64; a text entry as
+// {"name","value"}.
 type Entry struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+	// File (0.19.0) is the file name of a file entry; "" for a text value.
+	File string `json:"file,omitempty"`
 }
 type Edit struct {
 	Op      string  `json:"operation"`
@@ -83,7 +89,15 @@ type Release struct {
 	Until    int64  `json:"not_after"`
 	Status   string `json:"status"`
 	Consumed bool   `json:"consumed"`
+	// Only (0.19.0) names the keys this release delivers, sorted; absent: every key.
+	// Files are the delivered keys that are files (delivered as files only). Both are
+	// absent when not used, so an ordinary release signs the text it always did.
+	Only  []string `json:"only,omitempty"`
+	Files []string `json:"files,omitempty"`
 }
+
+// Delivers is the names this release delivers (before blocked names are withheld).
+func (r Release) Delivers() []string { return Released(r.Names, r.Only) }
 
 // Proposal is a host's request to store values (docs/API.md "Env proposals"):
 // the binding the edit applies to (for a new set the proposed IDs, revision 0
@@ -110,6 +124,8 @@ type Proposal struct {
 	// record the owner signs is the one 0.11 defined) and when nothing was changed.
 	Dropped []string `json:"dropped,omitempty"`
 	Renamed []Rename `json:"renamed,omitempty"`
+	// Files (0.19.0) are the proposed keys that are files (absent when none).
+	Files []string `json:"files,omitempty"`
 }
 
 // ProposalCreate asks for a set (and, with ServiceID, a service) that does
@@ -142,6 +158,9 @@ type Standing struct {
 	Created int64  `json:"created_at"`
 	Expires int64  `json:"expires_at"`
 	Uses    int    `json:"uses"`
+	// Only (0.19.0) is the release's only list: the rule then covers requests for some
+	// of those keys only.
+	Only []string `json:"only,omitempty"`
 }
 
 // StandingCapDefault is a set's "longest don't-ask-again" until the owner
@@ -174,17 +193,30 @@ func Validate(entries []Entry) error {
 
 // CheckEntries checks what an edit may send and a revision may hold: at most 64
 // well-formed names, each once, with UTF-8 values of at most 8192 bytes without NUL, 24
-// KiB together. A blocked name passes: it reaches the owner's card, which must drop or
+// KiB together; file entries (files.go) of 1 byte to 64 KiB under distinct file names; 256
+// KiB in all. A blocked name passes: it reaches the owner's card, which must drop or
 // rename it (Resolve), and a stored one is withheld from delivery.
 func CheckEntries(entries []Entry) error {
 	if len(entries) > 64 {
 		return errors.New("too many keys")
 	}
-	seen := map[string]bool{}
-	size := 0
+	seen, files := map[string]bool{}, map[string]bool{}
+	size, total := 0, 0
 	for _, e := range entries {
 		if !ValidName(e.Name) || seen[e.Name] {
 			return errors.New("unsupported or duplicate environment name")
+		}
+		if e.File != "" {
+			if !ValidFileName(e.File) || files[e.File] {
+				return fmt.Errorf("unsupported or duplicate file name for %s", e.Name)
+			}
+			if len(e.Value) == 0 || len(e.Value) > MaxFileBytes {
+				return fmt.Errorf("the file %s must hold 1 byte to %d KiB", e.Name, MaxFileBytes>>10)
+			}
+			files[e.File] = true
+			total += len(e.Name) + len(e.File) + len(e.Value)
+			seen[e.Name] = true
+			continue
 		}
 		if len(e.Value) > 8192 || !utf8.ValidString(e.Value) || strings.ContainsRune(e.Value, 0) {
 			return fmt.Errorf("unsupported value for %s", e.Name)
@@ -194,6 +226,9 @@ func CheckEntries(entries []Entry) error {
 	}
 	if size > MaxBytes {
 		return errors.New("environment too large")
+	}
+	if size+total > MaxSetBytes {
+		return fmt.Errorf("the set would hold more than %d KiB", MaxSetBytes>>10)
 	}
 	return nil
 }
@@ -233,6 +268,12 @@ func (e Edit) Commit(b Binding) (string, error) {
 	for _, x := range entries {
 		add([]byte(e.Op))
 		add([]byte(x.Name))
+		if x.File != "" {
+			// A text value never holds NUL, so this field cannot be read as one
+			// (decision 261208-130000-01): every text-only commitment is unchanged.
+			add([]byte(fileMarker))
+			add([]byte(x.File))
+		}
 		add([]byte(x.Value))
 	}
 	for _, n := range removed {
@@ -277,25 +318,25 @@ func (e Edit) Changes(old []string) (string, error) {
 	return strings.Join(ops, ","), nil
 }
 func (e Edit) Apply(old []Entry) ([]Entry, error) {
-	m := map[string]string{}
+	m := map[string]Entry{}
 	if e.Op != "import" {
 		for _, x := range old {
-			m[x.Name] = x.Value
+			m[x.Name] = x
 		}
 	}
 	for _, x := range e.Entries {
 		if e.Op == "unset" {
 			delete(m, x.Name)
 		} else {
-			m[x.Name] = x.Value
+			m[x.Name] = x
 		}
 	}
 	for _, n := range e.Remove {
 		delete(m, n)
 	}
 	out := make([]Entry, 0, len(m))
-	for k, v := range m {
-		out = append(out, Entry{k, v})
+	for _, v := range m {
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, CheckEntries(out)
@@ -320,7 +361,7 @@ func ParseFile(b []byte) ([]Entry, error) {
 			return nil, fmt.Errorf("unsupported literal assignment on line %d", a.at)
 		}
 		if a.ok {
-			out = append(out, Entry{a.name, a.value})
+			out = append(out, Entry{Name: a.name, Value: a.value})
 		}
 		s, line = a.rest, a.next
 	}

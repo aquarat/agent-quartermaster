@@ -385,9 +385,12 @@ const (
 	RoleCFProxy    = "cf-proxy"
 	RoleEnvEntry   = "env-entry"
 	RoleSignerKey  = "signer-key"
+	// RoleEnvFile (0.19.0) is a file entry of an env set: the entry's fields and its file
+	// name (decision 261208-130000-01).
+	RoleEnvFile = "env-file"
 )
 
-var recordFields = map[string]int{RoleSSHCA: 0, RoleInternalCA: 0, RoleCFProxy: 5, RoleEnvEntry: 3, RoleSignerKey: 3}
+var recordFields = map[string]int{RoleSSHCA: 0, RoleInternalCA: 0, RoleCFProxy: 5, RoleEnvEntry: 3, RoleSignerKey: 3, RoleEnvFile: 4}
 
 func (b Bucket) recordInfo(role string, fields [][]byte) ([]byte, error) {
 	n, ok := recordFields[role]

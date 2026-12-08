@@ -11,7 +11,7 @@ import (
 
 func TestDraftCommitmentPinsExactEdit(t *testing.T) {
 	b := Binding{Org: "org", Service: "svc", Set: "set", Revision: 3}
-	e := Edit{Op: "import", Salt: bytes.Repeat([]byte{1}, 32), Entries: []Entry{{"APP_TOKEN", "a=b"}, {"APP_URL", "https://example.invalid"}}}
+	e := Edit{Op: "import", Salt: bytes.Repeat([]byte{1}, 32), Entries: []Entry{{Name: "APP_TOKEN", Value: "a=b"}, {Name: "APP_URL", Value: "https://example.invalid"}}}
 	want, err := e.Commit(b)
 	if err != nil {
 		t.Fatal(err)
@@ -50,12 +50,12 @@ func TestLiteralRefusalsDoNotEcho(t *testing.T) {
 func TestMergeEditAndQuotedDotenv(t *testing.T) {
 	b := Binding{Org: "org", Service: "svc", Set: "set", Revision: 3}
 	pem := "-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n-----END PRIVATE KEY-----\n"
-	e := Edit{Op: "merge", Salt: bytes.Repeat([]byte{2}, 32), Entries: []Entry{{"APP_KEY", pem}}, Remove: []string{"OLD_TOKEN"}}
+	e := Edit{Op: "merge", Salt: bytes.Repeat([]byte{2}, 32), Entries: []Entry{{Name: "APP_KEY", Value: pem}}, Remove: []string{"OLD_TOKEN"}}
 	want, err := e.Commit(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []func(*Edit){func(x *Edit) { x.Remove = nil }, func(x *Edit) { x.Remove = []string{"OLD_KEY"} }, func(x *Edit) { x.Entries = []Entry{{"APP_KEY", pem + "x"}} }, func(x *Edit) { x.Op = "import"; x.Remove = nil }} {
+	for _, f := range []func(*Edit){func(x *Edit) { x.Remove = nil }, func(x *Edit) { x.Remove = []string{"OLD_KEY"} }, func(x *Edit) { x.Entries = []Entry{{Name: "APP_KEY", Value: pem + "x"}} }, func(x *Edit) { x.Op = "import"; x.Remove = nil }} {
 		x := e
 		f(&x)
 		if v, _ := x.Commit(b); v == want {
@@ -74,8 +74,8 @@ func TestMergeEditAndQuotedDotenv(t *testing.T) {
 	if _, err = e.Changes([]string{"KEEP_TOKEN"}); err == nil {
 		t.Fatal("removed a missing key")
 	}
-	got, err := e.Apply([]Entry{{"KEEP_TOKEN", "k"}, {"OLD_TOKEN", "o"}})
-	if err != nil || !slices.Equal(got, []Entry{{"APP_KEY", pem}, {"KEEP_TOKEN", "k"}}) {
+	got, err := e.Apply([]Entry{{Name: "KEEP_TOKEN", Value: "k"}, {Name: "OLD_TOKEN", Value: "o"}})
+	if err != nil || !slices.Equal(got, []Entry{{Name: "APP_KEY", Value: pem}, {Name: "KEEP_TOKEN", Value: "k"}}) {
 		t.Fatal(got, err)
 	}
 	file := "# comment\r\nAPP_URL=https://example.com/a\r\n\nAPP_KEY=\"-----BEGIN PRIVATE KEY-----\nAAAA\\nBBBB\n-----END PRIVATE KEY-----\n\"  \nAPP_SECRET='it''s'\n"
@@ -84,7 +84,7 @@ func TestMergeEditAndQuotedDotenv(t *testing.T) {
 	}
 	file = "# comment\r\nAPP_URL=https://example.com/a\r\n\nAPP_KEY=\"-----BEGIN PRIVATE KEY-----\nAAAA\\nBBBB\n-----END PRIVATE KEY-----\n\"  \nAPP_SECRET='a \"$HOME\" \\n\nb'\nAPP_TOKEN=\"q\\\"\\\\\\t\"\nAPP_ID="
 	entries, err := ParseFile([]byte(file))
-	want2 := []Entry{{"APP_URL", "https://example.com/a"}, {"APP_KEY", pem}, {"APP_SECRET", "a \"$HOME\" \\n\nb"}, {"APP_TOKEN", "q\"\\\t"}, {"APP_ID", ""}}
+	want2 := []Entry{{Name: "APP_URL", Value: "https://example.com/a"}, {Name: "APP_KEY", Value: pem}, {Name: "APP_SECRET", Value: "a \"$HOME\" \\n\nb"}, {Name: "APP_TOKEN", Value: "q\"\\\t"}, {Name: "APP_ID", Value: ""}}
 	if err != nil || !slices.Equal(entries, want2) {
 		t.Fatalf("%q %v", entries, err)
 	}
@@ -201,7 +201,7 @@ func TestFileBytesQuotesAndRoundTrips(t *testing.T) {
 		if got != c.class || (got == FileProcess) != (why != "") {
 			t.Fatalf("case %d: class %s (%s), want %s", i, got, why, c.class)
 		}
-		e := []Entry{{"APP_VALUE", c.value}}
+		e := []Entry{{Name: "APP_VALUE", Value: c.value}}
 		for _, quote := range []bool{false, true} {
 			out, err := FileBytes(e, quote)
 			var fr *FileRefusal
@@ -225,7 +225,7 @@ func TestFileBytesQuotesAndRoundTrips(t *testing.T) {
 		}
 	}
 	// A whole set: bare stays bare, only what needs it is quoted.
-	out, err := FileBytes([]Entry{{"APP_ID", "42"}, {"APP_SECRET", "a b#c"}}, true)
+	out, err := FileBytes([]Entry{{Name: "APP_ID", Value: "42"}, {Name: "APP_SECRET", Value: "a b#c"}}, true)
 	if err != nil || string(out) != "APP_ID=42\nAPP_SECRET='a b#c'\n" {
 		t.Fatalf("%q %v", out, err)
 	}

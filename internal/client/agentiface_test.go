@@ -76,8 +76,9 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 		}
 		writeJSON(w, 200, struct {
 			envset.Binding
-			Files *envset.FileDelivery `json:"file_delivery,omitempty"`
-		}{b, f.iface.files[b.Path]})
+			Files     *envset.FileDelivery `json:"file_delivery,omitempty"`
+			FileNames []string             `json:"files,omitempty"`
+		}{b, f.iface.files[b.Path], envset.FileNames(f.iface.sets[b.Path])})
 	})
 	mux.HandleFunc("POST /v2/env/requests", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {
@@ -90,6 +91,8 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			TTL     int  `json:"ttl_seconds"`
 			Rules   int  `json:"name_rules"`
 			Quote   bool `json:"file_quote"`
+			Only    []string
+			Files   bool
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		// Like aqmasd 0.13.0 for a set with names an older CLI would not deliver; this
@@ -100,8 +103,17 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		// Like aqmasd 0.19.0: a release that would include a file needs files.
+		files := envset.Released(envset.FileNames(f.iface.sets[in.Binding.Path]), in.Only)
+		if len(files) == 0 {
+			files = nil
+		}
+		if files != nil && !in.Files {
+			apiErr(w, 409, "needs_files", "stored as files")
+			return
+		}
 		id := fmt.Sprintf("ENV%04d", len(f.iface.releases)+1)
-		rel := &envset.Release{Binding: in.Binding, ID: id, Mode: in.Mode, Peer: "127.0.0.1", Reason: in.Reason, TTL: 600, Deadline: time.Now().Add(10 * time.Minute).UnixMilli(), Status: "pending"}
+		rel := &envset.Release{Binding: in.Binding, ID: id, Mode: in.Mode, Peer: "127.0.0.1", Reason: in.Reason, TTL: 600, Deadline: time.Now().Add(10 * time.Minute).UnixMilli(), Status: "pending", Only: in.Only, Files: files}
 		f.iface.releases[id] = rel
 		f.iface.modes, f.iface.reasons, f.iface.quoted = append(f.iface.modes, in.Mode), append(f.iface.reasons, in.Reason), append(f.iface.quoted, in.Quote)
 		writeJSON(w, 200, rel)
@@ -230,7 +242,8 @@ func (f *fakeServer) setupIface(mux *http.ServeMux) {
 			return
 		}
 		rel.Consumed = true
-		writeJSON(w, 200, envset.Collection{Release: *rel, Entries: f.iface.sets[rel.Path]})
+		entries := slices.DeleteFunc(slices.Clone(f.iface.sets[rel.Path]), func(x envset.Entry) bool { return rel.Only != nil && !slices.Contains(rel.Only, x.Name) })
+		writeJSON(w, 200, envset.Collection{Release: *rel, Entries: entries})
 	})
 }
 

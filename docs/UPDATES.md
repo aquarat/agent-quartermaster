@@ -496,6 +496,22 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from 0.19.0 to an earlier release.** The automatic rollback right after an
+install is unaffected. By hand (decision `261208-130000-01`):
+
+- **File entries:** a set holding one cannot be delivered or edited by 0.18.0: its file records
+  are sealed under role `env-file`, which 0.18.0 opens as an ordinary value and fails
+  (authentication), so it refuses the release; nothing is ever delivered wrongly. Remove the
+  file keys (or the set) first if the rest of the set must keep working after a rollback. Do not edit
+  such a set on 0.18.0 (a Vault merge or rename there rewrites the records without their file
+  names, and the files then open on neither version).
+- **Releases of some keys only:** the new columns `env_releases.only`/`files` and
+  `env_standing.only` are ignored by 0.18.0, which would deliver a release approved for some
+  keys **in full** when it is collected and treat a "don't ask again" rule made for some keys
+  as one for the whole set. Before rolling back, let releases made with `--only` be collected
+  or expire (ten minutes pending, their TTL once approved) and revoke every "don't ask again"
+  rule made from such an approval (Approvals → don't ask again).
+
 **Vault tables (web form, reveal policy, signers):** additive tables and triggers created on a
 sealed start (`signer_keys`, `org_vault`, `sign_requests`), with no schema-version change. A
 previous binary ignores them. A signer set is stored as an application set at revision 0 with no

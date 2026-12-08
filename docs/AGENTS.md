@@ -387,6 +387,37 @@ check-in or expiry; a secret is written as `NAME=value`. Check in when you are d
   set at once, naming the keys, without a card. `aqmas set check` and `set import` say the
   same about a file you are about to store.
 
+### Certificates, keys and other files
+
+```sh
+aqmas set put acme/tls/certs SITE_A_CERT --from-file site-a.crt --why "store site A's certificate"
+aqmas set put acme/tls/certs SITE_A_KEY --from-file site-a.key --why "store site A's key"
+aqmas run acme/tls/certs --only SITE_A_CERT,SITE_A_KEY --files --why "upload site A's certificate" \
+    -- sh -c 'heroku certs:add "$SITE_A_CERT" "$SITE_A_KEY" --app site-a'
+cd deploy && aqmas checkout acme/tls/certs --only SITE_A_CERT,SITE_A_KEY --files --why "..."   # paths in .env
+aqmas get acme/tls/certs --only SITE_A_CERT --why "..." > site-a.crt                          # bytes as stored
+```
+
+Some credentials are files that tools take by path: a TLS certificate and its key, a
+service-account JSON, a kubeconfig. Store each as a **file entry** of a set with
+`aqmas set put PATH KEY --from-file FILE` (the exact bytes, binary too, up to 64 KiB; the
+file name is FILE's base name unless you give `--file-name NAME`; a set holds at most 256 KiB).
+The owner's card says the key is a file.
+
+- **A file is delivered as a file.** With `--files`, `run`, `checkout` and `checkout-shell`
+  write each file privately (RAM-backed, mode 600) and put its **path** in its variable. With
+  `run` the files exist while the command runs and are removed when it ends; with `checkout`
+  they sit beside the `.env` (whose lines hold the paths) until check-in or expiry. Without
+  `--files` a release that includes a file is refused at once, before the owner is asked.
+  `aqmas ls --json` lists a set's file keys as `files`.
+- **Ask only for the keys you need.** `--only NAME[,NAME]` releases those keys of the set and
+  nothing else, and the owner's card says so: with four certificate/key pairs in one set,
+  ask for the pair you are deploying, not all four private keys. It works for any set and
+  with `run`, `checkout`, `checkout-shell` and `get` (`get --only KEY` prints one key of a
+  set).
+- Prefer `run` over `get` for files too: `get` writes the bytes to stdout, and once you have
+  redirected them into a file it is yours to delete.
+
 ### Store values (a new credential, or a changed one)
 
 ```sh
@@ -743,7 +774,8 @@ The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the
-output contains it, so do not print it. `aqmas_with_ssh_key` runs your command with an SSH
+output contains it, so do not print it. `aqmas_run` takes `only` (the keys to release) and `files`
+(deliver file entries as files whose paths are in their variables) like `--only` and `--files`. `aqmas_with_ssh_key` runs your command with an SSH
 key through the agent socket described above (`aqmas_list_credentials` shows the key's
 public line); no tool hands out a private key.
 

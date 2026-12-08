@@ -1653,6 +1653,54 @@ a.btn {
     grid-row: 1;
   }
 }
+/* A file entry (0.19.0): the key name, then its file name and size where a text row has its
+   value; a long file name wraps. */
+.kv-row .kv-file-box {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  min-width: 0;
+}
+@media (min-width: 44rem) {
+  .kv-row .kv-file-box {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+.kv-file-label {
+  display: flex;
+  flex: 1 1 14rem;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  font-weight: 500;
+}
+.kv-file-label .kv-file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kv-file-size,
+.vault-keys .key-file {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.revealed-file {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.revealed-file .btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.facts dd.env-only,
+.facts dd.env-files {
+  overflow-wrap: anywhere;
+}
 .vault .actions.start {
   justify-content: flex-start;
 }

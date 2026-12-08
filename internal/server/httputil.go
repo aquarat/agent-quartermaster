@@ -55,8 +55,12 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // decode reads a JSON body of at most maxBody bytes into v.
-func decode(r *http.Request, v any) error {
-	body := http.MaxBytesReader(nil, r.Body, maxBody)
+func decode(r *http.Request, v any) error { return decodeN(r, v, maxBody) }
+
+// decodeN reads a JSON body of at most limit bytes into v: envset.MaxUploadBody for the
+// routes that carry a set's values (files among them, decision 261208-130000-01).
+func decodeN(r *http.Request, v any, limit int64) error {
+	body := http.MaxBytesReader(nil, r.Body, limit)
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return errBad("body too large or unreadable")

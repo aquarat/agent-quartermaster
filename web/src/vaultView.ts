@@ -379,7 +379,10 @@ export class VaultView {
       );
     }
     if (it.set?.kind === "env-set" || it.set?.kind === "secret") {
-      const cmd = `aqmas run ${it.path} --why "…" -- COMMAND`;
+      // A set holding files (0.19.0) is released with --files: each file is written to a
+      // private file and its variable holds the path.
+      const files = it.set.files ?? [];
+      const cmd = `aqmas run ${it.path}${files.length ? " --files" : ""} --why "…" -- COMMAND`;
       const get = `aqmas get ${it.path} --why "…"`;
       const secret = it.set.kind === "secret";
       out.push(
@@ -388,6 +391,7 @@ export class VaultView {
           { class: "card vault-use" },
           h("h4", null, "Use it on a host"),
           h("p", { class: "hint muted" }, secret ? ["An admitted host asks; you approve on the Approvals tab; the command gets the value as ", h("span", { class: "mono" }, vt(it.names[0] ?? "")), "."] : "An admitted host asks; you approve on the Approvals tab; the command gets the values as environment variables."),
+          files.length ? h("p", { class: "hint muted vault-use-files" }, vt(`${files.map((f) => f.name).join(", ")} ${files.length === 1 ? "is a file" : "are files"}: with --files each is written to a private file (removed when the command ends) and its variable holds the path. A request without --files is refused unless --only leaves the files out.`)) : null,
           h("div", { class: "command" }, h("pre", null, h("code", null, cmd)), copyButton(() => cmd)),
           secret ? [h("p", { class: "hint muted" }, "Or the value itself on stdout, for a tool that cannot read its environment. The approval card says that the value leaves aqmas; you can turn this off per organisation in Settings."), h("div", { class: "command" }, h("pre", null, h("code", null, get)), copyButton(() => get))] : null,
         ),

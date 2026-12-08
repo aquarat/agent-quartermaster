@@ -87,6 +87,12 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   the same machine then gets the same value again without another tap. Every delivery is
   still logged, and the rule ends when the value, the policy or the admission changes, or
   when the owner revokes it.
+- **Files and some keys only.** A key of an env set can hold a file (a certificate, a key,
+  a kubeconfig; binary too, up to 64 KiB): `aqmas set put PATH KEY --from-file FILE`, or
+  "Add file" in the Vault. `aqmas run|checkout PATH --files` writes it as a private RAM-backed
+  file and puts its path in the variable, removed when the command ends or at check-in.
+  `--only KEY[,KEY]` releases just those keys of a set (one certificate and key pair out of
+  several), and the owner's card says so.
 - **SSH keys.** Vault → Add item → SSH key holds a key pair for a forge or a server that
   takes a plain public key (a deploy key, an `authorized_keys` line). The page shows the
   public line to paste there. `aqmas ssh-agent ORG/SERVICE/KEY --why "..." -- git clone

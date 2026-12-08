@@ -324,7 +324,7 @@ describe("vault actions against the mock", () => {
     await (await vaultPolicy(api, seal, club, true, rp)).tap(auth);
     await refresh();
     expect(state.organisations.find((o) => o.slug === "club")!.allow_reveal).toBe(true);
-    expect((await (await vaultReveal(api, seal, set("club/website/deploy"), ["APP_ID"], rp)).tap(auth))[0]!.value).toBe("club-site");
+    expect((await (await vaultReveal(api, seal, set("club/website/deploy"), ["APP_ID"], rp)).tap(auth))[0]).toEqual({ name: "APP_ID", value: "club-site" });
     await expect(vaultPolicy(api, seal, club, false, rp)).rejects.toThrow(); // stale view: the canonical says old=true
   });
 
@@ -390,7 +390,7 @@ describe("vault actions against the mock", () => {
     await expect(noPrf.tap(fakeAuth(m.url))).rejects.toThrow("closed");
     // The enabled passkey's tap carries the KEK packet; the bucket opens for this reveal only.
     const before = m.store.buckets.packets.length;
-    expect((await (await vaultReveal(api, seal, set("client-a/paas/staging"), ["APP_ID"], rp)).tap(auth))[0]!.value).toBe("1");
+    expect((await (await vaultReveal(api, seal, set("client-a/paas/staging"), ["APP_ID"], rp)).tap(auth))[0]).toEqual({ name: "APP_ID", value: "1" });
     expect(m.store.buckets.packets.length).toBe(before + 1);
     expect((await api.sealStatus!()).buckets!.find((b) => b.label === "client-a/paas/staging")!.open).toBe(false);
     // Policy changes open nothing.

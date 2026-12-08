@@ -110,6 +110,7 @@ Every secret value is HPKE-encrypted to `pkB`, stored `enc ‖ ct`, with
 | `ssh-ca`, `internal-ca` | — | PEM private key |
 | `cf-proxy` | org, service, set, issuer, account | token |
 | `env-entry` | set, entry ID (32 random), entry name | value |
+| `env-file` (0.19.0) | set, entry ID (32 random), entry name, file name | the file's bytes |
 | `signer-key` | set, scheme, public key | `{"scheme","private"}` JSON |
 
 A record cannot move between buckets, sets, names or roles. A `cf-proxy` record also binds the

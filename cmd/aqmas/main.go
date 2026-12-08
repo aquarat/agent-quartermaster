@@ -22,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/aquarat/agent-quartermaster/internal/client"
+	"github.com/aquarat/agent-quartermaster/internal/envset"
 )
 
 const usage = `aqmas: request short-lived, owner-approved access through agent-quartermaster
@@ -102,6 +103,7 @@ Usage:
       Cloudflare API access through aqmasd; PATH names the Cloudflare item (aqmas cf help).
   aqmas set import PATH --from FILE --why REASON [--create [--title TITLE]]
   aqmas set put PATH KEY --why REASON [--create [--title TITLE]]
+  aqmas set put PATH KEY --from-file FILE [--file-name NAME] --why REASON
   aqmas set unset PATH KEY --why REASON
       Ask the owner to store values in an env set: import replaces the whole set from a
       dotenv FILE, put sets one key (value from a hidden prompt, or stdin when it is not
@@ -113,6 +115,9 @@ Usage:
       *_PATH, *_FILE, *_CONFIG, *_PROXY, ...). A blocked name reaches the card marked
       blocked; the owner drops or renames it (and may drop or rename any name). The result
       says what the owner dropped and renamed: use the new names.
+      put --from-file stores FILE's exact bytes (binary too, up to 64 KiB) as a file entry
+      named NAME (default: FILE's base name): a certificate, a key, a kubeconfig. It is
+      delivered only as a file (--files below). A set holds at most 256 KiB in all.
       An owner device with an upload ticket from the Vault adds --ticket (hidden prompt)
       or --ticket-fd FD instead of --why: the edit is then staged for the Vault.
   aqmas set check --from FILE [PATH]
@@ -133,11 +138,18 @@ Usage:
       FILE.json holds any of "text", "url", "facts":[{"label","value"}]. Prints the Ref
       and waits for the owner to accept (possibly edited) or discard; Ctrl-C withdraws.
       Exit 0 accepted, 3 discarded, 4 expired.
-  aqmas run PATH --why REASON [--ttl 10m] [--env NAME] -- COMMAND...
+  aqmas run PATH --why REASON [--ttl 10m] [--env NAME] [--only KEY[,KEY]] [--files] -- COMMAND...
       Run COMMAND with a secret or env set in its environment. --env renames a secret's variable.
       A blocked name the set holds is withheld (not delivered) and reported.
-  aqmas get PATH --why REASON [--ttl 10m]
-      Print one secret's value to stdout. Prefer run: with get the value has left aqmas.
+      --only releases those keys of the set and no other (the owner's card says so); it
+      goes with get, checkout and checkout-shell too.
+      --files delivers the set's file entries as RAM-backed files (mode 600) whose paths are
+      in their variables: curl --cert "$TLS_CERT" --key "$TLS_KEY". They exist while COMMAND
+      runs and are removed when it ends. A set holding files is refused without --files.
+  aqmas get PATH --why REASON [--ttl 10m] [--only KEY]
+      Print one secret's value (or one key of a set, --only KEY) to stdout; a file entry's
+      bytes come out exactly (aqmas get ... > cert.pem). Prefer run: with get the value has
+      left aqmas.
   aqmas checkout|co PATH --why REASON [--file .env] [--quote]; aqmas checkin|ci PATH
       Link a RAM-backed .env file into the current directory (--file is a name there,
       not a path: cd first) until check-in or expiry. Values are written NAME=value;
@@ -146,7 +158,9 @@ Usage:
       docker run --env-file does not). A value with a line break, ', \, $ or a control
       character needs process delivery (run, or checkout-shell): such a set is refused
       before the owner is asked (aqmas ls --json shows file_delivery).
-  aqmas checkout-shell|cos PATH --why REASON; aqmas checkin-shell|cis PATH
+      --files writes the set's file entries beside the .env, which holds their paths; all
+      are removed at check-in or expiry.
+  aqmas checkout-shell|cos PATH --why REASON [--files]; aqmas checkin-shell|cis PATH
   aqmas run --set PATH [--set PATH ...] [--set-regex RE] --why REASON -- COMMAND...
   aqmas checkout PATH PATH ... [--set-regex RE] [--file-dir DIR] --why REASON
       Several env sets of one organisation with one request and one owner tap: exact
@@ -328,7 +342,7 @@ func run(args []string) int {
 	case "config":
 		return runConfig(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
-		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true})
+		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true, "files": false, "only": true})
 		if err != nil {
 			return fail(err)
 		}
@@ -336,7 +350,17 @@ func run(args []string) int {
 		// releases"): paths (positional or --set, globs allowed) and --set-regex.
 		sets := append(slices.Clone(f.pos), f.multi["set"]...)
 		if client.IsGroup(sets, f.str["set-regex"]) || f.str["file-dir"] != "" {
+			if f.bool["files"] || len(f.multi["only"]) > 0 {
+				return fail(&client.UsageError{Msg: "--files and --only go with one set: release a set holding files, or some of its keys, on its own"})
+			}
 			return runGroup(ctx, env, cmd, f, sets)
+		}
+		// --only NAME[,NAME] (repeatable): only these keys are released.
+		var only []string
+		if len(f.multi["only"]) > 0 {
+			if only = envset.NormaliseOnly(f.multi["only"]); len(only) == 0 {
+				return fail(&client.UsageError{Msg: "--only needs at least one key name"})
+			}
 		}
 		if len(sets) != 1 || cmd != "run" && len(f.cmd) > 0 {
 			return fail(&client.UsageError{Msg: "expected qualified set path"})
@@ -375,7 +399,7 @@ func run(args []string) int {
 			}
 			ttl = int(d / time.Second)
 		}
-		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, Quote: f.bool["quote"], TTL: ttl, Command: f.cmd, EnvName: f.str["env"]}))
+		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, Quote: f.bool["quote"], TTL: ttl, Command: f.cmd, EnvName: f.str["env"], Only: only, Files: f.bool["files"]}))
 	case "signer":
 		f, err := parseFlags(rest, map[string]bool{"pem": false})
 		if err != nil {
@@ -796,7 +820,7 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 	if op != "import" && op != "put" && op != "unset" && op != "check" {
 		return bad(fmt.Sprintf("set needs import, put, unset or check, not %q", op))
 	}
-	f, err := parseFlags(rest[1:], map[string]bool{"from": true, "why": true, "create": false, "title": true, "ticket": false, "ticket-fd": true})
+	f, err := parseFlags(rest[1:], map[string]bool{"from": true, "why": true, "create": false, "title": true, "ticket": false, "ticket-fd": true, "from-file": true, "file-name": true})
 	if err != nil {
 		return fail(err)
 	}
@@ -846,6 +870,20 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 		}
 		key = f.pos[1]
 	}
+	// set put KEY --from-file FILE [--file-name NAME] (0.19.0): store a file.
+	var file *client.FileSource
+	_, hasFile := f.str["from-file"]
+	_, hasFileName := f.str["file-name"]
+	switch {
+	case hasFile && op != "put":
+		return bad("--from-file goes with set put PATH KEY")
+	case hasFile && f.str["from-file"] == "":
+		return bad("--from-file needs a FILE")
+	case hasFileName && !hasFile:
+		return bad("--file-name goes with --from-file")
+	case hasFile:
+		file = &client.FileSource{Path: f.str["from-file"], Name: f.str["file-name"]}
+	}
 	if hasTitle && !f.bool["create"] {
 		return bad("--title names the set that --create makes: add --create")
 	}
@@ -867,12 +905,12 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 				return bad("--ticket-fd needs a descriptor number of at least 3")
 			}
 		}
-		return fail(env.SetEdit(ctx, op, f.pos[0], key, f.str["from"], fd))
+		return fail(env.SetEdit(ctx, op, f.pos[0], key, f.str["from"], fd, file))
 	}
 	if strings.TrimSpace(f.str["why"]) == "" {
 		return bad("set " + op + " needs --why \"...\": what the values are for, shown to the owner (an owner device with a Vault upload ticket gives --ticket instead)")
 	}
-	_, err = env.SetPropose(ctx, client.SetOptions{Op: op, Path: f.pos[0], Key: key, From: f.str["from"], Why: f.str["why"], Create: f.bool["create"], Title: f.str["title"]})
+	_, err = env.SetPropose(ctx, client.SetOptions{Op: op, Path: f.pos[0], Key: key, From: f.str["from"], Why: f.str["why"], Create: f.bool["create"], Title: f.str["title"], File: file})
 	return fail(err)
 }
 

@@ -43,18 +43,46 @@ CREATE TRIGGER IF NOT EXISTS env_end_revision AFTER UPDATE ON credential_sets BE
 		return err
 	}
 	// standing: the "don't ask again" rule that approved a release without a tap, if any.
-	for col, ddl := range map[string]string{"delivery": `TEXT CHECK(delivery IS NULL OR delivery='get')`, "standing": `TEXT`} {
+	// only and files (0.19.0): the release's only and files lists as JSON, NULL when unused.
+	for _, c := range []struct{ table, col, ddl string }{
+		{"env_releases", "delivery", `TEXT CHECK(delivery IS NULL OR delivery='get')`},
+		{"env_releases", "standing", `TEXT`},
+		{"env_releases", "only", `TEXT`},
+		{"env_releases", "files", `TEXT`},
+		{"env_standing", "only", `TEXT`},
+	} {
 		var has int
-		if err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('env_releases') WHERE name=?`, col).Scan(&has); err != nil {
+		if err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, c.table, c.col).Scan(&has); err != nil {
 			return err
 		}
 		if has == 0 {
-			if _, err = s.db.ExecContext(ctx, `ALTER TABLE env_releases ADD COLUMN `+col+` `+ddl); err != nil {
+			if _, err = s.db.ExecContext(ctx, `ALTER TABLE `+c.table+` ADD COLUMN "`+c.col+`" `+c.ddl); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// listJSON is a name list as stored in an only/files column: NULL for nil.
+func listJSON(l []string) sql.NullString {
+	if l == nil {
+		return sql.NullString{}
+	}
+	b, _ := json.Marshal(l)
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// readList reads an only/files column back (nil for NULL).
+func readList(v sql.NullString) ([]string, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	var l []string
+	if err := json.Unmarshal([]byte(v.String), &l); err != nil || l == nil {
+		return nil, errors.New("store: damaged name list")
+	}
+	return l, nil
 }
 
 // envStandingDDL: "don't ask again" rules for env sets and secrets, and each
@@ -251,12 +279,15 @@ func (q *Q) CreateEnvSet(ctx context.Context, id, service, slug, title string) e
 	return one(q.q.ExecContext(ctx, `INSERT INTO credential_sets(id,service_id,provider,slug,title,kind,revision) VALUES(?,?,'application',?,?,'env-set',0)`, id, service, slug, title))
 }
 
-const envStandingCols = `id,binding,mode,peer,max_ttl,created,expires,uses FROM env_standing`
+const envStandingCols = `id,binding,mode,peer,max_ttl,created,expires,uses,"only" FROM env_standing`
 
 func scanEnvStanding(row interface{ Scan(...any) error }) (st envset.Standing, err error) {
 	var b string
-	if err = row.Scan(&st.ID, &b, &st.Mode, &st.Peer, &st.MaxTTL, &st.Created, &st.Expires, &st.Uses); err == nil {
-		err = json.Unmarshal([]byte(b), &st.Binding)
+	var only sql.NullString
+	if err = row.Scan(&st.ID, &b, &st.Mode, &st.Peer, &st.MaxTTL, &st.Created, &st.Expires, &st.Uses, &only); err == nil {
+		if err = json.Unmarshal([]byte(b), &st.Binding); err == nil {
+			st.Only, err = readList(only)
+		}
 	}
 	return st, err
 }
@@ -267,7 +298,7 @@ func (q *Q) NewEnvStanding(ctx context.Context, host int64, st envset.Standing) 
 	if err != nil {
 		return err
 	}
-	return one(q.q.ExecContext(ctx, `INSERT INTO env_standing(id,host,set_id,binding,mode,peer,max_ttl,created,expires) VALUES(?,?,?,?,?,?,?,?,?)`, st.ID, host, st.Set, string(b), st.Mode, st.Peer, st.MaxTTL, st.Created, st.Expires))
+	return one(q.q.ExecContext(ctx, `INSERT INTO env_standing(id,host,set_id,binding,mode,peer,max_ttl,created,expires,"only") VALUES(?,?,?,?,?,?,?,?,?,?)`, st.ID, host, st.Set, string(b), st.Mode, st.Peer, st.MaxTTL, st.Created, st.Expires, listJSON(st.Only)))
 }
 
 // EnvStanding loads one live rule (not revoked, not expired).
@@ -496,7 +527,7 @@ func (q *Q) NewEnvRelease(ctx context.Context, host int64, r envset.Release) err
 	if mode == "get" {
 		mode, delivery = "process", sql.NullString{String: "get", Valid: true}
 	}
-	return one(q.q.ExecContext(ctx, `INSERT INTO env_releases(id,host,set_id,binding,mode,delivery,peer,reason,ttl,deadline,status) VALUES(?,?,?,?,?,?,?,?,?,?,'pending')`, r.ID, host, r.Set, string(b), mode, delivery, r.Peer, r.Reason, r.TTL, r.Deadline))
+	return one(q.q.ExecContext(ctx, `INSERT INTO env_releases(id,host,set_id,binding,mode,delivery,peer,reason,ttl,deadline,status,"only",files) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?)`, r.ID, host, r.Set, string(b), mode, delivery, r.Peer, r.Reason, r.TTL, r.Deadline, listJSON(r.Only), listJSON(r.Files)))
 }
 func (q *Q) EnvRelease(ctx context.Context, id string, grant bool) (r envset.Release, host int64, err error) {
 	col := "id"
@@ -504,9 +535,15 @@ func (q *Q) EnvRelease(ctx context.Context, id string, grant bool) (r envset.Rel
 		col = "grant_id"
 	}
 	var b string
-	err = q.q.QueryRowContext(ctx, `SELECT id,coalesce(grant_id,''),host,binding,coalesce(delivery,mode),peer,reason,ttl,deadline,until_ms,status,consumed FROM env_releases WHERE `+col+`=?`, id).Scan(&r.ID, &r.Grant, &host, &b, &r.Mode, &r.Peer, &r.Reason, &r.TTL, &r.Deadline, &r.Until, &r.Status, &r.Consumed)
+	var only, files sql.NullString
+	err = q.q.QueryRowContext(ctx, `SELECT id,coalesce(grant_id,''),host,binding,coalesce(delivery,mode),peer,reason,ttl,deadline,until_ms,status,consumed,"only",files FROM env_releases WHERE `+col+`=?`, id).Scan(&r.ID, &r.Grant, &host, &b, &r.Mode, &r.Peer, &r.Reason, &r.TTL, &r.Deadline, &r.Until, &r.Status, &r.Consumed, &only, &files)
 	if err == nil {
 		err = json.Unmarshal([]byte(b), &r.Binding)
+	}
+	if err == nil {
+		if r.Only, err = readList(only); err == nil {
+			r.Files, err = readList(files)
+		}
 	}
 	return r, host, notFound(err)
 }

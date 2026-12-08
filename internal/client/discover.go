@@ -88,6 +88,9 @@ func holds(c api.HostCredential) string {
 		names := make([]string, len(c.Names))
 		for i, n := range c.Names {
 			names[i] = sanitize(n)
+			if slices.Contains(c.Files, n) {
+				names[i] += "(file)"
+			}
 		}
 		return strings.Join(names, ",")
 	}

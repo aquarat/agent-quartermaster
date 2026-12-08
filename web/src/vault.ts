@@ -49,6 +49,8 @@ export interface VaultSet {
   url?: string;
   /** The set's "longest don't-ask-again" in seconds (0: off; absent on an older broker). */
   standing_cap_seconds?: number;
+  /** The current revision's file entries (0.19.0): key, file name and size; never the bytes. */
+  files?: VaultFile[];
   scheme?: string;
   origin?: string;
   created_at?: number;
@@ -69,6 +71,11 @@ export interface VaultSet {
   workflow?: import("./github").GHTokenRecord;
   bounds?: import("./ghaccess").Bounds;
   checked_at?: number;
+}
+export interface VaultFile {
+  name: string;
+  file: string;
+  size: number;
 }
 export interface SshKeyType {
   id: string;
@@ -166,10 +173,20 @@ export interface SetHistory {
   last_changed_at: number;
   last_used_at: number;
 }
-export interface Entry {
+/** A text entry: an environment value (UTF-8, no NUL). */
+export interface TextEntry {
   name: string;
   value: string;
 }
+/** A file entry (0.19.0, decision 261208-130000-01): exact bytes under a file name. It is
+ * delivered only as a file, never as an environment value. */
+export interface FileEntry {
+  name: string;
+  file: string;
+  bytes: Uint8Array;
+}
+export type Entry = TextEntry | FileEntry;
+export const isFile = (e: Entry): e is FileEntry => "file" in e;
 export interface Edit {
   operation: "merge" | "import";
   entries: Entry[];
@@ -242,7 +259,73 @@ function wellFormed(s: string): boolean {
 const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const MAX_KEYS = 64;
 export const MAX_VALUE_BYTES = 8192;
+/** Names and text values together (envset.MaxBytes). */
 export const MAX_SET_BYTES = 24 << 10;
+/** One file entry (envset.MaxFileBytes). */
+export const MAX_FILE_BYTES = 64 << 10;
+/** The whole set: names, text values, file names and file bytes (envset.MaxSetBytes). */
+export const MAX_TOTAL_BYTES = 256 << 10;
+/** The largest reveal answer this page opens: a whole 256 KiB set as JSON with base64 files. */
+const MAX_REVEAL_CIPHERTEXT = 512 << 10;
+const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** The field a file entry adds to an edit's commitment before its file name (a text value never
+ * holds NUL, so it cannot be read as one). */
+const FILE_MARKER = "\0file";
+
+/** envset.ValidFileName: one path element, no leading dot or dash, at most 128 characters. */
+export function validFileName(s: string): boolean {
+  return FILE_NAME_RE.test(s) && s !== "." && s !== "..";
+}
+/** Why a file name is refused, in the owner's words (null = fine). */
+export function fileNameProblem(s: string): string | null {
+  return validFileName(s) ? null : "File name: letters, digits, dot, dash and underscore, starting with a letter or digit (at most 128).";
+}
+/** A key name proposed from a file name ("cert.pem" → "CERT_PEM"; "1.json" → "FILE_1_JSON"). */
+export function keyFromFileName(file: string): string {
+  let k = file.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!/^[A-Z]/.test(k)) k = "FILE_" + k;
+  return k.replace(/_+$/, "").slice(0, 64).replace(/_+$/, "");
+}
+/** A file name proposed from a chosen file's name: kept when valid, otherwise made valid. */
+export function suggestFileName(name: string): string {
+  if (validFileName(name)) return name;
+  let f = name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 128);
+  if (!validFileName(f)) f = "file";
+  return f;
+}
+/** "1.2 KiB", "512 bytes": a size for the owner. */
+export function sizeWords(n: number): string {
+  if (n < 1024) return `${n} byte${n === 1 ? "" : "s"}`;
+  const k = n / 1024;
+  return `${k < 10 ? (Math.round(k * 10) / 10).toString() : Math.round(k).toString()} KiB`;
+}
+
+/** The JSON form of an entry (envset.Entry.MarshalJSON): {"name","value"} for text,
+ * {"name","file","data"} with the bytes in standard base64 for a file. */
+export function entryWire(e: Entry): { name: string; value: string } | { name: string; file: string; data: string } {
+  return isFile(e) ? { name: e.name, file: e.file, data: stdB64(e.bytes) } : { name: e.name, value: e.value };
+}
+/** An entry from its JSON form, strictly: exactly {"name","value"} with a string value, or
+ * exactly {"name","file","data"} with a valid file name and canonical standard base64. */
+export function entryFromWire(x: unknown): Entry {
+  const bad = () => Error("An entry is neither a text value nor a file");
+  if (!x || typeof x !== "object" || Array.isArray(x)) throw bad();
+  const o = x as Record<string, unknown>;
+  const keys = Object.keys(o).sort().join(",");
+  if (typeof o.name !== "string") throw bad();
+  if (keys === "name,value" && typeof o.value === "string") return { name: o.name, value: o.value };
+  if (keys === "data,file,name" && typeof o.file === "string" && typeof o.data === "string" && validFileName(o.file)) {
+    let bytes: Uint8Array;
+    try {
+      bytes = fromStdB64(o.data);
+    } catch {
+      throw bad();
+    }
+    if (stdB64(bytes) !== o.data || bytes.length === 0 || bytes.length > MAX_FILE_BYTES) throw bad();
+    return { name: o.name, file: o.file, bytes };
+  }
+  throw bad();
+}
 
 export { blockReason, blockedNames, credentialShaped, deliverable, legacyName, renameStored, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 
@@ -262,26 +345,37 @@ export function validateEntries(entries: Entry[]): void {
  * passes: the form shows it, and the owner renames or drops it before saving. */
 export function checkEntries(entries: Entry[]): void {
   if (entries.length > MAX_KEYS) throw Error("too many keys");
-  const seen = new Set<string>();
-  let size = 0;
+  const seen = new Set<string>(),
+    files = new Set<string>();
+  let size = 0,
+    total = 0;
   for (const e of entries) {
     if (!NAME_RE.test(e.name) || seen.has(e.name)) throw Error("unsupported or duplicate environment name");
+    seen.add(e.name);
+    if (isFile(e)) {
+      if (!validFileName(e.file) || files.has(e.file)) throw Error(`unsupported or duplicate file name for ${e.name}`);
+      if (!(e.bytes instanceof Uint8Array) || e.bytes.length === 0 || e.bytes.length > MAX_FILE_BYTES) throw Error(`the file ${e.name} must hold 1 byte to ${MAX_FILE_BYTES >> 10} KiB`);
+      files.add(e.file);
+      total += e.name.length + e.file.length + e.bytes.length;
+      continue;
+    }
+    if (typeof e.value !== "string") throw Error(`unsupported value for ${e.name}`);
     const n = utf8.encode(e.value).length;
     if (n > MAX_VALUE_BYTES || e.value.includes("\0") || !wellFormed(e.value)) throw Error(`unsupported value for ${e.name}`);
     size += e.name.length + n;
-    seen.add(e.name);
   }
   if (size > MAX_SET_BYTES) throw Error("environment too large");
+  if (size + total > MAX_TOTAL_BYTES) throw Error(`the set would hold more than ${MAX_TOTAL_BYTES >> 10} KiB`);
 }
 
 const GO_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$/;
 const BARE_REFUSED = /[\r\0"'`$\\#]/;
 
 /** envset.ParseFile, rule for rule (docs/API.md "Dotenv import"). Errors name the line. */
-export function parseDotenv(text: string): Entry[] {
+export function parseDotenv(text: string): TextEntry[] {
   if (utf8.encode(text).length > MAX_SET_BYTES + 4096 || !wellFormed(text)) throw Error("invalid dotenv size or encoding");
   let s = text.replaceAll("\r\n", "\n");
-  const out: Entry[] = [];
+  const out: TextEntry[] = [];
   let line = 1;
   const bad = (n = line) => Error(`unsupported literal assignment on line ${n}`);
   while (s.length > 0) {
@@ -339,10 +433,13 @@ export function parseDotenv(text: string): Entry[] {
   return out;
 }
 
-function checkEdit(e: Edit): string[] {
+/** An edit as envset.Edit.Commit takes it: the Vault form makes merge and import; `put` (one
+ * key) is what the CLI sends, and is here so the shared vectors cover it too. */
+type CommitEdit = Omit<Edit, "operation"> & { operation: Edit["operation"] | "put" };
+function checkEdit(e: CommitEdit): string[] {
   validateEntries(e.entries);
   const removed = [...e.remove].sort();
-  if (e.operation === "import" ? removed.length > 0 : e.operation !== "merge" || e.entries.length + removed.length === 0 || removed.length > MAX_KEYS) throw Error("invalid edit");
+  if (e.operation === "put" ? e.entries.length !== 1 || removed.length > 0 : e.operation === "import" ? removed.length > 0 : e.operation !== "merge" || e.entries.length + removed.length === 0 || removed.length > MAX_KEYS) throw Error("invalid edit");
   removed.forEach((n, i) => {
     if (!NAME_RE.test(n) || (i > 0 && removed[i - 1] === n) || e.entries.some((x) => x.name === n)) throw Error("invalid edit");
   });
@@ -350,8 +447,9 @@ function checkEdit(e: Edit): string[] {
 }
 
 /** envset.Edit.Commit: SHA-256 over uint32-length-prefixed parts. Binds the salt, the set's
- * immutable IDs, the base revision and every (operation, name, exact value) group. */
-export async function editCommitment(edit: Edit & { salt: Uint8Array }, b: { org: string; service: string; set: string; revision: number }): Promise<string> {
+ * immutable IDs, the base revision and every (operation, name, exact value) group; a file
+ * entry adds "\0file" and its file name between the name and the bytes. */
+export async function editCommitment(edit: CommitEdit & { salt: Uint8Array }, b: { org: string; service: string; set: string; revision: number }): Promise<string> {
   const removed = checkEdit(edit);
   if (edit.salt.length !== 32 || !Number.isSafeInteger(b.revision) || b.revision < 0) throw Error("invalid edit");
   const parts: Uint8Array[] = [];
@@ -372,7 +470,11 @@ export async function editCommitment(edit: Edit & { salt: Uint8Array }, b: { org
   for (const x of [...edit.entries].sort((p, q) => (p.name < q.name ? -1 : p.name > q.name ? 1 : 0))) {
     add(edit.operation);
     add(x.name);
-    add(x.value);
+    if (isFile(x)) {
+      add(FILE_MARKER);
+      add(x.file);
+      parts.push(x.bytes); // the caller's bytes: not zeroed here
+    } else add(x.value);
   }
   for (const n of removed) {
     add("remove");
@@ -479,7 +581,7 @@ export async function vaultCommit(api: Api, v: SealView, set: VaultSet, edit: Ed
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const changes = editChanges(edit, set.names);
   const commitment = await editCommitment({ ...edit, salt }, { org: set.org_id, service: set.service_id, set: set.set_id, revision: set.revision });
-  const body: Record<string, unknown> = { operation: edit.operation, salt: stdB64(salt), entries: edit.entries.map((e) => ({ name: e.name, value: e.value })) };
+  const body: Record<string, unknown> = { operation: edit.operation, salt: stdB64(salt), entries: edit.entries.map(entryWire) };
   if (edit.remove.length) body.remove = edit.remove;
   // The signed text names the key this page sealed to: a packet re-sealed on the way is refused.
   const { sent, recipient } = await upload(api, v, "edit", set.set_id, utf8.encode(JSON.stringify(body)));
@@ -521,21 +623,28 @@ export async function vaultReveal(api: Api, v: SealView, set: VaultSet, names: s
     opens: r.opens,
     async tap(auth: Authenticator): Promise<Entry[]> {
       const out = await r.finish<{ enc: string; ciphertext: string }>(auth);
-      return openReveal(pair, install, epoch, r.canonical, set.set_id, raw(out.enc, 65), raw(out.ciphertext, 17, 64 << 10), sorted);
+      return openReveal(pair, install, epoch, r.canonical, set.set_id, raw(out.enc, 65), raw(out.ciphertext, 17, MAX_REVEAL_CIPHERTEXT), sorted);
     },
   };
 }
 
-/** Opens a reveal packet and checks it holds exactly the names asked for. */
+/** Opens a reveal packet and checks it holds exactly the names asked for, each a text value
+ * or a file in the wire form (entryFromWire). */
 export async function openReveal(recipientKey: CryptoKey | CryptoKeyPair, install: Uint8Array, epoch: Uint8Array, canonical: string, setId: string, enc: Uint8Array, ciphertext: Uint8Array, names: string[]): Promise<Entry[]> {
   const digest = await sha256(utf8.encode(canonical));
   const ctx = await suite.createRecipientContext({ recipientKey, enc: enc.buffer as ArrayBuffer, info: tuple("hpke-vault", install, utf8.encode("reveal")).buffer as ArrayBuffer });
   const plain = new Uint8Array(await ctx.open(ciphertext.buffer as ArrayBuffer, tuple("hpke-vault-aad", digest, epoch, utf8.encode(setId)).buffer as ArrayBuffer));
   try {
     const p = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain)) as { entries?: unknown };
-    const entries = Array.isArray(p?.entries) ? (p.entries as Entry[]) : [];
-    if (entries.length !== names.length || entries.some((e, i) => typeof e?.name !== "string" || typeof e.value !== "string" || e.name !== names[i])) throw Error("The revealed keys differ from the ones you asked for");
-    return entries.map((e) => ({ name: e.name, value: e.value }));
+    const list = Array.isArray(p?.entries) ? (p.entries as unknown[]) : [];
+    let entries: Entry[];
+    try {
+      entries = list.map(entryFromWire);
+    } catch {
+      entries = [];
+    }
+    if (entries.length !== names.length || list.length !== names.length || entries.some((e, i) => e.name !== names[i])) throw Error("The revealed keys differ from the ones you asked for");
+    return entries;
   } finally {
     plain.fill(0);
   }

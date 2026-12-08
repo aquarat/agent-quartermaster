@@ -1,0 +1,107 @@
+{
+  "commitments": [
+    {
+      "Org": "11111111111111111111111111111111",
+      "Service": "22222222222222222222222222222222",
+      "Set": "0123456789abcdef0123456789abcdef",
+      "Revision": 3,
+      "edit": {
+        "operation": "merge",
+        "salt": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "entries": [
+          {
+            "name": "TLS_CERT",
+            "file": "cert.pem",
+            "data": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUIKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+          },
+          {
+            "name": "TLS_KEY",
+            "file": "key.der",
+            "data": "AAEC//4KAA=="
+          },
+          {
+            "name": "APP_URL",
+            "value": "https://example.invalid"
+          }
+        ],
+        "remove": [
+          "OLD_TOKEN"
+        ]
+      },
+      "commitment": "c7611ce19ac3615837effe491b13d5967cceeff38c9632576ea932ce625d0edf"
+    },
+    {
+      "Org": "11111111111111111111111111111111",
+      "Service": "22222222222222222222222222222222",
+      "Set": "0123456789abcdef0123456789abcdef",
+      "Revision": 3,
+      "edit": {
+        "operation": "put",
+        "salt": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+        "entries": [
+          {
+            "name": "KUBECONFIG_DATA",
+            "file": "kubeconfig",
+            "data": "YXBpVmVyc2lvbjogdjEK"
+          }
+        ]
+      },
+      "commitment": "b3f1a2a68e1f7b4e9b34dd89a6de7821d4fb1d757771d7b758afb092a8c49283"
+    },
+    {
+      "Org": "11111111111111111111111111111111",
+      "Service": "22222222222222222222222222222222",
+      "Set": "0123456789abcdef0123456789abcdef",
+      "Revision": 3,
+      "edit": {
+        "operation": "import",
+        "salt": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=",
+        "entries": [
+          {
+            "name": "APP_TOKEN",
+            "value": "a=b"
+          }
+        ]
+      },
+      "commitment": "f79e7a077eef412c636a35a749d00cec9dcd82ab7aa135e5c5064f1ee2a3463f"
+    }
+  ],
+  "wire": [
+    {
+      "name": "A_TOKEN",
+      "value": "x"
+    },
+    {
+      "name": "A_FILE",
+      "file": "a.bin",
+      "data": "AAEC//4KAA=="
+    }
+  ],
+  "limits": {
+    "max_file_bytes": 65536,
+    "max_keys": 64,
+    "max_set_bytes": 262144,
+    "max_text_bytes": 24576,
+    "max_value_bytes": 8192
+  },
+  "valid_file_names": [
+    "cert.pem",
+    "key.der",
+    "kubeconfig",
+    "a",
+    "Service_Account-1.json",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "invalid_file_names": [
+    "",
+    ".",
+    "..",
+    ".env",
+    "-x",
+    "a/b",
+    "a b",
+    "ä.pem",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "a\nb"
+  ]
+}

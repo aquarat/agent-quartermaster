@@ -2,7 +2,7 @@ import { type Api } from "./api";
 import { type SealView } from "./sealPanel";
 import { type Authenticator, encodeAssertion } from "./webauthn";
 import { binary32, checkReview, checkReviewText, checkTap, type Review } from "./review";
-import { modeWords, releaseMetadata, releaseReadable, type Release } from "./envsets";
+import { filesWords, modeWords, onlyWords, releasedNames, releaseMetadata, releaseReadable, type Release } from "./envsets";
 import { encode, decode } from "./b64url";
 import { type PendingItem, type PasskeyInfo } from "./types";
 import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
@@ -186,7 +186,7 @@ export function checkEnvItem(text: string, s: EnvSelection, v: SealView) {
   if (!envOrdinary(r) || (s.action === "approve" && (ttl < 1 || ttl > r.ttl_seconds || (r.soft_cap_seconds > 0 && ttl > r.soft_cap_seconds))))
     throw Error("This env release needs its own tap");
   checkReviewText(text, { v: 3, object: "env", action: s.action, id: r.id, installation: v.installation, epoch: v.epoch, metadata: releaseMetadata(r), ttl_seconds: ttl });
-  return [`Ref ${r.id.slice(-6)} · ${s.action === "approve" ? `approve for ${ttl} seconds` : "deny"} · ${r.path} revision ${r.revision}`, modeWords(r.mode, r.host, r.names), `Requester explanation (unverified): ${r.reason}`, text].join("\n");
+  return [`Ref ${r.id.slice(-6)} · ${s.action === "approve" ? `approve for ${ttl} seconds` : "deny"} · ${r.path} revision ${r.revision}`, modeWords(r.mode, r.host, releasedNames(r)), onlyWords(r), filesWords(r.files), `Requester explanation (unverified): ${r.reason}`, text].filter(Boolean).join("\n");
 }
 export async function batchReview(
   api: Api,
@@ -537,7 +537,7 @@ export function multiPanel(
     on.onchange = () => {
       go.textContent = `Approve selected (${count()})`;
     };
-    box.append(h("div", { "data-env-release": r.id }, h("label", null, on, ` Ref ${r.id.slice(-6)} · ${r.host} · ${r.path} (${r.mode})`), h("label", null, " seconds ", ttl), h("label", null, deny, " Deny")));
+    box.append(h("div", { "data-env-release": r.id }, h("label", null, on, ` Ref ${r.id.slice(-6)} · ${r.host} · ${r.path} (${r.mode})${r.only ? ` · only ${r.only.join(", ")}` : ""}${r.files ? ` · files ${r.files.join(", ")}` : ""}`), h("label", null, " seconds ", ttl), h("label", null, deny, " Deny")));
   }
   // Description proposals, accepted as proposed (never under a window: it has no button here).
   // Accepting one ends the item's others, so at most one per item may be ticked; one whose

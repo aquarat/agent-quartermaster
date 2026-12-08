@@ -170,7 +170,7 @@ func (s *Server) proposalBinding(ctx context.Context, q *store.Q, host int64, pa
 // envPropose is POST /v2/env/proposals.
 func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 	var in envset.ProposalRequest
-	if err := decode(r, &in); err != nil {
+	if err := decodeN(r, &in, envset.MaxUploadBody); err != nil {
 		return nil, err
 	}
 	defer wipeEntries(in.Edit.Entries)
@@ -264,7 +264,7 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 		blocked = []string{}
 	}
 	x.P = envset.Proposal{Binding: b, ID: id, Ref: ref(id), Operation: op, Commitment: commit, Changes: changes, Reason: in.Reason, Peer: peer,
-		NewService: t.newService, NewSet: t.newSet, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(ProposalTTL).UnixMilli()}
+		NewService: t.newService, NewSet: t.newSet, Status: "pending", Created: now.UnixMilli(), Expires: now.Add(ProposalTTL).UnixMilli(), Files: envset.FileNames(in.Edit.Entries)}
 	if err = q.NewEnvProposal(ctx, x); err != nil {
 		return nil, err
 	}

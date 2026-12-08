@@ -778,11 +778,11 @@ func (s *Server) rekeyBucket(ctx context.Context, q *store.Q, row store.BucketRo
 			}
 			for i, r := range recs {
 				id, err1 := strictB64(r.I, 32)
-				c, err2 := strictB64(r.C, 8192+81+16)
+				c, err2 := strictB64(r.C, r.maxRecordBytes())
 				if err1 != nil || err2 != nil {
 					return errConflict("damaged env record")
 				}
-				n, err := reseal(seal.RoleEnvEntry, entryFields(row.Ref, id, r.sealedAs()), c)
+				n, err := reseal(r.role(), r.fields(row.Ref, id), c)
 				if err != nil {
 					return err
 				}

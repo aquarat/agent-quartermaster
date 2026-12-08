@@ -11,7 +11,7 @@ import type { MockBuckets } from "./buckets";
 import { MockCFItems } from "./cfitems";
 import { groupMetadata, sentNames, type EnvGroup, type EnvProposal } from "../src/envsets";
 import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
-import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, sshCommentProblem, type DeletedSet, type Edit, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
+import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, entryFromWire, isFile, sshCommentProblem, type DeletedSet, type Edit, type Entry, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
 import { type Description, type DescribeItem, type DescribeProposal, type ItemDescription, describeMetadataObject, descriptionProblem, normal, sameDescription } from "../src/describe";
@@ -192,6 +192,21 @@ export class MockVault {
   /** Per set: audit rows for the item view (newest first). */
   private history = new Map<string, { at: string; actor: string; action: string; object: string; detail: string }[]>();
   private values = new Map<string, Map<string, string>>();
+  /** Per set: its file entries, key → file name (0.19.0). A file's value in `values` is its
+   * bytes in standard base64. */
+  private fileNames = new Map<string, Map<string, string>>();
+  /** MOCK ONLY (tests): the last Vault form packet opened, as the page sealed it. */
+  lastEditPacket?: unknown;
+  private filesOf(set: string): Map<string, string> {
+    let m = this.fileNames.get(set);
+    if (!m) this.fileNames.set(set, (m = new Map()));
+    return m;
+  }
+  /** The Vault's view of a set's file entries: key, file name and size, never the bytes. */
+  private fileViews(set: string): { name: string; file: string; size: number }[] {
+    const values = this.values.get(set);
+    return [...(this.fileNames.get(set) ?? [])].filter(([n]) => values?.has(n)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, file]) => ({ name, file, size: Buffer.from(values!.get(name)!, "base64").length }));
+  }
   attempts = new Map<string, Attempt>();
   /** Per organisation: the policy and its revision, once a replacement was applied. */
   private policies = new Map<string, { policy: Record<string, unknown>; revision: number }>();
@@ -202,7 +217,7 @@ export class MockVault {
   standing: Record<string, unknown>[] = [];
 
   /** A host asks for a set (as `aqmas run` or `aqmas get` would): a pending release. */
-  addRelease(path: string, mode: string, host = "build-1", reason = "list devices for the inventory report"): string {
+  addRelease(path: string, mode: string, host = "build-1", reason = "list devices for the inventory report", only?: string[]): string {
     const s = this.sets.find((x) => `${x.org_slug}/${x.service_slug}/${x.set_slug}` === path);
     if (!s) throw new Error("no set " + path);
     const hst = this.hosts.find((x) => x.name === host)!;
@@ -213,6 +228,13 @@ export class MockVault {
       enrollment: hst.enrollment, host, class: hst.class, names: [...s.names], default_seconds: 3600, soft_cap_seconds: 86400, offers_indefinite: true,
       id, grant_id: "", mode, address: hst.address, reason, ttl_seconds: 600, deadline: Date.now() + 540_000, not_after: 0, status: "pending", consumed: false,
     });
+    // 0.19.0: `only` (sorted) and the released keys that are files, last and only when used.
+    const r = this.releases.at(-1)!;
+    const sorted = only ? [...new Set(only)].sort() : undefined;
+    if (sorted && (!sorted.length || sorted.some((n) => !s.names.includes(n)))) throw new Error("only: name keys of " + path);
+    if (sorted) r.only = sorted;
+    const files = [...(this.fileNames.get(s.set_id)?.keys() ?? [])].filter((n) => s.names.includes(n) && (!sorted || sorted.includes(n))).sort();
+    if (files.length) r.files = files;
     return id;
   }
   /** Multi-set requests (docs/API.md "Multi-set env releases"): every status. */
@@ -225,7 +247,7 @@ export class MockVault {
       const id = this.addRelease(path, mode, host);
       const r = this.releases.pop()!; // only its binding is kept (the first 16 keys)
       void id;
-      const { id: _i, grant_id: _g, mode: _m, address: _a, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, ...binding } = r;
+      const { id: _i, grant_id: _g, mode: _m, address: _a, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, only: _o, files: _f, ...binding } = r;
       return binding as unknown as EnvGroup["members"][number];
     });
     const id = "01MOCKENVGRP" + String(this.groups.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
@@ -240,11 +262,12 @@ export class MockVault {
    * pending ones. The values wait in `proposed` (the broker keeps them sealed to the bucket). */
   proposals: EnvProposal[] = [];
   private proposed = new Map<string, Record<string, string>>();
+  private proposedFiles = new Map<string, Record<string, string>>();
 
   /** A host asks to store values (as `aqmas set import|put|unset PATH --why REASON` would):
    * a pending proposal. `values` are the entries sent (for `unset`, the one key with any
    * value). With `create`, the set, and the service when it is missing too, need not exist. */
-  addProposal(path: string, operation: "import" | "put" | "unset", values: Record<string, string>, opts: { host?: string; reason?: string; create?: boolean; title?: string } = {}): string {
+  addProposal(path: string, operation: "import" | "put" | "unset", values: Record<string, string>, opts: { host?: string; reason?: string; create?: boolean; title?: string; files?: Record<string, string> } = {}): string {
     const [o, v, slug, ...rest] = path.split("/");
     const org = this.orgs.find((x) => x.slug === o);
     const hst = this.hosts.find((x) => x.name === (opts.host ?? "build-1"));
@@ -272,8 +295,16 @@ export class MockVault {
       id, ref: id.slice(-6).toUpperCase(), operation, commitment: hex(sha256(JSON.stringify(["aqmas-env-edit-v1", hex(randomBytes(32)), org.id, service, set, revision, operation, entries, changes]))), changes,
       reason: opts.reason ?? "store the values the deploy just generated", address: hst.address, new_service: !svc, new_set: !s, status: "pending", created_at: now, expires_at: now + 600_000, result_revision: 0,
     });
+    // 0.19.0: the proposed keys that are files (their values here are base64), last.
+    const files = Object.keys(opts.files ?? {}).filter((n) => n in values).sort();
+    if (files.length) this.proposals.at(-1)!.files = files;
     this.proposed.set(id, values);
+    if (files.length) this.proposedFiles.set(id, opts.files!);
     return id;
+  }
+  /** A proposal that sends a file (0.19.0): a renewed certificate for the TLS set. */
+  fileProposal(): string {
+    return this.addProposal("client-a/certs/tls", "put", { TLS_CERT: Buffer.from("-----BEGIN CERTIFICATE-----\nTU9DSyBSRU5FV0VE\n-----END CERTIFICATE-----\n").toString("base64") }, { reason: "the certificate was renewed", files: { TLS_CERT: "cert.pem" } });
   }
   /** The dev fixture's proposal: an import that adds, replaces and removes keys. */
   exampleProposal(): string {
@@ -403,6 +434,11 @@ export class MockVault {
     const values = p.operation === "import" ? new Map<string, string>() : this.values.get(s.set_id)!;
     for (const [name, value] of Object.entries(sent)) p.operation === "unset" ? values.delete(name) : values.set(name, value);
     this.values.set(s.set_id, values);
+    const files = p.operation === "import" ? new Map<string, string>() : this.filesOf(s.set_id);
+    const pf = this.proposedFiles.get(p.id) ?? {};
+    for (const [name, file] of Object.entries(pf)) if (!rv.drop.includes(name)) files.set(rv.rename.find((r) => r[0] === name)?.[1] ?? name, file);
+    for (const name of Object.keys(sent)) if (!Object.entries(pf).some(([n]) => (rv.rename.find((r) => r[0] === n)?.[1] ?? n) === name)) files.delete(name);
+    this.fileNames.set(s.set_id, files);
     s.revision++;
     s.names = [...values.keys()].sort();
     p.result_revision = s.revision;
@@ -660,8 +696,9 @@ export class MockVault {
       if (c.action === "approve") {
         Object.assign(r, { status: "approved", grant_id: "01MOCKGRANT" + String(r.id).slice(-6), ttl_seconds: c.ttl_seconds, not_after: Date.now() + Number(c.ttl_seconds) * 1000 });
         if (Number(c.standing_seconds ?? 0) > 0) {
-          const { grant_id: _g, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, id, mode, address, ...binding } = r;
-          this.standing.push({ ...binding, id, mode, address, max_ttl_seconds: c.ttl_seconds, created_at: Date.now(), expires_at: Date.now() + Number(c.standing_seconds) * 1000, uses: 0 });
+          const { grant_id: _g, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, only, files: _f, id, mode, address, ...binding } = r;
+          // As envset.Standing: the release's only list, last and only when it had one.
+          this.standing.push({ ...binding, id, mode, address, max_ttl_seconds: c.ttl_seconds, created_at: Date.now(), expires_at: Date.now() + Number(c.standing_seconds) * 1000, uses: 0, ...(only ? { only } : {}) });
         }
       } else {
         r.status = c.action === "deny" ? "denied" : "revoked";
@@ -710,6 +747,14 @@ export class MockVault {
       TLS_KEY: "-----BEGIN PRIVATE KEY-----\nTU9DSyBLRVkgTUFURVJJQUwsIE5PVCBBIFJFQUwgS0VZ\nbW9jayBsaW5lIHR3bw==\n-----END PRIVATE KEY-----\n",
     });
     set(client, "paas", "PaaS", "production", "Production env", 0, {});
+    // A set with file entries (0.19.0): a certificate and key pair beside a text value. A
+    // file's value is its bytes in base64.
+    const tls = set(client, "certs", "Certificates", "tls", "TLS certificates", 3, {
+      APP_URL: "https://staging.example.com",
+      TLS_CERT: Buffer.from("-----BEGIN CERTIFICATE-----\nTU9DSyBDRVJUSUZJQ0FURSwgTk9UIEEgUkVBTCBPTkU=\n-----END CERTIFICATE-----\n").toString("base64"),
+      TLS_KEY: Buffer.from([0x30, 0x82, 0x01, 0x00, 0x00, 0xff, 0xfe, 0x0a, ...Buffer.from("mock key material, not a real key")]).toString("base64"),
+    });
+    this.fileNames.set(tls.set_id, new Map([["TLS_CERT", "cert.pem"], ["TLS_KEY", "key.der"]]));
     set(club, "website", "Website", "deploy", "Deploy secrets", 2, { DEPLOY_TOKEN: "mock-deploy-token", APP_ID: "club-site" });
     const manifestKey = signer(personal, "firmware", "Firmware", "release-key", "Release key", "ed25519", 12);
     const imageKey = signer(personal, "firmware", "Firmware", "image-key", "Image key", "ed25519-sha256", 3);
@@ -842,7 +887,10 @@ export class MockVault {
       ssh_key_types: SSH_TYPES,
       bin_seconds: BIN_SECONDS,
       organisations: this.orgs,
-      sets: this.sets.map((s) => ({ ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : this.cap(s.set_id) })),
+      sets: this.sets.map((s) => {
+        const files = this.fileViews(s.set_id);
+        return { ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : this.cap(s.set_id), ...(files.length ? { files } : {}) };
+      }),
       deleted: this.deleted.map((d) => this.binnedView(d)),
       requests: this.requests.filter((r) => r.status === "pending" || r.status === "approved"),
       github: this.github.filter((r) => (r.status === "pending" && r.expires_at > Date.now()) || (r.status === "approved" && (r.until ?? 0) > Date.now())),
@@ -893,8 +941,15 @@ export class MockVault {
         const a = begin ? this.submit(session, c, "edit", s.set_id) : this.live(session, c.attempt_id);
         if (a.purpose !== "edit" || a.target !== s.set_id) fail(409, "conflict", "upload attempt expired; start again");
         const edit = JSON.parse((await this.open(a, "edit", c.attempt_id as string, s.set_id)).toString("utf8")) as Edit & { salt: string };
+        this.lastEditPacket = JSON.parse(JSON.stringify(edit));
         if (edit.operation !== "merge" && edit.operation !== "import") fail(400, "bad_request", "invalid form edit");
-        const e = { operation: edit.operation, entries: edit.entries ?? [], remove: edit.remove ?? [], salt: new Uint8Array(Buffer.from(edit.salt, "base64")) };
+        let entries: Entry[] = [];
+        try {
+          entries = ((edit.entries ?? []) as unknown[]).map(entryFromWire);
+        } catch (err) {
+          fail(400, "bad_request", (err as Error).message);
+        }
+        const e = { operation: edit.operation, entries, remove: edit.remove ?? [], salt: new Uint8Array(Buffer.from(edit.salt, "base64")) };
         let commitment = "", changes = "";
         try {
           commitment = await editCommitment(e, { org: s.org_id, service: s.service_id, set: s.set_id, revision: s.revision });
@@ -1042,7 +1097,7 @@ export class MockVault {
         if (a.purpose !== "edit" || a.target !== c.id) fail(409, "conflict", "upload attempt expired; start again");
         const edit = JSON.parse((await this.open(a, "edit", c.attempt_id as string, c.id)).toString("utf8")) as Edit & { salt: string };
         const e = { operation: edit.operation, entries: edit.entries ?? [], remove: edit.remove ?? [], salt: new Uint8Array(Buffer.from(edit.salt, "base64")) };
-        if (e.operation !== "import" || e.entries.length !== 1 || e.remove.length) fail(400, "bad_request", "a secret is one name and one value");
+        if (e.operation !== "import" || e.entries.length !== 1 || e.remove.length || isFile(e.entries[0]!)) fail(400, "bad_request", "a secret is one name and one value");
         let commitment = "";
         try {
           commitment = await editCommitment(e, { org: po.id, service: svc.id, set: c.id, revision: 0 });
@@ -1453,9 +1508,19 @@ export class MockVault {
           const s = this.sets.find((x) => x.set_id === c.id)!;
           const edit = reviewed.facts.edit as Edit;
           const values = edit.operation === "import" ? new Map<string, string>() : this.values.get(s.set_id)!;
-          for (const e of edit.entries) values.set(e.name, e.value);
-          for (const n of edit.remove) values.delete(n);
+          const files = edit.operation === "import" ? new Map<string, string>() : this.filesOf(s.set_id);
+          for (const e of edit.entries) {
+            if (isFile(e)) {
+              values.set(e.name, Buffer.from(e.bytes).toString("base64"));
+              files.set(e.name, e.file);
+            } else {
+              values.set(e.name, e.value);
+              files.delete(e.name);
+            }
+          }
+          for (const n of edit.remove) values.delete(n), files.delete(n);
           this.values.set(s.set_id, values);
+          this.fileNames.set(s.set_id, files);
           s.revision++;
           s.names = [...values.keys()].sort();
           this.note(s.set_id, "vault_commit", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=${s.revision} changes=${signed.changes}`);
@@ -1464,9 +1529,11 @@ export class MockVault {
         case "rename": {
           const s = this.sets.find((x) => x.set_id === c.id)!;
           const values = this.values.get(s.set_id)!;
+          const files = this.filesOf(s.set_id);
           for (const [from, to] of signed.rename as [string, string][]) {
             values.set(to, values.get(from)!);
             values.delete(from);
+            if (files.has(from)) files.set(to, files.get(from)!), files.delete(from);
           }
           s.revision++;
           s.names = [...values.keys()].sort();
@@ -1476,7 +1543,9 @@ export class MockVault {
         case "reveal": {
           const s = this.sets.find((x) => x.set_id === c.id)!;
           const names = signed.names as string[];
-          const plain = utf8(JSON.stringify({ entries: names.map((n) => ({ name: n, value: this.values.get(s.set_id)!.get(n)! })) }));
+          // A file entry in its wire form (envset.Entry.MarshalJSON): {"name","file","data"}.
+          const files = this.fileNames.get(s.set_id);
+          const plain = utf8(JSON.stringify({ entries: names.map((n) => (files?.has(n) ? { name: n, file: files.get(n)!, data: this.values.get(s.set_id)!.get(n)! } : { name: n, value: this.values.get(s.set_id)!.get(n)! })) }));
           const recipientPublicKey = await suite.kem.deserializePublicKey(ab(Buffer.from(signed.recipient as string, "base64url")));
           const sender = await suite.createSenderContext({ recipientPublicKey, info: ab(tuple("hpke-vault", Buffer.from(this.installation, "base64url"), utf8("reveal"))) });
           const ct = await sender.seal(ab(plain), ab(tuple("hpke-vault-aad", sha256(c.text as string), Buffer.from(this.epoch, "base64url"), utf8(s.set_id))));
@@ -1490,7 +1559,7 @@ export class MockVault {
           this.sets.push(s);
           // A secret's note and link are its description (revision 1, written by the owner).
           if (m.note || m.url) this.describes.set(s.set_id, { text: m.note ?? "", url: m.url ?? "", facts: [], revision: 1, host: "", edited: false, accepted_at: Date.now() });
-          this.values.set(s.set_id, new Map([[edit.entries[0]!.name, edit.entries[0]!.value]]));
+          this.values.set(s.set_id, new Map([[edit.entries[0]!.name, (edit.entries[0] as { value: string }).value]]));
           this.note(s.set_id, "vault_secret_create", `${s.org_slug}/${s.service_slug}/${s.set_slug} revision=1 env=${s.names[0]}`);
           return { set_id: s.set_id, path: `${s.org_slug}/${s.service_slug}/${s.set_slug}`, env_name: s.names[0] };
         }

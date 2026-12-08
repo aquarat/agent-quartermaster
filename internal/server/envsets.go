@@ -31,7 +31,11 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 			}
 			// No network read inside BEGIN IMMEDIATE.
 			if r.Method == http.MethodPost {
-				b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+				limit := int64(maxBody)
+				if secret { // the routes that carry values (upload, proposals, collect)
+					limit = envset.MaxUploadBody
+				}
+				b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 				if err != nil {
 					s.writeErr(w, r, errBad("body too large or unreadable"))
 					return
@@ -86,7 +90,11 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 		}
 		// Beside the binding, not in it: the binding is what requests and cards sign.
 		d, err := s.revisionDelivery(ctx, q, b.Set, b.Revision)
-		return envSetView{b, &d}, err
+		if err != nil {
+			return nil, err
+		}
+		files, err := s.revisionFiles(ctx, q, b.Set, b.Revision)
+		return envSetView{b, &d, files}, err
 	})
 	route("POST /v2/env/upload", true, s.envUpload)
 	route("POST /v2/env/proposals", true, s.envPropose)
@@ -113,11 +121,13 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 type envSetView struct {
 	envset.Binding
 	FileDelivery *envset.FileDelivery `json:"file_delivery,omitempty"`
+	// Files (0.19.0) are the revision's keys that are files: released only with --files.
+	Files []string `json:"files,omitempty"`
 }
 
 func (s *Server) envUpload(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 	var in envset.Upload
-	if err := decode(r, &in); err != nil {
+	if err := decodeN(r, &in, envset.MaxUploadBody); err != nil {
 		return nil, err
 	}
 	x, err := q.EnvTicket(ctx, h.ID, ids.Hash(in.Ticket), s.now())
@@ -179,6 +189,11 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		// FileQuote: `aqmas checkout --file --quote` (0.15.0) writes FileQuote values
 		// single-quoted. An older CLI sends nothing and writes bare values only.
 		FileQuote bool `json:"file_quote"`
+		// Only (0.19.0) names the keys to release (sorted); absent: all of them.
+		// Files (0.19.0): the CLI delivers file entries as files (--files). An older
+		// CLI sends neither and is refused a release that would include a file.
+		Only  []string `json:"only"`
+		Files bool     `json:"files"`
 	}
 	if err := decode(r, &in); err != nil {
 		return nil, err
@@ -195,15 +210,33 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		// (using up the release) and then refuse them, or not expect some to be withheld.
 		return nil, &apiErr{409, "upgrade_required", "this set holds names that this aqmas version does not deliver (its name rules are older than 0.13.0): upgrade aqmas on this host, then ask again"}
 	}
-	if !slices.ContainsFunc(b.Names, envset.Deliverable) {
-		return nil, errConflict("every name of this set is blocked, so nothing would be delivered: the owner can rename or drop them in the Vault")
+	if err := envset.CheckOnly(in.Only, b.Names); err != nil {
+		return nil, errBad(err.Error())
+	}
+	delivers := envset.Released(b.Names, in.Only)
+	if !slices.ContainsFunc(delivers, envset.Deliverable) {
+		return nil, errConflict("every name this would release is blocked, so nothing would be delivered: the owner can rename or drop them in the Vault")
+	}
+	allFiles, err := s.revisionFiles(ctx, q, b.Set, b.Revision)
+	if err != nil {
+		return nil, err
+	}
+	files := envset.Released(allFiles, in.Only)
+	if len(files) == 0 {
+		files = nil
+	}
+	if len(files) > 0 && !in.Files {
+		// Refused before the owner is asked: a file is delivered only as a file, and a
+		// CLI older than 0.19.0 would deliver it as an environment value.
+		return nil, &apiErr{409, "needs_files", fmt.Sprintf("%s %s stored as files: add --files to get them as files (aqmas 0.19.0 or later), or --only to leave them out", strings.Join(files, ", "), map[bool]string{true: "is", false: "are"}[len(files) == 1])}
 	}
 	if in.Mode == "get" {
-		// `aqmas get`: one secret's value, printed by the requesting process.
+		// `aqmas get`: one secret's value (or, with only, one key of a set), printed by
+		// the requesting process.
 		if secret, err := q.IsSecret(ctx, b.Set); err != nil {
 			return nil, err
-		} else if !secret || len(b.Names) != 1 {
-			return nil, errBad("aqmas get delivers a single secret; this is an env set: use aqmas run (or make it a secret in the Vault)")
+		} else if len(delivers) != 1 || in.Only == nil && (!secret || len(b.Names) != 1) {
+			return nil, errBad("aqmas get delivers a single secret, or one key of a set with --only NAME; this is an env set: use aqmas run (or make it a secret in the Vault)")
 		}
 		if _, deny, err := q.OrgFlags(ctx, b.Org, b.PolicyRevision); err != nil {
 			return nil, err
@@ -220,6 +253,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		if err != nil {
 			return nil, err
 		}
+		d = d.Without(slices.DeleteFunc(slices.Clone(b.Names), func(n string) bool { return slices.Contains(delivers, n) }))
 		var fr *envset.FileRefusal
 		if err = d.Refusal(in.FileQuote); errors.As(err, &fr) {
 			fr.Broker = true // the asking CLI may predate --quote
@@ -255,7 +289,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	if err != nil {
 		return nil, err
 	}
-	out := envset.Release{Binding: b, ID: ids.New(), Mode: in.Mode, Peer: peer, Reason: in.Reason, TTL: ttl, Deadline: now.Add(secs(s.cfg.TTL.PendingExpirySeconds)).UnixMilli(), Status: "pending"}
+	out := envset.Release{Binding: b, ID: ids.New(), Mode: in.Mode, Peer: peer, Reason: in.Reason, TTL: ttl, Deadline: now.Add(secs(s.cfg.TTL.PendingExpirySeconds)).UnixMilli(), Status: "pending", Only: in.Only, Files: files}
 	// A "don't ask again" rule approves without a tap. The pending limit is
 	// about cards waiting for the owner, so it is checked only without one.
 	st, err := s.envStandingFor(ctx, q, h.ID, out)
@@ -282,7 +316,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	if err = q.NewEnvRelease(ctx, h.ID, out); err != nil {
 		return nil, err
 	}
-	if err = q.Audit(ctx, now, "host:"+h.Name, "env_request", "request:"+out.ID, b.Path+" mode="+out.Mode); err != nil {
+	if err = q.Audit(ctx, now, "host:"+h.Name, "env_request", "request:"+out.ID, b.Path+" mode="+out.Mode+releaseShape(out)); err != nil {
 		return out, err
 	}
 	if st == nil {
@@ -290,7 +324,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 			c.after = func() {
 				s.bcast.notify()
-				s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants the values of %s (%s) [ref %s]", h.Name, b.Path, out.Mode, ref(out.ID)), URL: s.cfg.PublicBaseURL + "/",
+				s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants the values of %s (%s)%s [ref %s]", h.Name, b.Path, out.Mode, releaseShape(out), ref(out.ID)), URL: s.cfg.PublicBaseURL + "/",
 					ID: out.ID, Host: h.Name, Kind: pkEnvRelease})
 			}
 		}
@@ -316,6 +350,19 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 	// of a request it just made); its first poll finds it approved.
 	s.vetAfter(ctx, "env-release", out.ID)
 	return out, q.Audit(ctx, now, "system", "env_auto_approve", "request:"+out.ID, fmt.Sprintf("%s revision=%d mode=%s standing=%s host=%s ttl=%d from=%s", b.Path, b.Revision, out.Mode, st.ID, h.Name, ttl, peer))
+}
+
+// releaseShape is " only=A,B files=C" for a release that uses them ("" otherwise): names
+// only, for notices and the audit log.
+func releaseShape(r envset.Release) string {
+	out := ""
+	if r.Only != nil {
+		out += " only=" + strings.Join(r.Only, ",")
+	}
+	if r.Files != nil {
+		out += " files=" + strings.Join(r.Files, ",")
+	}
+	return out
 }
 
 // Limits on what one "don't ask again" rule issues without a tap.
@@ -348,11 +395,21 @@ func (s *Server) envStandingFor(ctx context.Context, q *store.Q, host int64, r e
 		return nil, err
 	}
 	for _, st := range rules {
-		if st.Mode == r.Mode && st.Peer == r.Peer && r.TTL > 0 && reflect.DeepEqual(st.Binding, r.Binding) {
+		if st.Mode == r.Mode && st.Peer == r.Peer && r.TTL > 0 && reflect.DeepEqual(st.Binding, r.Binding) && onlyCovers(st.Only, r.Only) {
 			return &envRule{st, row}, nil
 		}
 	}
 	return nil, nil
+}
+
+// onlyCovers reports whether a rule made with only list rule releases everything a request
+// with only list asked asks for: a rule for every key covers any request, a rule for some
+// keys only requests for some of those.
+func onlyCovers(rule, asked []string) bool {
+	if rule == nil {
+		return true
+	}
+	return asked != nil && !slices.ContainsFunc(asked, func(n string) bool { return !slices.Contains(rule, n) })
 }
 
 // revokeUnder finishes ending rules: the releases they approved that are not
@@ -417,6 +474,14 @@ func (s *Server) envCollect(ctx context.Context, q *store.Q, r *http.Request, h 
 	if err != nil {
 		return nil, err
 	}
+	// Exactly what the owner approved: the keys in only (all without it), and a file
+	// only if the release says it is one (the revision is the one bound, so this holds
+	// unless the database was edited; then nothing is delivered).
+	all = slices.DeleteFunc(all, func(e envset.Entry) bool { return v.Only != nil && !slices.Contains(v.Only, e.Name) })
+	if !slices.Equal(envset.FileNames(all), v.Files) {
+		clear(all)
+		return nil, errConflict("the release does not match the set's files")
+	}
 	// A blocked name is never delivered, whatever approved the release (a tap or a
 	// "don't ask again" rule): it is withheld until the owner renames or drops it.
 	entries, withheld := []envset.Entry{}, []string{}
@@ -434,7 +499,7 @@ func (s *Server) envCollect(ctx context.Context, q *store.Q, r *http.Request, h 
 	}
 	v.Consumed = true
 	s.releaseAfter(ctx, "env:"+v.ID)
-	detail := fmt.Sprintf("%s revision=%d enrollment=%s", v.Path, v.Revision, v.Enrollment)
+	detail := fmt.Sprintf("%s revision=%d enrollment=%s%s", v.Path, v.Revision, v.Enrollment, releaseShape(v))
 	if len(withheld) > 0 {
 		detail += " withheld=" + strings.Join(withheld, ",")
 	}
@@ -885,7 +950,7 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 					return err2
 				}
 				now := s.now()
-				err = q.NewEnvStanding(ctx, host, envset.Standing{Binding: v.Binding, ID: v.ID, Mode: v.Mode, Peer: v.Peer, MaxTTL: m.TTL, Created: now.UnixMilli(), Expires: now.Add(secs(m.Standing)).UnixMilli()})
+				err = q.NewEnvStanding(ctx, host, envset.Standing{Binding: v.Binding, ID: v.ID, Mode: v.Mode, Peer: v.Peer, MaxTTL: m.TTL, Created: now.UnixMilli(), Expires: now.Add(secs(m.Standing)).UnixMilli(), Only: v.Only})
 			}
 		case "standing-revoke":
 			var n int

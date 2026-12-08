@@ -38,7 +38,9 @@ import (
 
 const (
 	vaultAttemptTTL = 5 * time.Minute
-	vaultMaxPacket  = 48 << 10
+	// vaultMaxPacket holds a whole set: 256 KiB of names and values (files among them) in
+	// JSON with base64 file data and text values escaped up to six bytes each, with room.
+	vaultMaxPacket = 640 << 10
 )
 
 // vaultPending is a secret in transit, held only in memory for a few minutes:
@@ -223,6 +225,42 @@ type vaultSetView struct {
 	AuthorizedKey string `json:"authorized_key,omitempty"`
 	// A GitHub item's login, token records and bounds (flattened; absent otherwise).
 	*ghItemView
+	// Files (0.19.0): the current revision's file entries, by key: file name and size.
+	Files []vaultFileView `json:"files,omitempty"`
+}
+
+// vaultFileView is one file entry as the Vault lists it (never its bytes).
+type vaultFileView struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+	Size int    `json:"size"`
+}
+
+// setFiles lists a set revision's file entries from its records (no decryption: the size is
+// the ciphertext's length less the envelope).
+func setFiles(ctx context.Context, q *store.Q, t store.VaultTarget) ([]vaultFileView, error) {
+	if t.Revision == 0 || t.Kind != "env-set" && t.Kind != "secret" {
+		return nil, nil
+	}
+	r, err := q.EnvCipher(ctx, t.SetID, t.Revision)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := parseRecords(r.Payload, true)
+	if err != nil {
+		return nil, err
+	}
+	var out []vaultFileView
+	for _, x := range recs {
+		if x.FN != "" {
+			c, err := strictB64(x.C, x.maxRecordBytes())
+			if err != nil || len(c) < 81 {
+				return nil, errConflict("damaged env record")
+			}
+			out = append(out, vaultFileView{Name: x.N, File: x.FN, Size: len(c) - 81})
+		}
+	}
+	return out, nil
 }
 
 // setView adds the public key forms the Vault shows: hex, PEM and a SHA-256
@@ -283,6 +321,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		}
 		for _, t := range sets {
 			v := setView(t)
+			if v.Files, err = setFiles(ctx, q, t); err != nil {
+				return err
+			}
 			if g, ok := items[t.SetID]; ok && t.Kind == api.KindGitHub {
 				v.StandingCap = g.Bounds.StandingCap
 				v.ghItemView = &ghItemView{Login: g.Login, UserID: g.UserID, Main: g.Main, Workflow: g.Workflow, Bounds: g.Bounds, CheckedAt: g.Checked}
@@ -964,7 +1005,8 @@ func signBindingEqual(a, b signer.Binding) bool {
 
 func (s *Server) vaultChallenge(ctx context.Context, r *http.Request, sess string) (any, error) {
 	var in vaultChoice
-	if err := decode(r, &in); err != nil {
+	if err := decodeN(r, &in, 1<<20); err != nil { // vaultMaxPacket in base64, and JSON
+
 		return nil, err
 	}
 	var meta string

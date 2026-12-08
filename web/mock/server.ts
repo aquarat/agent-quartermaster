@@ -5,9 +5,11 @@
 //   bun mock/server.ts --port 9000 --fresh
 //   bun mock/server.ts --overflow   include long, unbroken approval and review fixtures
 //   GET /mock/spawn         adds a new pending SSH request (dev convenience)
-//   GET /mock/propose       adds an env proposal: a host asks to store values (sealed view)
+//   GET /mock/propose       adds an env proposal: a host asks to store values (sealed view);
+//                           ?files=1: a proposal that sends a file (client-a/certs/tls)
 //   GET /mock/describe?path=&host=   a host proposes a description for an item (sealed view)
-//   GET /mock/release?path=&why=   adds a pending env release (sealed view)
+//   GET /mock/release?path=&why=&mode=&only=A,B   adds a pending env release (sealed view);
+//                           client-a/certs/tls holds files, e.g. ?path=client-a/certs/tls&only=TLS_CERT,TLS_KEY
 //   GET /mock/login         MOCK ONLY: signs this browser in without a passkey (screenshots)
 //   GET /mock/setup?...     jumps Settings → Setup to a state (see mock/setup.ts)
 //   GET /mock/vault?mode=buckets|migration-required&closed=1   sealed view (mock/vault.ts, mock/buckets.ts)
@@ -1467,7 +1469,7 @@ export function startMock(opts: MockOptions = {}) {
           res = json({ error: "unavailable", message: "broker restarting" }, 502);
         } else if (url.pathname === "/mock/propose") {
           // MOCK ONLY: a host asks to store values (the sealed view's approval card).
-          res = json({ proposed: store.vault.exampleProposal() });
+          res = json({ proposed: url.searchParams.get("files") ? store.vault.fileProposal() : store.vault.exampleProposal() });
         } else if (url.pathname === "/mock/describe") {
           // MOCK ONLY: a host proposes a description (the Approvals page's proposal card).
           res = json({ proposed: store.vault.exampleDescribeProposal(url.searchParams.get("path") ?? undefined, url.searchParams.get("host") ?? undefined) });
@@ -1475,7 +1477,8 @@ export function startMock(opts: MockOptions = {}) {
           // MOCK ONLY: a host asks for an env set (the sealed view's env release card).
           const set = store.vault.sets.find((x) => x.kind === "env-set") ?? store.vault.sets[0]!;
           const path = url.searchParams.get("path") ?? `${set.org_slug}/${set.service_slug}/${set.set_slug}`;
-          res = json({ release: store.vault.addRelease(path, url.searchParams.get("mode") ?? "process", undefined, url.searchParams.get("why") ?? undefined) });
+          const only = url.searchParams.get("only");
+          res = json({ release: store.vault.addRelease(path, url.searchParams.get("mode") ?? "process", undefined, url.searchParams.get("why") ?? undefined, only ? only.split(",") : undefined) });
         } else if (url.pathname === "/mock/cf-held") {
           // MOCK ONLY: hold (or release) a Cloudflare item.
           const x = store.vault.cfItems.items.find((i) => store.vault.cfItems.pathOf(i) === url.searchParams.get("path"));

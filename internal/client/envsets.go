@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 func (e *Env) envBinding(ctx context.Context, c *APIClient, path string) (envset.Binding, error) {
@@ -33,19 +34,31 @@ func (e *Env) envBinding(ctx context.Context, c *APIClient, path string) (envset
 // envSet is envBinding and what `aqmas checkout --file` can do with the revision (nil from
 // a broker before 0.15.0, which does not say).
 func (e *Env) envSet(ctx context.Context, c *APIClient, path string) (envset.Binding, *envset.FileDelivery, error) {
-	var v struct {
-		envset.Binding
-		FileDelivery *envset.FileDelivery `json:"file_delivery"`
-	}
+	v, err := e.envSetInfo(ctx, c, path)
+	return v.Binding, v.FileDelivery, err
+}
+
+// setInfo is GET /v2/env/set: the binding, what a checkout file can carry (0.15.0) and which
+// keys are files (0.19.0; none from an older broker, which stores no files).
+type setInfo struct {
+	envset.Binding
+	FileDelivery *envset.FileDelivery `json:"file_delivery"`
+	Files        []string             `json:"files"`
+}
+
+func (e *Env) envSetInfo(ctx context.Context, c *APIClient, path string) (setInfo, error) {
+	var v setInfo
 	if !envset.ValidPath(path) {
-		return v.Binding, nil, &UsageError{Msg: "expected an exact org/service/set path"}
+		return v, &UsageError{Msg: "expected an exact org/service/set path"}
 	}
 	err := c.do(ctx, "GET", "/v2/env/set?path="+url.QueryEscape(path), nil, &v)
 	b := v.Binding
 	if err == nil && (b.Path != path || b.Org == "" || b.Service == "" || b.Set == "" || b.Enrollment == "" || b.Revision < 0) {
 		err = errors.New("unexpected env binding")
 	}
-	return b, v.FileDelivery, err
+	// The broker's file list names keys of this set only: anything else is ignored.
+	v.Files = slices.DeleteFunc(v.Files, func(n string) bool { return !slices.Contains(b.Names, n) })
+	return v, err
 }
 func bounded(in io.Reader, max int) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(in, int64(max)+1))
@@ -64,12 +77,18 @@ type SetOptions struct {
 	// new set's title (default: its name).
 	Create bool
 	Title  string
+	// File (set put --from-file, 0.19.0) stores a file.
+	File *FileSource
 }
 
 // readEdit reads what the edit stores, before anything is sent: an import's
 // file (checked as `aqmas set check` does; every problem is printed, by line
 // number only), a put's value from the hidden prompt or stdin, an unset's name.
-func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
+// FileSource is `aqmas set put PATH KEY --from-file FILE [--file-name NAME]` (0.19.0): the
+// key stores the file's exact bytes under a file name (default: FILE's base name).
+type FileSource struct{ Path, Name string }
+
+func (e *Env) readEdit(op, key, from string, file *FileSource) (envset.Edit, error) {
 	edit := envset.Edit{Op: op, Salt: make([]byte, 32)}
 	if _, err := rand.Read(edit.Salt); err != nil {
 		return edit, err
@@ -98,6 +117,22 @@ func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
 			edit.Entries = []envset.Entry{{Name: key}}
 			break
 		}
+		if file != nil {
+			name := cmp.Or(file.Name, filepath.Base(file.Path))
+			if !envset.ValidFileName(name) {
+				return edit, &UsageError{Msg: "not a file name aqmas stores: " + sanitize(name) + " (letters, digits, . _ and -, at most 128, not starting with . or -): give --file-name NAME"}
+			}
+			raw, err := readFileEntry(file.Path)
+			if err != nil {
+				return edit, err
+			}
+			edit.Entries = []envset.Entry{{Name: key, Value: string(raw), File: name}}
+			clear(raw)
+			if err = envset.CheckEntries(edit.Entries); err != nil {
+				return edit, err
+			}
+			break
+		}
 		var raw []byte
 		var err error
 		if e.StdinIsTTY {
@@ -121,6 +156,24 @@ func (e *Env) readEdit(op, key, from string) (envset.Edit, error) {
 	return edit, nil
 }
 
+// readFileEntry reads a file to store (set put --from-file): a trusted, owned regular file
+// of 1 byte to envset.MaxFileBytes, any bytes.
+func readFileEntry(from string) ([]byte, error) {
+	f, err := openImport(from)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := bounded(f, envset.MaxFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s is unreadable or larger than %d KiB", sanitize(from), envset.MaxFileBytes>>10)
+	}
+	if len(b) == 0 {
+		return nil, fmt.Errorf("%s is empty", sanitize(from))
+	}
+	return b, nil
+}
+
 func readImport(from string) ([]byte, error) {
 	f, err := openImport(from)
 	if err != nil {
@@ -133,11 +186,11 @@ func readImport(from string) ([]byte, error) {
 // SetEdit is the owner-device ticket flow: the edit is uploaded against a
 // one-use ticket from the Vault and committed there. ticketFD < 0 reads the
 // ticket at a hidden prompt.
-func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD int) error {
+func (e *Env) SetEdit(ctx context.Context, op, path, key, from string, ticketFD int, file *FileSource) error {
 	if !envset.ValidPath(path) {
 		return &UsageError{Msg: "expected an exact org/service/set path"}
 	}
-	edit, err := e.readEdit(op, key, from)
+	edit, err := e.readEdit(op, key, from, file)
 	defer wipe(edit.Entries)
 	if err != nil {
 		return err
@@ -219,6 +272,9 @@ func (e *Env) blockedNotice(op string, edit envset.Edit) {
 // only). The reason is a few words about the characters, never the value.
 func fileNotes(entries []envset.Entry) (quote []string, process []string) {
 	for _, x := range entries {
+		if x.IsFile() {
+			continue // a file entry is delivered as a file, never written into a .env
+		}
 		switch c, why := envset.FileClass(x.Value); c {
 		case envset.FileQuote:
 			quote = append(quote, x.Name)
@@ -332,7 +388,7 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		return none, &UsageError{Msg: "--create goes with set import or set put"}
 	}
 	// The file or value is read and checked before anything is sent.
-	edit, err := e.readEdit(o.Op, o.Key, o.From)
+	edit, err := e.readEdit(o.Op, o.Key, o.From, o.File)
 	defer wipe(edit.Entries)
 	if err != nil {
 		return none, err
@@ -565,6 +621,12 @@ func (e *Env) SetCheck(ctx context.Context, from, path string) error {
 	return nil
 }
 func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int, quote bool) (envset.Collection, error) {
+	return e.envReleaseOf(ctx, c, b, mode, why, ttl, quote, nil, false)
+}
+
+// envReleaseOf asks for a release of only (nil: every key) and, with files, says this CLI
+// delivers file entries as files (0.19.0).
+func (e *Env) envReleaseOf(ctx context.Context, c *APIClient, b envset.Binding, mode, why string, ttl int, quote bool, only []string, files bool) (envset.Collection, error) {
 	var empty envset.Collection
 	why, err := e.checkWhy(why)
 	if err != nil {
@@ -579,12 +641,29 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 	if mode == "file" && quote {
 		req["file_quote"] = true
 	}
+	if only != nil {
+		req["only"] = only
+	}
+	if files {
+		req["files"] = true
+	}
 	if err = c.do(ctx, "POST", "/v2/env/requests", req, &v); err != nil {
 		return empty, err
 	}
-	if !reflect.DeepEqual(v.Binding, b) || v.Mode != mode || v.Status != "pending" || !safeID(v.ID) {
+	if !reflect.DeepEqual(v.Binding, b) || v.Mode != mode || v.Status != "pending" || !safeID(v.ID) || !slices.Equal(v.Only, only) || !files && v.Files != nil {
+		if safeID(v.ID) {
+			// Not what was asked (a broker older than 0.19.0 ignores only and asks for the
+			// whole set): withdraw it so that no release of more is left behind.
+			bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = c.do(bg, "POST", "/v2/env/requests/"+v.ID+"/cancel", nil, nil)
+			cancel()
+		}
+		if only != nil && v.Only == nil {
+			return empty, errors.New("the broker does not release some keys only (--only needs aqmas 0.19.0 on the bastion); the request was withdrawn")
+		}
 		return empty, errors.New("invalid env request response")
 	}
+	asked := v
 	id := v.ID
 	end := time.Now().Add(min(time.Until(time.UnixMilli(v.Deadline))+2*time.Minute, 24*time.Hour))
 	e.logf("awaiting %s release of %s revision %d; open the approval page · Ref %s", mode, b.Path, b.Revision, RefCode(id))
@@ -604,7 +683,7 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 		if err = c.do(ctx, "GET", "/v2/env/requests/"+id, nil, &v); err != nil {
 			return empty, err
 		}
-		if !reflect.DeepEqual(v.Binding, b) || v.ID != id || v.Mode != mode {
+		if !reflect.DeepEqual(v.Binding, b) || v.ID != id || v.Mode != mode || !slices.Equal(v.Only, asked.Only) || !slices.Equal(v.Files, asked.Files) {
 			return empty, errors.New("release binding changed")
 		}
 		switch v.Status {
@@ -645,12 +724,15 @@ func (e *Env) envRelease(ctx context.Context, c *APIClient, b envset.Binding, mo
 func checkCollected(b envset.Binding, v envset.Release, out envset.Collection) (envset.Collection, error) {
 	var empty envset.Collection
 	got := envset.Names(out.Entries)
-	if !reflect.DeepEqual(out.Release, v) || envset.CheckEntries(out.Entries) != nil || slices.ContainsFunc(got, func(n string) bool { return !slices.Contains(b.Names, n) }) {
+	// Exactly the keys asked for (only), and a file only where the release says so.
+	names := envset.Released(b.Names, v.Only)
+	if !reflect.DeepEqual(out.Release, v) || envset.CheckEntries(out.Entries) != nil || slices.ContainsFunc(got, func(n string) bool { return !slices.Contains(names, n) }) ||
+		slices.ContainsFunc(out.Entries, func(x envset.Entry) bool { return x.IsFile() != slices.Contains(v.Files, x.Name) }) {
 		wipe(out.Entries)
 		return empty, errors.New("collected env release does not match the reviewed revision")
 	}
-	withheld := envset.Blocked(b.Names)
-	for _, n := range b.Names {
+	withheld := envset.Blocked(names)
+	for _, n := range names {
 		if !slices.Contains(got, n) && !slices.Contains(withheld, n) {
 			if !slices.Contains(out.Withheld, n) {
 				wipe(out.Entries)
@@ -668,11 +750,70 @@ func checkCollected(b envset.Binding, v envset.Release, out envset.Collection) (
 	return out, nil
 }
 
+// runWithFiles is aqmas run --files: the files go to a private RAM directory for as long
+// as the command runs (not exec: aqmas waits, then removes them and checks the grant in).
+func (e *Env) runWithFiles(ctx context.Context, c *APIClient, o EnvOptions, exe string, out envset.Collection) error {
+	_ = ReapEnv()
+	var id [8]byte
+	rand.Read(id[:])
+	slot := "env-run-" + hex.EncodeToString(id[:])
+	r := checkoutRecord{Path: o.Path, Mode: "process", Grant: out.Release.Grant, Names: envset.Names(out.Entries), Until: out.Release.Until}
+	g, err := e.grantFiles(slot, r, "", out.Entries, false, false)
+	wipe(out.Entries)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := g.remove(); err != nil {
+			e.logf("could not remove the files of %s: %v; aqmas reap-checkouts removes them", o.Path, err)
+		}
+		end, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = c.do(end, "POST", "/v2/env/grants/"+out.Release.Grant+"/checkin", nil, nil)
+	}()
+	env := append(baseEnv(), entryEnv(g.entries)...)
+	if o.Run != nil {
+		return o.Run(exe, o.Command, env)
+	}
+	code, err := e.runChild(ctx, o.Command, env)
+	if err == nil && code != 0 {
+		err = &ChildExit{Code: code}
+	}
+	return err
+}
+
+// baseEnv is what a delivered command inherits from aqmas's own environment.
+func baseEnv() []string {
+	env := []string{}
+	for _, n := range []string{"HOME", "PATH", "USER", "LANG", "TMPDIR", "TERM"} {
+		if v, ok := os.LookupEnv(n); ok {
+			env = append(env, n+"="+v)
+		}
+	}
+	return env
+}
+
+func entryEnv(entries []envset.Entry) []string {
+	out := make([]string, 0, len(entries))
+	for _, x := range entries {
+		out = append(out, x.Name+"="+x.Value)
+	}
+	return out
+}
+
+// ChildExit is a command aqmas ran and waited for (aqmas run --files): its exit status
+// (128+signal when killed) becomes aqmas's own.
+type ChildExit struct{ Code int }
+
+func (e *ChildExit) Error() string { return fmt.Sprintf("the command exited with status %d", e.Code) }
+
 type checkoutRecord struct {
 	Path, Mode, Grant, Link, CWD, Base string
 	Names                              []string
 	Until                              int64
 	Dev, Ino                           uint64
+	// Files (0.19.0) are the file names written under the grant directory's files/.
+	Files []string `json:",omitempty"`
 }
 
 func (e *Env) envSlot(cfg *Config, path, mode string) (string, error) {
@@ -703,6 +844,11 @@ type EnvOptions struct {
 	// Run, when set, starts the command and returns instead of replacing this
 	// process (the MCP server). env is the child's complete environment.
 	Run func(exe string, argv, env []string) error
+	// Only (0.19.0) releases these keys of the set and no other (sorted; nil: all).
+	Only []string
+	// Files (0.19.0, --files) delivers file entries as RAM-backed files, their variables
+	// holding the paths.
+	Files bool
 }
 
 // EnvUse delivers with the classic argument list (run, checkout, checkout-shell).
@@ -727,20 +873,38 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if err != nil {
 		return err
 	}
-	b, files, err := e.envSet(ctx, c, path)
+	info, err := e.envSetInfo(ctx, c, path)
 	if err != nil {
 		return err
 	}
-	if (mode == "get" || o.EnvName != "") && len(b.Names) != 1 {
-		if mode == "get" {
-			return &UsageError{Msg: fmt.Sprintf("aqmas get prints one secret; %s holds %d values: use aqmas run %s --why \"...\" -- COMMAND", path, len(b.Names), path)}
+	b, files := info.Binding, info.FileDelivery
+	only := o.Only
+	if only != nil {
+		if err := envset.CheckOnly(only, b.Names); err != nil {
+			return &UsageError{Msg: "--" + err.Error() + " (keys: " + strings.Join(b.Names, ", ") + ")"}
 		}
-		return &UsageError{Msg: fmt.Sprintf("--env renames the variable of a secret; %s holds %d values", path, len(b.Names))}
+	}
+	names := envset.Released(b.Names, only)
+	if (mode == "get" || o.EnvName != "") && len(names) != 1 {
+		if mode == "get" {
+			return &UsageError{Msg: fmt.Sprintf("aqmas get prints one secret, or one key of a set with --only NAME; %s holds %d values: use aqmas run %s --why \"...\" -- COMMAND", path, len(names), path)}
+		}
+		return &UsageError{Msg: fmt.Sprintf("--env renames the variable of a secret; %s holds %d values", path, len(names))}
+	}
+	fileKeys := envset.Released(info.Files, only)
+	if mode == "get" {
+		o.Files = true // get writes a file's bytes as they are
+	}
+	if len(fileKeys) > 0 && !o.Files {
+		return &UsageError{Msg: fmt.Sprintf("%s %s stored as files: add --files to get them as files, or --only to leave them out", strings.Join(fileKeys, ", "), map[bool]string{true: "is", false: "are"}[len(fileKeys) == 1])}
+	}
+	if len(fileKeys) > 0 && o.EnvName != "" {
+		return &UsageError{Msg: "--env renames a variable holding a value, not a file"}
 	}
 	// A blocked name stored in the set (it was blocked after it was stored) is withheld:
 	// never delivered, under it or under --env, until the owner renames or drops it.
-	withheld := envset.Blocked(b.Names)
-	if len(withheld) == len(b.Names) {
+	withheld := envset.Blocked(names)
+	if len(withheld) == len(names) {
 		return fmt.Errorf("every name of %s is blocked, so nothing would be delivered (%s): ask the owner to rename or drop them in the Vault", path, withheldWords(withheld))
 	}
 	if len(withheld) > 0 {
@@ -764,11 +928,22 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		if e.StdoutIsTTY {
 			return errors.New("refusing shell exports to terminal; use eval with command substitution")
 		}
+		// Before the owner is asked: an earlier shell checkout of this set that was never
+		// checked in would make this one fail after the values (and files) were collected.
+		if slot, err := e.envSlot(cfg, path, mode); err == nil {
+			if d, err := trustedDir(e.Paths.ConfigDir, true); err == nil {
+				_, rerr := readRecord(d, slot)
+				d.Close()
+				if rerr == nil {
+					return fmt.Errorf("%s is already checked out to a shell: eval \"$(aqmas checkin-shell %s)\" first", path, path)
+				}
+			}
+		}
 	case "file":
 		// Before the owner is asked: a value the file cannot carry would be refused only
 		// after the approval, with the release used up (the broker refuses it too).
 		if files != nil {
-			d := files.Without(withheld)
+			d := files.Without(withheld).Without(slices.DeleteFunc(slices.Clone(b.Names), func(n string) bool { return slices.Contains(names, n) }))
 			// The broker's lists name keys of this set only: anything else is not
 			// printed or acted on.
 			d = d.Without(slices.DeleteFunc(slices.Concat(d.Quote, d.Process, d.Unknown), func(n string) bool { return slices.Contains(b.Names, n) && envset.ValidName(n) }))
@@ -785,7 +960,7 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	default:
 		return errors.New("unknown env mode")
 	}
-	for _, n := range b.Names {
+	for _, n := range names {
 		if slices.Contains(withheld, n) {
 			continue
 		}
@@ -796,7 +971,15 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 			return fmt.Errorf("refusing to replace inherited %s (unset it, or for a secret choose another name with --env)", n)
 		}
 	}
-	out, err := e.envRelease(ctx, c, b, mode, why, ttl, o.Quote)
+	if len(fileKeys) > 0 && mode != "get" {
+		// Before the owner is asked: files need a private RAM-backed directory.
+		root, err := ramRoot()
+		if err != nil {
+			return errors.New("--files needs a verified private RAM-backed XDG_RUNTIME_DIR (the files must not reach a disk)")
+		}
+		root.Close()
+	}
+	out, err := e.envReleaseOf(ctx, c, b, mode, why, ttl, o.Quote, only, o.Files)
 	if err != nil {
 		return err
 	}
@@ -804,9 +987,20 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		e.logf("withheld by the broker, not delivered (its name rules are newer than this CLI's): %s; the owner can rename or drop them in the Vault", strings.Join(extra, ", "))
 	}
 	if mode == "get" {
+		if out.Entries[0].IsFile() {
+			if e.StdoutIsTTY && !utf8.ValidString(out.Entries[0].Value) {
+				return errors.New("refusing to write a binary file to the terminal: redirect it (aqmas get ... > FILE) or use aqmas run --files")
+			}
+			// A file's bytes exactly as stored: aqmas get PATH > cert.pem.
+			_, err = io.WriteString(e.Stdout, out.Entries[0].Value)
+			return err
+		}
 		// The one value and a newline, nothing else: `$(aqmas get ...)` drops the newline.
 		_, err = io.WriteString(e.Stdout, out.Entries[0].Value+"\n")
 		return err
+	}
+	if mode == "process" && len(envset.FileNames(out.Entries)) > 0 {
+		return e.runWithFiles(ctx, c, o, exe, out)
 	}
 	if mode == "process" {
 		env := []string{}
@@ -835,10 +1029,25 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	if mode == "file" {
 		return e.fileCheckout(slot, "", file, r, out.Entries, o.Quote)
 	}
+	exports := out.Entries
+	if len(envset.FileNames(out.Entries)) > 0 {
+		// The files sit in a RAM directory a holder removes at checkin-shell or expiry; the
+		// exports carry their paths.
+		gd, err := e.grantFiles(slot, r, "", out.Entries, false, true)
+		wipe(out.Entries)
+		if err != nil {
+			return err
+		}
+		exports = gd.entries
+		r = gd.r
+	}
 	if err = e.saveShell(slot, r); err != nil {
+		if len(r.Files) > 0 {
+			dropGrant(slot, r)
+		}
 		return err
 	}
-	_, err = io.WriteString(e.Stdout, shellExports(out.Entries))
+	_, err = io.WriteString(e.Stdout, shellExports(exports))
 	if err == nil {
 		e.logf("shell-mode release: children inherit these values until checkin-shell; other processes of this user may read them")
 	}
@@ -951,6 +1160,9 @@ func (e *Env) EnvCheckin(ctx context.Context, path, mode string) error {
 				return err
 			}
 			err = unlinkAt(d, slot)
+			if err == nil {
+				err = shellFilesCheckin(slot, path, r.Grant)
+			}
 		}
 	}
 	if err != nil {

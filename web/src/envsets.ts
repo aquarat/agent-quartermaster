@@ -44,6 +44,11 @@ export interface Release extends Binding {
   not_after: number;
   status: string;
   consumed: boolean;
+  /** 0.19.0: the only keys this release delivers (sorted); absent: every key of the set. */
+  only?: string[];
+  /** 0.19.0: the released keys that are files (written as private files, their variables
+   * holding the paths); absent: none. */
+  files?: string[];
 }
 /** A "don't ask again" rule: later matching releases are approved without a tap. */
 export interface Standing extends Binding {
@@ -54,6 +59,8 @@ export interface Standing extends Binding {
   created_at: number;
   expires_at: number;
   uses: number;
+  /** 0.19.0: the release's only list; the rule covers requests for some of those keys only. */
+  only?: string[];
 }
 /** A host asks to store values (docs/API.md "Env proposals"): the owner commits or discards
  * it with a tap of its own. Key order is the broker's (envset.Proposal): it is what is signed. */
@@ -74,6 +81,8 @@ export interface EnvProposal extends Binding {
   created_at: number;
   expires_at: number;
   result_revision: number;
+  /** 0.19.0: the proposed keys that are files (absent when none). */
+  files?: string[];
 }
 export interface EnvState {
   drafts: Draft[];
@@ -118,6 +127,12 @@ export function fileDeliveryWords(d: FileDelivery | undefined, on: "sent" | stri
   if (unknown.length) out.push([`Not checked before your approval: ${unknown.join(", ")} (stored before aqmas recorded which values a file can carry). If one of them cannot be written to a file, the checkout fails after you approve; aqmas run can deliver it.`, true]);
   return out;
 }
+/** A FileDelivery restricted to the keys a release with `only` delivers. */
+const onlyDelivery = (d: FileDelivery, only: string[]): FileDelivery => ({
+  quote: d.quote.filter((n) => only.includes(n)),
+  process: d.process.filter((n) => only.includes(n)),
+  unknown: d.unknown.filter((n) => only.includes(n)),
+});
 const fileLines = (d: FileDelivery | undefined, on: string) => fileDeliveryWords(d, on).map(([t, warn]) => h("p", { class: warn ? "warn env-file" : "hint muted env-file" }, visibleText(t)));
 const MODES = ["process", "file", "shell", "get"];
 /** What a delivery mode does, in the owner's words. */
@@ -172,13 +187,53 @@ const releaseKeys = [
   "path", "title", "org", "service", "set", "revision", "service_revision", "policy_revision", "admission_generation", "enrollment", "host", "class", "names", "default_seconds", "soft_cap_seconds", "offers_indefinite",
   "id", "grant_id", "mode", "address", "reason", "ttl_seconds", "deadline", "not_after", "status", "consumed",
 ];
-/** Whether a release is one this page can show and sign: exactly the contract's keys. */
-export function releaseReadable(item: Release): boolean {
-  return exactly(item, releaseKeys) && !!item.path && !!item.enrollment && Number.isSafeInteger(item.revision) && Array.isArray(item.names) && MODES.includes(item.mode);
+const strings = (a: unknown): a is string[] => Array.isArray(a) && a.every((x) => typeof x === "string");
+const strictlySorted = (l: string[]) => l.every((n, i) => i === 0 || l[i - 1]! < n);
+/** The keys a record holds beyond `base`, when they are exactly some of `tail` in that order and
+ * come last (Go appends omitempty fields at the end); null for anything else. */
+function trailing(o: unknown, base: string[], tail: string[]): string[] | null {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const keys = Object.keys(o);
+  const extra = keys.filter((k) => !base.includes(k));
+  if (keys.length !== base.length + extra.length || !base.every((k) => Object.hasOwn(o, k))) return null;
+  // Only the known optional keys, in Go's order, after every other key.
+  if (extra.some((k, i) => !tail.includes(k) || (i > 0 && tail.indexOf(extra[i - 1]!) >= tail.indexOf(k)))) return null;
+  if (keys.slice(base.length).join(",") !== extra.join(",")) return null;
+  return extra;
 }
-/** A release's signed metadata: the release with the reason blank (the host's, unverified). */
+/** A release's optional keys (0.19.0): `only` (sorted, distinct, at least one, each a key of
+ * the revision) and `files` (distinct, each a released key). Null when anything is off. */
+function releaseTail(item: Release): string[] | null {
+  const extra = trailing(item, releaseKeys, ["only", "files"]);
+  if (!extra || !strings(item.names)) return null;
+  if (item.only !== undefined && !(strings(item.only) && item.only.length >= 1 && item.only.length <= 64 && strictlySorted(item.only) && item.only.every((n) => item.names.includes(n)))) return null;
+  const released = item.only ?? item.names;
+  if (item.files !== undefined && !(strings(item.files) && item.files.length >= 1 && new Set(item.files).size === item.files.length && item.files.every((n) => released.includes(n)))) return null;
+  return extra;
+}
+/** The keys a release delivers: its `only` list, or every key of the revision. */
+export const releasedNames = (item: { names: string[]; only?: string[] }): string[] => item.only ?? item.names;
+/** Whether a release is one this page can show and sign: exactly the contract's keys (with
+ * `only` and `files` only as 0.19.0 appends them). */
+export function releaseReadable(item: Release): boolean {
+  return !!releaseTail(item) && !!item.path && !!item.enrollment && Number.isSafeInteger(item.revision) && Array.isArray(item.names) && MODES.includes(item.mode);
+}
+/** A release's signed metadata: the release with the reason blank (the host's, unverified),
+ * in the broker's key order, `only` and `files` last when present. */
 export function releaseMetadata(item: Release): string {
-  return safeJSON({ ...item, reason: "" }, releaseKeys);
+  const tail = releaseTail(item);
+  if (!tail) throw Error("Unknown or incomplete env profile");
+  return safeJSON({ ...item, reason: "" }, releaseKeys.concat(tail));
+}
+/** What a partial release or one with files adds to the card, in the owner's words ("" for
+ * nothing). */
+export function onlyWords(item: { names: string[]; only?: string[] }): string {
+  if (!item.only) return "";
+  const rest = item.names.filter((n) => !item.only!.includes(n));
+  return `Only ${item.only.length === 1 ? "this key" : `these ${item.only.length}`} of the set's ${item.names.length} keys${rest.length ? `; not released: ${rest.join(", ")}` : ""}.`;
+}
+export function filesWords(files: string[] | undefined): string {
+  return files?.length ? `Files: ${files.join(", ")} (written as private files, paths in their variables).` : "";
 }
 export async function envReview(
   api: Api,
@@ -191,40 +246,23 @@ export async function envReview(
   names: NameReview = { drop: [], rename: [] },
 ) {
   const draft = "commitment" in item;
-  const keys = bindingKeys.concat(
-    draft
-      ? ["id", "operation", "commitment", "changes", "expires_at"]
-      : [
-          "id",
-          "grant_id",
-          "mode",
-          "address",
-          "reason",
-          "ttl_seconds",
-          "deadline",
-          "not_after",
-          "status",
-          "consumed",
-        ],
-  );
+  const keys = bindingKeys.concat(["id", "operation", "commitment", "changes", "expires_at"]);
   if (
-    Object.keys(item).length !== keys.length ||
-    !keys.every((k) => Object.hasOwn(item, k)) ||
-    !item.path ||
-    !item.enrollment ||
-    !Number.isSafeInteger(item.revision) ||
-    !Array.isArray(item.names) ||
-    (draft &&
-      (!/^[0-9a-f]{64}$/.test(item.commitment) ||
+    draft
+      ? Object.keys(item).length !== keys.length ||
+        !keys.every((k) => Object.hasOwn(item, k)) ||
+        !item.path ||
+        !item.enrollment ||
+        !Number.isSafeInteger(item.revision) ||
+        !Array.isArray(item.names) ||
+        !/^[0-9a-f]{64}$/.test(item.commitment) ||
         item.class !== "owner-device" ||
-        !["import", "put", "unset"].includes(item.operation))) ||
-    (!draft && !MODES.includes(item.mode))
+        !["import", "put", "unset"].includes(item.operation)
+      : !releaseReadable(item)
   )
     throw Error("Unknown or incomplete env profile");
   if (standing !== 0 && (action !== "approve" || draft || ttl <= 0 || !Number.isSafeInteger(standing) || standing < 60)) throw Error("Don't-ask-again goes with a timed approval only");
-  const metadata = JSON.stringify(draft ? item : { ...item, reason: "" }, keys)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+  const metadata = draft ? safeJSON(item, keys) : releaseMetadata(item);
   // "Don't ask again" is in the request and in the signed text only when chosen; a commit
   // always signs the owner's review of the names and the outcome this page computed.
   const outcome = draft && action === "commit" ? resolveReview(item.operation, sentNames(item.operation, item.changes), item.names, names) : null;
@@ -260,7 +298,7 @@ export async function envReview(
       `${action} · ${item.title} · Ref ${item.id.slice(-6)}\n` +
       (draft
         ? `Revision ${item.revision} → ${item.revision + 1}. Changes as sent: ${item.changes}.${outcome ? " " + outcomeWords(names, outcome) : ""} Compare the full commitment against the uploading CLI.`
-        : `${modeWords(item.mode, item.host, item.names)} From ${item.address}. ${action === "approve" ? (ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds${ttl > item.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : action}. Collection is once only. Copied values remain usable at the provider.${standing > 0 ? " DON'T ASK AGAIN: " + standingWords(standing, item.host, item.path, item.mode) : ""} Requester explanation (unverified): ${item.reason}`) +
+        : `${modeWords(item.mode, item.host, releasedNames(item))}${item.only ? " " + onlyWords(item) : ""}${item.files ? " " + filesWords(item.files) : ""} From ${item.address}. ${action === "approve" ? (ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds${ttl > item.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : action}. Collection is once only. Copied values remain usable at the provider.${standing > 0 ? " DON'T ASK AGAIN: " + standingWords(standing, item.host, item.path, item.mode) : ""} Requester explanation (unverified): ${item.reason}`) +
       "\n" +
       JSON.stringify(JSON.parse(metadata), null, 2),
     tap: async (auth: Authenticator) =>
@@ -422,15 +460,27 @@ export function proposalWords(p: EnvProposal) {
     settings: p.operation === "unset" ? "" : settingsWords(sentNames(p.operation, p.changes)),
     values: `The values were chosen by ${p.host} and may name programs, files or URLs: you see their names here, never the values. Once committed they are what every later request for ${p.path} receives.`,
     compare: `Compare the commitment and Ref ${p.ref} with what the CLI printed on ${p.host}.`,
+    files: p.files?.length ? `Files: ${p.files.join(", ")} (stored as files: hosts get them only as private files, with --files).` : "",
     reason: `Requester explanation (unverified): ${p.reason}`,
   };
 }
+/** A pending proposal's optional key (0.19.0): `files`, the proposed keys that are files
+ * (distinct, each one the proposal sends). Null when anything is off. */
+function proposalTail(p: EnvProposal): string[] | null {
+  const extra = trailing(p, proposalKeys, ["files"]);
+  if (!extra || typeof p.changes !== "string" || typeof p.operation !== "string") return null;
+  if (p.files !== undefined) {
+    const sent = p.operation === "unset" ? [] : sentNames(p.operation, p.changes);
+    if (!(strings(p.files) && p.files.length >= 1 && new Set(p.files).size === p.files.length && p.files.every((n) => sent.includes(n)))) return null;
+  }
+  return extra;
+}
 /** Whether the broker's proposal is one this page can show and sign: exactly the contract's
- * keys, typed as the broker sends them, and a Ref that is the ID's own (the CLI prints it). */
+ * keys (with `files` only as 0.19.0 appends it), typed as the broker sends them, and a Ref that
+ * is the ID's own (the CLI prints it). */
 export function proposalReadable(p: EnvProposal): boolean {
   return !(
-    Object.keys(p).length !== proposalKeys.length ||
-    !proposalKeys.every((k) => Object.hasOwn(p, k)) ||
+    !proposalTail(p) ||
     typeof p.path !== "string" ||
     typeof p.title !== "string" ||
     typeof p.host !== "string" ||
@@ -460,9 +510,7 @@ export function proposalReadable(p: EnvProposal): boolean {
 export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, action: ProposalAction, rp: string, names: NameReview = { drop: [], rename: [] }) {
   if (!proposalReadable(p)) throw Error("Unknown or incomplete env proposal");
   if (action !== "proposal-commit" && action !== "proposal-discard") throw Error("A proposal is committed or discarded, nothing else");
-  const metadata = JSON.stringify({ ...p, reason: "" }, proposalKeys)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+  const metadata = safeJSON({ ...p, reason: "" }, proposalKeys.concat(proposalTail(p)!));
   // The outcome of the owner's review, computed here (the blocklist is this page's own);
   // the broker's canonical must say exactly the same before anything is offered to tap.
   const outcome = action === "proposal-commit" ? resolveReview(p.operation, sentNames(p.operation, p.changes), p.names, names) : null;
@@ -474,7 +522,7 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
   return {
     detail:
       (action === "proposal-commit"
-        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes as sent: ${p.changes}. Revision ${w.revision}.`, outcome ? outcomeWords(names, outcome) : "", w.settings, w.values, `Commitment ${p.commitment}`, w.reason]
+        ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes as sent: ${p.changes}. Revision ${w.revision}.`, w.files, outcome ? outcomeWords(names, outcome) : "", w.settings, w.values, `Commitment ${p.commitment}`, w.reason]
         : [`Discard · ${p.title} · Ref ${p.ref}`, `Nothing is stored; ${p.host} is told the proposal was discarded.`, w.reason]
       )
         .filter(Boolean)
@@ -485,13 +533,19 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
   };
 }
 const standingKeys = bindingKeys.concat(["id", "mode", "address", "max_ttl_seconds", "created_at", "expires_at", "uses"]);
+/** A rule's optional key (0.19.0): `only`, as its release had it. Null when anything is off. */
+function standingTail(st: Standing): string[] | null {
+  const extra = trailing(st, standingKeys, ["only"]);
+  if (!extra || !strings(st.names)) return null;
+  if (st.only !== undefined && !(strings(st.only) && st.only.length >= 1 && strictlySorted(st.only) && st.only.every((n) => st.names.includes(n)))) return null;
+  return extra;
+}
 /** Revoke a "don't ask again" rule: the signed text is the rule itself. */
 export async function envStandingRevoke(api: Api, v: SealView, st: Standing, rp: string) {
-  if (Object.keys(st).length !== standingKeys.length || !standingKeys.every((k) => Object.hasOwn(st, k)) || !MODES.includes(st.mode) || !Array.isArray(st.names)) throw Error("Unknown or incomplete rule");
+  const tail = standingTail(st);
+  if (!tail || !MODES.includes(st.mode)) throw Error("Unknown or incomplete rule");
   // The use counter may move between review and tap; the broker signs it as 0.
-  const metadata = JSON.stringify({ ...st, uses: 0 }, standingKeys)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+  const metadata = safeJSON({ ...st, uses: 0 }, standingKeys.concat(tail));
   const b = await api.envPost!<Review>("challenge", { id: st.id, action: "standing-revoke", ttl_seconds: 0 });
   const tap = await checkTap(b, { v: 3, object: "env", action: "standing-revoke", id: st.id, installation: v.installation, epoch: v.epoch, metadata, ttl_seconds: 0 }, rp, { allowOpen: false });
   return {
@@ -536,7 +590,6 @@ const GROUP_MODES = ["process", "file", "shell"];
 /** The most sets one request may release (envset.MaxGroupSets). */
 export const MAX_GROUP_SETS = 16;
 const ordered = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o[k]]));
-const strings = (a: unknown) => Array.isArray(a) && a.every((x) => typeof x === "string");
 /** Whether the broker's group is one this page can show and sign: exactly the contract's keys. */
 export function groupReadable(g: EnvGroup): boolean {
   return (
@@ -763,6 +816,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
         names("Replaced", w.changes.replaced, "replaced"),
         names("Removed", w.changes.removed, "removed"),
         names("Other (as sent)", w.changes.other, "other"),
+        p.files ? [h("dt", null, "Files"), h("dd", { class: "env-files" }, h("span", { class: "mono" }, visibleText(p.files.join(", "))), " (stored as files: hosts get them only as private files, with --files)")] : [],
         p.changes === "" ? [h("dt", null, "Changes"), h("dd", null, "None: the set stays as it is, at a new revision.")] : [],
         h("dt", null, "Revision"),
         h("dd", null, w.revision),
@@ -786,7 +840,8 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
 function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, cap: number, refresh: () => void, files?: FileDelivery): HTMLElement {
   const status = h("div", { role: "status" });
   const step = reviewStep(auth, status, refresh);
-  const withheld = blockedNames(item.names);
+  const released = releasedNames(item);
+  const withheld = blockedNames(released);
   const base = {
     host: item.host,
     address: item.address,
@@ -796,7 +851,10 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
     attrs: { "data-id": item.id, "data-release": item.id } as Record<`data-${string}`, string>,
     what: h("h3", { class: "target" }, h("bdi", { class: "mono" }, visibleText(item.path)), visibleText(` · revision ${item.revision}`)),
     facts: [
-      [h("dt", null, "Keys"), h("dd", { class: "mono" }, visibleText(item.names.join(", ")))],
+      [h("dt", null, "Keys"), h("dd", { class: "mono env-keys" }, visibleText(released.join(", ")))],
+      // A partial release (--only) says so, and names what stays behind.
+      item.only ? [h("dt", null, "Only"), h("dd", { class: "env-only" }, visibleText(onlyWords(item)))] : null,
+      item.files ? [h("dt", null, "Files"), h("dd", { class: "env-files" }, h("span", { class: "mono" }, visibleText(item.files.join(", "))), " (written as private files, paths in their variables)")] : null,
       [h("dt", null, "Asks for"), h("dd", null, item.ttl_seconds === -1 ? "until revoked (indefinite)" : `${item.ttl_seconds} seconds`)],
     ],
     reason: reasonBox(item.reason),
@@ -806,7 +864,7 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
     return approvalCard({
       ...base,
       kind: "Env release · approved",
-      warnings: [h("p", { class: "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names)))],
+      warnings: [h("p", { class: "env-mode" }, visibleText(modeWords(item.mode, item.host, released)))],
       actions: [step("Revoke…", "deny", "Revoke", "Applied.", () => envReview(api, v, item, "revoke", 0, location.hostname))],
     });
   const c = durationControls(item.id, item.ttl_seconds, item.default_seconds, item.offers_indefinite, cap, item.host, item.path, item.mode);
@@ -816,10 +874,11 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
     high: item.mode === "get" ? "The value leaves aqmas" : undefined,
     expires: when(item.deadline),
     warnings: [
-      h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, item.names))),
+      h("p", { class: item.mode === "get" ? "warn env-mode" : "env-mode" }, visibleText(modeWords(item.mode, item.host, released))),
       // Blocked names the set holds are never delivered, whatever this approval says.
       withheld.length ? h("p", { class: "warn env-withheld" }, visibleText(`Not delivered (blocked; rename or drop them in the Vault): ${withheld.map((n) => `${n} (${blockReason(n)})`).join(", ")}.`)) : null,
-      fileLines(files, item.mode),
+      // Only what this release delivers (with only, the other keys are not released).
+      fileLines(files && item.only ? onlyDelivery(files, item.only) : files, item.mode),
     ],
     controls: c.els,
     actions: [
@@ -1001,7 +1060,7 @@ export function envPanel(
       "article",
       { class: "card env-rule" },
       h("h3", null, visibleText(`${st.path} · ${st.host} · don't ask again`)),
-      h("p", { class: "muted" }, visibleText(`${modeWords(st.mode, st.host, st.names)} Approved without asking until ${new Date(st.expires_at).toLocaleString("en-GB")}; used ${st.uses} time${st.uses === 1 ? "" : "s"} so far.`)),
+      h("p", { class: "muted" }, visibleText(`${modeWords(st.mode, st.host, releasedNames(st))}${st.only ? " " + onlyWords(st) : ""} Approved without asking until ${new Date(st.expires_at).toLocaleString("en-GB")}; used ${st.uses} time${st.uses === 1 ? "" : "s"} so far.`)),
       h("div", { class: "actions" }, step("Revoke…", "deny", "Revoke", "Applied.", () => envStandingRevoke(api, v, st, location.hostname))),
       status,
     );

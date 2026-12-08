@@ -51,6 +51,15 @@ those decisions in their "owner decisions" sections.
   `scope`, `aqmas org ls` SCOPE, `scope_missing` / `scope_untested`; no "create and commit" on
   the import card. Supersedes part of `261201-141827-01`.
 
+## Files in env sets and releasing some keys (Forgejo #9)
+
+- `261208-130000-01-file-entries-and-partial-release.md`: an env-set key can be a file (exact
+  bytes, 64 KiB, a file name; 256 KiB per set) sealed under role `env-file` that binds the file
+  name; delivered only as a RAM-backed file with `--files` (refused before the card otherwise);
+  `--only NAME,...` releases some keys and is part of the signed release (with `files`); "don't
+  ask again" covers subsets of its `only`; `get --only KEY`; the Vault stores files and downloads
+  them after a reveal tap; group releases refuse sets with files for now.
+
 ## SSH target proposals (Forgejo #8)
 
 - `261206-130000-01-ssh-target-proposals.md`: a host admitted to the personal organisation

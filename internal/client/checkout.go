@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -167,39 +168,100 @@ func linkDir(dir string) (string, error) {
 }
 
 func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []envset.Entry, quote bool) error {
-	b, err := envset.FileBytes(values, quote)
-	if err != nil {
+	r.Mode, r.Link = "file", name
+	if _, err := e.grantFiles(slot, r, dir, values, quote, true); err != nil {
 		return err
 	}
-	defer clear(b)
+	e.logf("checked out %s to %s until %s", r.Path, name, time.UnixMilli(r.Until).UTC().Format(time.RFC3339))
+	return nil
+}
+
+// grant is a checkout's RAM grant directory, made by grantFiles.
+type grant struct {
+	// entries are what the program gets: the text values and, for each file, its
+	// variable holding the file's path.
+	entries  []envset.Entry
+	slot     string
+	r        checkoutRecord
+	root, gd *os.File
+}
+
+// remove deletes a run's files and record (aqmas run --files, after the command).
+func (g *grant) remove() error {
+	defer g.root.Close()
+	defer g.gd.Close()
+	if err := lockedDir(g.root); err != nil {
+		return err
+	}
+	return cleanupFile(g.root, g.slot, g.r)
+}
+
+// grantFiles writes a checkout's grant directory on the private RAM mount: for r.Mode
+// "file" the .env (values) and its link in dir (or the working directory) named r.Link;
+// for every file entry (0.19.0) its bytes under files/<file name>, mode 600, its variable
+// holding that path. With hold a detached holder keeps the directory until the grant ends
+// (checkout, checkout-shell); without, the caller holds the directory's lock while the
+// command runs and calls remove (run).
+func (e *Env) grantFiles(slot string, r checkoutRecord, dir string, values []envset.Entry, quote, hold bool) (*grant, error) {
+	var files []envset.Entry
+	paths := []envset.Entry{}
+	for _, x := range values {
+		if x.IsFile() {
+			files = append(files, x)
+		} else {
+			paths = append(paths, x)
+		}
+	}
 	root, err := ramRoot()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer root.Close()
+	keep := false
+	defer func() {
+		if !keep {
+			root.Close()
+		}
+	}()
 	if err = lockedDir(root); err != nil {
-		return err
+		return nil, err
 	}
-	r.CWD, err = linkDir(dir)
-	if err != nil {
-		return err
+	var wd *os.File
+	if r.Mode == "file" {
+		if r.CWD, err = linkDir(dir); err != nil {
+			return nil, err
+		}
+		if wd, err = trustedDir(r.CWD, false); err != nil {
+			return nil, err
+		}
+		defer wd.Close()
+		var ws unix.Stat_t
+		if err = unix.Fstat(int(wd.Fd()), &ws); err != nil {
+			return nil, err
+		}
+		r.Dev, r.Ino = uint64(ws.Dev), uint64(ws.Ino)
 	}
-	wd, err := trustedDir(r.CWD, false)
-	if err != nil {
-		return err
-	}
-	defer wd.Close()
-	var ws unix.Stat_t
-	if err = unix.Fstat(int(wd.Fd()), &ws); err != nil {
-		return err
-	}
-	r.Dev, r.Ino = uint64(ws.Dev), uint64(ws.Ino)
-	r.Link = name
 	var id [16]byte
 	rand.Read(id[:])
 	r.Base = "grant-" + hex.EncodeToString(id[:])
+	r.Files = nil
+	for _, f := range files {
+		if !envset.ValidFileName(f.File) {
+			return nil, errors.New("invalid file name in the release")
+		}
+		r.Files = append(r.Files, f.File)
+		paths = append(paths, envset.Entry{Name: f.Name, Value: filepath.Join(root.Name(), r.Base, "files", f.File)})
+	}
+	slices.Sort(r.Files)
+	slices.SortFunc(paths, func(a, b envset.Entry) int { return strings.Compare(a.Name, b.Name) })
+	var body []byte
+	if r.Mode == "file" {
+		if body, err = envset.FileBytes(paths, quote); err != nil {
+			return nil, err
+		}
+		defer clear(body)
+	}
 	if err = writeNewAt(root, slot, mustMetadata(r)); err != nil {
-		return fmt.Errorf("checkout already present or index unavailable: %w", err)
+		return nil, fmt.Errorf("checkout already present or index unavailable: %w", err)
 	}
 	ok := false
 	defer func() {
@@ -208,41 +270,64 @@ func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []en
 		}
 	}()
 	if err = unix.Mkdirat(int(root.Fd()), r.Base, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	gfd, err := unix.Openat(int(root.Fd()), r.Base, dirFlags, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	gd := os.NewFile(uintptr(gfd), r.Base)
-	defer gd.Close()
+	defer func() {
+		if !keep {
+			gd.Close()
+		}
+	}()
 	if err = verifyRAM(gd); err != nil {
-		return err
+		return nil, err
 	}
 	if err = unix.Flock(gfd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return err
+		return nil, err
 	}
-	if err = writeNewAt(gd, "values", b); err != nil {
-		return err
+	if r.Mode == "file" {
+		if err = writeNewAt(gd, "values", body); err != nil {
+			return nil, err
+		}
 	}
-	if err = unix.Symlinkat(filepath.Join(root.Name(), r.Base, "values"), int(wd.Fd()), name); err != nil {
-		return err
+	if len(files) > 0 {
+		if err = writeFiles(gd, files); err != nil {
+			return nil, err
+		}
+	}
+	if r.Mode == "file" {
+		if err = unix.Symlinkat(filepath.Join(root.Name(), r.Base, "values"), int(wd.Fd()), r.Link); err != nil {
+			return nil, err
+		}
+	}
+	g := &grant{entries: paths, slot: slot, r: r, root: root, gd: gd}
+	if !hold {
+		// The run keeps gd (its lock tells reap-checkouts the files are in use) and lets
+		// other checkouts use the root again.
+		if err = unix.Flock(int(root.Fd()), unix.LOCK_UN); err != nil {
+			return nil, err
+		}
+		ok, keep = true, true
+		return g, nil
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cmd := exec.Command(self, "_env-holder", slot, r.Grant)
 	ready, ack, err := os.Pipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer ready.Close()
 	defer ack.Close()
 	cmd.ExtraFiles = []*os.File{gd, ack}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err = cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
 	ack.Close()
 	_ = ready.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -250,15 +335,45 @@ func (e *Env) fileCheckout(slot, dir, name string, r checkoutRecord, values []en
 	if _, err = io.ReadFull(ready, signal[:]); err != nil || signal[0] != 1 {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return errors.New("checkout holder did not become ready")
+		return nil, errors.New("checkout holder did not become ready")
 	}
 	_ = cmd.Process.Release()
 	ok = true
-	e.logf("checked out %s to %s until %s", r.Path, name, time.UnixMilli(r.Until).UTC().Format(time.RFC3339))
+	return g, nil
+}
+
+// writeFiles writes file entries into gd's new files/ directory, each mode 600.
+func writeFiles(gd *os.File, files []envset.Entry) error {
+	if err := unix.Mkdirat(int(gd.Fd()), "files", 0700); err != nil {
+		return err
+	}
+	fd, err := unix.Openat(int(gd.Fd()), "files", dirFlags, 0)
+	if err != nil {
+		return err
+	}
+	fdir := os.NewFile(uintptr(fd), "files")
+	defer fdir.Close()
+	for _, f := range files {
+		b := []byte(f.Value)
+		err := writeNewAt(fdir, f.File, b)
+		clear(b)
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
+
 func validRecord(r checkoutRecord) bool {
-	return r.Mode == "file" && validLeaf(r.Link) && len(r.Base) == 38 && strings.HasPrefix(r.Base, "grant-") && validLeaf(r.Base) && envset.ValidPath(r.Path) && safeID(r.Grant)
+	// A file checkout has its link; a shell checkout's or a run's record (0.19.0) exists
+	// for its files only.
+	mode := r.Mode == "file" && validLeaf(r.Link) || (r.Mode == "shell" || r.Mode == "process") && r.Link == "" && len(r.Files) > 0
+	for _, f := range r.Files {
+		if !envset.ValidFileName(f) {
+			return false
+		}
+	}
+	return mode && len(r.Base) == 38 && strings.HasPrefix(r.Base, "grant-") && validLeaf(r.Base) && envset.ValidPath(r.Path) && safeID(r.Grant)
 }
 
 // Remove plaintext first. A replacement file/link is never followed. Move
@@ -271,14 +386,23 @@ func cleanupFile(root *os.File, slot string, r checkoutRecord) error {
 	fd, err := unix.Openat(int(root.Fd()), r.Base, dirFlags, 0)
 	if err == nil {
 		err = unix.Unlinkat(fd, "values", 0)
+		if errors.Is(err, unix.ENOENT) {
+			err = nil
+		}
+		if err == nil {
+			err = removeFiles(fd, r.Files)
+		}
 		unix.Close(fd)
-		if err != nil && !errors.Is(err, unix.ENOENT) {
+		if err != nil {
 			return err
 		}
 		err = unix.Unlinkat(int(root.Fd()), r.Base, unix.AT_REMOVEDIR)
 	}
 	if err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
+	}
+	if r.Link == "" {
+		return unlinkAt(root, slot)
 	}
 	if wd, err := trustedDir(r.CWD, false); err == nil {
 		defer wd.Close()
@@ -291,6 +415,76 @@ func cleanupFile(root *os.File, slot string, r checkoutRecord) error {
 	}
 	return unlinkAt(root, slot)
 }
+
+// removeFiles empties a grant directory's files/ and removes it: the stored files first
+// (names), then anything else the command left there (an editor's or a tool's leftovers, so
+// that one stray file cannot keep the secrets on the mount or block the reaper). Entries are
+// unlinked, never followed; a directory a command made there is removed only if empty.
+func removeFiles(gfd int, names []string) error {
+	fd, err := unix.Openat(gfd, "files", dirFlags, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err = unix.Unlinkat(fd, n, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			unix.Close(fd)
+			return err
+		}
+	}
+	d := os.NewFile(uintptr(fd), "files")
+	rest, _ := d.Readdirnames(-1)
+	for _, n := range rest {
+		if unix.Unlinkat(fd, n, 0) != nil {
+			_ = unix.Unlinkat(fd, n, unix.AT_REMOVEDIR)
+		}
+	}
+	d.Close()
+	return unix.Unlinkat(gfd, "files", unix.AT_REMOVEDIR)
+}
+
+// shellFilesCheckin removes a shell checkout's files (0.19.0), if it has any: only those of
+// grant, the shell checkout being checked in.
+func shellFilesCheckin(slot, path, grant string) error {
+	root, err := ramRoot()
+	if err != nil {
+		return nil // no RAM directory: no files were written
+	}
+	defer root.Close()
+	if err = lockedDir(root); err != nil {
+		return err
+	}
+	r, err := readRecord(root, slot)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil || r.Path != path || r.Mode != "shell" {
+		return errors.New("no matching shell checkout files")
+	}
+	if r.Grant != grant {
+		return nil // another checkout's files: its holder removes them when its grant ends
+	}
+	return cleanupFile(root, slot, r)
+}
+
+// dropGrant removes a grant directory written with a holder (grantFiles with hold) when the
+// checkout could not be completed; the holder finds its record gone and checks the grant in.
+func dropGrant(slot string, r checkoutRecord) {
+	root, err := ramRoot()
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if lockedDir(root) != nil {
+		return
+	}
+	if live, err := readRecord(root, slot); err == nil && live.Grant == r.Grant {
+		_ = cleanupFile(root, slot, live)
+	}
+}
+
 func (e *Env) fileCheckin(slot, path string) (r checkoutRecord, err error) {
 	root, err := ramRoot()
 	if err != nil {
@@ -357,7 +551,7 @@ func (e *Env) HoldEnv(ctx context.Context, slot, grant string) error {
 		var status envset.Release
 		err = c.do(poll, "GET", "/v2/env/grants/"+grant, nil, &status)
 		cancel()
-		if err != nil || status.Status != "approved" || status.Grant != grant || status.Mode != "file" || status.Path != r.Path {
+		if err != nil || status.Status != "approved" || status.Grant != grant || status.Mode != r.Mode || status.Path != r.Path {
 			break
 		}
 		if err = sleepCtx(ctx, min(time.Second, time.Until(deadline))); err != nil {
@@ -403,9 +597,9 @@ func ReapEnv() error {
 		} else if !errors.Is(err, unix.ENOENT) {
 			continue
 		}
-		if err = cleanupFile(root, slot, r); err != nil {
-			return err
-		}
+		// One checkout that cannot be cleaned up must not stop the others (nor every later
+		// checkout, which runs this first).
+		_ = cleanupFile(root, slot, r)
 	}
 	return nil
 }

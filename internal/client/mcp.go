@@ -80,6 +80,8 @@ func mcpTools() []mcpTool {
 				"why":                      propWhy,
 				"command":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "description": "The command and its arguments."},
 				"env":                      prop("string", "For a secret (or a one-key set): deliver under this variable name instead of its own."),
+				"only":                     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 64, "description": "Release only these keys of the set (path only), e.g. one certificate and key pair out of several; the owner's card lists them."},
+				"files":                    prop("boolean", "Deliver the set's file entries (certificates, keys, kubeconfigs: aqmas_list_credentials marks them) as private files that exist while the command runs; each variable holds its file's path. Required when the release includes a file."),
 				"cwd":                      prop("string", "Working directory for the command (default: the MCP server's)."),
 				"ttl_seconds":              prop("integer", "How long the approval stays collectable (default: the organisation's)."),
 				"timeout_seconds":          propTimeout,
@@ -631,6 +633,8 @@ func mcpRun(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
 		TTL                 int `json:"ttl_seconds"`
 		Timeout             int `json:"timeout_seconds"`
 		Approval            int `json:"approval_timeout_seconds"`
+		Only                []string
+		Files               bool
 	}
 	if err := mcpArgs(raw, &a); err != nil {
 		return "", err
@@ -646,6 +650,15 @@ func mcpRun(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
 	if group && a.Env != "" {
 		return "", &UsageError{Msg: "env renames the variable of one secret; it does not go with several sets"}
 	}
+	if group && (a.Files || a.Only != nil) {
+		return "", &UsageError{Msg: "only and files go with one set (path): release a set holding files, or some of its keys, on its own"}
+	}
+	var only []string
+	if a.Only != nil {
+		if only = envset.NormaliseOnly(a.Only); len(only) == 0 {
+			return "", &UsageError{Msg: "only needs at least one key name"}
+		}
+	}
 	if a.TTL < 0 {
 		return "", &UsageError{Msg: "ttl_seconds must be positive"}
 	}
@@ -659,7 +672,7 @@ func mcpRun(ctx context.Context, e *Env, raw json.RawMessage) (string, error) {
 		if group {
 			return e.EnvGroup(actx, GroupOptions{Selectors: SplitSelectors(sets, a.Regex), Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, Run: run})
 		}
-		return e.EnvDeliver(actx, EnvOptions{Path: sets[0], Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, EnvName: a.Env, Run: run})
+		return e.EnvDeliver(actx, EnvOptions{Path: sets[0], Mode: "process", Why: a.Why, TTL: a.TTL, Command: a.Command, EnvName: a.Env, Run: run, Only: only, Files: a.Files})
 	})
 	if err != nil {
 		return "", err

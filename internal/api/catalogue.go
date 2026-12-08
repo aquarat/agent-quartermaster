@@ -133,6 +133,9 @@ type HostCredential struct {
 	// FileDelivery (0.15.0; an env set or a secret): what `aqmas checkout --file` can do
 	// with the current revision, by key name (docs/API.md "Checkout files").
 	FileDelivery *envset.FileDelivery `json:"file_delivery,omitempty"`
+	// Files (0.19.0; an env set or a secret): the keys that are files, delivered only
+	// as files (aqmas run|checkout --files).
+	Files []string `json:"files,omitempty"`
 	// Approval: "owner" (a passkey tap for every request) or "per-scope"
 	// (Cloudflare: some scopes are approved by policy, see `aqmas cf scopes`).
 	Approval string `json:"approval"`

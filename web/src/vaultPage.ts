@@ -15,6 +15,13 @@ import {
   type DeleteResult,
   type Edit,
   type Entry,
+  MAX_FILE_BYTES,
+  MAX_TOTAL_BYTES,
+  fileNameProblem,
+  isFile,
+  keyFromFileName,
+  sizeWords,
+  suggestFileName,
   type Scheme,
   type SecretResult,
   type SignRequest,
@@ -76,6 +83,24 @@ const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
 
 export function btn(label: string, cls: string, click: (ev: MouseEvent) => void): HTMLButtonElement {
   return h("button", { class: "btn " + cls, type: "button", on: { click } }, label);
+}
+/** Saves bytes as a file named `name`: a Blob and an object URL that is revoked ten seconds
+ * after the download starts. The bytes are never put in the page as text. */
+export function download(name: string, bytes: Uint8Array): void {
+  const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }));
+  const a = h("a", { hidden: true });
+  a.href = url;
+  a.download = name;
+  a.rel = "noopener";
+  document.body.append(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    // Not at once: Safari and older Firefox cancel a download whose URL is revoked before
+    // it has started reading the Blob.
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
 }
 export function copyButton(text: () => string, label = "Copy"): HTMLButtonElement {
   const b = btn(label, "small", async () => {
@@ -506,15 +531,26 @@ export class VaultForms {
     const summary = h("ul", { class: "vault-changes" });
     const error = h("p", { class: "error", role: "alert" });
     const removed = new Set<string>();
-    let rows: { name: HTMLInputElement; value: HTMLTextAreaElement; el: HTMLElement }[] = [];
+    // A text row holds a typed value; a file row the bytes of a file chosen here (never shown).
+    type TextRow = { name: HTMLInputElement; value: HTMLTextAreaElement; el: HTMLElement };
+    type FileRow = { name: HTMLInputElement; file: HTMLInputElement; bytes: Uint8Array; el: HTMLElement };
+    let rows: (TextRow | FileRow)[] = [];
+    const isFileRow = (r: TextRow | FileRow): r is FileRow => "bytes" in r;
     let mode: "merge" | "import" = "merge";
     let imported = "";
+    const storedFiles = new Map((set.files ?? []).map((f) => [f.name, f]));
 
     const edit = (): Edit => {
-      const entries: Entry[] = rows.filter((r) => r.name.value !== "" || r.value.value !== "").map((r) => ({ name: r.name.value.trim(), value: r.value.value }));
+      const entries: Entry[] = rows
+        .filter((r) => isFileRow(r) || r.name.value !== "" || r.value.value !== "")
+        .map((r) => (isFileRow(r) ? { name: r.name.value.trim(), file: r.file.value.trim(), bytes: r.bytes } : { name: r.name.value.trim(), value: r.value.value }));
       // A key being replaced in the same save is not also removed: the new value wins.
       return { operation: mode, entries, remove: mode === "merge" ? [...removed].filter((n) => !entries.some((x) => x.name === n)).sort() : [] };
     };
+    /** The stored files that stay after this edit, as the set limit counts them (names, file
+     * names, bytes). Text values already stored are not known here: aqmas checks the rest. */
+    const keptFiles = (e: Edit) => (mode === "import" ? [] : [...storedFiles.values()].filter((f) => !e.remove.includes(f.name) && !e.entries.some((x) => x.name === f.name)));
+    const keptFileBytes = (e: Edit) => keptFiles(e).reduce((n, f) => n + f.name.length + f.file.length + f.size, 0);
     const refresh = () => {
       const e = edit();
       error.textContent = "";
@@ -523,11 +559,24 @@ export class VaultForms {
         for (const x of e.entries) {
           const p = nameProblem(x.name);
           if (p) throw Error(`${x.name || "A key without a name"}: ${p}`);
+          const fp = isFile(x) ? fileNameProblem(x.file) : null;
+          if (fp) throw Error(`${x.name}: ${fp}`);
+          // File names are unique in the set: the files are written into one directory.
+          const taken = isFile(x) ? keptFiles(e).find((f) => f.file === x.file) : undefined;
+          if (taken) throw Error(`${x.name}: ${taken.name} is already stored as ${taken.file}; choose another file name (or replace or remove ${taken.name}).`);
         }
         validateEntries(e.entries);
+        const adding = e.entries.reduce((n, x) => n + (isFile(x) ? x.name.length + x.file.length + x.bytes.length : x.name.length + new TextEncoder().encode(x.value).length), 0);
+        if (adding + keptFileBytes(e) > MAX_TOTAL_BYTES) throw Error(`the set would hold more than ${MAX_TOTAL_BYTES >> 10} KiB`);
         changes = e.entries.length + e.remove.length || mode === "import" ? editChanges(e, set.names).split(",").filter(Boolean) : [];
       } catch (err) {
-        error.textContent = (err as Error).message.replace(/^unsupported or duplicate environment name$/, "Each key can appear once.").replace(/^unsupported value for /, "Too long (8192 bytes at most) or not text: ").replace(/^environment too large$/, "Too much in one set (24 KiB at most).");
+        error.textContent = (err as Error).message
+          .replace(/^unsupported or duplicate environment name$/, "Each key can appear once.")
+          .replace(/^unsupported value for /, "Too long (8192 bytes at most) or not text: ")
+          .replace(/^environment too large$/, "Too much text in one set (24 KiB of names and values at most).")
+          .replace(/^unsupported or duplicate file name for (.*)$/, "$1: each file name can appear once in a set.")
+          .replace(/^the file (.*) must hold 1 byte to (\d+) KiB$/, "$1: a file holds 1 byte to $2 KiB.")
+          .replace(/^the set would hold more than (\d+) KiB$/, "Too much in one set ($1 KiB at most, files included).");
       }
       replace(
         summary,
@@ -567,8 +616,60 @@ export class VaultForms {
       rowsBox.append(row.el);
       return row;
     };
+    // A file entry: its key name (proposed from the file name), its file name (the one it is
+    // written under on the host) and its size. The bytes stay in this tab until sealed.
+    const addFileRow = (name: string, fileName: string, bytes: Uint8Array) => {
+      const n = h("input", { type: "text", class: "text mono kv-name", placeholder: "KEY_NAME", autocomplete: "off", spellcheck: "false", maxlength: "64", "aria-label": "Key name" });
+      const f = h("input", { type: "text", class: "text mono kv-file-name", placeholder: "file name", autocomplete: "off", spellcheck: "false", maxlength: "128", "aria-label": "File name" });
+      n.value = name;
+      f.value = fileName;
+      const row: FileRow = { name: n, file: f, bytes, el: h("div", { class: "kv-row kv-file" }) };
+      const drop = btn("✕", "small", () => {
+        row.bytes.fill(0);
+        rows = rows.filter((r) => r !== row);
+        row.el.remove();
+        refresh();
+      });
+      drop.setAttribute("aria-label", "Drop this file");
+      row.el.append(n, h("div", { class: "kv-file-box" }, h("label", { class: "kv-file-label" }, "File name ", f), h("span", { class: "muted kv-file-size" }, sizeWords(bytes.length))), drop);
+      n.addEventListener("input", () => ((n.value = n.value.toUpperCase()), refresh()));
+      f.addEventListener("input", refresh);
+      rows.push(row);
+      rowsBox.append(row.el);
+      return row;
+    };
+    /** Reads a chosen file into a file row (`key`: replacing that stored key). */
+    const readFile = async (picked: File | undefined, key?: string) => {
+      if (!picked) return;
+      error.textContent = "";
+      try {
+        if (picked.size === 0) throw Error("That file is empty: a file entry holds 1 byte at least.");
+        if (picked.size > MAX_FILE_BYTES) throw Error(`That file is ${sizeWords(picked.size)}: a file entry holds ${MAX_FILE_BYTES >> 10} KiB at most.`);
+        const bytes = new Uint8Array(await picked.arrayBuffer());
+        if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES) throw Error("That file changed while it was read; choose it again.");
+        // Replacing a stored file keeps its file name unless the owner types another.
+        const row = addFileRow(key ?? keyFromFileName(picked.name), key ? (storedFiles.get(key)?.file ?? suggestFileName(picked.name)) : suggestFileName(picked.name), bytes);
+        refresh();
+        (key ? row.file : row.name).focus();
+      } catch (e) {
+        error.textContent = e instanceof Error ? e.message : String(e);
+      }
+    };
+    const filePicker = (id: string, key?: string) => {
+      // Hidden: the button beside it opens the chooser (a click on a hidden file input works).
+      const input = h("input", { type: "file", id, class: "vault-file-pick", hidden: true, "aria-label": key ? `Choose a new file for ${key}` : "Choose a file to add" });
+      input.addEventListener("change", () => {
+        void readFile(input.files?.[0], key);
+        input.value = "";
+      });
+      return input;
+    };
     const clearRows = () => {
-      for (const r of rows) r.value.value = r.name.value = "";
+      for (const r of rows) {
+        if (isFileRow(r)) r.bytes.fill(0);
+        else r.value.value = "";
+        r.name.value = "";
+      }
       rows = [];
       replace(rowsBox);
       removed.clear();
@@ -604,6 +705,8 @@ export class VaultForms {
           ),
         ),
       );
+      const stored = storedFiles.get(name);
+      const replacePick = stored ? filePicker(`vault-replace-${set.set_id}-${name}`, name) : null;
       const rm = btn("Remove", "small", () => {
         if (removed.has(name)) removed.delete(name);
         else removed.add(name);
@@ -615,8 +718,18 @@ export class VaultForms {
         null,
         h("span", { class: "mono key-name" }, vt(name)),
         why ? h("span", { class: "badge warn key-blocked", title: `Blocked: ${why}` }, "blocked: not delivered") : null,
-        h("span", { class: "muted key-dots", "aria-label": "value hidden" }, "••••••"),
-        h("span", { class: "key-actions" }, canReveal ? btn("Reveal", "small", () => reveal([name])) : null, btn("Replace", "small", () => addRow(name).value.focus()), btn("Rename…", "small", () => (renameBox.hidden = !renameBox.hidden)), rm),
+        stored
+          ? h("span", { class: "muted key-file" }, "file ", h("bdi", { class: "mono" }, vt(stored.file)), `, ${sizeWords(stored.size)}`)
+          : h("span", { class: "muted key-dots", "aria-label": "value hidden" }, "••••••"),
+        h(
+          "span",
+          { class: "key-actions" },
+          canReveal ? btn(stored ? "Download…" : "Reveal", "small", () => reveal([name])) : null,
+          // A file is replaced by another file, never edited as text.
+          stored ? [btn("Replace…", "small", () => replacePick!.click()), replacePick] : btn("Replace", "small", () => addRow(name).value.focus()),
+          btn("Rename…", "small", () => (renameBox.hidden = !renameBox.hidden)),
+          rm,
+        ),
         renameBox,
       );
       if (why) li.classList.add("blocked");
@@ -693,7 +806,8 @@ export class VaultForms {
         (detail) => [h("p", null, "Revision ", String(set.revision), " → ", String(set.revision + 1), e.operation === "import" ? ", replacing the whole set" : "", ". Hosts holding a release of the old revision lose it."), snapshot, h("p", { class: "hint muted" }, vt(detail))],
         () => {
           clearRows();
-          for (const x of e.entries) x.value = "";
+          for (const x of e.entries) if (isFile(x)) x.bytes.fill(0);
+          else x.value = "";
           this.host.changed();
         },
         refresh,
@@ -701,8 +815,10 @@ export class VaultForms {
       );
     });
     this.forget.push(() => {
-      for (const r of rows) r.value.value = "";
+      for (const r of rows) if (isFileRow(r)) r.bytes.fill(0);
+      else r.value.value = "";
     });
+    const addFile = filePicker(`vault-add-file-${set.set_id}`);
     append(card, [
       scopeHeading(set.org_title, set.service_title, set.set_title),
       h("p", { class: "muted" }, h("span", { class: "mono" }, vt(pathOf(set))), " · revision ", String(set.revision), " · ", set.names.length === 1 ? "1 key" : `${set.names.length} keys`),
@@ -723,7 +839,14 @@ export class VaultForms {
       h("h4", null, "Add or replace values"),
       h("p", { class: "hint muted" }, "Write-only: what you type is encrypted in this tab for aqmas's sealed store before it is sent, and old values are never loaded into this form."),
       rowsBox,
-      h("div", { class: "actions start" }, btn("Add a key", "small", () => addRow().name.focus())),
+      h(
+        "div",
+        { class: "actions start" },
+        btn("Add a key", "small", () => addRow().name.focus()),
+        btn("Add file…", "small", () => addFile.click()),
+        addFile,
+      ),
+      h("p", { class: "hint muted vault-file-hint" }, `A file (a certificate, a key, a kubeconfig; up to ${MAX_FILE_BYTES >> 10} KiB, any bytes) is stored as it is and delivered only as a private file: its variable holds the path (aqmas run --files).`),
       drop,
       importNote,
       h("h4", null, "What will change"),
@@ -803,8 +926,12 @@ export class VaultForms {
   /** Reveal for a set's keys: the confirmation, the 60 seconds on screen, the clean-up. */
   private revealer(set: VaultSet, slot: HTMLElement, revealBox: HTMLElement): (names: string[]) => void {
     let timer = 0;
+    // A revealed file's bytes, zeroed when the reveal ends (they are never shown as text).
+    let held: Uint8Array[] = [];
     const hide = () => {
       for (const pre of revealBox.querySelectorAll("pre")) pre.textContent = "";
+      for (const b of held) b.fill(0);
+      held = [];
       replace(revealBox);
       window.clearInterval(timer);
     };
@@ -815,16 +942,33 @@ export class VaultForms {
         "Reveal with passkey",
         "approve",
         () => vaultReveal(this.host.api, this.seal!, set, names, location.hostname),
-        () => [h("p", null, "Show ", h("span", { class: "mono" }, vt(names.join(", "))), " on this page for ", String(REVEAL_SECONDS), " seconds. aqmas encrypts the answer to a key that exists only in this tab, and logs which keys were shown.")],
+        () => [h("p", null, "Show ", h("span", { class: "mono" }, vt(names.join(", "))), " on this page for ", String(REVEAL_SECONDS), " seconds", names.some((n) => set.files?.some((f) => f.name === n)) ? " (a file is offered as a download, not shown)" : "", ". aqmas encrypts the answer to a key that exists only in this tab, and logs which keys were shown.")],
         (entries) => {
           hide();
           const until = Date.now() + REVEAL_SECONDS * 1000;
           const left = h("strong", null, String(REVEAL_SECONDS));
           let shown: Entry[] | null = entries;
+          held = entries.filter(isFile).map((e) => e.bytes);
+          const text = (i: number) => {
+            const e = shown?.[i];
+            return e && !isFile(e) ? e.value : "";
+          };
           replace(
             revealBox,
             h("div", { class: "revealed-head" }, h("span", null, "Hidden again in ", left, " s"), btn("Hide now", "small", hide)),
-            entries.map((e, i) => h("div", { class: "revealed-item" }, h("div", { class: "revealed-name" }, h("span", { class: "mono" }, vt(e.name)), copyButton(() => shown?.[i]?.value ?? "")), h("pre", { class: "mono revealed-value", tabindex: "0" }, e.value))),
+            entries.map((e, i) =>
+              isFile(e)
+                ? h(
+                    "div",
+                    { class: "revealed-item revealed-file" },
+                    h("div", { class: "revealed-name" }, h("span", { class: "mono" }, vt(e.name)), h("span", { class: "muted" }, " file ", h("bdi", { class: "mono" }, vt(e.file)), `, ${sizeWords(e.bytes.length)}`)),
+                    btn(`Download ${e.file}`, "small revealed-download", () => {
+                      const f = shown?.[i];
+                      if (f && isFile(f)) download(f.file, f.bytes);
+                    }),
+                  )
+                : h("div", { class: "revealed-item" }, h("div", { class: "revealed-name" }, h("span", { class: "mono" }, vt(e.name)), copyButton(() => text(i))), h("pre", { class: "mono revealed-value", tabindex: "0" }, e.value)),
+            ),
           );
           timer = window.setInterval(() => {
             const s = Math.ceil((until - Date.now()) / 1000);
@@ -859,7 +1003,8 @@ export class VaultForms {
     const error = h("p", { class: "error", role: "alert" });
     this.forget.push(() => (value.value = ""));
     const save = btn("Review and replace…", "approve", () => {
-      const edit: Edit = { operation: "import", entries: [{ name, value: value.value }], remove: [] };
+      const entry = { name, value: value.value };
+      const edit: Edit = { operation: "import", entries: [entry], remove: [] };
       error.textContent = "";
       try {
         validateEntries(edit.entries);
@@ -877,7 +1022,7 @@ export class VaultForms {
         () => [h("p", null, "Replace the value of ", h("span", { class: "mono" }, vt(name)), ": revision ", String(set.revision), " → ", String(set.revision + 1), ". Hosts holding a release of the old value lose it, and “don't ask again” rules for it end.")],
         () => {
           value.value = "";
-          edit.entries[0]!.value = "";
+          entry.value = "";
           this.host.changed();
         },
         () => (save.disabled = value.value === ""),

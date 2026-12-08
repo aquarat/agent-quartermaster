@@ -1655,6 +1655,55 @@ quotes every value for Bash (`'...'` with `'\''`) and delivers all of them, mult
 included; `aqmas get` prints the value and a newline (note that `$(aqmas get ...)` drops
 every trailing newline of a value).
 
+**File entries and releasing some keys only (0.19.0; decision `261208-130000-01`, issue
+#9).** A key of a set can hold a *file*: exact bytes (binary too), 1 byte to 64 KiB, under a
+file name matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (not `.` or `..`, unique in the set).
+Text values keep their limits; a set holds at most 64 keys and 256 KiB in all (names, text
+values, file names and files). Bodies of the routes that carry values (`POST
+/v2/env/upload`, `POST /v2/env/proposals`, the Vault form) may be up to 512 KiB.
+
+* **Wire form.** An entry is `{"name","value"}` for text (as before) or
+  `{"name","file","data"}` for a file, `data` being the bytes in canonical standard base64
+  and no `value`. Anything else is refused.
+* **Commitment.** For a file entry the sorted triple becomes operation/name/`"\x00file"`/file
+  name/exact bytes: two more length-prefixed components between the name and the value. A
+  text value never holds NUL, so this cannot be read as a text entry, and every text-only
+  commitment is unchanged. An older broker ignores `file`/`data`, computes another
+  commitment and refuses the upload.
+* **Record.** A file entry's record carries `fn` (its file name) and no `f`; its ciphertext
+  is sealed under role `env-file` whose context fields are set ID, entry ID, name and file
+  name (SEALED.md §3.2). Changing `fn`, adding it to a text record or removing it from a
+  file record makes the record fail authentication: nothing is delivered.
+* **Discovery.** `GET /v2/env/set`, `GET /v2/catalogue` credentials (`aqmas ls --json`) and
+  the Vault state list a revision's file keys as `files` (the Vault state as
+  `[{name, file, size}]`, never bytes). A file is never in `file_delivery` (it is not written
+  into a `.env`).
+* **Requests.** `POST /v2/env/requests` takes `"only": [names]` (sorted, distinct, at least
+  one, each a key of the revision; 400 otherwise) and `"files": true` from a CLI that delivers
+  files as files. If the keys it would release include a file and `files` is not true, it is
+  refused before anything is created, notified or audited: `409 needs_files`, naming them.
+  An older CLI never sends `files`, so it can never receive a file as an environment value.
+  `get` takes `only` with exactly one key (any set, under the same `deny_get` policy).
+  Multi-set requests refuse a member set that holds files (release it on its own).
+* **The release record** gains `only` and `files` (the released keys that are files), both
+  after `consumed` and both absent when not used, so the signed text of every other release
+  is unchanged. A page older than 0.19.0 refuses a card with the new keys. Collection
+  delivers exactly the keys in `only` (all without it) and refuses (409) if the revision's
+  file keys among them differ from `files`; the CLI checks the same. The audit detail and
+  the ntfy notice add `only=...` and `files=...` (names).
+* **Don't ask again** remembers the approval's `only`; a later request matches the rule only
+  if it asks for some of those keys (a rule without `only` covers every request, as before).
+* **Proposals** (`envset.Proposal`) gain `files`, the proposed keys that are files, after
+  `renamed` (absent when none), so the card says which keys are files.
+* **Delivery.** `aqmas run --files` writes each file under the private RAM directory
+  (`$XDG_RUNTIME_DIR/aqmas-env/grant-…/files/<file name>`, mode 600) and puts its path in the
+  variable; the command runs as a child (aqmas waits, exits with its status, then removes the
+  files and checks the grant in). `checkout --files` writes them beside the checkout's
+  `values` file, whose lines carry the paths; `checkout-shell --files` exports the paths and
+  starts a holder for the files. Check-in, expiry, revocation and `aqmas reap-checkouts`
+  remove them as they remove a checkout's `.env`. `aqmas get` of a file writes its bytes and
+  nothing else.
+
 Shell delivery is for Bash: the generated guard checks for **all** existing
 destination variables (including unset-but-declared integer, nameref and
 readonly attributes) before the first export. Disable command tracing. Use
