@@ -2582,8 +2582,9 @@ class Sheet {
     const negative = isNegative(p.choice.action);
     const removingCurrent = p.canonical.object === "passkey" && p.canonical.action === "remove" && this.app.isCurrentPasskey(p.target.id);
     // Root on the bastion: the red block, drawn from the signed text only.
-    const rootFacts = d.bastion && d.bastion.level === "root" && d.bastion.action === "approve" ? d.bastion : undefined;
-    const confirm = h("button", { class: `btn confirm big ${negative ? "deny" : "approve"}${rootFacts ? " root" : ""}`, type: "button", "data-autofocus": "" }, rootFacts ? "Approve root session with passkey" : "Confirm with passkey");
+    // Both signatures of a root session get the red block; the second issues the certificate.
+    const rootFacts = d.bastion && d.bastion.level === "root" && (d.bastion.action === "approve" || d.bastion.action === "confirm") ? d.bastion : undefined;
+    const confirm = h("button", { class: `btn confirm big ${negative ? "deny" : "approve"}${rootFacts ? " root" : ""}`, type: "button", "data-autofocus": "" }, rootFacts ? (rootFacts.action === "confirm" ? "Confirm root session with passkey (2 of 2)" : "Approve root session with passkey (1 of 2)") : "Confirm with passkey");
     confirm.addEventListener("click", () => this.confirm(seq, p, confirm));
     const loud = d.breakGlass && !negative;
     // The close choice is part of what is signed: changing it asks for a fresh challenge.

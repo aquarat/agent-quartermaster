@@ -206,7 +206,8 @@ func (r *Runner) uninstallTrust(ctx context.Context) error {
 func (l Layout) writePrincipals(b config.Bastion, allow BastionAllowParams) error {
 	root := filepath.Join(l.principalsDir(), "root")
 	allowed := allow.Hosts
-	if !b.Exec || allow.Empty() {
+	// Commands as root (one tap each) only for an explicit list: never for any Personal host.
+	if !b.Exec || len(allowed) == 0 {
 		if err := os.Remove(root); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -239,7 +240,7 @@ func (l Layout) writePrincipals(b config.Bastion, allow BastionAllowParams) erro
 	if err := writeOwned(path, []byte(adminOpts+b.Principal(config.LevelRoot)+"\n"), 0, 0, 0644); err != nil {
 		return err
 	}
-	if !b.Exec {
+	if !b.Exec || len(allowed) == 0 {
 		return nil
 	}
 	return writeOwned(root, []byte(rootOpts+"root@"+b.Name+"\n"), 0, 0, 0644)

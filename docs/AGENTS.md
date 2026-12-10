@@ -679,8 +679,13 @@ aqmas bastion task disk-usage --why "the disk alert fired"
 Agents do not work on the bastion. The read-only inspect commands and the routine
 maintenance tasks above exist so that you never need a shell there.
 
+A command after `--` (as above) is always the read-only inspect account, also when you run as
+the owner's own account. A root session on the bastion (`aqmas ssh|mosh ADMIN@BASTION`, or
+`--level root`) is the owner's: never ask for one unless the owner told you to. It is a red
+card the owner approves twice.
+
 **A command as root on aqmas itself** (only when the owner turned it on, and only from a host
-on the bastion's root allowlist):
+on the bastion's explicit root allowlist; never under "any host admitted to Personal"):
 
 ```sh
 aqmas exec BASTION --why "the broker did not pick up the new certificate" -- systemctl restart aqmasd.service

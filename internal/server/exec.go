@@ -855,7 +855,9 @@ func (s *Server) bastionExecAllowed(ctx context.Context, q *store.Q, t config.Ta
 	if t.Source != config.SourceBastion {
 		return nil
 	}
-	if !s.bastionAllowed(ctx, q, h, address) {
+	// Commands as root take one tap: they stay with root's explicit list, never "any host
+	// admitted to Personal" (decision 261210-190000-01), where root sessions take two.
+	if !bastionListed(s.bastionAllowList(), h, address) {
 		return errForbidden("this host (at this address) is not allowed to run commands as root on the bastion; the owner sets that under Settings → Bastion access")
 	}
 	return nil

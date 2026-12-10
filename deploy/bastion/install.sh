@@ -70,7 +70,7 @@ fi
 # later allows aqmas access to the bastion (Settings → Setup). Only a suggestion: the form can
 # change it. Never overwritten.
 if [ ! -e /etc/aqmas/installed-by ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] &&
-	printf '%s' "$SUDO_USER" | grep -qxE '[a-z_][a-z0-9_-]{0,31}' && id "$SUDO_USER" >/dev/null 2>&1; then
+	[[ $SUDO_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && id "$SUDO_USER" >/dev/null 2>&1; then
 	run bash -c "umask 027 && printf '%s\n' '$SUDO_USER' > /etc/aqmas/installed-by && chown root:aqmas /etc/aqmas/installed-by"
 fi
 

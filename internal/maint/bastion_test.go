@@ -898,6 +898,20 @@ func TestBastionExecAccess(t *testing.T) {
 	if got := b.ssh("aqmas_principals", "root"); got != "from=\"192.0.2.21\",restrict root@bastion\n" {
 		t.Fatalf("root principals: %q", got)
 	}
+	// Any host admitted to Personal: commands as root stay with an explicit list, so root's
+	// file goes; the admin's line has no address list (decision 261210-190000-01).
+	if _, err := b.run(TaskBastionAllow, BastionAllowParams{Hosts: []AllowedHost{}, AnyPersonal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("root principals file written for any Personal host")
+	}
+	if got := b.ssh("aqmas_principals", "alice"); got != "alice@bastion\n" {
+		t.Fatalf("admin principals for any Personal host: %q", got)
+	}
+	if _, err := b.run(TaskBastionAllow, BastionAllowParams{Hosts: hosts}); err != nil {
+		t.Fatal(err)
+	}
 	// Access again without exec: root's file goes, the admin's stays.
 	if _, err := b.run(TaskBastionAccess, b.access()); err != nil {
 		t.Fatal(err)

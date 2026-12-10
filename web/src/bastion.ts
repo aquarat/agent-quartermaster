@@ -215,7 +215,9 @@ export function bastionChoice(p: PendingItem, onContinue: () => void): { title: 
  * choice calls onToggle, which must fetch a fresh challenge (the choice is signed). */
 export function rootConfirmBlock(f: BastionFacts, onToggle: (close: boolean) => void): HTMLElement {
   const box = h("input", { type: "checkbox", id: "root-close-signed", checked: f.close });
-  box.addEventListener("change", () => onToggle(box.checked));
+  // The confirmation (step 2 of 2) repeats step 1's choice: shown, not changed here.
+  if (f.action === "confirm") box.disabled = true;
+  else box.addEventListener("change", () => onToggle(box.checked));
   return h(
     "div",
     { class: "root-block", role: "group", "aria-label": "Root on the bastion" },
@@ -624,7 +626,8 @@ export class BastionPanel {
               summary: [
                 rootBand("WHO MAY ASK FOR ROOT ON THE BASTION"),
                 h("p", { class: "headline pos" }, "Any host admitted to Personal may ask for a root session as ", h("bdi", { class: "val" }, vt(b.admin_user ?? "")), "."),
-                h("p", { class: "warn" }, "sshd then accepts a root certificate from any address: the certificate itself is bound to the asking host's address, which aqmas sets. Today only the hosts on the list can, and root alone keeps that list."),
+                h("p", { class: "warn" }, "sshd then accepts a root certificate from any address: the certificate itself is bound to the asking host's address, which aqmas sets. Today root alone keeps the list of addresses a root login may come from; with this, your broker decides it. While the SSH CA is held open (an auto-approval rule, an approval window), a broker that is compromised or wrong could mint a root login for any address without a tap."),
+                h("p", { class: "muted" }, "Commands as root (aqmas exec) stay with an explicit list: none are allowed in this mode."),
                 h("p", { class: "muted" }, "Every root session still needs its red card, approved twice."),
               ],
             };

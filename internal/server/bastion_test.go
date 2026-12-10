@@ -1106,6 +1106,16 @@ func TestBastionSetupTasks(t *testing.T) {
 // Any host admitted to Personal may ask for root, when root says so; and a root session takes
 // two signatures, the second repeating the first's choice within five minutes (decision
 // 261210-190000-01).
+// On a broker not switched to organisations, "admitted to Personal" means nothing: "any"
+// allows nobody.
+func TestBastionRootAnyPersonalNeedsOrganisations(t *testing.T) {
+	b := newBastion(t, nil)
+	b.allowAnyPersonal()
+	if _, _, st := b.ask(b.host, "root", 600); st != 403 {
+		t.Fatalf("unscoped broker, any Personal host: %d", st)
+	}
+}
+
 func TestBastionRootAnyPersonalAndTwoSignatures(t *testing.T) {
 	v := newSealedBastion(t)
 	b := v.b

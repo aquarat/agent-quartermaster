@@ -419,6 +419,7 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
     // A root session on the bastion opens the SSH CA with its second signature, "confirm"
     // (decision 261210-190000-01); its first ("approve") opens nothing.
     const confirmsRoot = choice.action === "confirm" && bastion && target.facts.level === "root";
+    if (bastion && target.facts.level === "root" && choice.action === "approve") throw new FlowError("Not signing: a root session's first approval opens nothing, but the server offered a bucket tap.");
     if ((choice.action !== "approve" && !confirmsRoot) || (target.object !== "request" && target.object !== "enrollment")) throw new FlowError("Not signing: only an approval can open a bucket.");
     const rp = typeof location !== "undefined" && location.hostname ? location.hostname : String(pk["rpId"] ?? "");
     try {

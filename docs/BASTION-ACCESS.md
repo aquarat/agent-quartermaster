@@ -64,6 +64,17 @@ is new attack surface, bounded as follows.
   CA is open still needs control of an allowlisted host to become root here. With that, it is
   root; this is the cost of the feature, and why it is off until the owner installs it, and
   removable.
+
+  **With "any host admitted to Personal"** (decision `261210-190000-01`) the first of those
+  two no longer holds: the admin principals line has no `from=`, and the address a root
+  certificate works from is the one the broker writes into it. A broker that signs the wrong
+  thing while the SSH CA is open can then become root here from any address that reaches
+  sshd, without control of any host. The CA is not only open for the instant of a tap: an
+  auto-approval rule, an approval window or a command's automatic hold keeps it open for as
+  long as they last, and then no tap at all is needed. Choose "any" only if you accept that
+  your broker, not root's own list, decides where root logins may come from. Commands as root
+  stay with the explicit list (off in "any" mode), and on a broker not switched to
+  organisations "any" allows nobody.
 * **A root session is equivalent to approving everything for its duration.** Root on the
   bastion can read every open bucket from the broker's memory, wait for others to be opened,
   replace `aqmasd`, replace the runner's pinned passkeys, add its own key and mint certificates
@@ -486,8 +497,9 @@ aqmas bastion task reboot|restart-cloudflared|restart-broker|disk-usage --why "â
 The CLI uses the bastion flow when `--level` is given or the host is the bastion's name or
 address, as `GET /v1/bastion` reports them (`aqmas ssh|mosh 192.0.2.10`). Without
 `--level`, the login user decides: the admin account means root, the inspect account
-inspect; with no user typed, an interactive session under the admin account's own name is
-root, a command (`-- logs aqmasd`) is always inspect, and any other account is inspect.
+inspect; with no user typed, an interactive session at a terminal under the admin account's
+own name is root, a command (`-- logs aqmasd`) or a session without a terminal (an agent) is
+inspect, and any other account is inspect.
 `aqmas mosh` is for root only (inspect runs fixed commands): mosh-server must be installed on
 the bastion and its UDP ports open there. For `root` it prints, before waiting: "This asks
 for ROOT on the bastion as USER; the owner will see a red card and approves it twice." `aqmas bastion task` waits for

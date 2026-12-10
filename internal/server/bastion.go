@@ -748,8 +748,15 @@ func (s *Server) bastionAllowList() maint.BastionAllowParams {
 func (s *Server) bastionAllowed(ctx context.Context, q *store.Q, h *store.Host, address string) bool {
 	allow := s.bastionAllowList()
 	if allow.AnyPersonal {
-		return address != "" && q.PersonalAdmission(ctx, h.ID, s.now()) == nil
+		// Only where "admitted to Personal" means something (a broker switched to
+		// organisations), and only for a live enrolment.
+		return address != "" && q.Scoped() && h.RevokedAt == nil && s.now().Before(h.NotAfter) && q.PersonalAdmission(ctx, h.ID, s.now()) == nil
 	}
+	return bastionListed(allow, h, address)
+}
+
+// bastionListed: the enrollment is on root's explicit list, asking from its listed address.
+func bastionListed(allow maint.BastionAllowParams, h *store.Host, address string) bool {
 	return slices.ContainsFunc(allow.Hosts, func(a maint.AllowedHost) bool { return a.ID == h.EnrollmentID && a.Address == address })
 }
 

@@ -115,7 +115,7 @@ describe("bastion access in a DOM", () => {
     expect([...block.querySelectorAll(".root-open-list li")].map((li) => li.textContent)).toEqual(["SSH user CA", "personal/paas/production-env", "personal/paas/staging-env"]);
     expect(dlg.querySelector<HTMLInputElement>("#root-close-signed")!.checked).toBe(true);
     expect(dlg.querySelector("#sheet-title")!.textContent).toBe("Root on the bastion: check, then confirm");
-    expect(dlg.querySelector("button.confirm")!.textContent).toBe("Approve root session with passkey");
+    expect(dlg.querySelector("button.confirm")!.textContent).toBe("Approve root session with passkey (1 of 2)");
     expect(dlg.querySelector("button.confirm")!.classList.contains("root")).toBe(true);
     expect(dlg.querySelector(".signed")!.textContent).toContain("Close them first");
 
@@ -137,6 +137,10 @@ describe("bastion access in a DOM", () => {
     // same choice, the request read again.
     await until(() => !!dlg.querySelector(".headline")?.textContent?.includes("Step 2 of 2") && !!dlg.querySelector("button.confirm:not(:disabled)"));
     expect(bodies(path).at(-1)).toEqual({ action: "confirm", ttl_seconds: 1800, close_buckets: false });
+    // The step that issues the certificate shows the red block again, its choice read-only.
+    expect(dlg.querySelector(".root-block .root-band")!.textContent).toBe(ROOT_TITLE);
+    expect(dlg.querySelector<HTMLInputElement>("#root-close-signed")!.disabled).toBe(true);
+    expect(dlg.querySelector("button.confirm")!.textContent).toBe("Confirm root session with passkey (2 of 2)");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", action: "approve" });
     expect(m.store.pending.some((x) => x.id === rootItem.id)).toBe(true); // still waiting
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();

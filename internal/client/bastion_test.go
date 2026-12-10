@@ -786,6 +786,7 @@ func TestBastionLevelFor(t *testing.T) {
 	}
 	level := func(o BastionOptions, local string) (string, error) {
 		e.User = local
+		e.StdinIsTTY = true // a person at a terminal
 		return e.BastionLevelFor(ctx, o)
 	}
 	for _, tc := range []struct {
@@ -809,6 +810,14 @@ func TestBastionLevelFor(t *testing.T) {
 	}
 	if _, err := level(BastionOptions{Host: "bastion", User: "mallory"}, "alice"); ExitCode(err) != ExitUsage {
 		t.Errorf("another account on the bastion: %v", err)
+	}
+	// No terminal (an agent under the owner's account): root only when named.
+	e.User, e.StdinIsTTY = "alice", false
+	if got, err := e.BastionLevelFor(ctx, BastionOptions{Host: "bastion"}); err != nil || got != "inspect" {
+		t.Errorf("no terminal, no user: %q %v", got, err)
+	}
+	if got, err := e.BastionLevelFor(ctx, BastionOptions{Host: "bastion", User: "alice"}); err != nil || got != "root" {
+		t.Errorf("no terminal, the admin account named: %q %v", got, err)
 	}
 }
 

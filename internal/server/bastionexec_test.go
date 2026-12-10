@@ -35,6 +35,14 @@ func TestBastionExec(t *testing.T) {
 	if _, _, st := x.ask("bastion", "root", argv, nil); st != 403 {
 		t.Fatalf("not allowed: %d", st)
 	}
+	// Any host admitted to Personal does not extend to commands as root (one tap each): they
+	// stay with an explicit list (decision 261210-190000-01).
+	text, err := maint.Canonical(maint.TaskBastionAllow, maint.BastionAllowParams{Hosts: []maint.AllowedHost{}, AnyPersonal: true})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(x.s.bastionAllowFile, []byte(text), 0o640))
+	if _, _, st := x.ask("bastion", "root", argv, nil); st != 403 {
+		t.Fatalf("any Personal host ran a command as root: %d", st)
+	}
 	allow(true)
 	rc, _, st := x.ask("bastion", "root", argv, nil)
 	mustStatus(t, "request", st, 201)

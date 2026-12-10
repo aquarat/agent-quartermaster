@@ -148,6 +148,11 @@ func (e *Env) BastionLevelFor(ctx context.Context, o BastionOptions) (string, er
 		if len(o.Command) > 0 && !o.Mosh {
 			return api.LevelInspect, nil
 		}
+		// Root is chosen without being named only for a person at a terminal: an agent's
+		// session (no terminal) stays inspect unless it names the admin account or --level.
+		if !e.StdinIsTTY {
+			return api.LevelInspect, nil
+		}
 		user = e.User
 	}
 	switch {
