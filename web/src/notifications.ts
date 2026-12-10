@@ -3,7 +3,10 @@
 // worker: registering it, following a notification click, closing notifications once the
 // Approvals page shows what they announced.
 //
-// The permission prompt comes only from the "Enable" button: nothing here asks on load.
+// The permission prompt comes only from a click: the "Enable" button here, or the one-time
+// offer on the Approvals page (NotificationOffer, once per browser). Nothing asks on load:
+// Safari and Firefox ignore a request made without a click, and Chrome demotes a site that
+// prompts on load to its quiet prompt.
 import { ApiError, type Api } from "./api";
 import { h, replace, type Child } from "./dom";
 import { checkTap, type Review } from "./review";
@@ -61,9 +64,17 @@ export interface PushEnv {
   /** The endpoint URL this browser enabled (per-browser memory; null = none). */
   remembered(): string | null;
   remember(endpoint: string | null): void;
+  /** Whether this browser was offered notifications already (the one-time offer). */
+  offered(): boolean;
+  markOffered(): void;
 }
 
 const STORE_KEY = "aqmas.push.endpoint-url";
+const OFFER_KEY = "aqmas.push.offered";
+const SW_READY_MS = 10_000;
+/** The offer's buttons wait this long after it appears, so a tap aimed at what it pushed down
+ * does not answer it. */
+export const OFFER_ARM_MS = 800;
 
 /** The ntfy apps and docs (from docs.ntfy.sh, "Subscribe from your phone"). */
 export const NTFY_LINKS = {
@@ -196,10 +207,16 @@ function hostOf(hostOrURL: string): string {
 export function browserPushEnv(): PushEnv {
   const nav = () => (typeof navigator === "undefined" ? undefined : navigator);
   const touchMac = () => /Macintosh/.test(nav()?.userAgent ?? "") && (nav()?.maxTouchPoints ?? 0) > 1;
-  const reg = async () => {
-    const r = await nav()!.serviceWorker.ready;
-    return r;
-  };
+  // serviceWorker.ready never settles when /sw.js failed to register: give up after a while
+  // rather than leave a button busy for good.
+  const reg = () =>
+    new Promise<ServiceWorkerRegistration>((resolve, reject) => {
+      const t = setTimeout(() => reject(Error("This page's service worker did not start. Reload the page and try again.")), SW_READY_MS);
+      nav()!.serviceWorker.ready.then((r) => {
+        clearTimeout(t);
+        resolve(r);
+      }, reject);
+    });
   return {
     supported: () => !!nav() && "serviceWorker" in nav()! && typeof window !== "undefined" && "PushManager" in window && "Notification" in window,
     ios: () => /iPhone|iPad|iPod/.test(nav()?.userAgent ?? "") || touchMac(),
@@ -224,6 +241,20 @@ export function browserPushEnv(): PushEnv {
         /* private window or blocked storage: the list still shows this browser */
       }
     },
+    offered: () => {
+      try {
+        return localStorage.getItem(OFFER_KEY) !== null;
+      } catch {
+        return true; // no storage: the offer would come back on every visit, so never make it
+      }
+    },
+    markOffered: () => {
+      try {
+        localStorage.setItem(OFFER_KEY, new Date().toISOString());
+      } catch {
+        /* as above */
+      }
+    },
   };
 }
 
@@ -238,6 +269,21 @@ function bodyOf(sub: PushSubLike, label: string, replaces?: string): PushSubscri
   const b: PushSubscribeBody = { endpoint: j.endpoint ?? sub.endpoint, keys: { p256dh: j.keys?.["p256dh"] ?? "", auth: j.keys?.["auth"] ?? "" }, label };
   if (replaces) b.replaces = replaces;
   return b;
+}
+
+/** The browser's permission prompt was answered with anything but Allow. */
+class NotAllowed extends Error {}
+
+/** Turn notifications on for this browser after the click that asked for permission (`asked`,
+ * requested first thing in that click): the subscription, then the broker. */
+async function enableHere(api: Api, env: PushEnv, vapidKey: string, asked: Promise<NotificationPermission>): Promise<void> {
+  const perm = await asked;
+  // Answered either way: the one-time offer is not made again.
+  env.markOffered();
+  if (perm !== "granted") throw new NotAllowed(perm === "denied" ? "Notifications are blocked for this site. Allow them in the browser's site settings, then try again." : "Notifications were not allowed.");
+  const sub = await env.subscribe(fromB64url(vapidKey));
+  await api.pushSubscribe!(bodyOf(sub, env.label()));
+  env.remember(sub.endpoint);
 }
 
 /** Register the service worker (no prompt; it only handles pushes and clicks) and follow
@@ -416,12 +462,7 @@ export class NotificationsPanel {
     // requestPermission is the first call in the click (Safari wants it inside the gesture).
     const asked = this.env.requestPermission();
     return this.act(async () => {
-      const perm = await asked;
-      if (perm !== "granted") return Promise.reject(Error(perm === "denied" ? "Notifications are blocked for this site. Allow them in the browser's site settings, then try again." : "Notifications were not allowed."));
-      const v = this.view!;
-      const sub = await this.env.subscribe(fromB64url(v.push.vapid_public_key));
-      await this.api.pushSubscribe!(bodyOf(sub, this.env.label()));
-      this.env.remember(sub.endpoint);
+      await enableHere(this.api, this.env, this.view!.push.vapid_public_key, asked);
       return "Notifications are on for this browser. Send a test to check.";
     });
   }
@@ -771,5 +812,127 @@ export class NotificationsPanel {
         : null,
       this.ntfyCard(),
     );
+  }
+}
+
+/** The one-time offer on the Approvals page: once per browser (this site's storage in this
+ * browser profile, or a Home Screen app on iPhone and iPad), a card asks whether this browser
+ * should get notifications. "Turn on" is the click the browser's own permission prompt needs;
+ * either answer, or turning them on under Settings, ends the offer for good. It is not made
+ * where it could not work (no Web Push, an iPhone tab outside the Home Screen, notifications
+ * blocked for the site, the list full) or where this browser is on already. */
+export class NotificationOffer {
+  readonly el = h("div", { class: "notify-offer-slot" });
+  private busy = false;
+
+  constructor(
+    private api: Api,
+    private env: PushEnv = browserPushEnv(),
+    private hooks: { done?: (text: string, bad: boolean) => void; signedOut?: () => void } = {},
+  ) {}
+
+  /** Decide, and draw the card when it is wanted (nothing otherwise). */
+  async load(): Promise<void> {
+    const vapid = await this.wanted();
+    if (vapid !== null && this.el.isConnected && !this.env.offered()) this.render(vapid);
+  }
+
+  /** The broker's push key when the offer should be made, else null. */
+  private async wanted(): Promise<string | null> {
+    const env = this.env;
+    if (env.offered() || !this.api.notifications || !this.api.pushSubscribe) return null;
+    // Turned on from this page before (its endpoint may since have rotated; Settings registers
+    // the new one): on already.
+    if (env.remembered() !== null) {
+      env.markOffered();
+      return null;
+    }
+    if (!env.supported() || (env.ios() && !env.standalone()) || env.permission() === "denied") return null;
+    let v: NotificationsView;
+    try {
+      v = await this.api.notifications();
+    } catch (e) {
+      // Only while the card's page is still shown (the owner may have moved on, or signed out).
+      if (e instanceof ApiError && e.code === "unauthenticated" && this.el.isConnected) this.hooks.signedOut?.();
+      return null;
+    }
+    if (!v.push.available || !v.push.vapid_public_key || v.push.subscriptions.length >= v.push.max_subscriptions) return null;
+    if (env.permission() === "granted") {
+      try {
+        const sub = await env.subscription();
+        const hash = sub ? await endpointHash(sub.endpoint) : null;
+        if (hash && v.push.subscriptions.some((s) => s.endpoint_sha256 === hash)) {
+          env.markOffered(); // on already (turned on before the offer existed)
+          return null;
+        }
+      } catch {
+        /* the service worker is not ready: offer it; the click finds out */
+      }
+    }
+    return v.push.vapid_public_key;
+  }
+
+  private render(vapid: string): void {
+    const on = h("button", { class: "btn approve", type: "button", on: { click: () => void this.turnOn(vapid) } }, "Turn on notifications");
+    const later = h("button", { class: "btn", type: "button", on: { click: () => this.notNow() } }, "Not now");
+    replace(
+      this.el,
+      h(
+        "article",
+        { class: "card notify-offer", "aria-label": "Notifications on this browser" },
+        h("h2", null, "Get a notification for each new request?"),
+        h("p", null, "This browser can show one even with this page minimised or closed (while the browser runs). It asks for permission once; this is the only time aqmas offers it here."),
+        h("div", { class: "actions start" }, on, later),
+        h("p", { class: "muted" }, "You can turn them on or off at any time under Settings → Notifications."),
+      ),
+    );
+    on.disabled = later.disabled = true;
+    setTimeout(() => {
+      if (!this.busy) on.disabled = later.disabled = false;
+    }, OFFER_ARM_MS);
+  }
+
+  /** Remove the card; focus that was on it goes to the page's main region (never <body>). */
+  private close(): void {
+    const had = this.el.contains(document.activeElement);
+    replace(this.el);
+    const main = had ? this.el.closest<HTMLElement>("main") : null;
+    if (main) {
+      main.setAttribute("tabindex", "-1");
+      main.focus({ preventScroll: true });
+    }
+  }
+
+  private finish(text: string, bad = false): void {
+    this.close();
+    this.hooks.done?.(text, bad);
+  }
+
+  private notNow(): void {
+    if (this.busy) return;
+    // Answered meanwhile (in another tab, or by a prompt this page left open): just go.
+    if (this.env.offered()) return this.close();
+    this.env.markOffered();
+    this.finish("Not now: Settings → Notifications turns them on whenever you want.");
+  }
+
+  private async turnOn(vapid: string): Promise<void> {
+    if (this.busy) return;
+    // requestPermission is the first call in the click (Safari wants it inside the gesture).
+    const asked = this.env.requestPermission();
+    this.busy = true;
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>("button")) b.disabled = true;
+    try {
+      await enableHere(this.api, this.env, vapid, asked);
+      this.finish("Notifications are on for this browser. Settings → Notifications sends a test.");
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "unauthenticated") {
+        this.close();
+        this.hooks.signedOut?.();
+      } else if (e instanceof NotAllowed) this.finish(`${e.message} Settings → Notifications can turn them on later.`);
+      else this.finish(`${explain(e)} Settings → Notifications can try again.`, true);
+    } finally {
+      this.busy = false;
+    }
   }
 }

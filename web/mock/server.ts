@@ -46,6 +46,7 @@ import { MockPasskeyFlows } from "./passkeys";
 import { MockConfigReview } from "./configreview";
 import { MockTargets } from "./targets";
 import { FLEET, MockExec } from "./exec";
+import { ulid } from "./ulid";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -53,7 +54,7 @@ const fromB64url = (s: string) => {
   return Buffer.from(s, "base64url");
 };
 const rid = (n = 16) => b64url(randomBytes(n));
-const ulidish = () => (Date.now().toString(36) + randomBytes(8).toString("hex")).toUpperCase().slice(0, 26);
+const ulidish = () => ulid();
 const fingerprint = () => "SHA256:" + randomBytes(32).toString("base64").replace(/=+$/, "");
 
 /** Sorted-key, whitespace-free JSON with Go's default HTML escaping (what aqmasd will send). */

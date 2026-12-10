@@ -41,6 +41,17 @@ maintenance tasks only count while the bastion feature serves.
 
 ### Turning it on
 
+The first time you sign in on a browser, the Approvals page offers it once: a card above the
+queue asks "Get a notification for each new request?". **Turn on notifications** makes the
+browser ask for permission; allow it and this browser is on. **Not now** (or blocking at the
+browser's prompt) ends the offer for that browser; it is not shown there again. The offer is
+skipped where it cannot work (no Web Push, an iPhone tab outside the Home Screen, notifications
+blocked for the site, 10 browsers on already) and where the browser is on already. It is
+remembered in the browser's storage for the site, so clearing the site's data brings it back
+once.
+
+At any time, or on a browser where you said Not now:
+
 1. Open the approval page, **Settings → Notifications**.
 2. Click **Enable notifications on this browser**. The browser asks for permission (only on
    that click); allow it.

@@ -44,7 +44,7 @@ Seven tabs (a row in the header on a wide screen, a bar along the bottom on a ph
 
 | Tab | Holds | Why its own tab |
 |---|---|---|
-| **Approvals** | what waits (signatures, env releases, access, join requests), active access, auto-approvals; each list newest first (signatures, GitHub and env releases: waiting ones before live ones) | the daily page; nothing else competes with it |
+| **Approvals** | "Waiting for you": every card that waits for a decision, whatever its kind (access, signatures, GitHub, env releases, proposals and staged edits, descriptions, organisations, SSH targets, join requests), oldest first; then "Approved": live grants, approved releases and rules from those kinds, newest first; active access and auto-approvals beside them (below on a phone), newest first (decision `261210-121203-01`) | the daily page; nothing else competes with it |
 | **Vault** | every credential as a list; the selected item; Add item | the owner's request, and where most of Admin's length was |
 | **Hosts** | enrolled hosts, the organisations each may ask for (Admit/Remove), Revoke | "who can ask" is one question; it was split between Organisations and Hosts |
 | **Activity** | the audit log with its filters | long, and read on purpose rather than in passing |

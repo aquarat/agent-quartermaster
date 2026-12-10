@@ -66,6 +66,8 @@ const quiet: PushEnv = {
   label: () => "test",
   remembered: () => null,
   remember: () => undefined,
+  offered: () => true,
+  markOffered: () => undefined,
 };
 
 for (const sealed of [false, true]) {

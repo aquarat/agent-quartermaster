@@ -9,6 +9,7 @@ import { type Child, append, h, replace } from "./dom";
 import type { ActionChoice, ActionTarget } from "./flows";
 import { countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type SealView } from "./sealPanel";
+import { askedAt, type QueueItem } from "./queue";
 import {
   BIN_SECONDS,
   type DeletedSet,
@@ -457,6 +458,11 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     after: [slot],
   });
   return card;
+}
+
+/** Signature requests and live signing grants, as Approvals page items. */
+export function signItems(host: VaultHost, seal: SealView, state: VaultState): QueueItem[] {
+  return state.requests.map((r) => ({ id: r.id, at: askedAt(r.id), waiting: r.status === "pending", data: r, card: () => signCard(host, seal, state, r) }));
 }
 
 /** Pending signature requests, then live signing grants. */

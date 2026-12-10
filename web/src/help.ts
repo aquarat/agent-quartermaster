@@ -293,7 +293,7 @@ export function helpPage(c: HelpConfig) {
         "dl",
         { class: "facts help-map" },
         ...[
-          ["Approvals", "Everything waiting for you (access requests, signature requests, env releases, hosts asking to join), then who holds access now and your auto-approvals. The number on the tab counts what waits, on every page."],
+          ["Approvals", "Everything waiting for you, of every kind, oldest first (the most urgent: the first to expire), then what you approved that is still live, newest first; beside them, who holds access now and your auto-approvals. The number on the tab counts what waits, on every page."],
           ["Vault", "Every credential the broker holds, as one searchable list: secrets, env sets, signing keys, SSH keys, the Cloudflare parent credential, the CAs and the access rules. Filter by type or organisation; open an item for its fields, who may ask for it and what happened to it. “Add item” creates a new one."],
           ["Hosts", "Enrolled hosts, the organisations each may ask for (Admit, Remove) and Revoke. A host that has joined but is admitted nowhere is marked “Not admitted” and can ask for nothing; “Let it join…” on Approvals offers the admission in the same go. At the top, “aqmas on each host” lists the version of aqmas each host runs, which hosts are behind and which upgrade themselves, and turns automatic fleet upgrades on (one passkey approval) or off."],
           ["Activity", "The audit log, with filters."],
@@ -301,7 +301,7 @@ export function helpPage(c: HelpConfig) {
           ["Settings", "Notifications, setup and upgrades, and each organisation's policies."],
         ].map(([k, v]) => [h("dt", null, k), h("dd", null, v)]),
       ),
-      p("Notifications: Settings → Notifications turns on a notification for every new request in this browser, even with the page minimised or closed while the browser runs (on iPhone and iPad only once aqmas is added to the Home Screen and opened from there). ntfy, if the bastion has a topic set up, is a second channel, for example for a phone; the same section sends a test to either."),
+      p("Notifications: the first time you sign in on a browser, the Approvals page offers them once (Turn on notifications, or Not now). Settings → Notifications turns on a notification for every new request in this browser at any time, even with the page minimised or closed while the browser runs (on iPhone and iPad only once aqmas is added to the Home Screen and opened from there). ntfy, if the bastion has a topic set up, is a second channel, for example for a phone; the same section sends a test to either."),
       p("The pill at the top right says how many buckets are decrypted right now; it opens a panel with what is open, what waits and Close all. Search (the magnifier, / or Ctrl+K) finds vault items by name, path or key name, hosts, passkeys, pages and actions."),
     ),
     card(

@@ -17,6 +17,7 @@ import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workfl
 import { type Description, type DescribeItem, type DescribeProposal, type ItemDescription, describeMetadataObject, descriptionProblem, normal, sameDescription } from "../src/describe";
 import { FLEET } from "./exec";
 import { type CFDiscovery, type CFTokenCheck, type CFTokenFacts, type CFWebConfig, ENDS_ALL, ENDS_NO_CHANGE, ENDS_NOTHING, normalConfig } from "../src/cfweb";
+import { ulid } from "./ulid";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const hex = (b: Uint8Array | Buffer) => Buffer.from(b).toString("hex");
@@ -221,7 +222,7 @@ export class MockVault {
     const s = this.sets.find((x) => `${x.org_slug}/${x.service_slug}/${x.set_slug}` === path);
     if (!s) throw new Error("no set " + path);
     const hst = this.hosts.find((x) => x.name === host)!;
-    const id = "01MOCKENVREQ" + String(this.releases.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     // Key order is the broker's (envset.Release): it is what the page signs over.
     this.releases.push({
       path, title: `${s.org_title} / ${s.service_title} / ${s.set_title}`, org: s.org_id, service: s.service_id, set: s.set_id, revision: s.revision, service_revision: 1, policy_revision: this.policies.get(s.org_id)?.revision ?? 1, admission_generation: 1,
@@ -250,7 +251,7 @@ export class MockVault {
       const { id: _i, grant_id: _g, mode: _m, address: _a, reason: _r, ttl_seconds: _t, deadline: _d, not_after: _n, status: _s, consumed: _c, only: _o, files: _f, ...binding } = r;
       return binding as unknown as EnvGroup["members"][number];
     });
-    const id = "01MOCKENVGRP" + String(this.groups.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     // Key order is the broker's (envset.Group): it is what the page signs over.
     this.groups.push({
       id, ref: id.slice(-6).toUpperCase(), org: paths[0]?.split("/")[0] ?? "client-a", host, enrollment: hst.enrollment, address: hst.address, selectors: { paths: [...paths], globs: [], regex: "" }, mode, reason, ttl_seconds: 600,
@@ -285,7 +286,7 @@ export class MockVault {
     const entries = operation === "unset" ? [] : keys.map((name) => ({ name, value: values[name]! }));
     const changes = editChanges({ operation: operation === "import" ? "import" : "merge", entries, remove: operation === "unset" ? keys : [] }, old);
     const now = Date.now();
-    const id = "01MOCKENVPRP" + String(this.proposals.length + 1).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     const service = svc?.id ?? hex(randomBytes(16)), set = s?.set_id ?? hex(randomBytes(16)), revision = s?.revision ?? 0;
     // Key order is the broker's (envset.Proposal): it is what the page signs over. The
     // commitment is a stand-in of the right shape: the page never sees values to recompute it.
@@ -351,7 +352,7 @@ export class MockVault {
     // One pending proposal per item and host: a new one replaces the host's own.
     for (const p of this.describeProposals) if (p.set_id === item.set_id && p.host === hst.name && p.status === "pending") Object.assign(p, { status: "expired", end_note: "replaced by a newer proposal from the same host" });
     const now = Date.now();
-    const id = "01MOCKDESCRB" + String(this.describeProposals.length + 1).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     this.describeProposals.push({
       id, ref: id.slice(-6).toUpperCase(), path, title: item.set_title, kind: item.kind, host: hst.name, address: hst.address, reason: opts.reason ?? "record what this item is for after listing it",
       proposed, sent: { ...parts }, problem: "", base_revision: item.description?.revision ?? 0, status: "pending", end_note: "", created_at: now, expires_at: now + 600_000, result_revision: 0, edited: false,
@@ -453,7 +454,7 @@ export class MockVault {
     if (!s || s.kind !== "ssh-key") throw new Error("no SSH key " + path);
     if (use === "ssh-handout" && !s.handout) throw new Error("hand-out is off for " + path);
     const hst = this.hosts.find((x) => x.name === host)!;
-    const id = "01MOCKSSHREQ" + String(this.requests.length + 1).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     const handout = use === "ssh-handout";
     this.requests.push({
       path, title: `${s.org_title} / ${s.service_title} / ${s.set_title}`, org: s.org_id, service: s.service_id, set: s.set_id, revision: 0, service_revision: 1, policy_revision: this.policies.get(s.org_id)?.revision ?? 1, admission_generation: 1,
@@ -521,7 +522,7 @@ export class MockVault {
     const s = this.sets.find((x) => `${x.org_slug}/${x.service_slug}/${x.set_slug}` === path && x.kind === "github");
     if (!s) throw new Error("no GitHub item " + path);
     const hst = this.hosts.find((x) => x.name === (opts.host ?? "build-1"))!;
-    const id = "01MOCKGHREQ" + String(this.github.length + 1).padStart(5, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+    const id = ulid();
     const caps = sortedSet(access.caps ?? []);
     this.github.push({
       id, ref: id.slice(-6).toUpperCase(), kind: "github", status: "pending", path, set_id: s.set_id, host: hst.name, address: hst.address, reason: opts.reason ?? "push the fix for issue 42 and open the pull request",
@@ -650,7 +651,7 @@ export class MockVault {
     if (!g || groupMetadata(g) !== c.metadata) return fail(409, "conflict", "the request changed; review again");
     if (c.action === "approve") {
       for (const b of g.members.filter((x) => (c.sets as string[]).includes(x.set))) {
-        const rid = "01MOCKENVREQ" + String(this.releases.length + 2).padStart(4, "0") + b64url(randomBytes(6)).replace(/[^A-Za-z0-9]/g, "X").toUpperCase();
+        const rid = ulid();
         const r = { ...b, id: rid, grant_id: "01MOCKGRANT" + rid.slice(-6), mode: g.mode, address: g.address, reason: g.reason, ttl_seconds: c.ttl_seconds, deadline: g.deadline, not_after: Date.now() + Number(c.ttl_seconds) * 1000, status: "approved", consumed: false };
         this.releases.push(r as unknown as Record<string, unknown>);
         g.releases.push(r as unknown as EnvGroup["releases"][number]);

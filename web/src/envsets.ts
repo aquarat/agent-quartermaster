@@ -7,6 +7,7 @@ import { opensList } from "./approvals";
 import { h, replace, type Child } from "./dom";
 import { approvalCard, reasonBox } from "./card";
 import { countdown, newestFirst, visibleText } from "./format";
+import { askedAt, type QueueItem } from "./queue";
 import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 export interface Binding {
   path: string;
@@ -1039,21 +1040,34 @@ export function envPanel(
             );
         box.append(g);
       }
+  // Waiting ones first (an approved release stays listed, to revoke, until it ends), as on the
+  // signature and GitHub cards. The Approvals page orders envItems itself.
+  // What hosts ask for, one list newest first whatever its kind; then the owner's own edits
+  // staged from the CLI (latest expiry first), then the rules.
+  const items = envItems(api, auth, v, state, refresh);
+  const drafts = new Set(state.drafts.map((d) => d.id)), rules = new Set((state.standing ?? []).map((r) => `rule-${r.id}`));
+  const asked = items.filter((x) => !drafts.has(x.id) && !rules.has(x.id));
+  const rank = (x: QueueItem) => (x.waiting ? 0 : 1);
+  const expiry = new Map(state.drafts.map((d) => [d.id, d.expires_at]));
+  for (const x of asked.sort((a, b) => rank(a) - rank(b) || newestFirst(a, b))) box.append(x.card());
+  for (const x of items.filter((x) => drafts.has(x.id)).sort((a, b) => expiry.get(b.id)! - expiry.get(a.id)!)) box.append(x.card());
+  for (const x of items.filter((x) => rules.has(x.id)).sort(newestFirst)) box.append(x.card());
+  box.append(review);
+  return box;
+}
+
+/** Env releases hosts asked for (single and multi-set), values hosts propose, the owner's own
+ * edits staged from the CLI and the "don't ask again" rules, as Approvals page items (a rule's
+ * ID is its release's, so its item is `rule-` and that ID). A staged
+ * edit waits for its commit; it is dated from when it was staged (5 minutes before it ends: its
+ * ID is random, not a ULID). */
+/** A staged edit lives this long (the broker's envsets.go). */
+const DRAFT_LIFE_MS = 5 * 60_000;
+
+export function envItems(api: Api, auth: Authenticator, v: SealView, state: EnvState, refresh: () => void): QueueItem[] {
   const caps = state.standing_caps ?? {};
   const files = state.file_delivery ?? {};
-  // What hosts ask for, one list newest first whatever its kind (the IDs are ULIDs); then the
-  // owner's own edits staged from the CLI (random IDs; each lives 5 minutes from when it was
-  // staged, so the latest expiry is the newest), then the rules.
-  // Waiting ones first (an approved release stays listed, to revoke, until it ends), as on the
-  // signature and GitHub cards.
-  const asked: { id: string; waiting: boolean; card: () => HTMLElement }[] = [
-    ...(state.groups ?? []).map((g) => ({ id: g.id, waiting: g.status === "pending", card: () => groupCard(api, auth, v, g, caps, refresh, files) })),
-    ...(state.proposals ?? []).map((p) => ({ id: p.id, waiting: p.status === "pending", card: () => proposalCard(api, auth, v, p, refresh, files[p.id]) })),
-    ...state.releases.map((item) => ({ id: item.id, waiting: item.status === "pending", card: () => releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]) })),
-  ];
-  for (const x of asked.sort((a, b) => Number(b.waiting) - Number(a.waiting) || newestFirst(a, b))) box.append(x.card());
-  for (const item of [...state.drafts].sort((a, b) => b.expires_at - a.expires_at)) box.append(draftCard(api, auth, v, item, refresh, files[item.id]));
-  for (const st of [...(state.standing ?? [])].sort(newestFirst)) {
+  const rule = (st: Standing) => {
     const status = h("div", { role: "status" });
     const step = reviewStep(auth, status, refresh);
     const g = h(
@@ -1065,8 +1079,13 @@ export function envPanel(
       status,
     );
     g.setAttribute("data-rule", st.id);
-    box.append(g);
-  }
-  box.append(review);
-  return box;
+    return g;
+  };
+  return [
+    ...(state.groups ?? []).map((g) => ({ id: g.id, at: askedAt(g.id), waiting: g.status === "pending", data: g, card: () => groupCard(api, auth, v, g, caps, refresh, files) })),
+    ...(state.proposals ?? []).map((p) => ({ id: p.id, at: askedAt(p.id), waiting: p.status === "pending", data: p, card: () => proposalCard(api, auth, v, p, refresh, files[p.id]) })),
+    ...state.releases.map((item) => ({ id: item.id, at: askedAt(item.id), waiting: item.status === "pending", data: item, card: () => releaseCard(api, auth, v, item, caps[item.set] ?? 0, refresh, files[item.id]) })),
+    ...state.drafts.map((item) => ({ id: item.id, at: askedAt(item.id, item.expires_at - DRAFT_LIFE_MS), waiting: true, data: item, card: () => draftCard(api, auth, v, item, refresh, files[item.id]) })),
+    ...(state.standing ?? []).map((st) => ({ id: `rule-${st.id}`, at: askedAt(st.id, st.created_at), waiting: false, data: st, card: () => rule(st) })),
+  ];
 }

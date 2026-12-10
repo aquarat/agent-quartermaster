@@ -5,10 +5,11 @@
 
 import { randomBytes } from "node:crypto";
 import type { BastionHost, BastionSession, BastionView, GrantSummary, PendingItem } from "../src/types";
+import { ulid } from "./ulid";
 
 const now = () => Date.now();
 const iso = (t = now()) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
-const ulidish = () => (Date.now().toString(36) + randomBytes(8).toString("hex")).toUpperCase().slice(0, 26);
+const ulidish = () => ulid();
 const fp = (seed: string) => "SHA256:" + Buffer.from(seed.padEnd(32, "x").slice(0, 32)).toString("base64").replace(/=+$/, "");
 const q = (s: string) => JSON.stringify(s);
 

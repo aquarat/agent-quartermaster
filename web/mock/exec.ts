@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { ExecFindingWire, ExecTemplate, PendingItem } from "../src/types";
 import { execFlags } from "../src/execspec";
 import { encodeFindings, findingWords } from "../src/cmdcheck";
+import { ulid } from "./ulid";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const nowISO = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -86,7 +87,7 @@ export class MockExec {
     const stdin = Buffer.from(o.stdin ?? "", "utf8");
     const now = Date.now();
     const item: PendingItem = {
-      id: o.id ?? (Date.now().toString(36) + randomBytes(8).toString("hex")).toUpperCase().slice(0, 26),
+      id: o.id ?? ulid(),
       kind: "exec",
       created_at: new Date(now - 30_000).toISOString(),
       expires_at: new Date(now + 10 * 60_000).toISOString(),

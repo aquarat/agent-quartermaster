@@ -164,7 +164,10 @@ async function review(deps: TargetDeps, ch: Change, slot: HTMLElement, label: st
       go.disabled = false;
     }
   };
-  replace(slot, ...parts, h("div", { class: "actions" }, go), status);
+  // Cancel closes the preview: the Approvals page then draws the card afresh when it changes
+  // (while a preview is open it is left as it is).
+  const cancel = h("button", { type: "button", class: "btn", on: { click: () => replace(slot) } }, "Cancel");
+  replace(slot, ...parts, h("div", { class: "actions" }, cancel, go), status);
 }
 
 /** One proposal's card on Approvals. */

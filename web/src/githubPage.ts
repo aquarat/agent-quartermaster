@@ -12,6 +12,7 @@ import { type Bounds, CAPABILITIES, CAP_WORKFLOWS, HIGH_RISK_MAX_SECONDS, LEVELS
 import { type Finding, GITHUB_TOKENS, RECOMMENDED_SCOPES, WORKFLOW_SCOPE, capsLacking, covers, expiryShort, mainTokenURL, missingScopes, pairFindings, scopeDrift, tokenFindings, tokenShape, workflowTokenURL } from "./ghscopes";
 import { type GHChoice, type GHDecision, type GHOwnerRequest, type GHRecheck, type GHTokenRecord, type GitHubCreated, type SealedTokens, STANDING_CHOICES, catalogueMismatch, choiceProblem, describeBounds, githubBounds, githubCheck, githubCreate, githubDecision, githubRecheck, githubReplace, workflowCapable } from "./github";
 import { type SealView } from "./sealPanel";
+import { askedAt, type QueueItem } from "./queue";
 import { type VaultSet, type VaultState, newSetId } from "./vault";
 import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, slugify, type VaultHost } from "./vaultPage";
 
@@ -804,6 +805,11 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
   });
   draw();
   return el;
+}
+
+/** GitHub requests, live grants and rules, as Approvals page items. */
+export function githubItems(host: VaultHost, seal: SealView, state: VaultState): QueueItem[] {
+  return (state.github ?? []).map((r) => ({ id: r.id, at: askedAt(r.id), waiting: r.status === "pending", data: r, card: () => card(host, seal, state, r) }));
 }
 
 /** Pending GitHub requests first, then live grants and rules. */

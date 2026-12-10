@@ -93,16 +93,15 @@ describe("navigation", () => {
     expect(targets).toBe(1);
     const waiting = m.store.pending.length + m.store.vault.requests.filter((r) => r.status === "pending").length + proposals + described + targets;
     expect(root.querySelector('.tab[data-tab="approvals"] .tab-count')!.textContent).toBe(String(waiting));
-    expect(root.querySelectorAll("#sec-targets [data-target-proposal]").length).toBe(1);
-    expect(root.querySelector("#sec-targets .count")!.textContent).toBe("1");
-    // The proposal's card is on the Approvals page with the env releases, counted in its section.
-    expect(root.querySelectorAll("#sec-env [data-proposal]").length).toBe(1);
-    // The description proposal has its own section, with its card (docs/API.md "Descriptions").
-    expect(root.querySelectorAll("#sec-describe [data-describe-proposal]").length).toBe(1);
-    expect(root.querySelector("#sec-describe .count")!.textContent).toBe("1");
-    expect(root.querySelector<HTMLElement>("#sec-env")!.hidden).toBe(false);
-    expect(root.querySelector("#sec-env .count")!.textContent).toBe("1");
-    expect(root.querySelector("#sec-seal [data-proposal], #sec-pending [data-proposal]")).toBeNull();
+    // Every kind waits in the one list, counted there as on the tab (docs/decisions/
+    // 261210-121203-01-approvals-order.md); none of them in the batch panel.
+    const list = "#sec-pending .list > [data-queue]";
+    expect(root.querySelectorAll(`${list}[data-queue="target"] [data-target-proposal], ${list}[data-target-proposal]`).length).toBe(1);
+    expect(root.querySelectorAll(`#sec-pending [data-queue="env"][data-proposal]`).length).toBe(1);
+    expect(root.querySelectorAll(`#sec-pending [data-queue="describe"][data-describe-proposal], #sec-pending [data-queue="describe"] [data-describe-proposal]`).length).toBe(1);
+    expect(root.querySelector("#sec-pending .count")!.textContent).toBe(String(waiting));
+    expect(root.querySelectorAll(list).length).toBe(waiting);
+    expect(root.querySelector("#sec-seal [data-proposal]")).toBeNull();
     expect(doc.title).toBe(`(${waiting}) aqmas`);
     // One passkey opens nothing yet: Security carries a mark with words for a screen reader.
     const mark = root.querySelector('.tab[data-tab="security"] .tab-count')!;
@@ -111,7 +110,7 @@ describe("navigation", () => {
   });
 
   test("each page holds its own sections and nothing else", async () => {
-    expect(sections()).toEqual(["signing", "github", "env", "describe", "orgreq", "targets", "pending", "enroll", "grants", "standing"]);
+    expect(sections()).toEqual(["pending", "decided", "grants", "standing"]);
     const pages: [string, string, string[]][] = [
       ["#/vault", "Vault", ["vault"]],
       ["#/hosts", "Hosts", ["fleet", "hosts"]],
@@ -122,7 +121,7 @@ describe("navigation", () => {
       ["#/admin", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
       ["#/vetting", "Settings", []], // and so is Shadow votes
-      ["#/", "Approvals", ["signing", "github", "env", "describe", "orgreq", "targets", "pending", "enroll", "grants", "standing"]],
+      ["#/", "Approvals", ["pending", "decided", "grants", "standing"]],
     ];
     for (const [hash, tab, want] of pages) {
       go(hash);
@@ -139,7 +138,7 @@ describe("navigation", () => {
     await until(() => current()[0] === "Hosts");
     expect((doc.activeElement as HTMLElement).dataset["tab"]).toBe("hosts");
     go("#/");
-    await until(() => current()[0] === "Approvals" && sections().length === 10);
+    await until(() => current()[0] === "Approvals" && sections().length === 4);
   });
 
   test("Vault: the address selects the item; no value without its own tap", async () => {

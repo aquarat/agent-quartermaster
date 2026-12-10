@@ -928,7 +928,7 @@ input.text {
     top: 0;
   }
   #sec-pending .list,
-  #sec-enroll .list {
+  #sec-decided .list {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
     align-items: start;
   }
@@ -943,7 +943,7 @@ input.text {
     grid-template-areas: "queue access activity";
   }
   #sec-pending .list,
-  #sec-enroll .list {
+  #sec-decided .list {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -2035,7 +2035,7 @@ p.open-lines { padding-left: 0.75rem; background: none; color: var(--muted); }
     grid-template-areas: "queue access";
   }
   #sec-pending .list,
-  #sec-enroll .list {
+  #sec-decided .list {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));
   }
 }
@@ -3128,6 +3128,15 @@ dialog.search-dialog::backdrop {
 }
 
 /* ---- Settings → Notifications ---- */
+
+/* The one-time offer above the Approvals queue (nothing at all once answered). */
+.notify-offer-slot:empty {
+  display: none;
+}
+.notify-offer h2 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
 
 .notify-panel {
   display: grid;

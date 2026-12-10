@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import type { ConfigReview } from "../src/configReview";
 import type { OwnerTargets, TargetPreview, TargetProposal, WebTarget } from "../src/targetProposals";
 import type { ConfigReviewDeps } from "./configreview";
+import { ulid } from "./ulid";
 
 const hex = () => randomBytes(32).toString("hex");
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMock0";
@@ -21,7 +22,7 @@ export class MockTargets {
   /** One proposal from a build host (the mock's example). */
   propose(): void {
     const now = Date.now();
-    const id = "01KBTARGET" + randomBytes(8).toString("hex").toUpperCase();
+    const id = ulid();
     this.proposals.push({ id, ref: id.slice(-6), host: "build-1", address: "192.0.2.21", target: { name: "frame-2", address: "192.0.2.98", port: 22, users: ["root"], host_key: this.key }, reason: "the second photo frame: agents deploy the slideshow to it", status: "pending", created: now, expires: now + 600_000 });
   }
 

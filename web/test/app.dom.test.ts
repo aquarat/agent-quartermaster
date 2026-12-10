@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { startMock } from "../mock/server";
+import { ulidTime } from "../src/queue";
 import { SSH_PROFILE_UNBOUND, SSH_UNBOUND_WARNING } from "../src/canonical";
 import { fakeAuth, jarFetch } from "./helpers";
 
@@ -453,32 +454,30 @@ describe("App in a DOM", () => {
     expect(root.querySelector(".install-check")!.getAttribute("data-check")).toBe("broker");
   });
 
-  test("the newest request is at the top of the list, and polling leaves the list alone", async () => {
+  test("waiting cards are oldest first, and polling leaves the list alone", async () => {
     await approvals();
     const older = await ownRequest();
     await new Promise((r) => setTimeout(r, 5)); // a later ID
     const newer = await ownRequest();
+    await until(() => !!card(newer.id));
     const ids = [...root.querySelectorAll<HTMLElement>("#sec-pending [data-id]")].map((e) => e.dataset["id"]);
-    expect(ids.indexOf(newer.id)).toBeLessThan(ids.indexOf(older.id));
-    expect(ids[0]).toBe(newer.id);
-    // The tick's check for a deferred render sees the list as drawn: no redraw.
+    expect(ids.indexOf(older.id)).toBeLessThan(ids.indexOf(newer.id));
+    // Every waiting card is in the one list, whatever its kind, in the order it was asked for.
+    const times = [...root.querySelectorAll<HTMLElement>("#sec-pending .list > [data-queue]")].map((e) => ulidTime(e.dataset["id"] ?? ""));
+    expect(times.filter((t) => !Number.isNaN(t))).toEqual([...times.filter((t) => !Number.isNaN(t))].sort((a, b) => a - b));
+    // The tick's check for a deferred render sees no touch: no redraw.
     const first = card(newer.id);
     await new Promise((r) => setTimeout(r, 1200));
     expect(card(newer.id)).toBe(first);
   });
 
-  test("with only an enrolment waiting, the empty request list does not say that nothing is waiting", async () => {
+  test("an enrolment waiting is in the waiting list; with nothing at all, the list says so", async () => {
     await approvals();
     const all = m.store.pending;
-    m.store.pending = all.filter((p) => p.kind === "enrollment");
-    try {
-      expect(m.store.pending.length).toBeGreaterThan(0);
-      poke();
-      await until(() => !!root.querySelector("#sec-pending p.empty"), 10000);
-      expect(root.querySelector("#sec-pending p.empty")!.textContent).toContain("Other things are waiting for you further down this page");
-    } finally {
-      m.store.pending = [...m.store.pending.filter((p) => !all.includes(p)), ...all];
-      poke();
-    }
+    const enrolment = all.find((p) => p.kind === "enrollment")!;
+    expect(enrolment).toBeDefined();
+    await until(() => !!root.querySelector(`#sec-pending [data-queue="enroll"][data-id="${enrolment.id}"]`));
+    expect(root.querySelector("#sec-enroll")).toBeNull();
+    expect(root.querySelector("#sec-pending p.empty")).toBeNull();
   });
 });

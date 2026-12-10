@@ -71,9 +71,10 @@ import { browserPath, type BrowserOpener } from './buckets';
 import { recoveryPanel } from './recoveryPanel';
 import { opensList } from './approvals';
 import {TabWindow,envOrdinary,multiPanel,windowAdmin} from './approvals';
-import {envPanel,type EnvState} from './envsets';
-import { signCards } from './vaultPage';
-import { githubCards } from './githubPage';
+import {envItems,type EnvState} from './envsets';
+import { arrange, askedAt, type QueueItem } from './queue';
+import { signItems } from './vaultPage';
+import { githubItems } from './githubPage';
 import { describeProposalCard } from './describePage';
 import { descriptionsKey, setDescriptions } from './describe';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
@@ -84,7 +85,7 @@ import { buildItems } from './vaultItems';
 import { PAGES, navBar, pageTitle, parseRoute, updateNav, type PageId } from './nav';
 import { readiness, readinessHeadline, readinessPanel } from './readiness';
 import { SearchBox } from './search';
-import { NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
+import { NotificationOffer, NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
 import { targetProposalCard, webTargetsPanel, type OwnerTargets } from './targetProposals';
@@ -191,6 +192,34 @@ export function refCode(id: string): string {
 
 /** The access requests and the hosts asking to join, newest first: what the Approvals page
  * draws, and what renderSectionsIfDeferred compares with what it drew. */
+/** A card on the Approvals page in the middle of something, by kind: a passkey step or a
+ * confirm open, a form being typed in, a queued task being approved. Such a card is left as it
+ * is while its request is listed; the other cards are drawn around it. */
+const BUSY: Record<string, string> = {
+  request: ".queued-run.busy",
+  signing: ".vault-confirm",
+  github: ".vault-confirm",
+  env: "[role=status] button",
+  describe: ".vault-confirm, .describe-edit",
+  orgreq: "button.confirm, .vault-confirm, input:focus, .remember-offer",
+  // A preview open (its actions) or being read; an error left alone does not hold the card.
+  target: ".target-review > .actions, .target-review > p.muted",
+};
+
+/** A card of a list drawn card by card: `key` is what it is drawn from. */
+interface KeyedCard {
+  id: string;
+  key: string;
+  build: () => HTMLElement;
+  busy?: string;
+}
+
+/** Marks a card with its kind on the Approvals page (the busy checks look for it). */
+function withQueue(el: HTMLElement, q: string): HTMLElement {
+  el.setAttribute("data-queue", q);
+  return el;
+}
+
 function queueLists(s: UIState): { requests: PendingItem[]; enrolls: PendingItem[] } {
   const all = s.pending ?? [];
   return { requests: all.filter((p) => p.kind !== "enrollment").sort(newestFirst), enrolls: all.filter((p) => p.kind === "enrollment").sort(newestFirst) };
@@ -302,6 +331,12 @@ export class App {
   private filter: Filter = "all";
   private expanded = new Set<string>();
   private evSeq = 0;
+  /** The Approvals page's lists as drawn, card by card: element and key by card id. */
+  private keyed = new Map<string, Map<string, { el: HTMLElement; key: string }>>();
+  /** Draw the Approvals page's lists now, even right after a touch (see `later`). */
+  private drawNow = false;
+  /** The last draw of the Approvals page came during a touch: tick draws again after it. */
+  private touchDeferred = false;
 
   /** This profile's browser key (docs/BUCKETS.md §13): read at every refresh, so a key lost
    * to cleared site data or storage eviction shows as "not remembered" at once. */
@@ -376,7 +411,7 @@ export class App {
       this.vaultState=serving(this.seal)&&s.catalogue_enabled&&this.api.vaultState?await this.api.vaultState().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       // Item descriptions are drawn on every card about an item (unsigned context): when one
       // changed, those cards are drawn again once.
-      {const k=descriptionsKey(this.vaultState?.descriptions);setDescriptions(this.vaultState?.descriptions);if(k!==this.describedKey){this.describedKey=k;for(const n of ['pending','signing','github','env'])this.redrawWanted.add(n);}}
+      {const k=descriptionsKey(this.vaultState?.descriptions);setDescriptions(this.vaultState?.descriptions);if(k!==this.describedKey){this.describedKey=k;for(const n of ['pending','decided'])this.redrawWanted.add(n);}}
       // Organisation requests (404: a broker without them, or before the switch to organisations).
       const orq=s.catalogue_enabled&&this.api.orgRequests?await this.api.orgRequests().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
@@ -743,6 +778,7 @@ export class App {
     this.page=route().page;
     this.view = "main";
     this.rendered.clear();
+    this.keyed.clear();
     this.loginStatus = this.signBtn = this.loginDetails = null;
     this.setupPage?.stop();
     this.setupPage = undefined;
@@ -780,7 +816,7 @@ export class App {
         main = h(
           "main",
           { class: "sections" },
-          h("div", { class: "col col-queue" }, section("signing", "Signatures to approve"), section("github", "GitHub access"), section("env", "Env releases, proposals and staged edits"), section("describe", "Descriptions hosts propose"), section("orgreq", "Organisations hosts ask for"), section("targets", "SSH targets hosts propose"), section("pending", "Waiting for you"), section("enroll", "Hosts asking to join")),
+          h("div", { class: "col col-queue" }, section("pending", "Waiting for you"), this.notifyOffer().el, section("decided", "Approved")),
           h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
         );
         break;
@@ -844,6 +880,17 @@ export class App {
     this.renderSections();
     if (fromTab) this.root.querySelector<HTMLElement>('.tab[aria-current="page"]')?.focus();
     this.schedulePoll();
+  }
+
+  /** The one-time offer of notifications on this browser (Approvals, above the queue): it draws
+   * itself once it has decided, and only when the offer is wanted. */
+  private notifyOffer(): NotificationOffer {
+    const o = new NotificationOffer(this.api, undefined, {
+      done: (text, bad) => this.notify([text], bad ? "warn" : "ok"),
+      signedOut: () => this.signedOut("Your session ended. Sign in again."),
+    });
+    void o.load();
+    return o;
   }
 
   /** Until when a root certificate for the bastion is valid (0 = none). */
@@ -1051,93 +1098,73 @@ export class App {
   private renderApprovals(s: UIState): void {
     const { requests, enrolls } = queueLists(s);
     // While a finger is on the screen, leave the lists alone (the next poll catches up).
-    const touching = this.pointerDown || Date.now() - this.lastTouch < TOUCH_SETTLE_MS;
+    // "Later" on a key step draws at once, though its own tap just touched the screen.
+    const touching = !this.drawNow && (this.pointerDown || Date.now() - this.lastTouch < TOUCH_SETTLE_MS);
+    this.touchDeferred = touching;
+    const v = this.vaultState, e = this.envState, seal = this.seal, tv = this.targetsView;
+    const describe = v?.describe_proposals ?? [];
 
-    this.section(
-      "pending",
-      requests,
-      () =>
-        requests.length
-          ? requests.map((p) => this.requestCard(p))
-          : [
-              h(
-                "p",
-                { class: "empty" },
-                // Anything else waiting (enrolments, signing, GitHub, env releases and
-                // proposals) has its cards further down.
-                this.waiting() > requests.length
-                  ? "No access requests. Other things are waiting for you further down this page."
-                  : "Nothing is waiting. New requests show up here within a few seconds.",
-              ),
-            ],
-      false,
-      // A queued task being approved keeps its card until that is done.
-      touching || !!this.root.querySelector("#sec-pending .queued-run.busy"),
-    );
-    {
-      const v = this.vaultState, reqs = v?.requests ?? [];
-      const busy = !!this.root.querySelector("#sec-signing .vault-confirm");
-      this.section("signing", [reqs, this.seal?.epoch], () => (v && this.seal ? signCards(this.vaultHost(), this.seal, v) : []), reqs.length === 0, touching || busy, reqs.filter((r) => r.status === "pending").length);
-      // GitHub requests, live grants and rules (docs/GITHUB.md §2.4): never in a batch or window.
-      const gh = v?.github ?? [];
-      const ghBusy = !!this.root.querySelector("#sec-github .vault-confirm");
-      this.section("github", [gh, v?.sets.filter((x) => x.kind === "github"), v?.capabilities, this.seal?.epoch], () => (v && this.seal ? githubCards(this.vaultHost(), this.seal, v) : []), gh.length === 0, touching || ghBusy, gh.filter((r) => r.status === "pending").length);
-    }
-    {
-      // Env releases hosts asked for, values hosts ask to store (proposals) and edits staged
-      // from the CLI: approve, deny, revoke, commit, discard. Proposals are only ever here, never
-      // in `pending`, so no approval window or batch can select one.
-      const e = this.envState, n = (e?.releases.length ?? 0) + (e?.drafts.length ?? 0) + (e?.standing?.length ?? 0) + (e?.proposals?.length ?? 0) + (e?.groups?.length ?? 0);
-      this.section("env", [e, this.seal?.mode], () => (e && this.seal ? [envPanel(this.api, this.auth, this.seal, e, null, () => this.changed())] : []), n === 0, touching || !!this.root.querySelector("#sec-env [role=status] button"), n);
-    }
-    {
-      // Description proposals (docs/API.md "Descriptions"): newest first, each against the
-      // item's current description. Accepted with one tap each, or unedited in a Batch.
-      const v = this.vaultState, props = [...(v?.describe_proposals ?? [])].sort(newestFirst);
-      const busy = !!this.root.querySelector("#sec-describe .vault-confirm, #sec-describe .describe-edit");
-      this.section("describe", [props, v?.descriptions, this.seal?.epoch], () => (v && this.seal ? props.map((p) => describeProposalCard(this.vaultHost(), this.seal!, v.descriptions, p)) : []), props.length === 0, touching || busy, props.length);
-    }
-    {
-      // Organisation requests: drawn from the catalogue as it is now; never in `pending`, so no
-      // approval window or batch can select one. Then the key step of what was just created.
-      const reqs = this.orgRequests, cat = this.catalogue;
-      // A card's draft lives as long as its request is listed.
-      for (const id of this.orgReqDrafts.keys()) if (!reqs.some((r) => r.id === id)) this.orgReqDrafts.delete(id);
-      // A key step goes once the key exists (as the Vault wizard's own step does); one waiting for
-      // its tap, or a form being typed in, is left alone.
-      const deps = this.scopeDeps();
-      this.newOrgs = this.newOrgs.filter((o) => scopeStateOf(deps, o.id) !== "ready");
-      const keys = this.newOrgs.filter((o) => this.seal?.scopes?.some((x) => x.scope === o.id)).map((o) => ({ ...o, state: scopeStateOf(deps, o.id) as "none" | "untested" }));
-      const busy = !!this.root.querySelector("#sec-orgreq button.confirm, #sec-orgreq .vault-confirm, #sec-orgreq input:focus");
-      const later = (id: string) => {
-        this.newOrgs = this.newOrgs.filter((x) => x.id !== id);
-        this.rendered.delete("orgreq");
+    // Organisation requests: drawn from the catalogue as it is now; never in `pending`, so no
+    // approval window or batch can select one.
+    const orgReqs = this.orgRequests, cat = this.catalogue;
+    // A card's draft lives as long as its request is listed.
+    for (const id of this.orgReqDrafts.keys()) if (!orgReqs.some((r) => r.id === id)) this.orgReqDrafts.delete(id);
+    // The key step of an organisation just created goes once the key exists (as the Vault
+    // wizard's own step does).
+    const deps = this.scopeDeps();
+    this.newOrgs = this.newOrgs.filter((o) => scopeStateOf(deps, o.id) !== "ready");
+    const keys = this.newOrgs.filter((o) => seal?.scopes?.some((x) => x.scope === o.id)).map((o) => ({ ...o, state: scopeStateOf(deps, o.id) as "none" | "untested" }));
+    const later = (id: string) => {
+      this.newOrgs = this.newOrgs.filter((x) => x.id !== id);
+      // Only the step goes: every other card stays as it is (one may be mid-tap).
+      this.drawNow = true;
+      try {
         this.renderSections();
-      };
-      this.section(
-        "orgreq",
-        [reqs, cat, keys.map((k) => [k.id, k.state]), this.orgReqSettings?.default_policy, deps?.scopes],
-        () => [
-          ...keys.map((o) => {
-            const step = orgKeyStep(o, o.state, { create: this.vaultHost().createScope, test: (scope, review) => testScope(this.api, this.auth, this.seal!, this.state?.passkeys ?? [], scope, review, () => this.changed(), this.browser) }, () => later(o.id), o.auto);
-            // Started once; a redraw shows the button again.
-            for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
-            return step;
-          }),
-          ...[...reqs].sort(newestFirst).map((r) => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r))),
-        ],
-        reqs.length + keys.length === 0,
-        touching || busy,
-        reqs.length,
-      );
-    }
-    {
-      // SSH target proposals: each card reads the host key and the change when the owner asks.
-      const tv = this.targetsView, props = [...(tv?.proposals ?? [])].sort((a, b) => b.created - a.created);
-      const busy = !!this.root.querySelector("#sec-targets .target-review > *");
-      this.section("targets", [props, tv?.pinned_sha256, this.seal?.epoch], () => (tv ? props.map((p) => targetProposalCard(p, this.targetDeps(tv))) : []), props.length === 0, touching || busy, props.length);
-    }
-    this.section("enroll", enrolls, () => enrolls.map((p) => this.enrollCard(p)), enrolls.length === 0, touching);
+      } finally {
+        this.drawNow = false;
+      }
+    };
+
+    // Every card of every kind (docs/decisions/261210-121203-01-approvals-order.md), each with
+    // its kind (`q`, on the card as data-queue) and what it is drawn from (its key: a card is
+    // drawn again only when that changes).
+    const ctx: Record<string, unknown> = {
+      signing: [seal?.epoch],
+      github: [v?.sets.filter((x) => x.kind === "github"), v?.capabilities, seal?.epoch],
+      env: [e?.standing_caps, e?.file_delivery, seal?.epoch, seal?.mode],
+      describe: [v?.descriptions, seal?.epoch],
+      orgreq: [cat, this.orgReqSettings?.default_policy, deps?.scopes],
+      target: [tv?.pinned_sha256, seal?.epoch],
+    };
+    type Entry = QueueItem & { q: string; data: unknown };
+    const kind = (q: string, items: QueueItem[], data: (x: QueueItem) => unknown = (x) => x.data): Entry[] => items.map((x) => ({ ...x, q, data: data(x) }));
+    const items: Entry[] = [
+      ...kind("request", requests.map((p) => ({ id: p.id, at: askedAt(p.id, Date.parse(p.created_at)), waiting: true, data: p, card: () => this.requestCard(p) }))),
+      ...kind("enroll", enrolls.map((p) => ({ id: p.id, at: askedAt(p.id, Date.parse(p.created_at)), waiting: true, data: p, card: () => this.enrollCard(p) }))),
+      ...kind("signing", v && seal ? signItems(this.vaultHost(), seal, v) : []),
+      ...kind("github", v && seal ? githubItems(this.vaultHost(), seal, v) : []),
+      ...kind("env", e && seal ? envItems(this.api, this.auth, seal, e, () => this.changed()) : []),
+      ...kind("describe", v && seal ? describe.map((p) => ({ id: p.id, at: askedAt(p.id), waiting: true, data: p, card: () => describeProposalCard(this.vaultHost(), seal, v.descriptions, p) })) : []),
+      ...kind("orgreq", orgReqs.map((r) => ({ id: r.id, at: askedAt(r.id), waiting: true, data: r, card: () => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r)) }))),
+      ...kind("target", tv ? tv.proposals.map((p) => ({ id: p.id, at: askedAt(p.id), waiting: true, data: p, card: () => targetProposalCard(p, this.targetDeps(tv)) })) : []),
+    ];
+    const { waiting, decided } = arrange(items) as { waiting: Entry[]; decided: Entry[] };
+    const entry = (x: Entry): KeyedCard => ({ id: `${x.q}:${x.id}`, key: JSON.stringify([x.data, ctx[x.q] ?? null]), build: () => withQueue(x.card(), x.q), busy: BUSY[x.q] });
+    // The next step of what the owner just did (an organisation's key) comes before the rest.
+    // Built only when drawn: an automatic step starts with its card.
+    const steps: KeyedCard[] = keys.map((o) => ({
+      id: `orgkey:${o.id}`,
+      key: JSON.stringify([o.state, deps?.scopes]),
+      busy: BUSY["orgreq"],
+      build: () => {
+        const step = orgKeyStep(o, o.state, { create: this.vaultHost().createScope, test: (scope, review) => testScope(this.api, this.auth, this.seal!, this.state?.passkeys ?? [], scope, review, () => this.changed(), this.browser) }, () => later(o.id), o.auto);
+        // Started once; a redraw shows the button again.
+        for (const x of this.newOrgs) if (x.id === o.id) x.auto = false;
+        return withQueue(step, "orgreq");
+      },
+    }));
+    this.keyedSection("pending", [...steps, ...waiting.map(entry)], "Nothing is waiting. New requests show up here within a few seconds.", touching, waiting.length);
+    this.keyedSection("decided", decided.map(entry), "", touching, decided.length);
     this.section(
       "grants",
       s.grants,
@@ -1391,6 +1418,53 @@ export class App {
   }
 
   /** Re-render a section only when its data changed (keeps scroll/focus stable while polling). */
+  /** A list drawn card by card (the Approvals page's two lists): a card is built again only
+   * when its key changed, and not while it is in the middle of something (its `busy` check);
+   * new cards are put in their place and gone ones removed, without touching the others. So one
+   * card mid-tap never holds back the rest, and a poll that changes one card redraws only that
+   * card. While a finger is on the screen nothing moves (the tick catches up after). */
+  private keyedSection(name: string, cards: KeyedCard[], empty: string, touching: boolean, count: number): void {
+    const sec = $(`#sec-${name}`, this.root);
+    const list = $(".list", sec);
+    const countEl = sec.querySelector(".count");
+    if (countEl) countEl.textContent = count > 0 ? String(count) : "";
+    let drawn = this.keyed.get(name);
+    if (touching && drawn) return;
+    if (!drawn) this.keyed.set(name, (drawn = new Map()));
+    // Descriptions changed (they are drawn on the cards): every card not busy is built again.
+    const all = this.redrawWanted.delete(name);
+    let skipped = false;
+    // Focus on a card that leaves (decided) goes near where it was; see section().
+    const at = document.activeElement;
+    const mine = Date.now() - this.decidedAt < DECISION_FOCUS_MS;
+    const had = at && list.contains(at) && (mine || keyboardFocus(at)) ? focusMark(at) : null;
+    const next = new Map<string, { el: HTMLElement; key: string }>();
+    for (const c of cards) {
+      const old = drawn.get(c.id);
+      const busy = !!old && !!c.busy && !!old.el.querySelector(c.busy);
+      if (busy && all) skipped = true;
+      next.set(c.id, old && (busy || (old.key === c.key && !all)) ? old : { el: c.build(), key: c.key });
+    }
+    const want = [...next.values()].map((x) => x.el);
+    if (!want.length) want.push(empty ? h("p", { class: "empty" }, empty) : h("span", { hidden: true }));
+    const keep = new Set<Node>(want);
+    for (const child of [...list.childNodes]) if (!keep.has(child)) child.remove();
+    // In order, moving only what is out of place (a moved element would lose focus).
+    let ref: ChildNode | null = list.firstChild;
+    for (const el of want) {
+      if (el === ref) ref = ref.nextSibling;
+      else list.insertBefore(el, ref);
+    }
+    this.keyed.set(name, next);
+    // A card kept because it was busy still shows the old descriptions: draw it once it is not.
+    if (skipped) this.redrawWanted.add(name);
+    sec.hidden = !cards.length && !empty;
+    if (had && !list.contains(document.activeElement)) {
+      if (mine) this.decidedAt = 0;
+      refocus(this.root, had);
+    }
+  }
+
   private section(name: string, data: unknown, build: () => Child[], hidden = false, defer = false, count?: number): void {
     const key = JSON.stringify(data) ?? "undefined";
     const sec = $(`#sec-${name}`, this.root);
@@ -1449,17 +1523,9 @@ export class App {
   }
 
   private renderSectionsIfDeferred(): void {
-    if(this.page!=='approvals') return;
-    const s = this.state;
-    if (!s) return;
-    // The lists exactly as renderApprovals draws them (in the same order), or every tick redraws.
-    const { requests: req, enrolls: enr } = queueLists(s);
-    const stale =
-      this.rendered.get("pending") !== JSON.stringify(req) ||
-      this.rendered.get("enroll") !== JSON.stringify(enr) ||
-      this.rendered.get("standing") !== JSON.stringify(s.standing) ||
-      this.rendered.get("grants") !== (JSON.stringify(s.grants) ?? "undefined");
-    if (stale) this.renderSections();
+    // Only after a draw of the Approvals page that came while a finger was on the screen (that
+    // draw left its lists alone); a draw without one clears the flag, so this never repeats.
+    if (this.page === "approvals" && this.state && this.touchDeferred) this.renderSections();
   }
 
   // ---- cards ----

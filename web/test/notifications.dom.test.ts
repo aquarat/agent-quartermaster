@@ -1,11 +1,12 @@
 // Settings → Notifications in happy-dom against the mock: what each kind of browser is told,
 // the permission prompt only on the Enable click, "This browser" in the list, test and
-// remove, keeping the registration in step, ntfy, and the section on the Settings page.
+// remove, keeping the registration in step, ntfy, the section on the Settings page, and the
+// one-time offer on the Approvals page.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createApi } from "../src/api";
-import { NotificationsPanel, endpointHash, openFromMessage, type PushEnv, type PushSubLike } from "../src/notifications";
+import { NotificationOffer, NotificationsPanel, OFFER_ARM_MS, endpointHash, openFromMessage, type PushEnv, type PushSubLike } from "../src/notifications";
 import { fromB64url } from "../src/pushPayload";
 import { startMock } from "../mock/server";
 import { fakeAuth, jarFetch } from "./helpers";
@@ -34,6 +35,7 @@ interface Fake {
   keys: Uint8Array[];
   sub: PushSubLike | null;
   remembered: string | null;
+  offered: boolean;
   permission: NotificationPermission;
   newSub(endpoint: string): PushSubLike;
 }
@@ -44,6 +46,7 @@ function fakeEnv(o: { supported?: boolean; ios?: boolean; standalone?: boolean; 
     keys: [],
     sub: null,
     remembered: null,
+    offered: false,
     permission: o.permission ?? "default",
     newSub(endpoint) {
       const keys = { p256dh: p256dh(), auth: randomBytes(16).toString("base64url") };
@@ -76,6 +79,8 @@ function fakeEnv(o: { supported?: boolean; ios?: boolean; standalone?: boolean; 
       label: () => "Firefox on Linux",
       remembered: () => f.remembered,
       remember: (v) => void (f.remembered = v),
+      offered: () => f.offered,
+      markOffered: () => void (f.offered = true),
     },
   };
   return f;
@@ -270,6 +275,149 @@ describe("Settings → Notifications", () => {
     expect(how.textContent).toContain("[ntfy] topic_url");
     expect(how.textContent).toContain("aqmasd notice-topic");
     expect(button(how, "Send a test to ntfy")).toBeUndefined();
+  });
+
+  describe("the one-time offer", () => {
+    const offer = async (fake: Fake) => {
+      const said: [string, boolean][] = [];
+      const o = new NotificationOffer(api, fake.env, { done: (t, bad) => void said.push([t, bad]) });
+      doc.body.replaceChildren(o.el);
+      await o.load();
+      // The buttons arm a moment after the card appears.
+      if (o.el.querySelector("button")) await until(() => !button(o.el, "Not now")!.disabled);
+      return { el: o.el, said };
+    };
+    const settled = (said: unknown[]) => until(() => said.length > 0);
+
+    test("offered once: nothing is asked until Turn on, which enables this browser", async () => {
+      const fake = fakeEnv();
+      const { el, said } = await offer(fake);
+      expect(el.querySelector(".notify-offer h2")!.textContent).toBe("Get a notification for each new request?");
+      expect(fake.asked).toBe(0);
+      button(el, "Turn on notifications")!.click();
+      await settled(said);
+      expect(fake.asked).toBe(1);
+      expect([...fake.keys[0]!]).toEqual([...fromB64url(n.vapid)]);
+      expect(n.subs.length).toBe(1);
+      expect(fake.remembered).toBe(fake.sub!.endpoint);
+      expect(fake.offered).toBe(true);
+      expect(said).toEqual([["Notifications are on for this browser. Settings → Notifications sends a test.", false]]);
+      expect(el.children.length).toBe(0);
+      // Never again on this browser.
+      expect((await offer(fake)).el.children.length).toBe(0);
+    });
+
+    test("the buttons arm only a moment after the card appears", async () => {
+      const fake = fakeEnv();
+      const o = new NotificationOffer(api, fake.env);
+      doc.body.replaceChildren(o.el);
+      await o.load();
+      expect(button(o.el, "Not now")!.disabled).toBe(true);
+      expect(button(o.el, "Turn on notifications")!.disabled).toBe(true);
+      await until(() => !button(o.el, "Not now")!.disabled, OFFER_ARM_MS + 2000);
+    });
+
+    test("not drawn once its page is gone", async () => {
+      const o = new NotificationOffer(api, fakeEnv().env);
+      doc.body.replaceChildren();
+      await o.load();
+      expect(o.el.children.length).toBe(0);
+    });
+
+    test("answered in another tab meanwhile: Not now just closes it", async () => {
+      const fake = fakeEnv();
+      const { el, said } = await offer(fake);
+      fake.offered = true;
+      button(el, "Not now")!.click();
+      expect(el.children.length).toBe(0);
+      expect(said).toEqual([]);
+    });
+
+    test("Not now ends the offer without asking", async () => {
+      const fake = fakeEnv();
+      const { el, said } = await offer(fake);
+      button(el, "Not now")!.click();
+      expect(fake.asked).toBe(0);
+      expect(fake.offered).toBe(true);
+      expect(n.subs).toEqual([]);
+      expect(said[0]![1]).toBe(false);
+      expect(el.children.length).toBe(0);
+      expect((await offer(fake)).el.children.length).toBe(0);
+    });
+
+    test("refused at the prompt: nothing is registered, and it is not offered again", async () => {
+      for (const grant of ["denied", "default"] as const) {
+        const fake = fakeEnv({ grant });
+        const { el, said } = await offer(fake);
+        button(el, "Turn on notifications")!.click();
+        await settled(said);
+        expect(n.subs).toEqual([]);
+        expect(fake.offered).toBe(true);
+        expect(said[0]![1]).toBe(false);
+        expect(said[0]![0]).toContain("Settings → Notifications can turn them on later.");
+      }
+    });
+
+    test("a broker error is a warning, and the offer is still over", async () => {
+      const fake = fakeEnv();
+      const { el, said } = await offer(fake);
+      // The list was not full when the card was drawn; it is by the click.
+      n.max = 0;
+      button(el, "Turn on notifications")!.click();
+      await settled(said);
+      n.max = 10;
+      expect(said[0]![1]).toBe(true);
+      expect(said[0]![0]).toContain("Settings → Notifications can try again.");
+      expect(fake.offered).toBe(true);
+    });
+
+    test("not made where it cannot work, or where this browser is on already", async () => {
+      const none = async (fake: Fake) => {
+        expect((await offer(fake)).el.children.length).toBe(0);
+        expect(fake.asked).toBe(0);
+      };
+      await none(fakeEnv({ supported: false }));
+      await none(fakeEnv({ ios: true, standalone: false }));
+      await none(fakeEnv({ permission: "denied" }));
+      const answered = fakeEnv();
+      answered.offered = true;
+      await none(answered);
+      // Turned on from this page before, though its endpoint has since rotated (not listed):
+      // on already; Settings registers the new endpoint.
+      const rotated = fakeEnv({ permission: "granted" });
+      rotated.sub = rotated.newSub("https://push.example.net/rotated");
+      rotated.remembered = "https://push.example.net/before";
+      await none(rotated);
+      expect(rotated.offered).toBe(true);
+      n.available = false;
+      await none(fakeEnv());
+      n.available = true;
+      n.max = 1;
+      await api.pushSubscribe!({ endpoint: "https://fcm.example.com/z", keys: { p256dh: p256dh(), auth: randomBytes(16).toString("base64url") }, label: "Chrome on Android" });
+      await none(fakeEnv());
+      n.max = 10;
+      n.subs = [];
+      // Turned on before the offer existed: on already, and the offer is marked made.
+      const on = fakeEnv({ permission: "granted" });
+      on.sub = on.newSub("https://push.example.net/on");
+      on.remembered = on.sub.endpoint;
+      await api.pushSubscribe!({ endpoint: on.sub.endpoint, keys: on.sub.toJSON().keys as { p256dh: string; auth: string }, label: "Firefox on Linux" });
+      await none(on);
+      expect(on.offered).toBe(true);
+      // Allowed for the site but not subscribed (removed elsewhere): offered.
+      const allowed = fakeEnv({ permission: "granted" });
+      expect((await offer(allowed)).el.querySelector(".notify-offer")).not.toBeNull();
+      // An iPhone Home Screen app is a browser of its own.
+      expect((await offer(fakeEnv({ ios: true, standalone: true }))).el.querySelector(".notify-offer")).not.toBeNull();
+    });
+
+    test("Enable under Settings ends the offer too", async () => {
+      const fake = fakeEnv();
+      const el = await panel(fake);
+      button(el, "Enable notifications on this browser")!.click();
+      await idle(el);
+      expect(fake.offered).toBe(true);
+    });
   });
 
   test("a notification click opens only the fixed addresses", () => {

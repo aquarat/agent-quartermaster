@@ -148,6 +148,12 @@ default effort, and prices optional or automatic.
   cards; `409 needs_process_delivery` / `needs_quote` before the card; old revisions are
   `unknown`.
 
+## The Approvals page
+
+- `261210-121203-01-approvals-order.md`: one "Waiting for you" list of every kind, oldest
+  first, then "Approved" (live grants, approved releases, rules), newest first; ordered by the
+  ULID time of each ID.
+
 ## Notifications
 
 - `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the
@@ -161,6 +167,9 @@ default effort, and prices optional or automatic.
   public name of the ntfy server) beside the publish URL, used by the revealed subscription;
   changed or cleared only with a passkey tap over a v3 text with old, new and revision,
   audited and announced.
+- `261210-111131-01-notification-offer.md`: the Approvals page offers notifications once on
+  each browser (a card; the browser's prompt follows its click), never again there once
+  answered or turned on; not where it cannot work.
 
 ## Cloudflare from the web UI
 
