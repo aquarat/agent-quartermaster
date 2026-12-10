@@ -6,7 +6,7 @@
   double approve"; a Setup switch, two taps with any passkey, admin by default under the
   admin account's own name; the admin account configurable at setup, defaulting to the
   user who installed aqmas); a contributor (AI agent) for the form
-- Status: built, not released
+- Status: released in 0.21.0
 - Changes: `docs/BASTION-ACCESS.md` §4 rule 1 (who may ask), adds rule 1a (two signatures),
   §9 (the CLI)
 

@@ -3058,9 +3058,23 @@ Rules both sides enforce when building and parsing: `level` is `inspect` or `roo
 `cert_profile` is `source-address;force-command` for inspect and `source-address;permit-pty`
 for root; `principal` equals `login_user@target`; `open_buckets` is the JSON encoding
 (no whitespace, no HTML escaping) of a sorted array of distinct strings; a non-empty list,
-`close_buckets:true` and `alert_channel:true` occur only on a root `approve` (the first two
-only when `sealed`); `ttl_seconds` is 0 for `deny`, positive for `approve`, and at most 3600
-for root. There is no `standing_hours` key, and no `standing` object of this kind.
+`close_buckets:true` and `alert_channel:true` occur only on a root `approve` or `confirm`
+(the first two only when `sealed`); `ttl_seconds` is 0 for `deny`, positive for `approve`
+and `confirm`, and at most 3600 for root. There is no `standing_hours` key, and no
+`standing` object of this kind.
+
+**Two signatures for root (0.21.0, decision `261210-190000-01`).** A root session is
+approved with `action:"approve"`, which records the choice (`ttl_seconds`, `close_buckets`)
+and answers `BastionDecision {status:"pending", step:1}`: nothing is opened, issued or
+alerted, and the pending item gains `bastion.first {ttl_seconds, close_buckets, at, until}`.
+Then `action:"confirm"`, the same request and choice before `until` (five minutes): this is
+the decision that opens the SSH CA (its challenge carries the bucket tap), issues, audits
+`bastion_root` and alerts. `confirm` is refused for anything but a root session on the
+bastion, without a first approval, after `until`, or with another choice (409). `deny` ends
+both. Root's allowlist file may be `{"hosts":[],"any_personal":true}`: any host admitted to
+Personal may ask (a broker switched to organisations only); `GET /api/ui/bastion` reports it
+as `any_personal`, and `suggested_admin_user` is the account recorded by the installer in
+`/etc/aqmas/installed-by`.
 
 ## CLI
 

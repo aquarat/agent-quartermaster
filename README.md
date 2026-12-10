@@ -98,6 +98,11 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   its card: the text the passkey signs is prepared beforehand and can be read on the card
   first. High-risk ones keep a separate "check, then confirm". Letting a new machine join and
   admitting it to an organisation is one signature. Each browser is offered notifications once.
+- **The bastion itself.** `aqmas ssh bastion -- logs aqmasd` reads logs through a read-only
+  account (one tap). A root session as the owner's admin account (`aqmas ssh|mosh` with the
+  bastion's name or address) is a red card approved twice, from the hosts root allows: a
+  list, or any host admitted to Personal. Your emergency key stays the way in when aqmas is
+  down.
 - **SSH keys.** Vault → Add item → SSH key holds a key pair for a forge or a server that
   takes a plain public key (a deploy key, an `authorized_keys` line). The page shows the
   public line to paste there. `aqmas ssh-agent ORG/SERVICE/KEY --why "..." -- git clone
