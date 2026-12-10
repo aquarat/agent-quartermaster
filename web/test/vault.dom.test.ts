@@ -5,7 +5,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { jarFetch, prfAuth } from "./helpers";
+import { jarFetch, prfAuth, prepared } from "./helpers";
 import type { VaultHost } from "../src/vaultPage";
 import type { VaultView as Page } from "../src/vaultView";
 import type { Catalogue } from "../src/catalogue";
@@ -175,25 +175,27 @@ describe("Vault tab in a DOM", () => {
     expect(labels[1]).toContain("NOT covered by the signature");
   });
 
-  test("the confirmation describes the choice captured at the click, and the form cannot move under it", async () => {
+  test("a ready approval signs the limits as they are now; a change prepares again before it can be tapped", async () => {
     const timed = state.requests.find((r) => r.status === "pending" && r.ttl_seconds > 0)!;
     const box = win.document.createElement("div") as unknown as HTMLElement;
     (win.document.body as unknown as HTMLElement).append(box);
     box.append(...cards(host, seal, { ...state, requests: [timed] }));
+    const card = box.querySelector<HTMLElement>("article.card")!;
     const once = box.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-    const minutes = box.querySelector<HTMLInputElement>("input[type=number]")!;
-    click(box, "Approve…");
-    // While aqmas is asked and while the panel is open, the limits are frozen.
-    expect(once.disabled).toBe(true);
-    expect(minutes.disabled).toBe(true);
-    await until(() => !!box.querySelector(".vault-confirm"));
-    once.checked = true; // a script or a stray event changing the box changes nothing that is shown or signed
-    once.dispatchEvent(new win.Event("input") as unknown as Event);
-    const panel = box.querySelector(".vault-confirm")!.textContent!;
-    expect(panel).toContain(`up to ${timed.max_signatures} signatures over ANYTHING this host submits`);
-    expect(panel).not.toContain("Single use");
-    click(box.querySelector(".vault-confirm")!, "Cancel");
-    expect(once.disabled).toBe(false);
+    // Ready on the card (decision 261210-140000-01), with the text it signs.
+    await prepared(card);
+    expect(card.querySelector(".ready-signed pre.signed-detail")!.textContent).toContain(`up to ${timed.max_signatures} signatures over anything`);
+    expect(card.querySelector(".ready-signed .signed-text")!.textContent).toContain('"action": "sign-approve"');
+    // A change: the old text is gone at once (nothing to tap), then the new one is prepared.
+    once.checked = true;
+    once.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    const go = card.querySelector<HTMLButtonElement>("button.ready-tap")!;
+    expect(go.disabled).toBe(true);
+    expect(go.textContent).toBe("Preparing…");
+    await prepared(card);
+    const detail = card.querySelector(".ready-signed pre.signed-detail")!.textContent!;
+    expect(detail).toContain(`sign exactly ${timed.items.length} artifact(s), once`);
+    expect(detail).not.toContain("over anything");
     box.remove();
 
     // The save panel: the changes listed are the ones taken with the edit.

@@ -894,8 +894,18 @@ export function startMock(opts: MockOptions = {}) {
       if (p.kind === "bastion") return store.bastion.canonical(base, p, action, body, (st, code, m) => { throw new HttpError(st, code, m); });
       if (body.close_buckets !== undefined) throw new HttpError(400, "bad_request", "close_buckets belongs to a root session on the bastion");
       if (object === "enrollment") {
+        // With a plan: joining and admitting in one signature (decision 261210-160000-01), at
+        // v2, the plan checked against the catalogue as the broker does.
+        const plan = typeof body.plan === "string" && body.plan ? body.plan : undefined;
+        if (plan !== undefined) {
+          if (action !== "approve") throw new HttpError(400, "bad_request", "only an approval admits the host");
+          store.vault.checkJoinAdmit(plan, (st, code, msg) => {
+            throw new HttpError(st, code, msg);
+          });
+        }
         return {
           ...base,
+          ...(plan !== undefined ? { v: 2, plan } : {}),
           requesting_host: p.requesting_host,
           kind: "enrollment",
           key_fingerprint: p.enrollment?.csr_fingerprint ?? "",
@@ -1002,6 +1012,11 @@ export function startMock(opts: MockOptions = {}) {
     if (c.object === "request" || c.object === "enrollment") {
       const p = store.pending.find((x) => x.id === id);
       if (!p) throw new HttpError(409, "conflict", "already decided or expired");
+      // As the broker's one transaction: an admission that cannot be made changes nothing.
+      if (c.object === "enrollment" && c.action === "approve" && typeof c.plan === "string")
+        store.vault.checkJoinAdmit(c.plan as string, (st, code, m) => {
+          throw new HttpError(st, code, m);
+        });
       store.pending = store.pending.filter((x) => x.id !== id);
       if (p.kind === "bastion") return store.bastion.apply(c, p);
       // Audit rows as aqmasd writes them (internal/server/actions.go).
@@ -1010,6 +1025,8 @@ export function startMock(opts: MockOptions = {}) {
         store.audit("owner", c.action === "approve" ? "enroll_approve" : "enroll_deny", `enrollment:${id}`, `hostname=${c.requesting_host} ${signed}`);
         // As aqmasd: an approved enrolment is a host, admitted to no organisation yet.
         if (c.action === "approve" && store.vault.enabled) store.vault.enrolled(id, p.requesting_host, p.enrollment?.class ?? "agent", p.requesting_address ?? "");
+        // Joined and admitted in one signature: the admission in the same step.
+        if (c.action === "approve" && typeof c.plan === "string") store.vault.joinAdmit(id, c.plan as string);
         return { id, status: c.action === "approve" ? "approved" : "denied" };
       }
       if (c.action === "deny") {

@@ -50,7 +50,10 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	if b.String() != cr.Canonical {
 		t.Fatalf("ui: not canonical form:\n%s\n%s", cr.Canonical, b.String())
 	}
-	if v["v"] != json.Number("1") {
+	// v2 here only for an enrolment approval that also admits the host (its plan; decision
+	// 261210-160000-01, web/src/canonical.ts).
+	joinAdmit := v["v"] == json.Number("2") && v["object"] == "enrollment" && v["plan"] != nil
+	if v["v"] != json.Number("1") && !joinAdmit {
 		t.Fatalf("ui: version %v", v["v"])
 	}
 	common := []string{"v", "action", "object", "id", "nonce", "issued_at"}
@@ -78,6 +81,9 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 		if len(keys) != len(allowed["request"]) {
 			t.Fatalf("ui: bastion request has keys %v", keys)
 		}
+	}
+	if joinAdmit {
+		allowed["enrollment"] = append(allowed["enrollment"], "plan")
 	}
 	actions["host"] = []string{"revoke"}
 	actions["update"] = []string{"approve"}

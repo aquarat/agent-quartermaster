@@ -10,6 +10,7 @@ import type { ActionChoice, ActionTarget } from "./flows";
 import { countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type SealView } from "./sealPanel";
 import { askedAt, type QueueItem } from "./queue";
+import { readyCeremony } from "./readyCard";
 import {
   BIN_SECONDS,
   type DeletedSet,
@@ -143,7 +144,8 @@ function bytes(n: number): string {
  * ceremony is open the inputs it was built from must not move: the confirmation describes the
  * choice captured at the click, and so does the text the passkey signs. */
 function freeze(root: HTMLElement, except: HTMLElement): () => void {
-  const els = [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>("input,textarea,select,button")].filter((el) => !except.contains(el) && !el.disabled);
+  // A ready button keeps its own state (ready.ts): thawing it could offer one still preparing.
+  const els = [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>("input,textarea,select,button")].filter((el) => !except.contains(el) && !el.disabled && !el.classList.contains("ready-tap"));
   for (const el of els) el.disabled = true;
   return () => {
     for (const el of els) el.disabled = false;
@@ -295,14 +297,35 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
       card,
     );
   };
+  // SSH logins are approved from the card, prepared beforehand (decision 261210-140000-01).
+  // Handing out the private key keeps its own confirmation: it cannot be recalled.
+  const rc = handout
+    ? null
+    : readyCeremony({
+        auth: host.auth,
+        label: "Approve with passkey",
+        prepare: async () => {
+          const c = choice();
+          if (!(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) throw Error("Choose limits within what was asked for");
+          return vaultSignDecision(host.api, seal, set, req, "sign-approve", c.ttl, c.max, location.hostname);
+        },
+        done: () => host.changed(),
+      });
+  if (rc)
+    for (const el of [minutes, count])
+      for (const ev of ["input", "change"])
+        el.addEventListener(ev, () => {
+          card.setAttribute("data-chosen", "");
+          rc.ready.invalidate();
+        });
   card = approvalCard({
     ...base,
     what,
     facts,
     reason,
     controls,
-    actions: [btn("Deny…", "deny", () => decide("sign-deny")), btn(handout ? "Hand out the private key…" : "Approve…", handout ? "deny" : "approve", () => decide("sign-approve"))],
-    after: [slot],
+    actions: [btn("Deny…", "deny", () => decide("sign-deny")), rc ? rc.ready.button : btn("Hand out the private key…", "deny", () => decide("sign-approve"))],
+    after: rc ? [rc.ready.alerts, rc.ready.status, rc.error, rc.ready.details, slot] : [slot],
   });
   return card;
 }
@@ -411,7 +434,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     count.value = String(req.max_signatures);
     count.min = "1";
     count.max = String(req.max_signatures);
-    for (const el of [minutes, count, once]) el.addEventListener("input", describe);
+    for (const el of [minutes, count, once]) for (const ev of ["input", "change"]) el.addEventListener(ev, describe);
     controls.push(
       h(
         "div",
@@ -447,6 +470,25 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       card,
     );
   };
+  // Approve is ready from the card (decision 261210-140000-01): the text for the limits as they
+  // are now is prepared before the click; a change of limits prepares again.
+  const rc = readyCeremony({
+    auth: host.auth,
+    label: "Approve with passkey",
+    prepare: async () => {
+      const c = choice();
+      if (c.ttl !== 0 && !(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) throw Error("Choose limits within what was asked for");
+      return vaultSignDecision(host.api, seal, set, req, "sign-approve", c.ttl, c.max, location.hostname);
+    },
+    done: () => host.changed(),
+  });
+  if (timed)
+    for (const el of [minutes, count, once])
+      for (const ev of ["input", "change"])
+        el.addEventListener(ev, () => {
+          card.setAttribute("data-chosen", "");
+          rc.ready.invalidate();
+        });
   card = approvalCard({
     ...base,
     what,
@@ -454,8 +496,8 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     more,
     reason,
     controls,
-    actions: [btn("Deny…", "deny", () => decide("sign-deny")), btn("Approve…", "approve", () => decide("sign-approve"))],
-    after: [slot],
+    actions: [btn("Deny…", "deny", () => decide("sign-deny")), rc.ready.button],
+    after: [rc.ready.alerts, rc.ready.status, rc.error, rc.ready.details, slot],
   });
   return card;
 }

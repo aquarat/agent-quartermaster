@@ -174,3 +174,17 @@ export function testOpenSSHKey(comment = "test-only"): { pem: string; pub: Buffe
   return { pem: "-----BEGIN OPENSSH PRIVATE KEY-----\n" + file.toString("base64").replace(/(.{70})(?=.)/g, "$1\n") + "\n-----END OPENSSH PRIVATE KEY-----\n", pub };
 }
 
+
+/** A ready card (decision 261210-140000-01): point at it (which makes it wanted), then wait
+ * until its "… with passkey" button is ready. Returns that button. */
+export async function prepared(card: HTMLElement, ms = 5000): Promise<HTMLButtonElement> {
+  const win = card.ownerDocument.defaultView as unknown as { Event: typeof Event };
+  card.dispatchEvent(new win.Event("pointerover", { bubbles: true }));
+  const t0 = Date.now();
+  for (;;) {
+    const b = card.querySelector<HTMLButtonElement>("button.ready-tap");
+    if (b && !b.disabled && !/^(Preparing|Try again|Waiting)/.test(b.textContent ?? "")) return b;
+    if (Date.now() - t0 > ms) throw new Error(card.querySelector(".ready-note")?.textContent || card.querySelector(".ready-error")?.textContent || `not ready: ${b?.textContent ?? "no ready button"}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}

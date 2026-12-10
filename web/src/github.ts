@@ -317,7 +317,7 @@ export async function githubDecision(api: Api, v: SealView, set: VaultSet, req: 
   const rec = requestRecord(set, req, action, choice);
   const body = action === "github-approve" ? { repositories: rec.repositories, level: rec.level, caps: rec.caps, ttl_seconds: rec.ttl_seconds, standing_seconds: rec.standing_seconds } : {};
   const r = await review(api, v, action, req.id, body, () => rec, rp);
-  return { opens: r.opens, record: rec, detail: decisionWords(set, req, action, rec), tap: (auth: Authenticator) => r.finish<unknown>(auth) };
+  return { opens: r.opens, canonical: r.canonical, record: rec, detail: decisionWords(set, req, action, rec), tap: (auth: Authenticator) => r.finish<unknown>(auth) };
 }
 
 /** The broker's capability catalogue must be the page's own (names, titles, risk): the page

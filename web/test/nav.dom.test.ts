@@ -214,9 +214,9 @@ describe("navigation", () => {
     return [...root.querySelectorAll<HTMLElement>("article.card.enroll")].find((c) => c.querySelector("h3")!.textContent === name)!;
   };
 
-  test("letting a host join offers to admit it: two confirmations, a failed admission is shown and can be retried", async () => {
+  test("letting a host join and admitting it is one confirmation; if the admission cannot be made, neither happens", async () => {
     const card = await joinCard("kiosk-3");
-    expect(card.querySelector(".admit-hint")!.textContent).toContain("also offers to admit it to an organisation");
+    expect(card.querySelector(".admit-hint")!.textContent).toContain("also offers to admit it to an organisation, in the same confirmation");
     button(card, /^Let it join…$/)!.click();
     const dlg = sheet();
     await soon(() => !!dlg.querySelector("fieldset.admit-choice"));
@@ -232,43 +232,44 @@ describe("navigation", () => {
     radios[1]!.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     button(dlg, /^Continue$/)!.click();
 
-    // First confirmation: the enrolment, unchanged, saying what follows.
+    // One confirmation (decision 261210-160000-01): joining and the admission, signed together.
     await soon(() => !!dlg.querySelector("button.confirm"));
-    expect(dlg.querySelector(".headline")!.textContent).toContain("kiosk-3");
-    expect(dlg.querySelector(".chain-note")!.textContent).toBe("Step 1 of 2: let it join. Step 2 follows as its own confirmation: admit kiosk-3 to Client A.");
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-
-    // Second confirmation: the ordinary org_host admit, with exactly what is admitted to what.
-    await soon(() => dlg.querySelector(".headline")?.textContent === "Client A: admit org host." && !!dlg.querySelector("button.confirm"));
-    expect(m.store.pending.some((p) => p.id === "01JDEMO0ENROLL0KIOSK00003")).toBe(false);
-    expect(catHost("client-a", "kiosk-3")!.active).toBe(false);
-    expect(dlg.querySelector(".chain-note")!.textContent).toContain("kiosk-3 has joined. Step 2 of 2: admit it to Client A");
+    expect(dlg.querySelector(".headline")!.textContent).toBe("Let kiosk-3 join the fleet and admit it to Client A.");
+    expect(dlg.querySelector(".chain-note")).toBeNull();
     const summary = dlg.querySelector(".admission-summary")!.textContent!;
-    for (const part of ["kiosk-3", "agent", "01JDEMO0ENROLL0KIOSK00003", "Client A", "client-a", "PaaS (2)"]) expect(summary).toContain(part);
+    for (const part of ["Client A", "client-a", "PaaS (2)"]) expect(summary).toContain(part);
 
-    // The admission fails (the organisation changed under it): the sheet says the host joined,
-    // that the admission did not happen, and offers it again.
+    // The admission cannot be made (the organisation changed under it): nothing happened, the
+    // host has not joined either, and it can be started again.
     const apply = api.apply;
     api.apply = async () => {
       api.apply = apply;
-      throw new ApiError(409, "conflict", "catalogue or admission changed; reload and review again");
+      throw new ApiError(409, "conflict", "the organisation changed since this was prepared; review it again");
     };
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await soon(() => dlg.querySelector("#sheet-title")?.textContent === "Joined, but not admitted");
-    expect(dlg.querySelector(".chain-note")!.textContent).toContain("kiosk-3 has joined: that approval went through. Admitting it to Client A did not");
-    expect(dlg.querySelector('[role="alert"]')!.textContent).not.toBe("");
-    expect(dlg.textContent).toContain("The admission was not made");
-    expect(catHost("client-a", "kiosk-3")!.active).toBe(false);
-    button(dlg, /^Try the admission again$/)!.click();
-    await soon(() => dlg.querySelector(".headline")?.textContent === "Client A: admit org host." && !!dlg.querySelector("button.confirm"));
+    await soon(() => dlg.querySelector("#sheet-title")?.textContent === "That didn't work");
+    expect(dlg.textContent).toContain("Nothing was changed.");
+    expect(m.store.pending.some((p) => p.id === "01JDEMO0ENROLL0KIOSK00003")).toBe(true);
+    button(dlg, /^Start again$/)!.click();
+    await soon(() => !!dlg.querySelector("fieldset.admit-choice"));
+    const again = [...dlg.querySelectorAll<HTMLInputElement>('fieldset.admit-choice input[type="radio"]')];
+    again[1]!.checked = true;
+    again[1]!.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    button(dlg, /^Continue$/)!.click();
+    await soon(() => !!dlg.querySelector("button.confirm"));
+    const taps = me.gets.length;
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    expect(me.gets.length).toBe(taps + 1); // one tap for both
     // Done: the sheet closes by itself and the notice says what happened.
-    await soon(() => !dlg.open && notice()?.querySelector(".notice-word")?.textContent === "Admitted:");
+    await soon(() => !dlg.open && notice()?.querySelector(".notice-word")?.textContent === "Approved:");
     expect(catHost("client-a", "kiosk-3")!.active).toBe(true);
     expect(catHost("personal", "kiosk-3")!.active).toBe(false);
     expect(notice().textContent).toContain("kiosk-3 has joined and is admitted to Client A");
-    // The enrolment was signed as the existing action, once; the admission is the catalogue's own.
-    expect(m.store.applied.filter((a) => a.canonical["id"] === "01JDEMO0ENROLL0KIOSK00003").map((a) => a.object + ":" + a.action)).toEqual(["enrollment:approve"]);
+    // One signed action: the enrolment, carrying the admission.
+    const signed = m.store.applied.filter((a) => a.canonical["id"] === "01JDEMO0ENROLL0KIOSK00003");
+    expect(signed.map((a) => a.object + ":" + a.action)).toEqual(["enrollment:approve"]);
+    expect(signed[0]!.canonical).toMatchObject({ v: 2 });
+    expect(JSON.parse(String(signed[0]!.canonical["plan"])).organisation.slug).toBe("client-a");
   });
 
   test("one organisation: admitting is preselected and can be switched off; an unadmitted host is marked on Hosts", async () => {
@@ -301,7 +302,8 @@ describe("navigation", () => {
       expect(box.checked).toBe(true);
       expect(box.closest("label")!.textContent!.trim()).toBe("Also admit kiosk-4 to Personal");
       expect(dlg.querySelectorAll('fieldset.admit-choice input[type="radio"]').length).toBe(0);
-      // Off is possible: then it is one confirmation, and the result says what is missing.
+      // Off is possible: then it is the plain approval (no admission), and the result says what
+      // is missing.
       box.checked = false;
       button(dlg, /^Continue$/)!.click();
       await soon(() => !!dlg.querySelector("button.confirm"));

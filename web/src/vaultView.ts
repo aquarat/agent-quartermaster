@@ -291,7 +291,8 @@ export class VaultView {
     // A signing card waiting for its tap stays as it is.
     // (the selection has not changed here: a new selection emptied the pane above). A CLI
     // ticket on show stays too, and "More" stays open across a redraw.
-    if (ek !== this.keys.extra && !this.extra.querySelector(".vault-confirm, button.confirm, .vault-more [role=status]:not(:empty), .describe-edit")) {
+    // A ready card being tapped, read or narrowed stays too (decision 261210-140000-01).
+    if (ek !== this.keys.extra && !this.extra.querySelector(".vault-confirm, button.confirm, .vault-more [role=status]:not(:empty), .describe-edit, .is-tapping, [data-chosen], details.ready-signed[open]")) {
       this.keys.extra = ek;
       const more = !!this.extra.querySelector<HTMLDetailsElement>("details.vault-more")?.open;
       replace(this.extra, this.extras(it, who, mine));

@@ -7,7 +7,9 @@
 import { ApiError, createApi, type Api } from "./api";
 import { FILTERS, actor, classify, detailUntrusted, groupByDay, matches, objectRef, rowKey, type Filter } from "./audit";
 import { execFacts, shortId, sshUnbound, SSH_UNBOUND_WARNING, type Part } from "./canonical";
-import { execCard, execChoice, execConfirmBlock, execSummary } from "./exec";
+import { AQMAS_SELF_HELPER, execCard, execConfirmBlock, execSummary, standingChoices } from "./exec";
+import { isHigh } from "./execspec";
+import { ReadyTap, ready } from "./ready";
 import { execTemplatesForm } from "./execTemplates";
 import type { ExecTemplates } from "./types";
 import { $, h, own, replace, type Child } from "./dom";
@@ -62,7 +64,7 @@ import { SetupPage, setupSummary } from './setupPage';
 import { VettingPage } from './vettingPage';
 import type { SetupView } from './setup';
 import { helpPage, type HelpConfig } from './help';
-import { admissionButton, admissionProposal, admitOffer, policyForm, type Catalogue } from './catalogue';
+import { admissionButton, admissionProposal, admitOffer, joinAdmitPlan, policyForm, type Catalogue } from './catalogue';
 import { bucketsPanel, sealBanner, serving, type SealView } from './sealPanel';
 import { capabilityForm, createScope, howItOpens, testAfterRekey, testScope, type BrowserContext } from './capabilities';
 import { BrowserKeys } from './browserKey';
@@ -192,15 +194,109 @@ export function refCode(id: string): string {
 
 /** The access requests and the hosts asking to join, newest first: what the Approvals page
  * draws, and what renderSectionsIfDeferred compares with what it drew. */
+/** The value of the chosen radio in a group (null: none, or no group). */
+function picked(group: HTMLElement | null): string | undefined {
+  return [...(group?.querySelectorAll<HTMLInputElement>("input") ?? [])].find((i) => i.checked)?.value;
+}
+
+/** The choices of an approval (how long, auto-approve the same request), as one group of
+ * controls, and the choice they make now. The same controls are on a ready card and on the
+ * sheet's confirmation (decision 261210-140000-01); the rules are those of the old first step. */
+export function approveChoices(p: PendingItem, where: "card" | "sheet" = "card"): { el: HTMLElement | null; read: () => ActionChoice } {
+  if (p.kind === "exec") {
+    const choices = standingChoices(p);
+    const set = choices.length > 1
+      ? h(
+          "fieldset",
+          { class: "chips" },
+          h("legend", null, "Don't ask again for exactly this command (", h("bdi", null, vt(p.requesting_host)), ", same address)"),
+          choices.map((s) => h("label", { class: "chip" }, h("input", { type: "radio", name: `${where}-standing-${p.id}`, value: String(s), checked: s === 0 }), h("span", null, s === 0 ? "No" : `for ${duration(s)}`))),
+        )
+      : null;
+    return {
+      el: set ? h("div", { class: "approve-choices" }, set) : null,
+      read: () => ({ action: "approve", ttl_seconds: 60, standing_seconds: Number(picked(set) ?? 0) }),
+    };
+  }
+  const cf = p.kind === "cloudflare" ? p.cloudflare : undefined;
+  const cfDesc = cf ? cfScope(cf.scope) : undefined;
+  // Never offer more than the card's ttl_max, nor (Cloudflare) the scope's built-in maximum.
+  const maxTTL = cfDesc && !p.scoped_facts ? Math.min(p.ttl_max > 0 ? p.ttl_max : cfDesc.maxTTL, cfDesc.maxTTL) : p.ttl_max;
+  const { options, def } = ttlChoices(p.ttl_requested, maxTTL);
+  // The card's and the sheet's groups have their own names: radios of one name are one group
+  // across the page, and a sheet opened for this request must not uncheck the card's choice.
+  const name = (k: string) => `${where}-${k}-${p.id}`;
+  const ttlSet = h(
+    "fieldset",
+    { class: "chips" },
+    h("legend", null, "How long"),
+    options.map((t) =>
+      h("label", { class: "chip" }, h("input", { type: "radio", name: name("ttl"), value: String(t), checked: t === def }), h("span", null, duration(t), t === p.ttl_requested ? h("small", null, " requested") : null)),
+    ),
+  );
+  // SSH: aqmasd refuses standing approvals for high-risk requests (high_risk target, root,
+  // > 4 h). Cloudflare: only when the server allows it for this scope AND this page's own
+  // table does, and only in proxy mode (never cf.admin, never a token).
+  const offerStanding = (p.scoped_facts ? Boolean(p.scoped_facts.offers_standing) : true) && (cf ? cf.standing_allowed === true && cf.mode === "proxy" && cfDesc?.standing === true : p.risk !== "high");
+  const standLegend: Child[] = cf
+    ? ["Also auto-approve the same Cloudflare request (", h("bdi", null, vt(p.requesting_host)), ", ", h("bdi", null, vt(cf.scope)), cf.scope_params ? [" ", h("bdi", null, vt(cf.scope_params))] : null, ")"]
+    : ["Also auto-approve the same request (", h("bdi", null, vt(p.requesting_host)), " to ", h("bdi", null, vt(p.ssh?.login_user ?? "?")), "@", h("bdi", null, vt(p.ssh?.target_host ?? "?")), ")"];
+  const standSet = !offerStanding
+    ? null
+    : h(
+        "fieldset",
+        { class: "chips" },
+        h("legend", null, standLegend),
+        [...new Set([...STANDING_PRESETS, p.max_standing_hours ?? 8])].filter((n) => n <= (p.max_standing_hours ?? 8)).map((n) =>
+          h("label", { class: "chip" }, h("input", { type: "radio", name: name("standing"), value: String(n), checked: n === 0 }), h("span", null, n === 0 ? "No" : `for ${hours(n)}`)),
+        ),
+      );
+  if (p.scoped_facts?.offers_indefinite) ttlSet.append(h("label", null, h("input", { type: "radio", name: name("ttl"), value: "-1" }), " Indefinite — until revoked"));
+  const standard = Number(p.scoped_facts?.standing_default ?? 0);
+  if (standard > 0 && standard <= (p.max_standing_hours ?? 0) * 3600) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "default" }), ` Policy default: ${duration(standard)}`));
+  if (p.scoped_facts?.offers_standing_indefinite) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "-1" }), " Indefinite standing — until revoked"));
+  return {
+    el: h("div", { class: "approve-choices" }, ttlSet, standSet),
+    read: () => {
+      const ttl = Number(picked(ttlSet) ?? def);
+      const selected = picked(standSet);
+      const standing = selected === "default" ? 0 : Number(selected ?? 0);
+      return { action: "approve", ttl_seconds: Math.max(0, ttl), standing_hours: Math.max(0, standing), standing_seconds: selected === "default" ? standard : 0, indefinite: ttl === -1, standing_indefinite: standing === -1 };
+    },
+  };
+}
+
+/** Whether a request is approved straight from its card, with its text prepared beforehand
+ * (decision 261210-140000-01). Ordinary SSH, Cloudflare and command requests are; anything high
+ * risk, break-glass, root, on the bastion or a setup task keeps the sheet's "check, then
+ * confirm", as the batch keeps them out too. */
+export function oneClick(p: PendingItem): boolean {
+  if (p.risk === "high") return false;
+  if (p.kind === "ssh") return !!p.ssh && p.ssh.login_user !== "root" && !sshUnbound({ kind: p.kind, cert_profile: p.scoped_facts?.cert_profile });
+  if (p.kind === "cloudflare") {
+    const cf = p.cloudflare;
+    // A real API token leaves aqmas: its own confirmation.
+    if (!cf || cf.scope === "cf.admin" || cf.mode !== "proxy") return false;
+    const v = cfView(cf.scope, cf.scope_params, cf.mode);
+    const risk = v.scope?.risk ?? cfRisk(cf.risk);
+    return !v.problem && risk !== "high" && risk !== "admin";
+  }
+  if (p.kind === "exec") {
+    const x = p.exec;
+    return !!x && !x.analysis_refused && x.tier === "ordinary" && x.login_user !== "root" && !x.stdin && !isHigh(x.exec_flags ?? []) && x.exec_helper !== AQMAS_SELF_HELPER;
+  }
+  return false;
+}
+
 /** A card on the Approvals page in the middle of something, by kind: a passkey step or a
  * confirm open, a form being typed in, a queued task being approved. Such a card is left as it
  * is while its request is listed; the other cards are drawn around it. */
 const BUSY: Record<string, string> = {
-  request: ".queued-run.busy",
-  signing: ".vault-confirm",
-  github: ".vault-confirm",
-  env: "[role=status] button",
-  describe: ".vault-confirm, .describe-edit",
+  request: ".queued-run.busy, .is-tapping, details.ready-signed[open], [data-chosen]",
+  signing: ".vault-confirm, .is-tapping, details.ready-signed[open], [data-chosen]",
+  github: ".vault-confirm, .is-tapping, details.ready-signed[open], [data-chosen]",
+  env: "[role=status] button, .is-tapping, details.ready-signed[open], [data-chosen]",
+  describe: ".vault-confirm, .describe-edit, .is-tapping, details.ready-signed[open], [data-chosen]",
   orgreq: "button.confirm, .vault-confirm, input:focus, .remember-offer",
   // A preview open (its actions) or being read; an error left alone does not hold the card.
   target: ".target-review > .actions, .target-review > p.muted",
@@ -333,6 +429,8 @@ export class App {
   private evSeq = 0;
   /** The Approvals page's lists as drawn, card by card: element and key by card id. */
   private keyed = new Map<string, Map<string, { el: HTMLElement; key: string }>>();
+  /** Cards that were busy when descriptions changed: drawn again once free. */
+  private staleCards = new Map<string, Set<string>>();
   /** Draw the Approvals page's lists now, even right after a touch (see `later`). */
   private drawNow = false;
   /** The last draw of the Approvals page came during a touch: tick draws again after it. */
@@ -779,6 +877,7 @@ export class App {
     this.view = "main";
     this.rendered.clear();
     this.keyed.clear();
+    this.staleCards.clear();
     this.loginStatus = this.signBtn = this.loginDetails = null;
     this.setupPage?.stop();
     this.setupPage = undefined;
@@ -1431,9 +1530,12 @@ export class App {
     let drawn = this.keyed.get(name);
     if (touching && drawn) return;
     if (!drawn) this.keyed.set(name, (drawn = new Map()));
-    // Descriptions changed (they are drawn on the cards): every card not busy is built again.
+    // Descriptions changed (they are drawn on the cards): every card not busy is built again
+    // now; a busy one once it is free (only that card: re-asking for the whole list would build
+    // every card again at every poll while one stays busy).
     const all = this.redrawWanted.delete(name);
-    let skipped = false;
+    const stale = this.staleCards.get(name) ?? new Set<string>();
+
     // Focus on a card that leaves (decided) goes near where it was; see section().
     const at = document.activeElement;
     const mine = Date.now() - this.decidedAt < DECISION_FOCUS_MS;
@@ -1441,9 +1543,11 @@ export class App {
     const next = new Map<string, { el: HTMLElement; key: string }>();
     for (const c of cards) {
       const old = drawn.get(c.id);
-      const busy = !!old && !!c.busy && !!old.el.querySelector(c.busy);
-      if (busy && all) skipped = true;
-      next.set(c.id, old && (busy || (old.key === c.key && !all)) ? old : { el: c.build(), key: c.key });
+      const busy = !!old && !!c.busy && (old.el.matches(c.busy) || !!old.el.querySelector(c.busy));
+      const again = all || stale.has(c.id);
+      if (busy && again) stale.add(c.id);
+      else stale.delete(c.id);
+      next.set(c.id, old && (busy || (old.key === c.key && !again)) ? old : { el: c.build(), key: c.key });
     }
     const want = [...next.values()].map((x) => x.el);
     if (!want.length) want.push(empty ? h("p", { class: "empty" }, empty) : h("span", { hidden: true }));
@@ -1456,8 +1560,8 @@ export class App {
       else list.insertBefore(el, ref);
     }
     this.keyed.set(name, next);
-    // A card kept because it was busy still shows the old descriptions: draw it once it is not.
-    if (skipped) this.redrawWanted.add(name);
+    for (const id of stale) if (!next.has(id)) stale.delete(id);
+    this.staleCards.set(name, stale);
     sec.hidden = !cards.length && !empty;
     if (had && !list.contains(document.activeElement)) {
       if (mine) this.decidedAt = 0;
@@ -1520,6 +1624,8 @@ export class App {
       this.renderSectionsIfDeferred();
     }
     this.sheet.tick(now);
+    // Keep the first waiting cards (and those on screen) ready to sign.
+    ready.run(now);
   }
 
   private renderSectionsIfDeferred(): void {
@@ -1530,14 +1636,40 @@ export class App {
 
   // ---- cards ----
 
+  /** An ordinary request approved from its card: its choices, the ready "Approve with
+   * passkey" and the text it signs (decision 261210-140000-01). */
+  private readyApproval(p: PendingItem): { controls: Child[]; approve: HTMLElement; after: Child[] } {
+    const c = approveChoices(p);
+    const target = targetForPending(p);
+    const r: ReadyTap<PreparedAction> = new ReadyTap<PreparedAction>({
+      label: "Approve with passkey",
+      prepare: () => prepareAction(this.api, target, c.read()),
+      details: (pa) => signedDetails(pa, pa.open ? this.sheet.whoCanOpen(pa.open.canOpen, pa.open.browsers) : null),
+      // What the sheet's confirmation said loudly stays in sight here, not folded away.
+      alerts: (pa) => [
+        pa.description.standingParts ? h("p", { class: "warn" }, renderParts(pa.description.standingParts)) : null,
+        pa.description.warnings.map((w) => h("p", { class: "warn" }, vt(w))),
+        pa.open && this.rootUntil() > 0 ? h("p", { class: "breakglass", role: "note" }, "A root certificate for the bastion is valid right now: what this approval opens is readable by that session.") : null,
+      ],
+      tap: (pa) => this.sheet.tapPrepared(pa, (ok) => r.settled(ok), () => this.sheet.openApprove(p)),
+    });
+    c.el?.addEventListener("change", () => {
+      // The owner chose: this card is no longer drawn again under them (see BUSY).
+      r.button.closest("[data-queue]")?.setAttribute("data-chosen", "");
+      r.invalidate();
+    });
+    return { controls: c.el ? [c.el] : [], approve: r.button, after: [r.alerts, r.status, r.details] };
+  }
+
   private requestCard(p: PendingItem): HTMLElement {
     if (p.kind === "cloudflare") return this.cfRequestCard(p);
     if (p.kind === "bastion") return bastionCard(p, { approve: (x) => this.sheet.openApprove(x), deny: (x) => this.sheet.openDeny(x), agentSays, until, since, ref: refCode });
     if (p.kind === "setup") return queuedTaskCard(this.api, this.auth, p, { agentSays, until, ref: refCode, changed: () => this.changed() });
-    if (p.kind === "exec") return execCard(p, { approve: (x) => this.sheet.openApprove(x), deny: (x) => this.sheet.openDeny(x), agentSays, until, since, ref: refCode, heading: (x) => scopeHeading(x.scoped_facts) });
+    if (p.kind === "exec") return execCard(p, { approve: (x) => this.sheet.openApprove(x), deny: (x) => this.sheet.openDeny(x), agentSays, until, since, ref: refCode, heading: (x) => scopeHeading(x.scoped_facts), ready: oneClick(p) ? this.readyApproval(p) : undefined });
     const ssh = p.ssh;
     const high = p.risk === "high";
     const odd = !isPlainName(p.requesting_host) || (ssh && (!isPlainName(ssh.login_user) || !isPlainName(ssh.target_host)));
+    const ready = oneClick(p) ? this.readyApproval(p) : null;
     return approvalCard({
       kind: kindLabel(p.kind),
       high: high ? "High risk" : undefined,
@@ -1562,10 +1694,12 @@ export class App {
         fact("Asked", since(p.created_at)),
       ],
       reason: agentSays(p),
+      controls: ready?.controls,
       actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Deny…"),
-        h("button", { class: "btn approve", type: "button", on: { click: () => this.sheet.openApprove(p) } }, "Approve…"),
+        ready?.approve ?? h("button", { class: "btn approve", type: "button", on: { click: () => this.sheet.openApprove(p) } }, "Approve…"),
       ],
+      after: ready?.after,
     });
   }
 
@@ -1577,6 +1711,7 @@ export class App {
     const admin = cf?.scope === "cf.admin";
     const token = cf?.mode === "token";
     const odd = !isPlainName(p.requesting_host) || v.unusual.length > 0;
+    const ready = oneClick(p) ? this.readyApproval(p) : null;
     const el = approvalCard({
       kind: "Cloudflare",
       badges: [riskBadge(risk)],
@@ -1605,9 +1740,11 @@ export class App {
       ],
       more: [token ? tokenBox(cf!, v.scope) : null, scopeDetails(v.scope, cf)],
       reason: agentSays(p),
+      controls: ready?.controls,
+      after: ready?.after,
       actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Deny…"),
-        h(
+        ready?.approve ?? h(
           "button",
           { class: "btn approve", type: "button", disabled: !!v.problem, title: v.problem ? "This page can't describe this scope, so it won't sign an approval" : undefined, on: { click: () => this.sheet.openApprove(p) } },
           admin ? "Approve break-glass…" : "Approve…",
@@ -1637,7 +1774,7 @@ export class App {
       ],
       more: [enrollFacts(p, false)],
       reason: agentSays(p),
-      controls: [this.organised() ? h("p", { class: "muted admit-hint" }, "Joining alone lets it ask for nothing: “Let it join…” also offers to admit it to an organisation, as a second confirmation straight after.") : null],
+      controls: [this.organised() ? h("p", { class: "muted admit-hint" }, "Joining alone lets it ask for nothing: “Let it join…” also offers to admit it to an organisation, in the same confirmation.") : null],
       actions: [
         h("button", { class: "btn deny", type: "button", on: { click: () => this.sheet.openDeny(p) } }, "Refuse…"),
         h("button", { class: "btn approve", type: "button", on: { click: () => this.sheet.openApprove(p) } }, "Let it join…"),
@@ -1877,6 +2014,23 @@ function updateCountdown(t: HTMLElement, now: number): void {
 }
 
 /** Render description parts: canonical values isolated in <bdi>, our words as plain text. */
+/** What a ready card's passkey signs, from the prepared and checked text (decision
+ * 261210-140000-01): the same parts as the sheet's confirmation. */
+function signedDetails(p: PreparedAction, who: Child = null): Child[] {
+  const d = p.description;
+  return [
+    h("p", { class: "headline pos" }, renderParts(d.headlineParts)),
+    p.canonical.kind === "exec" ? execConfirmBlock(execFacts(p.canonical), p.target.stdin) : null,
+    d.details?.length ? h("ul", { class: "cf-details" }, d.details.map((line) => h("li", null, renderParts(line)))) : null,
+    d.standingParts ? h("p", { class: "warn" }, renderParts(d.standingParts)) : null,
+    d.warnings.map((w) => h("p", { class: "warn" }, vt(w))),
+    p.open ? opensList(p.open.lines) : null,
+    who,
+    h("dl", { class: "facts" }, d.fields.map(([k, v]) => fact(k, h("span", { class: "mono" }, vt(v))))),
+    h("p", { class: "validity muted" }, "Valid for ", until(p.validUntil), "; prepared again before it runs out."),
+  ];
+}
+
 function renderParts(parts: Part[]): Child[] {
   return parts.map((p) => (typeof p === "string" ? p : h("bdi", { class: "val" }, vt(p.value))));
 }
@@ -1953,10 +2107,15 @@ function admissionSummary(plan: string | undefined): HTMLElement | null {
   return h(
     "dl",
     { class: "facts admission-summary" },
-    fact("Host", h("bdi", { class: "host-name" }, text(p.host?.name))),
-    fact("Class", h("bdi", null, text(p.host?.class))),
-    fact("Client certificate", h("bdi", { class: "mono" }, text(p.host?.fingerprint))),
-    fact("Enrollment", h("bdi", { class: "mono" }, text(p.host?.enrollment))),
+    // An admission that rides on an enrolment approval names no host: the headline names it.
+    p.host
+      ? [
+          fact("Host", h("bdi", { class: "host-name" }, text(p.host?.name))),
+          fact("Class", h("bdi", null, text(p.host?.class))),
+          fact("Client certificate", h("bdi", { class: "mono" }, text(p.host?.fingerprint))),
+          fact("Enrollment", h("bdi", { class: "mono" }, text(p.host?.enrollment))),
+        ]
+      : null,
     fact("Admitted to", h("span", null, h("bdi", null, text(p.organisation?.title)), " ", h("span", { class: "mono muted" }, text(p.organisation?.slug)))),
     fact("May then ask for", services.length ? h("span", null, services.map((v, i) => [i ? ", " : "", h("bdi", null, text(v.title)), ` (${Array.isArray(v.sets) ? v.sets.length : 0})`])) : "nothing yet: the organisation has no services"),
     fact("Granted without asking", auto ? `${auto} automatic scope${auto === 1 ? "" : "s"} (listed in the signed text below)` : "nothing"),
@@ -1966,9 +2125,6 @@ function admissionSummary(plan: string | undefined): HTMLElement | null {
 // ---- the decision sheet ----
 
 type Step = "choose" | "working" | "confirm" | "signing" | "create" | "done" | "error";
-/** An admission that follows an enrolment approval: which host (its enrolment id and the name
- * the card showed) and which organisation. */
-type AdmitAfter = { enrollment: string; host: string; org: { id: string; title: string } };
 
 /** The server accepted the signature but reports a request or enrolment in another state than
  * the one signed. */
@@ -1991,15 +2147,16 @@ class Sheet {
   /** Nickname chosen for a passkey being added ("" = let the server name it). */
   private goneNote: HTMLElement | null = null;
   private retry: (() => void) | null = null;
-  /** Chosen with an enrolment approval: the organisation to admit the host to right after. */
-  private admitAfter: AdmitAfter | null = null;
-  /** Set while that admission (the second confirmation) is in the sheet: the enrolment has
-   * already been approved, which every later screen of the flow says. */
-  private chain: AdmitAfter | null = null;
   /** What to sign instead when this passkey cannot sign the prepared action (see Sign). */
   private fallback: Fallback | null = null;
   /** Said above the confirmation: why this is not what was first prepared. */
   private note: string | null = null;
+  /** The approval's choices, on the confirmation (a change prepares again). */
+  private controls: HTMLElement | null = null;
+  /** Called once a tap started from a ready card is over: true when it went through. */
+  private settled: ((ok: boolean) => void) | null = null;
+  /** A changed choice on the confirmation is being prepared: its confirm stays off. */
+  private rechoosing = false;
   /** Bumped whenever a flow starts or the sheet closes; async results for an older flow are
    * dropped so they can never draw over (or act in) a different flow. */
   private seq = 0;
@@ -2019,7 +2176,6 @@ class Sheet {
       this.prepared = null;
       this.target = null;
       this.retry = null;
-      this.admitAfter = this.chain = null;
       // The browser returns focus to the opener; when that button was redrawn or its card
       // decided meanwhile, focus would fall to <body>.
       const from = this.from;
@@ -2041,15 +2197,15 @@ class Sheet {
   }
 
   /** Start a new flow: returns its sequence number. */
-  private begin(target: ActionTarget, chained = false): number {
+  private begin(target: ActionTarget): number {
     this.seq++;
     this.target = target;
     this.prepared = null;
     this.retry = null;
-    this.admitAfter = null;
     this.fallback = null;
     this.note = null;
-    if (!chained) this.chain = null;
+    this.controls = null;
+    this.rechoosing = false;
     if (!this.dlg.open) {
       this.from = focusMark(document.activeElement);
       this.render();
@@ -2077,7 +2233,7 @@ class Sheet {
     if (this.step === "confirm" && this.prepared) {
       const btn = this.body.querySelector<HTMLButtonElement>("button.confirm");
       const expired = now > this.prepared.validUntil;
-      if (btn) btn.disabled = expired || gone;
+      if (btn) btn.disabled = expired || gone || this.rechoosing;
       if (expired) {
         const note = this.body.querySelector(".validity");
         if (note) note.textContent = "This confirmation has expired. Start again to get a fresh one.";
@@ -2086,7 +2242,7 @@ class Sheet {
   }
 
   /** Which passkeys can open what this tap needs (§4.4: a passkey without PRF cannot). */
-  private whoCanOpen(raw: string[], browsers: BrowserOpener[] = []): HTMLElement {
+  whoCanOpen(raw: string[], browsers: BrowserOpener[] = []): HTMLElement {
     const names = this.app.passkeyNames(raw);
     // Passkeys without PRF open only from a remembered browser (§13): name the browser, and
     // say when that is not this one.
@@ -2148,53 +2304,12 @@ class Sheet {
       this.chooseBastion(seq, p, again);
       return;
     }
-    if (p.kind === "exec") {
-      const form = execChoice(p, () => {
-        const { standing_seconds } = form.read();
-        void this.prepare(seq, target, { action: "approve", ttl_seconds: 60, standing_seconds }, again);
-      });
-      this.render(form.title, ...form.body, h("div", { class: "actions" }, this.cancelButton(), form.go));
-      return;
-    }
-    const cf = p.kind === "cloudflare" ? p.cloudflare : undefined;
-    const cfDesc = cf ? cfScope(cf.scope) : undefined;
-    // Never offer more than the card's ttl_max, nor (Cloudflare) the scope's built-in maximum.
-    const maxTTL = cfDesc && !p.scoped_facts ? Math.min(p.ttl_max > 0 ? p.ttl_max : cfDesc.maxTTL, cfDesc.maxTTL) : p.ttl_max;
-    const { options, def } = ttlChoices(p.ttl_requested, maxTTL);
-    const ttlSet = h(
-      "fieldset",
-      { class: "chips" },
-      h("legend", null, "How long"),
-      options.map((t) =>
-        h("label", { class: "chip" }, h("input", { type: "radio", name: "ttl", value: String(t), checked: t === def }), h("span", null, duration(t), t === p.ttl_requested ? h("small", null, " requested") : null)),
-      ),
-    );
-    // SSH: aqmasd refuses standing approvals for high-risk requests (high_risk target, root,
-    // > 4 h). Cloudflare: only when the server allows it for this scope AND this page's own
-    // table does, and only in proxy mode (never cf.admin, never a token).
-    const offerStanding = (p.scoped_facts?Boolean(p.scoped_facts.offers_standing):true) && (cf ? cf.standing_allowed === true && cf.mode === "proxy" && cfDesc?.standing === true : p.risk !== "high");
-    const standLegend: Child[] = cf
-      ? ["Also auto-approve the same Cloudflare request (", h("bdi", null, vt(p.requesting_host)), ", ", h("bdi", null, vt(cf.scope)), cf.scope_params ? [" ", h("bdi", null, vt(cf.scope_params))] : null, ")"]
-      : ["Also auto-approve the same request (", h("bdi", null, vt(p.requesting_host)), " to ", h("bdi", null, vt(p.ssh?.login_user ?? "?")), "@", h("bdi", null, vt(p.ssh?.target_host ?? "?")), ")"];
-    const standSet = !offerStanding ? null : h(
-      "fieldset",
-      { class: "chips" },
-      h("legend", null, standLegend),
-      [...new Set([...STANDING_PRESETS,p.max_standing_hours ?? 8])].filter(n=>n<=(p.max_standing_hours ?? 8)).map((n) =>
-        h("label", { class: "chip" }, h("input", { type: "radio", name: "standing", value: String(n), checked: n === 0 }), h("span", null, n === 0 ? "No" : `for ${hours(n)}`)),
-      ),
-    );
-    if(p.scoped_facts?.offers_indefinite)ttlSet.append(h('label',null,h('input',{type:'radio',name:'ttl',value:'-1'}),' Indefinite — until revoked'));
-    const standard=Number(p.scoped_facts?.standing_default??0);if(standard>0&&standard<=(p.max_standing_hours??0)*3600)standSet?.append(h('label',null,h('input',{type:'radio',name:'standing',value:'default'}),` Policy default: ${duration(standard)}`));
-    if(p.scoped_facts?.offers_standing_indefinite)standSet?.append(h('label',null,h('input',{type:'radio',name:'standing',value:'-1'}),' Indefinite standing — until revoked'));
-    const go = h("button", { class: "btn approve", type: "button", "data-autofocus": "" }, "Continue");
-    go.addEventListener("click", () => {
-      const ttl = Number(ttlSet.querySelector<HTMLInputElement>("input:checked")?.value ?? def);
-      const selected=standSet?.querySelector<HTMLInputElement>("input:checked")?.value;
-      const standing=selected==='default'?0:Number(selected??0);
-      void this.prepare(seq, target, { action: "approve", ttl_seconds: Math.max(0,ttl), standing_hours: Math.max(0,standing),standing_seconds:selected==='default'?standard:0,indefinite:ttl===-1,standing_indefinite:standing===-1 }, again);
-    });
-    this.render(h("h2", { id: "sheet-title" }, cf?.scope === "cf.admin" ? "Approve break-glass access" : "Approve access"), this.summary(p), ttlSet, standSet, h("div", { class: "actions" }, this.cancelButton(), go));
+    // The choices sit on the confirmation itself (decision 261210-140000-01): it opens with
+    // the requested duration and no auto-approval already prepared; a change prepares again.
+    const c = approveChoices(p, "sheet");
+    this.controls = c.el;
+    c.el?.addEventListener("change", () => this.rechoose(c.read));
+    void this.prepare(seq, target, c.read(), again);
   }
 
   /** Letting a host join, and (once organisations are in use) admitting it in the same go.
@@ -2238,7 +2353,9 @@ class Sheet {
           return;
         }
         const org = offer.orgs.find((o) => o.id === chosen);
-        void this.prepare(seq, target, { action: "approve" }, again, org ? { enrollment: p.id, host: p.requesting_host, org: { id: org.id, title: org.title } } : null);
+        // Joining and admitting are one signature (decision 261210-160000-01): the approval
+        // carries the admission.
+        void this.prepare(seq, org && cat ? { ...target, facts: { ...target.facts, plan: joinAdmitPlan(cat, org) } } : target, { action: "approve" }, again);
       });
       this.render(
         h("h2", { id: "sheet-title" }, "Let this host join?"),
@@ -2247,7 +2364,7 @@ class Sheet {
           ? h("p", null, "Joining gives it a client certificate. It can ask for an organisation's credentials only once it is admitted to that organisation; configured automatic scopes and matching standing approvals may then grant access without another prompt.")
           : h("p", null, "It gets a client certificate and can ask for access. Configured automatic scopes and matching standing approvals may grant access without another prompt."),
         fieldset,
-        fieldset ? h("p", { class: "hint muted" }, "Admitting is a second passkey confirmation, shown right after this one with exactly what is admitted to what. You can also do it later under Hosts.") : null,
+        fieldset ? h("p", { class: "hint muted" }, "Joining and admitting are one passkey confirmation, which shows exactly what is admitted to what. You can also admit it later under Hosts.") : null,
         failed ? h("p", { class: "warn" }, "The organisations could not be loaded, so admitting is not offered here. After it has joined, admit it under Hosts.") : null,
         this.app.organised() && !failed && !offer.orgs.length ? h("p", { class: "warn" }, "There is no organisation to admit it to yet. After it has joined, it can ask for nothing until you create one and admit it under Hosts.") : null,
         error,
@@ -2263,44 +2380,6 @@ class Sheet {
       (cat) => draw(cat, false),
       () => draw(null, true),
     );
-  }
-
-  /** The second half of "let it join and admit it": the enrolment is approved, now the
-   * admission is proposed from the catalogue as it is after that approval. */
-  private admitNext(a: AdmitAfter): void {
-    const seq = ++this.seq;
-    this.target = null;
-    this.prepared = null;
-    this.admitAfter = null;
-    this.chain = a;
-    this.retry = () => this.admitNext(a);
-    this.step = "working";
-    this.render(
-      h("h2", { id: "sheet-title", class: "ok" }, "Joined. Next: the admission"),
-      this.chainNote(a),
-      h("p", { class: "spinner", role: "status" }, "Preparing the admission…"),
-      h("div", { class: "actions" }, this.cancelButton()),
-    );
-    this.app.freshCatalogue().then(
-      (cat) => {
-        if (!this.current(seq)) return;
-        const o = cat?.organisations.find((x) => x.id === a.org.id);
-        const host = o?.hosts.find((x) => x.enrollment === a.enrollment);
-        if (!cat || !o) return this.showError(new FlowError("That organisation is no longer in the catalogue."));
-        if (!host) return this.showError(new FlowError("The catalogue does not list the new host yet."));
-        if (host.active) return this.showError(new FlowError("It is already admitted there."));
-        const { target, choice } = admissionProposal(cat, o, host);
-        void this.prepare(this.begin(target, true), target, choice, () => this.admitNext(a));
-      },
-      (e) => {
-        if (this.current(seq)) this.showError(e);
-      },
-    );
-  }
-
-  /** Shown on every screen of the admission that follows an enrolment approval. */
-  private chainNote(a: AdmitAfter): HTMLElement {
-    return h("p", { class: "chain-note", role: "status" }, "Step 1 of 2 is done: ", h("bdi", null, vt(a.host)), " has joined. Step 2 of 2: admit it to ", h("bdi", null, vt(a.org.title)), ". Until that is confirmed it can ask for nothing.");
   }
 
   /** A bastion session (bastion.ts): the card is read again before the challenge, so the
@@ -2325,6 +2404,26 @@ class Sheet {
       );
     });
     this.render(form.title, form.body, h("div", { class: "actions" }, this.cancelButton(), form.go));
+  }
+
+  /** A choice on the confirmation changed: prepare that choice (the latest change wins). */
+  private rechoose(read: () => ActionChoice): void {
+    if (!this.target || !this.dlg.open || (this.step !== "confirm" && this.step !== "working")) return;
+    const seq = ++this.seq;
+    this.rechoosing = true;
+    void this.prepare(seq, this.target, read(), this.retry ?? undefined, true);
+  }
+
+  /** "Approve with passkey" on a ready card: the text was prepared and checked before the
+   * click, so the passkey prompt starts inside it. The sheet shows the wait and the result
+   * (or the error, with Start again) as for any confirmation. */
+  tapPrepared(p: PreparedAction, settled: (ok: boolean) => void, again: () => void): void {
+    const seq = this.begin(p.target);
+    this.prepared = p;
+    this.retry = again;
+    this.settled = settled;
+    this.step = "confirm";
+    this.confirm(seq, p, h("button", { type: "button" }));
   }
 
   openDeny(p: PendingItem): void {
@@ -2432,11 +2531,13 @@ class Sheet {
     this.render(h("h2", { id: "sheet-title" }, text), h("p", { class: "spinner", role: "status" }, "Working…"), h("div", { class: "actions" }, this.cancelButton()));
   }
 
-  private async prepare(seq: number, target: ActionTarget, choice: ActionChoice, retry?: () => void, admitAfter: AdmitAfter | null = null): Promise<void> {
+  private async prepare(seq: number, target: ActionTarget, choice: ActionChoice, retry?: () => void, quiet = false): Promise<void> {
     if (!this.current(seq)) return;
     this.retry = retry ?? (() => void this.prepare(this.begin(target), target, choice));
-    this.admitAfter = admitAfter;
-    this.working("Preparing confirmation");
+    // A changed choice on the confirmation: the screen stays (with its controls) until the new
+    // text is here; only its confirm button waits.
+    if (quiet) for (const b of this.body.querySelectorAll<HTMLButtonElement>("button.confirm")) b.disabled = true;
+    else this.working("Preparing confirmation");
     try {
       const p = await prepareAction(this.app.api, target, choice);
       if (!this.current(seq)) return;
@@ -2450,6 +2551,9 @@ class Sheet {
 
   private showConfirm(seq: number, p: PreparedAction): void {
     this.step = "confirm";
+    this.rechoosing = false;
+    // A choice being changed with the keyboard keeps its focus through the redraw.
+    const keep = this.controls?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const d = p.description;
     const negative = isNegative(p.choice.action);
     const removingCurrent = p.canonical.object === "passkey" && p.canonical.action === "remove" && this.app.isCurrentPasskey(p.target.id);
@@ -2465,9 +2569,10 @@ class Sheet {
     this.render(
       h("h2", { id: "sheet-title" }, rootFacts ? "Root on the bastion: check, then confirm" : loud ? "Break-glass: check, then confirm" : "Check, then confirm"),
       this.note ? h("p", { class: "warn sheet-note", role: "note" }, vt(this.note)) : null,
-      this.chain && p.canonical.object === "org_host" ? [this.chainNote(this.chain), admissionSummary(typeof p.canonical.plan === "string" ? p.canonical.plan : undefined)] : null,
-      this.admitAfter && p.canonical.object === "enrollment" ? h("p", { class: "chain-note" }, "Step 1 of 2: let it join. Step 2 follows as its own confirmation: admit ", h("bdi", null, vt(this.admitAfter.host)), " to ", h("bdi", null, vt(this.admitAfter.org.title)), ".") : null,
+      // Joining with its admission (one signature): what it is admitted to, from the signed plan.
+      p.canonical.object === "enrollment" && typeof p.canonical.plan === "string" ? admissionSummary(p.canonical.plan) : null,
       rootBlock,
+      this.controls,
       d.risk ? h("p", { class: "card-top" }, h("span", { class: "kind" }, "Cloudflare"), riskBadge(d.risk)) : null,
       h("p", { class: `headline ${negative ? "neg" : "pos"}${loud || rootFacts ? " loud" : ""}` }, renderParts(d.headlineParts)),
       p.canonical.kind === "exec" ? execConfirmBlock(execFacts(p.canonical), p.target.stdin) : null,
@@ -2488,11 +2593,17 @@ class Sheet {
       h("p", { class: "validity muted" }, "Valid for ", until(p.validUntil)),
       h("div", { class: "actions" }, this.cancelButton(), confirm),
     );
+    keep?.focus({ preventScroll: true });
   }
 
   /** Runs inside the tap: the passkey prompt starts before any other await. */
   private confirm(seq: number, p: PreparedAction, btn: HTMLButtonElement): void {
-    if (!this.current(seq) || this.step !== "confirm" || Date.now() > p.validUntil) return;
+    const settled = this.settled;
+    this.settled = null;
+    if (!this.current(seq) || this.step !== "confirm" || Date.now() > p.validUntil) {
+      settled?.(false);
+      return;
+    }
     btn.disabled = true;
     const isAdd = p.target.object === "passkey" && p.canonical.action === "add";
     // Both start with auth.get(...) synchronously, i.e. still inside the user gesture.
@@ -2506,11 +2617,10 @@ class Sheet {
     );
     // What this flow knew when it was signed: a page change can close the sheet (and reset it)
     // while the passkey is still out, and the result is still reported.
-    const chain = this.chain;
-    const admitAfter = this.admitAfter;
     const fallback = this.fallback;
     run.then(
       (res) => {
+        settled?.(true);
         if (this.step === "signing") this.step = "done";
         const change = res as Partial<PasskeyChange> | null;
         if (p.target.object === "passkey" && change && change.signed_out === true) {
@@ -2523,13 +2633,14 @@ class Sheet {
         if (!this.current(seq)) {
           // The sheet was closed under the signing (another page was opened): say what happened.
           if (isAdd) this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Not added:"), " the page changed before the new passkey was created. Start “Add a passkey” again.")]);
-          else this.report(p, res, chain);
+          else this.report(p, res);
           return;
         }
         if (isAdd) this.showCreatePasskey(seq, res as PreparedRegistration);
-        else this.showDone(p, res, chain, admitAfter);
+        else this.showDone(p, res);
       },
       (e) => {
+        settled?.(false);
         this.app.changed();
         if (this.step === "signing") this.step = "error";
         if (!this.current(seq)) {
@@ -2586,19 +2697,14 @@ class Sheet {
    * happened (the lists update too). No acknowledgement to tap (decision
    * 261130-233338-01-no-confirm-modal). Only the admission that follows an enrolment approval
    * stays in the sheet, because it is a second confirmation, not a result. */
-  private showDone(p: PreparedAction, res: unknown, chain: AdmitAfter | null, admitAfter: AdmitAfter | null): void {
+  private showDone(p: PreparedAction, res: unknown): void {
     this.step = "done";
-    const c = p.canonical;
-    if (c.object === "enrollment" && c.action === "approve" && admitAfter && !statusMismatch(p, res)) {
-      this.admitNext(admitAfter);
-      return;
-    }
     this.close();
-    this.report(p, res, chain);
+    this.report(p, res);
   }
 
   /** The notice for a signed action that went through (the sheet may be closed already). */
-  private report(p: PreparedAction, res: unknown, chain: AdmitAfter | null): void {
+  private report(p: PreparedAction, res: unknown): void {
     const c = p.canonical;
     const r = (res && typeof res === "object" ? res : {}) as { status?: unknown; grant?: { not_after?: unknown } };
     const headline = h("span", { class: "notice-headline" }, renderParts(p.description.headlineParts));
@@ -2651,13 +2757,19 @@ class Sheet {
       this.app.orgCreated({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
     }
     else if (c.object === "org_request") lines.push("The host is told it was denied; nothing was created.");
-    else if (c.object === "org_host" && c.action === "admit" && !chain) {
+    else if (c.object === "org_host" && c.action === "admit") {
       const plan = JSON.parse(String(c.plan)) as { organisation: { id: string; title: string }; host: { name: string } };
       this.app.orgAdmitted({ id: plan.organisation.id, title: plan.organisation.title, host: plan.host.name });
     }
     else if (c.object === "org_request_settings") lines.push("The new settings apply from now on.");
     else if (c.object === "standing") lines.push("Matching requests need your approval again.");
     else if (c.object === "passkey" && c.action === "remove") lines.push("It can no longer sign in or approve anything here. Delete it from its password manager or key too if you no longer need it.");
+    else if (c.object === "enrollment" && c.action === "approve" && typeof c.plan === "string") {
+      // Joined and admitted in one signature (decision 261210-160000-01).
+      const plan = JSON.parse(c.plan) as { organisation: { id: string; title: string } };
+      lines.push(h("span", null, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined and is admitted to ", h("bdi", null, vt(plan.organisation.title)), ": it can now ask for that organisation's credentials."));
+      this.app.orgAdmitted({ id: plan.organisation.id, title: plan.organisation.title, host: c.requesting_host ?? "" });
+    }
     else if (c.object === "enrollment" && c.action === "approve" && this.app.organised()) {
       // Something is still missing: this one stays until dismissed, with the way to Hosts.
       const hosts = nav("Open Hosts", "#/hosts", "Hosts");
@@ -2665,8 +2777,6 @@ class Sheet {
       lines.push(h("p", { class: "warn not-admitted-note" }, h("bdi", null, vt(c.requesting_host ?? "The host")), " has joined but is not admitted to an organisation, so it can ask for nothing yet. Admit it under Hosts, where it is marked “Not admitted”. ", hosts));
     }
     else if (c.object === "enrollment" && c.action === "approve") lines.push(h("span", null, h("bdi", null, vt(c.requesting_host ?? "The host")), " can now ask for access."));
-    else if (c.object === "org_host" && c.action === "admit" && chain)
-      lines.push(h("span", null, h("bdi", null, vt(chain.host)), " has joined and is admitted to ", h("bdi", null, vt(chain.org.title)), ": it can now ask for that organisation's credentials."));
     else if (c.object === "request" && c.action === "approve") {
       const notAfter = typeof r.grant?.not_after === "string" ? new Date(r.grant.not_after) : null;
       lines.push(
@@ -2713,22 +2823,6 @@ class Sheet {
     this.step = "error";
     const msg = explainError(e);
     const again = this.retry;
-    if (this.chain) {
-      // The enrolment approval went through; only the admission did not. Say both, and keep
-      // the way to try the admission again in the same place.
-      const a = this.chain;
-      const hosts = nav("Open Hosts", "#/hosts", "Hosts");
-      hosts.className = "btn";
-      hosts.addEventListener("click", () => this.close());
-      this.render(
-        h("h2", { id: "sheet-title", class: "neg" }, "Joined, but not admitted"),
-        h("p", { class: "chain-note" }, h("bdi", null, vt(a.host)), " has joined: that approval went through. Admitting it to ", h("bdi", null, vt(a.org.title)), " did not:"),
-        h("p", { class: "error", role: "alert" }, vt(msg)),
-        h("p", { class: "muted" }, nothingChanged(e) ? "The admission was not made, so it can ask for nothing yet. Try again here, or admit it later under Hosts, where it is marked “Not admitted”." : "The admission may or may not have gone through. Check Hosts, which shows whether it is admitted."),
-        h("div", { class: "actions" }, h("button", { class: "btn", type: "button", on: { click: () => this.close() } }, "Close"), hosts, again ? h("button", { class: "btn approve", type: "button", "data-autofocus": "", on: { click: () => again() } }, "Try the admission again") : null),
-      );
-      return;
-    }
     this.render(
       h("h2", { id: "sheet-title", class: "neg" }, e instanceof FlowError ? "Not signed" : "That didn't work"),
       h("p", { class: "error", role: "alert" }, vt(msg)),

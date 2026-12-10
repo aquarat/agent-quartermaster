@@ -36,6 +36,9 @@ const orgRequestSettings={hosts_see_org_names:'b','default_policy?':pol};
 export function orgRequestSettingsRows(text:string){return typedRows(text,{owner_id:'s',old:orgRequestSettings,new:orgRequestSettings,result_revision:'n'});}
 /** The rows of an org_request plan; throws unless it has exactly the action's fields, in order, encoded as Go encodes them. */
 export function orgRequestRows(text:string,action:string){if(!Object.hasOwn(orgRequestShapes,action))throw Error('unknown organisation request action');return typedRows(text,orgRequestShapes[action]!);}
+/** The admission an enrolment approval carries when it also admits the host (decision
+ * 261210-160000-01): the org_host admit change without its host, result revision 1. */
+export function joinAdmitRows(text:string){const rows=typedRows(text,{owner_id:'s',organisation:node,result_revision:'n',auto_access:'[auto]',admitted_services:'[adminService]'});if(JSON.parse(text).result_revision!==1)throw Error('a new host is admitted at revision 1');return rows;}
 export function catalogueRows(text:string,object:string){if(!Object.hasOwn(changeShapes,object))throw Error('unknown catalogue object');return typedRows(text,object==='org_host'?{...(changeShapes.org_host as Record<string,Shape>),admitted_services:'[adminService]'}:changeShapes[object]!);}
 function typedRows(text:string,shape:Shape):Array<[string,string]>{const p=JSON.parse(text);
  const rows:Array<[string,string]>=[];function walk(v:unknown,shape:Shape,path:string){const bad=()=>{throw Error(`unrecognised migration field at ${path}`)};

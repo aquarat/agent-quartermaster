@@ -656,7 +656,15 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 			CreatedAt: now, NotAfter: now.Add(time.Duration(s.cfg.ClientCertDays) * 24 * time.Hour)}); err != nil {
 			return err
 		}
-		return q.Audit(ctx, now, "owner", "enroll_approve", "enrollment:"+e.ID, "hostname="+e.Hostname+" class="+e.Class+" key="+e.KeyFingerprint+replaced+" "+detail)
+		if err := q.Audit(ctx, now, "owner", "enroll_approve", "enrollment:"+e.ID, "hostname="+e.Hostname+" class="+e.Class+" key="+e.KeyFingerprint+replaced+" "+detail); err != nil {
+			return err
+		}
+		// Joined and admitted in one signature (decision 261210-160000-01): the admission is
+		// applied here, in the same transaction, or neither is.
+		if sg.Plan != "" {
+			return s.joinAdmitApply(ctx, q, sg, passkeyID, e.ID)
+		}
+		return nil
 	case canon.ObjectHost:
 		h, err := q.ActiveHostByName(ctx, a.RequestingHost)
 		if err != nil || h.EnrollmentID != a.ID || h.Class != a.Class {

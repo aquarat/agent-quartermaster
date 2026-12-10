@@ -87,6 +87,9 @@ export interface ExecCardHooks {
   since(iso: string): HTMLElement;
   ref(id: string): string;
   heading(p: PendingItem): Child;
+  /** An ordinary command approved from its card (its choices, the ready button and the text it
+   * signs; decision 261210-140000-01). Absent: "Approve…" opens the sheet. */
+  ready?: { controls: Child[]; approve: HTMLElement; after: Child[] };
 }
 
 /** A pending command: red when it is in the high tier. */
@@ -152,10 +155,12 @@ export function execCard(p: PendingItem, k: ExecCardHooks): HTMLElement {
       fact("Asked", k.since(p.created_at)),
     ],
     reason: k.agentSays(p),
+    controls: k.ready?.controls,
     actions: [
       h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
-      h("button", { class: "btn approve", type: "button", disabled: !x || !!x.analysis_refused, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
+      k.ready?.approve ?? h("button", { class: "btn approve", type: "button", disabled: !x || !!x.analysis_refused, on: { click: () => k.approve(p) } }, high ? "Approve high-risk command…" : "Approve…"),
     ],
+    after: k.ready?.after,
   });
 }
 

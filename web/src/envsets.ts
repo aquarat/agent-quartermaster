@@ -8,6 +8,7 @@ import { h, replace, type Child } from "./dom";
 import { approvalCard, reasonBox } from "./card";
 import { countdown, newestFirst, visibleText } from "./format";
 import { askedAt, type QueueItem } from "./queue";
+import { readyCeremony } from "./readyCard";
 import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
 export interface Binding {
   path: string;
@@ -295,6 +296,7 @@ export async function envReview(
   );
   return {
     opens: tap.lines,
+    canonical: b.canonical,
     detail:
       `${action} · ${item.title} · Ref ${item.id.slice(-6)}\n` +
       (draft
@@ -521,6 +523,7 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
   const tap = await checkTap(b, { v: 3, object: "env", action, id: p.id, installation: v.installation, epoch: v.epoch, metadata, ttl_seconds: 0, ...(outcome ? signedReview(names, outcome) : {}) }, rp, { allowOpen: false });
   const w = proposalWords(p);
   return {
+    canonical: b.canonical,
     detail:
       (action === "proposal-commit"
         ? [`Commit · ${p.title} · Ref ${p.ref}`, w.who, w.creates, w.operation, `Changes as sent: ${p.changes}. Revision ${w.revision}.`, w.files, outcome ? outcomeWords(names, outcome) : "", w.settings, w.values, `Commitment ${p.commitment}`, w.reason]
@@ -665,6 +668,7 @@ export async function envGroupReview(api: Api, v: SealView, g: EnvGroup, action:
   );
   return {
     opens: tap.lines,
+    canonical: b.canonical,
     detail:
       (action === "approve"
         ? [
@@ -688,7 +692,24 @@ export async function envGroupReview(api: Api, v: SealView, g: EnvGroup, action:
 
 // ---- the cards ----
 
-type Prepared = { detail: string; opens?: string[]; tap(a: Authenticator): Promise<unknown> };
+type Prepared = { detail: string; opens?: string[]; canonical?: string; tap(a: Authenticator): Promise<unknown> };
+
+/** An approve or commit ready on the card (decision 261210-140000-01): the text for the card's
+ * choices as they are now is prepared before the click, and a change of any of `inputs`
+ * prepares again. Deny and discard keep their review step. */
+function readyStep(auth: Authenticator, label: string, refresh: () => void, prepare: () => Promise<Prepared>, inputs: Child[]) {
+  const rc = readyCeremony({ auth, label, prepare, done: () => refresh() });
+  const chose = () => {
+    rc.ready.button.closest("[data-queue]")?.setAttribute("data-chosen", "");
+    rc.ready.invalidate();
+  };
+  const watch = (c: Child): void => {
+    if (Array.isArray(c)) return c.forEach(watch);
+    if (c instanceof HTMLElement) for (const ev of ["input", "change"]) c.addEventListener(ev, chose);
+  };
+  watch(inputs);
+  return { button: rc.ready.button, after: [rc.ready.alerts, rc.ready.status, rc.error, rc.ready.details] };
+}
 
 /** The review-and-tap step every env card uses: the broker's text is checked against the card
  * before anything is offered; then one button starts the passkey prompt. Only the latest click's
@@ -791,10 +812,8 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
   const names = (label: string, list: string[], cls: string) => (list.length ? [h("dt", null, label), h("dd", { class: "mono " + cls }, visibleText(list.join(", ")))] : []);
   const step = reviewStep(auth, status, refresh);
   // The broker's text is checked against this card before anything is offered to tap.
-  const act = (action: ProposalAction) =>
-    action === "proposal-commit"
-      ? step("Commit…", "approve", "Commit", "Committed.", () => envProposalReview(api, v, p, action, location.hostname, reviewer ? reviewer.review() : undefined))
-      : step("Discard…", "deny", "Discard", "Discarded.", () => envProposalReview(api, v, p, action, location.hostname));
+  const commit = readyStep(auth, "Commit with passkey", refresh, () => envProposalReview(api, v, p, "proposal-commit", location.hostname, reviewer ? reviewer.review() : undefined), reviewer ? [reviewer.el] : []);
+  const act = (action: ProposalAction) => (action === "proposal-commit" ? commit.button : step("Discard…", "deny", "Discard", "Discarded.", () => envProposalReview(api, v, p, action, location.hostname)));
   return approvalCard({
     kind: "Store values",
     host: p.host,
@@ -833,7 +852,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
     reason: h("div", { class: "env-proposal-reason" }, reasonBox(p.reason)),
     controls: [reviewer ? reviewer.el : null],
     actions: [act("proposal-discard"), act("proposal-commit")],
-    after: [status],
+    after: [status, ...commit.after],
   });
 }
 
@@ -869,6 +888,10 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
       actions: [step("Revoke…", "deny", "Revoke", "Applied.", () => envReview(api, v, item, "revoke", 0, location.hostname))],
     });
   const c = durationControls(item.id, item.ttl_seconds, item.default_seconds, item.offers_indefinite, cap, item.host, item.path, item.mode);
+  // Ready on the card unless the value leaves aqmas (get) or the request is open-ended: those
+  // keep the review step. A duration beyond the soft cap, indefinite, or with "don't ask again"
+  // is said next to the button (readyCeremony's alerts), as the review step showed it.
+  const approve = item.mode !== "get" && item.ttl_seconds > 0 ? readyStep(auth, "Approve with passkey", refresh, () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing()), c.els) : null;
   return approvalCard({
     ...base,
     kind: "Env release",
@@ -882,10 +905,8 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
       fileLines(files && item.only ? onlyDelivery(files, item.only) : files, item.mode),
     ],
     controls: c.els,
-    actions: [
-      step("Deny…", "deny", "Deny", "Applied.", () => envReview(api, v, item, "deny", 0, location.hostname)),
-      step("Approve…", "approve", "Approve", "Applied.", () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing())),
-    ],
+    actions: [step("Deny…", "deny", "Deny", "Applied.", () => envReview(api, v, item, "deny", 0, location.hostname)), approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing()))],
+    after: [status, ...(approve?.after ?? [])],
   });
 }
 
@@ -895,6 +916,7 @@ function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refr
   const step = reviewStep(auth, status, refresh);
   // Any name may be dropped or renamed, and a blocked one must be before the commit is signed.
   const names = item.operation !== "unset" ? namesReviewer(item.operation, sentNames(item.operation, item.changes), item.names) : null;
+  const commit = readyStep(auth, "Commit with passkey", refresh, () => envReview(api, v, item, "commit", 0, location.hostname, 0, names ? names.review() : undefined), names ? [names.el] : []);
   return approvalCard({
     kind: "Staged edit",
     host: item.host,
@@ -910,11 +932,8 @@ function draftCard(api: Api, auth: Authenticator, v: SealView, item: Draft, refr
     ],
     warnings: [item.operation !== "unset" ? fileLines(files, "sent") : null],
     controls: [names ? names.el : null],
-    actions: [
-      step("Discard…", "deny", "Discard", "Discarded.", () => envReview(api, v, item, "discard", 0, location.hostname)),
-      step("Commit…", "approve", "Commit", "Committed.", () => envReview(api, v, item, "commit", 0, location.hostname, 0, names ? names.review() : undefined)),
-    ],
-    after: [status],
+    actions: [step("Discard…", "deny", "Discard", "Discarded.", () => envReview(api, v, item, "discard", 0, location.hostname)), commit.button],
+    after: [status, ...commit.after],
   });
 }
 
@@ -943,6 +962,9 @@ export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGrou
   for (const x of ticks) x.addEventListener("change", redraw);
   redraw();
   const nothing = g.members.length === 0;
+  // Ready on the card as a release is (not get, not open-ended); ticking a set in or out, or a
+  // duration, prepares again.
+  const approve = !nothing && g.mode !== "get" && g.ttl_seconds > 0 ? readyStep(auth, "Approve with passkey", refresh, () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing()), [...ticks, ...c.els]) : null;
   return approvalCard({
     kind: "Env sets",
     host: g.host,
@@ -985,11 +1007,8 @@ export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGrou
     ],
     reason: reasonBox(g.reason),
     controls: nothing ? [] : [...c.els, clashNow],
-    actions: [
-      step("Deny…", "deny", "Deny", "Denied.", () => envGroupReview(api, v, g, "deny", [], 0, location.hostname)),
-      nothing ? null : step("Approve…", "approve", "Approve", "Applied.", () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing())),
-    ],
-    after: [status],
+    actions: [step("Deny…", "deny", "Deny", "Denied.", () => envGroupReview(api, v, g, "deny", [], 0, location.hostname)), nothing ? null : approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing()))],
+    after: [status, ...(approve?.after ?? [])],
   });
 }
 

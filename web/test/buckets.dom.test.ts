@@ -65,15 +65,16 @@ describe("buckets in the UI", () => {
 
   test("the approval card lists what the tap opens, before the tap", async () => {
     const doc = win.document as unknown as Document;
-    root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0DB1XXX0000001"]')!.querySelector<HTMLButtonElement>("button.approve")!.click();
+    const c = root.querySelector<HTMLElement>('[data-id="01JDEMO0SSH0DB1XXX0000001"]')!;
+    const ready = c.querySelector<HTMLButtonElement>("button.ready-tap")!;
+    c.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+    await until(() => !ready.disabled && ready.textContent === "Approve with passkey");
+    // In the card's "what your passkey signs", before the click.
+    expect([...c.querySelectorAll(".ready-signed .open-lines li")].map((li) => li.textContent)).toEqual(["Opens SSH user CA: for this action only"]);
+    expect(c.querySelector(".ready-signed")!.textContent).toContain("PRF test passkey");
     const dlg = doc.querySelector("dialog")!;
-    await until(() => !!button(dlg, /^Continue$/));
-    button(dlg, /^Continue$/)!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
-    expect([...dlg.querySelectorAll(".open-lines li")].map((li) => li.textContent)).toEqual(["Opens SSH user CA: for this action only"]);
-    expect(dlg.textContent).toContain("PRF test passkey");
     const before = auth.gets.length;
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    ready.click();
     expect(auth.gets.length).toBe(before + 1); // inside the tap
     await until(() => !dlg.open && !!root.querySelector("#notice .notice-word.ok"));
     expect(f.log.filter((x) => x.url.endsWith("/decide")).at(-1)!.body).toHaveProperty("open");

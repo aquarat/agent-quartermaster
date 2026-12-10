@@ -251,3 +251,31 @@ describe("Cloudflare items: the confirmation leads with the signed path and acco
   });
 });
 
+
+// Joining and admitting in one signature (decision 261210-160000-01).
+describe("an enrolment approval with its admission", () => {
+  const plan = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ owner_id: "f".repeat(32), organisation: { id: "a".repeat(32), slug: "client-a", title: "Client A", revision: 3 }, ...extra, result_revision: 1, auto_access: [], admitted_services: [] });
+  const text = (o: Record<string, unknown>) =>
+    canonicalJSON({
+      v: 2, action: "approve", object: "enrollment", id: "01JXENROLL", nonce: encode(new Uint8Array(32)), issued_at: "2026-12-10T12:00:00Z",
+      requesting_host: "kiosk-3", kind: "enrollment", key_fingerprint: "SHA256:" + "k".repeat(43), replaces: false, replaces_id: "", address: "192.0.2.40", class: "agent", ttl_seconds: 0, standing_hours: 0, plan: plan(),
+      ...o,
+    });
+  test("is read, and says it admits", () => {
+    const c = parseCanonical(text({}));
+    expect(c.plan).toBe(plan());
+    expect(describeAction(c).headline).toBe("Let kiosk-3 join the fleet and admit it to Client A.");
+  });
+  test("an admission naming a host, another revision, a deny or an extra key is refused", () => {
+    for (const bad of [{ plan: plan({ host: { enrollment: "01JXENROLL" } }) }, { plan: plan().replace('"result_revision":1', '"result_revision":2') }, { action: "deny" }, { extra: 1 }, { plan: "{" }])
+      expect(() => parseCanonical(text(bad))).toThrow(CanonicalError);
+  });
+  test("signed only when it is exactly the admission the page asked for, and never added unasked", () => {
+    const c = parseCanonical(text({}));
+    const e = { action: "approve", object: "enrollment", id: "01JXENROLL", requesting_host: "kiosk-3", kind: "enrollment" } as const;
+    expect(mismatches(c, { ...e, plan: plan() })).toEqual([]);
+    expect(mismatches(c, { ...e, plan: plan().replace("Client A", "Client B") }).join()).toContain("plan");
+    expect(mismatches(c, e).join()).toContain("v: expected 1");
+  });
+});

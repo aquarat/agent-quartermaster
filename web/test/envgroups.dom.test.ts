@@ -5,7 +5,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { jarFetch, prfAuth } from "./helpers";
+import { jarFetch, prfAuth, prepared } from "./helpers";
 import type { SealView } from "../src/sealPanel";
 import { groupMetadata, groupReadable, clashes, type EnvGroup } from "../src/envsets";
 import { checkReviewText } from "../src/review";
@@ -110,24 +110,24 @@ describe("the multi-set card in a DOM", () => {
     expect(rows.map((r) => r.querySelector("bdi")!.textContent)).toEqual([PRODUCTION, STAGING]);
     expect(rows[1]!.textContent).toContain("revision 7");
     expect(rows[1]!.textContent).toContain("APP_SECRET, DATABASE_URL, SMTP_PASSWORD, TLS_KEY");
-    expect([...card.querySelectorAll(".actions > button")].map((b) => b.textContent)).toEqual(["Deny…", "Approve…"]);
-    // Untick production: the tap approves staging only.
+    // Approve is ready on the card (decision 261210-140000-01); Deny keeps its review.
+    expect([...card.querySelectorAll(".actions > button")].map((b) => (b.classList.contains("ready-tap") ? "ready" : b.textContent))).toEqual(["Deny…", "ready"]);
+    // Untick production: prepared again, the tap approves staging only.
     const prod = rows[0]!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     prod.checked = false;
-    prod.dispatchEvent(new win.Event("change") as unknown as Event);
+    prod.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     const taps = auth.gets.length;
-    click(card, "Approve…");
-    await until(() => !!card.querySelector("[role=status] pre"));
+    const go = await prepared(card);
     expect(auth.gets.length).toBe(taps);
-    const signed = card.querySelector("[role=status] pre")!.textContent!;
+    const signed = card.querySelector(".ready-signed pre.signed-detail")!.textContent!;
     expect(signed).toContain("Approve · 1 of 2 sets · build-1");
     expect(signed).toContain(`${STAGING} revision 7`);
     expect(signed).not.toContain(`${PRODUCTION} revision`);
     expect(signed).not.toContain("BEYOND SOFT CAP");
     expect(signed).toContain("Requester explanation (unverified): start the <stack>");
-    click(card, "Approve with passkey");
-    await until(() => refreshed === 1);
+    go.click();
     expect(auth.gets.length).toBe(taps + 1);
+    await until(() => refreshed === 1);
     const g = vault.groups.find((x) => x.id === id)!;
     expect(g.status).toBe("approved");
     expect(g.releases.map((r) => r.path)).toEqual([STAGING]);

@@ -834,6 +834,34 @@ export class MockVault {
     this.deps.audit(action, "set:" + set, detail);
   }
 
+  /** An enrolment approval's admission (decision 261210-160000-01): exactly the org_host admit
+   * change without the host, as the catalogue gives it now (planString's spelling). */
+  checkJoinAdmit(plan: string, fail: (status: number, code: string, message: string) => never): string {
+    let c: { organisation?: { id?: string }; host?: unknown };
+    try {
+      c = JSON.parse(plan);
+    } catch {
+      return fail(400, "bad_request", "invalid admission");
+    }
+    if (c.host !== undefined) return fail(400, "bad_request", "invalid admission");
+    const cat = this.catalogue();
+    const o = cat.organisations.find((x) => x.id === c.organisation?.id);
+    const want = o
+      ? JSON.stringify({ owner_id: cat.owner_id, organisation: { id: o.id, slug: o.slug, title: o.title, revision: o.revision }, result_revision: 1, auto_access: o.auto_access ?? [], admitted_services: o.services ?? [] }).replace(/[<>&\u2028\u2029]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"))
+      : "";
+    if (!o || want !== plan) return fail(409, "conflict", "the organisation changed since this was prepared; review it again");
+    return o.id;
+  }
+
+  /** The admission that rides on an approved enrolment: the host was just created. */
+  joinAdmit(enrollment: string, plan: string): void {
+    const org = this.checkJoinAdmit(plan, (st, code, m) => this.deps.fail(st, code, m));
+    const hst = this.hosts.find((x) => x.enrollment === enrollment);
+    if (!hst) return this.deps.fail(409, "conflict", "the catalogue does not list the new host");
+    hst.orgs.set(org, { active: true, generation: 1 });
+    this.deps.audit("org_host_admit", `org_host:${enrollment}`, "with_enrollment=1 change=" + plan);
+  }
+
   /** One catalogue change (create an organisation, service or empty set; admit or remove a
    * host): the plan the page proposed must be exactly what the current rows give. */
   private change(object: string, action: string, id: string, planText: unknown, apply: boolean): void {

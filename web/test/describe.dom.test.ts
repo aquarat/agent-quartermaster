@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { jarFetch, prfAuth } from "./helpers";
+import { jarFetch, prfAuth, prepared } from "./helpers";
 import type { VaultHost } from "../src/vaultPage";
 import type { VaultView as Page } from "../src/vaultView";
 import type { Catalogue } from "../src/catalogue";
@@ -158,9 +158,10 @@ describe("Descriptions in a DOM", () => {
     text.value = "Staging stack for Client A.";
     text.dispatchEvent(new win.Event("input") as unknown as Event);
     const before = auth.gets.length, seen = changed;
-    click(card, "Accept…");
-    await until(() => !!card.querySelector(".vault-confirm .confirm"));
-    click(card, "Accept as edited with passkey");
+    // Ready on the card (decision 261210-140000-01): the edit prepared the edited text again.
+    const go = await prepared(card as HTMLElement);
+    expect(card.querySelector(".ready-signed pre.signed-detail")!.textContent).toContain("Accept, as you edited it, the description build-1 proposed");
+    go.click();
     await until(() => changed > seen);
     expect(auth.gets.length).toBe(before + 1);
     await reload();
@@ -192,9 +193,7 @@ describe("Descriptions in a DOM", () => {
     // A third host's proposal waits side by side; accepting pc ends it.
     const d = v.exampleDescribeProposal("client-a/paas/production", "web-1");
     seen = changed;
-    click(b, "Accept…");
-    await until(() => !!b.querySelector(".vault-confirm .confirm"));
-    click(b, "Accept with passkey");
+    (await prepared(b.querySelector<HTMLElement>(".describe-proposal")!)).click();
     await until(() => changed > seen);
     expect(v.describeProposals.find((x) => x.id === c)!.status).toBe("accepted");
     expect(v.describeProposals.find((x) => x.id === d)).toMatchObject({ status: "expired", end_note: "the description changed meanwhile" });
@@ -297,10 +296,10 @@ describe("Descriptions in a DOM", () => {
     b.append(describeProposalCard(host, seal, state.descriptions, p));
     click(b, "Edit before accepting…");
     const seen = changed;
-    click(b, "Accept…");
-    await until(() => !!b.querySelector(".vault-confirm .confirm"));
-    expect(b.querySelector(".vault-confirm .confirm")!.textContent).toBe("Accept with passkey");
-    click(b, "Accept with passkey");
+    const go = await prepared(b.querySelector<HTMLElement>(".describe-proposal")!);
+    expect(go.textContent).toBe("Accept with passkey");
+    expect(b.querySelector(".ready-signed pre.signed-detail")!.textContent).toContain("Accept the description laptop proposed");
+    go.click();
     await until(() => changed > seen);
     expect(v.describeProposals.find((x) => x.id === id)).toMatchObject({ status: "accepted", edited: false });
     b.remove();

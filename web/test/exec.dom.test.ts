@@ -64,7 +64,8 @@ describe("commands in a DOM", () => {
     const c = card(ORD);
     expect(c.classList.contains("exec")).toBe(true);
     expect(c.classList.contains("high")).toBe(false);
-    expect([...c.querySelectorAll(".exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
+    // The card's own words (its "what your passkey signs", once prepared, repeats them).
+    expect([...c.querySelectorAll(".exec-word")].filter((w) => !w.closest(".ready-signed")).map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
     expect(c.querySelector(".target")!.textContent).toBe("On web-1 as alice");
     expect(c.textContent).toContain("Output goes to build-1.");
     expect(c.textContent).toContain("Reads nothing on stdin.");
@@ -95,18 +96,22 @@ describe("commands in a DOM", () => {
   });
 
   test("approve with don't-ask-again: the confirmation is drawn from the signed text", async () => {
-    card(ORD).querySelector<HTMLButtonElement>("button.approve")!.click();
-    const dlg = doc.querySelector("dialog")!;
-    await until(() => !!dlg.querySelector('input[name="standing"]'));
-    const radios = [...dlg.querySelectorAll<HTMLInputElement>('input[name="standing"]')];
+    // An ordinary command is approved from its card, its text prepared beforehand.
+    const c = card(ORD);
+    const ready = c.querySelector<HTMLButtonElement>("button.ready-tap")!;
+    c.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+    const radios = [...c.querySelectorAll<HTMLInputElement>('input[name*="-standing-"]')];
     expect(radios.map((r) => Number(r.value))).toEqual([0, 3600, 14400, 28800]);
     radios[1]!.checked = true;
-    button(dlg, "Continue").click();
-    await until(() => !!dlg.querySelector("button.confirm"));
+    radios[1]!.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    await until(() => !ready.disabled && bodies(`/requests/${ORD}/challenge`).at(-1)?.standing_seconds === 3600);
     expect(bodies(`/requests/${ORD}/challenge`).at(-1)).toEqual({ action: "approve", ttl_seconds: 60, standing_seconds: 3600 });
-    expect([...dlg.querySelectorAll(".exec-block .exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
-    expect(dlg.textContent).toContain("Don't ask again for exactly this command");
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    expect([...c.querySelectorAll(".ready-signed .exec-block .exec-word")].map((w) => w.textContent)).toEqual(["systemctl", "status", "--no-pager", "nginx.service"]);
+    // The signed text says it, in sight next to the button (not only the card's own legend).
+    expect(c.querySelector(".ready-alerts")!.textContent).toContain("Don't ask again for exactly this command, from this host and address, for 1 hour.");
+    expect(c.querySelector(".ready-signed")!.textContent).toContain("Don't ask again for exactly this command");
+    const dlg = doc.querySelector("dialog")!;
+    ready.click();
     await until(() => !dlg.open && !!root.querySelector("#notice .notice-word.ok"));
     expect(root.querySelector("#notice")!.textContent).toContain("valid for one minute");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "exec", standing_seconds: 3600, ttl_seconds: 60 });
@@ -114,11 +119,13 @@ describe("commands in a DOM", () => {
 
   test("the high tier offers no don't-ask-again", async () => {
     await until(() => !!card(HIGH));
+    // High risk keeps the sheet's "check, then confirm" (no ready button on the card).
+    expect(card(HIGH).querySelector("button.ready-tap")).toBeNull();
+    expect(card(HIGH).textContent).toContain("No template, window, batch or standing rule can approve it");
     card(HIGH).querySelector<HTMLButtonElement>("button.approve")!.click();
     const dlg = doc.querySelector("dialog")!;
-    await until(() => !!button(dlg, "Continue"));
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
-    expect(dlg.textContent).toContain("there is no “don't ask again” for it");
+    await until(() => !!dlg.querySelector("button.confirm"));
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
     dlg.close();
   });
 
@@ -142,10 +149,8 @@ describe("commands in a DOM", () => {
   test("approving signs the findings the card showed; the confirmation shows them from the signed text", async () => {
     card(ANALYSIS).querySelector<HTMLButtonElement>("button.approve")!.click();
     const dlg = doc.querySelector("dialog")!;
-    await until(() => !!button(dlg, "Continue"));
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
-    button(dlg, "Continue").click();
     await until(() => !!dlg.querySelector("button.confirm"));
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
     expect([...dlg.querySelectorAll(".exec-block .exec-finding")].map((x) => x.getAttribute("data-code"))).toEqual(["service.stop-critical", "destructive.rm-broad", "network.external"]);
     expect(dlg.textContent).toContain("The command analysis found 3 things (2 high risk, 1 to check, 0 notes)");
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();

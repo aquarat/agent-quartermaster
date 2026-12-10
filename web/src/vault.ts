@@ -818,11 +818,12 @@ export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, re
   const verb = action === "sign-deny" ? "deny" : "revoke";
   if (ssh) {
     const what = action !== "sign-approve" ? verb : req.use === "ssh-handout" ? "HAND OUT THE PRIVATE KEY, once (it leaves aqmas and cannot be recalled)" : `up to ${max} SSH logins for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`;
-    return { opens: r.opens, detail: `SSH key ${pathOf(set)} (${fingerprint}) for ${req.host}, ${req.address}: ${what}`, tap: (auth: Authenticator) => r.finish<unknown>(auth) };
+    return { opens: r.opens, canonical: r.canonical, detail: `SSH key ${pathOf(set)} (${fingerprint}) for ${req.host}, ${req.address}: ${what}`, tap: (auth: Authenticator) => r.finish<unknown>(auth) };
   }
   const what = action === "sign-approve" ? (ttl === 0 ? `sign exactly ${items.length} artifact(s), once` : `up to ${max} signatures over anything ${req.host} submits for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : verb;
   return {
     opens: r.opens,
+    canonical: r.canonical,
     detail: `${pathOf(set)} (${req.scheme}) for ${req.host}, ${req.address}: ${what}\n` + items.map((it) => `${it.name} · ${it.size < 0 ? "size not given" : it.size + " bytes"} · sha256 ${it.sha256}`).join("\n"),
     tap: (auth: Authenticator) => r.finish<unknown>(auth),
   };

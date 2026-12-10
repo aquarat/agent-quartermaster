@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { jarFetch, prfAuth, type Sent } from "./helpers";
+import { jarFetch, prfAuth, type Sent, prepared } from "./helpers";
 import type { SealView } from "../src/sealPanel";
 import { envPanel, envProposalReview, envReview, envStandingRevoke, proposalReadable, releaseMetadata, releaseReadable, type EnvProposal, type Release } from "../src/envsets";
 import { checkEnvItem, envOrdinary } from "../src/approvals";
@@ -92,11 +92,11 @@ describe("only, files and file entries on the page", () => {
     expect(card.querySelector(".env-files")!.textContent).toBe("TLS_CERT, TLS_KEY (written as private files, paths in their variables)");
     expect(card.querySelector(".env-mode")!.textContent).toContain("Run: 2 values go into the environment");
     // The broker's challenge carries the same metadata: the review is offered, and the tap applies.
-    click(card, "Approve…");
-    await until(() => !!card.querySelector(".signed"));
-    expect(card.querySelector(".signed")!.textContent).toContain("Only these 2 of the set's 3 keys");
-    expect(card.querySelector(".signed")!.textContent).toContain("Files: TLS_CERT, TLS_KEY");
-    click(card, "Approve with passkey");
+    // Ready on the card (decision 261210-140000-01): the text is prepared and shown first.
+    const go = await prepared(card);
+    expect(card.querySelector(".ready-signed")!.textContent).toContain("Only these 2 of the set's 3 keys");
+    expect(card.querySelector(".ready-signed")!.textContent).toContain("Files: TLS_CERT, TLS_KEY");
+    go.click();
     await until(() => vault.releases.find((x) => x["id"] === id)!["status"] === "approved");
     panel.remove();
   });
@@ -132,11 +132,12 @@ describe("only, files and file entries on the page", () => {
     // On the card: nothing to tap.
     const env2 = { ...env, releases: [{ ...r, extra: 1 } as unknown as Release] };
     const panel = envPanel(api, auth, seal, env2, null, () => undefined);
+    (win.document.body as unknown as HTMLElement).append(panel);
     const card = panel.querySelector<HTMLElement>(`[data-release="${id}"]`)!;
-    click(card, "Approve…");
-    await until(() => !!card.querySelector(".error"));
-    expect(card.querySelector(".error")!.textContent).toBe("Unknown or incomplete env profile");
-    expect([...card.querySelectorAll("button")].some((b) => b.textContent === "Approve with passkey")).toBe(false);
+    await expect(prepared(card, 1000)).rejects.toThrow("Not ready: Unknown or incomplete env profile");
+    expect(card.querySelector(".ready-note")!.textContent).toBe("Not ready: Unknown or incomplete env profile");
+    expect([...card.querySelectorAll("button")].some((b) => b.textContent === "Approve with passkey" && !b.disabled)).toBe(false);
+    panel.remove();
     // In a Batch, the same release is the text its own card signs.
     expect(envOrdinary(r)).toBe(true);
     const item = canonicalJSON({ v: 3, object: "env", action: "approve", id: r.id, installation: seal.installation, epoch: seal.epoch, issued_at: "2026-12-08T10:00:00Z", nonce: "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY", metadata: goRelease(r), ttl_seconds: 300 });

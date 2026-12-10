@@ -144,25 +144,32 @@ describe("App in a DOM", () => {
     expect(root.querySelectorAll("p.warn.unbound").length).toBe(1);
   });
 
-  test("approve: canonical shown, then the passkey prompt starts inside the tap, no Cancel while signing", async () => {
+  test("approve from the card: the text is prepared and shown first, the passkey prompt starts inside the click, no Cancel while signing", async () => {
     await approvals();
     const item = await ownRequest({ requesting_host: "web-1", requesting_address: "192.0.2.10" });
-    card(item.id)!.querySelector<HTMLButtonElement>("button.approve")!.click();
-    const dlg = sheet();
-    await until(() => !!dlg.querySelector("button.approve"));
-    const ttl15 = [...dlg.querySelectorAll<HTMLInputElement>('input[name="ttl"]')].find((i) => i.value === "900")!;
+    const c = card(item.id)!;
+    // Pointing at the card makes it wanted: its text is prepared.
+    c.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+    const go = () => card(item.id)!.querySelector<HTMLButtonElement>("button.ready-tap");
+    await until(() => !!go() && !go()!.disabled && go()!.textContent === "Approve with passkey");
+    // A choice on the card prepares again, for that choice.
+    const ttl15 = [...c.querySelectorAll<HTMLInputElement>(`input[name="card-ttl-${item.id}"]`)].find((i) => i.value === "900")!;
     ttl15.checked = true;
-    button(dlg, "Continue")!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
-    expect(dlg.querySelector(".headline")!.textContent).toBe("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
-    expect(dlg.querySelectorAll(".headline bdi").length).toBe(5); // kind, user, target, duration, host: each isolated
+    ttl15.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    await until(() => !go()!.disabled && !!c.querySelector(".ready-signed .headline")?.textContent?.includes("15 min"));
+    expect(c.querySelector(".ready-signed .headline")!.textContent).toBe("Approve SSH as alice@db-1 for 15 min, requested by web-1.");
+    expect(c.querySelectorAll(".ready-signed .headline bdi").length).toBe(5); // kind, user, target, duration, host: each isolated
+    expect(c.querySelector(".ready-signed summary")!.textContent).toBe("What your passkey signs");
 
+    const dlg = sheet();
     const before = auth.gets.length;
     const fetches = f.log.length;
     const old = notice().firstElementChild;
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    go()!.click();
     expect(auth.gets.length).toBe(before + 1);
     expect(f.log.length).toBe(fetches);
+    expect(dlg.open).toBe(true);
+    expect(dlg.querySelector("#sheet-title")!.textContent).toBe("Waiting for your passkey");
     expect(button(dlg, "Cancel")).toBeUndefined();
 
     // No acknowledgement to tap: the sheet closes by itself and the result is announced in the
@@ -297,14 +304,18 @@ describe("App in a DOM", () => {
     expect(doc().activeElement).toBe(root.querySelector("main"));
   });
 
-  test("no auto-approval choice for a high-risk request", async () => {
+  test("a high-risk request keeps the sheet, and offers no auto-approval", async () => {
     await approvals();
     await until(() => !!card(unbound.id));
-    card(unbound.id)!.querySelector<HTMLButtonElement>("button.approve")!.click();
-    const dlg = sheet();
-    await until(() => !!dlg.querySelector('input[name="ttl"]'));
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
-    dlg.close();
+    // No ready button on the card: "Approve…" opens the sheet's "check, then confirm".
+    expect(card(unbound.id)!.querySelector("button.ready-tap")).toBeNull();
+    expect(button(card(unbound.id)!, "Approve…")).toBeDefined();
+    const mod = await import("../src/app");
+    expect(mod.oneClick(unbound as never)).toBe(false);
+    const c = mod.approveChoices(unbound as never);
+    expect(c.el!.querySelectorAll('input[name*="-ttl-"]').length).toBeGreaterThan(0);
+    expect(c.el!.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
+    expect(c.read()).toMatchObject({ action: "approve", ttl_seconds: 3600, standing_hours: 0 });
   });
 
   test("passkeys: listed with authenticator, sync state and this-device; hostile nicknames stay text", async () => {

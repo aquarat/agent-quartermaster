@@ -185,6 +185,13 @@ export function admissionProposal(cat: Catalogue, o: Org, host: CatHost): { targ
   return { target: { object: "org_host", id: host.enrollment, facts: { plan: planString({ owner_id: cat.owner_id, ...proposal }) } }, choice: { action: host.active ? "remove" : "admit" } };
 }
 
+/** The admission an enrolment approval carries to admit the new host in the same signature
+ * (decision 261210-160000-01): the org_host admit change without the host (the broker adds the
+ * one the approval names), result revision 1, in the broker's field order. */
+export function joinAdmitPlan(cat: Catalogue, o: Org): string {
+  return planString({ owner_id: cat.owner_id, organisation: node(o), result_revision: 1, auto_access: o.auto_access ?? [], admitted_services: o.services ?? [] });
+}
+
 /** Hosts: admit a host to an organisation, or remove it. */
 export function admissionButton(cat: Catalogue, o: Org, host: CatHost, sign: Sign): HTMLButtonElement {
   return btn(

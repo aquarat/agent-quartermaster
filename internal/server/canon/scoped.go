@@ -34,7 +34,8 @@ func init() {
 }
 
 func (a Action) version() int {
-	if a.Object == Migration || a.Object == ObjectExecTemplates || a.Object == ObjectOrgRequest || a.Object == ObjectOrgRequestSettings || a.OrgID != "" || CatalogueActions[a.Object] != nil {
+	// An enrolment approval that also admits the host (JoinAdmit) carries its plan: v2.
+	if a.Object == Migration || a.Object == ObjectExecTemplates || a.Object == ObjectOrgRequest || a.Object == ObjectOrgRequestSettings || a.OrgID != "" || CatalogueActions[a.Object] != nil || a.Object == ObjectEnrollment && a.Plan != "" {
 		return 2
 	}
 	return Version
@@ -54,6 +55,11 @@ func actionKeys(v int, object, kind string) ([]string, bool) {
 	}
 	if object == ObjectExecTemplates || object == ObjectOrgRequest || object == ObjectOrgRequestSettings {
 		return []string{"plan"}, kind == ""
+	}
+	if object == ObjectEnrollment {
+		// Letting a host join and admitting it, in one signature: the enrolment's own keys and
+		// the admission (JoinAdmit).
+		return append(slices.Clone(objectKeys[ObjectEnrollment]), "plan"), kind == "enrollment"
 	}
 	if !slices.Contains([]string{ObjectRequest, ObjectGrant, ObjectStanding}, object) {
 		return nil, false
@@ -96,6 +102,9 @@ func validateV2(a Action, nonce string) error {
 			return errors.New("noncanonical catalogue change")
 		}
 		return nil
+	}
+	if a.Object == ObjectEnrollment {
+		return validateJoinAdmit(a)
 	}
 	if a.Object == ObjectExecTemplates {
 		return validateExecTemplates(a)
@@ -213,4 +222,34 @@ func bindingValues(b api.ScopeBinding, m map[string]any) {
 	for i := 0; i < t.NumField(); i++ {
 		m[t.Field(i).Tag.Get("json")] = v.Field(i).Interface()
 	}
+}
+
+// validateJoinAdmit checks the shape of an enrolment approval that also admits the host to an
+// organisation (decision 261210-160000-01): the plan is the org_host "admit" change without
+// its host, which exists only once the enrolment is approved. The broker fills the host in from
+// the enrolment this text names (its name, key, class and address are signed beside the plan)
+// and checks the rest against the catalogue, in the transaction that approves it.
+func validateJoinAdmit(a Action) error {
+	if a.Action != ActionApprove || a.TTLSeconds != 0 || a.StandingHours != 0 || a.Kind != "enrollment" {
+		return errors.New("only an enrolment approval admits")
+	}
+	var c api.CatalogueChange
+	if len(a.Plan) > 60<<10 || json.Unmarshal([]byte(a.Plan), &c) != nil {
+		return errors.New("invalid admission")
+	}
+	b, err := json.Marshal(c)
+	if err != nil || string(b) != a.Plan || !lowerHex(c.Org.ID, 32) || !lowerHex(c.Owner, 32) || !JoinAdmitShape(c) {
+		return errors.New("noncanonical admission")
+	}
+	return nil
+}
+
+// JoinAdmitShape: owner, organisation, the organisation's automatic access and services, and
+// result revision 1 (a new host's first admission); nothing else.
+func JoinAdmitShape(c api.CatalogueChange) bool {
+	if c.Host != nil || c.Auto == nil || c.Resources == nil || c.ResultRevision != 1 {
+		return false
+	}
+	want := api.CatalogueChange{Owner: c.Owner, Org: c.Org, Auto: c.Auto, Resources: c.Resources, ResultRevision: 1}
+	return reflect.DeepEqual(want, c)
 }

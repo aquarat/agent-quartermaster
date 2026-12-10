@@ -13,6 +13,7 @@ import { type Finding, GITHUB_TOKENS, RECOMMENDED_SCOPES, WORKFLOW_SCOPE, capsLa
 import { type GHChoice, type GHDecision, type GHOwnerRequest, type GHRecheck, type GHTokenRecord, type GitHubCreated, type SealedTokens, STANDING_CHOICES, catalogueMismatch, choiceProblem, describeBounds, githubBounds, githubCheck, githubCreate, githubDecision, githubRecheck, githubReplace, workflowCapable } from "./github";
 import { type SealView } from "./sealPanel";
 import { askedAt, type QueueItem } from "./queue";
+import { readyCeremony } from "./readyCard";
 import { type VaultSet, type VaultState, newSetId } from "./vault";
 import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, slugify, type VaultHost } from "./vaultPage";
 
@@ -765,10 +766,33 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
     blunt.className = p ? "error" : hi ? "bad" : "warn";
     blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as ${set.login} on ${c.repositories.length ? c.repositories.join(", ") : "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
   };
-  for (const x of [...repoBoxes, ...capBoxes]) x.addEventListener("change", draw);
-  for (const x of [lvl, minutes, st]) x.addEventListener("input", draw);
-  lvl.addEventListener("change", draw);
-  st.addEventListener("change", draw);
+  // A request with no high-risk capability is approved from the card, its text prepared
+  // beforehand (decision 261210-140000-01); narrowing only lowers the risk. One that asks for a
+  // high-risk capability keeps its own confirmation.
+  const rc = high
+    ? null
+    : readyCeremony({
+        auth: host.auth,
+        label: "Approve with passkey",
+        prepare: async () => {
+          const c = choice();
+          const p = choiceProblem(req, c);
+          if (p) throw Error(`Not possible: ${p}`);
+          return githubDecision(host.api, seal, set, req, "github-approve", c, location.hostname);
+        },
+        before: (p) => [h("p", { class: "warn" }, vt(p.detail))],
+        done: () => host.changed(),
+      });
+  const chose = () => {
+    draw();
+    if (!rc) return;
+    el.setAttribute("data-chosen", "");
+    rc.ready.invalidate();
+  };
+  for (const x of [...repoBoxes, ...capBoxes]) x.addEventListener("change", chose);
+  for (const x of [lvl, minutes, st]) x.addEventListener("input", chose);
+  lvl.addEventListener("change", chose);
+  st.addEventListener("change", chose);
   el = approvalCard({
     ...base,
     above,
@@ -790,7 +814,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
     ],
     actions: [
       btn("Deny…", "deny", () => (hide(), decide("github-deny", undefined, "", "deny", "Deny with passkey"))),
-      btn("Approve…", high ? "deny" : "approve", () => {
+      rc ? rc.ready.button : btn("Approve…", high ? "deny" : "approve", () => {
         const c = choice();
         const p = choiceProblem(req, c);
         if (p) {
@@ -801,7 +825,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
         decide("github-approve", c, "", accessHighRisk(c) ? "deny" : "approve", "Approve with passkey");
       }),
     ],
-    after: [slot],
+    after: rc ? [rc.ready.alerts, rc.ready.status, rc.error, rc.ready.details, slot] : [slot],
   });
   draw();
   return el;

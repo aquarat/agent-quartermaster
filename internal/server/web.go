@@ -901,6 +901,12 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 		text = "aqmas: organisation request settings replaced: " + settingsWords(p.Old, p.New)
 	case canon.ObjectEnrollment:
 		text = fmt.Sprintf("aqmas: %s enrollment of %s (%s, replaces existing: %t)", a.Action, a.RequestingHost, a.Class, a.Replaces)
+		if a.Plan != "" {
+			// Joined and admitted in one signature: the alert names the organisation too.
+			var p api.CatalogueChange
+			_ = json.Unmarshal([]byte(a.Plan), &p)
+			text += fmt.Sprintf(", and admit it to %s", p.Org.Slug)
+		}
 	case canon.ObjectHost:
 		text = fmt.Sprintf("aqmas: revoke host %s (%s from %s)", a.RequestingHost, a.Class, a.Address)
 	case canon.ObjectStanding, canon.ObjectGrant:
@@ -966,6 +972,8 @@ func (s *Server) challengeHandler(object string) func(http.ResponseWriter, *http
 			a, err = s.orgRequestChallenge(ctx, sess, id, in)
 		} else if object == canon.ObjectOrgRequestSettings {
 			a, err = s.orgRequestSettingsChallenge(ctx, sess, id, in)
+		} else if object == canon.ObjectEnrollment && in.Plan != "" {
+			a, err = s.joinAdmitChallenge(ctx, sess, id, in)
 		} else {
 			a, err = s.buildAction(ctx, object, id, in)
 		}

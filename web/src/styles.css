@@ -1099,6 +1099,34 @@ dialog.sheet::backdrop {
 .signed .facts {
   font-size: 0.875rem;
 }
+/* A ready card (decision 261210-140000-01): its choices, its "what your passkey signs". */
+.ready-signed {
+  margin-top: 4px;
+}
+.ready-signed .signed-body {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.ready-signed .headline {
+  font-size: 1rem;
+  padding: 8px 10px;
+  border-left-width: 4px;
+}
+.ready-note:empty {
+  display: none;
+}
+.card-controls .approve-choices {
+  display: grid;
+  gap: 8px;
+}
+.ready-alerts:empty {
+  display: none;
+}
+.ready-alerts {
+  display: grid;
+  gap: 6px;
+}
 .spinner {
   color: var(--muted);
 }

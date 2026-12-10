@@ -38,12 +38,23 @@ describe("Cloudflare cards", () => {
   const card = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
   const dialog = () => doc.querySelector("dialog")!;
   const notice = () => root.querySelector<HTMLElement>("#notice")!;
-  async function openApprove(id: string) {
+  /** Where an approval is decided: an ordinary card itself, once its text is prepared (decision
+   * 261210-140000-01); a high-risk or break-glass one in the sheet, at its confirmation. */
+  async function openApprove(id: string): Promise<HTMLElement> {
     dialog()?.close();
-    card(id).querySelector<HTMLButtonElement>("button.approve")!.click();
-    await until(() => !!dialog().querySelector('input[name="ttl"]'));
+    const c = card(id);
+    const ready = c.querySelector<HTMLButtonElement>("button.ready-tap");
+    if (ready) {
+      c.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+      await until(() => !ready.disabled && ready.textContent === "Approve with passkey");
+      return c;
+    }
+    c.querySelector<HTMLButtonElement>("button.approve")!.click();
+    await until(() => !!dialog().querySelector('input[name*="-ttl-"]') && !!dialog().querySelector("button.confirm"));
     return dialog();
   }
+  /** Its approve button: the card's ready one, or the sheet's confirm. */
+  const approveIn = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.ready-tap, button.confirm")!;
 
   beforeAll(async () => {
     for (const k of GLOBALS) {
@@ -87,12 +98,10 @@ describe("Cloudflare cards", () => {
   });
 
   test("an item request is approved over its v2 text, which leads with the signed path and account", async () => {
-    const dlg = await openApprove("01JDEMO0CF0ITEM0ACME00016");
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
-    expect(dlg.querySelector(".headline")!.textContent).toContain("client-a/cloudflare/main (Client A › Cloudflare › Acme production), account acce55acce55acce55acce55acce55ac");
-    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
-    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    const el = await openApprove("01JDEMO0CF0ITEM0ACME00016");
+    expect(el.querySelector(".headline")!.textContent).toContain("client-a/cloudflare/main (Client A › Cloudflare › Acme production), account acce55acce55acce55acce55acce55ac");
+    approveIn(el).click();
+    await until(() => !dialog().open && !!notice().querySelector(".notice-word.ok"));
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ v: 2, scope: "cf.dns.edit", org_slug: "client-a", set_slug: "main", account_id: "acce55acce55acce55acce55acce55ac" });
     expect(m.store.grants.find((g) => g.item === "client-a/cloudflare/main")).toBeTruthy();
   });
@@ -138,26 +147,24 @@ describe("Cloudflare cards", () => {
 
   test("approve sheet: standing offered for a proxy scope that allows it, TTLs within ttl_max", async () => {
     const dlg = await openApprove("01JDEMO0CF0DNS0EDIT000009");
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(4);
-    for (const i of dlg.querySelectorAll<HTMLInputElement>('input[name="ttl"]')) expect(Number(i.value)).toBeLessThanOrEqual(28800);
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(4);
+    for (const i of dlg.querySelectorAll<HTMLInputElement>('input[name*="-ttl-"]')) expect(Number(i.value)).toBeLessThanOrEqual(28800);
   });
 
   test("no standing offer for token mode (even if the server says allowed) or cf.admin; cf.admin TTLs never above 1 h", async () => {
     let dlg = await openApprove("01JDEMO0CF0WORKER0TOKEN11");
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
     dlg = await openApprove(tokenStanding.id);
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
     dlg = await openApprove("01JDEMO0CF0ADMIN000000012");
-    expect(dlg.querySelectorAll('input[name="standing"]').length).toBe(0);
-    const ttls = [...dlg.querySelectorAll<HTMLInputElement>('input[name="ttl"]')].map((i) => Number(i.value));
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
+    const ttls = [...dlg.querySelectorAll<HTMLInputElement>('input[name*="-ttl-"]')].map((i) => Number(i.value));
     expect(Math.max(...ttls)).toBe(3600);
-    expect(dlg.querySelector("#sheet-title")!.textContent).toBe("Approve break-glass access");
+    expect(dlg.querySelector("#sheet-title")!.textContent).toBe("Break-glass: check, then confirm");
   });
 
   test("cf.admin confirmation is loud, then the passkey prompt starts inside the tap", async () => {
     const dlg = await openApprove("01JDEMO0CF0ADMIN000000012");
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
     expect(dlg.querySelector("#sheet-title")!.textContent).toBe("Break-glass: check, then confirm");
     expect(dlg.querySelector(".headline")!.classList.contains("loud")).toBe(true);
     expect(dlg.querySelector(".headline")!.textContent).toBe(
@@ -170,16 +177,14 @@ describe("Cloudflare cards", () => {
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(before + 1);
     expect(f.log.length).toBe(fetches);
-    await until(() => !dlg.open && !!notice().querySelector(".notice-word.ok"));
+    await until(() => !dialog().open && !!notice().querySelector(".notice-word.ok"));
     expect(notice().textContent).toContain("agenthost has the Cloudflare grant cf.admin");
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ scope: "cf.admin", ttl_seconds: 3600, standing_hours: 0 });
   });
 
   test("confirmation lists each parameter separately", async () => {
-    const dlg = await openApprove("01JDEMO0CF0TUNNEL00000010");
-    [...dlg.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
-    await until(() => !!dlg.querySelector("button.confirm"));
-    expect([...dlg.querySelectorAll(".cf-details li")].map((l) => l.textContent)).toEqual(["Tunnel: main", "Mode: through the aqmas proxy"]);
+    const el = await openApprove("01JDEMO0CF0TUNNEL00000010");
+    expect([...el.querySelectorAll(".cf-details li")].map((l) => l.textContent)).toEqual(["Tunnel: main", "Mode: through the aqmas proxy"]);
     dialog().close();
   });
 

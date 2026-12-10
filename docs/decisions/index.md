@@ -150,6 +150,13 @@ default effort, and prices optional or automatic.
 
 ## The Approvals page
 
+- `261210-160000-01-join-and-admit.md`: "Let it join" with an organisation is one signature;
+  the enrolment approval carries the admission (canonical v2 with `plan`), applied in the same
+  transaction or not at all.
+- `261210-140000-01-ready-to-sign.md`: ordinary approvals (access requests, signatures, GitHub,
+  env releases, commits, description accepts) in one click from the card, the signed text
+  prepared beforehand (in "What your passkey signs"); high risk keeps "check, then confirm",
+  its choices now on the confirmation; which cards are kept ready, and why not all.
 - `261210-121203-01-approvals-order.md`: one "Waiting for you" list of every kind, oldest
   first, then "Approved" (live grants, approved releases, rules), newest first; ordered by the
   ULID time of each ID.

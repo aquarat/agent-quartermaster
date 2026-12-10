@@ -8,7 +8,7 @@
 // So what is shown is exactly what is signed, and what is signed is what was asked for.
 
 import { bytesEqual, decode, encode } from "./b64url";
-import { planRows,catalogueRows } from './migration';
+import { planRows,catalogueRows,joinAdmitRows } from './migration';
 import {
   ScopeParamsError,
   cfScope,
@@ -252,6 +252,17 @@ export function parseCanonical(text: string): Canonical {
     } catch (e) {
       throw new CanonicalError((e as Error).message);
     }
+  }
+  else if (c.v === 2 && c.object === "enrollment") {
+    // Joining and admitting in one signature (decision 261210-160000-01): the enrolment's keys
+    // and the admission, which names no host (the broker adds the one this text names).
+    if (c.action !== "approve" || c.kind !== "enrollment" || typeof c.plan !== "string") throw new CanonicalError("invalid enrolment with admission");
+    try {
+      joinAdmitRows(c.plan);
+    } catch (e) {
+      throw new CanonicalError((e as Error).message);
+    }
+    allowed = [...allowed, "plan"];
   }
   else if(c.v===2){if(!['request','standing','grant'].includes(c.object)|| !['ssh','cloudflare','exec'].includes(c.kind??''))throw new CanonicalError('unsupported scoped action');allowed=[...new Set([...allowed,...(c.kind==='exec'?EXEC_KEYS[c.object]!:[]),...bindingKeys(c.kind),...durationFlags,'standing_seconds'])];validateBinding(c);}
   else if (c.kind === "exec") throw new CanonicalError("a command (exec) needs canonical v2");
@@ -604,6 +615,13 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
   if(e.scoped_facts)cmp('standing_seconds',c.standing_seconds,e.standing_seconds??0);
   if(c.object==='migration'){cmp('plan',c.plan,e.plan??'');cmp('recovery_sha256',c.recovery_sha256,e.recovery_sha256??'');}
   else if(Object.hasOwn(catalogueVerbs,c.object)||c.object==='exec_templates'||e.object==='exec_templates'||c.object==='org_request'||e.object==='org_request'||c.object==='org_request_settings'||e.object==='org_request_settings')cmp('plan',c.plan,e.plan??'');
+  else if (c.object === "enrollment" || e.object === "enrollment") {
+    // An admission rides along only when the page asked for exactly that one (decision
+    // 261210-160000-01); otherwise the text is the plain v1 approval.
+    cmp("v", c.v, e.plan ? 2 : 1);
+    if (e.plan) cmp("plan", c.plan, e.plan);
+    else if (c.plan !== undefined) out.push("plan: the server added an admission the page did not ask for");
+  }
   else if(e.scoped_facts || c.v===2){cmp('v',c.v,2);cmp('indefinite',c.indefinite,e.indefinite??false);cmp('standing_indefinite',c.standing_indefinite,e.standing_indefinite??false);for(const k of bindingKeys(c.kind)){if(!e.scoped_facts || !Object.hasOwn(e.scoped_facts,k))out.push(`card lacks ${k}`);else cmp(k,c[k],e.scoped_facts[k]);}}
   if (e.object==='update') for (const k of UPDATE_KEYS) cmp(k,c[k],e[k]??'');
   if (e.object === "setup" || c.object === "setup") {
@@ -874,7 +892,8 @@ export function describe(c: Canonical): Description {
     return { headline: d.headline, headlineParts: [d.headline], warnings: d.warnings, fields: d.rows };
   }
   if(c.object==='migration'){const headline='personal: activate organisation admissions and retire previous authority.';return {headline,headlineParts:[headline],warnings:['Pending requests expire; standing approvals and broker grants end. Issued SSH certificates and unverified children can still work until their original expiry.'],fields:[['Recovery SHA-256',String(c.recovery_sha256)],...planRows(String(c.plan),c.id)]};}
-  if(c.v===2){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');
+  // An enrolment with its admission is v2 for its plan, not organisation-scoped: described below.
+  if(c.v===2 && c.object!=='enrollment'){const d=describe({...c,v:1});const path=[c.org_title,c.service_title,c.set_title].map(String).join(' › ');
     // A Cloudflare item: titles are not unique across organisations, so the signed path (the
     // slugs agents use) and the signed account lead.
     if(c.kind==='cloudflare'){const slugs=[c.org_slug,c.service_slug,c.set_slug].map(String).join('/');const acct=String(c.account_id??'');d.headline=`${slugs} (${path}), account ${acct}: ${d.headline}`;d.headlineParts=[{value:slugs},' (',{value:path},'), account ',{value:acct},': ',...d.headlineParts];}
@@ -908,10 +927,19 @@ export function describe(c: Canonical): Description {
     case "request:deny":
       headline = t`Deny ${kind} as ${who(c)}, requested by ${host}.`;
       break;
-    case "enrollment:approve":
-      headline = c.replaces ? t`Let ${host} join the fleet, replacing the existing host of that name.` : t`Let ${host} join the fleet as a trusted host.`;
+    case "enrollment:approve": {
+      // With an admission (v2), the same signature admits it: said in the headline.
+      const org = c.v === 2 && typeof c.plan === "string" ? (JSON.parse(c.plan) as { organisation: { title: string } }).organisation.title : "";
+      headline = org
+        ? c.replaces
+          ? t`Let ${host} join the fleet, replacing the existing host of that name, and admit it to ${org}.`
+          : t`Let ${host} join the fleet and admit it to ${org}.`
+        : c.replaces
+          ? t`Let ${host} join the fleet, replacing the existing host of that name.`
+          : t`Let ${host} join the fleet as a trusted host.`;
       if (c.replaces) warnings.push(`The current ${host} loses its client certificate. Only approve if you re-installed or re-keyed that host yourself.`);
       break;
+    }
     case 'host:revoke':
       headline=t`Revoke host ${host} (${c.class!}, enrolled from ${c.address!}, enrollment ${c.id}).`;
       warnings.push('Pending requests expire; standing approvals and proxy grants stop. Child tokens may work until deleted upstream. Issued SSH certificates remain valid until expiry. Existing SSH and mosh sessions are not disconnected.');
@@ -958,7 +986,8 @@ export function describe(c: Canonical): Description {
     standingParts: standing,
     warnings,
     details: c.object==='enrollment' ? [t`Class: ${c.class!}. Enrolling from ${c.address!}.`, ...(c.replaces ? [t`Replaces enrollment ${c.replaces_id!}.`] : [])] : c.object==='request' ? [t`Resolved address: ${c.target_address!}, port ${String(c.target_port)}.`,sshUnbound(c) ? t`Certificate principal ${c.principal!}, requested from ${c.address!} but usable from any address.` : t`Certificate principal ${c.principal!}, usable from ${c.address!}.`] : undefined,
-    fields: fieldList(c),
+    // An enrolment's admission (v2): its plan row by row, as an org_host admit is shown.
+    fields: c.object === "enrollment" && typeof c.plan === "string" ? joinAdmitFields(c, c.plan) : fieldList(c),
   };
 }
 
@@ -1078,6 +1107,12 @@ function validateBinding(c:Canonical){for(const k of [...bindingKeys(c.kind),...
  if(c.kind==='cloudflare' && (c.mode!=='proxy'|| c.ip_condition!=='' || !/^[0-9a-f]{32}$/.test(String(c.account_id))))throw new CanonicalError('unverified Cloudflare template');if(!['agent','owner-device'].includes(c.class??''))throw new CanonicalError('unknown host class');if(c.kind==='ssh'&&c.cert_profile!==SSH_PROFILE&&c.cert_profile!==SSH_PROFILE_UNBOUND)throw new CanonicalError('unknown certificate profile');if(c.kind==='exec'&&c.cert_profile!==CERT_PROFILE)throw new CanonicalError('wrong certificate profile for a command');
  // Not bound to the requesting host: at most an hour, and never with an auto-approval.
  if(sshUnbound(c)&&(Number(c.ttl_seconds)>3600||c.offers_standing||c.standing_hours||seconds>0||c.standing_indefinite))throw new CanonicalError('an unbound certificate is at most an hour and takes no standing approval');}
+
+/** An enrolment with its admission: the enrolment's fields, then the admission's own rows. */
+function joinAdmitFields(c: Canonical, plan: string): Array<[string, string]> {
+  const { plan: _plan, ...rest } = c;
+  return [...fieldList(rest as Canonical), ...joinAdmitRows(plan).map(([k, v]): [string, string] => [`Admission › ${k}`, v])];
+}
 
 function fieldList(c: Canonical): Array<[string, string]> {
   const keys = Object.keys(c).sort((a, b) => {

@@ -3,6 +3,7 @@
 // checks are in describe.ts; every tap goes through the same ceremony as the other Vault
 // forms. Everything a description holds was written by a person or an agent: it goes in as
 // text nodes through visibleText, inside <bdi>, and a link is a real link on the item page only.
+import { readyCeremony } from "./readyCard";
 import { approvalCard, reasonBox } from "./card";
 import {
   type Description,
@@ -204,10 +205,31 @@ export function describeProposalCard(host: VaultHost, seal: SealView, items: Des
       card,
     ),
   );
+  // Accept is ready on the card (decision 261210-140000-01): the text for the description as it
+  // stands (as proposed, or as edited below) is prepared before the click.
+  const rc = known
+    ? readyCeremony({
+        auth: host.auth,
+        label: "Accept with passkey",
+        cls: "describe-accept",
+        prepare: async () => {
+          const d = accepted();
+          const prob = descriptionProblem(d);
+          if (prob) throw Error(prob);
+          return vaultDescribeAccept(host.api, seal, items, p, d, location.hostname);
+        },
+        before: () => [h("p", null, "Once accepted it is shown to the agents of hosts that may list this organisation, marked as untrusted text. Other waiting proposals for this item end.")],
+        done: () => host.changed(),
+      })
+    : null;
   const edit = btn("Edit before accepting…", "small describe-edit-open", () => {
     edit.hidden = true;
     form = descriptionForm(proposed, p.kind);
-    const sync = () => (accept.disabled = form!.problem() !== null);
+    const sync = () => {
+      accept.disabled = form!.problem() !== null;
+      card.setAttribute("data-chosen", "");
+      rc?.ready.invalidate();
+    };
     form.changed(sync);
     sync();
     replace(editBox, h("div", { class: "describe-edit" }, h("p", { class: "hint muted" }, "What you accept is what is saved, recorded as edited by you."), form.el));
@@ -232,8 +254,8 @@ export function describeProposalCard(host: VaultHost, seal: SealView, items: Des
     more: [changesList(old, proposed)],
     reason: reasonBox(p.reason),
     controls: [edit, editBox],
-    actions: [discard, accept],
-    after: [slot],
+    actions: [discard, rc ? rc.ready.button : accept],
+    after: rc ? [rc.ready.alerts, rc.ready.status, rc.error, rc.ready.details, slot] : [slot],
   });
   return card;
 }

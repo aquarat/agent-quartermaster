@@ -94,6 +94,38 @@ describe("Approvals: one list, oldest first", () => {
     expect(first.isConnected).toBe(true);
   });
 
+  test("descriptions changed while a card is busy: the others are drawn again once, not at every poll", async () => {
+    const all = () => [...root.querySelectorAll<HTMLElement>("#sec-pending .list > [data-queue]")];
+    await until(() => all().length > 2);
+    // One card is busy: its "what your passkey signs" is open (or any other busy state).
+    const busy = all().find((c) => c.querySelector("details.ready-signed"))!;
+    busy.querySelector<HTMLDetailsElement>("details.ready-signed")!.open = true;
+    // A description changes: drawn on the cards, so they are built again.
+    const set = m.store.vault.sets.find((x) => x.set_slug === "staging")!;
+    m.store.vault.describes.set(set.set_id, { text: "changed", url: "", facts: [], revision: 99, host: "", edited: false, accepted_at: Date.now() });
+    const before = all().filter((c) => c !== busy);
+    await polled();
+    const once = all().filter((c) => c !== busy);
+    expect(once.some((c, i) => c !== before[i])).toBe(true);
+    // Later polls leave them alone while the busy card stays busy.
+    await polled();
+    const later = all().filter((c) => c !== busy);
+    expect(later.every((c, i) => c === once[i])).toBe(true);
+    expect(busy.isConnected).toBe(true);
+    // Free again: the busy card is drawn once more, with the new descriptions.
+    busy.querySelector<HTMLDetailsElement>("details.ready-signed")!.open = false;
+    await polled();
+    await until(() => !busy.isConnected);
+  });
+
+  test("the sheet's choices are a group of their own: opening it never unchecks the card's", async () => {
+    const mod = await import("../src/app");
+    const p = (await api.state()).pending!.find((x) => x.kind === "ssh" && mod.oneClick(x))!;
+    const onCard = mod.approveChoices(p, "card"), inSheet = mod.approveChoices(p, "sheet");
+    const names = (el: HTMLElement | null) => new Set([...(el?.querySelectorAll("input") ?? [])].map((i) => (i as HTMLInputElement).name));
+    for (const n of names(onCard.el)) expect(names(inSheet.el).has(n)).toBe(false);
+  });
+
   test("a card mid-review holds only itself: new requests still show, and it goes once decided", async () => {
     const card = root.querySelector<HTMLElement>("[data-target-proposal]")!.closest<HTMLElement>("[data-queue]")!;
     [...card.querySelectorAll("button")].find((b) => /Deny/.test(b.textContent ?? ""))!.click();

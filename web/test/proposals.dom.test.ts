@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { jarFetch, prfAuth } from "./helpers";
+import { jarFetch, prfAuth, prepared } from "./helpers";
 import type { SealView } from "../src/sealPanel";
 import type { EnvState } from "../src/envsets";
 
@@ -97,7 +97,8 @@ describe("env proposal card in a DOM", () => {
     expect(text(card, ".env-proposal-compare")).toBe(`Compare the commitment and Ref ${p.ref} with what the CLI printed on build-1.`);
     expect(text(card, ".env-proposal-reason .reason")).toBe("rotate the staging credentials after the provider's key roll");
     expect(text(card, ".env-proposal-reason .agent-label")).toBe("Agent says, unverified"); // the untrusted fence, as on every card
-    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Discard…", "Commit…"]);
+    // Commit is ready on the card (decision 261210-140000-01); Discard keeps its review.
+    expect([...card.querySelectorAll("button")].map((b) => (b.classList.contains("ready-tap") ? "ready" : b.textContent))).toEqual(["Discard…", "ready"]);
     // Decided alone: nothing to select it by, no duration, no "don't ask again". The only
     // inputs are the owner's review of the names (keep or drop, store as).
     expect(card.querySelectorAll("select, input[type=number]").length).toBe(0);
@@ -156,28 +157,27 @@ describe("env proposal card in a DOM", () => {
     expect(text(c, ".env-names-outcome")).toContain("Cannot commit yet: NODE_OPTIONS is blocked");
     // Commit is refused by the page itself: nothing is asked of the broker or signed.
     const taps = auth.gets.length;
-    click(c, "Commit…");
-    await until(() => !!c.querySelector("[role=status] .error"));
-    expect(c.querySelector("[role=status] button.confirm")).toBeNull();
+    await expect(prepared(c, 1000)).rejects.toThrow(/^Not ready: /);
+    expect(c.querySelector<HTMLButtonElement>("button.ready-tap")!.textContent).toBe("Try again");
     expect(auth.gets.length).toBe(taps);
     // Drop PORT, store NODE_OPTIONS as APP_NODE_SETTINGS: the outcome is shown, then signed.
     const keep = row("PORT").querySelector<HTMLInputElement>("input[type=checkbox]")!;
     keep.checked = false;
-    keep.dispatchEvent(new win.Event("change") as unknown as Event);
+    keep.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     const as = row("NODE_OPTIONS").querySelector<HTMLInputElement>("input.env-name-as")!;
     as.value = "app_node_settings";
-    as.dispatchEvent(new win.Event("input") as unknown as Event);
+    as.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
     expect(as.value).toBe("APP_NODE_SETTINGS");
     expect(text(row("PORT"), ".env-name-note")).toBe("dropped: not stored");
     // A renamed value says whose it is and what it was sent as.
     expect(text(row("NODE_OPTIONS"), ".env-name-note")).toBe("new name; value chosen by the host, sent as NODE_OPTIONS");
     expect(text(c, ".env-names-outcome")).toBe("Committing stores: APP_NODE_SETTINGS:add,STRIPE_KEY:add.");
-    click(c, "Commit…");
-    await until(() => !!c.querySelector("[role=status] button.confirm"));
-    const signed = text(c, "[role=status] pre");
+    // The choice prepares the commit again: its text says what is stored, then one tap.
+    const go = await prepared(c);
+    const signed = text(c, ".ready-signed pre.signed-detail");
     expect(signed).toContain("Dropped (not stored): PORT. Renamed: APP_NODE_SETTINGS (value chosen by the host, sent as NODE_OPTIONS).");
-    click(c, "Commit with passkey");
-    await until(() => text(c, "[role=status]") === "Committed.");
+    go.click();
+    await until(() => !!vault.sets.find((s) => s.set_slug === "dev")?.names.includes("APP_NODE_SETTINGS"));
     expect(vault.sets.find((s) => s.set_slug === "dev")!.names).toEqual(["APP_NODE_SETTINGS", "STRIPE_KEY"]);
     expect(c.textContent).not.toContain("mock");
     panel.remove();
@@ -197,13 +197,10 @@ describe("env proposal card in a DOM", () => {
     expect(reason).not.toContain("‮");
     expect(text(card, ".env-proposal-changes .added")).toBe(HOSTILE_KEY);
     expect(text(card, ".env-mode")).toBe(`Put: sets one key, ${HOSTILE_KEY}. The other keys stay as they are.`);
-    // The review before the tap shows it as text too.
-    click(card, "Commit…");
-    await until(() => !!card.querySelector("[role=status] pre"));
+    // What the passkey signs shows it as text too.
+    await prepared(card);
     expect(card.querySelectorAll("img, script, b").length).toBe(0);
-    expect(text(card, "[role=status] pre")).toContain("⟨U+202E⟩gnp.exe");
-    click(card, "Cancel");
-    expect(card.querySelector("[role=status]")!.children.length).toBe(0);
+    expect(text(card, ".ready-signed pre.signed-detail")).toContain("⟨U+202E⟩gnp.exe");
     panel.remove();
     vault.cancelProposal(id);
   });
@@ -214,17 +211,15 @@ describe("env proposal card in a DOM", () => {
     const panel = await draw();
     const card = cardOf(panel, id);
     const taps = auth.gets.length;
-    click(card, "Commit…");
-    await until(() => !!card.querySelector("[role=status] button.confirm"));
-    expect(auth.gets.length).toBe(taps); // nothing is signed until the owner confirms
-    const signed = text(card, "[role=status] pre");
+    const go = await prepared(card);
+    expect(auth.gets.length).toBe(taps); // nothing is signed until the owner clicks
+    const signed = text(card, ".ready-signed pre.signed-detail");
     expect(signed).toContain(`Commit · Client A / PaaS / Staging env · Ref ${id.slice(-6)}`);
     expect(signed).toContain("Requester explanation (unverified): add error reporting");
     expect(signed).toContain('"reason": ""');
-    click(card, "Commit with passkey");
+    go.click();
+    expect(auth.gets.length).toBe(taps + 1); // inside the click
     await until(() => refreshed === 1);
-    expect(auth.gets.length).toBe(taps + 1);
-    expect(text(card, "[role=status]")).toBe("Committed.");
     expect(vault.sets.find((s) => s.set_slug === "staging")).toMatchObject({ revision: before + 1 });
     expect(vault.sets.find((s) => s.set_slug === "staging")!.names).toContain("SENTRY_DSN");
     expect(vault.proposals.find((x) => x.id === id)).toMatchObject({ status: "committed", result_revision: before + 1 });
@@ -246,29 +241,33 @@ describe("env proposal card in a DOM", () => {
     expect(auth.gets.length).toBe(taps + 1);
     expect(set).toEqual(before);
     expect(vault.proposals.find((x) => x.id === id)!.status).toBe("discarded");
-    // The set moves on under the other card: Commit explains, and no tap is asked for.
+    // The set moves on under the other card (before the next poll drops it): a card for it
+    // cannot prepare its commit and says why; no tap is asked for.
+    panel.remove();
+    const { proposalCard } = await import("../src/envsets");
+    const old = env.proposals!.find((x) => x.id === stale)!;
     set.revision++;
-    click(cardOf(panel, stale), "Commit…");
-    await until(() => !!cardOf(panel, stale).querySelector("[role=status] .error"));
-    expect(text(cardOf(panel, stale), "[role=status] .error")).toContain("the set changed since this was proposed");
+    const card = proposalCard(api, auth, seal, old, () => undefined);
+    body().append(card);
+    await expect(prepared(card, 1000)).rejects.toThrow("the set changed since this was proposed");
     expect(auth.gets.length).toBe(taps + 1);
     set.revision--;
-    panel.remove();
+    card.remove();
   });
 
-  test("Commit then Discard: only the last click's review offers a tap", async () => {
+  test("Discard's review and the ready Commit are apart: Cancel closes only the review", async () => {
     const id = vault.addProposal(STAGING, "put", { RACE_KEY: "v" }, { reason: "race" });
     const panel = await draw();
     const card = cardOf(panel, id);
-    click(card, "Commit…");
+    await prepared(card);
     click(card, "Discard…");
-    await until(() => [...card.querySelectorAll("button")].some((b) => /with passkey$/.test(b.textContent ?? "")));
-    await new Promise((r) => setTimeout(r, 100)); // let the slower review land too
-    const confirms = [...card.querySelectorAll("button")].map((b) => b.textContent).filter((t) => /with passkey$/.test(t ?? ""));
-    expect(confirms).toEqual(["Discard with passkey"]);
+    await until(() => !!card.querySelector("[role=status] button.confirm"));
+    expect(text(card, "[role=status] button.confirm")).toBe("Discard with passkey");
     click(card, "Cancel");
-    expect([...card.querySelectorAll("button")].some((b) => /with passkey$/.test(b.textContent ?? ""))).toBe(false);
+    expect(card.querySelector("[role=status] button.confirm")).toBeNull();
+    expect(card.querySelector<HTMLButtonElement>("button.ready-tap")!.textContent).toBe("Commit with passkey");
     panel.remove();
+    vault.cancelProposal(id);
   });
 
   test("a proposal the page cannot read is not drawn as one and offers no tap", async () => {

@@ -231,6 +231,7 @@ export async function vaultDescribeAccept(api: Api, v: SealView, items: Describe
   const r = await review(api, v, "describe-accept", p.id, { ...d }, () => JSON.parse(describeMetadata(meta)), rp);
   const edited = !sameDescription(d, normal(p.proposed));
   return {
+    canonical: r.canonical,
     detail: `${edited ? "Accept, as you edited it," : "Accept"} the description ${p.host} proposed for ${p.path}`,
     tap: (auth: Authenticator) => r.finish<{ ok: boolean; revision?: number }>(auth),
   };
