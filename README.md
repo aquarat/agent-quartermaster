@@ -93,6 +93,11 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   file and puts its path in the variable, removed when the command ends or at check-in.
   `--only KEY[,KEY]` releases just those keys of a set (one certificate and key pair out of
   several), and the owner's card says so.
+- **Approving.** The Approvals page lists everything that waits for the owner, of every kind,
+  oldest first, then what was approved and is still live. An ordinary approval is one click on
+  its card: the text the passkey signs is prepared beforehand and can be read on the card
+  first. High-risk ones keep a separate "check, then confirm". Letting a new machine join and
+  admitting it to an organisation is one signature. Each browser is offered notifications once.
 - **SSH keys.** Vault → Add item → SSH key holds a key pair for a forge or a server that
   takes a plain public key (a deploy key, an `authorized_keys` line). The page shows the
   public line to paste there. `aqmas ssh-agent ORG/SERVICE/KEY --why "..." -- git clone

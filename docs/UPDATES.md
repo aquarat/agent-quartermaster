@@ -496,6 +496,14 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from 0.20.0 to 0.19.0.** Nothing new is stored and the schema is unchanged:
+0.20.0 changes the approval page (the waiting list oldest first, approvals ready on the card,
+the notifications offer) and adds one signed form, an enrolment approval that also admits the
+host (decision `261210-160000-01`), which exists only as a challenge until it is applied. A
+rollback needs no preparation: a challenge prepared by 0.20.0 expires unused, and a host that
+joined and was admitted is an ordinary admitted host to 0.19.0. The browser's
+`aqmas.push.offered` flag stays and is ignored.
+
 **Rolling back from 0.19.0 to an earlier release.** The automatic rollback right after an
 install is unaffected. By hand (decision `261208-130000-01`):
 

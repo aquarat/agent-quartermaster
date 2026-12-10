@@ -3,7 +3,7 @@
 - Date: 2026-12-10
 - Decided by: the owner (ask once by default on each browser); a contributor (AI agent) for the
   form
-- Status: built, not released
+- Status: released in 0.20.0
 
 The owner asked that aqmas request notification access once, by default, on each browser,
 instead of only when they find Settings → Notifications.
