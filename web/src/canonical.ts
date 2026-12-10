@@ -197,12 +197,16 @@ function checkBastion(c: Canonical): void {
   if (c.cert_profile !== BASTION_PROFILES[c.level]) throw new CanonicalError("wrong certificate profile for this level");
   for (const k of ["sealed", "close_buckets", "alert_channel"]) if (typeof c[k] !== "boolean") throw new CanonicalError(`canonical ${k} is not a boolean`);
   const open = parseOpenList(c.open_buckets);
-  const approveRoot = c.level === "root" && c.action === "approve";
+  // A root session is approved twice: "approve", then "confirm" with the same choice (decision
+  // 261210-190000-01). Nothing else is confirmed.
+  if (c.action === "confirm" && c.level !== "root") throw new CanonicalError("only a root session on the bastion is confirmed");
+  const grants = c.action === "approve" || c.action === "confirm";
+  const approveRoot = c.level === "root" && grants;
   if ((!approveRoot && (open.length !== 0 || c.close_buckets || c.alert_channel)) || (!c.sealed && (open.length !== 0 || c.close_buckets))) {
     throw new CanonicalError("open_buckets, close_buckets and alert_channel belong to a root approval");
   }
   const ttl = c.ttl_seconds;
-  if (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || (c.action !== "approve" && ttl !== 0) || (c.action === "approve" && ttl <= 0) || (c.level === "root" && ttl > BASTION_ROOT_MAX_SECONDS)) {
+  if (typeof ttl !== "number" || !Number.isSafeInteger(ttl) || (!grants && ttl !== 0) || (grants && ttl <= 0) || (c.level === "root" && ttl > BASTION_ROOT_MAX_SECONDS)) {
     throw new CanonicalError("invalid bastion duration");
   }
 }
@@ -266,7 +270,8 @@ export function parseCanonical(text: string): Canonical {
   }
   else if(c.v===2){if(!['request','standing','grant'].includes(c.object)|| !['ssh','cloudflare','exec'].includes(c.kind??''))throw new CanonicalError('unsupported scoped action');allowed=[...new Set([...allowed,...(c.kind==='exec'?EXEC_KEYS[c.object]!:[]),...bindingKeys(c.kind),...durationFlags,'standing_seconds'])];validateBinding(c);}
   else if (c.kind === "exec") throw new CanonicalError("a command (exec) needs canonical v2");
-  if (!ALLOWED_ACTIONS[c.object]!.includes(c.action)) throw new CanonicalError(`unknown action ${JSON.stringify(c.action)} for ${c.object}`);
+  const actions = bastion && c.object === "request" && c.level === "root" ? [...ALLOWED_ACTIONS[c.object]!, "confirm"] : ALLOWED_ACTIONS[c.object]!;
+  if (!actions.includes(c.action)) throw new CanonicalError(`unknown action ${JSON.stringify(c.action)} for ${c.object}`);
   const extra = Object.keys(c).filter((k) => !allowed.includes(k));
   if (extra.length) throw new CanonicalError(`canonical action has fields this page can't show (${extra.join(", ")})`);
   const missing = allowed.filter(k => !Object.hasOwn(c,k));
@@ -652,7 +657,8 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
   cmp("ip_condition", c.ip_condition, e.ip_condition);
   if ((c.kind === "bastion" || e.kind === "bastion") && (c.object === "request" || e.object === "request")) {
     // Nothing here is optional: a card that did not show a fact cannot approve it.
-    const root = e.level === "root" && e.action === "approve";
+    const grants = e.action === "approve" || e.action === "confirm";
+    const root = e.level === "root" && grants;
     cmp("kind", c.kind, "bastion");
     cmp("level", c.level, e.level ?? "");
     for (const k of ["host_id", "ssh_ca", "host_key", "cert_profile"] as const) cmp(k, c[k], e[k] ?? "");
@@ -660,7 +666,7 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
     cmp("open_buckets", c.open_buckets, openList(root && e.sealed ? (e.open_buckets ?? []) : []));
     cmp("close_buckets", c.close_buckets, root && e.sealed ? (e.close_buckets ?? false) : false);
     cmp("alert_channel", c.alert_channel, root ? (e.alert_channel ?? false) : false);
-    if (e.action !== "approve") cmp("ttl_seconds", c.ttl_seconds, 0);
+    if (!grants) cmp("ttl_seconds", c.ttl_seconds, 0);
     else if (e.ttl_seconds === undefined) out.push("ttl_seconds: no duration was chosen");
   }
   if (c.kind === "exec" || e.kind === "exec") {
@@ -760,9 +766,11 @@ function describeBastion(c: Canonical): Description {
   const root = b.level === "root";
   const warnings: string[] = [];
   let headline: Part[];
-  if (c.action === "approve") {
+  if (c.action === "approve" || c.action === "confirm") {
+    // Two signatures for root (decision 261210-190000-01): each says which one it is.
+    const step = !root ? "" : c.action === "confirm" ? " Step 2 of 2: this issues the certificate." : " Step 1 of 2: a second confirmation follows.";
     headline = root
-      ? t`${ROOT_TITLE}: let ${b.host} log in to ${b.target} as ${b.user} (your admin account, sudo) for ${duration(b.ttl)}.`
+      ? [...t`${ROOT_TITLE}: let ${b.host} log in to ${b.target} as ${b.user} (your admin account, sudo) for ${duration(b.ttl)}.`, step]
       : t`Approve read-only inspect access to the bastion ${b.target} as ${b.user} for ${duration(b.ttl)}, requested by ${b.host}.`;
     if (root) {
       warnings.push(ROOT_CONSEQUENCES);

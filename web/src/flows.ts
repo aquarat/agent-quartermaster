@@ -306,7 +306,7 @@ export interface ActionChoice {
 
 /** True for the one decision that carries the close choice. */
 function needsCloseChoice(target: ActionTarget, choice: ActionChoice): boolean {
-  return target.object === "request" && target.facts.kind === "bastion" && target.facts.level === "root" && target.facts.sealed === true && choice.action === "approve";
+  return target.object === "request" && target.facts.kind === "bastion" && target.facts.level === "root" && target.facts.sealed === true && (choice.action === "approve" || choice.action === "confirm");
 }
 
 export interface PreparedAction {
@@ -333,7 +333,7 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
   if(target.facts.plan && target.object!=='migration')body.plan=target.facts.plan;
   if(choice.indefinite)body.indefinite=true;if(choice.standing_indefinite)body.standing_indefinite=true;
   if(choice.standing_seconds)body.standing_seconds=choice.standing_seconds;
-  if (choice.action === "approve") {
+  if (choice.action === "approve" || choice.action === "confirm") {
     if (choice.ttl_seconds !== undefined) body.ttl_seconds = choice.ttl_seconds;
     if (choice.standing_hours) body.standing_hours = choice.standing_hours;
   }
@@ -347,7 +347,8 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
   if (bastion) {
     if (target.facts.level !== "inspect" && target.facts.level !== "root") throw new FlowError("Not signing: this page does not know this bastion level.");
     if (choice.standing_hours || choice.standing_seconds || choice.indefinite || choice.standing_indefinite) throw new FlowError("A bastion session takes no standing or indefinite choice.");
-    if (choice.action === "approve" && !(Number(choice.ttl_seconds) > 0)) throw new FlowError("Choose how long the session may last.");
+    if ((choice.action === "approve" || choice.action === "confirm") && !(Number(choice.ttl_seconds) > 0)) throw new FlowError("Choose how long the session may last.");
+    if (choice.action === "confirm" && target.facts.level !== "root") throw new FlowError("Only a root session is confirmed.");
   }
   let newNickname: string | undefined;
   if (choice.action === "rename" || choice.action === "add") {
@@ -373,8 +374,8 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
     action: choice.action,
     object: target.object,
     id: target.id,
-    ttl_seconds: choice.action === "approve" ? (target.object === "request" ? choice.ttl_seconds : undefined) : target.revokeTTL,
-    standing_hours: choice.action === "approve" ? (choice.standing_hours ?? 0) : 0,
+    ttl_seconds: choice.action === "approve" || choice.action === "confirm" ? (target.object === "request" ? choice.ttl_seconds : undefined) : target.revokeTTL,
+    standing_hours: choice.action === "approve" || choice.action === "confirm" ? (choice.standing_hours ?? 0) : 0,
     ...target.facts,
     standing_seconds:choice.standing_seconds,
     indefinite:choice.indefinite??target.facts.indefinite,standing_indefinite:choice.standing_indefinite??target.facts.standing_indefinite,
@@ -415,7 +416,10 @@ export async function prepareAction(api: Api, target: ActionTarget, choice: Acti
       throw new FlowError("Not signing: the key tap is not the one the signed plan names.");
   } else if (r.open !== undefined && r.open !== null) {
     // Format 2: the challenge binds the action AND the buckets the tap opens (docs/BUCKETS.md §4.2).
-    if (choice.action !== "approve" || (target.object !== "request" && target.object !== "enrollment")) throw new FlowError("Not signing: only an approval can open a bucket.");
+    // A root session on the bastion opens the SSH CA with its second signature, "confirm"
+    // (decision 261210-190000-01); its first ("approve") opens nothing.
+    const confirmsRoot = choice.action === "confirm" && bastion && target.facts.level === "root";
+    if ((choice.action !== "approve" && !confirmsRoot) || (target.object !== "request" && target.object !== "enrollment")) throw new FlowError("Not signing: only an approval can open a bucket.");
     const rp = typeof location !== "undefined" && location.hostname ? location.hostname : String(pk["rpId"] ?? "");
     try {
       tap = await prepareTap(r, rp);
@@ -473,8 +477,9 @@ export async function authorizeAddPasskey(api: Api, auth: Authenticator, p: Prep
 }
 
 /** Approve or deny a pending bastion request in one go (tools and tests; the page shows the
- * canonical text in between). `closeBuckets` is required for a root approval of a sealed
- * store and must be left out otherwise. Resolves to the server's BastionDecision. */
+ * canonical text in between). A root approval signs both of its texts. `closeBuckets` is
+ * required for a root approval of a sealed store and must be left out otherwise. Resolves to
+ * the server's BastionDecision. */
 export async function decideBastion(
   api: Api,
   auth: Authenticator,
@@ -486,7 +491,13 @@ export async function decideBastion(
   if (choice.action === "approve") c.ttl_seconds = choice.ttl_seconds ?? item.ttl_requested;
   if (choice.closeBuckets !== undefined) c.closeBuckets = choice.closeBuckets;
   const p = await prepareAction(api, targetForPending(item), c);
-  return (await completeAction(api, auth, p)) as BastionDecision;
+  const out = (await completeAction(api, auth, p)) as BastionDecision;
+  // A root session takes two signatures (decision 261210-190000-01): the confirmation of the
+  // same choice, the request read again in between.
+  if (choice.action !== "approve" || out.step !== 1) return out;
+  const fresh = await api.request(item.id);
+  const q = await prepareAction(api, targetForPending({ ...fresh, kind: "bastion" }), { ...c, action: "confirm" });
+  return (await completeAction(api, auth, q)) as BastionDecision;
 }
 
 // ---- errors in words ----

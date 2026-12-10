@@ -443,7 +443,7 @@ func TestBastionRootFlow(t *testing.T) {
 		t.Errorf("request %+v", fr.req)
 	}
 	stderr := e.stderr.String()
-	warn, asked := strings.Index(stderr, "This asks for ROOT on the bastion; the owner will see a red card."), strings.Index(stderr, "request BAS0001")
+	warn, asked := strings.Index(stderr, "This asks for ROOT on the bastion as alice; the owner will see a red card and approves it twice."), strings.Index(stderr, "request BAS0001")
 	if warn < 0 || asked < 0 || warn > asked || !strings.Contains(stderr, "bastion root (bastion) for 20m0s") || !strings.Contains(stderr, "is not kept") {
 		t.Errorf("stderr:\n%s", stderr)
 	}
@@ -764,7 +764,7 @@ func TestBastionShow(t *testing.T) {
 	f.mu.Lock()
 	f.bastion.rootAllowed = true
 	f.mu.Unlock()
-	if err := e.BastionShow(ctx); err != nil || !strings.Contains(e.stdout.String(), "root         as alice: allowed from this host, up to 1h0m0s, red card every time") {
+	if err := e.BastionShow(ctx); err != nil || !strings.Contains(e.stdout.String(), "root         as alice: allowed from this host, up to 1h0m0s, red card approved twice every time: aqmas ssh|mosh alice@bastion") {
 		t.Errorf("%v\n%s", err, e.stdout)
 	}
 	e.stdout.Reset()
@@ -773,5 +773,59 @@ func TestBastionShow(t *testing.T) {
 	f.mu.Unlock()
 	if err := e.BastionShow(ctx); err != nil || !strings.Contains(e.stdout.String(), "not installed") {
 		t.Errorf("%v\n%s", err, e.stdout)
+	}
+}
+
+// The bastion by name or address, and the level from the login user (decision
+// 261210-190000-01).
+func TestBastionLevelFor(t *testing.T) {
+	_, e := bastionSetup(t)
+	ctx := context.Background()
+	if !e.IsBastion(ctx, "bastion") || !e.IsBastion(ctx, "192.0.2.10") || e.IsBastion(ctx, "192.0.2.11") || e.IsBastion(ctx, "db-1") {
+		t.Fatal("IsBastion by name and address")
+	}
+	level := func(o BastionOptions, local string) (string, error) {
+		e.User = local
+		return e.BastionLevelFor(ctx, o)
+	}
+	for _, tc := range []struct {
+		name  string
+		o     BastionOptions
+		local string
+		want  string
+	}{
+		{"the owner's own account, interactive", BastionOptions{Host: "192.0.2.10"}, "alice", "root"},
+		{"mosh as the owner", BastionOptions{Host: "bastion", Mosh: true}, "alice", "root"},
+		{"someone else, interactive", BastionOptions{Host: "bastion"}, "bob", "inspect"},
+		{"a command with no user: inspect, also as the owner", BastionOptions{Host: "bastion", Command: []string{"logs", "aqmasd"}}, "alice", "inspect"},
+		{"the admin account named", BastionOptions{Host: "bastion", User: "alice", Command: []string{"id"}}, "bob", "root"},
+		{"the inspect account named", BastionOptions{Host: "bastion", User: "aqmas-inspect"}, "alice", "inspect"},
+		{"--level decides", BastionOptions{Host: "bastion", Level: "inspect"}, "alice", "inspect"},
+	} {
+		got, err := level(tc.o, tc.local)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: %q %v, want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := level(BastionOptions{Host: "bastion", User: "mallory"}, "alice"); ExitCode(err) != ExitUsage {
+		t.Errorf("another account on the bastion: %v", err)
+	}
+}
+
+// A root session through mosh: the same one-use certificate starts mosh-server.
+func TestBastionRootMosh(t *testing.T) {
+	f, e := bastionSetup(t)
+	f.bastion.rootAllowed = true
+	ctx := context.Background()
+	var argv []string
+	code, err := e.BastionRoot(ctx, BastionOptions{Host: "192.0.2.10", Why: "look around", Mosh: true, Command: []string{"--predict=never"}}, func(a []string) (int, error) { argv = a; return 0, nil })
+	if err != nil || code != 0 {
+		t.Fatalf("mosh: %d %v\n%s", code, err, e.stderr)
+	}
+	if len(argv) < 4 || argv[0] != "mosh" || argv[1] != "--predict=never" || !strings.HasPrefix(argv[2], "--ssh=ssh -F none") || argv[len(argv)-2] != "--" || argv[len(argv)-1] != "alice@192.0.2.10" {
+		t.Fatalf("argv %q", argv)
+	}
+	if _, err := e.BastionRoot(ctx, BastionOptions{Host: "bastion", Why: "x", Mosh: true, Command: []string{"--local"}}, func([]string) (int, error) { t.Error("ran"); return 0, nil }); err == nil {
+		t.Fatal("a mosh option that bypasses the destination was accepted")
 	}
 }

@@ -202,7 +202,7 @@ func TestBastionAccessAllowAndRemove(t *testing.T) {
 	if mode(t, b.path("sysroot", "etc", "ssh", "aqmas_principals", "alice")) != 0644 || mode(t, AllowPath(b.l.ConfigDir)) != 0640 {
 		t.Fatal("modes of the allowlist files")
 	}
-	if got := ReadAllow(AllowPath(b.l.ConfigDir)); !slices.Equal(got, hosts) {
+	if got := ReadAllow(AllowPath(b.l.ConfigDir)); !slices.Equal(got.Hosts, hosts) || got.AnyPersonal {
 		t.Fatalf("allow file: %+v", got)
 	}
 	if strings.Contains(b.read("hook.log"), "stop\nstart serve\nstop") {
@@ -222,11 +222,29 @@ func TestBastionAccessAllowAndRemove(t *testing.T) {
 	if _, err = b.run(TaskBastionAllow, BastionAllowParams{Hosts: []AllowedHost{}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(b.path("sysroot", "etc", "ssh", "aqmas_principals", "alice")); err == nil || len(ReadAllow(AllowPath(b.l.ConfigDir))) != 0 {
+	if _, err := os.Stat(b.path("sysroot", "etc", "ssh", "aqmas_principals", "alice")); err == nil || !ReadAllow(AllowPath(b.l.ConfigDir)).Empty() {
 		t.Fatal("empty allowlist left a principals file or entries")
+	}
+	// Any host admitted to Personal (decision 261210-190000-01): no address list on the line;
+	// the certificate's own source-address decides.
+	if _, err = b.run(TaskBastionAllow, BastionAllowParams{Hosts: []AllowedHost{}, AnyPersonal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.ssh("aqmas_principals", "alice"); got != "alice@bastion\n" {
+		t.Fatalf("admin principals for any Personal host: %q", got)
+	}
+	if got := ReadAllow(AllowPath(b.l.ConfigDir)); !got.AnyPersonal || len(got.Hosts) != 0 {
+		t.Fatalf("allow file: %+v", got)
+	}
+	// Not both at once.
+	if _, err := Canonical(TaskBastionAllow, BastionAllowParams{Hosts: hosts[:1], AnyPersonal: true}); err == nil {
+		t.Fatal("a list and any Personal host at once was accepted")
 	}
 	if _, err = b.run(TaskBastionAllow, BastionAllowParams{Hosts: hosts[:1]}); err != nil {
 		t.Fatal(err)
+	}
+	if got := b.ssh("aqmas_principals", "alice"); got != "from=\"192.0.2.21\" alice@bastion\n" {
+		t.Fatalf("back to a list: %q", got)
 	}
 
 	// Remove: everything the task installed goes, nothing else.
@@ -892,5 +910,23 @@ func TestBastionExecAccess(t *testing.T) {
 	}
 	if cfg, _ := config.Load(b.l.Config); cfg.Bastion.Exec {
 		t.Fatal("exec still on")
+	}
+}
+
+// The account that installed aqmas, as the installer records it: a suggestion for the admin
+// account (decision 261210-190000-01), never one of aqmas's own or root.
+func TestReadInstalledBy(t *testing.T) {
+	dir := t.TempDir()
+	path := InstalledByPath(dir)
+	if ReadInstalledBy(path) != "" {
+		t.Fatal("no file")
+	}
+	for in, want := range map[string]string{"aquarat\n": "aquarat", "root\n": "", "aqmas\n": "", "Bob\n": "", "a b\n": "", "x;rm\n": ""} {
+		if err := os.WriteFile(path, []byte(in), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if got := ReadInstalledBy(path); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

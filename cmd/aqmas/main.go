@@ -540,10 +540,8 @@ func run(args []string) int {
 			Note: f.str["note"], Force: f.bool["force"], OwnerDevice: f.bool["owner-device"],
 		}))
 	case "ssh", "cert", "mosh":
-		spec := map[string]bool{"ttl": true, "why": true, "fresh": false}
-		if cmd != "mosh" {
-			spec["level"] = true // the bastion itself (docs/BASTION-ACCESS.md)
-		}
+		// --level: the bastion itself (docs/BASTION-ACCESS.md); mosh only for a root session.
+		spec := map[string]bool{"ttl": true, "why": true, "fresh": false, "level": true}
 		if cmd == "cert" {
 			spec["quiet"] = false
 			spec["canonical-only"] = false // ssh-config reads a fixed cache path
@@ -573,7 +571,7 @@ func run(args []string) int {
 				return fail(err)
 			}
 		}
-		bo := client.BastionOptions{Host: target.Host, Level: f.str["level"], TTL: ttl, Why: f.str["why"], Fresh: f.bool["fresh"], Command: f.cmd}
+		bo := client.BastionOptions{Host: target.Host, Level: f.str["level"], TTL: ttl, Why: f.str["why"], Fresh: f.bool["fresh"], Command: f.cmd, Mosh: cmd == "mosh"}
 		if strings.Contains(f.pos[0], "@") {
 			bo.User = target.User
 		}
@@ -581,8 +579,9 @@ func run(args []string) int {
 			return runBastion(ctx, stop, env, cmd, bo, f.bool["quiet"])
 		}
 		p, err := env.EnsureSSHCert(ctx, client.SSHOptions{Target: target, TTL: ttl, Why: f.str["why"], Fresh: f.bool["fresh"], CanonicalOnly: f.bool["canonical-only"]})
-		if err != nil && cmd != "mosh" && !f.bool["canonical-only"] && client.NotATarget(err) && env.IsBastion(ctx, target.Host) {
-			// Not an SSH target, but the name of the bastion itself: an inspect session.
+		if err != nil && !f.bool["canonical-only"] && client.NotATarget(err) && env.IsBastion(ctx, target.Host) {
+			// Not an SSH target, but the bastion itself (its name or address): a session there,
+			// root or inspect by the login user (decision 261210-190000-01).
 			return runBastion(ctx, stop, env, cmd, bo, f.bool["quiet"])
 		}
 		if err != nil {
@@ -715,9 +714,21 @@ func run(args []string) int {
 // SSH grant and ssh replaces this process; root runs ssh as a child so that its key and
 // certificate can be deleted when it exits.
 func runBastion(ctx context.Context, stop context.CancelFunc, env *client.Env, cmd string, o client.BastionOptions, quiet bool) int {
+	if cmd == "cert" && o.Level == "" && o.User == "" {
+		// A cached certificate is inspect's only: root's is used once and never kept.
+		o.Level = client.LevelInspect
+	}
+	level, err := env.BastionLevelFor(ctx, o)
+	if err != nil {
+		return fail(err)
+	}
+	o.Level = level
+	if o.Level != client.LevelRoot && cmd == "mosh" {
+		return fail(&client.UsageError{Msg: "the bastion's read-only inspect account runs fixed commands only: use aqmas ssh (mosh is for a root session, as the admin account)"})
+	}
 	if o.Level == client.LevelRoot {
-		if cmd != "ssh" {
-			return fail(&client.UsageError{Msg: "a root session on the bastion is never cached: use aqmas ssh"})
+		if cmd != "ssh" && cmd != "mosh" {
+			return fail(&client.UsageError{Msg: "a root session on the bastion is never cached: use aqmas ssh or aqmas mosh"})
 		}
 		code, err := env.BastionRoot(ctx, o, func(argv []string) (int, error) {
 			stop() // from here on signals belong to ssh

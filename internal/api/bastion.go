@@ -64,6 +64,17 @@ type PendingBastion struct {
 	// OpenBuckets are the labels of the buckets open right now, sorted (root only).
 	OpenBuckets  []string `json:"open_buckets"`
 	AlertChannel bool     `json:"alert_channel"` // root only
+	// First: a root session's first approval is recorded (decision 261210-190000-01); the
+	// confirmation must repeat its choice within five minutes of At.
+	First *BastionFirst `json:"first,omitempty"`
+}
+
+// BastionFirst is the choice a root session's first approval signed.
+type BastionFirst struct {
+	TTLSeconds   int       `json:"ttl_seconds"`
+	CloseBuckets bool      `json:"close_buckets"`
+	At           time.Time `json:"at"`
+	Until        time.Time `json:"until"` // the confirmation is refused after this
 }
 
 // BastionHost is one enrolled host on Settings → Bastion access.
@@ -102,10 +113,16 @@ type BastionView struct {
 	Port      int    `json:"port,omitempty"`
 	AdminUser string `json:"admin_user,omitempty"`
 	// Exec: agents may ask to run exact commands as root here ([bastion] exec, 0.18.0).
-	Exec        bool   `json:"exec,omitempty"`
-	InspectUser string `json:"inspect_user"`
-	SSHCA       string `json:"ssh_ca"` // fingerprint the access task signs
-	Sealed      bool   `json:"sealed"`
+	Exec bool `json:"exec,omitempty"`
+	// AnyPersonal: root allows any host admitted to Personal to ask for root (decision
+	// 261210-190000-01), instead of the listed hosts.
+	AnyPersonal bool `json:"any_personal,omitempty"`
+	// SuggestedAdminUser is the account that installed aqmas here (the installer's SUDO_USER),
+	// offered as the admin account when access is allowed ("" when unknown).
+	SuggestedAdminUser string `json:"suggested_admin_user,omitempty"`
+	InspectUser        string `json:"inspect_user"`
+	SSHCA              string `json:"ssh_ca"` // fingerprint the access task signs
+	Sealed             bool   `json:"sealed"`
 	// AlertChannel: a push channel exists; without one a root approval alerts nobody.
 	AlertChannel bool             `json:"alert_channel"`
 	Hosts        []BastionHost    `json:"hosts"`
@@ -124,6 +141,8 @@ type BastionDecision struct {
 	Level  string `json:"level"`
 	Closed int    `json:"closed_count"` // buckets closed before the certificate was issued
 	Alert  string `json:"alert"`        // root: sent, failed, off
+	// Step 1: a root session's first approval went through; it waits for the confirmation.
+	Step int `json:"step,omitempty"`
 }
 
 // SetupRequest is the body of POST /v1/setup-requests: an agent queues a routine maintenance

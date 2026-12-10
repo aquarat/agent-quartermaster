@@ -198,18 +198,21 @@ func (r *Runner) uninstallTrust(ctx context.Context) error {
 
 // writePrincipals writes the admin account's principals file from root's allowlist: one
 // line that sshd honours only from the listed addresses. No list, no file, no root login.
+// Any host admitted to Personal (AnyPersonal): the line has no address list, and sshd keeps
+// to the certificate's own source-address, the asking host's.
 // With [bastion] exec, root's own file is written the same way ("restrict": no pty, no
 // forwarding; the command is the certificate's force-command, the exec helper), and removed
 // otherwise.
-func (l Layout) writePrincipals(b config.Bastion, allowed []AllowedHost) error {
+func (l Layout) writePrincipals(b config.Bastion, allow BastionAllowParams) error {
 	root := filepath.Join(l.principalsDir(), "root")
-	if !b.Exec || len(allowed) == 0 {
+	allowed := allow.Hosts
+	if !b.Exec || allow.Empty() {
 		if err := os.Remove(root); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	path := filepath.Join(l.principalsDir(), b.AdminUser)
-	if len(allowed) == 0 {
+	if allow.Empty() {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -227,13 +230,19 @@ func (l Layout) writePrincipals(b config.Bastion, allowed []AllowedHost) error {
 	if err := os.Chmod(l.principalsDir(), 0755); err != nil {
 		return err
 	}
-	if err := writeOwned(path, []byte(`from="`+strings.Join(from, ",")+`" `+b.Principal(config.LevelRoot)+"\n"), 0, 0, 0644); err != nil {
+	// The address options: the listed addresses, or none (any Personal host: the certificate's
+	// source-address decides).
+	adminOpts, rootOpts := `from="`+strings.Join(from, ",")+`" `, `from="`+strings.Join(from, ",")+`",restrict `
+	if allow.AnyPersonal {
+		adminOpts, rootOpts = "", "restrict "
+	}
+	if err := writeOwned(path, []byte(adminOpts+b.Principal(config.LevelRoot)+"\n"), 0, 0, 0644); err != nil {
 		return err
 	}
 	if !b.Exec {
 		return nil
 	}
-	return writeOwned(root, []byte(`from="`+strings.Join(from, ",")+`",restrict root@`+b.Name+"\n"), 0, 0, 0644)
+	return writeOwned(root, []byte(rootOpts+"root@"+b.Name+"\n"), 0, 0, 0644)
 }
 
 // purgePrincipals removes every principals file except those of the named accounts. On the
@@ -390,7 +399,7 @@ func (r *Runner) bastionAllow(ctx context.Context, p BastionAllowParams) (string
 	// leave sshd accepting an address the new list dropped. So the old list is withdrawn from
 	// both places before the new one is written to either.
 	closed := func() error {
-		if err := r.l.writePrincipals(b, nil); err != nil {
+		if err := r.l.writePrincipals(b, BastionAllowParams{}); err != nil {
 			return err
 		}
 		if err := os.Remove(AllowPath(r.l.ConfigDir)); err != nil && !os.IsNotExist(err) {
@@ -403,7 +412,7 @@ func (r *Runner) bastionAllow(ctx context.Context, p BastionAllowParams) (string
 		return "", errors.New("the previous list could not be withdrawn; nothing was changed that widens it")
 	}
 	r.step("Rewriting the admin account's principals file with the listed addresses")
-	if err := r.l.writePrincipals(b, p.Hosts); err == nil {
+	if err := r.l.writePrincipals(b, p); err == nil {
 		err = writeOwned(AllowPath(r.l.ConfigDir), []byte(text+"\n"), 0, gid, 0640)
 	}
 	if err != nil {
@@ -415,6 +424,10 @@ func (r *Runner) bastionAllow(ctx context.Context, p BastionAllowParams) (string
 		names = append(names, h.Name+" ("+h.Address+")")
 	}
 	r.result("hosts", strconv.Itoa(len(p.Hosts)))
+	if p.AnyPersonal {
+		r.result("any_personal", "true")
+		return "Any host admitted to Personal may ask for root on the bastion (each approval is two taps; the certificate works only from the asking host's address).", nil
+	}
 	if len(names) == 0 {
 		return "Nobody may ask for root on the bastion.", nil
 	}

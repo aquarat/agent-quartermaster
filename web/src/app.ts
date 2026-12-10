@@ -57,7 +57,7 @@ import {
 } from "./format";
 import { CF_RISKS, cfScope, paramPairs, parseScopeParams, riskLabel, sentenceCase, unusualParams, type CFScopeDesc } from "./cfscopes";
 import { chevronIcon, cloudIcon, eventIcon, navIcon, passkeyIcon, syncIcon } from "./icons";
-import type { AuditEntry, GrantSummary, PasskeyChange, PasskeyInfo, PendingCloudflare, PendingItem, RegisterResult, StandingApproval, UIState } from "./types";
+import type { AuditEntry, BastionDecision, GrantSummary, PasskeyChange, PasskeyInfo, PendingCloudflare, PendingItem, RegisterResult, StandingApproval, UIState } from "./types";
 import { hostCard, type HostInfo } from './admin';
 import { FleetPanel } from './fleet';
 import { SetupPage, setupSummary } from './setupPage';
@@ -2385,6 +2385,13 @@ class Sheet {
   /** A bastion session (bastion.ts): the card is read again before the challenge, so the
    * open-bucket list checked against the signed text is the current one. */
   private chooseBastion(seq: number, p: PendingItem, again: () => void): void {
+    // A root session approved once (decision 261210-190000-01): straight to its confirmation,
+    // with the first approval's choice.
+    const first = p.bastion?.level === "root" ? p.bastion.first : undefined;
+    if (first && Date.parse(first.until) > Date.now()) {
+      this.confirmBastion(seq, p.id, { action: "confirm", ttl_seconds: first.ttl_seconds, ...(p.bastion?.sealed ? { closeBuckets: first.close_buckets } : {}) }, again);
+      return;
+    }
     const form = bastionChoice(p, () => {
       const { ttl, close } = form.read();
       this.working("Preparing confirmation");
@@ -2404,6 +2411,23 @@ class Sheet {
       );
     });
     this.render(form.title, form.body, h("div", { class: "actions" }, this.cancelButton(), form.go));
+  }
+
+  /** A root session's second signature (decision 261210-190000-01): the request read again
+   * (the open buckets are the ones now), then the confirmation of the same choice. */
+  private confirmBastion(seq: number, id: string, choice: ActionChoice, again: () => void): void {
+    this.working("Preparing step 2 of 2: confirm the root session");
+    this.app.api.request(id).then(
+      (fresh) => {
+        if (!this.current(seq)) return;
+        void this.prepare(seq, targetForPending({ ...fresh, kind: "bastion" }), choice, again);
+      },
+      (e) => {
+        if (!this.current(seq)) return;
+        this.retry = again;
+        this.showError(e);
+      },
+    );
   }
 
   /** A choice on the confirmation changed: prepare that choice (the latest change wins). */
@@ -2699,6 +2723,15 @@ class Sheet {
    * stays in the sheet, because it is a second confirmation, not a result. */
   private showDone(p: PreparedAction, res: unknown): void {
     this.step = "done";
+    const c = p.canonical;
+    if (c.kind === "bastion" && c.level === "root" && c.action === "approve" && (res as Partial<BastionDecision> | null)?.step === 1) {
+      // The first of two signatures went through: on to the second, same choice.
+      const id = p.target.id;
+      const seq = ++this.seq;
+      this.retry = () => this.confirmBastion(++this.seq, id, { ...p.choice, action: "confirm" }, () => this.app.changed());
+      this.confirmBastion(seq, id, { ...p.choice, action: "confirm" }, this.retry);
+      return;
+    }
     this.close();
     this.report(p, res);
   }
@@ -2714,7 +2747,7 @@ class Sheet {
       this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Check this:"), " ", `aqmas accepted your passkey but reports the ${c.object} as "${vt(odd.status)}", not "${odd.want}".`), h("p", null, headline)], "warn");
       return;
     }
-    const words: Record<string, string> = { approve: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced", create: "Created" };
+    const words: Record<string, string> = { approve: "Approved", confirm: "Approved", deny: "Denied", revoke: "Revoked", rename: "Renamed", remove: "Removed", admit: "Admitted", replace: "Replaced", create: "Created" };
     const lines: Child[] = [];
     if (c.object === "grant" && c.kind === "cloudflare")
       lines.push(
@@ -2740,7 +2773,7 @@ class Sheet {
       );
       if (c.mode === "token") lines.push("The API token is handed to the host once, on its next poll.");
     }
-    else if (c.object === "request" && c.action === "approve" && c.kind === "bastion") lines.push(...decisionLines(c, r as Record<string, unknown>));
+    else if (c.object === "request" && (c.action === "approve" || c.action === "confirm") && c.kind === "bastion") lines.push(...decisionLines(c, r as Record<string, unknown>));
     else if (c.object === "request" && c.action === "approve" && c.kind === "exec")
       lines.push(h("span", null, "The certificate goes to ", h("bdi", null, vt(c.requesting_host ?? "the host")), " once, on its next poll. It is valid for one minute, and the target's aqmas runs the command once."));
     else if (c.object === "exec_templates") lines.push("The new templates apply to the next matching command.");
@@ -2792,7 +2825,7 @@ class Sheet {
         ),
       );
     }
-    const positive = c.action === "approve" || c.action === "rename" || c.action === "admit" || c.action === "replace" || c.action === "create";
+    const positive = c.action === "approve" || c.action === "confirm" || c.action === "rename" || c.action === "admit" || c.action === "replace" || c.action === "create";
     // A result that carries a warning (buckets left open, an alert not delivered, a host that
     // joined but is not admitted) stays until dismissed instead of going by itself.
     const tone = lines.some((l) => l instanceof HTMLElement && (l.matches(".warn, .breakglass") || !!l.querySelector(".warn, .breakglass"))) ? "warn" : "ok";

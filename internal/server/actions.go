@@ -150,7 +150,7 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 		}
 		return s.updateAction(id)
 	case canon.ObjectRequest:
-		if in.Action != canon.ActionApprove && in.Action != canon.ActionDeny {
+		if in.Action != canon.ActionApprove && in.Action != canon.ActionDeny && in.Action != canon.ActionConfirm {
 			return a, errBad("action must be approve or deny")
 		}
 		r, err := q.GetRequest(ctx, id)
@@ -163,6 +163,11 @@ func (s *Server) buildActionQ(ctx context.Context, q *store.Q, object, id string
 		h, err := q.GetHost(ctx, r.HostID)
 		if err != nil || h.RevokedAt != nil {
 			return a, errConflict("the requesting host's identity was revoked")
+		}
+		// Only a root session on the bastion takes a second signature (bastionAction checks
+		// the level).
+		if in.Action == canon.ActionConfirm && r.Kind != api.KindBastion {
+			return a, errBad("action must be approve or deny")
 		}
 		// Every kind is named: nothing falls through to the SSH branch below by default.
 		switch r.Kind {

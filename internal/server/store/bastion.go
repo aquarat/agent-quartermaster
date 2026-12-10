@@ -16,7 +16,46 @@ import (
 func (s *Store) InitBastion(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS bastion_grants(grant_id TEXT PRIMARY KEY,level TEXT NOT NULL CHECK(level IN ('inspect','root')),close_buckets INTEGER NOT NULL CHECK(close_buckets IN (0,1)),closed_count INTEGER NOT NULL DEFAULT 0,alert TEXT NOT NULL DEFAULT '' CHECK(alert IN ('','sent','failed','off')),alert_at INTEGER,approved_at INTEGER NOT NULL,delivered_at INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS setup_requests(id TEXT PRIMARY KEY,host_id INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,peer_address TEXT NOT NULL,task TEXT NOT NULL,params TEXT NOT NULL,reason TEXT NOT NULL,requester_json TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','expired','cancelled')),created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,decided_at INTEGER,decision_note TEXT NOT NULL DEFAULT '',digest TEXT NOT NULL DEFAULT '') STRICT;
-CREATE INDEX IF NOT EXISTS setup_requests_status ON setup_requests(status,host_id);`)
+CREATE INDEX IF NOT EXISTS setup_requests_status ON setup_requests(status,host_id);
+CREATE TABLE IF NOT EXISTS bastion_first_approvals(request_id TEXT PRIMARY KEY REFERENCES requests(id),ttl INTEGER NOT NULL,close_buckets INTEGER NOT NULL CHECK(close_buckets IN (0,1)),approved_at INTEGER NOT NULL) STRICT;`)
+	return err
+}
+
+// ---- the first of a root session's two approvals (decision 261210-190000-01) ----
+
+// BastionFirst is the owner's first approval of a root session on the bastion: the choice it
+// was signed with, which the second ("confirm") must repeat.
+type BastionFirst struct {
+	TTLSeconds   int
+	CloseBuckets bool
+	ApprovedAt   time.Time
+}
+
+// SetBastionFirst records (or replaces) the first approval of a pending root request.
+func (q *Q) SetBastionFirst(ctx context.Context, request string, f BastionFirst) error {
+	_, err := q.q.ExecContext(ctx, `INSERT INTO bastion_first_approvals(request_id,ttl,close_buckets,approved_at) VALUES(?,?,?,?)
+ON CONFLICT(request_id) DO UPDATE SET ttl=excluded.ttl,close_buckets=excluded.close_buckets,approved_at=excluded.approved_at`, request, f.TTLSeconds, f.CloseBuckets, ms(f.ApprovedAt))
+	return err
+}
+
+// GetBastionFirst returns the first approval of a request, or ErrNotFound.
+func (q *Q) GetBastionFirst(ctx context.Context, request string) (*BastionFirst, error) {
+	var f BastionFirst
+	var at int64
+	err := q.q.QueryRowContext(ctx, `SELECT ttl,close_buckets,approved_at FROM bastion_first_approvals WHERE request_id=?`, request).Scan(&f.TTLSeconds, &f.CloseBuckets, &at)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.ApprovedAt = fromMS(at)
+	return &f, nil
+}
+
+// DeleteBastionFirst drops a request's first approval (used, or the request was decided).
+func (q *Q) DeleteBastionFirst(ctx context.Context, request string) error {
+	_, err := q.q.ExecContext(ctx, `DELETE FROM bastion_first_approvals WHERE request_id=?`, request)
 	return err
 }
 

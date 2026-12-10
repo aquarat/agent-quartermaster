@@ -161,6 +161,13 @@ default effort, and prices optional or automatic.
   first, then "Approved" (live grants, approved releases, rules), newest first; ordered by the
   ULID time of each ID.
 
+## The bastion
+
+- `261210-190000-01-bastion-self-access.md`: root may be asked for by any host admitted to
+  Personal (root's switch, no address list on the admin line); every root session is two
+  signatures (approve, confirm); `aqmas ssh|mosh` recognise the bastion by name or address and
+  pick root under the admin account's own name; the admin account defaults to who installed.
+
 ## Notifications
 
 - `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the

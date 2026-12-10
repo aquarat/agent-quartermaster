@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -199,22 +201,43 @@ func SourcesProblem(pinned *Sources, u config.Updates, installed *release.Metada
 	return ""
 }
 
+// InstalledByPath is where the installer records the account that installed aqmas (its
+// SUDO_USER): the suggested admin account for access to the bastion.
+func InstalledByPath(configDir string) string { return filepath.Join(configDir, "installed-by") }
+
+// ReadInstalledBy returns that account, or "" (no file, or not a plain account name that may
+// be the admin account).
+func ReadInstalledBy(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 64 {
+		return ""
+	}
+	u := strings.TrimSpace(string(b))
+	if !installedByRE.MatchString(u) || slices.Contains([]string{"root", "aqmas", "aqmas-inspect", "aqmas-build"}, u) {
+		return ""
+	}
+	return u
+}
+
+var installedByRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
 // AllowPath is the root-owned bastion allowlist next to the configuration.
 func AllowPath(configDir string) string { return filepath.Join(configDir, allowName) }
 
 // ReadAllow loads the bastion allowlist. Anything but a valid list written by the
 // "bastion-allow" task reads as empty: nobody may ask for root.
-func ReadAllow(path string) []AllowedHost {
+func ReadAllow(path string) BastionAllowParams {
+	none := BastionAllowParams{Hosts: []AllowedHost{}}
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) > 64<<10 {
-		return nil
+		return none
 	}
 	// Exactly the canonical text the task signs and writes: nothing looser is a list.
 	v, err := Parse(TaskBastionAllow, strings.TrimSuffix(string(b), "\n"))
 	if err != nil {
-		return nil
+		return none
 	}
-	return v.(BastionAllowParams).Hosts
+	return v.(BastionAllowParams)
 }
 
 // StatusPath is where aqmasd reads the runner's public status.

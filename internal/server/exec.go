@@ -132,7 +132,7 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 		}
 		// Root on the bastion itself (decision 261206-160000-01): only hosts on root's own
 		// allowlist, from their listed address, as for root sessions.
-		if err := s.bastionExecAllowed(tgt, h.EnrollmentID, req.PeerAddress); err != nil {
+		if err := s.bastionExecAllowed(ctx, q, tgt, h, req.PeerAddress); err != nil {
 			return err
 		}
 		// Only now, for a target this host may see: say whether it runs exec at all.
@@ -456,7 +456,7 @@ func (s *Server) execAction(ctx context.Context, q *store.Q, r *store.Request, i
 		if err != nil {
 			return a, errConflict("the requesting host's identity was revoked")
 		}
-		if err := s.bastionExecAllowed(t, h.EnrollmentID, r.PeerAddress); err != nil {
+		if err := s.bastionExecAllowed(ctx, q, t, h, r.PeerAddress); err != nil {
 			return a, errConflict("this host is no longer on the bastion's root allowlist")
 		}
 	}
@@ -523,7 +523,7 @@ func (s *Server) applyExecApprove(ctx context.Context, q *store.Q, r *store.Requ
 		if err != nil {
 			return errConflict("the requesting host's identity was revoked")
 		}
-		if err := s.bastionExecAllowed(t, h.EnrollmentID, r.PeerAddress); err != nil {
+		if err := s.bastionExecAllowed(ctx, q, t, h, r.PeerAddress); err != nil {
 			return errConflict("this host is no longer on the bastion's root allowlist")
 		}
 	}
@@ -851,11 +851,11 @@ func (s *Server) execTemplatesApply(ctx context.Context, sess string, pk int64, 
 
 // bastionExecAllowed refuses a command as root on the bastion itself ([bastion] exec, decision
 // 261206-160000-01) from a host or address not on root's own allowlist. Any other target: nil.
-func (s *Server) bastionExecAllowed(t config.Target, enrollment, address string) error {
+func (s *Server) bastionExecAllowed(ctx context.Context, q *store.Q, t config.Target, h *store.Host, address string) error {
 	if t.Source != config.SourceBastion {
 		return nil
 	}
-	if !s.bastionAllowed(enrollment, address) {
+	if !s.bastionAllowed(ctx, q, h, address) {
 		return errForbidden("this host (at this address) is not allowed to run commands as root on the bastion; the owner sets that under Settings → Bastion access")
 	}
 	return nil

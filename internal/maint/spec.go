@@ -122,9 +122,9 @@ var Specs = []Spec{
 		Reversible: "Yes: allow access again. A root session that is already open is an ordinary login of your admin account and is not ended.",
 		Warning:    "Restarts the broker: every open bucket closes and every approval window ends."},
 	{ID: TaskBastionAllow, Group: GroupBastion, Title: "Set who may ask for root on the bastion",
-		Summary:    "Replaces the list of enrolled hosts that may ask for a root session with the hosts listed here. The list is kept by root, not by the broker, and this machine's sshd accepts a root certificate only from the listed addresses.",
-		Steps:      []string{"Write the root-owned list", "Rewrite the admin account's principals file with the listed addresses"},
-		Reversible: "Run it again with another list. An empty list means nobody can ask for root."},
+		Summary:    "Replaces who may ask for a root session: the enrolled hosts listed here, or any host admitted to Personal. This is kept by root, not by the broker. With a list, this machine's sshd accepts a root certificate only from the listed addresses; with any Personal host, from the address the broker binds each certificate to (the asking host's).",
+		Steps:      []string{"Write the root-owned list", "Rewrite the admin account's principals file with the listed addresses (or without an address list, for any Personal host)"},
+		Reversible: "Run it again with another choice. An empty list means nobody can ask for root."},
 	{ID: TaskOSUpdate, Group: GroupRoutine, Title: "Update system packages",
 		Summary:    "Installs the distribution's pending package updates (dnf upgrade) and reports what changed. The kernel and the boot chain are left alone unless you allow them.",
 		Steps:      []string{"Record the installed packages and the boot files", "Run dnf upgrade outside the runner's sandbox", "Compare before and after; fail if the kernel, boot chain or boot files changed without your permission", "Check sshd still confines the inspect account"},
@@ -231,16 +231,27 @@ type AllowedHost struct {
 	Address string `json:"address"`
 }
 
-// BastionAllowParams is the complete new allowlist, sorted by enrollment ID.
+// BastionAllowParams is the complete new allowlist, sorted by enrollment ID. AnyPersonal
+// (decision 261210-190000-01) lets any host admitted to the personal organisation ask instead
+// of the listed ones (Hosts is then empty): sshd then takes the admin principal from any
+// address, and the address each certificate is bound to (source-address, the asking host's)
+// is the broker's to set.
 type BastionAllowParams struct {
-	Hosts []AllowedHost `json:"hosts"`
+	Hosts       []AllowedHost `json:"hosts"`
+	AnyPersonal bool          `json:"any_personal,omitempty"`
 }
+
+// Allows says whether nobody may ask (no list and not any host).
+func (p BastionAllowParams) Empty() bool { return len(p.Hosts) == 0 && !p.AnyPersonal }
 
 var enrollmentRE = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
 func (p BastionAllowParams) validate() error {
 	if p.Hosts == nil || len(p.Hosts) > 32 {
 		return errors.New("hosts must be a list of at most 32 entries (empty to allow nobody)")
+	}
+	if p.AnyPersonal && len(p.Hosts) != 0 {
+		return errors.New("either any host admitted to Personal, or a list of hosts: not both")
 	}
 	for i, h := range p.Hosts {
 		ip, err := netip.ParseAddr(h.Address)

@@ -889,7 +889,7 @@ export function startMock(opts: MockOptions = {}) {
     if (object === "request" || object === "enrollment") {
       const p = store.pending.find((x) => x.id === id && (object === "enrollment") === (x.kind === "enrollment"));
       if (!p) throw new HttpError(404, "not_found", `no pending ${object} ${id}`);
-      if (action !== "approve" && action !== "deny") throw new HttpError(400, "bad_request", "action must be approve or deny");
+      if (action !== "approve" && action !== "deny" && !(action === "confirm" && p.kind === "bastion")) throw new HttpError(400, "bad_request", "action must be approve or deny");
       if (p.kind === "setup") throw new HttpError(400, "bad_request", "a queued task is approved through the setup flow");
       if (p.kind === "bastion") return store.bastion.canonical(base, p, action, body, (st, code, m) => { throw new HttpError(st, code, m); });
       if (body.close_buckets !== undefined) throw new HttpError(400, "bad_request", "close_buckets belongs to a root session on the bastion");
@@ -1017,6 +1017,9 @@ export function startMock(opts: MockOptions = {}) {
         store.vault.checkJoinAdmit(c.plan as string, (st, code, m) => {
           throw new HttpError(st, code, m);
         });
+      // A root session's first signature leaves it waiting for the second (decision
+      // 261210-190000-01).
+      if (p.kind === "bastion" && c.action === "approve" && c.level === "root") return store.bastion.apply(c, p);
       store.pending = store.pending.filter((x) => x.id !== id);
       if (p.kind === "bastion") return store.bastion.apply(c, p);
       // Audit rows as aqmasd writes them (internal/server/actions.go).
@@ -1405,7 +1408,11 @@ export function startMock(opts: MockOptions = {}) {
       if (verb === "challenge") {
         const canonical: Record<string, unknown> = canonicalFor(object, id, String(body.action), body);
         const text = canonicalJSON(canonical);
-        if (sealed && body.action === "approve" && applyVerb === "decide") {
+        // A root session on the bastion opens the SSH CA with its second signature, not its first
+        // (decision 261210-190000-01).
+        const pend = store.pending.find((x) => x.id === id);
+        const rootSession = pend?.kind === "bastion" && pend.bastion?.level === "root";
+        if (sealed && applyVerb === "decide" && ((body.action === "approve" && !rootSession) || (body.action === "confirm" && rootSession))) {
           // Format 2: the tap that approves opens the bucket the action needs (docs/BUCKETS.md §4.1).
           const p = store.pending.find((x) => x.id === id)!;
           const ttl = Number(canonical.ttl_seconds ?? 0);

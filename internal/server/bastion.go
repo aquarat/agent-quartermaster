@@ -121,7 +121,7 @@ func (s *Server) handleBastionInfo(w http.ResponseWriter, r *http.Request, h *st
 		s.writeErr(w, r, err)
 		return
 	}
-	allowed := s.bastionAllowed(h.EnrollmentID, peerIP(r))
+	allowed := s.bastionAllowed(r.Context(), s.store.Q(), h, peerIP(r))
 	writeJSON(w, http.StatusOK, api.BastionInfo{Name: b.Name, Address: b.Address, Port: b.Port, InspectUser: config.InspectUser, AdminUser: b.AdminUser,
 		RootAllowed: allowed, InspectMaxSeconds: s.bastionMax(api.LevelInspect, h.Class), InspectDefault: min(bastionInspectDefault, s.bastionMax(api.LevelInspect, h.Class)),
 		RootMaxSeconds: canon.BastionRootMaxSeconds, Tasks: maint.BastionTasks})
@@ -200,7 +200,7 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 		if in.Level == api.LevelRoot {
 			// Refused before anything is queued or pushed: a host the owner did not allow
 			// cannot even put a root card in front of the owner.
-			if !s.bastionAllowed(h.EnrollmentID, req.PeerAddress) {
+			if !s.bastionAllowed(ctx, q, h, req.PeerAddress) {
 				return errForbidden("this host (at this address) is not allowed to ask for root on the bastion; the owner sets that under Settings → Bastion access")
 			}
 		}
@@ -458,8 +458,11 @@ func (s *Server) bastionAction(ctx context.Context, q *store.Q, r *store.Request
 		}
 		return a, nil
 	}
-	if in.Action != canon.ActionApprove {
-		return a, errBad("action must be approve or deny")
+	if in.Action != canon.ActionApprove && in.Action != canon.ActionConfirm {
+		return a, errBad("action must be approve, confirm or deny")
+	}
+	if in.Action == canon.ActionConfirm && level != api.LevelRoot {
+		return a, errBad("only a root session takes a second approval")
 	}
 	ttl := in.TTLSeconds
 	if ttl == 0 {
@@ -477,7 +480,7 @@ func (s *Server) bastionAction(ctx context.Context, q *store.Q, r *store.Request
 		}
 		return a, nil
 	}
-	if !s.bastionAllowed(h.EnrollmentID, r.PeerAddress) {
+	if !s.bastionAllowed(ctx, q, h, r.PeerAddress) {
 		return a, errConflict("this host is not on the bastion allowlist")
 	}
 	a.AlertChannel = s.notify.Configured()
@@ -485,14 +488,31 @@ func (s *Server) bastionAction(ctx context.Context, q *store.Q, r *store.Request
 		if in.CloseBuckets != nil && *in.CloseBuckets {
 			return a, errBad("the store is not sealed: there are no buckets to close")
 		}
-		return a, nil
+	} else {
+		if in.CloseBuckets == nil {
+			return a, errBad("choose whether to close all open buckets first (close_buckets)")
+		}
+		a.OpenBuckets, a.CloseBuckets = canon.OpenList(s.openBuckets(ctx, q)), *in.CloseBuckets
 	}
-	if in.CloseBuckets == nil {
-		return a, errBad("choose whether to close all open buckets first (close_buckets)")
+	// The second signature (decision 261210-190000-01): only after the first, recently, with
+	// the same choice.
+	if in.Action == canon.ActionConfirm {
+		f, err := q.GetBastionFirst(ctx, r.ID)
+		if err != nil {
+			return a, errConflict("this root session has no first approval to confirm; approve it first")
+		}
+		if s.now().Sub(f.ApprovedAt) > bastionConfirmWithin {
+			return a, errConflict("the first approval is more than 5 minutes old; approve it again")
+		}
+		if f.TTLSeconds != a.TTLSeconds || f.CloseBuckets != a.CloseBuckets {
+			return a, errConflict("the confirmation differs from the first approval (duration or closing buckets); approve again")
+		}
 	}
-	a.OpenBuckets, a.CloseBuckets = canon.OpenList(s.openBuckets(ctx, q)), *in.CloseBuckets
 	return a, nil
 }
+
+// bastionConfirmWithin is how long a root session's first approval waits for its second.
+const bastionConfirmWithin = 5 * time.Minute
 
 // applyBastion applies a signed bastion decision inside apply's transaction. Everything the
 // card said is rebuilt from current state and must still be what was signed; the open list
@@ -506,7 +526,7 @@ func (s *Server) applyBastion(ctx context.Context, q *store.Q, r *store.Request,
 		return errConflict("the requesting host's identity was revoked")
 	}
 	choice := api.ChallengeRequest{Action: a.Action, TTLSeconds: a.TTLSeconds}
-	if a.Action == canon.ActionApprove && a.Level == api.LevelRoot && a.Sealed {
+	if a.Action != canon.ActionDeny && a.Level == api.LevelRoot && a.Sealed {
 		choice.CloseBuckets = &a.CloseBuckets
 	}
 	want, err := s.bastionAction(ctx, q, r, h, choice)
@@ -523,10 +543,25 @@ func (s *Server) applyBastion(ctx context.Context, q *store.Q, r *store.Request,
 		return errConflict("the request, the allowlist or the bastion's configuration changed since the card was shown; review again")
 	}
 	if a.Action == canon.ActionDeny {
+		if err := q.DeleteBastionFirst(ctx, r.ID); err != nil {
+			return err
+		}
 		if err := q.DecideRequest(ctx, r.ID, api.StatusDenied, "denied by owner", now); err != nil {
 			return decideErr(err)
 		}
 		return q.Audit(ctx, now, "owner", "deny", "request:"+r.ID, fmt.Sprintf("bastion %s for %s %s", a.Level, r.HostName, detail))
+	}
+	// A root session's first signature records the choice and leaves the request waiting for
+	// the second (decision 261210-190000-01); nothing is signed or opened yet.
+	if a.Action == canon.ActionApprove && a.Level == api.LevelRoot {
+		if err := q.SetBastionFirst(ctx, r.ID, store.BastionFirst{TTLSeconds: a.TTLSeconds, CloseBuckets: a.CloseBuckets, ApprovedAt: now}); err != nil {
+			return err
+		}
+		return q.Audit(ctx, now, "owner", "bastion_root_first", "request:"+r.ID,
+			fmt.Sprintf("ROOT %s for %s enrollment=%s ttl=%d src=%s close=%t (1 of 2) %s", r.Principal, r.HostName, a.HostID, a.TTLSeconds, r.PeerAddress, a.CloseBuckets, detail))
+	}
+	if err := q.DeleteBastionFirst(ctx, r.ID); err != nil {
+		return err
 	}
 	if err := q.DecideRequest(ctx, r.ID, api.StatusApproved, "approved by owner", now); err != nil {
 		return decideErr(err)
@@ -622,7 +657,13 @@ func (s *Server) afterBastionDecision(ctx context.Context, sg canon.Signed) (api
 	a := sg.Action
 	out := api.BastionDecision{ID: a.ID, Kind: api.KindBastion, Level: a.Level, Status: api.StatusDenied}
 	q := s.store.Q()
-	if a.Action != canon.ActionApprove {
+	if a.Action == canon.ActionApprove && a.Level == api.LevelRoot {
+		// The first of two signatures: the request still waits. The alert goes with the second,
+		// which issues the certificate.
+		out.Status, out.Step = api.StatusPending, 1
+		return out, nil
+	}
+	if a.Action == canon.ActionDeny {
 		s.notify.Send("aqmas: decision", fmt.Sprintf("aqmas: deny bastion %s for %s [ref %s]", a.Level, a.RequestingHost, ref(a.ID)), s.cfg.PublicBaseURL+"/")
 		return out, nil
 	}
@@ -694,16 +735,22 @@ func (s *Server) closeAllDrained() bool {
 // bastionAllowList reads the allowlist that root keeps (the "bastion-allow" Setup task
 // writes it next to the configuration). The broker can read it and cannot change it; sshd
 // enforces the same addresses on the admin account's principals line.
-func (s *Server) bastionAllowList() []maint.AllowedHost {
+func (s *Server) bastionAllowList() maint.BastionAllowParams {
 	if s.bastionAllowFile == "" {
-		return nil
+		return maint.BastionAllowParams{Hosts: []maint.AllowedHost{}}
 	}
 	return maint.ReadAllow(s.bastionAllowFile)
 }
 
-// bastionAllowed: the enrollment is listed and the request came from its listed address.
-func (s *Server) bastionAllowed(enrollment, address string) bool {
-	return slices.ContainsFunc(s.bastionAllowList(), func(h maint.AllowedHost) bool { return h.ID == enrollment && h.Address == address })
+// bastionAllowed: the enrollment is listed and the request came from its listed address; or
+// root allows any host admitted to Personal (decision 261210-190000-01) and this one is, now.
+// The certificate is bound to the asking address either way (issueBastionGrant).
+func (s *Server) bastionAllowed(ctx context.Context, q *store.Q, h *store.Host, address string) bool {
+	allow := s.bastionAllowList()
+	if allow.AnyPersonal {
+		return address != "" && q.PersonalAdmission(ctx, h.ID, s.now()) == nil
+	}
+	return slices.ContainsFunc(allow.Hosts, func(a maint.AllowedHost) bool { return a.ID == h.EnrollmentID && a.Address == address })
 }
 
 // ---- web views ----
@@ -728,6 +775,9 @@ func (s *Server) bastionItem(ctx context.Context, rq *store.Request) (*api.Pendi
 	if pb.Level == api.LevelRoot {
 		it.Risk, pb.CertProfile, pb.OpenBuckets = "high", profileRoot, s.openBuckets(ctx, q)
 		pb.AlertChannel = s.notify.Configured()
+		if f, err := q.GetBastionFirst(ctx, rq.ID); err == nil && s.now().Sub(f.ApprovedAt) <= bastionConfirmWithin {
+			pb.First = &api.BastionFirst{TTLSeconds: f.TTLSeconds, CloseBuckets: f.CloseBuckets, At: f.ApprovedAt, Until: f.ApprovedAt.Add(bastionConfirmWithin)}
+		}
 	}
 	since := s.now().Add(-7 * 24 * time.Hour)
 	if it.SimilarRecent, err = q.CountSimilar(ctx, rq.HostID, rq.TargetHost, rq.LoginUser, since); err != nil {
@@ -753,6 +803,9 @@ func (s *Server) handleBastionView(w http.ResponseWriter, r *http.Request, _ str
 	if b := s.cfg.Bastion; b.Enabled() {
 		v.Enabled, v.Name, v.Address, v.Port, v.AdminUser, v.Exec = true, b.Name, b.Address, b.Port, b.AdminUser, b.Exec
 	}
+	if s.installedByFile != "" {
+		v.SuggestedAdminUser = maint.ReadInstalledBy(s.installedByFile)
+	}
 	q := s.store.Q()
 	now := s.now()
 	hosts, err := q.Hosts(ctx)
@@ -760,7 +813,9 @@ func (s *Server) handleBastionView(w http.ResponseWriter, r *http.Request, _ str
 		s.writeErr(w, r, err)
 		return
 	}
-	allow := s.bastionAllowList()
+	allowList := s.bastionAllowList()
+	allow := allowList.Hosts
+	v.AnyPersonal = allowList.AnyPersonal
 	for _, h := range hosts {
 		if h.RevokedAt != nil || !now.Before(h.NotAfter) {
 			continue

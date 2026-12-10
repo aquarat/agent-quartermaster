@@ -378,7 +378,11 @@ export function canonicalParams(task: string, params: Record<string, unknown>): 
       // The complete list, sorted by enrollment id (ASCII), without duplicates.
       hosts.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       if (hosts.some((x, i) => i > 0 && hosts[i - 1]!.id === x.id)) throw new Error("bastion-allow: a host is listed twice");
-      out = `{"hosts":[${hosts.map((x) => `{"id":${goString(x.id)},"name":${goString(x.name)},"address":${goString(x.address)}}`).join(",")}]}`;
+      // Any host admitted to Personal (decision 261210-190000-01): the list is then empty, and
+      // the flag follows it (Go's omitempty: absent when false).
+      const any = "any_personal" in params ? f.bool("any_personal") === "true" : false;
+      if (any && hosts.length) throw new Error("bastion-allow: either any host admitted to Personal, or a list of hosts");
+      out = `{"hosts":[${hosts.map((x) => `{"id":${goString(x.id)},"name":${goString(x.name)},"address":${goString(x.address)}}`).join(",")}]${any ? `,"any_personal":true` : ""}}`;
       break;
     }
     case "os-update":
@@ -464,6 +468,7 @@ export function paramLines(task: string, p: Record<string, unknown>): string[] {
       ];
     case "bastion-allow": {
       const hosts = (p["hosts"] as Array<{ id: string; name: string; address: string }>) ?? [];
+      if (p["any_personal"] === true) return ["ANY HOST ADMITTED TO PERSONAL may ask for root, each session a red card approved twice; the certificate works only from the asking host's address."];
       return hosts.length ? hosts.map((x) => `${x.name} from ${x.address} (enrollment ${x.id})`) : ["Nobody: no host may ask for root."];
     }
     case "os-update":

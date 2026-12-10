@@ -74,7 +74,7 @@ describe("bastion access in a DOM", () => {
     expect(c.textContent).toContain(ROOT_CONSEQUENCES);
     expect([...c.querySelectorAll(".root-open-list li")].map((li) => li.textContent)).toEqual(["SSH user CA", "personal/paas/staging-env"]);
     expect(c.textContent).toContain("You will be alerted when it is issued.");
-    expect(c.querySelector("button.approve")!.textContent).toBe("Approve root session…");
+    expect(c.querySelector("button.approve")!.textContent).toBe("Approve root session (1 of 2)…");
     expect(c.querySelector("button.approve")!.classList.contains("root")).toBe(true);
     expect(c.querySelector(".agent")!.textContent).toContain("replace the tunnel credentials file");
     expect(c.querySelectorAll('input[type="checkbox"]').length).toBe(0); // not selectable for anything
@@ -130,12 +130,21 @@ describe("bastion access in a DOM", () => {
     expect(dlg.querySelector(".root-block")!.textContent).toContain("STAY OPEN");
 
     const gets = auth.gets.length;
+    expect(dlg.querySelector(".headline")!.textContent).toContain("Step 1 of 2");
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     expect(auth.gets.length).toBe(gets + 1); // the prompt starts inside the tap
+    // Two signatures (decision 261210-190000-01): the sheet goes on to the confirmation, the
+    // same choice, the request read again.
+    await until(() => !!dlg.querySelector(".headline")?.textContent?.includes("Step 2 of 2") && !!dlg.querySelector("button.confirm:not(:disabled)"));
+    expect(bodies(path).at(-1)).toEqual({ action: "confirm", ttl_seconds: 1800, close_buckets: false });
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", action: "approve" });
+    expect(m.store.pending.some((x) => x.id === rootItem.id)).toBe(true); // still waiting
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    expect(auth.gets.length).toBe(gets + 2);
     // The sheet closes by itself; the result is in the page's notice and, since buckets were
     // left open, it stays until dismissed.
     await until(() => !dlg.open && !!warnings().querySelector(".notice-word.ok"));
-    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", close_buckets: false, ttl_seconds: 1800 });
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ kind: "bastion", level: "root", action: "confirm", close_buckets: false, ttl_seconds: 1800 });
     const w = warnings().lastElementChild as HTMLElement;
     expect(w.textContent).toContain("left open");
     expect(w.textContent).toContain("Alert sent.");
@@ -144,7 +153,7 @@ describe("bastion access in a DOM", () => {
     expect(w.classList.contains("warn")).toBe(false); // not the global warning style
     button(w, "Dismiss").click();
     expect(warnings().textContent).toBe("");
-  });
+  }, 20_000);
 
   test("while the root certificate is valid a red banner shows on every page", async () => {
     await until(() => !!root.querySelector("#root-banner"));
@@ -166,6 +175,9 @@ describe("bastion access in a DOM", () => {
     button(dlg, "Continue").click();
     await until(() => !!dlg.querySelector("button.confirm"));
     dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    // Step 2 of 2 follows by itself; its tap issues the certificate and alerts.
+    await until(() => !!dlg.querySelector(".headline")?.textContent?.includes("Step 2 of 2") && !!dlg.querySelector("button.confirm:not(:disabled)"));
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
     await until(() => !dlg.open && !!warnings().querySelector(".breakglass"));
     expect(warnings().textContent).toContain("1 bucket closed");
     expect(warnings().querySelector(".breakglass")!.textContent).toContain("ALERT NOT DELIVERED");
@@ -173,7 +185,7 @@ describe("bastion access in a DOM", () => {
     expect(warnings().getAttribute("aria-live")).toBe("assertive");
     expect(warnings().querySelector("[role], [aria-live]")).toBeNull();
     m.store.bastion.alertOutcome = "sent";
-  });
+  }, 20_000);
 
   test("inspect approval: no close choice anywhere, nothing about buckets on the wire", async () => {
     card(inspectItem.id).querySelector<HTMLButtonElement>("button.approve")!.click();
@@ -271,6 +283,22 @@ describe("bastion access in a DOM", () => {
     expect(m.store.setup.received.find((r) => r.task === "bastion-allow")!.params).toBe(
       '{"hosts":[{"id":"01HZX0DEV1ENROLLMENT000001","name":"dev-1","address":"192.0.2.21"},{"id":"01HZX0LAPTOPENROLLMENT0003","name":"laptop","address":"192.0.2.30"}]}',
     );
+    // Any host admitted to Personal (decision 261210-190000-01): the list is not used, and the
+    // signed parameters say so.
+    const form = () => sec.querySelector<HTMLElement>('[data-task="bastion-allow"]')!;
+    // Once the first run is over, the form is offered again.
+    await until(() => !!button(form(), "Apply…") && !form().querySelector("button.confirm"), 8000);
+    const anyRadio = form().querySelector<HTMLInputElement>('input[name="bastion-allow-mode"][value="any"]')!;
+    anyRadio.checked = true;
+    anyRadio.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    expect([...form().querySelectorAll<HTMLInputElement>(".bastion-hosts input")].every((b) => b.disabled)).toBe(true);
+    const sent = m.store.setup.received.length;
+    button(form(), "Apply…").click();
+    await until(() => !!form().querySelector("button.confirm"));
+    expect(form().textContent).toContain("Any host admitted to Personal may ask for a root session");
+    form().querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => m.store.setup.received.length > sent);
+    expect(m.store.setup.received.at(-1)!.params).toBe('{"hosts":[],"any_personal":true}');
   });
 
   test("revoking an active session goes through the ordinary grant revoke", async () => {

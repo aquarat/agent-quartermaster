@@ -70,6 +70,9 @@ export interface PendingBastion {
   /** Labels of the buckets open right now, sorted (root only). */
   open_buckets: string[] | null;
   alert_channel?: boolean;
+  /** A root session's first approval (decision 261210-190000-01): the confirmation repeats
+   * this choice before `until`. */
+  first?: { ttl_seconds: number; close_buckets: boolean; at: string; until: string };
 }
 
 /** A maintenance task queued by an agent, kind "setup" (api.PendingSetup). */
@@ -93,6 +96,8 @@ export interface BastionDecision {
   level: string;
   closed_count: number;
   alert: string; // root: sent | failed | off
+  /** 1: a root session's first approval went through; it waits for the confirmation. */
+  step?: number;
 }
 
 export interface BastionHost {
@@ -128,6 +133,10 @@ export interface BastionView {
   admin_user?: string;
   /** Agents may ask to run exact commands as root here ([bastion] exec). */
   exec?: boolean;
+  /** Root allows any host admitted to Personal to ask for root (decision 261210-190000-01). */
+  any_personal?: boolean;
+  /** The account that installed aqmas here: the suggested admin account. */
+  suggested_admin_user?: string;
   inspect_user: string;
   ssh_ca: string;
   sealed: boolean;
@@ -341,7 +350,7 @@ export interface UIState {
   config_changed?: boolean;
 }
 
-export type Action = "approve" | "deny" | "revoke" | "add" | "rename" | "remove" | 'activate' | 'create' | 'replace' | 'admit';
+export type Action = "approve" | "deny" | "revoke" | "add" | "rename" | "remove" | 'activate' | 'create' | 'replace' | 'admit' | "confirm";
 
 export interface ChallengeRequest {
   standing_seconds?:number;

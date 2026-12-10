@@ -101,21 +101,23 @@ type Server struct {
 	bastionOn bool
 	// bastionAllowFile is root's allowlist next to the configuration ("" without one).
 	bastionAllowFile string
-	updates          updateState
-	cfg              *config.Config
-	log              *slog.Logger
-	now              func() time.Time
-	store            *store.Store
-	pki              *pki.PKI
-	wa               *webauthn.WebAuthn
-	rpID             string
-	ownerID          []byte
-	notify           *notify.Notifier
-	push             *pushState // nil: no Web Push in this mode (push.go)
-	access           *cfaccess.Verifier
-	bcast            broadcaster
-	cf               cfState // milestone 2; zero when cloudflare.enabled is false
-	gh               ghState // the GitHub proxy (docs/GITHUB.md)
+	// installedByFile is where the installer recorded who installed aqmas ("" without one).
+	installedByFile string
+	updates         updateState
+	cfg             *config.Config
+	log             *slog.Logger
+	now             func() time.Time
+	store           *store.Store
+	pki             *pki.PKI
+	wa              *webauthn.WebAuthn
+	rpID            string
+	ownerID         []byte
+	notify          *notify.Notifier
+	push            *pushState // nil: no Web Push in this mode (push.go)
+	access          *cfaccess.Verifier
+	bcast           broadcaster
+	cf              cfState // milestone 2; zero when cloudflare.enabled is false
+	gh              ghState // the GitHub proxy (docs/GITHUB.md)
 	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
 	// unset or in any mode but normal serving.
 	vet *vetFeed
@@ -294,6 +296,7 @@ func New(o Options) (*Server, error) {
 		s.fleetOn = true
 		if o.ConfigPath != "" {
 			s.bastionAllowFile = maint.AllowPath(filepath.Dir(o.ConfigPath))
+			s.installedByFile = maint.InstalledByPath(filepath.Dir(o.ConfigPath))
 		}
 		if cfg.Vetting.Socket != "" {
 			if err := st.InitVetting(context.Background()); err != nil {

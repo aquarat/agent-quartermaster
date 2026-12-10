@@ -3066,6 +3066,7 @@ for root. There is no `standing_hours` key, and no `standing` object of this kin
 
 ```
 aqmas ssh bastion --why "…" [--level inspect|root] [--ttl D] [-- <inspect command>]
+aqmas ssh|mosh [ADMIN@]BASTION-OR-ADDRESS --why "…"  # root as the admin account (two taps)
 aqmas cert bastion --why "…"                      # inspect only
 aqmas bastion                                     # what this host may ask for
 aqmas bastion task <task> --why "…" [--keep-days N]

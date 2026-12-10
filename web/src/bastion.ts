@@ -63,12 +63,14 @@ export function bastionCard(p: PendingItem, k: BastionCardHooks): HTMLElement {
   ];
   const who = h("h3", { class: "target" }, h("bdi", { class: "user" }, vt(b?.login_user ?? "?")), h("span", { class: "at" }, "@"), h("bdi", { class: "host" }, vt(b?.target ?? "?")));
   const top = { host: p.requesting_host, address: p.requesting_address, ref: k.ref(p.id), expires: k.until(p.expires_at) };
+  // A root session approved once and waiting for its confirmation (decision 261210-190000-01).
+  const first = root && b?.first && Date.parse(b.first.until) > Date.now() ? b.first : undefined;
   const actions = [
     h("button", { class: "btn deny", type: "button", on: { click: () => k.deny(p) } }, "Deny…"),
     h(
       "button",
       { class: `btn approve${root ? " root" : ""}`, type: "button", disabled: !known, title: known ? undefined : "Access to the bastion is no longer installed: this can only be denied", on: { click: () => k.approve(p) } },
-      root ? "Approve root session…" : "Approve…",
+      first ? "Confirm root session (2 of 2)…" : root ? "Approve root session (1 of 2)…" : "Approve…",
     ),
   ];
   if (root) {
@@ -83,7 +85,16 @@ export function bastionCard(p: PendingItem, k: BastionCardHooks): HTMLElement {
       warnings: [
         h("p", { class: "root-consequences" }, ROOT_CONSEQUENCES),
         openBucketsBlock(b?.sealed === true, b?.open_buckets ?? []),
-        b?.sealed ? h("p", { class: "muted" }, "You choose on the next step whether to close them first (the default).") : null,
+        b?.sealed && !first ? h("p", { class: "muted" }, "You choose on the next step whether to close them first (the default).") : null,
+        first
+          ? h(
+              "p",
+              { class: "warn bastion-first" },
+              `Approved once (step 1 of 2) for ${duration(first.ttl_seconds)}${b?.sealed ? (first.close_buckets ? ", closing open buckets first" : ", LEAVING open buckets open") : ""}. Confirm it before `,
+              h("time", { datetime: first.until }, new Date(first.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+              " to issue the certificate, or deny it.",
+            )
+          : h("p", { class: "muted" }, "Approving takes two passkey taps: the approval, then its confirmation."),
         alertLine(b?.alert_channel === true),
         odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
       ],
@@ -356,8 +367,10 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
 
 // ---- Settings → Bastion access ----
 
-/** The complete, sorted allowlist the bastion-allow task signs, from the ticked hosts. */
-export function allowParams(hosts: readonly BastionHost[], ticked: ReadonlySet<string>): { hosts: Array<{ id: string; name: string; address: string }> } {
+/** The complete, sorted allowlist the bastion-allow task signs, from the ticked hosts; or any
+ * host admitted to Personal (decision 261210-190000-01), with an empty list. */
+export function allowParams(hosts: readonly BastionHost[], ticked: ReadonlySet<string>, anyPersonal = false): { hosts: Array<{ id: string; name: string; address: string }>; any_personal?: true } {
+  if (anyPersonal) return { hosts: [], any_personal: true };
   return {
     hosts: hosts
       .filter((x) => ticked.has(x.id))
@@ -452,7 +465,7 @@ export class BastionPanel {
   private render(): void {
     const v = this.view;
     if (!v) return;
-    const headKey = JSON.stringify([v.enabled, v.name, v.address, v.port, v.admin_user, v.inspect_user, v.root_until, v.alert_channel, v.sealed]);
+    const headKey = JSON.stringify([v.enabled, v.name, v.address, v.port, v.admin_user, v.inspect_user, v.root_until, v.alert_channel, v.sealed, v.any_personal, v.hosts]);
     if (headKey !== this.keys.head) {
       this.keys.head = headKey;
       replace(
@@ -463,11 +476,12 @@ export class BastionPanel {
               "div",
               { class: "bastion-status on" },
               h("p", null, h("span", { class: "badge setup-state state-done" }, "Installed"), " Agents reach this machine as ", h("bdi", { class: "mono" }, vt(v.name ?? "")), " (", h("bdi", null, vt(v.address ?? "")), `, port ${v.port ?? 22}).`),
-              h("dl", { class: "facts" }, h("dt", null, "Inspect"), h("dd", null, h("bdi", { class: "mono" }, vt(v.inspect_user)), " — fixed log and status commands only, amber card"), h("dt", null, "Root"), h("dd", null, h("bdi", { class: "mono" }, vt(v.admin_user ?? "")), " — your admin account, red card, at most 1 hour, listed hosts only")),
+              h("dl", { class: "facts" }, h("dt", null, "Inspect"), h("dd", null, h("bdi", { class: "mono" }, vt(v.inspect_user)), " — fixed log and status commands only, amber card"), h("dt", null, "Root"), h("dd", null, h("bdi", { class: "mono" }, vt(v.admin_user ?? "")), " — your admin account, red card approved twice, at most 1 hour")),
             )
           : h("div", { class: "bastion-status off" }, h("p", null, h("span", { class: "badge setup-state state-blocked" }, "Not installed"), " This machine's sshd accepts only your emergency key. Run “Allow aqmas access to the bastion” below to let aqmas issue certificates for it.")),
         v.enabled && !v.alert_channel ? h("p", { class: "warn" }, ROOT_NO_ALERT, " A root session would be approved without a push notification.") : null,
-        v.enabled ? h("p", null, "May ask for root: ", (v.hosts ?? []).some((x) => x.allowed) ? (v.hosts ?? []).filter((x) => x.allowed).map((x, i) => [i ? ", " : "", h("bdi", { class: "host-name" }, vt(x.name)), " (", h("bdi", null, vt(x.allowed_address ?? x.address)), ")"]) : h("strong", null, "nobody"), ".") : null,
+        v.enabled && v.any_personal ? h("p", null, "May ask for root: ", h("strong", null, "any host admitted to Personal"), " (each certificate only from the asking host's address).") : null,
+        v.enabled && !v.any_personal ? h("p", null, "May ask for root: ", (v.hosts ?? []).some((x) => x.allowed) ? (v.hosts ?? []).filter((x) => x.allowed).map((x, i) => [i ? ", " : "", h("bdi", { class: "host-name" }, vt(x.name)), " (", h("bdi", null, vt(x.allowed_address ?? x.address)), ")"]) : h("strong", null, "nobody"), ".") : null,
         h("p", { class: "muted" }, "Your emergency key is never touched by any of this and stays the way in when aqmas is down."),
       );
     }
@@ -515,8 +529,8 @@ export class BastionPanel {
 
   private formKey(t: SetupTask): unknown {
     const v = this.view;
-    if (t.id === "bastion-access") return [v?.ssh_ca, v?.enabled, v?.name, v?.address, v?.port, v?.admin_user, v?.exec];
-    if (t.id === "bastion-allow") return [v?.hosts, v?.admin_user, v?.name];
+    if (t.id === "bastion-access") return [v?.ssh_ca, v?.enabled, v?.name, v?.address, v?.port, v?.admin_user, v?.exec, v?.suggested_admin_user];
+    if (t.id === "bastion-allow") return [v?.hosts, v?.admin_user, v?.name, v?.any_personal];
     return null;
   }
 
@@ -530,7 +544,9 @@ export class BastionPanel {
         const name = text("bastion", b.name ?? "bastion");
         const address = text("192.0.2.10", b.address ?? "");
         const port = text("22", String(b.port ?? 22));
-        const admin = text("alice", b.admin_user ?? "");
+        // Your account here: as configured, else the account that installed aqmas (the
+        // installer's SUDO_USER, decision 261210-190000-01); change it if it is not yours.
+        const admin = text("alice", b.admin_user ?? b.suggested_admin_user ?? "");
         const exec = h("input", { type: "checkbox", id: "bastion-exec", checked: b.exec === true });
         port.inputMode = "numeric";
         const collect = (): Collected => {
@@ -573,7 +589,18 @@ export class BastionPanel {
       case "bastion-allow": {
         if (!b) return can ? [h("p", { class: "muted", role: "status" }, "Loading…")] : [];
         const hosts = b.hosts ?? [];
-        if (!hosts.length) return [h("p", { class: "empty" }, "No enrolled hosts.")];
+        // Either any host admitted to Personal, or the ticked ones (decision 261210-190000-01).
+        const anyRadio = h("input", { type: "radio", name: "bastion-allow-mode", value: "any", checked: b.any_personal === true });
+        const listRadio = h("input", { type: "radio", name: "bastion-allow-mode", value: "list", checked: b.any_personal !== true });
+        anyRadio.disabled = listRadio.disabled = !can;
+        const mode = h(
+          "fieldset",
+          { class: "bastion-allow-mode" },
+          h("legend", null, "Who may ask for root"),
+          h("label", { class: "check" }, anyRadio, " Any host admitted to Personal: each root session is a red card you approve twice, and its certificate works only from the asking host's address"),
+          h("label", { class: "check" }, listRadio, " Only the hosts ticked below, from the address shown"),
+        );
+        if (!hosts.length && b.any_personal !== true && !can) return [h("p", { class: "empty" }, "No enrolled hosts.")];
         const boxes = hosts.map((x) => {
           const c = tick([h("bdi", { class: "host-name" }, vt(x.name)), " ", h("span", { class: "addr" }, vt(x.allowed && x.allowed_address ? x.allowed_address : x.address)), x.class ? h("span", { class: "muted" }, ` · ${vt(x.class)}`) : null, x.gone ? [" ", h("span", { class: "badge setup-state state-blocked" }, "No longer enrolled")] : null], x.allowed);
           c.el.disabled = !can;
@@ -581,9 +608,27 @@ export class BastionPanel {
           return c;
         });
         const list = h("ul", { class: "setup-passkeys bastion-hosts" }, boxes.map((c) => h("li", null, c.row)));
-        if (!can) return [list];
+        const sync = () => {
+          for (const c of boxes) c.el.disabled = !can || anyRadio.checked;
+          list.classList.toggle("muted", anyRadio.checked);
+        };
+        anyRadio.addEventListener("change", sync);
+        listRadio.addEventListener("change", sync);
+        sync();
+        if (!can) return [mode, list];
         const collect = (): Collected => {
           const ticked = new Set(hosts.filter((_, i) => boxes[i]!.el.checked).map((x) => x.id));
+          if (anyRadio.checked) {
+            return {
+              params: allowParams(hosts, ticked, true),
+              summary: [
+                rootBand("WHO MAY ASK FOR ROOT ON THE BASTION"),
+                h("p", { class: "headline pos" }, "Any host admitted to Personal may ask for a root session as ", h("bdi", { class: "val" }, vt(b.admin_user ?? "")), "."),
+                h("p", { class: "warn" }, "sshd then accepts a root certificate from any address: the certificate itself is bound to the asking host's address, which aqmas sets. Today only the hosts on the list can, and root alone keeps that list."),
+                h("p", { class: "muted" }, "Every root session still needs its red card, approved twice."),
+              ],
+            };
+          }
           const params = allowParams(hosts, ticked);
           const added = hosts.filter((x) => ticked.has(x.id) && !x.allowed);
           const removed = hosts.filter((x) => !ticked.has(x.id) && x.allowed);
@@ -598,7 +643,7 @@ export class BastionPanel {
             ],
           };
         };
-        return [h("p", { class: "muted" }, "Ticked hosts may ask for a root session, from the address shown. The list is kept by root, not by the broker; this machine's sshd enforces the same addresses."), list, run("Apply…", collect)];
+        return [h("p", { class: "muted" }, "This is kept by root, not by the broker. With a list, this machine's sshd enforces the same addresses."), mode, list, run("Apply…", collect)];
       }
       case "os-update": {
         if (!can) return [];

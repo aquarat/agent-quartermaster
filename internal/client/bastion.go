@@ -66,6 +66,8 @@ type BastionOptions struct {
 	Why     string
 	Fresh   bool
 	Command []string
+	// Mosh: a root session through mosh (`aqmas mosh`); the arguments are in Command.
+	Mosh bool
 }
 
 func checkWhy(why string) (string, error) {
@@ -104,15 +106,57 @@ func validBastionInfo(info *api.BastionInfo) error {
 	return nil
 }
 
-// IsBastion reports whether host is the name under which the server offers the bastion
-// itself. Any failure (not installed, old server, unreachable) is "no".
+// IsBastion reports whether host is the bastion itself: the name under which the server
+// offers it, or its address (`aqmas mosh 192.0.2.10`; decision 261210-190000-01). Any failure
+// (not installed, old server, unreachable) is "no".
 func (e *Env) IsBastion(ctx context.Context, host string) bool {
 	_, c, err := e.authedClient()
 	if err != nil {
 		return false
 	}
 	info, err := c.BastionInfo(ctx)
-	return err == nil && validBastionInfo(info) == nil && info.Name == host
+	return err == nil && validBastionInfo(info) == nil && isBastionName(info, host)
+}
+
+func isBastionName(info *api.BastionInfo, host string) bool {
+	return host == info.Name || host == info.Address
+}
+
+// BastionLevelFor is the level a request for the bastion asks for (decision
+// 261210-190000-01). --level decides when given. Otherwise the login user does: the admin
+// account asks for a root session, the inspect account for inspect; with no user typed, the
+// local user stands for it (as for any target), so an interactive session under the owner's
+// own account asks for root and anyone else's for read-only inspect; a command with no user
+// typed is always inspect.
+func (e *Env) BastionLevelFor(ctx context.Context, o BastionOptions) (string, error) {
+	if o.Level != "" {
+		return bastionLevel(o)
+	}
+	_, c, err := e.authedClient()
+	if err != nil {
+		return "", err
+	}
+	info, err := c.BastionInfo(ctx)
+	if err != nil || validBastionInfo(info) != nil {
+		return api.LevelInspect, nil // bastionStart says what is wrong
+	}
+	user := o.User
+	if user == "" {
+		// A command with no user typed is what agents run to read logs (`aqmas ssh bastion
+		// --why … -- logs aqmasd`): read-only inspect, as before, even under the owner's own
+		// account. A root session is asked for interactively, or by naming the account.
+		if len(o.Command) > 0 && !o.Mosh {
+			return api.LevelInspect, nil
+		}
+		user = e.User
+	}
+	switch {
+	case user == info.AdminUser:
+		return api.LevelRoot, nil
+	case user == info.InspectUser || o.User == "":
+		return api.LevelInspect, nil
+	}
+	return "", &UsageError{Msg: fmt.Sprintf("on the bastion, %s is the admin account (a root session) and %s the read-only inspect account; %s is neither", info.AdminUser, info.InspectUser, user)}
 }
 
 // NotATarget reports the errors with which the server says "no SSH target of that name":
@@ -153,8 +197,8 @@ func (e *Env) bastionStart(ctx context.Context, o BastionOptions) (level, why st
 	if err = validBastionInfo(info); err != nil {
 		return
 	}
-	if o.Host != info.Name {
-		err = &UsageError{Msg: fmt.Sprintf("--level is for the bastion itself, which this aqmasd calls %q", info.Name)}
+	if !isBastionName(info, o.Host) {
+		err = &UsageError{Msg: fmt.Sprintf("--level is for the bastion itself, which this aqmasd calls %q (%s)", info.Name, info.Address)}
 		return
 	}
 	want := info.InspectUser
@@ -391,13 +435,18 @@ func (e *Env) BastionRoot(ctx context.Context, o BastionOptions, run RunSSH) (in
 		return 0, &UsageError{Msg: fmt.Sprintf("--ttl for a root session is between 1m and %ds", info.RootMaxSeconds)}
 	}
 	if !info.RootAllowed {
-		return 0, errors.New("this host (at this address) may not ask for root on the bastion; the owner sets who may under Settings → Bastion access")
+		return 0, errors.New("this host (at this address) may not ask for root on the bastion; the owner sets who may under Settings → Setup (\"Set who may ask for root on the bastion\")")
+	}
+	if o.Mosh {
+		if err := CheckMoshArgs(o.Command); err != nil {
+			return 0, err
+		}
 	}
 	ttl := o.TTL
 	if ttl == 0 {
 		ttl = min(30*time.Minute, time.Duration(info.RootMaxSeconds)*time.Second)
 	}
-	e.logf("This asks for ROOT on the bastion; the owner will see a red card.")
+	e.logf("This asks for ROOT on the bastion as %s; the owner will see a red card and approves it twice.", info.AdminUser)
 	created, st, priv, err := e.requestBastion(ctx, cfg, c, info, api.LevelRoot, why, ttl)
 	if err != nil {
 		return 0, err
@@ -429,7 +478,13 @@ func (e *Env) BastionRoot(ctx context.Context, o BastionOptions, run RunSSH) (in
 	if err != nil {
 		return 0, err
 	}
-	argv, err := BuildSSHArgv(p, o.Command)
+	build := BuildSSHArgv
+	if o.Mosh {
+		// mosh starts mosh-server over this one ssh login; the session then lives on UDP, as
+		// any mosh session does, also after the certificate expires.
+		build = BuildMoshArgv
+	}
+	argv, err := build(p, o.Command)
 	if err != nil {
 		return 0, err
 	}
@@ -476,9 +531,9 @@ func (e *Env) BastionShow(ctx context.Context) error {
 	fmt.Fprintf(w, "bastion      %s (%s port %d)\n", info.Name, info.Address, info.Port)
 	fmt.Fprintf(w, "inspect      as %s, read-only commands, up to %s (default %s): aqmas ssh %s --why \"...\" -- logs aqmasd\n",
 		info.InspectUser, time.Duration(info.InspectMaxSeconds)*time.Second, time.Duration(info.InspectDefault)*time.Second, info.Name)
-	root := "NOT allowed from this host (the owner sets who may ask under Settings → Bastion access)"
+	root := "NOT allowed from this host (the owner sets who may ask under Settings → Setup)"
 	if info.RootAllowed {
-		root = fmt.Sprintf("allowed from this host, up to %s, red card every time: aqmas ssh %s --level root --why \"...\"", time.Duration(info.RootMaxSeconds)*time.Second, info.Name)
+		root = fmt.Sprintf("allowed from this host, up to %s, red card approved twice every time: aqmas ssh|mosh %s@%s --why \"...\"", time.Duration(info.RootMaxSeconds)*time.Second, info.AdminUser, info.Name)
 	}
 	fmt.Fprintf(w, "root         as %s: %s\n", info.AdminUser, root)
 	tasks := make([]string, 0, len(info.Tasks))

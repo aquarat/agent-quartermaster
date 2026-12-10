@@ -21,12 +21,19 @@ rules below are deliberate and are not relaxed for convenience.
    agents will use, the address fleet hosts reach this machine on and your account's name;
    check the SSH CA fingerprint; tap with a pinned passkey. The broker restarts (everything
    open closes).
-2. **Once per host that may ask for root:** in Settings → Setup, tick it under *Who may ask for root* and tap
-   (**Set who may ask for root on the bastion**). Empty by default.
+2. **Who may ask for root:** in Settings → Setup, **Set who may ask for root on the bastion**:
+   either tick each host that may, or choose **Any host admitted to Personal** (0.21.0,
+   decision `261210-190000-01`); then tap. Nobody by default. The admin account defaults to
+   the account that installed aqmas here (the installer records its `SUDO_USER` in
+   `/etc/aqmas/installed-by`); the "Allow aqmas access" form can change it.
 3. **An agent wants to read logs:** it runs `aqmas ssh bastion --why "…" -- logs aqmasd`; you
    get an amber card; tap.
-4. **An agent (or you) needs root:** `aqmas ssh bastion --level root --why "…"`; you get the
-   red card; read which buckets are open, leave "Close all open buckets first" ticked, tap.
+4. **You (or an agent) need root:** from a host that may ask, `aqmas ssh bastion --why "…"` or
+   `aqmas mosh 192.0.2.10 --why "…"` (the bastion's name or address) under your own account,
+   or `aqmas ssh aquarat@bastion …` / `--level root` from any account. You get the red card:
+   read which buckets are open, leave "Close all open buckets first" ticked, tap; then
+   confirm it with a second tap (the sheet goes on to it by itself). Better than unlocking
+   your emergency key, and it is logged and alerted.
 5. **Routine work:** the agent runs `aqmas bastion task os-update --why "…"` (or you press the
    task's button on the page); you get a normal card; tap with a pinned passkey; the result
    appears on the page and in the agent's terminal.
@@ -263,7 +270,18 @@ Rules, each enforced in the server and tested:
 1. **Allowlist.** Only an enrollment on root's allowlist, asking from its listed address. The
    list is per installation, empty by default, kept in a root-owned file and changed only by
    the signed `bastion-allow` Setup task; sshd enforces the same addresses. Checked at
-   create, at challenge and inside the apply transaction.
+   create, at challenge and inside the apply transaction. Or, if root's file says so
+   (`"any_personal":true`, decision `261210-190000-01`): any host admitted to the personal
+   organisation at that moment. sshd then takes the admin principal from any address, and
+   the address check is the certificate's own `source-address`, which the broker sets to the
+   asking host's. That trades root's own address list for the broker's word: a broker whose
+   SSH CA is open could then mint an admin certificate for any address. It is root's choice,
+   made with a pinned-passkey tap, and reversible the same way.
+1a. **Two signatures** (decision `261210-190000-01`). Approving a root session takes two
+   taps: `approve` records the choice (duration, close first) and leaves the request waiting;
+   `confirm`, with the same choice within five minutes, issues the certificate. The first
+   opens no bucket and alerts nobody (audited `bastion_root_first`); everything below applies
+   to the second.
 2. **Always a fresh tap.** No standing rule, policy auto, batch or window can decide a
    bastion request (above).
 3. **One hour at most.** `ttl_seconds` ≤ 3600 at create (clamped), at challenge (refused), in
@@ -458,15 +476,21 @@ listed units.
 
 ```
 aqmas ssh bastion --why "…" [--level inspect|root] [--ttl 30m] [-- <inspect command>]
+aqmas ssh|mosh [ADMIN@]BASTION-NAME-OR-ADDRESS --why "…"     # root as the admin account
 aqmas bastion                      # what this host may ask for
 aqmas bastion task os-update --why "…"
 aqmas bastion task journal-vacuum --keep-days 14 --why "…"
 aqmas bastion task reboot|restart-cloudflared|restart-broker|disk-usage --why "…"
 ```
 
-`--level` defaults to `inspect`. The CLI uses the bastion flow when `--level` is given or the
-name equals the one `GET /v1/bastion` reports. For `root` it prints, before waiting: "This
-asks for ROOT on the bastion; the owner will see a red card." `aqmas bastion task` waits for
+The CLI uses the bastion flow when `--level` is given or the host is the bastion's name or
+address, as `GET /v1/bastion` reports them (`aqmas ssh|mosh 192.0.2.10`). Without
+`--level`, the login user decides: the admin account means root, the inspect account
+inspect; with no user typed, an interactive session under the admin account's own name is
+root, a command (`-- logs aqmasd`) is always inspect, and any other account is inspect.
+`aqmas mosh` is for root only (inspect runs fixed commands): mosh-server must be installed on
+the bastion and its UDP ports open there. For `root` it prints, before waiting: "This asks
+for ROOT on the bastion as USER; the owner will see a red card and approves it twice." `aqmas bastion task` waits for
 the decision and then for the runner, prints the result and exits non-zero if the task failed
 or was refused.
 

@@ -177,6 +177,21 @@ bastion_scenario() {
 	owner state | grep -q '"action":"bastion_root"' && owner state | grep -q '"action":"bastion_cert_delivered"' || fail "root session not audited"
 	ok "root: red card listed the open bucket, closed it before the certificate, one delivery, used through a real sshd"
 
+	# --- any host admitted to Personal (decision 261210-190000-01): no address list on the
+	# admin line, the certificate's own source-address binds it; asked as the admin account ---
+	owner setup-run bastion-allow '{"hosts":[],"any_personal":true}'
+	owner setup-wait bastion-allow done 30 >/dev/null
+	[[ $(cat "$L/sysroot/etc/ssh/aqmas_principals/$ME") == "$ME@bastion" ]] || fail "admin principals for any Personal host: $(cat "$L/sysroot/etc/ssh/aqmas_principals/$ME" 2>&1)"
+	owner bastion | grep -q '"any_personal":true' || fail "any Personal host not shown: $(owner bastion)"
+	"$AQMAS" ssh "$ME@bastion" --ttl 5m --why "interop: any Personal host" -- echo root-any </dev/null >"$T/root-any.out" 2>"$T/root-any.err" &
+	pid=$!
+	owner approve-root "$(owner wait bastion interop-host 20)" 300 close >/dev/null 2>"$T/root-any-sign.err" || { cat "$T/root-any-sign.err"; fail "approve root (any Personal host)"; }
+	grep -q '"action":"confirm"' "$T/root-any-sign.err" || fail "no confirmation was signed: $(cat "$T/root-any-sign.err")"
+	wait $pid || { cat "$T/root-any.err"; fail "aqmas ssh $ME@bastion"; }
+	[[ $(cat "$T/root-any.out") == root-any ]] && grep -q 'approves it twice' "$T/root-any.err" || fail "root session (any Personal host): '$(cat "$T/root-any.out")' $(cat "$T/root-any.err")"
+	owner state | grep -q '"action":"bastion_root_first"' || fail "the first approval was not audited"
+	ok "root for any Personal host: asked as the admin account, approved twice, the certificate bound to the asking address"
+
 	# --- a routine task queued by the agent: nothing runs before the tap ---
 	"$AQMAS" bastion task journal-vacuum --keep-days 14 --why "interop: the journal is large" </dev/null >"$T/task.out" 2>"$T/task.err" &
 	pid=$!

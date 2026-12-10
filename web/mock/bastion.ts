@@ -60,15 +60,18 @@ export function bastionParams(task: string, raw: unknown, fail: (m: string) => n
     if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(v.ssh_ca)) fail("ssh_ca must be the SHA256 fingerprint of the SSH user CA");
     return { text: `{"name":${q(v.name)},"address":${q(v.address)},"port":${v.port},"admin_user":${q(v.admin_user)},"ssh_ca":${q(v.ssh_ca)}}`, value: v };
   }
-  // bastion-allow
-  only(["hosts"]);
+  // bastion-allow: a list, or any host admitted to Personal (decision 261210-190000-01)
+  only(["hosts", "any_personal"]);
+  const any = o.any_personal === true;
+  if (o.any_personal !== undefined && o.any_personal !== true) fail("any_personal is true, or left out");
   if (!Array.isArray(o.hosts) || o.hosts.length > 32) fail("hosts must be a list of at most 32 entries (empty to allow nobody)");
   const hosts = (o.hosts as Array<Record<string, unknown>>).map((x) => ({ id: String(x?.id ?? ""), name: String(x?.name ?? ""), address: String(x?.address ?? "") }));
   for (const [i, x] of hosts.entries()) {
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(x.id) || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(x.name) || !/^[0-9a-f.:]+$/.test(x.address)) fail("each host needs its enrollment id, name and a literal IP address");
     if (i > 0 && hosts[i - 1]!.id >= x.id) fail("hosts must be sorted by enrollment id, without duplicates");
   }
-  return { text: `{"hosts":[${hosts.map((x) => `{"id":${q(x.id)},"name":${q(x.name)},"address":${q(x.address)}}`).join(",")}]}`, value: { hosts } };
+  if (any && hosts.length) fail("either any host admitted to Personal, or a list of hosts: not both");
+  return { text: `{"hosts":[${hosts.map((x) => `{"id":${q(x.id)},"name":${q(x.name)},"address":${q(x.address)}}`).join(",")}]${any ? `,"any_personal":true` : ""}}`, value: { hosts, any_personal: any } };
 }
 
 /** What mock/server.ts keeps: pending items, grants and the audit log. */
@@ -92,6 +95,8 @@ export class MockBastion {
   hostKey = fp("mock-bastion-host-key");
   /** Labels of the buckets "open right now". */
   open: string[] = ["SSH user CA", "personal/paas/staging-env"];
+  /** Root allows any host admitted to Personal (decision 261210-190000-01). */
+  anyPersonal = false;
   hosts: BastionHost[] = [
     { id: "01HZX0DEV1ENROLLMENT000001", name: "dev-1", class: "agent", address: "192.0.2.21", allowed: true, allowed_address: "192.0.2.21" },
     { id: "01HZX0WEB1ENROLLMENT000002", name: "web-1", class: "agent", address: "192.0.2.22", allowed: false },
@@ -150,11 +155,17 @@ export class MockBastion {
   }
 
   /** The current open list of a pending root item, as GET /api/ui/requests/{id} recomputes it. */
+  /** Root sessions approved once, by request id (decision 261210-190000-01). */
+  first = new Map<string, { ttl_seconds: number; close_buckets: boolean; at: number }>();
+
   refresh(p: PendingItem): PendingItem {
     if (p.kind === "bastion" && p.bastion?.level === "root") {
       p.bastion.open_buckets = this.sealed ? [...this.open].sort() : [];
       p.bastion.sealed = this.sealed;
       p.bastion.alert_channel = this.alertChannel;
+      const f = this.first.get(p.id);
+      if (f && now() - f.at <= 300_000) p.bastion.first = { ttl_seconds: f.ttl_seconds, close_buckets: f.close_buckets, at: iso(f.at), until: iso(f.at + 300_000) };
+      else delete p.bastion.first;
     }
     return p;
   }
@@ -178,17 +189,28 @@ export class MockBastion {
     c.ttl_seconds = ttl;
     if (!root) {
       if (body.close_buckets !== undefined) fail(400, "bad_request", "close_buckets belongs to a root session");
+      if (action === "confirm") fail(400, "bad_request", "only a root session takes a second approval");
       return c;
     }
-    if (!this.hosts.some((x) => x.id === b.host_id && x.allowed)) fail(409, "conflict", "this host is not on the bastion allowlist");
+    if (!this.anyPersonal && !this.hosts.some((x) => x.id === b.host_id && x.allowed)) fail(409, "conflict", "this host is not on the bastion allowlist");
     c.alert_channel = this.alertChannel;
     if (!b.sealed) {
       if (body.close_buckets === true) fail(400, "bad_request", "the store is not sealed: there are no buckets to close");
-      return c;
+      return this.checkConfirm(c, p, action, fail);
     }
     if (typeof body.close_buckets !== "boolean") fail(400, "bad_request", "choose whether to close all open buckets first (close_buckets)");
     c.open_buckets = JSON.stringify([...this.open].sort());
     c.close_buckets = body.close_buckets;
+    return this.checkConfirm(c, p, action, fail);
+  }
+
+  /** The second signature repeats the first's choice within five minutes. */
+  private checkConfirm(c: Record<string, unknown>, p: PendingItem, action: string, fail: (status: number, code: string, m: string) => never): Record<string, unknown> {
+    if (action !== "confirm") return c;
+    const f = this.first.get(p.id);
+    if (!f) fail(409, "conflict", "this root session has no first approval to confirm; approve it first");
+    if (now() - f!.at > 300_000) fail(409, "conflict", "the first approval is more than 5 minutes old; approve it again");
+    if (f!.ttl_seconds !== c.ttl_seconds || f!.close_buckets !== c.close_buckets) fail(409, "conflict", "the confirmation differs from the first approval (duration or closing buckets); approve again");
     return c;
   }
 
@@ -201,6 +223,12 @@ export class MockBastion {
     }
     const root = c.level === "root";
     const ttl = Number(c.ttl_seconds);
+    if (root && c.action === "approve") {
+      this.first.set(id, { ttl_seconds: ttl, close_buckets: c.close_buckets === true, at: now() });
+      this.store.audit("owner", "bastion_root_first", `request:${id}`, `ROOT ${c.principal} for ${p.requesting_host} ttl=${ttl} (1 of 2)`);
+      return { id, kind: "bastion", status: "pending", level: c.level, closed_count: 0, alert: "", step: 1 };
+    }
+    this.first.delete(id);
     const grant: GrantSummary = { id: ulidish(), kind: "bastion", status: "approved", target_host: String(c.target), login_user: String(c.login_user), requesting_host: p.requesting_host, not_before: iso(now() - 60_000), not_after: iso(now() + ttl * 1000) };
     this.store.grants.unshift(grant);
     let closed = 0;
@@ -226,6 +254,7 @@ export class MockBastion {
     }
     const v: BastionView = { enabled: this.enabled, inspect_user: "aqmas-inspect", ssh_ca: this.sshCA, sealed: this.sealed, alert_channel: this.alertChannel, hosts: this.hosts, sessions: this.sessions, tasks: BASTION_SPECS.map((s) => s.id) };
     if (this.enabled) Object.assign(v, { name: this.name, address: this.address, port: this.port, admin_user: this.adminUser });
+    if (this.anyPersonal) v.any_personal = true;
     const until = this.rootUntil();
     if (until) v.root_until = until;
     return v;
@@ -243,12 +272,13 @@ export class MockBastion {
         return { message: "Access removed. Only your emergency key gets in." };
       case "bastion-allow": {
         const list = params.hosts as Array<{ id: string; address: string }>;
+        this.anyPersonal = params.any_personal === true;
         for (const h of this.hosts) {
           const a = list.find((x) => x.id === h.id);
           h.allowed = !!a;
           h.allowed_address = a?.address;
         }
-        return { message: `${list.length} host(s) may ask for root.` };
+        return { message: this.anyPersonal ? "Any host admitted to Personal may ask for root." : `${list.length} host(s) may ask for root.` };
       }
       case "os-update":
         return { message: "12 packages updated.", result: { packages_changed: "12", kernel_changed: "no", reboot_suggested: "no" } };

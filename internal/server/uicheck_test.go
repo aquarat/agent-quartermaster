@@ -102,6 +102,11 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	if !ok {
 		t.Fatalf("ui: unknown object %q", obj)
 	}
+	// A root session on the bastion is confirmed by a second signature (decision
+	// 261210-190000-01; web/src/canonical.ts).
+	if kind, _ := v["kind"].(string); kind == "bastion" && obj == "request" && v["level"] == "root" {
+		actions["request"] = append(actions["request"], "confirm")
+	}
 	if act, _ := v["action"].(string); !slices.Contains(actions[obj], act) {
 		t.Fatalf("ui: action %q for %s", act, obj)
 	}

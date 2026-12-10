@@ -850,7 +850,7 @@ func (s *Server) cfAutoFor(ctx context.Context, q *store.Q, r *store.Request) bo
 // decisionNeeds derives the buckets of a request or enrollment decision from
 // stored state and the signed choice.
 func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) ([]bucketNeed, error) {
-	if s.seal == nil || a.Action != canon.ActionApprove || a.Object != canon.ObjectRequest && a.Object != canon.ObjectEnrollment {
+	if s.seal == nil || a.Action != canon.ActionApprove && a.Action != canon.ActionConfirm || a.Object != canon.ObjectRequest && a.Object != canon.ObjectEnrollment {
 		return nil, nil
 	}
 	if err := s.bucketsReady(); err != nil {
@@ -869,6 +869,11 @@ func (s *Server) decisionNeeds(ctx context.Context, q *store.Q, a canon.Action) 
 	}
 	switch r.Kind {
 	case api.KindBastion:
+		// A root session's first approval signs nothing (decision 261210-190000-01): the CA
+		// opens for the second, which issues the certificate.
+		if a.Level == api.LevelRoot && a.Action == canon.ActionApprove {
+			return nil, nil
+		}
 		// The SSH CA for the instant of signing: no hold afterwards, no standing rule re-armed.
 		row, err := s.caRow(ctx, q, seal.RoleSSHCA)
 		if err != nil {

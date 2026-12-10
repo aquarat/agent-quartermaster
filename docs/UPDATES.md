@@ -496,6 +496,14 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from 0.21.0 to an earlier release.** By hand (decision `261210-190000-01`):
+if "Who may ask for root" is set to any host admitted to Personal, set it back to a list (or
+nobody) first. An older broker reads that file as empty (nobody may ask for root: safe), but
+an older runner does not know the form and leaves the admin principals line without an
+address list until the task runs again. A root session approved once and not confirmed is
+left waiting by an older broker (its first approval row is ignored); approve it again. The
+table `bastion_first_approvals` and `/etc/aqmas/installed-by` stay and are ignored.
+
 **Rolling back from 0.20.0 to 0.19.0.** Nothing new is stored and the schema is unchanged:
 0.20.0 changes the approval page (the waiting list oldest first, approvals ready on the card,
 the notifications offer) and adds one signed form, an enrolment approval that also admits the

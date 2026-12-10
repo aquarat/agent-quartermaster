@@ -66,6 +66,13 @@ if [ ! -e /etc/aqmas/config.toml ]; then
 else
 	echo "  (keeping existing /etc/aqmas/config.toml)"
 fi
+# Who installed aqmas (the account that ran sudo): the default admin account when the owner
+# later allows aqmas access to the bastion (Settings → Setup). Only a suggestion: the form can
+# change it. Never overwritten.
+if [ ! -e /etc/aqmas/installed-by ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] &&
+	printf '%s' "$SUDO_USER" | grep -qxE '[a-z_][a-z0-9_-]{0,31}' && id "$SUDO_USER" >/dev/null 2>&1; then
+	run bash -c "umask 027 && printf '%s\n' '$SUDO_USER' > /etc/aqmas/installed-by && chown root:aqmas /etc/aqmas/installed-by"
+fi
 
 # 4. systemd unit (data dir /var/lib/aqmas is created by StateDirectory=, mode 0700).
 run install -o root -g root -m 0644 "$here/aqmasd.service" /etc/systemd/system/aqmasd.service

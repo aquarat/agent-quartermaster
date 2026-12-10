@@ -568,9 +568,17 @@ try {
       break;
     }
     case "approve-root": { // ID TTL close|keep: the red card, with the signed choice about open buckets
+      // Two signatures (decision 261210-190000-01): approve, then confirm the same choice,
+      // the request read again in between (as the page does).
       const [id, ttl, close] = args;
-      const it = await api.request(id!);
-      const p = await flows.prepareAction(api, flows.targetForPending(it), { action: "approve", ttl_seconds: Number(ttl), ...(it.bastion?.sealed ? { closeBuckets: close === "close" } : {}) });
+      const choice = (action: "approve" | "confirm", it: Awaited<ReturnType<typeof api.request>>) => ({ action, ttl_seconds: Number(ttl), ...(it.bastion?.sealed ? { closeBuckets: close === "close" } : {}) });
+      let it = await api.request(id!);
+      let p = await flows.prepareAction(api, flows.targetForPending(it), choice("approve", it));
+      console.error("owner: signing " + p.canonicalText);
+      const first = (await flows.completeAction(api, auth, p)) as { status?: string; step?: number };
+      if (first.status !== "pending" || first.step !== 1) throw new Error("the first approval did not leave the session waiting: " + JSON.stringify(first));
+      it = await api.request(id!);
+      p = await flows.prepareAction(api, flows.targetForPending(it), choice("confirm", it));
       console.error("owner: signing " + p.canonicalText);
       console.log(JSON.stringify(await flows.completeAction(api, auth, p)));
       break;

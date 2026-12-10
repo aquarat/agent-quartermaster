@@ -45,6 +45,10 @@ const Version = 1
 const (
 	ActionApprove = "approve"
 	ActionDeny    = "deny"
+	// ActionConfirm is the second of the two signatures a root session on the bastion takes
+	// (decision 261210-190000-01): "approve" records the owner's first approval, "confirm",
+	// with the same choice, issues the certificate. Nothing else takes it.
+	ActionConfirm = "confirm"
 	ActionRevoke  = "revoke"
 	ActionAdd     = "add"    // add another passkey
 	ActionRename  = "rename" // rename a passkey
@@ -160,7 +164,7 @@ var objectActions = map[string][]string{
 	ObjectVetting:    {ActionSet, ActionCap, ActionPurge, ActionSignIn, ActionSignOut},
 	ObjectFleet:      {ActionSet},
 	ObjectHost:       {ActionRevoke},
-	ObjectRequest:    {ActionApprove, ActionDeny},
+	ObjectRequest:    {ActionApprove, ActionDeny, ActionConfirm},
 	ObjectEnrollment: {ActionApprove, ActionDeny},
 	ObjectStanding:   {ActionRevoke},
 	ObjectGrant:      {ActionRevoke},
@@ -317,6 +321,9 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	}
 	if a.Action == "" || a.ID == "" {
 		return "", errors.New("canon: action and id are required")
+	}
+	if a.Action == ActionConfirm && (a.Object != ObjectRequest || a.Kind != KindBastion || a.Level != "root") {
+		return "", errors.New("canon: only a root session on the bastion is confirmed")
 	}
 	if a.Kind == KindBastion && a.Object == ObjectRequest {
 		if err := validateBastion(a); err != nil {
@@ -479,11 +486,13 @@ func validateBastion(a Action) error {
 	if err != nil {
 		return err
 	}
-	approveRoot := a.Level == "root" && a.Action == ActionApprove
+	// Both signatures of a root session (approve, then confirm) carry the same choice.
+	grants := a.Action == ActionApprove || a.Action == ActionConfirm
+	approveRoot := a.Level == "root" && grants
 	if !approveRoot && (len(open) != 0 || a.CloseBuckets || a.AlertChannel) || !a.Sealed && (len(open) != 0 || a.CloseBuckets) {
 		return errors.New("canon: open_buckets, close_buckets and alert_channel belong to a root approval")
 	}
-	if a.Action != ActionApprove && a.TTLSeconds != 0 || a.Action == ActionApprove && a.TTLSeconds <= 0 || a.Level == "root" && a.TTLSeconds > BastionRootMaxSeconds {
+	if !grants && a.TTLSeconds != 0 || grants && a.TTLSeconds <= 0 || a.Level == "root" && a.TTLSeconds > BastionRootMaxSeconds {
 		return errors.New("canon: invalid bastion duration")
 	}
 	return nil

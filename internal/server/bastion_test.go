@@ -74,6 +74,15 @@ func (b *bastionEnv) attach() {
 	b.s.bastionAllowFile = b.allowFile
 }
 
+// allowAnyPersonal writes root's choice "any host admitted to Personal" (decision
+// 261210-190000-01), as the bastion-allow task does.
+func (b *bastionEnv) allowAnyPersonal() {
+	b.t.Helper()
+	text, err := maint.Canonical(maint.TaskBastionAllow, maint.BastionAllowParams{Hosts: []maint.AllowedHost{}, AnyPersonal: true})
+	requireNoError(b.t, err)
+	requireNoError(b.t, os.WriteFile(b.allowFile, []byte(text), 0o640))
+}
+
 // allow writes root's allowlist exactly as the bastion-allow task does.
 func (b *bastionEnv) allow(hosts ...maint.AllowedHost) {
 	b.t.Helper()
@@ -344,7 +353,25 @@ func TestBastionRootAllowlistAndCap(t *testing.T) {
 	}
 	var dec api.BastionDecision
 	mustStatus(t, "approve", b.decide(path, "decide", cr, &dec), 200)
-	if dec.Level != "root" || dec.Alert != "off" || dec.Closed != 0 {
+	// The first of two signatures: nothing is issued, the request waits (decision
+	// 261210-190000-01).
+	if dec.Level != "root" || dec.Status != "pending" || dec.Step != 1 {
+		t.Fatalf("first decision %+v", dec)
+	}
+	if rs, _ := b.poll(b.host, rc.ID); rs.Status != "pending" || rs.Grant != nil {
+		t.Fatalf("issued on the first approval: %+v", rs)
+	}
+	// The confirmation repeats the choice; another duration is refused.
+	if _, st := b.challenge(path, api.ChallengeRequest{Action: "confirm", TTLSeconds: 600}); st != 409 {
+		t.Fatalf("confirmation with another duration: %d", st)
+	}
+	cr, st = b.challenge(path, api.ChallengeRequest{Action: "confirm", TTLSeconds: 900})
+	mustStatus(t, "confirm challenge", st, 200)
+	if c := uiCheck(t, cr); c["action"] != "confirm" || c["level"] != "root" || c["ttl_seconds"] != json.Number("900") {
+		t.Fatalf("confirmation canonical %v", c)
+	}
+	mustStatus(t, "confirm", b.decide(path, "decide", cr, &dec), 200)
+	if dec.Level != "root" || dec.Status != "approved" || dec.Alert != "off" || dec.Closed != 0 {
 		t.Fatalf("decision %+v", dec)
 	}
 	mustStatus(t, "state", b.webDo("GET", "/api/ui/state", nil, &state), 200)
@@ -398,7 +425,7 @@ func TestBastionRootCollection(t *testing.T) {
 	b := newBastion(t, nil)
 	b.allowSelf()
 	rc, _, _ := b.ask(b.host, "root", 600)
-	mustStatus(t, "approve", b.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
+	mustStatus(t, "approve", b.approveRoot("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
 	_, err := b.s.store.DB().Exec(`UPDATE requests SET peer_address='192.0.2.99' WHERE id=?`, rc.ID)
 	requireNoError(t, err)
 	if rs, st := b.poll(b.host, rc.ID); st != 409 || rs.Grant != nil {
@@ -414,7 +441,7 @@ func TestBastionRootCollection(t *testing.T) {
 	// An approval whose alert outcome was never recorded (the broker stopped in between)
 	// stays "pending" for the requester and is void afterwards.
 	rc, _, _ = b.ask(b.host, "root", 600)
-	mustStatus(t, "approve", b.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
+	mustStatus(t, "approve", b.approveRoot("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
 	_, err = b.s.store.DB().Exec(`UPDATE bastion_grants SET alert='',alert_at=NULL`)
 	requireNoError(t, err)
 	if rs, _ := b.poll(b.host, rc.ID); rs.Status != "pending" || rs.Grant != nil || rs.DecidedAt != nil {
@@ -434,7 +461,7 @@ func TestBastionRootAuditFailsClosed(t *testing.T) {
 	_, err := b.s.store.DB().Exec(`CREATE TRIGGER test_audit_down BEFORE INSERT ON audit WHEN NEW.action='bastion_root' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
 	requireNoError(t, err)
 	path := "/api/ui/requests/" + rc.ID
-	if st := b.approve(path, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 600}); st/100 == 2 {
+	if st := b.approveRoot(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600}); st/100 == 2 {
 		t.Fatalf("approved without an audit row: %d", st)
 	}
 	if rs, _ := b.poll(b.host, rc.ID); rs.Status != "pending" || rs.Grant != nil {
@@ -491,7 +518,9 @@ func TestBastionRootAlertBeforeCertificate(t *testing.T) {
 	}{{200, "sent"}, {500, "failed"}} {
 		rc, _, _ := b.ask(b.host, "root", 600)
 		path := "/api/ui/requests/" + rc.ID
-		cr, st := b.challenge(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600})
+		// The first signature alerts nobody; the second issues the certificate and alerts.
+		mustStatus(t, "first approval", b.approve(path, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
+		cr, st := b.challenge(path, api.ChallengeRequest{Action: "confirm", TTLSeconds: 600})
 		mustStatus(t, "challenge", st, 200)
 		if c := uiCheck(t, cr); c["alert_channel"] != true {
 			t.Fatal("the card does not say that an alert channel exists")
@@ -659,6 +688,40 @@ func newSealedBastion(t *testing.T) *sealedBastion {
 	return &sealedBastion{v, b}
 }
 
+// approveRoot is a root session's two signatures (decision 261210-190000-01): approve (the
+// request still waits), then confirm with the same choice. The confirmation's status.
+func (b *bastionEnv) approveRoot(path string, req api.ChallengeRequest) int {
+	b.t.Helper()
+	var dec api.BastionDecision
+	cr, st := b.challenge(path, req)
+	if st != 200 {
+		return st
+	}
+	if st := b.decide(path, "decide", cr, &dec); st != 200 {
+		return st
+	}
+	if dec.Status != "pending" || dec.Step != 1 {
+		b.t.Fatalf("first approval: %+v", dec)
+	}
+	req.Action = "confirm"
+	return b.approve(path, "decide", req)
+}
+
+// tapDecideRoot is approveRoot on a sealed store: the first tap opens nothing, the second
+// the SSH CA. The second's challenge and decision.
+func (v *sealedBastion) tapDecideRoot(path string, req api.ChallengeRequest) (tapResp, api.BastionDecision, int) {
+	v.t.Helper()
+	first, dec, st := v.tapDecide(path, req)
+	if st != 200 {
+		return first, dec, st
+	}
+	if dec.Status != "pending" || dec.Step != 1 || first.Open != nil {
+		v.t.Fatalf("first approval: %+v (open %+v)", dec, first.Open)
+	}
+	req.Action = "confirm"
+	return v.tapDecide(path, req)
+}
+
 // tapDecide is decideTap that also returns the decision.
 func (v *sealedBastion) tapDecide(path string, req api.ChallengeRequest) (tapResp, api.BastionDecision, int) {
 	v.t.Helper()
@@ -745,7 +808,7 @@ func TestBastionRootClosesBuckets(t *testing.T) {
 	if st := v.web("POST", "/api/ui/seal/batch/challenge", map[string]any{"items": []ordinaryChoice{{rc.ID, "approve", 300}}}, nil); st/100 == 2 {
 		t.Fatalf("batch accepted a bastion request: %d", st)
 	}
-	r, dec, st := v.tapDecide(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(true)})
+	r, dec, st := v.tapDecideRoot(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(true)})
 	mustStatus(t, "approve", st, 200)
 	c := canonicalOf(t, r.Canonical)
 	if c["open_buckets"] != `["SSH user CA","client-a/paas/staging"]` || c["close_buckets"] != true || c["sealed"] != true || c["level"] != "root" || c["v"] != float64(1) {
@@ -787,8 +850,11 @@ func TestBastionRootOpenListIsBinding(t *testing.T) {
 	v.openEnv()
 	rc, _, _ := v.b.ask(v.agent, "root", 600)
 	path := "/api/ui/requests/" + rc.ID
+	// The first signature issues nothing; the list binds the second, which does.
+	_, _, st := v.tapDecide(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(false)})
+	mustStatus(t, "first approval", st, 200)
 	var r tapResp
-	mustStatus(t, "challenge", v.web("POST", path+"/challenge", api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(false)}, &r), 200)
+	mustStatus(t, "challenge", v.web("POST", path+"/challenge", api.ChallengeRequest{Action: "confirm", TTLSeconds: 600, CloseBuckets: boolp(false)}, &r), 200)
 	if c := canonicalOf(t, r.Canonical); c["open_buckets"] != `["client-a/paas/staging"]` || c["close_buckets"] != false {
 		t.Fatalf("canonical %v", c)
 	}
@@ -802,7 +868,7 @@ func TestBastionRootOpenListIsBinding(t *testing.T) {
 		t.Fatal("a refused approval changed what is open")
 	}
 	// Reviewed again with the longer list, it goes through and leaves both open, as signed.
-	r2, dec, st := v.tapDecide(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(false)})
+	r2, dec, st := v.tapDecideRoot(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: boolp(false)})
 	mustStatus(t, "approve", st, 200)
 	if c := canonicalOf(t, r2.Canonical); c["open_buckets"] != `["SSH user CA","client-a/paas/staging"]` {
 		t.Fatalf("canonical %v", c)
@@ -1034,5 +1100,75 @@ func TestBastionSetupTasks(t *testing.T) {
 				t.Errorf("%s: the runner would refuse %s: %v", name, sg.Params, err)
 			}
 		}
+	}
+}
+
+// Any host admitted to Personal may ask for root, when root says so; and a root session takes
+// two signatures, the second repeating the first's choice within five minutes (decision
+// 261210-190000-01).
+func TestBastionRootAnyPersonalAndTwoSignatures(t *testing.T) {
+	v := newSealedBastion(t)
+	b := v.b
+	b.allow() // nobody
+	if _, _, st := b.ask(v.agent, "root", 600); st != 403 {
+		t.Fatalf("nobody allowed: %d", st)
+	}
+	b.allowAnyPersonal()
+	var info api.BastionInfo
+	if st, err := agentDo(t, v.agent, "GET", b.agent.URL+"/v1/bastion", nil, &info); err != nil || st != 200 || !info.RootAllowed {
+		t.Fatalf("info: %d %v %+v", st, err, info)
+	}
+	var view api.BastionView
+	mustStatus(t, "view", v.web("GET", "/api/ui/bastion", nil, &view), 200)
+	if !view.AnyPersonal {
+		t.Fatalf("view: %+v", view)
+	}
+	rc, _, st := b.ask(v.agent, "root", 600)
+	mustStatus(t, "ask", st, 201)
+	path := "/api/ui/requests/" + rc.ID
+	close := boolp(true)
+
+	// confirm before any approval; confirm of an inspect session.
+	mustStatus(t, "confirm first", v.web("POST", path+"/challenge", api.ChallengeRequest{Action: "confirm", TTLSeconds: 600, CloseBuckets: close}, nil), 409)
+	ic, _, _ := b.ask(v.agent, "inspect", 600)
+	mustStatus(t, "confirm inspect", v.web("POST", "/api/ui/requests/"+ic.ID+"/challenge", api.ChallengeRequest{Action: "confirm", TTLSeconds: 600}, nil), 400)
+
+	// The first signature: nothing issued, the card says so.
+	_, dec, st := v.tapDecide(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: close})
+	mustStatus(t, "first", st, 200)
+	if dec.Step != 1 || dec.Status != "pending" {
+		t.Fatalf("first: %+v", dec)
+	}
+	var state api.UIState
+	mustStatus(t, "state", v.web("GET", "/api/ui/state", nil, &state), 200)
+	i := slices.IndexFunc(state.Pending, func(p api.PendingItem) bool { return p.ID == rc.ID })
+	if i < 0 || state.Pending[i].Bastion.First == nil || state.Pending[i].Bastion.First.TTLSeconds != 600 || !state.Pending[i].Bastion.First.CloseBuckets {
+		t.Fatalf("card after the first approval: %+v", state.Pending)
+	}
+	// Another choice, or too late: refused.
+	mustStatus(t, "other closing", v.web("POST", path+"/challenge", api.ChallengeRequest{Action: "confirm", TTLSeconds: 600, CloseBuckets: boolp(false)}, nil), 409)
+	b.clock.Advance(bastionConfirmWithin + time.Second)
+	mustStatus(t, "late", v.web("POST", path+"/challenge", api.ChallengeRequest{Action: "confirm", TTLSeconds: 600, CloseBuckets: close}, nil), 409)
+
+	// Approved again and confirmed in time: issued.
+	r, dec, st := v.tapDecideRoot(path, api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: close})
+	mustStatus(t, "confirm", st, 200)
+	if c := canonicalOf(t, r.Canonical); c["action"] != "confirm" || dec.Status != "approved" || r.Open == nil {
+		t.Fatalf("confirm: %v %+v", c, dec)
+	}
+	if rs, _ := b.poll(v.agent, rc.ID); rs.Grant == nil || rs.Grant.SSH.Certificate == "" {
+		t.Fatalf("delivery: %+v", rs)
+	}
+	got := auditTrail(t, v.s)
+	if f, r := slices.Index(got, "bastion_root_first"), slices.Index(got, "bastion_root"); f < 0 || r < f {
+		t.Fatalf("audit: %v", got)
+	}
+
+	// No longer admitted to Personal: refused at the challenge, though root allows any.
+	rc, _, _ = b.ask(v.agent, "root", 600)
+	_, err := v.s.store.DB().Exec(`UPDATE org_hosts SET active=0,generation=generation+1 WHERE host_id=(SELECT id FROM hosts WHERE name='workload') AND org_id=(SELECT org_id FROM personal_cutover)`)
+	requireNoError(t, err)
+	if st := v.web("POST", "/api/ui/requests/"+rc.ID+"/challenge", api.ChallengeRequest{Action: "approve", TTLSeconds: 600, CloseBuckets: close}, nil); st/100 == 2 {
+		t.Fatalf("a host no longer in Personal could be approved: %d", st)
 	}
 }
