@@ -13,7 +13,7 @@ import { fakeAuth, jarFetch } from "./helpers";
 const win = new Window({ url: "http://localhost/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
-const GLOBALS = ["window", "document", "HTMLElement", "Node"];
+const GLOBALS = ["window", "document", "HTMLElement", "Node", "localStorage"];
 
 async function until(cond: () => boolean, ms = 5000): Promise<void> {
   const t0 = Date.now();
@@ -105,6 +105,32 @@ describe("Hosts → aqmas on each host", () => {
     await p.load();
     expect(el.querySelector(".fleet-summary")!.textContent).toContain("no verified release record");
     expect(button(el, "review")).toBeNull();
+  });
+
+  test("the card can be hidden: one line with the state and Show, remembered in this browser", async () => {
+    const v: FleetView = {
+      bastion_version: "0.13.0",
+      target: "0.13.0",
+      mode: "follow",
+      revision: 1,
+      hosts: [host({ name: "web-1" }), host({ name: "db-1", version: "0.12.0", behind: true })],
+    };
+    const fake = { fleet: async () => v, fleetPost: async () => v } as unknown as Api;
+    const p = new FleetPanel(fake, fakeAuth());
+    doc.body.replaceChildren(p.el);
+    await p.load();
+    button(p.el, "hide-summary")!.click();
+    expect(p.el.querySelector(".fleet-summary")).toBeNull();
+    expect(p.el.querySelector(".fleet-summary-line")!.textContent).toBe("Automatic upgrades on 2 enrolled hosts, 1 behind. Show");
+    expect(p.el.querySelector(".fleet-table")).not.toBeNull(); // the hosts stay
+    // A new page in this browser keeps it hidden.
+    const again = new FleetPanel(fake, fakeAuth());
+    doc.body.replaceChildren(again.el);
+    await again.load();
+    expect(again.el.querySelector(".fleet-summary")).toBeNull();
+    button(again.el, "show-summary")!.click();
+    expect(again.el.querySelector(".fleet-summary")).not.toBeNull();
+    expect(button(again.el, "off")!.textContent).toBe("Turn automatic upgrades off");
   });
 
   test("on with a passkey, after showing exactly what is signed; off without one", async () => {

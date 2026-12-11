@@ -95,6 +95,26 @@ export function platformWords(host: FleetHost): string {
 }
 
 /** Counts for the summary line. */
+const SUMMARY_KEY = "aqmas.fleet.summary-hidden";
+
+/** Whether the owner hid the automatic-upgrades card in this browser. */
+function summaryHidden(): boolean {
+  try {
+    return localStorage.getItem(SUMMARY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setSummaryHidden(hidden: boolean): void {
+  try {
+    if (hidden) localStorage.setItem(SUMMARY_KEY, "1");
+    else localStorage.removeItem(SUMMARY_KEY);
+  } catch {
+    /* no storage: the card simply stays */
+  }
+}
+
 export function fleetCounts(v: FleetView): { hosts: number; behind: number; auto: number; unreported: number; failed: number } {
   let behind = 0, auto = 0, unreported = 0, failed = 0;
   for (const x of v.hosts) {
@@ -294,6 +314,21 @@ export class FleetPanel {
   private summary(v: FleetView): HTMLElement {
     const n = fleetCounts(v);
     const on = v.mode === "follow";
+    // Hidden (this browser remembers): one line that still says whether hosts follow and how
+    // many are behind or failed, with Show. A review in progress always shows the card.
+    if (summaryHidden() && !this.prepared) {
+      return h(
+        "p",
+        { class: "fleet-summary-line" },
+        h("span", { class: `badge ${on ? "fleet-on" : ""}` }, on ? "Automatic upgrades on" : "Automatic upgrades off"),
+        " ",
+        n.hosts === 1 ? "1 enrolled host" : `${n.hosts} enrolled hosts`,
+        n.behind ? `, ${n.behind} behind` : "",
+        n.failed ? `, ${n.failed} failed` : "",
+        ". ",
+        h("button", { type: "button", class: "btn small", "data-act": "show-summary", on: { click: () => (setSummaryHidden(false), this.render()) } }, "Show"),
+      );
+    }
     const lines: Child[] = [];
     lines.push(
       h(
@@ -326,6 +361,7 @@ export class FleetPanel {
     if (!on && v.target && !this.prepared)
       actions.push(h("button", { type: "button", class: "btn approve", "data-act": "review", on: { click: () => this.review(v.target) } }, `Upgrade fleet CLIs to ${v.target}…`));
     if (on) actions.push(h("button", { type: "button", class: "btn", "data-act": "off", on: { click: () => this.turnOff() } }, "Turn automatic upgrades off"));
+    actions.push(h("button", { type: "button", class: "btn", "data-act": "hide-summary", on: { click: () => (setSummaryHidden(true), this.render()) } }, "Hide"));
     return h(
       "article",
       { class: "card fleet-summary" },
@@ -339,7 +375,7 @@ export class FleetPanel {
         h("code", null, "sudo aqmas autoupgrade enable"),
         " for a system-wide install). The bastion never logs in to a host: each one checks in with its own enrolment, checks the release against GitHub itself, and never downgrades.",
       ),
-      actions.length ? h("div", { class: "actions" }, actions) : null,
+      h("div", { class: "actions" }, actions),
     );
   }
 
