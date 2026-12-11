@@ -167,6 +167,11 @@ default effort, and prices optional or automatic.
   ("re-arms 12 GitHub don't-ask-again rules"); the broker never sends a hold text over the
   page's 256 bytes (cut with "…", logged); the page says which descriptor check failed.
 
+## Proposals awaiting the owner
+
+- `proposals/linear-access.md` (Forgejo #11): scoped Linear access through aqmas, design only;
+  ends with the decisions the owner must make.
+
 ## Refusals
 
 - `261211-090000-01-refusal-reasons.md`: every refusal of what an agent asked for takes an
