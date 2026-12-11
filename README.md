@@ -98,6 +98,10 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   its card: the text the passkey signs is prepared beforehand and can be read on the card
   first. High-risk ones keep a separate "check, then confirm". Letting a new machine join and
   admitting it to an organisation is one signature. Each browser is offered notifications once.
+- **Forgejo.** `aqmas fj` reads and writes your Forgejo through aqmas as a dedicated bot
+  account (its token stays on the bastion): issues, pull requests, Actions runs and logs,
+  and any API call, each checked against a grant you approved. `aqmas fj issue create`
+  files an issue only after you approve its exact text.
 - **The bastion itself.** `aqmas ssh bastion -- logs aqmasd` reads logs through a read-only
   account (one tap). A root session as the owner's admin account (`aqmas ssh|mosh` with the
   bastion's name or address) is a red card approved twice, from the hosts root allows: a

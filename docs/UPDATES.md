@@ -496,6 +496,13 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from 0.22.0 to 0.21.0.** By hand: delete any Forgejo item first (Vault →
+the item → Delete). An older broker does not know the kind: it would list the item as a
+signing key that cannot sign (its scheme is unknown to it), which only confuses. Forgejo grants and issue requests end
+with the item. The new tables (`forgejo_items`, `fj_requests`, `fj_issues`, `owner_notes`) stay
+and are ignored; reasons typed for refusals are no longer shown to agents. Nothing else
+needs preparation.
+
 **Rolling back from 0.21.0 to an earlier release.** By hand (decision `261210-190000-01`):
 if "Who may ask for root" is set to any host admitted to Personal, set it back to a list (or
 nobody) first. An older broker reads that file as empty (nobody may ask for root: safe), but
