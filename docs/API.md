@@ -513,6 +513,8 @@ flagged).
   | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |
   | `aqmas_ssh_exec` (deprecated; removed in a later release) | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds`: a login certificate and the remote login shell. Refused (usage error, pointing to `aqmas_exec`) for a target whose `GET /v1/ssh-target` answer has `exec: true`, and when the broker cannot be asked | unless a cached certificate or auto-approval covers it |
   | `aqmas_with_github` | `why, command[]`, optional `item, repositories[], access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas gh` ("GitHub proxy"); the result adds `grant {ref, until, repositories, level, caps}` | unless an open grant covers it |
+  | `aqmas_forgejo_issue` | `repository, title, body, why`, optional `labels[], item, approval_timeout_seconds`: files the issue as under `aqmas fj issue create`; the result is `{number, url, repository, ref}` | always (one card per issue) |
+  | `aqmas_forgejo_api` | `path, why`, optional `method, body, repositories[], access, caps[], item, ttl_seconds, approval_timeout_seconds`: one call as under `aqmas fj api`; the result is `{ok, body, truncated, note?}` | unless an open grant covers it |
 
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
   (default 600, at most 3600), then withdraws the request; its description says so. Results
@@ -3972,3 +3974,61 @@ prints the server and CA pin and asks first; `--yes` confirms (scripts).
 |---|---|---|
 | before 0.13.0 | as before | listed with its version (User-Agent); no platform, no timer; "enable it" note |
 | 0.13.0 on | the header is ignored; `autoupgrade run` gets 404 and does nothing; `aqmas upgrade` as before | full reporting and automatic upgrades |
+
+# Forgejo
+
+Design: [FORGEJO.md](FORGEJO.md) (decision `261211-140000-01`). Calls act as the item's bot
+account; times are Unix milliseconds. Every route below needs a client certificate.
+
+Agent API:
+
+* `GET /v2/forgejo/item[?path=ORG/SERVICE/NAME]` → `FJBinding` (`internal/api/forgejo.go`):
+  the item as this host sees it, with `base_url`, `login`, `clone_hosts` and `bounds`
+  (`fjaccess.Bounds`: GitHub's plus `issues`). Without a path, the host's only Forgejo item.
+* `POST /v2/forgejo/requests` `FJRequestIn` → `FJRequest` (pending, or approved by a
+  "don't ask again" rule). 403 `forbidden` outside the bounds (audited `forgejo_refused`),
+  409 when the binding sent is not the current one, 429 past 30 an hour or the pending limit.
+* `GET /v2/forgejo/requests/{id}[?wait=25s]` → `FJRequest`, with `grant` once approved and
+  `owner_note` once denied; `POST /v2/forgejo/requests/{id}/cancel`.
+* `GET /v2/forgejo/grants?path=…` → `{grants: [FJRequest]}` (this host's live grants);
+  `POST /v2/forgejo/grants/{grant}/end`.
+* `POST /v2/forgejo/issues` `FJIssueIn` → `FJIssue` (pending). The broker appends the footer
+  `fjaccess.Footer(host, ref)`; 400 for the form (title one line ≤ 255 characters, body ≤ 64
+  KiB with the footer, ≤ 10 distinct labels, no control characters but newline and tab, no
+  bidirectional controls), 403 when the item's `issues` bound is off or the repository is
+  outside its patterns, 429 past 10 an hour.
+* `GET /v2/forgejo/issues/{id}[?wait=25s]` → `FJIssue`: `pending`; `approved` while it is
+  being filed; `filed` with `number` and `url`; `failed` with `error` (Forgejo's answer, for
+  example a missing label); `denied` with `owner_note`; `expired`; `cancelled`.
+  `POST /v2/forgejo/issues/{id}/cancel`.
+* `ANY /fj/api/v1/{path}?{query}` with `X-Aqmas-Grant: GRANT`: one call forwarded to
+  `{base_url}/api/v1/{path}?{query}` with the bot's token, if the grant covers it (FORGEJO.md
+  §3.1). Only `Accept`, `Content-Type`, `If-None-Match`, `If-Modified-Since` and `Range` of
+  the caller's headers go upstream; `Content-Type`, `Content-Disposition`, `Content-Length`,
+  `Link`, `X-Total-Count`, `Location`, `ETag`, `Last-Modified`, `Content-Range`,
+  `Accept-Ranges` come back, with `X-Aqmas-Grant-Used`. A refusal by aqmas carries
+  `X-Aqmas-Error` (`no_grant`, `refused`, `bad_path`, `bad_request`, `rate_limited`,
+  `upstream`, `lookup`) and, for `no_grant`, `X-Aqmas-Needs` (the `aqmas fj` flags). Bodies
+  up to 8 MiB, answers up to 64 MiB; redirects are passed back, never followed.
+
+Owner side (session, sealed store):
+
+* `POST /api/ui/forgejo/check {set_id, attempt_id, enc, ciphertext, base_url}`: the token,
+  sealed in the browser to a vault upload attempt with purpose `forgejo-token` (plaintext
+  `{"token":"…"}`), is opened and tried: `GET /api/v1/version`, `GET /api/v1/user` (refused
+  for a site administrator), one `GET /api/v1/repos/search?limit=1` for the clone hosts. →
+  `FJCheck`, kept with the attempt for the tap.
+* `POST /api/ui/forgejo/recheck {set_id}` → `FJRecheck` (the item's bucket must be open).
+* Vault actions (v3 vault canonicals; the metadata of each is built by `reviewForgejo` in
+  `internal/server/forgejo_vault.go`): `forgejo-create {id, attempt_id, service_id,
+  set_slug, set_title, forgejo_bounds}`, `forgejo-token {id, attempt_id}`, `forgejo-bounds
+  {id, forgejo_bounds}`, `forgejo-approve {id, repositories, level, caps, ttl_seconds,
+  standing_seconds}` (narrowing only), `forgejo-deny`, `forgejo-revoke`,
+  `forgejo-standing-revoke`, `forgejo-issue-approve` and `forgejo-issue-deny` (`{id}`; the
+  metadata names the body by `body_sha256`, which the page recomputes from the body it
+  shows). The finish of `forgejo-issue-approve` files the issue and answers the `FJIssue`;
+  denials take the optional `note`.
+* The vault state adds `forgejo` (`[FJOwnerRequest]`), `forgejo_issues` (`[FJOwnerIssue]`,
+  each with the exact body and its hash) and `forgejo_capabilities`; a Forgejo set's view
+  has `kind: "forgejo"` and `forgejo {base_url, login, user_id, digest, clone_hosts,
+  bounds, checked_at}`.

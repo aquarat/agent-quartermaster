@@ -127,6 +127,7 @@ const ITEM_GLYPHS: Record<string, Shape[]> = {
   signer: [{ d: "M4 20h4L19 9l-4-4L4 16z" }, { d: "M13.5 6.5l4 4" }, { d: "M12 20h8" }],
   "ssh-key": [{ r: [3, 5, 18, 14, 2] }, { c: [9, 12, 2] }, { d: "M11 12h6M15 12v2" }],
   github: [{ c: [6, 5, 2] }, { c: [6, 19, 2] }, { c: [18, 7, 2] }, { d: "M6 7v10M18 9c0 5-12 3-12 8" }],
+  forgejo: [{ c: [6, 19, 2] }, { c: [18, 5, 2] }, { c: [18, 19, 2] }, { d: "M6 17V9a4 4 0 0 1 4-4h6M18 7v10" }],
   cloudflare: PASSKEY_GLYPHS["apple"]!,
   "ssh-ca": [{ r: [3, 5, 18, 14, 2] }, { d: "M7 10l3 2-3 2M12 14h4" }],
   "internal-ca": [{ c: [12, 9, 5] }, { d: "M9 13.5 8 21l4-2 4 2-1-7.5" }],

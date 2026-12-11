@@ -138,6 +138,13 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					}
 					c.Approval, c.Login, c.GitHubBounds = "owner-or-standing", g.Login, &g.Bounds
 					c.Use = "aqmas gh --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" -- COMMAND (git, gh, curl)"
+				case api.KindForgejo:
+					g, err := q.ForgejoItem(ctx, x.SetID)
+					if err != nil {
+						continue
+					}
+					c.Approval, c.Login, c.ForgejoBounds = "owner-or-standing", g.Login, &g.Bounds
+					c.Use = "aqmas fj issue create|list|view|comment, aqmas fj pr ..., aqmas fj run ..., aqmas fj api PATH --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" (acts as the Forgejo user " + g.Login + ")"
 				default:
 					c.Names, c.Use = d.Names, "aqmas run "+path+" --why \"...\" -- COMMAND"
 					c.FileDelivery, c.Files = catalogueDelivery(d.Records), catalogueFiles(d.Records)

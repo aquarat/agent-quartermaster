@@ -58,8 +58,10 @@ const (
 	pkSign        = "sign"
 	pkSSHKey      = "ssh-key"
 	pkSSHHandout  = "ssh-handout"
-	pkExec        = "exec"   // a command-bound exec request (docs/EXEC.md)
-	pkGitHub      = "github" // a GitHub proxy grant request (docs/GITHUB.md)
+	pkExec        = "exec"          // a command-bound exec request (docs/EXEC.md)
+	pkGitHub      = "github"        // a GitHub proxy grant request (docs/GITHUB.md)
+	pkForgejo     = "forgejo"       // a Forgejo grant request (docs/FORGEJO.md)
+	pkForgejoIss  = "forgejo-issue" // an issue to file with its exact text
 	pkOrgRequest  = "org-request"
 	pkTargetProp  = "target-proposal" // an SSH target proposal (targetproposals.go)
 )
@@ -68,7 +70,7 @@ var pendingWords = map[string]string{
 	pkSSH: "SSH access", pkCloudflare: "Cloudflare access", pkBastion: "bastion logs (inspect)", pkBastionRoot: "ROOT on the bastion",
 	pkSetup: "a maintenance task", pkEnrollment: "to enrol", pkEnvRelease: "env values", pkEnvProposal: "to store env values",
 	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
-	pkExec: "to run a command", pkGitHub: "GitHub access", pkSSHUnbound: "SSH access NOT bound to its address",
+	pkExec: "to run a command", pkGitHub: "GitHub access", pkForgejo: "Forgejo access", pkForgejoIss: "to file a Forgejo issue", pkSSHUnbound: "SSH access NOT bound to its address",
 	pkOrgRequest: "to join or create an organisation", pkTargetProp: "to add an SSH target",
 }
 

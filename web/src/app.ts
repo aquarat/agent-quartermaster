@@ -78,6 +78,7 @@ import {envItems,type EnvState} from './envsets';
 import { arrange, askedAt, type QueueItem } from './queue';
 import { signItems } from './vaultPage';
 import { githubItems } from './githubPage';
+import { forgejoItems } from './forgejoPage';
 import { describeProposalCard } from './describePage';
 import { descriptionsKey, setDescriptions } from './describe';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
@@ -296,6 +297,7 @@ const BUSY: Record<string, string> = {
   request: ".queued-run.busy, .is-tapping, details.ready-signed[open], [data-chosen]",
   signing: ".vault-confirm, .is-tapping, details.ready-signed[open], [data-chosen]",
   github: ".vault-confirm, .is-tapping, details.ready-signed[open], [data-chosen]",
+  forgejo: ".vault-confirm, .is-tapping, details.ready-signed[open], [data-chosen]",
   env: "[role=status] button, .is-tapping, details.ready-signed[open], [data-chosen]",
   describe: ".vault-confirm, .describe-edit, .is-tapping, details.ready-signed[open], [data-chosen]",
   orgreq: "button.confirm, .vault-confirm, input:focus, .remember-offer",
@@ -366,6 +368,7 @@ export class App {
     proposals: this.envState?.proposals ?? [],
     orgRequests: this.orgRequests,
     github: (this.vaultState?.github ?? []).filter((r) => r.status === "pending"),
+    forgejo: [...(this.vaultState?.forgejo ?? []).filter((r) => r.status === "pending"), ...(this.vaultState?.forgejo_issues ?? []).filter((r) => r.status === "pending")],
     canAdd: !!this.vaultState,
     toEnable: readiness(this.seal)?.fixable.length ?? 0,
   }), () => void this.loadDirectory());
@@ -1010,7 +1013,7 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length + (this.targetsView?.proposals.length ?? 0);
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo_issues ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length + (this.targetsView?.proposals.length ?? 0);
   }
 
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
@@ -1231,6 +1234,7 @@ export class App {
     const ctx: Record<string, unknown> = {
       signing: [seal?.epoch],
       github: [v?.sets.filter((x) => x.kind === "github"), v?.capabilities, seal?.epoch],
+      forgejo: [v?.sets.filter((x) => x.kind === "forgejo"), v?.forgejo_capabilities, seal?.epoch],
       env: [e?.standing_caps, e?.file_delivery, seal?.epoch, seal?.mode],
       describe: [v?.descriptions, seal?.epoch],
       orgreq: [cat, this.orgReqSettings?.default_policy, deps?.scopes],
@@ -1243,6 +1247,7 @@ export class App {
       ...kind("enroll", enrolls.map((p) => ({ id: p.id, at: askedAt(p.id, Date.parse(p.created_at)), waiting: true, data: p, card: () => this.enrollCard(p) }))),
       ...kind("signing", v && seal ? signItems(this.vaultHost(), seal, v) : []),
       ...kind("github", v && seal ? githubItems(this.vaultHost(), seal, v) : []),
+      ...kind("forgejo", v && seal ? forgejoItems(this.vaultHost(), seal, v) : []),
       ...kind("env", e && seal ? envItems(this.api, this.auth, seal, e, () => this.changed()) : []),
       ...kind("describe", v && seal ? describe.map((p) => ({ id: p.id, at: askedAt(p.id), waiting: true, data: p, card: () => describeProposalCard(this.vaultHost(), seal, v.descriptions, p) })) : []),
       ...kind("orgreq", orgReqs.map((r) => ({ id: r.id, at: askedAt(r.id), waiting: true, data: r, card: () => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r)) }))),

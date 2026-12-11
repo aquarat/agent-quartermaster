@@ -3773,6 +3773,37 @@ dialog.search-dialog::backdrop {
   gap: 6px 10px;
 }
 
+/* ---- Forgejo (forgejoPage.ts): the issue card's text as filed, and what came of it ---- */
+
+.fj-issue-body {
+  margin: 4px 0;
+  padding: 10px 12px;
+  max-height: 28em;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  unicode-bidi: plaintext;
+}
+.fj-issue-title {
+  overflow-wrap: anywhere;
+}
+.fj-labels {
+  margin: 0;
+}
+.fj-filed {
+  font-weight: 600;
+  color: var(--approve);
+}
+.forgejo-card .fj-acts,
+.forgejo-issue-card .fj-issue-what {
+  overflow-wrap: anywhere;
+}
+
 /* Cloudflare from the web (cloudflarePage.ts) */
 .cf-perm-table, .cf-object-table, .cf-scope-table {
   width: 100%;

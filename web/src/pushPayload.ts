@@ -69,6 +69,8 @@ const KINDS: Record<string, string> = {
   "ssh-handout": "a PRIVATE SSH key hand-out",
   exec: "to run a command",
   github: "GitHub access",
+  forgejo: "Forgejo access",
+  "forgejo-issue": "to file a Forgejo issue",
   "org-request": "to join or create an organisation",
   "target-proposal": "to add an SSH target",
 };

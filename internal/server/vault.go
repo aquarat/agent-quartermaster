@@ -19,6 +19,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
@@ -57,6 +58,7 @@ type vaultPending struct {
 	scheme    string
 	priv, pub []byte
 	gh        *api.GHCheck      // purpose "github-pat": what GitHub said about the pasted tokens
+	fj        *api.FJCheck      // purpose "forgejo-token": what Forgejo said about the pasted token
 	cf        *api.CFTokenCheck // purpose "cf-proxy": what Cloudflare said about the pasted token
 }
 type vaultPool struct {
@@ -160,6 +162,19 @@ func (p *vaultPool) setGH(now time.Time, sess, id string, c *api.GHCheck) bool {
 	return true
 }
 
+// setFJ records the token check of a bound forgejo-token packet.
+func (p *vaultPool) setFJ(now time.Time, sess, id string, c *api.FJCheck) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(now)
+	v := p.m[id]
+	if v == nil || v.session != sess || v.purpose != fjPurpose {
+		return false
+	}
+	v.fj = c
+	return true
+}
+
 // setCF records the token check of a bound cf-proxy packet.
 func (p *vaultPool) setCF(now time.Time, sess, id string, c *api.CFTokenCheck) bool {
 	p.mu.Lock()
@@ -199,6 +214,7 @@ func (s *Server) vaultUploadAAD(attempt, set string) ([]byte, error) {
 func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/vault/attempt", s.vaultAttempt)
 	s.githubWebRoutes(m)
+	s.forgejoWebRoutes(m)
 	s.cloudflareWebRoutes(m)
 	s.cloudflareItemRoutes(m)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
@@ -225,6 +241,8 @@ type vaultSetView struct {
 	AuthorizedKey string `json:"authorized_key,omitempty"`
 	// A GitHub item's login, token records and bounds (flattened; absent otherwise).
 	*ghItemView
+	// A Forgejo item's address, bot account and bounds (absent otherwise).
+	Forgejo *fjItemView `json:"forgejo,omitempty"`
 	// Files (0.19.0): the current revision's file entries, by key: file name and size.
 	Files []vaultFileView `json:"files,omitempty"`
 }
@@ -282,19 +300,23 @@ func setView(t store.VaultTarget) vaultSetView {
 
 func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (any, error) {
 	out := struct {
-		Schemes  []signer.Scheme       `json:"schemes"`
-		SSHTypes []signer.SSHKeyType   `json:"ssh_key_types"`
-		Orgs     []store.VaultOrg      `json:"organisations"`
-		Sets     []vaultSetView        `json:"sets"`
-		Deleted  []deletedView         `json:"deleted"`
-		Bin      int                   `json:"bin_seconds"`
-		Requests []signer.Request      `json:"requests"`
-		GitHub   []api.GHOwnerRequest  `json:"github"`
-		Caps     []ghaccess.Capability `json:"capabilities"`
+		Schemes  []signer.Scheme      `json:"schemes"`
+		SSHTypes []signer.SSHKeyType  `json:"ssh_key_types"`
+		Orgs     []store.VaultOrg     `json:"organisations"`
+		Sets     []vaultSetView       `json:"sets"`
+		Deleted  []deletedView        `json:"deleted"`
+		Bin      int                  `json:"bin_seconds"`
+		Requests []signer.Request     `json:"requests"`
+		GitHub   []api.GHOwnerRequest `json:"github"`
+		// Forgejo (docs/FORGEJO.md): grant requests, grants and rules; issues waiting.
+		Forgejo       []api.FJOwnerRequest  `json:"forgejo"`
+		ForgejoIssues []api.FJOwnerIssue    `json:"forgejo_issues"`
+		FJCaps        []fjaccess.Capability `json:"forgejo_capabilities"`
+		Caps          []ghaccess.Capability `json:"capabilities"`
 		// Descriptions (0.18.0): every live item with its description, and what hosts propose.
 		Descriptions []store.DescribeTarget  `json:"descriptions"`
 		Proposals    []describeOwnerProposal `json:"describe_proposals"`
-	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities}
+	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -319,6 +341,10 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		if err != nil {
 			return err
 		}
+		fjItems, err := q.ForgejoItems(ctx)
+		if err != nil {
+			return err
+		}
 		for _, t := range sets {
 			v := setView(t)
 			if v.Files, err = setFiles(ctx, q, t); err != nil {
@@ -328,9 +354,16 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 				v.StandingCap = g.Bounds.StandingCap
 				v.ghItemView = &ghItemView{Login: g.Login, UserID: g.UserID, Main: g.Main, Workflow: g.Workflow, Bounds: g.Bounds, CheckedAt: g.Checked}
 			}
+			if g, ok := fjItems[t.SetID]; ok && t.Kind == api.KindForgejo {
+				v.StandingCap = g.Bounds.StandingCap
+				v.Forgejo = &fjItemView{BaseURL: g.BaseURL, Login: g.Login, UserID: g.UserID, Digest: g.Digest, CloneHosts: g.CloneHosts, Bounds: g.Bounds, CheckedAt: g.Checked}
+			}
 			out.Sets = append(out.Sets, v)
 		}
 		if out.GitHub, err = s.ghOwnerList(ctx, q); err != nil {
+			return err
+		}
+		if out.Forgejo, out.ForgejoIssues, err = s.fjOwnerLists(ctx, q); err != nil {
 			return err
 		}
 		binned, err := q.DeletedSets(ctx)
@@ -445,6 +478,8 @@ type vaultChoice struct {
 	Level           string           `json:"level,omitempty"`
 	Caps            []string         `json:"caps,omitempty"`
 	StandingSeconds int              `json:"standing_seconds,omitempty"`
+	// forgejo-create, forgejo-bounds: the bounds (forgejo-approve uses the fields above).
+	FJBounds *fjaccess.Bounds `json:"forgejo_bounds,omitempty"`
 	// describe, describe-accept: the description written (url above is its link);
 	// describe: the description revision the page showed.
 	Text                string          `json:"text,omitempty"`
@@ -892,6 +927,10 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if m, err = s.reviewGitHub(ctx, q, sess, owner, &c, begin); err != nil {
 			return "", nil, err
 		}
+	case "forgejo-create", "forgejo-token", "forgejo-bounds", "forgejo-approve", "forgejo-deny", "forgejo-revoke", "forgejo-standing-revoke", "forgejo-issue-approve", "forgejo-issue-deny":
+		if m, err = s.reviewForgejo(ctx, q, sess, owner, &c); err != nil {
+			return "", nil, err
+		}
 	case "describe", "describe-accept", "describe-discard":
 		r, err := s.reviewDescribe(ctx, q, owner, c)
 		if err != nil {
@@ -1070,6 +1109,8 @@ func (s *Server) vaultNeeds(ctx context.Context, q *store.Q, c vaultChoice) ([]b
 		return []bucketNeed{s.need(row, signHold(c.ID, until))}, nil
 	case "github-approve":
 		return s.ghNeeds(ctx, q, c)
+	case "forgejo-approve", "forgejo-issue-approve":
+		return s.fjNeeds(ctx, q, c)
 	}
 	return nil, nil
 }
@@ -1149,13 +1190,21 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	}
 	// The owner's reason for refusing what an agent asked for (signing, an SSH key, GitHub
 	// access, a description), recorded before the refusal is applied.
-	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe}[m.Action]
+	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe, "forgejo-deny": noteForgejo, "forgejo-issue-deny": noteForgejoIssue}[m.Action]
 	if err = s.recordOwnerNote(ctx, noteKind, m.ID, in.Note, noteKind != ""); err != nil {
 		return nil, err
 	}
 	choice := vaultChoice{Action: m.Action, ID: m.ID, Attempt: f.Attempt}
 	if strings.HasPrefix(m.Action, "github-") {
 		choice = ghChoice(m.Action, m.ID, gf)
+	}
+	var ff fjFinishFields
+	if strings.HasPrefix(m.Action, "forgejo-") {
+		if json.Unmarshal([]byte(m.Metadata), &ff) != nil {
+			err = errBad("invalid vault decision")
+			return nil, err
+		}
+		choice = fjChoice(m.Action, m.ID, ff)
 	}
 	switch m.Action {
 	case "policy":
@@ -1476,6 +1525,10 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if out, auditObject, detail, note, err = s.applyGitHub(ctx, q, sess, m.Action, m.ID, gf, now); err != nil {
 				return err
 			}
+		case "forgejo-create", "forgejo-token", "forgejo-bounds", "forgejo-approve", "forgejo-deny", "forgejo-revoke", "forgejo-standing-revoke", "forgejo-issue-approve", "forgejo-issue-deny":
+			if out, auditObject, detail, note, err = s.applyForgejo(ctx, q, sess, m.Action, m.ID, ff, now); err != nil {
+				return err
+			}
 		case "restore":
 			d, err := q.DeletedSet(ctx, m.ID)
 			if err != nil {
@@ -1556,6 +1609,17 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if err := s.store.CheckpointWAL(ctx); err != nil {
 				s.log.Warn("vault: could not truncate the WAL after a purge", "error", err)
 			}
+		}
+	}
+	// An approved issue is filed now, its bucket held open for it; the owner's page shows
+	// the outcome (filed with its number, or why not).
+	if m.Action == "forgejo-issue-approve" {
+		res := s.fileFJIssue(ctx, m.ID)
+		out = res
+		if res.Status == "filed" {
+			note = fmt.Sprintf("Filed %s#%d", res.Repository, res.Number)
+		} else {
+			note = "Filing the Forgejo issue failed: " + res.Error
 		}
 	}
 	// A new revision or a changed limit ends "don't ask again" rules: their holds go now.

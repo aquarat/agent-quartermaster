@@ -1041,7 +1041,11 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 			return 0, err
 		}
 		gh, err := q.GHPending(ctx, host, now)
-		return n + e + g + p + d + gh, err
+		if err != nil {
+			return 0, err
+		}
+		fj, err := q.FJPending(ctx, host, now)
+		return n + e + g + p + d + gh + fj, err
 	}
 	return n, err
 }

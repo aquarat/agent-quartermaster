@@ -121,7 +121,7 @@ type PendingNote struct {
 // time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','org_requests','describe_proposals','target_proposals')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','org_requests','describe_proposals','target_proposals')`)
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +167,15 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	if have["gh_requests"] {
 		// GitHub proxy grant requests (docs/GITHUB.md); exec requests are rows of requests.
 		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'github',r.created,'' FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, t)
+	}
+	if have["fj_requests"] {
+		// Forgejo grant requests and issues to file (docs/FORGEJO.md).
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo',r.created,'' FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, t)
+	}
+	if have["fj_issues"] {
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo-issue',r.created,'' FROM fj_issues r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, t)
 	}
 	if have["org_requests"] {

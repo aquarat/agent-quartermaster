@@ -1,0 +1,61 @@
+// Package fjscope decides what one call through the Forgejo proxy needs (docs/FORGEJO.md
+// §3.1): which repositories or owners it touches, at which level, with which capabilities.
+// It reads the method, the escaped path (below /api/v1), the query and, for the few routes
+// whose decision depends on it, the whole body. Every operation of Forgejo's API description
+// is in the catalogue (catalogue.go); a call that matches none of them, or that the catalogue
+// refuses, is refused. No I/O except through the Resolver.
+package fjscope
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
+)
+
+// Request is one call as the proxy received it.
+type Request struct {
+	Method string
+	// Path is escaped, as received, below /api/v1, starting with "/" (e.g.
+	// "/repos/aquarat/x/issues").
+	Path     string
+	RawQuery string
+	// Body is the whole body when NeedsBody said so (at most fjaccess.MaxBodyBytes), else nil.
+	Body []byte
+	// Login is the bot's login, lower case (the owner of POST /user/repos, forks and
+	// migrations that name no owner).
+	Login string
+}
+
+// Resolver looks up, with the bot's token, what the call itself does not say.
+type Resolver interface {
+	// Canonical is a repository's current lower-case owner/name (after renames and
+	// transfers); an error when there is none.
+	Canonical(ctx context.Context, name string) (string, error)
+	// RepoByID maps a repository's numeric ID to its lower-case owner/name.
+	RepoByID(ctx context.Context, id int64) (string, error)
+	// TeamOrg is the lower-case name of the organisation that owns a team.
+	TeamOrg(ctx context.Context, id int64) (string, error)
+}
+
+// Refusal is a call the proxy will not forward. Status is the HTTP status (400 for a
+// malformed call, 403 for one aqmas will not attribute or allow, 405 for a method it does not
+// forward); Code is the X-Aqmas-Error code (bad_path, bad_request, refused).
+type Refusal struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (r *Refusal) Error() string { return r.Code + ": " + r.Message }
+
+func refusal(status int, code, msg string) *Refusal {
+	return &Refusal{Status: status, Code: code, Message: msg}
+}
+
+func refused(msg string) *Refusal { return refusal(http.StatusForbidden, "refused", msg) }
+func badPath(msg string) *Refusal { return refusal(http.StatusBadRequest, "bad_path", msg) }
+func badReq(msg string) *Refusal  { return refusal(http.StatusBadRequest, "bad_request", msg) }
+
+// Need is fjaccess.Need (the grant check lives there).
+type Need = fjaccess.Need

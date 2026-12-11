@@ -40,7 +40,7 @@ export interface VaultSet {
   set_title: string;
   /** A secret is one value: `names` holds its one environment variable name. A `github` item
    * holds the owner's GitHub token(s) behind the proxy (docs/GITHUB.md §1). */
-  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github" | "cloudflare-proxy";
+  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github" | "forgejo" | "cloudflare-proxy";
   revision: number;
   names: string[];
   allow_reveal: boolean;
@@ -71,6 +71,8 @@ export interface VaultSet {
   workflow?: import("./github").GHTokenRecord;
   bounds?: import("./ghaccess").Bounds;
   checked_at?: number;
+  /** A Forgejo item (docs/FORGEJO.md §1): its address, bot account, token digest and bounds. */
+  forgejo?: import("./types").FJItemView;
 }
 export interface VaultFile {
   name: string;
@@ -161,6 +163,12 @@ export interface VaultState {
   github?: import("./github").GHOwnerRequest[];
   /** The broker's capability catalogue (compared with the page's own in github.ts). */
   capabilities?: import("./ghaccess").Capability[];
+  /** Forgejo grant requests waiting, live grants and live rules (absent before Forgejo). */
+  forgejo?: import("./types").FJOwnerRequest[];
+  /** Forgejo issues waiting to be filed with their exact text. */
+  forgejo_issues?: import("./types").FJOwnerIssue[];
+  /** The broker's Forgejo capability catalogue (compared with the page's own in forgejo.ts). */
+  forgejo_capabilities?: import("./fjaccess").Capability[];
   /** Every live item with its description (docs/API.md "Descriptions"; absent before 0.18.0). */
   descriptions?: import("./describe").DescribeItem[];
   /** Pending description proposals, newest first (absent before 0.18.0). */
@@ -538,14 +546,15 @@ const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string })
 function sealBinding(v: SealView) {
   return { install: raw(v.installation, 32), epoch: raw(v.epoch, 32) };
 }
+const OPENS = ["reveal", "sign-approve", "github-approve", "forgejo-approve", "forgejo-issue-approve"];
 /** Ask for a vault challenge and check its canonical against the metadata this page built. */
 export async function review(api: Api, v: SealView, action: string, id: string, body: Record<string, unknown>, metadata: (facts: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>, rp: string) {
   const b = await api.vaultPost!<VaultReview>("challenge", { action, id, ...body });
   const facts = b.facts && typeof b.facts === "object" ? b.facts : {};
   const meta = canonicalJSON(await metadata(facts));
-  // Reveal, sign-approve and github-approve open the set's bucket (format 2); every other
-  // vault action opens nothing.
-  const tap = await checkTap(b, { v: 3, object: "vault", action, id, installation: v.installation, epoch: v.epoch, metadata: meta }, rp, { allowOpen: action === "reveal" || action === "sign-approve" || action === "github-approve" });
+  // Reveal, sign-approve, github-approve, forgejo-approve and forgejo-issue-approve open the
+  // set's bucket (format 2); every other vault action opens nothing.
+  const tap = await checkTap(b, { v: 3, object: "vault", action, id, installation: v.installation, epoch: v.epoch, metadata: meta }, rp, { allowOpen: OPENS.includes(action) });
   let used = false;
   return {
     canonical: b.canonical,
@@ -560,7 +569,7 @@ export async function review(api: Api, v: SealView, action: string, id: string, 
 }
 
 /** Seal one upload to a fresh broker recipient. The plaintext buffer is zeroed. */
-export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat" | "cf-proxy", setId: string, plain: Uint8Array) {
+export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat" | "forgejo-token" | "cf-proxy", setId: string, plain: Uint8Array) {
   try {
     const { install, epoch } = sealBinding(v);
     const a = await api.vaultPost!<{ attempt_id: string; recipient: string }>("attempt", {});
@@ -666,6 +675,7 @@ export const standingCap = (s: { standing_cap_seconds?: number }) => s.standing_
 export async function vaultStandingCap(api: Api, v: SealView, set: VaultSet, seconds: number, rp: string) {
   if (set.kind === "signer" || set.kind === "ssh-key") throw Error("A key has grants instead");
   if (set.kind === "github") throw Error("A GitHub item's limit is part of its bounds");
+  if (set.kind === "forgejo") throw Error("A Forgejo item's limit is part of its bounds");
   if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400 || seconds % 60 !== 0) throw Error("Choose off, or up to 24 hours");
   if (seconds === standingCap(set)) throw Error("The limit already has that value");
   const r = await review(api, v, "standing-cap", set.set_id, { standing_cap_seconds: seconds }, () => ({ ...targetFields(set), old_standing_cap_seconds: standingCap(set), standing_cap_seconds: seconds }), rp);

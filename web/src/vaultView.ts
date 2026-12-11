@@ -18,6 +18,7 @@ import { newSetId, type SetHistory, type VaultState } from "./vault";
 import { INSTALLATION, NO_FILTER, TYPE_WORDS, buildItems, filterItems, folders, requesters, typeCounts, type Filter, type ItemType, type VaultCF, type VaultItem } from "./vaultItems";
 import { SLUG_RE, TITLE_RE, VaultForms, btn, copyButton, signCards, slugify, type VaultHost } from "./vaultPage";
 import { githubCards, githubSetupPointer, githubView, newGitHub } from "./githubPage";
+import { forgejoCards, forgejoView, newForgejo } from "./forgejoPage";
 import { cloudflareView, newCloudflare } from "./cloudflarePage";
 import { cfItemPage, newCloudflareItem, type CFItemPlace } from "./cfItemsPage";
 import { descriptionCard } from "./describePage";
@@ -33,6 +34,8 @@ const HISTORY_MAX_AGE_MS = 30_000;
 const NEW = "new";
 /** #/vault/new-github: Add item with GitHub chosen, the guided setup (docs/GITHUB.md §1.1). */
 const NEW_GITHUB = "new-github";
+/** #/vault/new-forgejo: Add item with Forgejo bot chosen, the guided setup (docs/FORGEJO.md §1). */
+const NEW_FORGEJO = "new-forgejo";
 /** #/vault/new-cloudflare: Add item with Cloudflare API token chosen (an item in any
  * organisation, decision 261205-093808-01; docs/CLOUDFLARE.md §8.2). */
 const NEW_CLOUDFLARE = "new-cloudflare";
@@ -232,7 +235,7 @@ export class VaultView {
   }
 
   private drawDetail(): void {
-    if (this.selected === NEW || this.selected === NEW_GITHUB || this.selected === NEW_CLOUDFLARE) return this.drawAdd();
+    if (this.selected === NEW || this.selected === NEW_GITHUB || this.selected === NEW_FORGEJO || this.selected === NEW_CLOUDFLARE) return this.drawAdd();
     if (this.selected === NEW_CF_PERSONAL) return this.drawCloudflare();
     if (this.selected === DELETED) return this.drawDeleted();
     // The personal Cloudflare item by its set ID (the links of the items' pages), whether the
@@ -279,15 +282,16 @@ export class VaultView {
       this.forms.clearSecrets();
       // A Cloudflare item (a set of kind cloudflare-proxy) has its own page; the personal item
       // (personal/dns-cdn/proxy, in the catalogue or as its bucket) keeps the existing one.
-      replace(this.main, it.set?.kind === "cloudflare-proxy" ? cfItemPage(this.host, this.seal!, it.id, (f) => this.forms.remember(f)) : it.kind === "cloudflare-proxy" || it.bucket?.kind === "cf-proxy" ? cloudflareView(this.host, this.seal!, (f) => this.forms.remember(f)) : it.set ? (it.set.kind === "github" ? githubView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
+      replace(this.main, it.set?.kind === "cloudflare-proxy" ? cfItemPage(this.host, this.seal!, it.id, (f) => this.forms.remember(f)) : it.kind === "cloudflare-proxy" || it.bucket?.kind === "cf-proxy" ? cloudflareView(this.host, this.seal!, (f) => this.forms.remember(f)) : it.set ? (it.set.kind === "github" ? githubView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "forgejo" ? forgejoView(this.host, this.seal!, it.set, (f) => this.forms.remember(f)) : it.set.kind === "ssh-key" ? this.forms.sshKeyView(it.set) : it.set.kind === "signer" ? this.forms.signerView(it.set) : it.set.kind === "secret" ? this.forms.secretView(it.set) : this.forms.editor(it.set)) : this.infoCard(it));
     }
     this.loadHistory(it);
     const mine = it.set ? this.state!.requests.filter((r) => r.set === it.id) : [];
     const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
+    const fj = it.set?.kind === "forgejo" ? [(this.state!.forgejo ?? []).filter((r) => r.set_id === it.id), (this.state!.forgejo_issues ?? []).filter((r) => r.set_id === it.id), this.state!.forgejo_capabilities] : [];
     const who = requesters(it, this.catalogue);
     // The set itself is part of the key: "More" holds forms built from its revision and limit.
     const described = this.state!.descriptions?.find((d) => d.set_id === it.id);
-    const ek = JSON.stringify([it.id, it.set, who, mine, gh, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue, described]);
+    const ek = JSON.stringify([it.id, it.set, who, mine, gh, fj, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue, described]);
     // A signing card waiting for its tap stays as it is.
     // (the selection has not changed here: a new selection emptied the pane above). A CLI
     // ticket on show stays too, and "More" stays open across a redraw.
@@ -331,6 +335,7 @@ export class VaultView {
       signer: "A signing key this page cannot describe (this server does not list it).",
       "ssh-key": "An SSH key this page cannot describe (this server does not list it).",
       github: "A GitHub item this page cannot describe (this server does not list it).",
+      forgejo: "A Forgejo item this page cannot describe (this server does not list it).",
     };
     const link = (text: string, href: string) => {
       const a = h("a", null, text);
@@ -365,6 +370,9 @@ export class VaultView {
     if (described) out.push(descriptionCard(this.host, this.seal!, described));
     const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
     if (gh.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, "Requests and grants for this GitHub item"), githubCards(this.host, this.seal!, { ...this.state!, github: gh })));
+    // A Forgejo item: its waiting requests and issues, live grants (Revoke) and rules (Stop).
+    const fj = it.set?.kind === "forgejo" ? forgejoCards(this.host, this.seal!, this.state!, it.id) : [];
+    if (fj.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, "Requests, issues and grants for this Forgejo item"), fj));
     if (it.set?.kind === "cloudflare-proxy") {
       const req = `aqmas cf request ${it.path} cf.dns.edit zone=… --why "…"`;
       const api = `aqmas cf api ${it.path} GET /zones`;
@@ -441,7 +449,7 @@ export class VaultView {
     const org = this.state!.organisations.find((o) => o.id === it.orgId);
     if (it.set && org && it.set.kind !== "cloudflare-proxy") {
       const more: Child[] = [this.forms.policyLine(org)];
-      const keyed = it.set.kind === "signer" || it.set.kind === "ssh-key" || it.set.kind === "github";
+      const keyed = it.set.kind === "signer" || it.set.kind === "ssh-key" || it.set.kind === "github" || it.set.kind === "forgejo";
       if (!keyed) more.push(this.forms.standingLine(it.set), this.forms.convertLine(it.set));
       // One-use tickets for `aqmas set import|put|unset` from an owner device (docs/API.md).
       const o = this.catalogue?.organisations.find((x) => x.id === it.orgId);
@@ -473,7 +481,7 @@ export class VaultView {
   private drawAdd(): void {
     if (!this.add) {
       this.add = new AddForm(this);
-      replace(this.bar, this.back(), h("div", { class: "vault-title" }, h("div", null, h("h3", null, this.selected === NEW_GITHUB ? "Set up GitHub" : this.selected === NEW_CLOUDFLARE ? "Add a Cloudflare API token" : "Add item"), h("p", { class: "muted" }, "Each step is one passkey approval; nothing is stored before its tap."))));
+      replace(this.bar, this.back(), h("div", { class: "vault-title" }, h("div", null, h("h3", null, this.selected === NEW_GITHUB ? "Set up GitHub" : this.selected === NEW_FORGEJO ? "Set up a Forgejo bot" : this.selected === NEW_CLOUDFLARE ? "Add a Cloudflare API token" : "Add item"), h("p", { class: "muted" }, "Each step is one passkey approval; nothing is stored before its tap."))));
       replace(this.extra);
       replace(this.main, this.add.el);
       this.keys.main = "new";
@@ -491,7 +499,7 @@ export class VaultView {
 
   /** What AddForm needs from the view. */
   ctx() {
-    return { host: this.host, forms: this.forms, state: this.state!, seal: this.seal!, catalogue: this.catalogue, filter: this.filter, github: this.selected === NEW_GITHUB, cloudflare: this.selected === NEW_CLOUDFLARE, cf: this.cf };
+    return { host: this.host, forms: this.forms, state: this.state!, seal: this.seal!, catalogue: this.catalogue, filter: this.filter, github: this.selected === NEW_GITHUB, forgejo: this.selected === NEW_FORGEJO, cloudflare: this.selected === NEW_CLOUDFLARE, cf: this.cf };
   }
 }
 
@@ -502,7 +510,7 @@ function cfPersonalPointer(): HTMLElement {
   return h("p", { class: "hint muted cf-personal-pointer" }, "The personal item ", h("span", { class: "mono" }, "personal/dns-cdn/proxy"), " (the one hosts reach without naming a path, and the only one that can mint tokens) has its own setup: ", a);
 }
 
-type AddType = "env-set" | "secret" | "signer" | "ssh-key" | "github" | "cloudflare";
+type AddType = "env-set" | "secret" | "signer" | "ssh-key" | "github" | "forgejo" | "cloudflare";
 
 /** Add item: a type, a place (existing or new organisation and service) and a name. What is
  * missing is created in order, each with its own approval, and the form moves on by itself
@@ -524,8 +532,9 @@ class AddForm {
   private key = "";
 
   constructor(private view: VaultView) {
-    const { catalogue, filter, github, cloudflare, cf } = view.ctx();
+    const { catalogue, filter, github, forgejo, cloudflare, cf } = view.ctx();
     if (github) this.type = "github";
+    if (forgejo) this.type = "forgejo";
     if (cloudflare) this.type = "cloudflare";
     const radio = (value: AddType, title: string, text: string) => {
       const el = h("input", { type: "radio", name: "add-type", id: "add-type-" + value });
@@ -557,6 +566,7 @@ class AddForm {
         radio("signer", "Signing key", "A private key that never leaves the broker: hosts send digests and get signatures back."),
         radio("ssh-key", "SSH key", "A key pair for a forge or a server you add its public line to: hosts log in through aqmas, which keeps the private half."),
         radio("github", "GitHub", "Your GitHub account, set up step by step: hosts run git and gh through aqmas, which adds your token to each call a grant you approved allows. The token never reaches a host."),
+        radio("forgejo", "Forgejo bot", "A dedicated Forgejo account for agents, set up step by step: hosts call Forgejo's API (issues, pull requests, Actions) through aqmas as that bot, never as you. The token never reaches a host."),
         radio("cloudflare", "Cloudflare API token", "A Cloudflare token kept like a secret on a path, in any organisation, but never handed out: agents call Cloudflare through aqmas's proxy under scopes you approve. Set up step by step."),
       ),
       cf.personal?.available && cf.personal.mode === "off" ? cfPersonalPointer() : null,
@@ -579,13 +589,14 @@ class AddForm {
     if (filter.org && [...this.org.options].some((o) => o.value === filter.org)) this.org.value = filter.org;
     this.fill();
     if (filter.service && [...this.service.options].some((o) => o.value === filter.service)) this.service.value = filter.service;
-    // The guided GitHub setup starts in a service called "github", where one exists.
-    if (github && !filter.org) {
-      const o = catalogue?.organisations.find((x) => x.services.some((v) => v.provider === "application" && v.slug === "github"));
+    // The guided GitHub (Forgejo) setup starts in a service called "github" ("forgejo"), where one exists.
+    const guided = github ? "github" : forgejo ? "forgejo" : "";
+    if (guided && !filter.org) {
+      const o = catalogue?.organisations.find((x) => x.services.some((v) => v.provider === "application" && v.slug === guided));
       if (o) {
         this.org.value = o.id;
         this.fill();
-        this.service.value = o.services.find((v) => v.provider === "application" && v.slug === "github")!.id;
+        this.service.value = o.services.find((v) => v.provider === "application" && v.slug === guided)!.id;
       }
     }
   }
@@ -678,7 +689,7 @@ class AddForm {
     if (needKey) stages.push({ id: "key", label: ["Create its encryption key (three taps: create, enrol this passkey, test)"], done: false });
     // A Cloudflare item's tap makes a new service itself (one tap for both).
     if (!service && !cloudflare) stages.push({ id: "service", label: ["Create the service ", h("bdi", null, vt(serviceTitle || "…"))], done: false });
-    stages.push({ id: "set", label: cloudflare ? ["Set up the Cloudflare item: make the token, check it, choose what agents may name", service ? "" : [" (the same tap makes the service ", h("bdi", null, vt(serviceTitle || "…")), ")"]] : this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "github" ? "Set up GitHub: make the token, check it, create the item" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
+    stages.push({ id: "set", label: cloudflare ? ["Set up the Cloudflare item: make the token, check it, choose what agents may name", service ? "" : [" (the same tap makes the service ", h("bdi", null, vt(serviceTitle || "…")), ")"]] : this.type === "signer" ? "Create the signing key" : this.type === "ssh-key" ? "Create the SSH key" : this.type === "github" ? "Set up GitHub: make the token, check it, create the item" : this.type === "forgejo" ? "Set up the Forgejo bot: make its account and token, check them, create the item" : this.type === "secret" ? "Create the secret with its value" : ["Create the empty env set ", h("bdi", null, vt(this.set.title.value || "…")), ", then add its values"], done: false });
     const stage = stages[0]!.id;
     const key = JSON.stringify([stage, this.type, org?.id, service?.id, stages.length, seal.epoch]);
     replace(this.steps, stages.length > 1 ? stages.map((s, i) => h("li", { class: i === 0 ? "now" : "" }, s.label)) : null);
@@ -743,6 +754,7 @@ class AddForm {
         if (this.type === "signer") return replace(this.action, forms.newSigner({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
         if (this.type === "ssh-key") return replace(this.action, forms.newSshKey({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
         if (cloudflare) return replace(this.action, newCloudflareItem(host, seal, () => this.cfPlace(), (f) => forms.remember(f), (id) => (location.hash = vaultHash(id)), this.el));
+        if (this.type === "forgejo") return replace(this.action, newForgejo(host, seal, { org: org!, service: service! }, (f) => forms.remember(f), (id) => (location.hash = vaultHash(id)), this.el));
         if (this.type === "github") return replace(this.action, newGitHub(host, seal, { org: org!, service: service! }, (f) => forms.remember(f), (id) => (location.hash = vaultHash(id)), this.el));
         if (this.type === "secret") return replace(this.action, forms.newSecret({ org: org!, service: service! }, (id) => (location.hash = vaultHash(id)), this.el));
         return replace(this.action, h("div", { class: "actions start" }, btn("Create env set…", "approve", () => propose("credential_set", this.set, "Item"))));

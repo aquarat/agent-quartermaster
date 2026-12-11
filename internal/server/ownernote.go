@@ -26,6 +26,8 @@ const (
 	noteOrgRequest     = "org_request"
 	noteSign           = "sign" // signing and SSH-key requests
 	noteGitHub         = "github"
+	noteForgejo        = "forgejo"
+	noteForgejoIssue   = "forgejo_issue"
 	noteDescribe       = "describe"
 	noteEnv            = "env"
 	noteEnvGroup       = "env_group"

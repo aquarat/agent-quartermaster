@@ -49,7 +49,7 @@ func setFingerprint(t store.VaultTarget) string {
 
 // setBucketKind is the bucket kind an application set's records live in.
 func setBucketKind(kind string) string {
-	if kind == "signer" || kind == "ssh-key" || kind == "github" {
+	if kind == "signer" || kind == "ssh-key" || kind == "github" || kind == "forgejo" {
 		return "signer"
 	}
 	return "env-set"

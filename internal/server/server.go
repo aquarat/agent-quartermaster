@@ -74,6 +74,8 @@ type Options struct {
 	// GitHubClient (tests) is its HTTP client. Production code sets neither.
 	GitHubBase   string
 	GitHubClient *http.Client
+	// ForgejoClient (tests) is the HTTP client for Forgejo; production code leaves it nil.
+	ForgejoClient *http.Client
 
 	// CloudflareBase (tests) replaces https://api.cloudflare.com/client/v4 for a Cloudflare
 	// configuration made on the approval page (cfweb.go). Production code never sets it.
@@ -118,6 +120,7 @@ type Server struct {
 	bcast           broadcaster
 	cf              cfState // milestone 2; zero when cloudflare.enabled is false
 	gh              ghState // the GitHub proxy (docs/GITHUB.md)
+	fj              fjState // the Forgejo proxy (docs/FORGEJO.md)
 	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
 	// unset or in any mode but normal serving.
 	vet *vetFeed
@@ -241,6 +244,7 @@ func New(o Options) (*Server, error) {
 		notify: &notify.Notifier{TopicURL: cfg.Ntfy.TopicURL, Client: o.HTTPClient, Log: o.Logger},
 	}
 	s.setupGitHub(o)
+	s.setupForgejo(o)
 	for _, t := range cfg.Targets {
 		if t.HostKey == "" {
 			o.Logger.Warn("target has no host_key: grants carry no known_hosts line", "target", t.Name)

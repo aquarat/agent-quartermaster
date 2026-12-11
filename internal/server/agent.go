@@ -43,6 +43,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.envAgentRoutes(mux)
 	s.signAgentRoutes(mux)
 	s.githubAgentRoutes(mux)
+	s.forgejoAgentRoutes(mux)
 	s.orgAgentRoutes(mux)
 	s.targetAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))
@@ -87,6 +88,10 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		if isGHProxyPath(r) {
 			s.handleGHProxy(w, r) // any method; ghscope validates path and method
+			return
+		}
+		if isFJProxyPath(r) {
+			s.handleFJProxy(w, r) // any method; fjscope validates path and method
 			return
 		}
 		mux.ServeHTTP(w, r)

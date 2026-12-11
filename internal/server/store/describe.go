@@ -78,7 +78,7 @@ func (q *Q) reconcileSecretNotes(ctx context.Context) error {
 }
 
 // describeKind names an item's kind as descriptions do.
-const describeKind = `CASE WHEN v.provider='fleet' THEN 'ssh-target' WHEN v.provider='cloudflare' THEN s.kind WHEN EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) THEN '` + KindCFItem + `' WHEN k.scheme='` + GitHubScheme + `' THEN 'github' WHEN y.set_id IS NOT NULL THEN 'ssh-key' WHEN k.set_id IS NOT NULL THEN 'signer' WHEN z.set_id IS NOT NULL THEN 'secret' ELSE 'env-set' END`
+const describeKind = `CASE WHEN v.provider='fleet' THEN 'ssh-target' WHEN v.provider='cloudflare' THEN s.kind WHEN EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) THEN '` + KindCFItem + `' WHEN k.scheme='` + GitHubScheme + `' THEN 'github' WHEN k.scheme='` + ForgejoScheme + `' THEN 'forgejo' WHEN y.set_id IS NOT NULL THEN 'ssh-key' WHEN k.set_id IS NOT NULL THEN 'signer' WHEN z.set_id IS NOT NULL THEN 'secret' ELSE 'env-set' END`
 
 const describeJoins = ` JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id`
 

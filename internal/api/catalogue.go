@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/aquarat/agent-quartermaster/internal/describe"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 )
 
@@ -127,6 +128,8 @@ type HostCredential struct {
 	// A GitHub item: the login the calls act as and the item's bounds.
 	Login        string           `json:"login,omitempty"`
 	GitHubBounds *ghaccess.Bounds `json:"github_bounds,omitempty"`
+	// ForgejoBounds: a Forgejo item's bounds (docs/FORGEJO.md); Login is its bot account.
+	ForgejoBounds *fjaccess.Bounds `json:"forgejo_bounds,omitempty"`
 	// A Cloudflare item (kind "cloudflare-proxy"): its account and the names it may be asked
 	// about (decision 261205-093808-01 item 9).
 	Cloudflare *CFItemInfo `json:"cloudflare,omitempty"`

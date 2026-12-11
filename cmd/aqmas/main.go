@@ -199,6 +199,25 @@ Usage:
       On macOS gh itself is not supported yet (git and curl are).
   aqmas gh|github [--item PATH] --show   the item, the account it acts as and its bounds
   aqmas gh|github [--item PATH] --end    end this host's grants for the item
+  aqmas fj|forgejo issue create --repo OWNER/NAME --title T (--body B | --body-file F|-)
+         [--label L ...] --why "..."
+      File an issue on Forgejo with its exact text: the owner sees the title, body and
+      labels on a card and approves them with a passkey; the bastion files it as the
+      item's bot account and this prints its URL. Needs no grant.
+  aqmas fj issue list [--state open|closed|all] [--label L] [--limit N]
+  aqmas fj issue view N [--comments] | comment N (--body B | --body-file F) | close N | reopen N
+  aqmas fj pr list [--state ...] | view N | create --head BRANCH --base BRANCH --title T [--body B]
+  aqmas fj run list [--limit N] | view RUN_ID | log JOB_ID
+  aqmas fj api [-X METHOD] [-H 'Name: value'] [-f key=value ...] [--input FILE|-] PATH
+      Any Forgejo API call (PATH below /api/v1, e.g. /repos/OWNER/NAME/labels); prints the
+      answer as received, exit 1 for a status of 400 or more.
+      These ask for (or reuse) a grant like aqmas gh: common flags [--item PATH]
+      [--repo OWNER/NAME ...] [--access read|write] [--cap NAME ...] [--why "..."]
+      [--ttl 1h] [--json]. Without --repo: the repository in the API path, else this
+      directory's remotes on the item's Forgejo. --cap adds account, forks, or high-risk
+      approve, actions, workflows, secrets, admin, delete, create, org, packages, user.
+      Calls act as the item's Forgejo bot account; git itself stays on SSH.
+  aqmas fj show | end         the item, its bot account, bounds and grants | end the grants
   aqmas version | help
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
@@ -692,6 +711,8 @@ func run(args []string) int {
 		return runCF(ctx, env, rest)
 	case "gh", "github":
 		return runGH(ctx, env, cmd, rest)
+	case "fj", "forgejo":
+		return runFJ(ctx, env, rest)
 	case "ssh-config":
 		self, err := os.Executable()
 		if err != nil {

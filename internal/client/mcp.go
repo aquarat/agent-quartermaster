@@ -62,7 +62,7 @@ var (
 const blocks = " Blocks until the owner approves with a passkey, denies, or approval_timeout_seconds passes (the request is then withdrawn). Do not call it again in a loop: each call is another notification on the owner's phone."
 
 func mcpTools() []mcpTool {
-	return []mcpTool{
+	return append([]mcpTool{
 		{Name: "aqmas_guide", Description: "The agent guide for the installed aqmas: what it is, how approvals work, every command with examples, exit codes and what to do on each error. Read this first.",
 			InputSchema: schema(nil, map[string]any{}),
 			call:        func(context.Context, *Env, json.RawMessage) (string, error) { return Guide(), nil }},
@@ -196,7 +196,7 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpSSH},
-	}
+	}, fjMCPTools()...)
 }
 
 func mcpToolNames() []string {

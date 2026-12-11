@@ -400,3 +400,128 @@ export interface ApiErrorBody {
   error: string;
   message: string;
 }
+
+// ---- Forgejo (docs/FORGEJO.md; internal/api/forgejo.go) ----
+// Calls act as the item's bot account, never the owner. Times are Unix milliseconds.
+
+/** A Forgejo item's own part of its Vault set view (`forgejo` on a set of kind "forgejo"). */
+export interface FJItemView {
+  base_url: string;
+  login: string;
+  user_id: number;
+  /** Of the sealed token (16 hex): what the signed metadata names. */
+  digest: string;
+  clone_hosts: string[];
+  bounds: import("./fjaccess").Bounds;
+  /** When sealed, or the last "Check again" that succeeded (0: unknown). */
+  checked_at: number;
+}
+
+/** POST /api/ui/forgejo/check: what Forgejo said about a pasted address and token (api.FJCheck). */
+export interface FJCheck {
+  base_url: string;
+  version: string;
+  login: string;
+  user_id: number;
+  digest: string;
+  clone_hosts: string[];
+  warnings: string[];
+}
+
+/** POST /api/ui/forgejo/recheck: what Forgejo says now about an item's sealed token. */
+export type FJTokenStatus = "ok" | "refused" | "admin" | "other_user" | "forgejo_error" | "unreachable";
+export interface FJRecheck {
+  set_id: string;
+  checked_at: number;
+  ok: boolean;
+  status: FJTokenStatus;
+  problems: string[];
+}
+
+/** A Forgejo grant request, grant or "don't ask again" rule on the owner's page
+ * (api.FJOwnerRequest). `repositories`, `level`, `caps` and `ttl_seconds` are as requested;
+ * `grant_*` as approved. */
+export interface FJOwnerRequest {
+  id: string;
+  ref: string;
+  kind: "forgejo";
+  status: string;
+  path: string;
+  set_id: string;
+  host: string;
+  address: string;
+  enrollment: string;
+  class: string;
+  admission_generation: number;
+  policy_revision: number;
+  service_revision: number;
+  /** The bot account the item acts as, as the request's binding names it (signed). */
+  login: string;
+  reason: string;
+  created_at: number;
+  expires_at: number;
+  repositories: string[];
+  level: string;
+  caps: string[];
+  ttl_seconds: number;
+  high_risk: boolean;
+  soft_cap_seconds: number;
+  standing_cap_seconds: number;
+  grant_repositories?: string[];
+  grant_level?: string;
+  grant_caps?: string[];
+  grant_ttl_seconds?: number;
+  until?: number;
+  standing_until?: number;
+  calls: number;
+  writes: number;
+  /** Set when a "don't ask again" rule approved it: the rule's request ID. */
+  rule?: string;
+}
+
+/** An issue waiting to be filed with its exact text (api.FJOwnerIssue): everything the card
+ * shows and the passkey signs. `body` includes the broker's footer; `body_sha256` is its hex
+ * SHA-256 (the page computes its own and refuses a mismatch). */
+export interface FJOwnerIssue {
+  id: string;
+  ref: string;
+  kind: "forgejo-issue";
+  status: string;
+  path: string;
+  set_id: string;
+  host: string;
+  address: string;
+  enrollment: string;
+  class: string;
+  admission_generation: number;
+  policy_revision: number;
+  service_revision: number;
+  login: string;
+  reason: string;
+  created_at: number;
+  expires_at: number;
+  repository: string;
+  title: string;
+  body: string;
+  body_sha256: string;
+  labels: string[];
+}
+
+/** What a forgejo-issue-approve finish answers (api.FJIssue): filed with its number and
+ * address, or failed with what Forgejo answered. */
+export interface FJIssue {
+  id: string;
+  ref: string;
+  status: string;
+  owner_note?: string;
+  approve_url: string;
+  created_at: number;
+  expires_at: number;
+  path: string;
+  repository: string;
+  title: string;
+  labels: string[];
+  number?: number;
+  url?: string;
+  error?: string;
+}

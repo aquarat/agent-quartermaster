@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS deleted_sets(set_id TEXT PRIMARY KEY REFERENCES crede
 	if err = s.InitGitHub(ctx); err != nil {
 		return err
 	}
+	if err = s.InitForgejo(ctx); err != nil {
+		return err
+	}
 	return s.InitDescriptions(ctx)
 }
 
@@ -124,6 +127,8 @@ func scanVault(row interface{ Scan(...any) error }) (t VaultTarget, err error) {
 		t.Kind, t.StandingCap = KindCFItem, 0
 	} else if t.Scheme == GitHubScheme {
 		t.Kind, t.StandingCap = api.KindGitHub, 0
+	} else if t.Scheme == ForgejoScheme {
+		t.Kind, t.StandingCap = api.KindForgejo, 0
 	} else if t.Scheme != "" {
 		t.Kind, t.StandingCap = "signer", 0
 		if sshKey {
@@ -350,10 +355,10 @@ func (q *Q) BinSet(ctx context.Context, t VaultTarget, passkey int64, digest str
 		n     *int
 		query string
 	}{
-		{&e.Grants, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)`},
-		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)`},
+		{&e.Grants, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)`},
+		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)`},
 		{&e.Releases, `SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='approved' AND NOT consumed AND until_ms>?2`},
-		{&e.Pending, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)`},
+		{&e.Pending, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_issues WHERE set_id=?1 AND status='pending' AND deadline>?2)`},
 	} {
 		if err := q.q.QueryRowContext(ctx, c.query, t.SetID, at).Scan(c.n); err != nil {
 			return e, err
@@ -473,6 +478,9 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM gh_requests WHERE set_id=?`,
 		`DELETE FROM github_items WHERE set_id=?`,
 		`DELETE FROM github_expiry_notices WHERE set_id=?`,
+		`DELETE FROM fj_requests WHERE set_id=?`,
+		`DELETE FROM fj_issues WHERE set_id=?`,
+		`DELETE FROM forgejo_items WHERE set_id=?`,
 		`DELETE FROM signer_keys WHERE set_id=?`,
 		`DELETE FROM ssh_keys WHERE set_id=?`,
 		`DELETE FROM secret_sets WHERE set_id=?`,
@@ -501,7 +509,7 @@ func (t VaultTarget) Binding() envset.Binding {
 }
 
 func (q *Q) SignBinding(ctx context.Context, host int64, path string, now time.Time) (b signer.Binding, err error) {
-	err = q.q.QueryRowContext(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug,o.title||' / '||v.title||' / '||s.title,o.id,v.id,s.id,s.revision,v.revision,o.revision,a.generation,h.enrollment_id,h.name,e.class,k.scheme,k.public_key,p.default_seconds,p.soft_cap FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN enrollments e ON e.id=h.enrollment_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id JOIN signer_keys k ON k.set_id=s.id JOIN org_policies p ON p.org_id=o.id AND p.revision=o.revision WHERE h.id=? AND o.slug||'/'||v.slug||'/'||s.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND k.wrap IS NOT NULL AND k.scheme!='`+GitHubScheme+`'`, host, path, ms(now)).Scan(&b.Path, &b.Title, &b.Org, &b.Service, &b.Set, &b.Revision, &b.ServiceRevision, &b.PolicyRevision, &b.Generation, &b.Enrollment, &b.Host, &b.Class, &b.Scheme, &b.PublicKey, &b.Default, &b.Soft)
+	err = q.q.QueryRowContext(ctx, `SELECT o.slug||'/'||v.slug||'/'||s.slug,o.title||' / '||v.title||' / '||s.title,o.id,v.id,s.id,s.revision,v.revision,o.revision,a.generation,h.enrollment_id,h.name,e.class,k.scheme,k.public_key,p.default_seconds,p.soft_cap FROM org_hosts a JOIN hosts h ON h.id=a.host_id JOIN enrollments e ON e.id=h.enrollment_id JOIN organisations o ON o.id=a.org_id JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id JOIN signer_keys k ON k.set_id=s.id JOIN org_policies p ON p.org_id=o.id AND p.revision=o.revision WHERE h.id=? AND o.slug||'/'||v.slug||'/'||s.slug=? AND a.active AND NOT o.archived AND NOT s.archived AND NOT v.archived AND v.provider='application' AND h.revoked_at IS NULL AND h.not_after>? AND k.wrap IS NOT NULL AND k.scheme NOT IN ('`+GitHubScheme+`','`+ForgejoScheme+`')`, host, path, ms(now)).Scan(&b.Path, &b.Title, &b.Org, &b.Service, &b.Set, &b.Revision, &b.ServiceRevision, &b.PolicyRevision, &b.Generation, &b.Enrollment, &b.Host, &b.Class, &b.Scheme, &b.PublicKey, &b.Default, &b.Soft)
 	return b, notFound(err)
 }
 
@@ -684,6 +692,10 @@ func (q *Q) HostSetDetail(ctx context.Context, set string) (d HostSetDetail, err
 	}
 	if d.Scheme == GitHubScheme {
 		d.Kind, d.Note, d.URL, d.PublicKey = api.KindGitHub, "", "", nil
+		return d, nil
+	}
+	if d.Scheme == ForgejoScheme {
+		d.Kind, d.Note, d.URL, d.PublicKey = api.KindForgejo, "", "", nil
 		return d, nil
 	}
 	if d.Scheme != "" {

@@ -34,6 +34,8 @@ export interface SearchSource {
   orgRequests?: { ref: string; slug: string; host: string }[];
   /** GitHub grant requests waiting for a decision (docs/GITHUB.md). */
   github?: { id: string; ref: string; path: string; host: string; repositories: string[]; level: string; caps: string[] }[];
+  /** Forgejo grant requests and issues waiting for a decision (docs/FORGEJO.md). */
+  forgejo?: ({ id: string; ref: string; path: string; host: string; kind: "forgejo"; repositories: string[]; level: string; caps: string[] } | { id: string; ref: string; path: string; host: string; kind: "forgejo-issue"; repository: string; title: string })[];
   /** Whether the vault can take a new item (organisations active, store sealed). */
   canAdd: boolean;
   /** Passkeys that cannot open every bucket yet. */
@@ -61,6 +63,9 @@ export function buildIndex(src: SearchSource): Hit[] {
     add("Waiting", p.kind === "enrollment" ? `Host asking to join: ${p.requesting_host}` : `${p.kind} request from ${p.requesting_host}`, `Ref ${ref}`, `#r=${p.id}`, "approvals", `${p.ssh?.target_host ?? ""} ${p.ssh?.login_user ?? ""} ${p.cloudflare?.scope ?? ""} ${exec}`);
   }
   for (const r of src.github ?? []) add("Waiting", `GitHub request from ${r.host}`, `Ref ${r.ref} · ${r.path}`, `#r=${r.id}`, "approvals", `github ${r.level} ${r.repositories.join(" ")} ${r.caps.join(" ")}`);
+  for (const r of src.forgejo ?? [])
+    if (r.kind === "forgejo") add("Waiting", `Forgejo request from ${r.host}`, `Ref ${r.ref} · ${r.path}`, `#r=${r.id}`, "approvals", `forgejo ${r.level} ${r.repositories.join(" ")} ${r.caps.join(" ")}`);
+    else add("Waiting", `Forgejo issue from ${r.host}`, `Ref ${r.ref} · ${r.repository}`, `#r=${r.id}`, "approvals", `forgejo issue ${r.repository} ${r.title}`);
   for (const r of src.signing) add("Waiting", `Signature request from ${r.host}`, `Ref ${r.id.slice(-6).toUpperCase()} · ${r.path}`, `#r=${r.id}`, "approvals");
   for (const r of src.releases) add("Waiting", `Env release for ${r.host}`, `Ref ${r.id.slice(-6).toUpperCase()} · ${r.path}`, "#/", "approvals");
   for (const r of src.proposals ?? []) add("Waiting", `Values to store from ${r.host}`, `Ref ${r.ref} · ${r.path}`, "#/", "approvals", "env proposal import put unset");
@@ -69,6 +74,7 @@ export function buildIndex(src: SearchSource): Hit[] {
   for (const p of src.passkeys) add("Passkeys", p.nickname, p.authenticator || "Passkey", "#/security", "security");
   if (src.canAdd) add("Do", "Add a credential", "Vault → Add item", vaultHash("new"), "vault", "new create env set signing key secret api key token");
   if (src.canAdd) add("Do", "Set up GitHub", "Vault → Add item → GitHub, step by step", vaultHash("new-github"), "vault", "github token pat classic gh git setup rotate");
+  if (src.canAdd) add("Do", "Set up a Forgejo bot", "Vault → Add item → Forgejo bot, step by step", vaultHash("new-forgejo"), "vault", "forgejo gitea forge bot token api issues pull requests setup");
   if (src.canAdd) add("Do", "Add a Cloudflare API token", "Vault → Add item → Cloudflare API token, in any organisation", vaultHash("new-cloudflare"), "vault", "cloudflare cf token api proxy zone tunnel d1 wrangler setup configure");
   for (const a of ACTIONS) if (a.title !== ACTIONS[0]!.title || src.toEnable > 0) add("Do", a.title, a.sub, a.href, a.icon, a.words);
   for (const t of TABS) add("Go to", t.label, t.title, t.hash, t.id);
