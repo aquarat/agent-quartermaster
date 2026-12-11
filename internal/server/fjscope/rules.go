@@ -602,3 +602,98 @@ func generate(c *call) (Need, error) {
 	}
 	return c.created([]string{tmpl, name}, body)
 }
+
+// asWrite makes a read that creates a lasting credential (a runner registration token, which
+// Forgejo makes on first use) a write: write level, audited as one.
+func asWrite(r rule) rule {
+	return func(c *call) (Need, error) {
+		n, err := r(c)
+		if err != nil {
+			return n, err
+		}
+		n.Level, n.Write = fjaccess.LevelWrite, true
+		return n, nil
+	}
+}
+
+// refOK checks a ref a branch, tag or release is made from: a branch or tag of this repository,
+// by name (plain, refs/heads/ or refs/tags/), or the default branch when empty. A pull
+// request's refs (refs/pull/, AGit refs/for/) and commit IDs are refused: they can carry
+// workflow files no check has seen, and a branch or tag made from them is a push in this
+// repository, which runs its workflows with its secrets.
+func refOK(field, ref string) error {
+	r := ref
+	for _, p := range []string{"refs/heads/", "refs/tags/"} {
+		if strings.HasPrefix(r, p) {
+			r = strings.TrimPrefix(r, p)
+			break
+		}
+	}
+	switch {
+	case r == "" && ref == "":
+		return nil
+	case r == "" || strings.HasPrefix(r, "refs/") || strings.HasPrefix(r, "pull/") || strings.HasPrefix(r, "for/"):
+		return refused(field + ": name a branch or tag of this repository (pull request refs are not accepted)")
+	case strings.ContainsAny(r, "~^:@{}\\ ") || strings.Contains(r, "..") || !utf8.ValidString(r):
+		return refused(field + ": name a branch or tag of this repository, not a revision expression")
+	case hexLike(r):
+		return refused(field + ": name a branch or tag of this repository, not a commit ID")
+	}
+	return nil
+}
+
+// hexLike reports a string that git could read as a commit ID (7 or more hex digits).
+func hexLike(s string) bool {
+	if len(s) < 7 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// fromRef: creating a branch, tag or release, whose body names what it starts from (fields).
+func fromRef(fields ...string) rule {
+	return func(c *call) (Need, error) {
+		name, err := c.pathRepo()
+		if err != nil {
+			return Need{}, err
+		}
+		body, err := c.object(false)
+		if err != nil {
+			return Need{}, err
+		}
+		for _, f := range fields {
+			v, _, err := str(body, f)
+			if err != nil {
+				return Need{}, err
+			}
+			if err := refOK(f, v); err != nil {
+				return Need{}, err
+			}
+		}
+		return withBody(c.need([]string{name}), body)
+	}
+}
+
+// mergePull: merging a pull request, or updating its head from its base, lands its changes in
+// this repository as a push. When they touch a workflow file the call also needs workflows.
+func mergePull(c *call) (Need, error) {
+	name, err := c.pathRepo()
+	if err != nil {
+		return Need{}, err
+	}
+	n, err := positiveID(c.p["n"])
+	if err != nil {
+		return Need{}, badPath("not a pull request number")
+	}
+	files, err := c.res.PullFiles(c.ctx, name, n)
+	if err != nil {
+		return Need{}, refused("the pull request's changed files could not be read, so its workflow files cannot be checked")
+	}
+	return pathNeeds(c.need([]string{name}), files...)
+}

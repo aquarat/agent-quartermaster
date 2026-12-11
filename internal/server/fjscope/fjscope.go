@@ -36,12 +36,17 @@ type Resolver interface {
 	RepoByID(ctx context.Context, id int64) (string, error)
 	// TeamOrg is the lower-case name of the organisation that owns a team.
 	TeamOrg(ctx context.Context, id int64) (string, error)
+	// PullFiles lists the paths a pull request changes (old and new names of a rename);
+	// an error when they cannot all be read.
+	PullFiles(ctx context.Context, name string, n int64) ([]string, error)
 }
 
 // Refusal is a call the proxy will not forward. Status is the HTTP status (400 for a
 // malformed call, 403 for one aqmas will not attribute or allow, 405 for a method it does not
 // forward); Code is the X-Aqmas-Error code (bad_path, bad_request, refused).
 type Refusal struct {
+	// Needs, when set, is the aqmas fj flags a grant would need (X-Aqmas-Needs).
+	Needs   string
 	Status  int
 	Code    string
 	Message string

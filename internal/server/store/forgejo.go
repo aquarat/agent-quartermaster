@@ -217,6 +217,11 @@ func (q *Q) SweepForgejo(ctx context.Context, now time.Time) error {
 	if _, err := q.q.ExecContext(ctx, `UPDATE fj_issues SET status='expired' WHERE status='pending' AND deadline<=?`, ms(now)); err != nil {
 		return err
 	}
+	// Approved but never recorded as filed (the broker stopped while filing): say so rather
+	// than leave the host waiting; it may have been created.
+	if _, err := q.q.ExecContext(ctx, `UPDATE fj_issues SET status='failed',error='filing was interrupted: check the repository for this Ref before asking again' WHERE status='approved' AND decided<=?`, ms(now.Add(-10*time.Minute))); err != nil {
+		return err
+	}
 	old := ms(now.Add(-30 * 24 * time.Hour))
 	if _, err := q.q.ExecContext(ctx, `DELETE FROM fj_requests WHERE status NOT IN ('pending','approved') AND max(deadline,until_ms,standing_until)<?`, old); err != nil {
 		return err

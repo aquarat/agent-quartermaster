@@ -2,6 +2,7 @@ package fjscope
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -308,6 +309,10 @@ func repoName(owner, name string) (string, error) {
 // repository is the grant's only under its new name.
 func (c *call) canonical(name string) (string, error) {
 	cur, err := c.res.Canonical(c.ctx, name)
+	var rf *Refusal
+	if errors.As(err, &rf) {
+		return "", rf // the resolver's own refusal (a name the grant does not cover)
+	}
 	if err != nil {
 		return "", refused("repository " + name + " could not be resolved")
 	}

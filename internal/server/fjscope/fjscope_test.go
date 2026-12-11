@@ -35,6 +35,16 @@ func (fakeRes) RepoByID(_ context.Context, id int64) (string, error) {
 	return "", errors.New("not found")
 }
 
+func (fakeRes) PullFiles(_ context.Context, name string, n int64) ([]string, error) {
+	switch n {
+	case 66:
+		return []string{"README.md", ".forgejo/workflows/leak.yml"}, nil
+	case 67:
+		return nil, errors.New("not found")
+	}
+	return []string{"README.md", "src/main.go"}, nil
+}
+
 func (fakeRes) TeamOrg(_ context.Context, id int64) (string, error) {
 	if id == 7 {
 		return "MyOrg", nil
@@ -77,6 +87,10 @@ var refusedTemplates = map[string]string{
 
 // Bodies for the routes.txt operations whose decision reads one.
 var routeBodies = map[string]string{
+	"POST /repos/{owner}/{repo}/branches":                      `{"new_branch_name":"b","old_ref_name":"main"}`,
+	"POST /repos/{owner}/{repo}/tags":                          `{"tag_name":"v1","target":"main"}`,
+	"POST /repos/{owner}/{repo}/releases":                      `{"tag_name":"v1","target_commitish":"main"}`,
+	"PATCH /repos/{owner}/{repo}/releases/{id}":                `{"name":"v1"}`,
 	"POST /org/{org}/repos":                                    `{"name":"new"}`,
 	"POST /orgs/{org}/repos":                                   `{"name":"new"}`,
 	"POST /user/repos":                                         `{"name":"new"}`,
@@ -195,7 +209,8 @@ func TestEveryRoute(t *testing.T) {
 		if fjaccess.LevelRank(n.Level) < 0 {
 			t.Errorf("%s: level %q", line, n.Level)
 		}
-		reads := method == http.MethodGet || method == "POST" && strings.HasPrefix(path, "/mark")
+		// Reads, except a runner registration token: Forgejo makes it on first read and it lasts.
+		reads := method == http.MethodGet && !strings.HasSuffix(path, "/registration-token") || method == "POST" && strings.HasPrefix(path, "/mark")
 		if n.Write == reads {
 			t.Errorf("%s: Write %v", line, n.Write)
 		}
@@ -265,6 +280,14 @@ func TestClassify(t *testing.T) {
 		{"POST", "/markup", "", "", want{R, []string{"account"}, nil, nil, "POST /markup", false, ""}},
 
 		// Repository reads and writes.
+		// Branches, tags and releases from a branch or tag; a merge that lands a workflow file.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":"refs/heads/main"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/heads/main"}`}},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v1"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/tags", true, `{"tag_name":"v1"}`}},
+		{"POST", "/repos/aquarat/x/pulls/5/merge", "", "", want{W, nil, x, nil, "POST /repos/{o}/{r}/pulls/{n}/merge", true, ""}},
+		{"POST", "/repos/aquarat/x/pulls/66/merge", "", "", want{W, []string{"workflows"}, x, nil, "POST /repos/{o}/{r}/pulls/{n}/merge", true, ""}},
+		{"POST", "/repos/aquarat/x/pulls/66/update", "", "", want{W, []string{"workflows"}, x, nil, "POST /repos/{o}/{r}/pulls/{n}/update", true, ""}},
+		// A runner registration token is made on first read and lasts: a write.
+		{"GET", "/repos/aquarat/x/actions/runners/registration-token", "", "", want{W, []string{"admin"}, x, nil, "GET /repos/{o}/{r}/actions/runners/registration-token", true, ""}},
 		{"GET", "/repos/aquarat/x/issues", "state=open&labels=a&labels=b", "", want{R, nil, x, nil, "GET /repos/{o}/{r}/issues", false, ""}},
 		{"HEAD", "/repos/aquarat/x/issues", "", "", want{R, nil, x, nil, "HEAD /repos/{o}/{r}/issues", false, ""}},
 		{"GET", "/repos/Aquarat/X/issues", "", "", want{R, nil, x, nil, "GET /repos/{o}/{r}/issues", false, ""}},
@@ -287,7 +310,7 @@ func TestClassify(t *testing.T) {
 		{"GET", "/repos/aquarat/x/hooks/git", "", "", want{R, []string{"admin"}, x, nil, "GET /repos/{o}/{r}/hooks/git", false, ""}},
 		{"GET", "/repos/aquarat/x/keys", "", "", want{R, []string{"admin"}, x, nil, "GET /repos/{o}/{r}/keys", false, ""}},
 		{"GET", "/repos/aquarat/x/collaborators/bob/permission", "", "", want{R, []string{"admin"}, x, nil, "GET /repos/{o}/{r}/collaborators/{u}/permission", false, ""}},
-		{"GET", "/repos/aquarat/x/actions/runners/registration-token", "", "", want{R, []string{"admin"}, x, nil, "GET /repos/{o}/{r}/actions/runners/registration-token", false, ""}},
+
 		{"POST", "/repos/aquarat/x/branch_protections", "", "", want{W, []string{"admin"}, x, nil, "POST /repos/{o}/{r}/branch_protections", true, ""}},
 		{"PUT", "/repos/aquarat/x/topics", "", "", want{W, []string{"admin"}, x, nil, "PUT /repos/{o}/{r}/topics", true, ""}},
 		{"POST", "/repos/aquarat/x/convert", "", "", want{W, []string{"admin"}, x, nil, "POST /repos/{o}/{r}/convert", true, ""}},
@@ -383,7 +406,7 @@ func TestClassify(t *testing.T) {
 		{"PUT", "/teams/7/repos/myorg/svc", "", "", want{W, []string{"admin", "org"}, []string{"myorg/svc"}, []string{"myorg"}, "PUT /teams/{id}/repos/{o}/{r}", true, ""}},
 		{"GET", "/user/settings", "", "", want{R, []string{"user"}, nil, nil, "GET /user/settings", false, ""}},
 		{"POST", "/user/keys", "", "", want{W, []string{"user"}, nil, nil, "POST /user/keys", true, ""}},
-		{"GET", "/user/actions/runners/registration-token", "", "", want{R, []string{"user"}, nil, nil, "GET /user/actions/runners/registration-token", false, ""}},
+		{"GET", "/user/actions/runners/registration-token", "", "", want{W, []string{"user"}, nil, nil, "GET /user/actions/runners/registration-token", true, ""}},
 		{"PUT", "/user/actions/secrets/S", "", "", want{W, []string{"secrets", "user"}, nil, nil, "PUT /user/actions/secrets/{secret}", true, ""}},
 		{"GET", "/user/actions/variables", "", "", want{R, []string{"secrets", "user"}, nil, nil, "GET /user/actions/variables", false, ""}},
 		{"GET", "/packages/aquarat", "", "", want{R, []string{"account"}, nil, nil, "GET /packages/{owner}", false, ""}},
@@ -423,6 +446,16 @@ func TestRefusals(t *testing.T) {
 		code                      string
 		status                    int
 	}{
+		// Refs that could carry workflow files no check has seen.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/pull/5/head"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"pull/5/head"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_branch_name":"refs/for/main/x"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","OLD_REF_NAME":"deadbeef12"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"main~1"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v1","target":"refs/pull/5/head"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/releases", "", `{"tag_name":"v1","target_commitish":"0123456789abcdef0123456789abcdef01234567"}`, "refused", 403},
+		{"PATCH", "/repos/aquarat/x/releases/3", "", `{"target_commitish":"refs/pull/1/head"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/pulls/67/merge", "", "", "refused", 403},
 		// Path attacks.
 		{"GET", "/repos/aquarat/x/../y/issues", "", "", "bad_path", 400},
 		{"GET", "/repos/aquarat/./x/issues", "", "", "bad_path", 400},

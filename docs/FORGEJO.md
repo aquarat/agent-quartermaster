@@ -92,8 +92,9 @@ bodies 8 MiB, responses 64 MiB.
 `POST /v2/forgejo/issues {item, binding, repository, title, body, labels, reason}` needs no
 grant. The broker checks the item's bounds (`issues` on, the repository covered), the form
 (title ≤ 255 characters on one line; body ≤ 64 KiB with the footer; ≤ 10 labels; no control
-characters but newlines and tabs; no bidirectional controls), and that each label exists in
-the repository (one call with the bot's token; a missing label is refused before a card). It
+characters but newlines and tabs; no bidirectional controls). Labels are resolved when the
+issue is filed (the item's bucket may be closed when the request arrives): a label the
+repository lacks makes filing fail after approval, with that reason. It
 appends the footer `\n\n---\n_Filed through aqmas by an agent on HOST (Ref REF)._` and puts
 up a card: the repository, the title, the body as plain text, the labels, the host and the
 reason. The owner approves or denies; the text cannot be edited (deny with a reason
@@ -170,3 +171,15 @@ MCP: `aqmas_forgejo_api` (method, path, body, repositories, access, caps, why) a
 * **Pushes over SSH** bypass the API checks by design; workflow files arrive that way too.
 * **Renames and redirects**: names are confirmed current before the grant check; redirects
   are passed back, never followed.
+* **Workflow code by other routes.** Forgejo, unlike GitHub, does not refuse ref updates that
+  change workflow files. So branches, tags and releases are made only from a branch or tag
+  of the repository by name (never a pull request's ref, an AGit ref or a commit ID), and
+  merging or updating a pull request whose files include a workflow file needs `workflows`.
+* **Bodies Forgejo reads differently.** Forgejo takes a token or `sudo` from a form or
+  multipart body as well as the query: form bodies are never forwarded, multipart only to an
+  attachment upload with the single part `attachment`; bodies a decision reads are
+  forwarded as parsed (JSON keys equal after case folding are refused).
+* **Lookups.** A repository the grant does not name is refused before the broker asks
+  Forgejo about it, so a grant does not reveal which repositories the bot can see.
+* **Runner registration tokens** are a lasting credential Forgejo makes on first read: reading
+  one counts as a write (audited) and needs `admin`, `org` or `user`.

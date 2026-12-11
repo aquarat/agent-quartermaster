@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
@@ -54,9 +57,22 @@ type fjCached struct {
 func (s *Server) setupForgejo(o Options) {
 	c := o.ForgejoClient
 	if c == nil {
+		// The base URL is the owner's (signed), but a session alone can ask for a check: never
+		// connect to this machine's own loopback, link-local or unspecified addresses.
+		d := &net.Dialer{Timeout: 15 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			ip := net.ParseIP(host)
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+				return errors.New("Forgejo is not reached at a loopback, link-local or unspecified address")
+			}
+			return nil
+		}}
 		c = &http.Client{Transport: &http.Transport{
 			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+			DialContext:           d.DialContext,
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 2 * time.Minute,
 			MaxIdleConnsPerHost:   8,
@@ -454,7 +470,7 @@ func (s *Server) fjIssueRequest(ctx context.Context, q *store.Q, r *http.Request
 	}
 	s.afterCommit(ctx, func() {
 		s.bcast.notify()
-		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to file an issue in %s: %s [ref %s]", h.Name, issue.Repository, issue.Title, ref(v.ID)), URL: s.cfg.PublicBaseURL + "/", ID: v.ID, Host: h.Name, Kind: pkForgejoIss})
+		s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to file an issue in %s: %q [ref %s]", h.Name, issue.Repository, fjShort(issue.Title, 80), ref(v.ID)), URL: s.cfg.PublicBaseURL + "/", ID: v.ID, Host: h.Name, Kind: pkForgejoIss})
 	})
 	return s.fjIssueView(v), nil
 }
@@ -497,6 +513,9 @@ func (s *Server) fjIssueStatus(w http.ResponseWriter, r *http.Request, h *store.
 // it) and records the outcome; it never returns an error for Forgejo's refusal: that is
 // the outcome "failed".
 func (s *Server) fileFJIssue(ctx context.Context, id string) api.FJIssue {
+	// The owner's page going away must not cut filing short (a created issue recorded as
+	// failed would be filed again).
+	ctx = context.WithoutCancel(ctx)
 	q := s.store.Q()
 	v, err := q.FJIssue(ctx, id)
 	if err != nil || v.Status != "approved" {
@@ -564,6 +583,13 @@ func (s *Server) fjPostIssue(ctx context.Context, v store.FJIssueReq) (int64, st
 		HTMLURL string `json:"html_url"`
 	}
 	if err := s.fjAPI(ctx, v.Binding.Set, http.MethodPost, base+"/issues", b, &out); err != nil {
+		// No answer: Forgejo may have created it all the same. Look for the footer's Ref.
+		var fe *fjError
+		if errors.As(err, &fe) && fe.Status == 0 {
+			if n, link, ok := s.fjFindFiled(ctx, v, base); ok {
+				return n, link, ""
+			}
+		}
 		return 0, "", err.Error()
 	}
 	if out.Number <= 0 {
@@ -698,6 +724,9 @@ type fjResolver struct {
 	s     *Server
 	set   string
 	grant string
+	// allow is the grant's access: a repository it does not cover is refused before any
+	// lookup, so a host cannot learn which repositories the bot can see.
+	allow fjaccess.Access
 }
 
 const fjCacheTTL = time.Minute
@@ -737,6 +766,9 @@ func (r fjResolver) spend() error {
 }
 
 func (r fjResolver) Canonical(ctx context.Context, name string) (string, error) {
+	if !slices.ContainsFunc(r.allow.Repositories, func(p string) bool { return fjaccess.Match(p, name) }) {
+		return "", &fjscope.Refusal{Status: http.StatusForbidden, Code: "no_grant", Message: "the grant does not cover " + name + "; ask for a grant with --repo " + name, Needs: "--repo " + name}
+	}
 	key := r.set + "|" + name
 	if v, ok := r.cached(r.s.fj.canonical, key); ok {
 		return v, nil
@@ -812,6 +844,34 @@ func (r fjResolver) TeamOrg(ctx context.Context, id int64) (string, error) {
 	return org, nil
 }
 
+// PullFiles lists a pull request's changed paths (and old names of renames), at most 1000.
+func (r fjResolver) PullFiles(ctx context.Context, name string, n int64) ([]string, error) {
+	o, rn, _ := strings.Cut(name, "/")
+	var out []string
+	for page := 1; page <= 20; page++ {
+		if err := r.spend(); err != nil {
+			return nil, err
+		}
+		var files []struct {
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+		}
+		if err := r.s.fjAPI(ctx, r.set, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls/%d/files?limit=50&page=%d", url.PathEscape(o), url.PathEscape(rn), n, page), nil, &files); err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			out = append(out, f.Filename)
+			if f.PreviousFilename != "" {
+				out = append(out, f.PreviousFilename)
+			}
+		}
+		if len(files) < 50 {
+			return out, nil
+		}
+	}
+	return nil, errors.New("the pull request changes more than 1000 files")
+}
+
 // ---- the proxy ----
 
 func isFJProxyPath(r *http.Request) bool {
@@ -838,7 +898,7 @@ func fjFailErr(w http.ResponseWriter, err error) {
 	var fe *fjError
 	switch {
 	case errors.As(err, &rf):
-		fjFail(w, rf.Status, rf.Code, rf.Message, "")
+		fjFail(w, rf.Status, rf.Code, rf.Message, rf.Needs)
 	case errors.As(err, &ae):
 		fjFail(w, ae.status, ae.code, ae.msg, "")
 	case errors.As(err, &fe):
@@ -929,7 +989,7 @@ func (s *Server) handleFJProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		body = io.NopCloser(bytes.NewReader(whole))
 	}
-	need, err := fjscope.Classify(ctx, fjscope.Request{Method: r.Method, Path: path, RawQuery: r.URL.RawQuery, Body: whole, Login: strings.ToLower(g.Binding.Login)}, fjResolver{s: s, set: g.Binding.Set, grant: g.Grant})
+	need, err := fjscope.Classify(ctx, fjscope.Request{Method: r.Method, Path: path, RawQuery: r.URL.RawQuery, Body: whole, Login: strings.ToLower(g.Binding.Login)}, fjResolver{s: s, set: g.Binding.Set, grant: g.Grant, allow: g.Granted})
 	if err != nil {
 		var rf *fjscope.Refusal
 		if errors.As(err, &rf) && rf.Status == http.StatusForbidden {
@@ -937,6 +997,32 @@ func (s *Server) handleFJProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		fjFailErr(w, err)
 		return
+	}
+	// Forgejo reads a token or "sudo" from a form or multipart body too (and the multipart
+	// parts of an upload as form fields): no form body is forwarded, and multipart only to an
+	// attachment upload whose only part is the file.
+	if need.Body == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		mt, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		switch {
+		case mt == "application/x-www-form-urlencoded":
+			fjFail(w, http.StatusUnsupportedMediaType, "bad_request", "form bodies are not forwarded; send JSON", "")
+			return
+		case strings.HasPrefix(mt, "multipart/"):
+			if !strings.HasSuffix(need.Route, "/assets") {
+				fjFail(w, http.StatusUnsupportedMediaType, "bad_request", "a multipart body goes only to an attachment upload", "")
+				return
+			}
+			b, err := io.ReadAll(body)
+			if err != nil {
+				fjFail(w, http.StatusRequestEntityTooLarge, "bad_request", "body unreadable or too large", "")
+				return
+			}
+			if !fjOnlyAttachment(b, params["boundary"]) {
+				fjFail(w, http.StatusBadRequest, "bad_request", "an attachment upload has one part, named attachment", "")
+				return
+			}
+			body = io.NopCloser(bytes.NewReader(b))
+		}
 	}
 	if !g.Granted.Allows(need) {
 		missing := fjaccess.Missing(g.Granted, need)
@@ -1016,6 +1102,33 @@ func (s *Server) handleFJProxy(w http.ResponseWriter, r *http.Request) {
 	fw := &flushWriter{w: w, rc: rc}
 	if _, err := io.Copy(fw, io.LimitReader(resp.Body, fjaccess.MaxResponseBytes)); err != nil {
 		s.log.Warn("forgejo proxy: copying the answer failed", "error", err)
+		return
+	}
+	// More than aqmas passes on: break the connection rather than end the answer as if it
+	// were whole.
+	if n, _ := resp.Body.Read(make([]byte, 1)); n > 0 {
+		s.log.Warn("forgejo proxy: answer larger than the limit; connection aborted")
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// fjOnlyAttachment reports whether a multipart body has exactly one part, the form file
+// "attachment".
+func fjOnlyAttachment(b []byte, boundary string) bool {
+	if boundary == "" {
+		return false
+	}
+	mr := multipart.NewReader(bytes.NewReader(b), boundary)
+	n := 0
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			return n == 1
+		}
+		if err != nil || p.FormName() != "attachment" {
+			return false
+		}
+		n++
 	}
 }
 
@@ -1124,4 +1237,33 @@ func (s *Server) fjSpendLocked(grant string, now time.Time) (bool, string) {
 	}
 	g.calls++
 	return true, ""
+}
+
+// fjShort cuts s to n characters for a notification.
+func fjShort(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// fjFindFiled looks for an issue this request already created (its footer names the Ref), after
+// a call that got no answer.
+func (s *Server) fjFindFiled(ctx context.Context, v store.FJIssueReq, base string) (int64, string, bool) {
+	var found []struct {
+		Number  int64  `json:"number"`
+		Body    string `json:"body"`
+		HTMLURL string `json:"html_url"`
+	}
+	q := url.Values{"type": {"issues"}, "state": {"all"}, "q": {"Ref " + ref(v.ID)}, "limit": {"10"}}
+	if err := s.fjAPI(ctx, v.Binding.Set, http.MethodGet, base+"/issues?"+q.Encode(), nil, &found); err != nil {
+		return 0, "", false
+	}
+	for _, f := range found {
+		if f.Body == v.Issue.Body && f.Number > 0 {
+			return f.Number, f.HTMLURL, true
+		}
+	}
+	return 0, "", false
 }

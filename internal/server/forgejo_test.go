@@ -246,9 +246,31 @@ func TestForgejoGrantsAndProxy(t *testing.T) {
 	if resp.StatusCode != 403 || resp.Header.Get(api.HeaderFJNeeds) != "--repo aquarat/other" {
 		t.Fatalf("another repository: %d %q", resp.StatusCode, resp.Header.Get(api.HeaderFJNeeds))
 	}
-	// A renamed repository is judged under its current name (covered here).
-	if resp, _ := v.fjCall(v.agent, grant, "GET", "/repos/aquarat/old/issues", ""); resp.StatusCode == 403 {
-		t.Fatal("a renamed repository was not judged under its current name")
+	// A name the grant does not cover is refused before Forgejo is asked about it (an old name
+	// of a granted repository too: the grant names the current one).
+	if resp, _ := v.fjCall(v.agent, grant, "GET", "/repos/aquarat/old/issues", ""); resp.StatusCode != 403 || up.saw("/repos/aquarat/old ") {
+		t.Fatalf("a name outside the grant: %d (looked up: %v)", resp.StatusCode, up.saw("/repos/aquarat/old "))
+	}
+	// Form bodies are never forwarded (Forgejo reads a token or sudo from them).
+	{
+		req, _ := http.NewRequest("POST", v.env.agent.URL+"/fj/api/v1/repos/aquarat/web/issues/1/comments", strings.NewReader("body=x&sudo=aquarat"))
+		req.Header.Set(api.HeaderFJGrant, grant)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := v.agent.Do(req)
+		requireNoError(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("a form body: %d", resp.StatusCode)
+		}
+		req, _ = http.NewRequest("POST", v.env.agent.URL+"/fj/api/v1/repos/aquarat/web/issues/1/comments", strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"sudo\"\r\n\r\naquarat\r\n--b--\r\n"))
+		req.Header.Set(api.HeaderFJGrant, grant)
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+		resp, err = v.agent.Do(req)
+		requireNoError(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("a multipart body outside an upload: %d", resp.StatusCode)
+		}
 	}
 	// Site administration is never proxied; a high-risk capability needs its own grant.
 	if resp, _ := v.fjCall(v.agent, grant, "GET", "/admin/users", ""); resp.StatusCode != 403 {
