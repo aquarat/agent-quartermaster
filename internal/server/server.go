@@ -121,6 +121,9 @@ type Server struct {
 	cf              cfState // milestone 2; zero when cloudflare.enabled is false
 	gh              ghState // the GitHub proxy (docs/GITHUB.md)
 	fj              fjState // the Forgejo proxy (docs/FORGEJO.md)
+	// notesOn: the owner_notes table exists (not in maintenance, seal setup, recovery or a
+	// migration-required start): refusal reasons are recorded and shown.
+	notesOn bool
 	// vet hands requests to the LLM vetting service (shadow mode); nil when vetting.socket is
 	// unset or in any mode but normal serving.
 	vet *vetFeed
@@ -297,6 +300,7 @@ func New(o Options) (*Server, error) {
 			st.Close()
 			return nil, err
 		}
+		s.notesOn = true
 		if err := st.InitFleet(context.Background()); err != nil {
 			st.Close()
 			return nil, err

@@ -33,7 +33,7 @@ var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 const (
 	mcpMaxMessage  = 4 << 20
 	mcpMaxOutput   = 64 << 10
-	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates and bound commands, SSH keys, secrets and env sets (to use, and to propose new values for), signatures, GitHub access through a proxy, and asking to be admitted to an organisation. " +
+	mcpInstruction = "aqmas brokers credentials for this host: SSH certificates and bound commands, SSH keys, secrets and env sets (to use, and to propose new values for), signatures, GitHub access through a proxy, the owner's Forgejo as a bot account (issues filed after the owner approves their exact text), and asking to be admitted to an organisation. " +
 		"The host holds no long-lived credentials; ask through these tools. Tools that need the owner block until the owner approves with a passkey, denies, or the approval timeout passes; give a specific, honest `why`. " +
 		"Call aqmas_guide first."
 )

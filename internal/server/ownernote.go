@@ -75,6 +75,11 @@ func (s *Server) noteTx(ctx context.Context, q *store.Q, kind, id, raw string, r
 	if err != nil {
 		return err
 	}
+	if !s.notesOn {
+		// No table for reasons in this mode (a store waiting for its migration): the
+		// refusal goes ahead without one.
+		return nil
+	}
 	now := s.now()
 	if err := q.SetOwnerNote(ctx, kind, id, note, now); err != nil {
 		return err
