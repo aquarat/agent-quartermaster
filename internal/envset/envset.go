@@ -79,16 +79,17 @@ type Draft struct {
 }
 type Release struct {
 	Binding
-	ID       string `json:"id"`
-	Grant    string `json:"grant_id"`
-	Mode     string `json:"mode"`
-	Peer     string `json:"address"`
-	Reason   string `json:"reason"`
-	TTL      int    `json:"ttl_seconds"`
-	Deadline int64  `json:"deadline"`
-	Until    int64  `json:"not_after"`
-	Status   string `json:"status"`
-	Consumed bool   `json:"consumed"`
+	ID        string `json:"id"`
+	Grant     string `json:"grant_id"`
+	Mode      string `json:"mode"`
+	Peer      string `json:"address"`
+	Reason    string `json:"reason"`
+	TTL       int    `json:"ttl_seconds"`
+	Deadline  int64  `json:"deadline"`
+	Until     int64  `json:"not_after"`
+	Status    string `json:"status"`
+	OwnerNote string `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
+	Consumed  bool   `json:"consumed"`
 	// Only (0.19.0) names the keys this release delivers, sorted; absent: every key.
 	// Files are the delivered keys that are files (delivered as files only). Both are
 	// absent when not used, so an ordinary release signs the text it always did.
@@ -116,6 +117,7 @@ type Proposal struct {
 	NewService bool   `json:"new_service"`
 	NewSet     bool   `json:"new_set"`
 	Status     string `json:"status"`
+	OwnerNote  string `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
 	Created    int64  `json:"created_at"`
 	Expires    int64  `json:"expires_at"`
 	Result     int    `json:"result_revision"`
@@ -785,6 +787,7 @@ type Group struct {
 	Undeliverable []string  `json:"undeliverable"`
 	Listed        bool      `json:"listed"`
 	Status        string    `json:"status"`
+	OwnerNote     string    `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
 	Created       int64     `json:"created_at"`
 	Deadline      int64     `json:"deadline"`
 	Releases      []Release `json:"releases"`

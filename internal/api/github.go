@@ -66,7 +66,8 @@ type GHGrant struct {
 type GHRequest struct {
 	ID           string   `json:"id"`
 	Ref          string   `json:"ref"`
-	Status       string   `json:"status"` // pending approved denied expired cancelled revoked
+	Status       string   `json:"status"`               // pending approved denied expired cancelled revoked
+	OwnerNote    string   `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
 	ApproveURL   string   `json:"approve_url"`
 	CreatedAt    int64    `json:"created_at"`
 	ExpiresAt    int64    `json:"expires_at"`

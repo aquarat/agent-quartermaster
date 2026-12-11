@@ -240,7 +240,7 @@ export async function vaultDescribeAccept(api: Api, v: SealView, items: Describe
 export async function vaultDescribeDiscard(api: Api, v: SealView, items: DescribeItem[] | undefined, p: DescribeProposal, rp: string) {
   const it = proposalTarget(items, p);
   const r = await review(api, v, "describe-discard", p.id, {}, () => JSON.parse(describeMetadata({ action: "describe-discard", target: it, path: p.path, old: p.old, old_revision: p.old_revision, proposed: p.proposed, host: p.host, enrollment: p.enrollment, address: p.address })), rp);
-  return { detail: `Discard the description ${p.host} proposed for ${p.path}`, tap: (auth: Authenticator) => r.finish<unknown>(auth) };
+  return { detail: `Discard the description ${p.host} proposed for ${p.path}`, tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note) };
 }
 
 /** The batch item for an unedited accept: the expected v3 vault object (checkReviewText). */

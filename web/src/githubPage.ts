@@ -702,7 +702,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
     h("p", { class: "hint muted" }, "The token stays on the bastion; revoking stops the next call."),
   ];
   const decide = (action: GHDecision, choice: GHChoice | undefined, text: string, cls: string, label: string) =>
-    ceremony(slot, host.auth, label, cls, () => githubDecision(host.api, seal, set, req, action, choice, location.hostname), (detail) => [h("p", { class: action === "github-approve" && accessHighRisk({ caps: choice?.caps ?? [] }) ? "bad" : "warn" }, vt(detail)), text ? h("p", { class: "hint muted" }, vt(text)) : null], () => host.changed(), () => (el.querySelector<HTMLElement>(".actions")!.hidden = false), el);
+    ceremony(slot, host.auth, label, cls, () => githubDecision(host.api, seal, set, req, action, choice, location.hostname), (detail) => [h("p", { class: action === "github-approve" && accessHighRisk({ caps: choice?.caps ?? [] }) ? "bad" : "warn" }, vt(detail)), text ? h("p", { class: "hint muted" }, vt(text)) : null], () => host.changed(), () => (el.querySelector<HTMLElement>(".actions")!.hidden = false), el, action === "github-deny");
   const hide = () => (el.querySelector<HTMLElement>(".actions")!.hidden = true);
   let el: HTMLElement;
   if (live) {

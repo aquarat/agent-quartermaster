@@ -336,7 +336,7 @@ func (e *Env) waitEnrollment(ctx context.Context, c *APIClient, created *api.Enr
 		case api.StatusApproved:
 			return st, nil
 		case api.StatusDenied, api.StatusExpired, api.StatusRevoked:
-			return nil, &DecisionError{Status: st.Status, What: "enrollment " + created.ID}
+			return nil, &DecisionError{Status: st.Status, What: "enrollment " + created.ID, OwnerNote: st.OwnerNote}
 		case api.StatusPending:
 		default:
 			return nil, fmt.Errorf("enrollment %s: unexpected status %q", created.ID, sanitize(st.Status))

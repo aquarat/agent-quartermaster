@@ -707,7 +707,7 @@ rephrasing to slip past it: split it, simplify it, or ask the owner.
 | 0 | ok (or the exit status of the command you ran) | |
 | 1 | error | read the message |
 | 2 | usage | fix the command; `aqmas help` |
-| 3 | denied, or refused by a guard rail | **stop.** Do not rephrase and retry. Tell the owner what you wanted and why |
+| 3 | denied, or refused by a guard rail | **stop.** Do not rephrase and retry. Tell the owner what you wanted and why. If the message ends with `The owner's reason: "…"`, those are the owner's words: act on them (they may say what was out of scope, or what to ask for instead) |
 | 4 | expired: nobody decided in time | the owner is probably away. Ask once more only if the task is worth another notification; otherwise report and continue with something else |
 | 5 | server unreachable or TLS failure | the bastion or the network is down. Do not look for another way in; report it. Cached SSH certificates keep working until they expire |
 | 130 | cancelled | |

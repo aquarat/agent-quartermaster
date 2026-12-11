@@ -551,7 +551,7 @@ func (s *Server) applyExecApprove(ctx context.Context, q *store.Q, r *store.Requ
 // execStatus is the agent's status of an exec request. The certificate is in exactly one
 // response: the first poll after approval, from the requesting address, within two minutes.
 func (s *Server) execStatus(ctx context.Context, q *store.Q, req *store.Request, peer string) (*api.RequestStatus, error) {
-	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote}
+	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote, OwnerNote: ownerNoteFor(ctx, q, noteRequest, req.ID, req.Status)}
 	rec, err := q.ExecRecordOf(ctx, req.ID)
 	if err != nil {
 		return nil, err

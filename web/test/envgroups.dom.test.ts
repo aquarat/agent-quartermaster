@@ -163,10 +163,13 @@ describe("the multi-set card in a DOM", () => {
     click(card, "Deny…");
     await until(() => !!card.querySelector("[role=status] pre"));
     expect(card.querySelector("[role=status] pre")!.textContent).toContain("Nothing is released");
+    // An optional reason for the agent, sent beside the signed denial.
+    card.querySelector<HTMLTextAreaElement>("textarea[data-reason]")!.value = "Use the staging set only.";
     const seen = refreshed;
     click(card, "Deny with passkey");
     await until(() => refreshed === seen + 1);
     expect(vault.groups.find((x) => x.id === id)!.status).toBe("denied");
+    expect(m.store.notes.at(-1)).toEqual({ path: "/api/ui/seal/env/group/finish", note: "Use the staging set only." });
     panel.remove();
   });
 

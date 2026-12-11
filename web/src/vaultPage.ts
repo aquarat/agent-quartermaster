@@ -6,6 +6,7 @@
 import { type Api } from "./api";
 import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
+import { reasonField } from "./reason";
 import type { ActionChoice, ActionTarget } from "./flows";
 import { countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type SealView } from "./sealPanel";
@@ -154,7 +155,9 @@ function freeze(root: HTMLElement, except: HTMLElement): () => void {
 
 /** `before` must describe the captured choice only (never read live inputs): it runs after an
  * asynchronous round trip. `frozen` is the form the choice came from. */
-export function ceremony<T>(slot: HTMLElement, auth: Authenticator, confirmLabel: string, cls: string, prepare: () => Promise<{ detail: string; opens?: string[]; tap(a: Authenticator): Promise<T> }>, before: (detail: string) => Child[], done: (out: T) => void, cancelled?: () => void, frozen?: HTMLElement): void {
+/** `reason`: the decision refuses what an agent asked for, so the owner may give a reason
+ * that the agent is shown (not signed; passed to `tap`). */
+export function ceremony<T>(slot: HTMLElement, auth: Authenticator, confirmLabel: string, cls: string, prepare: () => Promise<{ detail: string; opens?: string[]; tap(a: Authenticator, note?: string): Promise<T> }>, before: (detail: string) => Child[], done: (out: T) => void, cancelled?: () => void, frozen?: HTMLElement, reason?: boolean): void {
   const error = h("p", { class: "error", role: "alert" });
   const thaw = frozen ? freeze(frozen, slot) : () => {};
   const stop = cancelled;
@@ -165,11 +168,12 @@ export function ceremony<T>(slot: HTMLElement, auth: Authenticator, confirmLabel
   replace(slot, h("p", { class: "muted", role: "status" }, "Checking with aqmas…"));
   prepare().then(
     (p) => {
+      const why = reason ? reasonField() : null;
       const go = btn(confirmLabel, cls + " confirm", async () => {
         go.disabled = true;
         error.textContent = "";
         try {
-          const out = await p.tap(auth);
+          const out = await p.tap(auth, why?.value() || undefined);
           replace(slot);
           thaw();
           done(out);
@@ -186,6 +190,7 @@ export function ceremony<T>(slot: HTMLElement, auth: Authenticator, confirmLabel
           ...before(p.detail),
           p.opens?.length ? h("ul", { class: "open-lines" }, p.opens.map((l) => h("li", null, vt(l)))) : null,
           h("p", { class: "hint muted" }, "Checked: the text your passkey signs describes exactly this."),
+          why?.el ?? null,
           h("div", { class: "actions" }, btn("Cancel", "", () => (replace(slot), cancelled?.())), go),
           error,
         ),
@@ -295,6 +300,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
       () => host.changed(),
       () => (actionsOf().hidden = false),
       card,
+      action === "sign-deny",
     );
   };
   // SSH logins are approved from the card, prepared beforehand (decision 261210-140000-01).
@@ -468,6 +474,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       () => host.changed(),
       () => (actionsOf().hidden = false),
       card,
+      action === "sign-deny",
     );
   };
   // Approve is ready from the card (decision 261210-140000-01): the text for the limits as they

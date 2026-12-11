@@ -368,6 +368,7 @@ func (s *Server) targetProposalPoll(w http.ResponseWriter, r *http.Request, h *s
 		if out.Status == api.TargetProposalPending && s.now().UnixMilli() >= out.Expires {
 			out.Status = api.TargetProposalExpired
 		}
+		out.OwnerNote = ownerNoteFor(ctx, q, noteTargetProposal, out.ID, out.Status)
 		return out.Status != api.TargetProposalPending, nil
 	})
 	if err != nil {
@@ -792,6 +793,9 @@ func (s *Server) targetFinish(ctx context.Context, r *http.Request, sess string)
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
+	if _, err := cleanOwnerNote(in.Note); err != nil { // before the tap is spent
+		return nil, err
+	}
 	c, pk, settle, err := s.takeReview(ctx, sess, "target", in)
 	if err != nil {
 		return nil, err
@@ -824,6 +828,9 @@ func (s *Server) targetFinish(ctx context.Context, r *http.Request, sess string)
 	if err != nil {
 		return nil, err
 	}
+	if m.Action != "deny" && in.Note != "" {
+		return nil, errBad("a reason goes only with a refusal")
+	}
 	if m.Action != "deny" && (len(pl.problems) > 0 || pl.review == nil) {
 		return nil, errConflict("this cannot be approved now: " + strings.Join(pl.problems, "; "))
 	}
@@ -834,6 +841,9 @@ func (s *Server) targetFinish(ctx context.Context, r *http.Request, sess string)
 	now := s.now()
 	if m.Action == "deny" {
 		err := s.store.Tx(ctx, func(q *store.Q) error {
+			if err := s.noteTx(ctx, q, noteTargetProposal, pl.proposal.P.ID, in.Note, true); err != nil {
+				return err
+			}
 			if err := q.EndTargetProposal(ctx, pl.proposal.P.ID, api.TargetProposalDenied, "", now); err != nil {
 				return conflictOr(err, "this proposal is no longer waiting")
 			}

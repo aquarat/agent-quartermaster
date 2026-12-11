@@ -440,7 +440,7 @@ export function helpPage(c: HelpConfig) {
         "5 — Server unreachable or TLS failed: check the agent API URL, route and certificate validity. On a pin mismatch, stop and verify the CA independently; do not bypass the check. For an expired client certificate, verify the pin and re-enroll with --force --name <its enrolled name> (aqmas status shows it); review the replacement card.",
       ),
       p(
-        "3 — Denied or revoked: review the decision before requesting again. 4 — Expired: submit a new request. 130 — Cancelled. 2 — Usage. 1 — Other error. 0 — Success; SSH, mosh and wrapped commands return their own exit status.",
+        "3 — Denied or revoked: review the decision before requesting again; a reason you typed when denying is printed after it, as “The owner's reason”. 4 — Expired: submit a new request. 130 — Cancelled. 2 — Usage. 1 — Other error. 0 — Success; SSH, mosh and wrapped commands return their own exit status.",
       ),
       p("If aqmasd is down, use your emergency access."),
     ),

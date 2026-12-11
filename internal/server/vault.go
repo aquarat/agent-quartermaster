@@ -1090,6 +1090,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
+	if _, err := cleanOwnerNote(in.Note); err != nil { // before the tap is spent
+		return nil, err
+	}
 	// The only way in: a single-use stored challenge and a fresh user-verified
 	// assertion over it. Nothing here consults an approval window.
 	c, pk, settle, err := s.takeReview(ctx, sess, "vault", in)
@@ -1142,6 +1145,12 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	var gf vaultFinishFields
 	if json.Unmarshal([]byte(m.Metadata), &gf) != nil {
 		err = errBad("invalid vault decision")
+		return nil, err
+	}
+	// The owner's reason for refusing what an agent asked for (signing, an SSH key, GitHub
+	// access, a description), recorded before the refusal is applied.
+	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe}[m.Action]
+	if err = s.recordOwnerNote(ctx, noteKind, m.ID, in.Note, noteKind != ""); err != nil {
 		return nil, err
 	}
 	choice := vaultChoice{Action: m.Action, ID: m.ID, Attempt: f.Attempt}

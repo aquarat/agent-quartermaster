@@ -298,7 +298,7 @@ func (e *Env) Sign(ctx context.Context, o SignOptions) error {
 					return errors.New("invalid signing grant")
 				}
 			default:
-				return &DecisionError{Status: v.Status, What: "signing request"}
+				return &DecisionError{Status: v.Status, What: "signing request", OwnerNote: v.OwnerNote}
 			}
 			err = e.signCall(ctx, c, v.Grant, items, &out)
 			var ae *APIError

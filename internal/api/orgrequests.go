@@ -76,17 +76,18 @@ const (
 // OrgRequest is one organisation request as the host and the owner's page see it. The
 // answer at submission is the same whether or not an organisation with that slug exists.
 type OrgRequest struct {
-	ID      string `json:"id"`
-	Ref     string `json:"ref"`
-	Host    string `json:"host"`
-	Address string `json:"address"`
-	Slug    string `json:"slug"`
-	Title   string `json:"title"` // "" for a request to join
-	Reason  string `json:"reason"`
-	Create  bool   `json:"create"`
-	Status  string `json:"status"`
-	Created int64  `json:"created_at"` // ms
-	Expires int64  `json:"expires_at"` // ms
+	ID        string `json:"id"`
+	Ref       string `json:"ref"`
+	Host      string `json:"host"`
+	Address   string `json:"address"`
+	Slug      string `json:"slug"`
+	Title     string `json:"title"` // "" for a request to join
+	Reason    string `json:"reason"`
+	Create    bool   `json:"create"`
+	Status    string `json:"status"`
+	OwnerNote string `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
+	Created   int64  `json:"created_at"`           // ms
+	Expires   int64  `json:"expires_at"`           // ms
 	// Org is the organisation's ID once the host was admitted ("" otherwise); OrgCreated
 	// says the owner created that organisation for this request ("Create and admit"), so it
 	// has no encryption key yet. False when the host was admitted to one that existed.

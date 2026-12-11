@@ -1026,9 +1026,11 @@ func TestSetupRequestsNeedTheTap(t *testing.T) {
 	requireNoError(t, os.Remove(spool))
 	rc, st = queue(b.host, maint.TaskDiskUsage, nil)
 	mustStatus(t, "queue", st, 201)
-	mustStatus(t, "dismiss", b.webDo("POST", "/api/ui/setup-requests/"+rc.ID+"/dismiss", map[string]any{}, nil), 200)
+	// With the owner's reason, which the agent is shown (a malformed one changes nothing).
+	mustStatus(t, "dismiss, bad reason", b.webDo("POST", "/api/ui/setup-requests/"+rc.ID+"/dismiss", map[string]any{"note": "a\u202eb"}, nil), 400)
+	mustStatus(t, "dismiss", b.webDo("POST", "/api/ui/setup-requests/"+rc.ID+"/dismiss", map[string]any{"note": "Not needed: the disk is fine."}, nil), 200)
 	agentDo(t, b.host, "GET", b.agent.URL+"/v1/setup-requests/"+rc.ID, nil, &rs)
-	if rs.Status != "denied" {
+	if rs.Status != "denied" || rs.OwnerNote != "Not needed: the disk is fine." {
 		t.Fatalf("after dismiss %+v", rs)
 	}
 	mustStatus(t, "answer a dismissed request", run(maint.TaskDiskUsage, map[string]any{}, rc.ID), 409)

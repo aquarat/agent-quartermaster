@@ -13,6 +13,7 @@ import { ReadyTap, ready } from "./ready";
 import { execTemplatesForm } from "./execTemplates";
 import type { ExecTemplates } from "./types";
 import { $, h, own, replace, type Child } from "./dom";
+import { reasonField } from "./reason";
 import {
   FlowError,
   LOGIN_OPTIONS_MAX_AGE_MS,
@@ -2585,7 +2586,12 @@ class Sheet {
     // Both signatures of a root session get the red block; the second issues the certificate.
     const rootFacts = d.bastion && d.bastion.level === "root" && (d.bastion.action === "approve" || d.bastion.action === "confirm") ? d.bastion : undefined;
     const confirm = h("button", { class: `btn confirm big ${negative ? "deny" : "approve"}${rootFacts ? " root" : ""}`, type: "button", "data-autofocus": "" }, rootFacts ? (rootFacts.action === "confirm" ? "Confirm root session with passkey (2 of 2)" : "Approve root session with passkey (1 of 2)") : "Confirm with passkey");
-    confirm.addEventListener("click", () => this.confirm(seq, p, confirm));
+    // Refusing what an agent asked for: an optional reason it is shown (not signed).
+    const reason = p.canonical.action === "deny" && ["request", "enrollment", "org_request"].includes(p.target.object) ? reasonField() : null;
+    confirm.addEventListener("click", () => {
+      p.note = reason?.value() || undefined;
+      this.confirm(seq, p, confirm);
+    });
     const loud = d.breakGlass && !negative;
     // The close choice is part of what is signed: changing it asks for a fresh challenge.
     const rootBlock = rootFacts ? rootConfirmBlock(rootFacts, (close) => { const retry = this.retry ?? undefined; void this.prepare(this.begin(p.target), p.target, { ...p.choice, closeBuckets: close }, retry); }) : null;
@@ -2615,6 +2621,7 @@ class Sheet {
         h("summary", null, "Exactly what your passkey signs"),
         h("dl", { class: "facts" }, d.fields.map(([k, v]) => fact(k, h("span", { class: "mono" }, vt(v))))),
       ),
+      reason?.el ?? null,
       h("p", { class: "validity muted" }, "Valid for ", until(p.validUntil)),
       h("div", { class: "actions" }, this.cancelButton(), confirm),
     );

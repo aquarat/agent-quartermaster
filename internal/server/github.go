@@ -498,6 +498,7 @@ func (s *Server) ghRequestStatus(w http.ResponseWriter, r *http.Request, h *stor
 				return err
 			}
 			out, done = s.ghView(v), v.Status != "pending"
+			out.OwnerNote = ownerNoteFor(ctx, q, noteGitHub, out.ID, out.Status)
 			return nil
 		})
 		return done, err

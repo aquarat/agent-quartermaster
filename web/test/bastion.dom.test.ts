@@ -234,8 +234,12 @@ describe("bastion access in a DOM", () => {
     await until(() => !card(queued.id) && !!card(dismissable.id));
     const d = card(dismissable.id);
     expect(d.querySelector(".setup-warning")).toBeNull();
+    button(d, "Dismiss…").click();
+    // A reason for the agent that asked, then Dismiss (no passkey).
+    d.querySelector<HTMLTextAreaElement>("textarea[data-reason]")!.value = "  Not part of this task.  ";
     button(d, "Dismiss").click();
     await until(() => m.store.bastion.dismissed.includes(dismissable.id));
+    expect(m.store.notes.at(-1)).toEqual({ path: `/api/ui/setup-requests/${dismissable.id}/dismiss`, note: "Not part of this task." });
   });
 
   test("a queued task the runner cannot take now says why and cannot be approved", async () => {

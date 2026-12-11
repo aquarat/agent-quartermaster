@@ -240,7 +240,7 @@ func (e *Env) ProposeDescription(ctx context.Context, o DescribeOptions) (descri
 		}
 		return p, nil
 	case "discarded":
-		return p, &DecisionError{Status: "denied", What: "proposal " + p.Ref, Note: "the owner discarded it; the description is unchanged"}
+		return p, &DecisionError{Status: "denied", What: "proposal " + p.Ref, Note: "the owner discarded it; the description is unchanged", OwnerNote: p.OwnerNote}
 	case "expired":
 		note := p.EndNote
 		if note == "" {

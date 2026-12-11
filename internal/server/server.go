@@ -289,6 +289,10 @@ func New(o Options) (*Server, error) {
 			return nil, err
 		}
 		s.bastionOn = true
+		if err := st.InitOwnerNotes(context.Background()); err != nil {
+			st.Close()
+			return nil, err
+		}
 		if err := st.InitFleet(context.Background()); err != nil {
 			st.Close()
 			return nil, err

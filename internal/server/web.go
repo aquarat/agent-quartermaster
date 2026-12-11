@@ -1090,8 +1090,16 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 			return
 		}
 		id := r.PathValue("id")
+		if _, err := cleanOwnerNote(in.Note); err != nil { // before the tap is spent
+			s.writeErr(w, r, err)
+			return
+		}
 		if object == canon.ObjectOrgRequest && s.seal != nil {
 			if t := s.seal.taps.peek(in.ChallengeID); t != nil && t.purpose == "enrol" {
+				if in.Note != "" {
+					s.writeErr(w, r, errBad("a reason goes only with a refusal"))
+					return
+				}
 				s.decideOrgScope(w, r, sess, id, in)
 				return
 			}
@@ -1107,6 +1115,14 @@ func (s *Server) decideHandler(object string) func(http.ResponseWriter, *http.Re
 				settle(false)
 			}
 		}()
+		// The owner's reason for a refusal, recorded before the refusal is applied (an agent
+		// that sees it refused sees why). Only requests, enrolments and organisation requests
+		// are asked for by agents.
+		noteKind := map[string]string{canon.ObjectRequest: noteRequest, canon.ObjectEnrollment: noteEnrollment, canon.ObjectOrgRequest: noteOrgRequest}[object]
+		if err := s.recordOwnerNote(ctx, noteKind, id, in.Note, noteKind != "" && sg.Action.Action == canon.ActionDeny); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
 		if object == "update" {
 			s.queueUpdate(w, r, sg, in.Assertion, pkID)
 			return

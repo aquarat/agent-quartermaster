@@ -105,7 +105,11 @@ func (s *Server) envAgentRoutes(m *http.ServeMux) {
 	route("GET /v2/env/groups/{id}", false, s.envGroupPoll)
 	route("POST /v2/env/groups/{id}/cancel", false, s.envGroupCancel)
 	route("GET /v2/env/requests/{id}", false, func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
-		return q.VisibleEnvRelease(ctx, h.ID, peerIP(r), r.PathValue("id"), false, s.now())
+		v, err := q.VisibleEnvRelease(ctx, h.ID, peerIP(r), r.PathValue("id"), false, s.now())
+		if err == nil {
+			v.OwnerNote = ownerNoteFor(ctx, q, noteEnv, v.ID, v.Status)
+		}
+		return v, err
 	})
 	route("POST /v2/env/requests/{id}/cancel", false, s.envEnd)
 	route("GET /v2/env/grants/{id}", false, func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
@@ -888,6 +892,9 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
+	if _, err := cleanOwnerNote(in.Note); err != nil { // before the tap is spent
+		return nil, err
+	}
 	c, pk, settle, err := s.takeReview(ctx, sess, "env", in)
 	if err != nil {
 		return nil, err
@@ -919,6 +926,11 @@ func (s *Server) envFinish(ctx context.Context, r *http.Request, sess string) (a
 			}
 		} else if m.Changes != nil || m.Names != nil || m.Withheld != nil {
 			return errBad("invalid env decision")
+		}
+		// The owner's reason for refusing a release or a proposal an agent made.
+		noteKind := map[string]string{"deny": noteEnv, "proposal-discard": noteEnvProposal}[m.Action]
+		if err := s.noteTx(ctx, q, noteKind, m.ID, in.Note, noteKind != ""); err != nil {
+			return err
 		}
 		switch m.Action {
 		case "proposal-commit":

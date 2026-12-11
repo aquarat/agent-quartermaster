@@ -323,6 +323,8 @@ export interface PreparedAction {
   tap?: Tap;
   /** When the server stops accepting this challenge (2 min per API.md, or the WebAuthn timeout). */
   validUntil: number;
+  /** The owner's reason for a refusal, shown to the agent; not signed. Set at the tap. */
+  note?: string;
 }
 
 export const CHALLENGE_LIFETIME_MS = 120_000;
@@ -461,13 +463,13 @@ export async function completeAction(api: Api, auth: Authenticator, p: PreparedA
     // tap.sign starts the passkey prompt before its first await (Safari's user gesture). The
     // KEK packet is sent only when this passkey returned PRF results.
     const signed = await p.tap.sign(auth);
-    return api.apply(p.target.object, p.target.id, p.challengeId, signed.assertion, undefined, signed.open);
+    return api.apply(p.target.object, p.target.id, p.challengeId, signed.assertion, undefined, signed.open, p.note);
   }
   const cred = await auth.get(p.options);
   // Passkey rename/remove: the endpoint is named after the SIGNED action (canonical), so a
   // page bug can't send a rename assertion to the remove endpoint (the server refuses it anyway).
   const action = p.target.object === "passkey" ? p.canonical.action : undefined;
-  return api.apply(p.target.object, p.target.id, p.challengeId, encodeAssertion(cred), action);
+  return api.apply(p.target.object, p.target.id, p.challengeId, encodeAssertion(cred), action, undefined, p.note);
 }
 
 /** Adding a passkey: sign the "passkey:add" action, which opens register/begin. */

@@ -9,6 +9,7 @@ import type { Api } from "./api";
 import { approvalCard, fact, reasonBox } from "./card";
 import { type ConfigReview, reviewTargets } from "./configReview";
 import { h, replace } from "./dom";
+import { reasonField } from "./reason";
 import { explainError } from "./flows";
 import { visibleText as vt } from "./format";
 import { checkTap, type Review } from "./review";
@@ -148,6 +149,8 @@ async function review(deps: TargetDeps, ch: Change, slot: HTMLElement, label: st
       parts.push(h("p", { class: "error" }, "The broker's review could not be read."));
     }
   }
+  // Denying an agent's proposal: an optional reason it is shown (not signed).
+  const why = ch.action === "deny" ? reasonField() : null;
   const go = h("button", { type: "button", class: `btn ${ch.action === "deny" ? "deny" : "approve"}` }, label);
   go.disabled = ch.action !== "deny" && pv.problems.length > 0;
   go.onclick = async () => {
@@ -156,7 +159,8 @@ async function review(deps: TargetDeps, ch: Change, slot: HTMLElement, label: st
     try {
       const b = await deps.api.targetPost!<Review>("challenge", ch);
       const tap = await checkTap(b, expectedTargetText(ch, pv, deps.seal), deps.rp ?? location.hostname, { allowOpen: !!deps.seal && ch.action !== "deny" });
-      await deps.api.targetPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)) });
+      const note = why?.value();
+      await deps.api.targetPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(deps.auth)), ...(note ? { note } : {}) });
       replace(status, h("p", null, ch.action === "add" ? "Approved: the target is served now." : ch.action === "remove" ? "Removed." : "Denied."));
       deps.refresh();
     } catch (e) {
@@ -167,7 +171,7 @@ async function review(deps: TargetDeps, ch: Change, slot: HTMLElement, label: st
   // Cancel closes the preview: the Approvals page then draws the card afresh when it changes
   // (while a preview is open it is left as it is).
   const cancel = h("button", { type: "button", class: "btn", on: { click: () => replace(slot) } }, "Cancel");
-  replace(slot, ...parts, h("div", { class: "actions" }, cancel, go), status);
+  replace(slot, ...parts, why?.el ?? null, h("div", { class: "actions" }, cancel, go), status);
 }
 
 /** One proposal's card on Approvals. */

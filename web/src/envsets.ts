@@ -5,6 +5,7 @@ import { type Authenticator } from "./webauthn";
 import { checkTap, type Review } from "./review";
 import { opensList } from "./approvals";
 import { h, replace, type Child } from "./dom";
+import { reasonField } from "./reason";
 import { approvalCard, reasonBox } from "./card";
 import { countdown, newestFirst, visibleText } from "./format";
 import { askedAt, type QueueItem } from "./queue";
@@ -304,10 +305,11 @@ export async function envReview(
         : `${modeWords(item.mode, item.host, releasedNames(item))}${item.only ? " " + onlyWords(item) : ""}${item.files ? " " + filesWords(item.files) : ""} From ${item.address}. ${action === "approve" ? (ttl === -1 ? "INDEFINITE — until revoked" : `${ttl} seconds${ttl > item.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : action}. Collection is once only. Copied values remain usable at the provider.${standing > 0 ? " DON'T ASK AGAIN: " + standingWords(standing, item.host, item.path, item.mode) : ""} Requester explanation (unverified): ${item.reason}`) +
       "\n" +
       JSON.stringify(JSON.parse(metadata), null, 2),
-    tap: async (auth: Authenticator) =>
+    tap: async (auth: Authenticator, note?: string) =>
       api.envPost!("finish", {
         challenge_id: b.challenge_id,
         ...(await tap.sign(auth)),
+        ...(note ? { note } : {}),
       }),
   };
 }
@@ -533,7 +535,7 @@ export async function envProposalReview(api: Api, v: SealView, p: EnvProposal, a
         .join("\n") +
       "\n" +
       JSON.stringify(JSON.parse(metadata), null, 2),
-    tap: async (auth: Authenticator) => api.envPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) }),
+    tap: async (auth: Authenticator, note?: string) => api.envPost!("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)), ...(note ? { note } : {}) }),
   };
 }
 const standingKeys = bindingKeys.concat(["id", "mode", "address", "max_ttl_seconds", "created_at", "expires_at", "uses"]);
@@ -686,13 +688,13 @@ export async function envGroupReview(api: Api, v: SealView, g: EnvGroup, action:
         .join("\n") +
       "\n" +
       JSON.stringify(JSON.parse(metadata), null, 2),
-    tap: async (auth: Authenticator) => api.envPost!("group/finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) }),
+    tap: async (auth: Authenticator, note?: string) => api.envPost!("group/finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)), ...(note ? { note } : {}) }),
   };
 }
 
 // ---- the cards ----
 
-type Prepared = { detail: string; opens?: string[]; canonical?: string; tap(a: Authenticator): Promise<unknown> };
+type Prepared = { detail: string; opens?: string[]; canonical?: string; tap(a: Authenticator, note?: string): Promise<unknown> };
 
 /** An approve or commit ready on the card (decision 261210-140000-01): the text for the card's
  * choices as they are now is prepared before the click, and a change of any of `inputs`
@@ -716,7 +718,8 @@ function readyStep(auth: Authenticator, label: string, refresh: () => void, prep
  * review offers a tap (Commit then Discard must never leave the other's confirm under a finger). */
 function reviewStep(auth: Authenticator, status: HTMLElement, refresh: () => void) {
   let seq = 0;
-  return (label: string, cls: string, verb: string, done: string, prepare: () => Promise<Prepared>) => {
+  /** `reason`: this refuses what an agent asked for; the owner may say why (shown to it, not signed). */
+  return (label: string, cls: string, verb: string, done: string, prepare: () => Promise<Prepared>, reason?: boolean) => {
     const b = h(
       "button",
       {
@@ -730,6 +733,7 @@ function reviewStep(auth: Authenticator, status: HTMLElement, refresh: () => voi
             try {
               const r = await prepare();
               if (mine !== seq) return;
+              const why = reason ? reasonField() : null;
               const confirm = h(
                 "button",
                 {
@@ -739,7 +743,7 @@ function reviewStep(auth: Authenticator, status: HTMLElement, refresh: () => voi
                     click: async () => {
                       confirm.disabled = true;
                       try {
-                        await r.tap(auth);
+                        await r.tap(auth, why?.value() || undefined);
                         replace(status, done);
                         refresh();
                       } catch (e) {
@@ -754,6 +758,7 @@ function reviewStep(auth: Authenticator, status: HTMLElement, refresh: () => voi
                 status,
                 r.opens ? opensList(r.opens) : null,
                 h("details", { class: "signed", open: true }, h("summary", null, "What you sign"), h("pre", null, visibleText(r.detail))),
+                why?.el ?? null,
                 h("div", { class: "actions" }, h("button", { class: "btn", type: "button", on: { click: () => (seq++, replace(status)) } }, "Cancel"), confirm),
               );
             } catch (e) {
@@ -813,7 +818,7 @@ export function proposalCard(api: Api, auth: Authenticator, v: SealView, p: EnvP
   const step = reviewStep(auth, status, refresh);
   // The broker's text is checked against this card before anything is offered to tap.
   const commit = readyStep(auth, "Commit with passkey", refresh, () => envProposalReview(api, v, p, "proposal-commit", location.hostname, reviewer ? reviewer.review() : undefined), reviewer ? [reviewer.el] : []);
-  const act = (action: ProposalAction) => (action === "proposal-commit" ? commit.button : step("Discard…", "deny", "Discard", "Discarded.", () => envProposalReview(api, v, p, action, location.hostname)));
+  const act = (action: ProposalAction) => (action === "proposal-commit" ? commit.button : step("Discard…", "deny", "Discard", "Discarded.", () => envProposalReview(api, v, p, action, location.hostname), true));
   return approvalCard({
     kind: "Store values",
     host: p.host,
@@ -905,7 +910,7 @@ function releaseCard(api: Api, auth: Authenticator, v: SealView, item: Release, 
       fileLines(files && item.only ? onlyDelivery(files, item.only) : files, item.mode),
     ],
     controls: c.els,
-    actions: [step("Deny…", "deny", "Deny", "Applied.", () => envReview(api, v, item, "deny", 0, location.hostname)), approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing()))],
+    actions: [step("Deny…", "deny", "Deny", "Applied.", () => envReview(api, v, item, "deny", 0, location.hostname), true), approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envReview(api, v, item, "approve", c.ttl(), location.hostname, c.standing()))],
     after: [status, ...(approve?.after ?? [])],
   });
 }
@@ -1007,7 +1012,7 @@ export function groupCard(api: Api, auth: Authenticator, v: SealView, g: EnvGrou
     ],
     reason: reasonBox(g.reason),
     controls: nothing ? [] : [...c.els, clashNow],
-    actions: [step("Deny…", "deny", "Deny", "Denied.", () => envGroupReview(api, v, g, "deny", [], 0, location.hostname)), nothing ? null : approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing()))],
+    actions: [step("Deny…", "deny", "Deny", "Denied.", () => envGroupReview(api, v, g, "deny", [], 0, location.hostname), true), nothing ? null : approve ? approve.button : step("Approve…", "approve", "Approve", "Applied.", () => envGroupReview(api, v, g, "approve", chosen(), c.ttl(), location.hostname, c.standing()))],
     after: [status, ...(approve?.after ?? [])],
   });
 }

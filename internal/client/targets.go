@@ -163,7 +163,7 @@ func (e *Env) TargetPropose(ctx context.Context, o TargetOptions) (api.TargetPro
 		}
 		return r, nil
 	case api.TargetProposalDenied:
-		return r, &DecisionError{Status: "denied", What: "SSH target proposal " + refCode, Note: "the owner denied it; do not propose it again unless the owner tells you to"}
+		return r, &DecisionError{Status: "denied", What: "SSH target proposal " + refCode, Note: "the owner denied it; do not propose it again unless the owner tells you to", OwnerNote: r.OwnerNote}
 	case api.TargetProposalSuperseded:
 		return r, &DecisionError{Status: "expired", What: "SSH target proposal " + refCode, Note: "superseded: this host's enrolment was revoked or replaced (or the owner's passkeys were recovered) before the owner decided"}
 	case api.TargetProposalExpired:

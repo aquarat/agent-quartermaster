@@ -336,6 +336,7 @@ func (s *Server) hostGroup(ctx context.Context, q *store.Q, id string) (envset.G
 	if g.Status == "pending" && s.now().UnixMilli() >= g.Deadline {
 		g.Status = "expired"
 	}
+	g.OwnerNote = ownerNoteFor(ctx, q, noteEnvGroup, g.ID, g.Status)
 	if !g.Listed {
 		g.Members, g.Clash, g.Over, g.Undeliverable = []envset.Binding{}, []string{}, false, []string{}
 	}
@@ -551,6 +552,9 @@ func (s *Server) envGroupFinish(ctx context.Context, r *http.Request, sess strin
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
+	if _, err := cleanOwnerNote(in.Note); err != nil { // before the tap is spent
+		return nil, err
+	}
 	c, pk, settle, err := s.takeReview(ctx, sess, "env-group", in)
 	if err != nil {
 		return nil, err
@@ -579,6 +583,9 @@ func (s *Server) envGroupFinish(ctx context.Context, r *http.Request, sess strin
 			return errConflict("the request changed; review again")
 		}
 		now := s.now()
+		if err := s.noteTx(ctx, q, noteEnvGroup, x.G.ID, in.Note, m.Action == "deny"); err != nil {
+			return err
+		}
 		if m.Action == "deny" {
 			if err := q.EndEnvGroup(ctx, x.G.ID, "denied", nil, now); err != nil {
 				return errConflict("decision no longer available")

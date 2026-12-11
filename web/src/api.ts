@@ -87,7 +87,7 @@ export interface Api {
   /** Settings → Bastion access (docs/BASTION-ACCESS.md §10). */
   bastion?(): Promise<import("./types").BastionView>;
   /** Drop a maintenance request an agent queued (unsigned: it only returns to "nothing queued"). */
-  dismissSetupRequest?(id: string): Promise<unknown>;
+  dismissSetupRequest?(id: string, note?: string): Promise<unknown>;
   /** Settings → Notifications (docs/NOTIFICATIONS.md): Web Push subscriptions and ntfy. */
   notifications?(): Promise<import("./notifications").NotificationsView>;
   pushSubscribe?(body: import("./notifications").PushSubscribeBody): Promise<{ id: string; created: boolean }>;
@@ -123,7 +123,7 @@ export interface Api {
   challenge(object: ObjectKind, id: string, body: ChallengeRequest): Promise<ChallengeResponse>;
   /** Apply a signed action. Passkey rename/remove need `action` (it picks the endpoint; the
    * server also checks it against what was signed). */
-  apply(object: ObjectKind, id: string, challengeId: string, assertion: unknown, action?: string, open?: unknown): Promise<unknown>;
+  apply(object: ObjectKind, id: string, challengeId: string, assertion: unknown, action?: string, open?: unknown, note?: string): Promise<unknown>;
   loginBegin(): Promise<BeginResponse>;
   loginFinish(challengeId: string | undefined, assertion: unknown): Promise<unknown>;
   /** Ends this browser session (and its approval windows and held vault values). */
@@ -198,7 +198,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     vettingGet: (path) => call('GET',`/api/ui/vetting${path}`),
     vettingPost: (path,body) => call('POST',`/api/ui/vetting${path}`,body),
     bastion: () => call('GET','/api/ui/bastion'),
-    dismissSetupRequest: (id) => call('POST',`/api/ui/setup-requests/${seg(id)}/dismiss`,{}),
+    dismissSetupRequest: (id, note) => call('POST',`/api/ui/setup-requests/${seg(id)}/dismiss`,note ? { note } : {}),
     notifications: () => call('GET','/api/ui/notifications'),
     pushSubscribe: (body) => call('POST','/api/ui/notifications/push/subscribe',body),
     pushRemove: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/remove`,{}),
@@ -230,14 +230,18 @@ export function createApi(opts: ApiOptions = {}): Api {
       }
       return call<ChallengeResponse>("POST", `/api/ui/${objectPath(object).path}/${seg(id)}/challenge`, body);
     },
-    apply: (object, id, challengeId, assertion, action, open) => {
+    apply: (object, id, challengeId, assertion, action, open, note) => {
       if (object === "passkey") {
         if (action !== "rename" && action !== "remove") throw new Error("adding a passkey is applied by registerBegin");
         return call<unknown>("POST", `/api/ui/passkeys/${seg(id)}/${action}`, { challenge_id: challengeId, assertion });
       }
       const p = objectPath(object);
       // Format 2: the KEK packet of a bucket-opening tap travels next to the assertion.
-      return call<unknown>("POST", `/api/ui/${p.path}/${seg(id)}/${p.apply}`, open ? { challenge_id: challengeId, assertion, open } : { challenge_id: challengeId, assertion });
+      // The owner's reason for a refusal travels beside the assertion, unsigned.
+      const body: Record<string, unknown> = { challenge_id: challengeId, assertion };
+      if (open) body.open = open;
+      if (note) body.note = note;
+      return call<unknown>("POST", `/api/ui/${p.path}/${seg(id)}/${p.apply}`, body);
     },
     loginBegin: () => call<BeginResponse>("POST", "/api/ui/login/begin", {}),
     logout: () => call<unknown>("POST", "/api/ui/logout", {}),

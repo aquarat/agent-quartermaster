@@ -44,17 +44,18 @@ const (
 // Max signatures over anything the host submits until Until.
 type Request struct {
 	Binding
-	ID       string `json:"id"`
-	Grant    string `json:"grant_id"`
-	Peer     string `json:"address"`
-	Reason   string `json:"reason"`
-	Items    []Item `json:"items"`
-	TTL      int    `json:"ttl_seconds"`
-	Max      int    `json:"max_signatures"`
-	Deadline int64  `json:"deadline"`
-	Until    int64  `json:"not_after"`
-	Status   string `json:"status"`
-	Used     int    `json:"used"`
+	ID        string `json:"id"`
+	Grant     string `json:"grant_id"`
+	Peer      string `json:"address"`
+	Reason    string `json:"reason"`
+	Items     []Item `json:"items"`
+	TTL       int    `json:"ttl_seconds"`
+	Max       int    `json:"max_signatures"`
+	Deadline  int64  `json:"deadline"`
+	Until     int64  `json:"not_after"`
+	Status    string `json:"status"`
+	OwnerNote string `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
+	Used      int    `json:"used"`
 	// Use is empty for ordinary signing. For an SSH key it is UseSSHAgent
 	// (login signatures) or UseSSHHandout (the private key is delivered once).
 	Use string `json:"use,omitempty"`

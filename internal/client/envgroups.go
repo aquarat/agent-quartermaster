@@ -238,7 +238,7 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 		}
 	}
 	if g.Status != "approved" {
-		return nil, &DecisionError{Status: g.Status, What: "env request"}
+		return nil, &DecisionError{Status: g.Status, What: "env request", OwnerNote: g.OwnerNote}
 	}
 	// Exactly what was asked for: sets the selectors name, of one organisation, in this mode,
 	// each once; and run refuses key names that two sets share.

@@ -100,6 +100,7 @@ type EnrollResponse struct {
 type EnrollStatus struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`
+	OwnerNote     string `json:"owner_note,omitempty"`      // the owner's reason for refusing, if they gave one
 	ClientCertPEM string `json:"client_cert_pem,omitempty"` // returned once
 	CACertPEM     string `json:"ca_cert_pem,omitempty"`     // client CA, returned with the cert
 }
@@ -169,6 +170,7 @@ type RequestStatus struct {
 	ID           string     `json:"id"`
 	Kind         string     `json:"kind"`
 	Status       string     `json:"status"`
+	OwnerNote    string     `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
 	DecidedAt    *time.Time `json:"decided_at,omitempty"`
 	DecisionNote string     `json:"decision_note,omitempty"`
 	// DecidedBy (kind "exec"): owner, template:<name>, standing.
@@ -477,4 +479,7 @@ type DecideRequest struct {
 	ChallengeID string          `json:"challenge_id"`
 	Assertion   json.RawMessage `json:"assertion"` // PublicKeyCredential JSON from the browser
 	Open        *OpenPacket     `json:"open,omitempty"`
+	// Note is the owner's reason for a refusal, shown to the agent that asked: optional, at
+	// most 500 characters, not part of what the passkey signs. Refused on anything else.
+	Note string `json:"note,omitempty"`
 }

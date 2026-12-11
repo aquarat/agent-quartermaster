@@ -438,6 +438,20 @@ Request again to create a rule bound to the resolved address, port and principal
 Fingerprints: SSH keys `SHA256:<base64>` (OpenSSH style), CSR keys `SHA256:<hex>` of the PKIX
 public key. Deny and revoke carry `standing_hours` 0.
 
+**A reason with a refusal (decision `261211-090000-01`).** The body of `decide` (and of the
+seal `finish` routes for vault, env, env groups and SSH targets) may carry `note`: the
+owner's reason for a refusal, shown to the agent that asked. It is not part of the canonical
+text. Only a refusal may carry one: `deny` of a request, an enrolment or an organisation
+request; `sign-deny`, `github-deny`, `describe-discard`; env `deny`, `proposal-discard` and
+a group `deny`; a target proposal `deny`. `POST /api/ui/setup-requests/{id}/dismiss` takes
+`{"note": …}` too (an empty body is none). At most 500 characters and ten lines, no control or
+bidirectional characters; otherwise 400 before the challenge is used. Agent status responses
+(`/v1/requests/{id}`, `/v1/bastion/requests/{id}`, `/v1/enroll/{id}`,
+`/v1/setup-requests/{id}`, `/v2/sign/requests/{id}`, `/v2/github/requests/{id}`,
+`/v2/env/requests/{id}`, `/v2/env/groups/{id}`, `/v2/env/proposals/{id}`,
+`/v2/describe/proposals/{id}`, `/v2/target-proposals/{id}`, `/v2/org-requests/{id}`) carry it
+as `owner_note` once the request is `denied` or `discarded`.
+
 The server stores `canonical` with the challenge (valid 2 min, single use, bound to the
 session), and on `decide` verifies the assertion (user verification required, origin, RP ID,
 sign count) against exactly that challenge, re-parses the stored text and applies exactly it.

@@ -286,7 +286,7 @@ func (e *Env) waitRequestWith(ctx context.Context, created *api.RequestCreated, 
 		case api.StatusApproved:
 			return st, nil
 		case api.StatusDenied, api.StatusExpired, api.StatusRevoked, api.StatusCancelled:
-			return nil, &DecisionError{Status: st.Status, What: what, Note: st.DecisionNote}
+			return nil, &DecisionError{Status: st.Status, What: what, Note: st.DecisionNote, OwnerNote: st.OwnerNote}
 		case api.StatusPending:
 			if !deadline.IsZero() && time.Now().After(deadline) {
 				return nil, &DecisionError{Status: api.StatusExpired, What: what, Note: "no decision before it expired"}

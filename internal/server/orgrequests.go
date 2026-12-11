@@ -257,6 +257,7 @@ func (s *Server) orgRequestPoll(w http.ResponseWriter, r *http.Request, h *store
 		if out.Status == api.OrgRequestPending && s.now().UnixMilli() >= out.Expires {
 			out.Status = api.OrgRequestExpired
 		}
+		out.OwnerNote = ownerNoteFor(ctx, q, noteOrgRequest, out.ID, out.Status)
 		return out.Status != api.OrgRequestPending, nil
 	})
 	if err != nil {

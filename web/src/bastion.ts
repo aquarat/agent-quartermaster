@@ -8,6 +8,7 @@ import { approvalCard, fact } from "./card";
 import { ApiError, type Api } from "./api";
 import { type BastionFacts, BASTION_ROOT_MAX_SECONDS, INSPECT_NOTE, ROOT_ALERT, ROOT_CLOSE_LABEL, ROOT_CONSEQUENCES, ROOT_NO_ALERT, ROOT_TITLE, ROOT_UNSEALED } from "./canonical";
 import { h, replace, type Child } from "./dom";
+import { reasonField } from "./reason";
 import { explainError, nothingChanged, targetForGrant, type ActionTarget } from "./flows";
 import { absoluteTime, ago, countdown, duration, isPlainName, ttlChoices, visibleText as vt } from "./format";
 import { warningIcon } from "./icons";
@@ -267,7 +268,7 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
     const err = h("p", { class: "error", role: "alert" }, message);
     const blocked = s?.blocked || (!read ? "This page cannot read this task's parameters, so it will not approve it. Reload the page." : "");
     const go = h("button", { type: "button", class: "btn approve", disabled: !!blocked, title: blocked || undefined }, "Approve…");
-    const no = h("button", { type: "button", class: "btn deny" }, "Dismiss");
+    const no = h("button", { type: "button", class: "btn deny" }, "Dismiss…");
     go.addEventListener("click", async () => {
       if (!s || !read) return;
       err.textContent = "";
@@ -280,17 +281,25 @@ export function queuedTaskCard(api: Api, auth: Authenticator, p: PendingItem, k:
         idle(vt(explainError(e)));
       }
     });
-    no.addEventListener("click", async () => {
-      no.disabled = true;
+    // Dismissing asks no passkey; it offers a reason the agent that asked is shown.
+    no.addEventListener("click", () => {
       busy(true);
-      try {
-        await api.dismissSetupRequest!(p.id);
-        busy(false);
-        replace(box, h("p", { class: "muted", role: "status" }, "Dismissed."));
-      } catch (e) {
-        idle(vt(explainError(e)));
-      }
-      k.changed();
+      const why = reasonField();
+      const back = h("button", { type: "button", class: "btn" }, "Back");
+      const sure = h("button", { type: "button", class: "btn deny confirm" }, "Dismiss");
+      back.addEventListener("click", () => idle());
+      sure.addEventListener("click", async () => {
+        sure.disabled = back.disabled = true;
+        try {
+          await api.dismissSetupRequest!(p.id, why.value() || undefined);
+          busy(false);
+          replace(box, h("p", { class: "muted", role: "status" }, "Dismissed."));
+        } catch (e) {
+          idle(vt(explainError(e)));
+        }
+        k.changed();
+      });
+      replace(box, why.el, h("div", { class: "actions" }, back, sure));
     });
     replace(box, blocked ? h("p", { class: "warn" }, "Cannot be approved right now: ", vt(blocked)) : null, err, h("div", { class: "actions" }, no, go));
   };

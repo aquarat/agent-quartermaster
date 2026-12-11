@@ -77,7 +77,11 @@ func (s *Server) signAgentRoutes(m *http.ServeMux) {
 	})
 	route("POST /v2/sign/requests", s.signRequest)
 	route("GET /v2/sign/requests/{id}", func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
-		return q.VisibleSignRequest(ctx, h.ID, peerIP(r), r.PathValue("id"), false, s.now())
+		v, err := q.VisibleSignRequest(ctx, h.ID, peerIP(r), r.PathValue("id"), false, s.now())
+		if err == nil {
+			v.OwnerNote = ownerNoteFor(ctx, q, noteSign, v.ID, v.Status)
+		}
+		return v, err
 	})
 	route("POST /v2/sign/requests/{id}/cancel", s.signEnd)
 	route("GET /v2/sign/grants/{id}", func(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {

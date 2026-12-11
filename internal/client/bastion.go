@@ -683,7 +683,7 @@ func (e *Env) queueTask(ctx context.Context, task string, params json.RawMessage
 				return &TaskError{Task: o.Task, State: run.State, Message: run.Message}
 			}
 		case api.StatusDenied, api.StatusExpired, api.StatusCancelled, api.StatusRevoked:
-			return &DecisionError{Status: st.Status, What: what, Note: st.DecisionNote}
+			return &DecisionError{Status: st.Status, What: what, Note: st.DecisionNote, OwnerNote: st.OwnerNote}
 		default:
 			return fmt.Errorf("%s: unexpected status %q", what, sanitize(st.Status))
 		}

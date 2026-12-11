@@ -39,6 +39,9 @@ func (e *Env) Status(ctx context.Context, id string) error {
 		if st.DecisionNote != "" {
 			fmt.Fprintf(w, "note     %s\n", sanitize(st.DecisionNote))
 		}
+		if st.OwnerNote != "" {
+			fmt.Fprintf(w, "reason   %s (the owner's)\n", sanitize(strings.ReplaceAll(st.OwnerNote, "\n", " / ")))
+		}
 		if g := st.Grant; g != nil {
 			fmt.Fprintf(w, "grant    %s valid %s .. %s\n", sanitize(g.ID),
 				g.NotBefore.Local().Format(time.RFC3339), g.NotAfter.Local().Format(time.RFC3339))

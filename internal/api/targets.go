@@ -42,15 +42,16 @@ const (
 // TargetProposal is one proposal as its host and the owner's page see it. The answer at
 // submission is the same whether or not a target of that name exists: the card says so.
 type TargetProposal struct {
-	ID      string         `json:"id"`
-	Ref     string         `json:"ref"`
-	Host    string         `json:"host"`
-	Address string         `json:"address"` // the address the proposal came from
-	Target  ProposedTarget `json:"target"`
-	Reason  string         `json:"reason"`
-	Status  string         `json:"status"`
-	Created int64          `json:"created"` // unix ms
-	Expires int64          `json:"expires"` // unix ms
+	ID        string         `json:"id"`
+	Ref       string         `json:"ref"`
+	Host      string         `json:"host"`
+	Address   string         `json:"address"` // the address the proposal came from
+	Target    ProposedTarget `json:"target"`
+	Reason    string         `json:"reason"`
+	Status    string         `json:"status"`
+	OwnerNote string         `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
+	Created   int64          `json:"created"`              // unix ms
+	Expires   int64          `json:"expires"`              // unix ms
 	// PinnedKey is the host key that was pinned (approved only): the broker's own reading,
 	// or the agent's when the broker could not reach the target.
 	PinnedKey string `json:"pinned_host_key,omitempty"`

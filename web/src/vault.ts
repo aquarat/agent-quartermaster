@@ -550,10 +550,11 @@ export async function review(api: Api, v: SealView, action: string, id: string, 
   return {
     canonical: b.canonical,
     opens: tap.lines,
-    async finish<T>(auth: Authenticator): Promise<T> {
+    /** `note`: the owner's reason for a refusal, shown to the agent; not signed. */
+    async finish<T>(auth: Authenticator, note?: string): Promise<T> {
       if (used) throw Error("Ceremony already used");
       used = true;
-      return api.vaultPost!<T>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)) });
+      return api.vaultPost!<T>("finish", { challenge_id: b.challenge_id, ...(await tap.sign(auth)), ...(note ? { note } : {}) });
     },
   };
 }
@@ -818,14 +819,14 @@ export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, re
   const verb = action === "sign-deny" ? "deny" : "revoke";
   if (ssh) {
     const what = action !== "sign-approve" ? verb : req.use === "ssh-handout" ? "HAND OUT THE PRIVATE KEY, once (it leaves aqmas and cannot be recalled)" : `up to ${max} SSH logins for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`;
-    return { opens: r.opens, canonical: r.canonical, detail: `SSH key ${pathOf(set)} (${fingerprint}) for ${req.host}, ${req.address}: ${what}`, tap: (auth: Authenticator) => r.finish<unknown>(auth) };
+    return { opens: r.opens, canonical: r.canonical, detail: `SSH key ${pathOf(set)} (${fingerprint}) for ${req.host}, ${req.address}: ${what}`, tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note) };
   }
   const what = action === "sign-approve" ? (ttl === 0 ? `sign exactly ${items.length} artifact(s), once` : `up to ${max} signatures over anything ${req.host} submits for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : verb;
   return {
     opens: r.opens,
     canonical: r.canonical,
     detail: `${pathOf(set)} (${req.scheme}) for ${req.host}, ${req.address}: ${what}\n` + items.map((it) => `${it.name} · ${it.size < 0 ? "size not given" : it.size + " bytes"} · sha256 ${it.sha256}`).join("\n"),
-    tap: (auth: Authenticator) => r.finish<unknown>(auth),
+    tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note),
   };
 }
 

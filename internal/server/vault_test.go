@@ -908,7 +908,14 @@ func TestSignerGrantsAndSchemes(t *testing.T) {
 	if r.Open != nil {
 		t.Fatal("deny offered an open")
 	}
-	mustStatus(t, "deny", v.tap(r, nil), 200)
+	// With the owner's reason, which the agent that asked is shown.
+	as, pkt := v.fix.tapWith(v.t, v.s, v.auth, r.tap())
+	mustStatus(t, "deny", v.web("POST", "/api/ui/seal/vault/finish", map[string]any{"challenge_id": r.ChallengeID, "assertion": as, "open": pkt, "note": "Sign the release build, not this one."}, nil), 200)
+	var denied signer.Request
+	mustStatus(t, "denied status", v.host(v.agent, "GET", "/v2/sign/requests/"+req.ID, nil, &denied), 200)
+	if denied.Status != "denied" || denied.OwnerNote != "Sign the release build, not this one." {
+		t.Fatalf("denied request as the agent sees it: %s %q", denied.Status, denied.OwnerNote)
+	}
 	req, _ = v.askSign(v.agent, ph, 600, 5, signItemFor(ph.scheme, "p.bin", image))
 	grantPH := v.approveSign(ph, req, 600, 5)
 	outPH, st := v.sign(v.agent, grantPH, signItemFor(ph.scheme, "p.bin", image))

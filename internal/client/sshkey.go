@@ -130,7 +130,7 @@ func (e *Env) sshWait(ctx context.Context, c *APIClient, v signer.Request, b sig
 			}
 			return v, nil
 		default:
-			return v, &DecisionError{Status: v.Status, What: what}
+			return v, &DecisionError{Status: v.Status, What: what, OwnerNote: v.OwnerNote}
 		}
 	}
 }

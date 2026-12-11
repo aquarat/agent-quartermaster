@@ -161,6 +161,12 @@ default effort, and prices optional or automatic.
   first, then "Approved" (live grants, approved releases, rules), newest first; ordered by the
   ULID time of each ID.
 
+## Refusals
+
+- `261211-090000-01-refusal-reasons.md`: every refusal of what an agent asked for takes an
+  optional reason (500 characters, not signed), shown to the agent as `owner_note` and by the
+  CLI and MCP as "The owner's reason".
+
 ## The bastion
 
 - `261210-190000-01-bastion-self-access.md`: root may be asked for by any host admitted to

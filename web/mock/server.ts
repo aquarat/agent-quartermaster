@@ -279,6 +279,8 @@ export class MockStore {
   recent: AuditEntry[] = [];
   /** Challenge ids applied, in order (tests read this). */
   applied: Array<{ object: string; action: string; canonical: Record<string, unknown> }> = [];
+  /** Reasons sent with refusals, in order (tests look here). */
+  notes: Array<{ path: string; note: string }> = [];
   /** Settings → Setup (mock/setup.ts); set by startMock. */
   setup!: MockSetup;
   /** Bastion access (mock/bastion.ts); set by startMock. */
@@ -1142,6 +1144,12 @@ export function startMock(opts: MockOptions = {}) {
         body = parsed;
       } catch {
         throw new HttpError(400, "bad_request", "body must be a JSON object");
+      }
+      // The owner's reason for a refusal travels beside the decision on any route: the mock
+      // keeps each one for tests (the broker checks and records it per kind).
+      if (body.note !== undefined) {
+        if (typeof body.note !== "string" || body.note.length > 500) throw new HttpError(400, "bad_request", "the reason is not valid text");
+        store.notes.push({ path: url.pathname, note: body.note });
       }
     } else if (req.method !== "GET") {
       throw new HttpError(405, "bad_request", "method not allowed");

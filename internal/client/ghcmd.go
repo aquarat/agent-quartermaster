@@ -282,7 +282,7 @@ func (e *Env) ghGrant(ctx context.Context, c *APIClient, b api.GHBinding, ask gh
 			}
 		case api.StatusApproved:
 		default:
-			return nil, &DecisionError{Status: v.Status, What: "GitHub request " + RefCode(id)}
+			return nil, &DecisionError{Status: v.Status, What: "GitHub request " + RefCode(id), OwnerNote: v.OwnerNote}
 		}
 	}
 	g := v.Grant

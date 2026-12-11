@@ -320,7 +320,7 @@ func (s *Server) handleEnrollStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An already-signed certificate is public material: delivering it needs no bucket.
-	out := api.EnrollStatus{ID: e.ID, Status: e.Status}
+	out := api.EnrollStatus{ID: e.ID, Status: e.Status, OwnerNote: ownerNoteFor(ctx, s.store.Q(), noteEnrollment, e.ID, e.Status)}
 	if e.Status == api.StatusApproved && !e.CertDelivered {
 		ok, err := s.store.Q().MarkCertDelivered(ctx, e.ID)
 		if err != nil {
@@ -664,7 +664,7 @@ func (s *Server) requestStatus(ctx context.Context, q *store.Q, req *store.Reque
 	if req.Kind != api.KindSSH && req.Kind != api.KindCloudflare {
 		return nil, errNotFound()
 	}
-	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote}
+	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote, OwnerNote: ownerNoteFor(ctx, q, noteRequest, req.ID, req.Status)}
 	if req.Status != api.StatusApproved {
 		return out, nil
 	}

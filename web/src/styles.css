@@ -3996,3 +3996,29 @@ dialog.search-dialog::backdrop {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
+
+/* The owner's optional reason for a refusal, shown to the agent (unsigned). */
+.reason-field {
+  margin: 0.75rem 0 0.25rem;
+}
+.reason-field label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+.reason-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  padding: 10px 12px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  line-height: 1.4;
+  resize: vertical;
+}
+.reason-field p {
+  margin: 0.25rem 0 0;
+}

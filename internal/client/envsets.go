@@ -517,7 +517,7 @@ func (e *Env) SetPropose(ctx context.Context, o SetOptions) (envset.Proposal, er
 		}
 		return p, nil
 	case "discarded":
-		return p, &DecisionError{Status: "denied", What: "proposal " + p.Ref, Note: "the owner discarded it; nothing was stored"}
+		return p, &DecisionError{Status: "denied", What: "proposal " + p.Ref, Note: "the owner discarded it; nothing was stored", OwnerNote: p.OwnerNote}
 	case "superseded":
 		return p, &DecisionError{Status: "expired", What: "proposal " + p.Ref, Note: "superseded: the set, this host's admission or the organisation's policy changed before the owner decided; nothing was stored, propose again"}
 	case "expired":
@@ -697,7 +697,7 @@ func (e *Env) envReleaseOf(ctx context.Context, c *APIClient, b envset.Binding, 
 				return empty, errors.New("invalid or already collected grant")
 			}
 		default:
-			return empty, &DecisionError{Status: v.Status, What: "env release"}
+			return empty, &DecisionError{Status: v.Status, What: "env release", OwnerNote: v.OwnerNote}
 		}
 		var out envset.Collection
 		err = c.do(ctx, "POST", "/v2/grants/"+v.Grant+"/collect", nil, &out)

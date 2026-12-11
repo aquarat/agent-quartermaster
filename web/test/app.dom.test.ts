@@ -206,6 +206,30 @@ describe("App in a DOM", () => {
     expect(at.closest("[data-id]")!.getAttribute("data-id")).toBe(next.id);
   });
 
+  test("a denial may carry a reason for the agent; an approval has no reason box", async () => {
+    await approvals();
+    const item = await ownRequest();
+    button(card(item.id)!, "Approve…")?.click();
+    let dlg = sheet();
+    if (button(card(item.id)!, "Approve…")) {
+      await until(() => !!dlg.querySelector("button.confirm"));
+      expect(dlg.querySelector("textarea[data-reason]")).toBeNull();
+      button(dlg, "Cancel")!.click();
+      await until(() => !dlg.open);
+    }
+    button(card(item.id)!, "Deny…")!.click();
+    dlg = sheet();
+    await until(() => !!dlg.querySelector("button.confirm"));
+    const box = dlg.querySelector<HTMLTextAreaElement>("textarea[data-reason]")!;
+    expect(dlg.querySelector(".reason-field label")!.textContent).toBe("Reason for the agent (optional)");
+    expect(box.maxLength).toBe(500);
+    box.value = "That machine is not part of the brief.\n";
+    dlg.querySelector<HTMLButtonElement>("button.confirm")!.click();
+    await until(() => !dlg.open);
+    expect(m.store.applied.some((a) => a.canonical["id"] === item.id && a.canonical["action"] === "deny")).toBe(true);
+    expect(m.store.notes.at(-1)).toEqual({ path: `/api/ui/requests/${item.id}/decide`, note: "That machine is not part of the brief." });
+  });
+
   test("a page change that closes the sheet while the passkey is out still reports what was signed", async () => {
     await approvals();
     const item = await ownRequest();

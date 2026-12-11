@@ -472,6 +472,8 @@ func mcpFailure(err error, notes string) string {
 	switch {
 	case NotAdmitted(err):
 		b.WriteString("What to do: ask the owner to admit this host to an organisation (approval page, Hosts tab), then call again.")
+	case errors.As(err, &de) && de.Status == "denied" && de.OwnerNote != "":
+		b.WriteString("What to do: stop, and act on the owner's reason above. Do not rephrase and retry unless the reason says you may.")
 	case errors.As(err, &de) && de.Status == "denied", code == ExitDenied:
 		b.WriteString("What to do: stop. Do not rephrase and retry; tell the owner what you wanted and why.")
 	case code == ExitExpired:

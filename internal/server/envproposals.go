@@ -342,6 +342,7 @@ func (s *Server) envProposalPoll(w http.ResponseWriter, r *http.Request, h *stor
 		if out.Status == "pending" && s.now().UnixMilli() >= out.Expires {
 			out.Status = "expired"
 		}
+		out.OwnerNote = ownerNoteFor(ctx, q, noteEnvProposal, out.ID, out.Status)
 		return out.Status != "pending", nil
 	})
 	if err != nil {

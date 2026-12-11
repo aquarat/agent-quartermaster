@@ -217,7 +217,7 @@ func (e *Env) OrgAsk(ctx context.Context, o OrgOptions) (api.OrgRequest, error) 
 		}
 		return r, nil
 	case api.OrgRequestDenied:
-		return r, &DecisionError{Status: "denied", What: "organisation request " + refCode, Note: "the owner denied it; do not ask again unless the owner tells you to"}
+		return r, &DecisionError{Status: "denied", What: "organisation request " + refCode, Note: "the owner denied it; do not ask again unless the owner tells you to", OwnerNote: r.OwnerNote}
 	case api.OrgRequestSuperseded:
 		return r, &DecisionError{Status: "expired", What: "organisation request " + refCode, Note: "superseded: this host's enrolment was revoked or replaced before the owner decided"}
 	case api.OrgRequestExpired:

@@ -493,6 +493,7 @@ func (s *Server) describePoll(w http.ResponseWriter, r *http.Request, h *store.H
 		if out.Status == "pending" && s.now().UnixMilli() >= out.Expires {
 			out.Status, out.EndNote = "expired", describe.EndTimeout
 		}
+		out.OwnerNote = ownerNoteFor(ctx, q, noteDescribe, out.ID, out.Status)
 		view = s.hostProposalView(ctx, q, h.ID, out)
 		return out.Status != "pending", nil
 	})

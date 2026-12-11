@@ -97,12 +97,17 @@ type DecisionError struct {
 	Status string // denied, expired, revoked, cancelled
 	What   string // "request 01J..." or "enrollment 01J..."
 	Note   string
+	// OwnerNote is the owner's own reason for refusing, typed when they denied it.
+	OwnerNote string
 }
 
 func (e *DecisionError) Error() string {
 	s := fmt.Sprintf("%s was %s", e.What, e.Status)
 	if e.Note != "" {
 		s += ": " + sanitize(e.Note)
+	}
+	if e.OwnerNote != "" {
+		s += fmt.Sprintf(". The owner's reason: %q", sanitize(strings.ReplaceAll(e.OwnerNote, "\n", " / ")))
 	}
 	return s
 }

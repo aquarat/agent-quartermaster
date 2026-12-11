@@ -290,7 +290,11 @@ describe("SSH keys and the bin in a DOM", () => {
     const pending = [...page.el.querySelectorAll<HTMLElement>(".vault-extra .ssh-card")].find((c) => c.querySelector(".card-top .kind")!.textContent === "Private key hand-out request")!;
     click(pending, "Deny…");
     await until(() => !!pending.querySelector(".vault-confirm .confirm"));
+    // A reason for the agent goes beside the signed denial.
+    pending.querySelector<HTMLTextAreaElement>(".vault-confirm textarea[data-reason]")!.value = "Use an SSH login, not the key.";
     click(pending, "Deny with passkey");
+    await until(() => m.store.notes.at(-1)?.note === "Use an SSH login, not the key.");
+    expect(m.store.notes.at(-1)!.path).toBe("/api/ui/seal/vault/finish");
     await until(() => state.requests.filter((r) => r.use === "ssh-handout").length === 1);
     await settled();
   });

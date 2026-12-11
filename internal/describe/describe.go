@@ -258,10 +258,11 @@ type Proposal struct {
 	BaseRevision int `json:"base_revision"`
 	// Status: pending, accepted, discarded, cancelled, expired. EndNote says why an expired
 	// one ended.
-	Status  string `json:"status"`
-	EndNote string `json:"end_note"`
-	Created int64  `json:"created_at"`
-	Expires int64  `json:"expires_at"`
+	Status    string `json:"status"`
+	OwnerNote string `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
+	EndNote   string `json:"end_note"`
+	Created   int64  `json:"created_at"`
+	Expires   int64  `json:"expires_at"`
 	// Result is the description revision written when accepted (else 0).
 	Result int  `json:"result_revision"`
 	Edited bool `json:"edited"`

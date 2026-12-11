@@ -296,7 +296,7 @@ func (s *Server) handleBastionStatus(w http.ResponseWriter, r *http.Request, h *
 	if ctx.Err() != nil {
 		return
 	}
-	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote}
+	out := &api.RequestStatus{ID: req.ID, Kind: req.Kind, Status: req.Status, DecidedAt: req.DecidedAt, DecisionNote: req.DecisionNote, OwnerNote: ownerNoteFor(ctx, s.store.Q(), noteRequest, req.ID, req.Status)}
 	if req.Status == api.StatusPending {
 		out.DecidedAt, out.DecisionNote = nil, ""
 	}

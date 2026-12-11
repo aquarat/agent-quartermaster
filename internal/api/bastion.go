@@ -168,7 +168,8 @@ type SetupRunStatus struct {
 type SetupRequestStatus struct {
 	ID           string          `json:"id"`
 	Task         string          `json:"task"`
-	Status       string          `json:"status"` // pending, approved, denied, expired, cancelled
+	Status       string          `json:"status"`               // pending, approved, denied, expired, cancelled
+	OwnerNote    string          `json:"owner_note,omitempty"` // the owner's reason for refusing, if they gave one
 	DecisionNote string          `json:"decision_note,omitempty"`
 	Run          *SetupRunStatus `json:"run,omitempty"`
 }

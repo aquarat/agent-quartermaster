@@ -203,6 +203,7 @@ export function describeProposalCard(host: VaultHost, seal: SealView, items: Des
       () => host.changed(),
       undefined,
       card,
+      true,
     ),
   );
   // Accept is ready on the card (decision 261210-140000-01): the text for the description as it

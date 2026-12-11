@@ -194,7 +194,7 @@ func (s *Server) handleSetupRequestStatus(w http.ResponseWriter, r *http.Request
 	if ctx.Err() != nil {
 		return
 	}
-	writeJSON(w, http.StatusOK, api.SetupRequestStatus{ID: req.ID, Task: req.Task, Status: req.Status, DecisionNote: req.DecisionNote, Run: run})
+	writeJSON(w, http.StatusOK, api.SetupRequestStatus{ID: req.ID, Task: req.Task, Status: req.Status, DecisionNote: req.DecisionNote, OwnerNote: ownerNoteFor(ctx, s.store.Q(), noteSetupRequest, req.ID, req.Status), Run: run})
 }
 
 func (s *Server) handleSetupRequestCancel(w http.ResponseWriter, r *http.Request, h *store.Host) {
@@ -238,6 +238,16 @@ func (s *Server) handleSetupRequestDismiss(w http.ResponseWriter, r *http.Reques
 	id := r.PathValue("id")
 	ctx := r.Context()
 	now := s.now()
+	// The owner's reason, shown to the agent that asked (optional; an empty body is none).
+	var in struct {
+		Note string `json:"note"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		if err := q.ExpireSetupRequests(ctx, now); err != nil {
 			return err
@@ -245,6 +255,12 @@ func (s *Server) handleSetupRequestDismiss(w http.ResponseWriter, r *http.Reques
 		req, err := q.GetSetupRequest(ctx, id)
 		if err != nil {
 			return mapNotFound(err)
+		}
+		if req.Status != api.StatusPending {
+			return statusErr(req.Status)
+		}
+		if err := s.noteTx(ctx, q, noteSetupRequest, id, in.Note, true); err != nil {
+			return err
 		}
 		if err := q.DecideSetupRequest(ctx, id, 0, api.StatusDenied, "dismissed by owner", "", now); err != nil {
 			return statusErr(req.Status)
