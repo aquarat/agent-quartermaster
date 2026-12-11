@@ -82,15 +82,15 @@ func fjAccessText(a fjaccess.Access) string {
 }
 
 func fjGrantHold(request string, until time.Time) bucketHold {
-	return bucketHold{Kind: "grant", Ref: "fj:" + request, Reason: "Forgejo grant", Until: untilOf(until)}
+	return bucketHold{Kind: "grant", Ref: "fj:" + request, Reason: "Forgejo grant", Many: "%d Forgejo grants", Until: untilOf(until)}
 }
 func fjStandingHold(request string, until time.Time) bucketHold {
-	return bucketHold{Kind: "standing", Ref: "fjstanding:" + request, Reason: "Forgejo don't-ask-again rule", Until: untilOf(until)}
+	return bucketHold{Kind: "standing", Ref: "fjstanding:" + request, Reason: "Forgejo don't-ask-again rule", Many: "%d Forgejo don't-ask-again rules", Until: untilOf(until)}
 }
 
 // fjIssueHold keeps the bucket open while an approved issue is filed (moments).
 func fjIssueHold(request string, now time.Time) bucketHold {
-	return bucketHold{Kind: "grant", Ref: "fjissue:" + request, Reason: "filing a Forgejo issue", Until: untilOf(now.Add(2 * time.Minute))}
+	return bucketHold{Kind: "grant", Ref: "fjissue:" + request, Reason: "filing a Forgejo issue", Many: "filing %d Forgejo issues", Until: untilOf(now.Add(2 * time.Minute))}
 }
 
 // ---- agent routes ----

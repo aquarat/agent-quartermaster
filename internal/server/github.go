@@ -513,10 +513,10 @@ func (s *Server) ghRequestStatus(w http.ResponseWriter, r *http.Request, h *stor
 // ---- holds ----
 
 func ghGrantHold(request string, until time.Time) bucketHold {
-	return bucketHold{Kind: "grant", Ref: "gh:" + request, Reason: "GitHub grant", Until: untilOf(until)}
+	return bucketHold{Kind: "grant", Ref: "gh:" + request, Reason: "GitHub grant", Many: "%d GitHub grants", Until: untilOf(until)}
 }
 func ghStandingHold(request string, until time.Time) bucketHold {
-	return bucketHold{Kind: "standing", Ref: "ghstanding:" + request, Reason: "GitHub don't-ask-again rule", Until: untilOf(until)}
+	return bucketHold{Kind: "standing", Ref: "ghstanding:" + request, Reason: "GitHub don't-ask-again rule", Many: "%d GitHub don't-ask-again rules", Until: untilOf(until)}
 }
 
 // ---- the proxy ----

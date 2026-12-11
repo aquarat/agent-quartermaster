@@ -435,7 +435,14 @@ func (s *Server) revokeUnder(ctx context.Context, q *store.Q, rules ...string) e
 }
 
 func envStandingHold(st envset.Standing) bucketHold {
-	return bucketHold{Kind: "standing", Ref: "envstanding:" + st.ID, Reason: "don't-ask-again rule for " + st.Host, Until: time.UnixMilli(st.Expires).UTC()}
+	return bucketHold{Kind: "standing", Ref: "envstanding:" + st.ID, Reason: "don't-ask-again rule for " + st.Host, Many: "%d don't-ask-again rules", Until: time.UnixMilli(st.Expires).UTC()}
+}
+
+// envRearmHold is the hold of a live rule that an approval's tap re-arms.
+func envRearmHold(st envset.Standing) bucketHold {
+	h := envStandingHold(st)
+	h.Reason, h.Many = "re-arms don't-ask-again rule for "+st.Host, "re-arms %d don't-ask-again rules"
+	return h
 }
 func (s *Server) envEnd(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 	grant := strings.HasSuffix(r.URL.Path, "/checkin")
@@ -869,7 +876,7 @@ func (s *Server) envApproveNeeds(ctx context.Context, q *store.Q, in envChoice) 
 		return nil, err
 	}
 	for _, st := range rules {
-		holds = append(holds, envStandingHold(st))
+		holds = append(holds, envRearmHold(st))
 	}
 	return []bucketNeed{s.need(row, holds...)}, nil
 }

@@ -161,6 +161,10 @@ function validScope(s: unknown): s is string {
   return typeof s === "string" && s.length > 0 && utf8.encode(s).length <= 256 && wellFormed(s);
 }
 const text = (s: unknown, max: number) => typeof s === "string" && utf8.encode(s).length <= max && wellFormed(s);
+/** A string, well-formed, but over `max` UTF-8 bytes: which part of `text` failed. */
+const tooLong = (s: unknown, max: number) => typeof s === "string" && wellFormed(s) && utf8.encode(s).length > max;
+/** A bucket's hold text, in UTF-8 bytes (the broker's maxHoldText cuts it to this). */
+const MAX_HOLD = 256;
 
 /** Sorted-key, whitespace-free JSON as Go's encoding/json writes it with HTML escaping off. */
 export function canonicalJSON(v: unknown): string {
@@ -235,7 +239,13 @@ export function parseDescriptor(textIn: string, want: DescriptorExpectation = {}
     if (ids.has(e.id as string)) fail("Bucket listed twice");
     ids.add(e.id as string);
     if (!(scopes as string[]).includes(e.scope as string)) fail("A bucket's scope is not in the descriptor");
-    if (!validScope(e.kind) || !text(e.label, 1024) || !text(e.hold, 256) || !(e.hold as string)) fail("Invalid bucket entry");
+    // Each check says which one failed: the message is what the card shows.
+    if (!validScope(e.kind)) fail("Invalid bucket entry: the bucket kind is not valid");
+    if (!text(e.label, 1024)) fail(tooLong(e.label, 1024) ? "Invalid bucket entry: the bucket label is too long" : "Invalid bucket entry: the bucket label is not valid text");
+    if (!text(e.hold, MAX_HOLD) || !e.hold) {
+      if (e.hold === "") fail("Invalid bucket entry: the bucket hold text is empty");
+      fail(tooLong(e.hold, MAX_HOLD) ? `Invalid bucket entry: the bucket hold text is too long (${utf8.encode(e.hold as string).length} bytes; the limit is ${MAX_HOLD})` : "Invalid bucket entry: the bucket hold text is not valid text");
+    }
     if (typeof e.until !== "string" || (e.until !== "" && !RFC3339.test(e.until))) fail("Invalid bucket hold end");
   }
   if (object === "scope-enrol") {

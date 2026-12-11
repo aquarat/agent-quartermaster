@@ -161,6 +161,12 @@ default effort, and prices optional or automatic.
   first, then "Approved" (live grants, approved releases, rules), newest first; ordered by the
   ULID time of each ID.
 
+## Approval cards: hold text (Forgejo #10)
+
+- `261211-160000-01-hold-text-limit.md`: repeated holds of one kind are counted on the card
+  ("re-arms 12 GitHub don't-ask-again rules"); the broker never sends a hold text over the
+  page's 256 bytes (cut with "…", logged); the page says which descriptor check failed.
+
 ## Refusals
 
 - `261211-090000-01-refusal-reasons.md`: every refusal of what an agent asked for takes an

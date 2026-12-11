@@ -517,6 +517,7 @@ func (s *Server) fjNeeds(ctx context.Context, q *store.Q, c vaultChoice) ([]buck
 		for _, r := range rules {
 			h := fjStandingHold(r.ID, time.UnixMilli(r.StandingUntil))
 			h.Reason = "re-arms Forgejo don't-ask-again rule " + ref(r.ID)
+			h.Many = "re-arms %d Forgejo don't-ask-again rules"
 			holds = append(holds, h)
 		}
 		return []bucketNeed{s.need(row, holds...)}, nil

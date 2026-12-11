@@ -540,7 +540,7 @@ func (s *Server) groupNeeds(ctx context.Context, q *store.Q, x store.StoredGroup
 			return nil, err
 		}
 		for _, st := range rules {
-			holds = append(holds, envStandingHold(st))
+			holds = append(holds, envRearmHold(st))
 		}
 		needs = append(needs, s.need(row, holds...))
 	}

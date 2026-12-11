@@ -35,7 +35,7 @@ func untilOf(t time.Time) time.Time {
 	return t
 }
 func standingHold(st *store.Standing) bucketHold {
-	return bucketHold{Kind: "standing", Ref: "standing:" + st.ID, Reason: "standing rule " + st.ID, Until: untilOf(st.ExpiresAt)}
+	return bucketHold{Kind: "standing", Ref: "standing:" + st.ID, Reason: "standing rule " + st.ID, Many: "%d standing rules", Until: untilOf(st.ExpiresAt)}
 }
 func standingFromHold(request string, until time.Time) bucketHold {
 	return bucketHold{Kind: "standing", Ref: "standing-from:" + request, Reason: "new standing rule", Until: untilOf(until)}
@@ -46,20 +46,21 @@ func rearmHold(st *store.Standing) bucketHold {
 	if !h.Until.IsZero() {
 		h.Reason += " until " + h.Until.UTC().Format(time.RFC3339)
 	}
+	h.Many = "re-arms %d standing rules"
 	return h
 }
 func (s *Server) cfGrantHold(request string, notAfter time.Time) bucketHold {
-	return bucketHold{Kind: "grant", Ref: "request:" + request, Reason: "Cloudflare grant", Until: untilOf(notAfter)}
+	return bucketHold{Kind: "grant", Ref: "request:" + request, Reason: "Cloudflare grant", Many: "%d Cloudflare grants", Until: untilOf(notAfter)}
 }
 func (s *Server) envHold(release string, until int64) bucketHold {
 	u := s.now().Add(envHoldMax)
 	if until > 0 && time.UnixMilli(until).Before(u) {
 		u = time.UnixMilli(until)
 	}
-	return bucketHold{Kind: "env", Ref: "env:" + release, Reason: "env release until collected (10 minutes at most)", Until: u.UTC()}
+	return bucketHold{Kind: "env", Ref: "env:" + release, Reason: "env release until collected (10 minutes at most)", Many: "%d env releases until collected (10 minutes at most)", Until: u.UTC()}
 }
 func signHold(request string, until time.Time) bucketHold {
-	return bucketHold{Kind: "sign", Ref: "sign:" + request, Reason: "signing grant until used up", Until: untilOf(until)}
+	return bucketHold{Kind: "sign", Ref: "sign:" + request, Reason: "signing grant until used up", Many: "%d signing grants until used up", Until: untilOf(until)}
 }
 func windowHold(id string, until time.Time) bucketHold {
 	return bucketHold{Kind: "window", Ref: "window:" + id, Reason: "approval window", Until: untilOf(until)}

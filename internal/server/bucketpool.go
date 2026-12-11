@@ -38,6 +38,10 @@ type bucketHold struct {
 	Reason string    `json:"reason"`
 	Until  time.Time `json:"until,omitzero"`
 	Since  time.Time `json:"since"`
+	// Many is the card's wording for several holds that share it, with one %d for their
+	// number ("re-arms %d GitHub don't-ask-again rules"): an open descriptor names such a
+	// group once (holdsText). Card wording only; the pool keeps every hold.
+	Many string `json:"-"`
 }
 
 var errBucketClosed = errors.New("bucket closed")

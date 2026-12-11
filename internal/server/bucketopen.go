@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/seal"
@@ -171,6 +172,51 @@ func holdText(h bucketHold) string {
 	return h.Kind
 }
 
+// maxHoldText is the page's limit on a descriptor bucket's hold, in UTF-8 bytes
+// (parseDescriptor in web/src/buckets.ts refuses a longer one).
+const maxHoldText = 256
+
+// holdsText is a descriptor bucket's hold: the reasons of its holds joined with "; ", where
+// holds that share a Many wording are named once with their number ("re-arms 7 GitHub
+// don't-ask-again rules"; a lone one keeps its own reason). The result never exceeds
+// maxHoldText bytes: a longer one is cut at a UTF-8 boundary and ends in "…". cut reports
+// that. The text is bound into the challenge as part of the descriptor, so the page shows
+// and verifies exactly these bytes.
+func holdsText(holds []bucketHold) (text string, cut bool) {
+	many := map[string]int{}
+	for _, h := range holds {
+		if h.Many != "" {
+			many[h.Many]++
+		}
+	}
+	var parts []string
+	for _, h := range holds {
+		switch n := many[h.Many]; {
+		case h.Many == "" || n == 1:
+			parts = append(parts, holdText(h))
+		case n > 1:
+			parts = append(parts, fmt.Sprintf(h.Many, n))
+			many[h.Many] = 0 // named once, at the first of the group
+		}
+	}
+	return clipText(strings.Join(parts, "; "), maxHoldText)
+}
+
+// clipText cuts s to at most max bytes of valid UTF-8, ending a cut text in "…". Invalid
+// UTF-8 is replaced first: encoding/json would write U+FFFD for it, which is longer.
+func clipText(s string, max int) (string, bool) {
+	s = strings.ToValidUTF8(s, "�")
+	if len(s) <= max {
+		return s, false
+	}
+	const ellipsis = "…"
+	end := max - len(ellipsis)
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return strings.TrimRight(s[:end], "; ") + ellipsis, true
+}
+
 // descriptorBucket fields are in sorted key order: encoding/json writes a
 // struct's fields in declaration order, and the descriptor is canonical JSON
 // (sorted keys) that the page re-serialises and compares.
@@ -230,9 +276,8 @@ func (s *Server) offerScopesRekey(ctx context.Context, sess, canonical string, n
 	allOpen := len(extra) == 0
 	var list []descriptorBucket
 	for _, n := range needs {
-		var holds, until []string
+		var until []string
 		for _, h := range n.Holds {
-			holds = append(holds, holdText(h))
 			if !h.Until.IsZero() {
 				until = append(until, h.Until.UTC().Format(time.RFC3339))
 			}
@@ -242,7 +287,12 @@ func (s *Server) offerScopesRekey(ctx context.Context, sess, canonical string, n
 		if len(until) > 0 {
 			u = until[len(until)-1]
 		}
-		list = append(list, descriptorBucket{Hold: strings.Join(holds, "; "), ID: encodeID(n.Bucket.ID), Kind: n.Bucket.Kind, Label: n.Bucket.Label, Scope: n.Bucket.Scope, Until: u})
+		hold, cut := holdsText(n.Holds)
+		if cut {
+			// The card shows less than every hold: say so here, where the full list is known.
+			s.log.Warn("open descriptor: a bucket's hold text was cut to the page's limit", "bucket", n.Bucket.Label, "kind", n.Bucket.Kind, "holds", len(n.Holds), "limit", maxHoldText)
+		}
+		list = append(list, descriptorBucket{Hold: hold, ID: encodeID(n.Bucket.ID), Kind: n.Bucket.Kind, Label: n.Bucket.Label, Scope: n.Bucket.Scope, Until: u})
 		allOpen = allOpen && s.seal.pool.isOpen(bucketSealID(n.Bucket))
 	}
 	if list == nil {

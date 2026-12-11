@@ -356,6 +356,7 @@ func (s *Server) ghNeeds(ctx context.Context, q *store.Q, c vaultChoice) ([]buck
 	for _, r := range rules {
 		h := ghStandingHold(r.ID, time.UnixMilli(r.StandingUntil))
 		h.Reason = "re-arms GitHub don't-ask-again rule " + ref(r.ID)
+		h.Many = "re-arms %d GitHub don't-ask-again rules"
 		holds = append(holds, h)
 	}
 	return []bucketNeed{s.need(row, holds...)}, nil

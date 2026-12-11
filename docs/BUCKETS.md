@@ -191,6 +191,14 @@ it, refuses options whose challenge differs, and shows the buckets and holds on 
 ("Opens SSH user CA: instant"). `recipient` is a fresh HPKE key for this ceremony (single
 use, session-bound, two minutes), so a substituted recipient fails at the honest broker.
 
+A bucket's `hold` is card wording only: the reasons of its holds joined with `"; "`. Holds of
+one kind that repeat are named once with their number ("re-arms 12 GitHub don't-ask-again
+rules", "3 Cloudflare grants"); a lone one keeps its own reason. The page refuses a `hold` over
+256 UTF-8 bytes ("the bucket hold text is too long"), so the broker never sends one: a longer
+text is cut at a UTF-8 boundary and ends in "…" (and the broker logs a warning). What the tap
+holds afterwards is the broker's list of holds, never this text, and the text is part of the
+descriptor the challenge binds, so both sides show and sign the same bytes.
+
 Options carry `extensions.prf.evalByCredential`: for each passkey with wraps for **all**
 the descriptor's scopes, `{first: salt(s1), second: salt(s2)}` in descriptor order, even when
 the buckets are open (a hold may end before the tap). A **rekey** names one scope and adds
@@ -248,7 +256,8 @@ the full approved TTL, so a grant never needs a renewal; repeat access comes fro
 rules. A standing rule or auto policy issues without a tap only while its bucket is open.
 Approving a request that creates or matches one keeps the bucket open for the rule's life
 (auto: until restart). After a restart the first matching request waits for one tap, whose
-card says "re-arms standing rule … until …": one tap per restart per rule, none in between.
+card says "re-arms standing rule … until …" ("re-arms N standing rules" for several): one
+tap per restart per rule, none in between.
 Turning the rule off closes the bucket when idle.
 
 **"Don't ask again" for env sets and secrets (0.10.0)** follows the same decision. A rule
@@ -258,7 +267,7 @@ without a tap. That is the cost the owner accepts with the choice: for that long
 is decryptable by the running broker, and the card and Security → Buckets say so. A closed
 bucket (restart, Close all) never issues: the rule stays, the next request becomes an
 ordinary card, and the tap that approves it re-arms every live rule of that set (the card's
-open line lists them). Reopen (Security → Buckets) re-arms them too. A rule that ended by
+open line names one by its host, several by their number). Reopen (Security → Buckets) re-arms them too. A rule that ended by
 itself (new revision, policy replacement, admission ended, limit changed) loses its hold at
 once where the broker made the change, and in the reconcile pass otherwise.
 

@@ -113,6 +113,24 @@ describe("descriptor validation", () => {
       const { res } = await offer({ ...good, descriptor: mod });
       await expect(prepareTap(res, RP)).rejects.toThrow(re);
     });
+  // Issue #10: the card said only "Invalid bucket entry" when the broker's hold text was too
+  // long. The limit stays (256 UTF-8 bytes); the error says which check failed.
+  test("the hold text: 256 bytes pass, the broker's cut form passes, longer says why it was refused", async () => {
+    const bucket = (hold: string) => [{ hold, id: b64(rnd(32)), kind: "github", label: "client-a/paas/gh", scope: "installation", until: "" }];
+    const at = await offer({ ...good, buckets: bucket("x".repeat(256)) });
+    expect((await prepareTap(at.res, RP)).lines).toHaveLength(1);
+    // What the broker's clipText makes of an over-long text: cut at a UTF-8 boundary, "…" (3 bytes).
+    const cut = `instant (this approval only); GitHub grant; ${"é".repeat(104)}…`;
+    expect(new TextEncoder().encode(cut).length).toBe(255);
+    expect(parseDescriptor(canonicalJSON((await offer({ ...good, buckets: bucket(cut) })).d)).buckets[0]!.hold).toBe(cut);
+    const over = await offer({ ...good, buckets: bucket("x".repeat(255) + "é") });
+    await expect(prepareTap(over.res, RP)).rejects.toThrow("Invalid bucket entry: the bucket hold text is too long (257 bytes; the limit is 256)");
+    const many = Array.from({ length: 5 }, (_, i) => `re-arms GitHub don't-ask-again rule R${i}XXXXX`).join("; ");
+    await expect(prepareTap((await offer({ ...good, buckets: bucket(`instant (this approval only); GitHub grant; ${many}`) })).res, RP)).rejects.toThrow(/hold text is too long/);
+    await expect(prepareTap((await offer({ ...good, buckets: bucket("") })).res, RP)).rejects.toThrow("Invalid bucket entry: the bucket hold text is empty");
+    await expect(prepareTap((await offer({ ...good, buckets: bucket("\uD800") })).res, RP)).rejects.toThrow("Invalid bucket entry: the bucket hold text is not valid text");
+    await expect(prepareTap((await offer({ ...good, buckets: [{ ...bucket("grant")[0]!, label: "l".repeat(1025) }] })).res, RP)).rejects.toThrow("Invalid bucket entry: the bucket label is too long");
+  });
   test("refused: non-canonical text (whitespace)", async () => {
     const { res } = await offer({ ...good, text: (t) => t.replace(",", ", ") });
     await expect(prepareTap(res, RP)).rejects.toThrow(/canonical/);
