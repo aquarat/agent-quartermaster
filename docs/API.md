@@ -342,6 +342,14 @@ its own (below); the usual POST guards apply. Design and payloads: [NOTIFICATION
 | `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
 | `POST /api/ui/notifications/ntfy/subscribe-at/challenge` (0.16.0) | `{old, new, revision}`: the `ntfy.subscribe_at` and `ntfy.subscribe_revision` the page shows, and the address asked for (`""` clears) | `{challenge_id, canonical, public_key}`; 400 `bad_request` for an address that is not valid or not in normal form (the message names the normal form) or when nothing changes; 409 `conflict` when the broker has another address or revision, or to set one without a topic; 403 for a session that is not the owner's |
 | `POST /api/ui/notifications/ntfy/subscribe-at/finish` (0.16.0) | `{challenge_id, assertion}` | `{subscribe_at, revision}`; 400 for a challenge of another action; 409 when the address or revision changed since the challenge |
+| `GET /api/ui/mobile/inbox` (Apple alerts) | | `{pending: [{id, host, kind, expires}], channel}`: what the Approvals page lists (`expires` in Unix ms), and `environment:topic` of the APNs provider (`""` without one); 409 when the broker does not serve approvals in this mode |
+| `POST /api/ui/mobile/register` (Apple alerts) | `{channel, installation, token}`: the channel from the inbox, 16 random bytes and the APNs device token, both lower-case hex | `{ok}`. The same pair again changes nothing; a new token for a known installation replaces it (audited `apple_reregister`, not announced); a new installation is audited `apple_register` and announced. 400 for a wrong channel or malformed value, 409 without a provider or beyond 16 devices, 429 `rate_limited` beyond 5 browser or device additions or removals per 10 minutes |
+| `POST /api/ui/mobile/remove` (Apple alerts) | `{channel, installation}` | `{ok}` (also when not registered); audited `apple_remove` and announced; 429 as above |
+| `POST /api/ui/mobile/test` (Apple alerts) | `{channel, installation}` | `{ok}` when Apple accepted the alert (not proof of delivery); 409 when not registered or refused (the message names Apple's status and reason), 429 within 5 s of the last test; audited `apple_test` |
+
+The mobile routes take the web page's session, Access identity and POST guards; they decide
+nothing. The app approves and denies through the routes the page uses, with the same passkey
+challenge ([MOBILE.md](../MOBILE.md)).
 
 - `ntfy.host` is the host name of the topic URL only (without a port, as the URL writes it):
   the URL is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap

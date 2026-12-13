@@ -133,7 +133,9 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   remains for the cases where that is not possible.
 - SSH key pairs in the Vault, and deleting Vault items (the seven-day bin, what a backup
   still contains): [docs/SSH-KEYS.md](docs/SSH-KEYS.md)
-- Alerts for waiting requests (Web Push to the owner's browsers, ntfy): [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)
+- Alerts for waiting requests (Web Push to the owner's browsers, ntfy, and optionally Apple
+  alerts to the owner's native app): [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md),
+  [MOBILE.md](MOBILE.md)
 - Host and Forgejo trust: [docs/HOSTS.md](docs/HOSTS.md)
 - Command-bound SSH (`aqmas exec`, the exec helper, command templates): [docs/EXEC.md](docs/EXEC.md)
 - GitHub through the broker's proxy (`aqmas gh`, the owner's token stays sealed): [docs/GITHUB.md](docs/GITHUB.md)
