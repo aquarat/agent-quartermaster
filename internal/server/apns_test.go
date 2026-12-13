@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -196,4 +197,40 @@ func TestAppleDelivery(t *testing.T) {
 	status <- 410
 	wait("SELECT count(*) FROM apple_devices", 0)
 	mustStatus(t, "remove", e.webDo("POST", path+"remove", body, nil), 200)
+}
+
+// Apple's answers: which retire the token, which stop the whole flush, and what the log may say.
+func TestAppleSendOutcomes(t *testing.T) {
+	cfg, key := appleConfig(t)
+	token := strings.Repeat("ef", 32)
+	for _, c := range []struct {
+		status       int
+		reason       string
+		want         appleResult
+		providerWide bool
+	}{
+		{200, "", accepted, false},
+		{410, "Unregistered", retired, false},
+		{400, "BadDeviceToken", retired, false},
+		{400, "DeviceTokenNotForTopic", retired, false},
+		{400, "BadCollapseId", retryApple, false},
+		{403, "InvalidProviderToken", retryApple, true},
+		{429, "TooManyProviderTokenUpdates", retryApple, true},
+		{503, "ServiceUnavailable", retryApple, true},
+		{0, "", retryApple, true}, // Apple not reached
+	} {
+		a := &applePush{cfg: cfg.APNS, key: key, client: &http.Client{Transport: appleTransport(func(r *http.Request) (*http.Response, error) {
+			if c.status == 0 {
+				return nil, errors.New("dial tcp: lookup for " + r.URL.String())
+			}
+			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(`{"reason":"` + c.reason + `"}`))}, nil
+		})}}
+		res, why := a.send(t.Context(), token, "abc", time.Now().Add(time.Minute))
+		if res != c.want || res != accepted && why.providerWide() != c.providerWide {
+			t.Fatalf("HTTP %d %s: result %d, provider-wide %v", c.status, c.reason, res, why.providerWide())
+		}
+		if strings.Contains(why.Error(), token) || res != accepted && c.status != 0 && !strings.Contains(why.Error(), c.reason) {
+			t.Fatalf("HTTP %d: log text %q", c.status, why.Error())
+		}
+	}
 }

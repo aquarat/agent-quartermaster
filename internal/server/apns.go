@@ -172,8 +172,8 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 			s.writeErr(w, r, &apiErr{429, "rate_limited", "wait before another test"})
 			return
 		}
-		if a.send(ctx, token, "", s.now().Add(time.Minute)) != accepted {
-			s.writeErr(w, r, errConflict("Apple did not accept the test"))
+		if res, why := a.send(ctx, token, "", s.now().Add(time.Minute)); res != accepted {
+			s.writeErr(w, r, errConflict("Apple did not accept the test ("+why.Error()+")"))
 			return
 		}
 	case "register", "remove":
@@ -235,7 +235,43 @@ const (
 	retired
 )
 
-func (a *applePush) send(ctx context.Context, token, id string, until time.Time) appleResult {
+// appleFailure says why Apple did not take a notification, for the log: the HTTP status and
+// Apple's reason word, or status 0 when Apple was not reached. Never the device token, the URL
+// or a transport error's text (which can contain both).
+type appleFailure struct {
+	status int
+	reason string
+}
+
+func (f appleFailure) Error() string {
+	if f.status == 0 {
+		return "APNs not reached"
+	}
+	return fmt.Sprintf("APNs refused: HTTP %d %s", f.status, f.reason)
+}
+
+// providerWide reports a failure that every other notification would meet now (the network,
+// the provider token or key, Apple's rate limit or an outage): the flush stops there instead
+// of trying each request on each device, and the loop tries again later.
+func (f appleFailure) providerWide() bool {
+	return f.status == 0 || f.status == http.StatusForbidden || f.status == http.StatusTooManyRequests || f.status >= 500
+}
+
+// appleReason keeps Apple's reason word (letters only, short) for the log.
+func appleReason(r string) string {
+	out := make([]rune, 0, len(r))
+	for _, c := range r {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			out = append(out, c)
+		}
+		if len(out) == 40 {
+			break
+		}
+	}
+	return string(out)
+}
+
+func (a *applePush) send(ctx context.Context, token, id string, until time.Time) (appleResult, appleFailure) {
 	base := "https://api.push.apple.com"
 	if a.cfg.Environment == "sandbox" {
 		base = "https://api.sandbox.push.apple.com"
@@ -247,11 +283,11 @@ func (a *applePush) send(ctx context.Context, token, id string, until time.Time)
 	body, _ := json.Marshal(map[string]any{"aps": map[string]any{"alert": alert, "sound": "default", "thread-id": "approvals"}, "request": id})
 	req, err := http.NewRequestWithContext(ctx, "POST", base+"/3/device/"+token, bytes.NewReader(body))
 	if err != nil {
-		return retryApple
+		return retryApple, appleFailure{}
 	}
 	auth, err := a.authorization()
 	if err != nil {
-		return retryApple
+		return retryApple, appleFailure{}
 	}
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Content-Type", "application/json")
@@ -265,18 +301,21 @@ func (a *applePush) send(ctx context.Context, token, id string, until time.Time)
 	// A transport error can contain the device token; don't propagate it.
 	res, err := a.client.Do(req)
 	if err != nil {
-		return retryApple
+		return retryApple, appleFailure{}
 	}
 	defer res.Body.Close()
 	var info struct{ Reason string }
 	_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&info)
-	if res.StatusCode == 200 {
-		return accepted
+	why := appleFailure{res.StatusCode, appleReason(info.Reason)}
+	switch {
+	case res.StatusCode == 200:
+		return accepted, appleFailure{}
+	// The token is unregistered, malformed, or belongs to another app or environment:
+	// retrying it can never succeed.
+	case res.StatusCode == 410, res.StatusCode == 400 && (why.reason == "BadDeviceToken" || why.reason == "DeviceTokenNotForTopic"):
+		return retired, why
 	}
-	if res.StatusCode == 410 || res.StatusCode == 400 && info.Reason == "BadDeviceToken" {
-		return retired
-	}
-	return retryApple
+	return retryApple, why
 }
 
 func (s *Server) appleLoop(ctx context.Context) {
@@ -285,9 +324,21 @@ func (s *Server) appleLoop(ctx context.Context) {
 	defer a.client.CloseIdleConnections()
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
+	// The same failure is logged once per 10 minutes, not on every 15 s retry.
+	var last string
+	var lastAt time.Time
 	for {
-		if err := s.flushApple(ctx); err != nil && ctx.Err() == nil {
-			s.log.Warn("APNs delivery incomplete; will retry pending requests")
+		err := s.flushApple(ctx)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			if msg := err.Error(); msg != last || time.Since(lastAt) >= 10*time.Minute {
+				s.log.Warn("APNs delivery incomplete; pending requests are retried", "error", msg)
+				last, lastAt = msg, time.Now()
+			}
+		case last != "":
+			s.log.Info("APNs delivery recovered")
+			last = ""
 		}
 		select {
 		case <-ctx.Done():
@@ -334,14 +385,18 @@ func (s *Server) flushApple(ctx context.Context) error {
 			if n.Until <= s.now().UnixMilli() {
 				break
 			}
-			switch a.send(ctx, token, n.ID, time.UnixMilli(n.Until)) {
+			res, why := a.send(ctx, token, n.ID, time.UnixMilli(n.Until))
+			switch res {
 			case accepted:
 				_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO apple_sent SELECT channel,installation,?,? FROM apple_devices
 					WHERE channel=? AND installation=? AND token=?`, n.ID, n.Until, a.channel(), id, token)
 			case retired:
 				_, err = db.ExecContext(ctx, "DELETE FROM apple_devices WHERE channel=? AND installation=? AND token=?", a.channel(), id, token)
 			default:
-				failed = errors.New("APNs unavailable")
+				if why.providerWide() {
+					return why
+				}
+				failed = why
 			}
 			if err != nil {
 				return err
