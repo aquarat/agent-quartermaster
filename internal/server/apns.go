@@ -99,6 +99,10 @@ func (a *applePush) stop() {
 
 func (a *applePush) channel() string { return a.cfg.Environment + ":" + a.cfg.Topic }
 
+// appleRef names an installation in the audit and in notices by its last six hex digits only:
+// the full id is what lets a session replace, test or remove that device's registration.
+func appleRef(installation string) string { return "apple:" + ref(installation) }
+
 func (s *Server) wakeApple() {
 	if a := s.apple; a != nil {
 		select {
@@ -172,7 +176,16 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 			s.writeErr(w, r, &apiErr{429, "rate_limited", "wait before another test"})
 			return
 		}
-		if res, why := a.send(ctx, token, "", s.now().Add(time.Minute)); res != accepted {
+		res, why := a.send(ctx, token, "", s.now().Add(time.Minute))
+		outcome := "sent"
+		if res != accepted {
+			outcome = "failed: " + why.Error()
+		}
+		if err := s.store.Q().Audit(ctx, s.now(), "owner", "apple_test", appleRef(in.Installation), outcome); err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		if res != accepted {
 			s.writeErr(w, r, errConflict("Apple did not accept the test ("+why.Error()+")"))
 			return
 		}
@@ -186,24 +199,39 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 		} else {
 			in.Token = ""
 		}
-		if token != in.Token {
-			if !s.push.changeAllowed() {
-				s.writeErr(w, r, errTooManyChanges())
-				return
-			}
-			err = s.store.Tx(ctx, func(q *store.Q) error {
-				if err := q.ReplaceAppleDevice(ctx, in.Channel, in.Installation, in.Token); err != nil {
-					return err
-				}
-				return q.Audit(ctx, s.now(), "owner", "apple_"+op, "notifications", "")
-			})
-			if err != nil {
-				s.writeErr(w, r, errConflict("could not update Apple notification registration"))
-				return
-			}
-			s.settingsNotice("Apple notification device: "+op, "")
-			s.wakeApple()
+		if token == in.Token {
+			break
 		}
+		// A new token for an installation already registered is the same app (only it knows
+		// its installation id; the broker never shows one): audited, not announced and not
+		// counted, like a browser re-registering. A new installation or a removal is a
+		// tripwire, like a browser added or removed.
+		action := "apple_" + op
+		rotated := op == "register" && token != ""
+		if rotated {
+			action = "apple_reregister"
+		} else if !s.push.changeAllowed() {
+			s.writeErr(w, r, errTooManyChanges())
+			return
+		}
+		err = s.store.Tx(ctx, func(q *store.Q) error {
+			if err := q.ReplaceAppleDevice(ctx, in.Channel, in.Installation, in.Token); err != nil {
+				return err
+			}
+			return q.Audit(ctx, s.now(), "owner", action, appleRef(in.Installation), "channel="+in.Channel)
+		})
+		if err != nil {
+			s.writeErr(w, r, errConflict("could not update Apple notification registration (at most 16 devices)"))
+			return
+		}
+		switch {
+		case rotated:
+		case op == "register":
+			s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications enabled on a new iPhone or iPad, %s [%s]. If this was not you, sign out everywhere: that device gets an alert with a request id for every new request.", s.whereFrom(r), appleRef(in.Installation)), "")
+		default:
+			s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications turned off on an iPhone or iPad, %s [%s].", s.whereFrom(r), appleRef(in.Installation)), "")
+		}
+		s.wakeApple()
 	default:
 		s.writeErr(w, r, errBad("unknown device operation"))
 		return
@@ -349,6 +377,23 @@ func (s *Server) appleLoop(ctx context.Context) {
 	}
 }
 
+// retireApple removes a device whose token Apple refuses for good, audited and announced
+// like a browser its push service forgot: otherwise the phone just goes quiet.
+func (s *Server) retireApple(ctx context.Context, id, token string, why appleFailure) error {
+	var gone bool
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		if gone, err = q.RetireAppleDevice(ctx, s.apple.channel(), id, token); err != nil || !gone {
+			return err
+		}
+		return q.Audit(ctx, s.now(), "system", "apple_expired", appleRef(id), why.Error())
+	})
+	if err == nil && gone {
+		s.settingsNotice(fmt.Sprintf("aqmas: an iPhone or iPad [%s] stopped receiving Apple notifications: %s. Open the app on it and turn alerts on again.", appleRef(id), why.Error()), "")
+	}
+	return err
+}
+
 func (s *Server) flushApple(ctx context.Context) error {
 	db, a := s.store.DB(), s.apple
 	if _, err := db.ExecContext(ctx, "DELETE FROM apple_sent WHERE until_ms<=?", s.now().UnixMilli()); err != nil {
@@ -391,7 +436,7 @@ func (s *Server) flushApple(ctx context.Context) error {
 				_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO apple_sent SELECT channel,installation,?,? FROM apple_devices
 					WHERE channel=? AND installation=? AND token=?`, n.ID, n.Until, a.channel(), id, token)
 			case retired:
-				_, err = db.ExecContext(ctx, "DELETE FROM apple_devices WHERE channel=? AND installation=? AND token=?", a.channel(), id, token)
+				err = s.retireApple(ctx, id, token, why)
 			default:
 				if why.providerWide() {
 					return why

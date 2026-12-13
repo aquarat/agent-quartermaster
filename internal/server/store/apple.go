@@ -39,3 +39,15 @@ func (q *Q) ReplaceAppleDevice(ctx context.Context, channel, id, token string) e
 	_, err := q.q.ExecContext(ctx, "INSERT INTO apple_devices(channel,installation,token) VALUES(?,?,?)", channel, id, token)
 	return err
 }
+
+// RetireAppleDevice removes an installation whose token Apple no longer accepts, only while it
+// still has that token (the app may have registered a new one meanwhile). It reports whether
+// it removed one.
+func (q *Q) RetireAppleDevice(ctx context.Context, channel, id, token string) (bool, error) {
+	res, err := q.q.ExecContext(ctx, "DELETE FROM apple_devices WHERE channel=? AND installation=? AND token=?", channel, id, token)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}

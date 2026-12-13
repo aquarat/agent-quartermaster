@@ -196,6 +196,11 @@ func TestAppleDelivery(t *testing.T) {
 	read(next)
 	status <- 410
 	wait("SELECT count(*) FROM apple_devices", 0)
+	// A new device and a token Apple refused are audited (and announced); a new token for
+	// the same installation is audited only.
+	for action, n := range map[string]int{"apple_register": 1, "apple_reregister": 1, "apple_expired": 1} {
+		wait("SELECT count(*) FROM audit WHERE action='"+action+"' AND object='apple:121212'", n)
+	}
 	mustStatus(t, "remove", e.webDo("POST", path+"remove", body, nil), 200)
 }
 
