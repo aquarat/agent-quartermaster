@@ -57,7 +57,10 @@ the channel. Protect the database and backups like browser subscriptions.
 The delivery loop wakes on new requests, at startup and every 15 seconds.
 It retries undelivered requests while pending, removes unregistered and bad
 tokens, and expires delivery records with the request. The payload contains
-only a generic alert and an opaque request ID. A crash between Apple's 200
+only a generic alert and an opaque request ID. Signing alerts request the
+time-sensitive interruption level; iOS and the owner's Focus settings decide
+whether to interrupt. Other requests and test alerts use normal presentation.
+A crash between Apple's 200
 and the database write can cause a repeat; the same collapse ID is reused.
 A tap is a hint to fetch the live inbox. Decisions still require the
 existing passkey challenge and single-use finish.

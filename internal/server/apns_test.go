@@ -20,7 +20,27 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
+
+func TestAppleInterruptionLevel(t *testing.T) {
+	for _, tc := range []struct {
+		id, kind, level string
+	}{
+		{"request1", pkSign, "time-sensitive"},
+		{"request2", "enrollment", ""},
+		{"", "", ""},
+	} {
+		body := applePayload(store.PendingNote{Kind: tc.kind, ID: tc.id, Host: "private-host"})
+		var data struct {
+			APS map[string]string `json:"aps"`
+		}
+		if json.Unmarshal(body, &data) != nil || data.APS["interruption-level"] != tc.level ||
+			strings.Contains(string(body), "private-host") {
+			t.Errorf("incorrect notification for kind %q", tc.kind)
+		}
+	}
+}
 
 type appleTransport func(*http.Request) (*http.Response, error)
 

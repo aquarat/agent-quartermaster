@@ -135,7 +135,7 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 			s.writeErr(w, r, &apiErr{429, "rate_limited", "wait before another test"})
 			return
 		}
-		if a.send(ctx, token, "", s.now().Add(time.Minute)) != accepted {
+		if a.send(ctx, token, store.PendingNote{Until: s.now().Add(time.Minute).UnixMilli()}) != accepted {
 			s.writeErr(w, r, errConflict("Apple did not accept the test"))
 			return
 		}
@@ -198,17 +198,24 @@ const (
 	retired
 )
 
-func (a *applePush) send(ctx context.Context, token, id string, until time.Time) appleResult {
+func applePayload(n store.PendingNote) []byte {
+	aps := map[string]string{"alert": "An approval is waiting.", "sound": "default", "thread-id": "approvals"}
+	if n.ID == "" {
+		aps["alert"] = "Test notification received."
+	} else if n.Kind == pkSign {
+		// Only live signing requests justify asking iOS to interrupt a Focus.
+		aps["interruption-level"] = "time-sensitive"
+	}
+	body, _ := json.Marshal(map[string]any{"aps": aps, "request": n.ID})
+	return body
+}
+
+func (a *applePush) send(ctx context.Context, token string, n store.PendingNote) appleResult {
 	base := "https://api.push.apple.com"
 	if a.cfg.Environment == "sandbox" {
 		base = "https://api.sandbox.push.apple.com"
 	}
-	alert := "An approval is waiting."
-	if id == "" {
-		alert = "Test notification received."
-	}
-	body, _ := json.Marshal(map[string]any{"aps": map[string]any{"alert": alert, "sound": "default", "thread-id": "approvals"}, "request": id})
-	req, err := http.NewRequestWithContext(ctx, "POST", base+"/3/device/"+token, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"/3/device/"+token, bytes.NewReader(applePayload(n)))
 	if err != nil {
 		return retryApple
 	}
@@ -221,9 +228,9 @@ func (a *applePush) send(ctx context.Context, token, id string, until time.Time)
 	req.Header.Set("apns-topic", a.cfg.Topic)
 	req.Header.Set("apns-push-type", "alert")
 	req.Header.Set("apns-priority", "10")
-	req.Header.Set("apns-expiration", strconv.FormatInt(until.Unix(), 10))
-	if id != "" {
-		req.Header.Set("apns-collapse-id", id)
+	req.Header.Set("apns-expiration", strconv.FormatInt(n.Until/1000, 10))
+	if n.ID != "" {
+		req.Header.Set("apns-collapse-id", n.ID)
 	}
 	// A transport error can contain the device token; don't propagate it.
 	res, err := a.client.Do(req)
@@ -297,7 +304,7 @@ func (s *Server) flushApple(ctx context.Context) error {
 			if n.Until <= s.now().UnixMilli() {
 				break
 			}
-			switch a.send(ctx, token, n.ID, time.UnixMilli(n.Until)) {
+			switch a.send(ctx, token, n) {
 			case accepted:
 				_, err = db.ExecContext(ctx, `INSERT OR IGNORE INTO apple_sent SELECT channel,installation,?,? FROM apple_devices
 					WHERE channel=? AND installation=? AND token=?`, n.ID, n.Until, a.channel(), id, token)
