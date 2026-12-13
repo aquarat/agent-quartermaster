@@ -45,6 +45,7 @@ type Config struct {
 
 	TTL     TTL      `toml:"ttl"`
 	Ntfy    Ntfy     `toml:"ntfy"`
+	APNS    APNS     `toml:"apns"`
 	Access  Access   `toml:"access"`
 	Targets []Target `toml:"targets"`
 	// Cloudflare configures milestone 2 (docs/CLOUDFLARE.md section 6). Absent or
@@ -159,6 +160,15 @@ type TTL struct {
 	PendingExpirySeconds    int `toml:"pending_expiry_seconds"`    // 600: undecided requests expire
 	EnrollmentExpirySeconds int `toml:"enrollment_expiry_seconds"` // 3600: undecided enrollments expire
 	MaxStandingHours        int `toml:"max_standing_hours"`        // 24
+}
+
+// APNS is an optional, owner-provisioned Apple push provider.
+type APNS struct {
+	Team        string `toml:"team_id"`
+	Key         string `toml:"key_id"`
+	File        string `toml:"key_file"`
+	Topic       string `toml:"topic"`
+	Environment string `toml:"environment"`
 }
 
 // Ntfy configures push notifications. Empty TopicURL disables them.
@@ -425,6 +435,14 @@ func (c *Config) Validate() error {
 	}
 	if c.ClientCertDays <= 0 {
 		return fmt.Errorf("config: client_cert_days must be positive")
+	}
+	if a := c.APNS; a != (APNS{}) {
+		id := regexp.MustCompile(`^[A-Z0-9]{10}$`)
+		if !id.MatchString(a.Team) || !id.MatchString(a.Key) || !filepath.IsAbs(a.File) ||
+			!regexp.MustCompile(`^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$`).MatchString(a.Topic) ||
+			(a.Environment != "production" && a.Environment != "sandbox") {
+			return fmt.Errorf("config: apns requires team_id, key_id, absolute key_file, bundle topic and production or sandbox environment")
+		}
 	}
 	if c.Ntfy.TopicURL != "" {
 		nu, err := url.Parse(c.Ntfy.TopicURL)

@@ -91,6 +91,7 @@ type notice struct {
 // announce tells the owner about a new pending item on every configured channel. Call it
 // after the item's transaction has committed.
 func (s *Server) announce(n notice) {
+	s.wakeApple()
 	s.notify.Send(n.Title, n.Text, n.URL)
 	s.push.kick(s.flushPush)
 }

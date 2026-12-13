@@ -39,6 +39,7 @@ func ProposalLocked(old, cur *Config) []string {
 	diff("[vetting]", old.Vetting, cur.Vetting)
 	diff("[access]", old.Access, cur.Access)
 	diff("[ntfy]", old.Ntfy, cur.Ntfy)
+	diff("[apns]", old.APNS, cur.APNS)
 	diff("public_base_url", old.PublicBaseURL, cur.PublicBaseURL)
 	diff("data_dir", old.DataDir, cur.DataDir)
 	diff("listen_agent", old.ListenAgent, cur.ListenAgent)

@@ -29,6 +29,7 @@ func TestProposalLocked(t *testing.T) {
 	for want, f := range map[string]func(*Config){
 		"public_base_url":             func(c *Config) { c.PublicBaseURL = "https://other.example.com" },
 		"[ntfy]":                      func(c *Config) { c.Ntfy.TopicURL = "https://ntfy.example.com/x" },
+		"[apns]":                      func(c *Config) { c.APNS.File = "/keys/other" },
 		"cloudflare.api_base":         func(c *Config) { c.Cloudflare.APIBase = "https://evil.example.com" },
 		"cloudflare.proxy_token_file": func(c *Config) { c.Cloudflare.ProxyTokenFile = "/var/lib/aqmas/db" },
 		"[access]":                    func(c *Config) { c.Access.AUD = "x" },

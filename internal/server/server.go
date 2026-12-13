@@ -62,7 +62,7 @@ type Options struct {
 	Config        *config.Config
 	Logger        *slog.Logger
 	Now           func() time.Time // for tests; default time.Now
-	// HTTPClient is used for ntfy and Cloudflare Access certs (tests inject one).
+	// HTTPClient is used for ntfy, APNs and Cloudflare Access certs (tests inject one).
 	HTTPClient *http.Client
 	// AccessCertsURL overrides the Access JWKS URL (tests).
 	AccessCertsURL string
@@ -116,6 +116,7 @@ type Server struct {
 	ownerID         []byte
 	notify          *notify.Notifier
 	push            *pushState // nil: no Web Push in this mode (push.go)
+	apple           *applePush
 	access          *cfaccess.Verifier
 	bcast           broadcaster
 	cf              cfState // milestone 2; zero when cloudflare.enabled is false
@@ -338,11 +339,21 @@ func New(o Options) (*Server, error) {
 			s.log.Error("cloudflare items could not be loaded: they are held", "error", err)
 		}
 	}
+	if s.push != nil && cfg.APNS.File != "" {
+		if err := s.startApple(o.HTTPClient); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
 // Close releases the store.
 func (s *Server) Close() error {
+	if s.apple != nil {
+		s.apple.cancel()
+		<-s.apple.done
+	}
 	s.push.stop()
 	if z := s.seal; z != nil {
 		if st := z.stage; st != nil {

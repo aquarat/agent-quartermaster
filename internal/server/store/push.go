@@ -108,6 +108,7 @@ func (q *Q) ReplacePushEndpoint(ctx context.Context, id, endpoint string, p256dh
 type PendingNote struct {
 	ID, Host, Kind string
 	At             int64 // when it was asked for (unix ms), for ordering
+	Until          int64 // actual expiry (unix ms), including short-lived requests
 	// Target is an SSH or exec request's target ("" for other kinds): the broker relabels
 	// an SSH request for a target whose certificates are not address-bound. Never sent.
 	Target string
@@ -141,53 +142,53 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	var parts []string
 	var args []any
 	if have["requests"] {
-		parts = append(parts, `SELECT id,host_name,CASE WHEN kind='bastion' THEN CASE WHEN login_user=? THEN 'bastion-inspect' ELSE 'bastion-root' END ELSE kind END,created_at,coalesce(target_host,'') FROM requests WHERE status='pending' AND expires_at>?`)
+		parts = append(parts, `SELECT id,host_name,CASE WHEN kind='bastion' THEN CASE WHEN login_user=? THEN 'bastion-inspect' ELSE 'bastion-root' END ELSE kind END,created_at,coalesce(target_host,''),expires_at FROM requests WHERE status='pending' AND expires_at>?`)
 		args = append(args, inspectUser, t)
 	}
 	if have["enrollments"] {
-		parts = append(parts, `SELECT id,hostname,'enrollment',created_at,'' FROM enrollments WHERE status='pending' AND expires_at>?`)
+		parts = append(parts, `SELECT id,hostname,'enrollment',created_at,'',expires_at FROM enrollments WHERE status='pending' AND expires_at>?`)
 		args = append(args, t)
 	}
 	if have["setup_requests"] {
-		parts = append(parts, `SELECT id,host_name,'setup',created_at,'' FROM setup_requests WHERE status='pending' AND expires_at>?`)
+		parts = append(parts, `SELECT id,host_name,'setup',created_at,'',expires_at FROM setup_requests WHERE status='pending' AND expires_at>?`)
 		args = append(args, t)
 	}
 	if have["env_releases"] {
-		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'env-release',r.deadline-?,'' FROM env_releases r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'env-release',r.deadline-?,'',r.deadline FROM env_releases r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, pt, t)
 	}
 	if have["sign_requests"] {
-		parts = append(parts, `SELECT r.id,coalesce(h.name,''),CASE r."use" WHEN 'ssh-agent' THEN 'ssh-key' WHEN 'ssh-handout' THEN 'ssh-handout' ELSE 'sign' END,r.deadline-?,'' FROM sign_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),CASE r."use" WHEN 'ssh-agent' THEN 'ssh-key' WHEN 'ssh-handout' THEN 'ssh-handout' ELSE 'sign' END,r.deadline-?,'',r.deadline FROM sign_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, pt, t)
 	}
 	if have["env_proposals"] {
-		parts = append(parts, `SELECT p.id,coalesce(h.name,''),'env-proposal',p.expires-?,'' FROM env_proposals p LEFT JOIN hosts h ON h.id=p.host WHERE p.status='pending' AND p.expires>?`)
+		parts = append(parts, `SELECT p.id,coalesce(h.name,''),'env-proposal',p.expires-?,'',p.expires FROM env_proposals p LEFT JOIN hosts h ON h.id=p.host WHERE p.status='pending' AND p.expires>?`)
 		args = append(args, xt, t)
 	}
 	if have["gh_requests"] {
 		// GitHub proxy grant requests (docs/GITHUB.md); exec requests are rows of requests.
-		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'github',r.created,'' FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'github',r.created,'',r.deadline FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, t)
 	}
 	if have["fj_requests"] {
 		// Forgejo grant requests and issues to file (docs/FORGEJO.md).
-		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo',r.created,'' FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo',r.created,'',r.deadline FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, t)
 	}
 	if have["fj_issues"] {
-		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo-issue',r.created,'' FROM fj_issues r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo-issue',r.created,'',r.deadline FROM fj_issues r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, t)
 	}
 	if have["org_requests"] {
-		parts = append(parts, `SELECT id,host_name,'org-request',created,'' FROM org_requests WHERE status='pending' AND expires>?`)
+		parts = append(parts, `SELECT id,host_name,'org-request',created,'',expires FROM org_requests WHERE status='pending' AND expires>?`)
 		args = append(args, t)
 	}
 	if have["target_proposals"] {
-		parts = append(parts, `SELECT id,host_name,'target-proposal',created,'' FROM target_proposals WHERE status='pending' AND expires>?`)
+		parts = append(parts, `SELECT id,host_name,'target-proposal',created,'',expires FROM target_proposals WHERE status='pending' AND expires>?`)
 		args = append(args, t)
 	}
 	if have["describe_proposals"] {
-		parts = append(parts, `SELECT id,host_name,'describe-proposal',created,'' FROM describe_proposals WHERE status='pending' AND expires>?`)
+		parts = append(parts, `SELECT id,host_name,'describe-proposal',created,'',expires FROM describe_proposals WHERE status='pending' AND expires>?`)
 		args = append(args, t)
 	}
 	if len(parts) == 0 {
@@ -201,7 +202,7 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	var out []PendingNote
 	for rows.Next() {
 		var p PendingNote
-		if err := rows.Scan(&p.ID, &p.Host, &p.Kind, &p.At, &p.Target); err != nil {
+		if err := rows.Scan(&p.ID, &p.Host, &p.Kind, &p.At, &p.Target, &p.Until); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

@@ -1,0 +1,157 @@
+package server
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
+)
+
+type appleTransport func(*http.Request) (*http.Response, error)
+
+func (f appleTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestApplePendingSigning(t *testing.T) {
+	v := newVault(t)
+	key := v.createSigner("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "release-key", "ed25519", "")
+	sign, st := v.askSign(v.agent, key, 0, 0, signItemFor(key.scheme, "notes.txt", []byte("fixture")))
+	mustStatus(t, "request", st, 200)
+	var got struct {
+		Pending []struct {
+			ID, Kind string
+			Expires  int64
+		}
+		Channel string
+	}
+	mustStatus(t, "pending", v.web("GET", "/api/ui/mobile/inbox", nil, &got), 200)
+	if len(got.Pending) != 1 || got.Pending[0].ID != sign.ID || got.Pending[0].Kind != "sign" || got.Pending[0].Expires != sign.Deadline || got.Channel != "" {
+		t.Fatal("missing sealed signing request or wrong deadline")
+	}
+	mustStatus(t, "disabled", v.web("POST", "/api/ui/mobile/register", map[string]string{}, nil), 409)
+	v.approveSign(key, sign, 0, 1)
+	mustStatus(t, "refresh", v.web("GET", "/api/ui/mobile/inbox", nil, &got), 200)
+	if len(got.Pending) != 0 {
+		t.Fatal("approved request remained in inbox")
+	}
+}
+
+func TestAppleDelivery(t *testing.T) {
+	cfg := testConfig(t.TempDir())
+	cfg.APNS = config.APNS{Team: "ABCD123456", Key: "EFGH123456", File: filepath.Join(cfg.DataDir, "key.p8"), Topic: "com.example.app", Environment: "sandbox"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.APNS.File, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/ui/mobile/"
+	token := strings.Repeat("ab", 32)
+	next := strings.Repeat("cd", 32)
+	calls := make(chan *http.Request, 10)
+	status := make(chan int, 10)
+	transport := appleTransport(func(r *http.Request) (*http.Response, error) {
+		calls <- r
+		select {
+		case st := <-status:
+			return &http.Response{StatusCode: st, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})
+	e := newEnvWith(t, cfg, func(o *Options) { o.HTTPClient = &http.Client{Transport: transport} })
+	body := map[string]string{"channel": "sandbox:com.example.app", "installation": strings.Repeat("12", 16), "token": token}
+	mustStatus(t, "no session", e.webDo("POST", path+"register", body, nil), 401)
+	e.setupOwner()
+	mustStatus(t, "register", e.webDo("POST", path+"register", body, nil), 200)
+	mustStatus(t, "idempotent", e.webDo("POST", path+"register", body, nil), 200)
+	body["channel"] = "production:com.example.app"
+	mustStatus(t, "wrong channel", e.webDo("POST", path+"register", body, nil), 400)
+	body["channel"] = "sandbox:com.example.app"
+	_, csr := newCSR(t, "hosta")
+	var er api.EnrollResponse
+	if st, err := agentDo(t, e.agentClient(nil), "POST", e.agent.URL+"/v1/enroll", api.EnrollRequest{Class: api.ClassAgent, Hostname: "hosta", CSRPEM: csr, Note: "private"}, &er); err != nil || st != 201 {
+		t.Fatalf("enroll %d %v", st, err)
+	}
+	read := func(want string) {
+		t.Helper()
+		select {
+		case r := <-calls:
+			if r.URL.String() != "https://api.sandbox.push.apple.com/3/device/"+want || r.Header.Get("apns-topic") != cfg.APNS.Topic || r.Header.Get("apns-push-type") != "alert" || r.Header.Get("apns-collapse-id") != er.ID {
+				t.Fatal("wrong destination or alert headers")
+			}
+			exp, _ := strconv.ParseInt(r.Header.Get("apns-expiration"), 10, 64)
+			if exp <= e.s.now().Unix() {
+				t.Fatal("missing expiration")
+			}
+			j, err := jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "bearer "), func(*jwt.Token) (any, error) { return &key.PublicKey, nil }, jwt.WithIssuer(cfg.APNS.Team), jwt.WithValidMethods([]string{"ES256"}))
+			if err != nil || !j.Valid || j.Header["kid"] != cfg.APNS.Key {
+				t.Fatal("invalid provider signature")
+			}
+			data, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			if json.Unmarshal(data, &payload) != nil || len(payload) != 2 || payload["request"] != er.ID || strings.Contains(string(data), "hosta") || strings.Contains(string(data), "private") {
+				t.Fatal("incorrect or identifying payload")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no APNs call")
+		}
+	}
+	read(token)
+	status <- 503
+	e.s.wakeApple()
+	read(token)
+	status <- 200
+	wait := func(query string, n int) {
+		t.Helper()
+		until := time.Now().Add(3 * time.Second)
+		for {
+			var count int
+			if err := e.s.store.DB().QueryRow(query).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count == n {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatal("unexpected persisted state")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	wait("SELECT count(*) FROM apple_sent", 1)
+	if err := e.s.flushApple(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 0 {
+		t.Fatal("duplicate alert")
+	}
+	body["token"] = next
+	mustStatus(t, "rotate", e.webDo("POST", path+"register", body, nil), 200)
+	read(next)
+	status <- 410
+	wait("SELECT count(*) FROM apple_devices", 0)
+	mustStatus(t, "remove", e.webDo("POST", path+"remove", body, nil), 200)
+}
