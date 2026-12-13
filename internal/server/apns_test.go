@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -70,7 +71,9 @@ func TestApplePendingSigning(t *testing.T) {
 	}
 }
 
-func TestAppleDelivery(t *testing.T) {
+// appleConfig is a test configuration with an APNs provider and its key file (mode 0600).
+func appleConfig(t *testing.T) (*config.Config, *ecdsa.PrivateKey) {
+	t.Helper()
 	cfg := testConfig(t.TempDir())
 	cfg.APNS = config.APNS{Team: "ABCD123456", Key: "EFGH123456", File: filepath.Join(cfg.DataDir, "key.p8"), Topic: "com.example.app", Environment: "sandbox"}
 	if err := cfg.Validate(); err != nil {
@@ -87,6 +90,38 @@ func TestAppleDelivery(t *testing.T) {
 	if err := os.WriteFile(cfg.APNS.File, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return cfg, key
+}
+
+// The provider key is read like the other credential files: a key other users can read, or
+// one reached through a symbolic link, stops the start.
+func TestAppleKeyFile(t *testing.T) {
+	cfg, _ := appleConfig(t)
+	if err := os.Chmod(cfg.APNS.File, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := New(Options{Config: cfg}); err == nil {
+		s.Close()
+		t.Fatal("a group- and world-readable key was accepted")
+	} else if !strings.Contains(err.Error(), "apns key_file") || strings.Contains(err.Error(), "PRIVATE") {
+		t.Fatalf("error should name the key file only: %v", err)
+	}
+	if err := os.Chmod(cfg.APNS.File, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(cfg.DataDir, "link.p8")
+	if err := os.Symlink(cfg.APNS.File, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.APNS.File = link
+	if s, err := New(Options{Config: cfg}); err == nil {
+		s.Close()
+		t.Fatal("a key behind a symbolic link was accepted")
+	}
+}
+
+func TestAppleDelivery(t *testing.T) {
+	cfg, key := appleConfig(t)
 	const path = "/api/ui/mobile/"
 	token := strings.Repeat("ab", 32)
 	next := strings.Repeat("cd", 32)
@@ -110,6 +145,14 @@ func TestAppleDelivery(t *testing.T) {
 	body["channel"] = "production:com.example.app"
 	mustStatus(t, "wrong channel", e.webDo("POST", path+"register", body, nil), 400)
 	body["channel"] = "sandbox:com.example.app"
+	// Nothing is sent until Run holds the data directory and starts the loop.
+	e.s.apple.mu.Lock()
+	started := e.s.apple.cancel != nil
+	e.s.apple.mu.Unlock()
+	if started || len(calls) != 0 {
+		t.Fatal("APNs loop ran before Run")
+	}
+	e.s.runApple(t.Context())
 	_, csr := newCSR(t, "hosta")
 	var er api.EnrollResponse
 	if st, err := agentDo(t, e.agentClient(nil), "POST", e.agent.URL+"/v1/enroll", api.EnrollRequest{Class: api.ClassAgent, Hostname: "hosta", CSRPEM: csr, Note: "private"}, &er); err != nil || st != 201 {
@@ -173,5 +216,46 @@ func TestAppleDelivery(t *testing.T) {
 	read(next)
 	status <- 410
 	wait("SELECT count(*) FROM apple_devices", 0)
+	// A new device and a token Apple refused are audited (and announced); a new token for
+	// the same installation is audited only.
+	for action, n := range map[string]int{"apple_register": 1, "apple_reregister": 1, "apple_expired": 1} {
+		wait("SELECT count(*) FROM audit WHERE action='"+action+"' AND object='apple:121212'", n)
+	}
 	mustStatus(t, "remove", e.webDo("POST", path+"remove", body, nil), 200)
+}
+
+// Apple's answers: which retire the token, which stop the whole flush, and what the log may say.
+func TestAppleSendOutcomes(t *testing.T) {
+	cfg, key := appleConfig(t)
+	token := strings.Repeat("ef", 32)
+	for _, c := range []struct {
+		status       int
+		reason       string
+		want         appleResult
+		providerWide bool
+	}{
+		{200, "", accepted, false},
+		{410, "Unregistered", retired, false},
+		{400, "BadDeviceToken", retired, false},
+		{400, "DeviceTokenNotForTopic", retired, false},
+		{400, "BadCollapseId", retryApple, false},
+		{403, "InvalidProviderToken", retryApple, true},
+		{429, "TooManyProviderTokenUpdates", retryApple, true},
+		{503, "ServiceUnavailable", retryApple, true},
+		{0, "", retryApple, true}, // Apple not reached
+	} {
+		a := &applePush{cfg: cfg.APNS, key: key, client: &http.Client{Transport: appleTransport(func(r *http.Request) (*http.Response, error) {
+			if c.status == 0 {
+				return nil, errors.New("dial tcp: lookup for " + r.URL.String())
+			}
+			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(`{"reason":"` + c.reason + `"}`))}, nil
+		})}}
+		res, why := a.send(t.Context(), token, store.PendingNote{ID: "abc", Until: time.Now().Add(time.Minute).UnixMilli()})
+		if res != c.want || res != accepted && why.providerWide() != c.providerWide {
+			t.Fatalf("HTTP %d %s: result %d, provider-wide %v", c.status, c.reason, res, why.providerWide())
+		}
+		if strings.Contains(why.Error(), token) || res != accepted && c.status != 0 && !strings.Contains(why.Error(), c.reason) {
+			t.Fatalf("HTTP %d: log text %q", c.status, why.Error())
+		}
+	}
 }

@@ -496,6 +496,15 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from the release with Apple alerts to 0.22.0.** By hand (decision
+`261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
+restart once on the new release to check it starts without it. 0.22.0 refuses a configuration
+key it does not know, so a rollback that keeps `[apns]` does not start at all. The automatic
+rollback right after an install is unaffected as long as `[apns]` is added only after the new
+release runs. The tables `apple_devices` and `apple_sent` stay and are ignored; the schema
+version is unchanged. Apple alerts stop; the web console, Web Push and ntfy are unchanged.
+Revoke the provider key at Apple if it should not outlive the rollback.
+
 **Rolling back from 0.22.0 to 0.21.0.** By hand: delete any Forgejo item first (Vault →
 the item → Delete). An older broker does not know the kind: it would list the item as a
 signing key that cannot sign (its scheme is unknown to it), which only confuses. Forgejo grants and issue requests end

@@ -350,10 +350,7 @@ func New(o Options) (*Server, error) {
 
 // Close releases the store.
 func (s *Server) Close() error {
-	if s.apple != nil {
-		s.apple.cancel()
-		<-s.apple.done
-	}
+	s.apple.stop()
 	s.push.stop()
 	if z := s.seal; z != nil {
 		if st := z.stage; st != nil {
@@ -446,6 +443,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() { errc <- webSrv.Serve(webLn) }()
 	if !s.maintenance && !s.sealSetup {
 		go s.sweeper(ctx)
+		s.runApple(ctx) // no-op without [apns]
 	}
 	if !s.maintenance && !s.sealSetup && s.cfg.Updates.Repo != "" {
 		go s.pollUpdates(ctx)
