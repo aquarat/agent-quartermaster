@@ -9,9 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -19,8 +19,12 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/secretfile"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
+
+// maxAPNSKeyBytes bounds the provider key file (an Apple .p8 is about 250 bytes).
+const maxAPNSKeyBytes = 8 << 10
 
 // Pending rows are the durable queue. Re-scan after restart, on every wakeup
 // and periodically (including when a post-commit signal was lost).
@@ -37,9 +41,11 @@ type applePush struct {
 
 func (s *Server) startApple(injected *http.Client) error {
 	c := s.cfg.APNS
-	raw, err := os.ReadFile(c.File)
+	// Like the Cloudflare token files: owned by aqmasd's uid, mode 0600 or 0400, one link and
+	// no symbolic link on the way. Errors name the file, never its contents.
+	raw, err := secretfile.Read(c.File, false, maxAPNSKeyBytes)
 	if err != nil {
-		return err
+		return fmt.Errorf("apns key_file: %w", err)
 	}
 	defer clear(raw)
 	key, err := jwt.ParseECPrivateKeyFromPEM(raw)

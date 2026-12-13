@@ -50,7 +50,9 @@ func TestApplePendingSigning(t *testing.T) {
 	}
 }
 
-func TestAppleDelivery(t *testing.T) {
+// appleConfig is a test configuration with an APNs provider and its key file (mode 0600).
+func appleConfig(t *testing.T) (*config.Config, *ecdsa.PrivateKey) {
+	t.Helper()
 	cfg := testConfig(t.TempDir())
 	cfg.APNS = config.APNS{Team: "ABCD123456", Key: "EFGH123456", File: filepath.Join(cfg.DataDir, "key.p8"), Topic: "com.example.app", Environment: "sandbox"}
 	if err := cfg.Validate(); err != nil {
@@ -67,6 +69,38 @@ func TestAppleDelivery(t *testing.T) {
 	if err := os.WriteFile(cfg.APNS.File, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return cfg, key
+}
+
+// The provider key is read like the other credential files: a key other users can read, or
+// one reached through a symbolic link, stops the start.
+func TestAppleKeyFile(t *testing.T) {
+	cfg, _ := appleConfig(t)
+	if err := os.Chmod(cfg.APNS.File, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := New(Options{Config: cfg}); err == nil {
+		s.Close()
+		t.Fatal("a group- and world-readable key was accepted")
+	} else if !strings.Contains(err.Error(), "apns key_file") || strings.Contains(err.Error(), "PRIVATE") {
+		t.Fatalf("error should name the key file only: %v", err)
+	}
+	if err := os.Chmod(cfg.APNS.File, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(cfg.DataDir, "link.p8")
+	if err := os.Symlink(cfg.APNS.File, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.APNS.File = link
+	if s, err := New(Options{Config: cfg}); err == nil {
+		s.Close()
+		t.Fatal("a key behind a symbolic link was accepted")
+	}
+}
+
+func TestAppleDelivery(t *testing.T) {
+	cfg, key := appleConfig(t)
 	const path = "/api/ui/mobile/"
 	token := strings.Repeat("ab", 32)
 	next := strings.Repeat("cd", 32)
