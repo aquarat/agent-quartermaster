@@ -187,6 +187,8 @@ default effort, and prices optional or automatic.
 
 ## Notifications
 
+- `261213-221400-01-native-apple-notifications.md`: opt-in Apple alerts point to
+  live owner requests. Only signing alerts request time-sensitive presentation.
 - `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the
   topic URL, a subscribe link and the topic name are shown after a passkey tap of its own
   (audited and announced, never logged), never with the broker's credentials in a link;
