@@ -102,6 +102,10 @@ programs. Point an agent's notes or knowledge base at that command instead of co
   account (its token stays on the bastion): issues, pull requests, Actions runs and logs,
   and any API call, each checked against a grant you approved. `aqmas fj issue create`
   files an issue only after you approve its exact text.
+- **Deleting on request.** `aqmas item delete ORG/SERVICE/NAME --why "..."` (and `aqmas set
+  delete` for an env set) asks you to delete a whole item, such as a duplicate GitHub item.
+  Asking changes nothing; a red card shows the item, its live grants and rules and who used it
+  lately, and one tap over that exact item moves it to Vault → Deleted, restorable for 7 days.
 - **The bastion itself.** `aqmas ssh bastion -- logs aqmasd` reads logs through a read-only
   account (one tap). A root session as the owner's admin account (`aqmas ssh|mosh` with the
   bastion's name or address) is a red card approved twice, from the hosts root allows: a

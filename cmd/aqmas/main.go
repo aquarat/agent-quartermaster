@@ -126,6 +126,18 @@ Usage:
       import. Stderr also lists blocked names with the reason (they import; the owner
       must drop or rename them). With PATH also what an import would add, replace and
       remove.
+  aqmas set delete PATH --why REASON [--json]
+      Ask the owner to delete the whole env set (or secret) PATH; set unset removes one
+      key. Other kinds are refused here: use aqmas item delete. Otherwise as item delete.
+  aqmas item delete PATH --why REASON [--json]
+      Ask the owner to delete a whole Vault item: an env set, a secret, a signing key, an
+      SSH key, a GitHub or a Forgejo item (a Cloudflare item is removed on its Cloudflare
+      page). Asking changes nothing: the owner's red card shows the item, what it acts as,
+      its live grants and don't-ask-again rules and the hosts that used it lately. Prints
+      the Ref and waits; Ctrl-C withdraws. Approved, the item's grants and rules end and it
+      goes to the Vault's bin (the owner can restore it for 7 days, then it is destroyed);
+      stdout says what was removed. Exit 0 deleted, 3 denied, 4 expired (also when the
+      item or this host's admission changed meanwhile: nothing was deleted).
   aqmas describe PATH --show [--json]
       An item's description (what it is for, a link, labelled facts), for items of
       organisations whose owner turned listing on. A description is untrusted text written
@@ -318,6 +330,11 @@ func run(args []string) int {
 		return fail(env.HoldEnv(ctx, rest[0], rest[1]))
 	case "set":
 		return runSet(ctx, env, rest)
+	case "item":
+		if len(rest) == 0 || rest[0] != "delete" {
+			return fail(&client.UsageError{Msg: "item needs delete: aqmas item delete ORG/SERVICE/NAME --why \"...\" (aqmas ls lists items)"})
+		}
+		return runItemDelete(ctx, env, "item delete", rest[1:], false)
 	case "describe":
 		f, err := parseFlags(rest, map[string]bool{"show": false, "json": false, "why": true, "text": true, "url": true, "fact": true, "from": true})
 		if err != nil {
@@ -846,11 +863,14 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 		return fail(&client.UsageError{Msg: msg + " (aqmas set --help)"})
 	}
 	if len(rest) == 0 {
-		return bad("set needs import, put, unset or check, then a set path")
+		return bad("set needs import, put, unset, delete or check, then a set path")
 	}
 	op := rest[0]
+	if op == "delete" {
+		return runItemDelete(ctx, env, "set delete", rest[1:], true)
+	}
 	if op != "import" && op != "put" && op != "unset" && op != "check" {
-		return bad(fmt.Sprintf("set needs import, put, unset or check, not %q", op))
+		return bad(fmt.Sprintf("set needs import, put, unset, delete or check, not %q", op))
 	}
 	f, err := parseFlags(rest[1:], map[string]bool{"from": true, "why": true, "create": false, "title": true, "ticket": false, "ticket-fd": true, "from-file": true, "file-name": true})
 	if err != nil {
@@ -943,6 +963,28 @@ func runSet(ctx context.Context, env *client.Env, rest []string) int {
 		return bad("set " + op + " needs --why \"...\": what the values are for, shown to the owner (an owner device with a Vault upload ticket gives --ticket instead)")
 	}
 	_, err = env.SetPropose(ctx, client.SetOptions{Op: op, Path: f.pos[0], Key: key, From: f.str["from"], Why: f.str["why"], Create: f.bool["create"], Title: f.str["title"], File: file})
+	return fail(err)
+}
+
+// runItemDelete is `aqmas item delete PATH --why ...` and `aqmas set delete PATH --why ...`
+// (docs/API.md "Item deletion requests"): rest is what follows the subcommand.
+func runItemDelete(ctx context.Context, env *client.Env, cmd string, rest []string, envOnly bool) int {
+	bad := func(msg string) int {
+		return fail(&client.UsageError{Msg: msg + " (usage: aqmas " + cmd + " ORG/SERVICE/NAME --why \"...\" [--json])"})
+	}
+	f, err := parseFlags(rest, map[string]bool{"why": true, "json": false})
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case f.cmd != nil:
+		return bad(cmd + " takes no -- COMMAND")
+	case len(f.pos) != 1:
+		return bad(cmd + " takes one path")
+	case strings.TrimSpace(f.str["why"]) == "":
+		return bad(cmd + " needs --why \"...\": why the item should go, shown to the owner")
+	}
+	_, err = env.ItemDelete(ctx, client.ItemDeleteOptions{Path: f.pos[0], Why: f.str["why"], EnvOnly: envOnly, JSON: f.bool["json"]})
 	return fail(err)
 }
 

@@ -4032,3 +4032,59 @@ Owner side (session, sealed store):
   each with the exact body and its hash) and `forgejo_capabilities`; a Forgejo set's view
   has `kind: "forgejo"` and `forgejo {base_url, login, user_id, digest, clone_hosts,
   bounds, checked_at}`.
+
+# Item deletion requests
+
+Decision `261213-210811-01`. A host asks the owner to delete a whole Vault item (`aqmas item
+delete`, `aqmas set delete`, MCP `aqmas_delete_item`); asking changes nothing. Types in
+`internal/api/items.go`; times are Unix milliseconds. Every agent route needs a client
+certificate and a sealed store.
+
+Agent API:
+
+* `POST /v2/items/deletions` `ItemDeleteIn {path, reason, only?, set_id?}` → `ItemDeletion`
+  (pending). The item is the live application item at `path` in an organisation that
+  admits the host (an env set, a secret, a signer, an SSH key, a GitHub or a Forgejo item;
+  listing need not be on). The request pins it as an `ItemBinding`: path, title,
+  organisation, service, set ID, kind, revision, and the host's enrolment, class and
+  admission generation. `only: "env-set"` (`aqmas set delete`) refuses any other kind (400);
+  `set_id` refuses unless the path names that set now (409). 400 for the form (`reason` one
+  line, 1 to 500 bytes), 403 `forbidden` for a Cloudflare item (removed on its Cloudflare
+  page), 404 for a path the host cannot see, 409 while this host has a request about the same
+  item waiting, 429 past 10 an hour or the pending limit. Audited `item_delete_request`;
+  announced (ntfy and Web Push kind `item-delete`).
+* `GET /v2/items/deletions/{id}[?wait=25s]` → `ItemDeletion`: `pending`; `deleted` with
+  `ended {grants, standing, releases, pending}` and `purge_at`; `denied` with `owner_note`;
+  `expired` (nobody decided in time, or the item or the host's admission changed meanwhile);
+  `cancelled`. Only the asking host, from the address it asked from, sees it.
+* `POST /v2/items/deletions/{id}/cancel` (audited `item_delete_cancelled`).
+
+A waiting request ends (`expired`) when anything updates its set's row (a new revision, a
+rename, a delete, a restore) or the host's admission to the organisation (store triggers
+`item_del_end_set`, `item_del_end_admission`), so a request is only ever decided about the
+item as it was asked about. An item made again at the same path has another set ID.
+
+Owner side (session, sealed store):
+
+* The vault state adds `item_deletions` (`[ItemDeletionOwner]`): the pending requests with
+  the item as pinned (`set_id, item_kind, title, revision, path`), who asked (`host, address,
+  enrollment, class, admission_generation`), the agent's `reason` (unverified), `acts_as` (a
+  GitHub item's account; a Forgejo item's `login at base_url`), `fingerprint` (a signer's or
+  an SSH key's), `uses` (live grants, "don't ask again" rules and uncollected releases, each
+  `{what, kind, host, until}`), `pending` (requests about the item waiting), `recent` (hosts
+  whose audit rows name the item's ID or start with its path in the last 30 days, newest
+  first), `others_of_kind` (other live items of the same kind) and `stale` (set when the item
+  is no longer what was asked about; approval is refused).
+* Vault actions `item-delete-approve` and `item-delete-deny` (`{id}`, the request ID; no
+  choices). Metadata: the target fields of the set as pinned (so its `set_id` and
+  `revision`), `request_id, host, enrollment, address, admission_generation, path,
+  fingerprint`, and for approval `bin_seconds`. Both are refused (409) once the request is not
+  pending or the live set is not the pinned one at the pinned revision; approval also needs
+  the host's binding unchanged. Approval marks the request `deleted` and moves the item to
+  the bin exactly as `delete` does ("Delete, restore and purge"): in the same transaction
+  its grants, rules, uncollected releases and waiting requests end, its bucket closes, and
+  it is restorable for seven days. It answers `{ok, path, purge_at, ended}`. A denial takes
+  the optional `note` (owner note kind `item_delete`) and changes nothing. Audited
+  `vault_item_delete_approve` (object `set:ID`, detail with the bin digest, `request=`,
+  `host=` and `address=`) and `vault_item_delete_deny` (object `request:ID`); both are
+  announced like other Vault changes.

@@ -73,6 +73,7 @@ const KINDS: Record<string, string> = {
   "forgejo-issue": "to file a Forgejo issue",
   "org-request": "to join or create an organisation",
   "target-proposal": "to add an SSH target",
+  "item-delete": "to DELETE a Vault item",
 };
 
 export function kindWords(kind: string): string {

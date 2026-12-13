@@ -34,6 +34,7 @@ const (
 	noteEnvProposal    = "env_proposal"
 	noteTargetProposal = "target_proposal"
 	noteSetupRequest   = "setup_request"
+	noteItemDelete     = "item_delete"
 )
 
 // cleanOwnerNote checks a reason's form: valid UTF-8, no control or bidirectional-override

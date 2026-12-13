@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS deleted_sets(set_id TEXT PRIMARY KEY REFERENCES crede
 	if err = s.InitForgejo(ctx); err != nil {
 		return err
 	}
+	if err = s.InitItemDeletions(ctx); err != nil {
+		return err
+	}
 	return s.InitDescriptions(ctx)
 }
 
@@ -480,6 +483,7 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM github_expiry_notices WHERE set_id=?`,
 		`DELETE FROM fj_requests WHERE set_id=?`,
 		`DELETE FROM fj_issues WHERE set_id=?`,
+		`DELETE FROM item_deletions WHERE set_id=?`,
 		`DELETE FROM forgejo_items WHERE set_id=?`,
 		`DELETE FROM signer_keys WHERE set_id=?`,
 		`DELETE FROM ssh_keys WHERE set_id=?`,
