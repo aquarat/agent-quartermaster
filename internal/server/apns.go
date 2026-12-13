@@ -35,7 +35,8 @@ type applePush struct {
 	mu         sync.Mutex
 	issued     time.Time
 	bearer     string
-	cancel     context.CancelFunc
+	cancel     context.CancelFunc // set once the loop runs (runApple)
+	stopped    bool
 	wake, done chan struct{}
 }
 
@@ -55,15 +56,45 @@ func (s *Server) startApple(injected *http.Client) error {
 	if err := s.store.InitApple(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.apple = &applePush{cfg: c, key: key, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{}),
+	s.apple = &applePush{cfg: c, key: key, wake: make(chan struct{}, 1), done: make(chan struct{}),
 		client: &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if injected != nil && injected.Transport != nil {
 		s.apple.client.Transport = injected.Transport
 	}
-	go s.appleLoop(ctx)
 	return nil
+}
+
+// runApple starts the delivery loop. Run calls it once it holds the data directory, like the
+// sweeper: an aqmasd that only got as far as New (a second one on the same data, a start that
+// fails) never sends. The loop ends with ctx or Close.
+func (s *Server) runApple(ctx context.Context) {
+	a := s.apple
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || a.cancel != nil {
+		return
+	}
+	ctx, a.cancel = context.WithCancel(ctx)
+	go s.appleLoop(ctx)
+}
+
+// stop ends the loop, if it runs, and waits for it.
+func (a *applePush) stop() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.stopped = true
+	cancel := a.cancel
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-a.done
+	}
 }
 
 func (a *applePush) channel() string { return a.cfg.Environment + ":" + a.cfg.Topic }

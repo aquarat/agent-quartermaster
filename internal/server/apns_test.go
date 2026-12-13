@@ -124,6 +124,14 @@ func TestAppleDelivery(t *testing.T) {
 	body["channel"] = "production:com.example.app"
 	mustStatus(t, "wrong channel", e.webDo("POST", path+"register", body, nil), 400)
 	body["channel"] = "sandbox:com.example.app"
+	// Nothing is sent until Run holds the data directory and starts the loop.
+	e.s.apple.mu.Lock()
+	started := e.s.apple.cancel != nil
+	e.s.apple.mu.Unlock()
+	if started || len(calls) != 0 {
+		t.Fatal("APNs loop ran before Run")
+	}
+	e.s.runApple(t.Context())
 	_, csr := newCSR(t, "hosta")
 	var er api.EnrollResponse
 	if st, err := agentDo(t, e.agentClient(nil), "POST", e.agent.URL+"/v1/enroll", api.EnrollRequest{Class: api.ClassAgent, Hostname: "hosta", CSRPEM: csr, Note: "private"}, &er); err != nil || st != 201 {
