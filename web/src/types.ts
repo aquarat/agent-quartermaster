@@ -559,7 +559,7 @@ export interface ItemDeletionOwner {
   /** A GitHub item's account; a Forgejo item's "login at address". */
   acts_as?: string;
   fingerprint?: string;
-  /** Set when the item is no longer what was asked about: approval is refused. */
+  /** Set when the item is no longer what was asked about: approval and denial are refused; it ends when it expires. */
   stale?: string;
   uses: ItemUse[];
   /** Requests about the item that wait for the owner (they expire). */

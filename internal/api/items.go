@@ -110,7 +110,8 @@ type ItemDeletionOwner struct {
 	ActsAs string `json:"acts_as,omitempty"`
 	// Fingerprint: a signer's or an SSH key's.
 	Fingerprint string `json:"fingerprint,omitempty"`
-	// Stale: the item is no longer what was asked about (approval is refused; deny it).
+	// Stale: the item is no longer what was asked about (approval and denial are both refused;
+	// the request ends when it expires).
 	Stale string `json:"stale,omitempty"`
 	// Uses are the live grants, rules and releases the approval ends; Pending counts the
 	// requests about the item that are waiting (they expire).

@@ -111,7 +111,7 @@ function itemDeleteCard(host: VaultHost, seal: SealView, state: VaultState, req:
   const result = h("div", { class: "item-delete-result" });
   const problem = staleProblem(set, req);
   const warnings: Child[] = [];
-  if (problem) warnings.push(h("p", { class: "error" }, "Not as asked: ", vt(problem), ". It cannot be approved; deny it, or let it expire."));
+  if (problem) warnings.push(h("p", { class: "error" }, "Not as asked: ", vt(problem), ". It can no longer be approved or denied (the broker refuses both): it ends when it expires."));
   const note = kindNote(req);
   if (note) warnings.push(note);
   const facts = [
