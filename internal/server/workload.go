@@ -628,14 +628,16 @@ func (s *Server) wlCheck(ctx context.Context, q *store.Q, _ *http.Request, _ *st
 	if c.Audience != p.P.Audience || g.G.Audience != p.P.Audience {
 		return deny(api.CheckWrongAudience, &g)
 	}
+	// So is a proof presented with another request than the one it was made for: whoever saw
+	// the proof (not the body) cannot burn it by sending it with a body of their own.
+	if c.Resource != in.Resource || c.Op != in.Operation || c.BodySHA != in.BodySHA256 || g.G.Resource != in.Resource || g.G.Operation != in.Operation {
+		return deny(api.CheckOutOfScope, &g)
+	}
 	if err := q.UseNonce(ctx, "proof:"+g.G.Workload, c.JTI, time.Unix(c.IssuedAt, 0).Add(workload.NonceRetention)); err != nil {
 		if store.IsConflict(err) {
 			return deny(api.CheckReplay, &g)
 		}
 		return nil, nil, err
-	}
-	if c.Resource != in.Resource || c.Op != in.Operation || c.BodySHA != in.BodySHA256 || g.G.Resource != in.Resource || g.G.Operation != in.Operation {
-		return deny(api.CheckOutOfScope, &g)
 	}
 	switch g.G.Status {
 	case api.StatusApproved:

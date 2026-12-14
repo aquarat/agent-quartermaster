@@ -429,9 +429,16 @@ func TestWorkloadGrants(t *testing.T) {
 	})
 
 	t.Run("B cannot replay a captured request", func(t *testing.T) {
-		st, _, captured := jobA.send(t, gw, "model:small", "model:small", "chat")
-		wantGateway(t, "A", st, "", 200, "")
-		st, out := postGateway(t, gw, captured.op, captured.proof, captured.body)
+		// B saw A's proof but not A's body: sending it first with a body of its own neither
+		// passes nor burns it.
+		signed, _ := json.Marshal(map[string]string{"model": "model:small", "prompt": promptSentinel})
+		captured := sent{op: "chat", body: signed, proof: workload.Prove(keyA, gA.ID, wlAudience, "model:small", "chat", signed, v.clock.Now())}
+		forged, _ := json.Marshal(map[string]string{"model": "model:small", "prompt": "B's own"})
+		st, out := postGateway(t, gw, captured.op, captured.proof, forged)
+		wantGateway(t, "A's proof with B's body", st, out, 403, api.CheckOutOfScope)
+		st, out = postGateway(t, gw, captured.op, captured.proof, captured.body)
+		wantGateway(t, "A", st, out, 200, "")
+		st, out = postGateway(t, gw, captured.op, captured.proof, captured.body)
 		wantGateway(t, "replayed", st, out, 403, api.CheckReplay)
 		// A launcher's call cannot be replayed either.
 		body, _ := json.Marshal(small)

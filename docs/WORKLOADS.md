@@ -105,9 +105,10 @@ transaction:
 2. `iat` is within a minute (`stale_proof`);
 3. the proof and the grant are for the calling resource's audience (`wrong_audience`; the
    `jti` is not spent, so one resource cannot use up another's proof);
-4. the `jti` was never presented for this workload (`replay`; then it is spent);
-5. proof, grant and the resource's reading agree on resource, operation and body
-   (`out_of_scope`);
+4. proof, grant and the resource's reading agree on resource, operation and body
+   (`out_of_scope`; the `jti` is not spent either, so whoever saw a proof but not its
+   request cannot burn it by sending it with another body);
+5. the `jti` was never presented for this workload (`replay`; then it is spent);
 6. the grant is approved (`not_approved`), not past its end (`expired`), not revoked, and its
    workload, its launcher and the launcher's host are all still live (`revoked`);
 7. the launcher's host is still admitted to the grant's organisation (`not_admitted`);
