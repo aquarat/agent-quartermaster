@@ -381,3 +381,80 @@ func TestItemDeletable(t *testing.T) {
 		t.Error("an SSH target is deletable")
 	}
 }
+
+// A host asks only about items of organisations that admit it now; a Cloudflare item is
+// refused; an env set deleted on request ends its uncollected release, and restored from the
+// bin it is usable again without bringing that release back.
+func TestItemDeleteScopeAndEnvCleanup(t *testing.T) {
+	v := newVault(t)
+	v.commit(envset.Edit{Op: "merge", Entries: []envset.Entry{{Name: "APP_TOKEN", Value: "kept"}}}, nil)
+	const path = "client-a/paas/staging"
+	const orgB, svcB, setB = "77777777777777777777777777777777", "88888888888888888888888888888888", "99999999999999999999999999999999"
+	for _, q := range []string{
+		`INSERT INTO organisations(id,slug,title,revision) VALUES('` + orgB + `','client-b','Client B',1)`,
+		`INSERT INTO services(id,org_id,slug,title,provider,revision) VALUES('` + svcB + `','` + orgB + `','paas','PaaS','application',1)`,
+		`INSERT INTO credential_sets(id,service_id,provider,slug,title,kind,revision) VALUES('` + setB + `','` + svcB + `','application','staging','Staging B','env-set',0)`,
+	} {
+		_, err := v.s.store.DB().Exec(q)
+		requireNoError(t, err)
+	}
+	// Not admitted to client-b: the item does not exist for this host.
+	if _, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: "client-b/paas/staging"}); st != 404 {
+		t.Fatalf("an item of an organisation that does not admit the host: %d", st)
+	}
+	// Admitted once, then removed (generation 2, inactive): still not found.
+	_, err := v.s.store.DB().Exec(`INSERT INTO org_hosts SELECT '` + orgB + `',id,1,1 FROM hosts WHERE name='workload'`)
+	requireNoError(t, err)
+	_, err = v.s.store.DB().Exec(`UPDATE org_hosts SET active=0,generation=2 WHERE org_id=? AND host_id=(SELECT id FROM hosts WHERE name='workload')`, orgB)
+	requireNoError(t, err)
+	if _, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: "client-b/paas/staging"}); st != 404 {
+		t.Fatalf("an item of an organisation whose admission ended: %d", st)
+	}
+	// A Cloudflare item of client-a: refused, no card.
+	const cfSet = "cfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf"
+	_, err = v.s.store.DB().Exec(`INSERT INTO credential_sets(id,service_id,provider,slug,title,kind,revision) VALUES(?,?,'application','cf','Cloudflare','env-set',1)`, cfSet, vService)
+	requireNoError(t, err)
+	_, err = v.s.store.DB().Exec(`INSERT INTO cf_items(set_id,revision,kind,token_id,digest,account_id,account_name,status,not_before,expires_on,created,checked_at) VALUES(?,1,'user','t','d','a','A','active','','',0,0)`, cfSet)
+	requireNoError(t, err)
+	if _, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: "client-a/paas/cf"}); st != 403 {
+		t.Fatalf("a Cloudflare item: %d", st)
+	}
+	if n := len(v.ownerDeletions()); n != 0 {
+		t.Fatalf("a refused request reached the owner: %d", n)
+	}
+
+	// An approved release that was not collected yet ends with the item.
+	grant := v.envApprove(v.envRelease())
+	d, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: path, Only: api.ItemDeleteEnvOnly})
+	mustStatus(t, "request", st, 200)
+	if ds := v.ownerDeletions(); len(ds) != 1 || len(ds[0].Uses) != 1 || ds[0].Uses[0].Kind != "release" {
+		t.Fatalf("card %+v", ds)
+	}
+	var res struct {
+		Ended api.ItemEnded `json:"ended"`
+	}
+	mustStatus(t, "approve", v.fjDecideOut("item-delete-approve", d.ID, &res), 200)
+	if res.Ended.Releases != 1 {
+		t.Fatalf("ended %+v", res.Ended)
+	}
+	if st := v.collect(grant); st/100 == 2 {
+		t.Fatalf("a release of a deleted item was collected: %d", st)
+	}
+	if st := v.host(v.agent, "GET", "/v2/env/set?path="+path, nil, nil); st != 404 {
+		t.Fatalf("the deleted set resolves: %d", st)
+	}
+	// Restored: the set is back at its revision, its old release stays ended, and a new
+	// request about it is possible.
+	mustStatus(t, "restore", v.fjDecide("restore", vSet, nil, ""), 200)
+	if !v.liveSet(vSet) || v.revision() != 1 {
+		t.Fatal("restore did not bring the set back as it was")
+	}
+	if st := v.collect(grant); st/100 == 2 {
+		t.Fatalf("restoring brought a release back: %d", st)
+	}
+	if seen := v.deletionSeen(v.agent, d.ID); seen.Status != "deleted" {
+		t.Fatalf("after restore the request reads %+v", seen)
+	}
+	grant = v.envApprove(v.envRelease())
+	mustStatus(t, "collect after restore", v.collect(grant), 200)
+}
