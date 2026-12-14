@@ -937,6 +937,9 @@ export class MockVault {
       else ended.releases++;
       r.status = r.status === "pending" ? "expired" : "revoked";
     }
+    // As the store's trigger item_del_end_set: waiting deletion requests about it end (the
+    // approved one, if any, is marked deleted before this).
+    for (const x of this.dels.requests) if (x.set_id === s.set_id && x.status === "pending") x.status = "expired";
     ended.standing = this.standing.filter((x) => x.set === s.set_id).length;
     this.standing = this.standing.filter((x) => x.set !== s.set_id);
     this.sets = this.sets.filter((x) => x !== s);

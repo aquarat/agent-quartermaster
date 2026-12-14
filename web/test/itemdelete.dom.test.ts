@@ -138,6 +138,21 @@ describe("deletion requests in a DOM", () => {
     box.remove();
   });
 
+  test("the owner's own Delete ends a waiting request about the item: no card is left", async () => {
+    const path = "club/website/deploy";
+    const id = m.store.vault.dels.add(path);
+    await refresh();
+    await settled();
+    expect(state.item_deletions!.some((x) => x.id === id)).toBe(true);
+    const { vaultDelete } = await import("../src/vault");
+    const s = state.sets.find((x) => pathOf(x) === path)!;
+    await (await vaultDelete(api, seal, s, location.hostname)).tap(auth);
+    await refresh();
+    await settled();
+    expect(m.store.vault.dels.requests.find((x) => x.id === id)!.status).toBe("expired");
+    expect((state.item_deletions ?? []).some((x) => x.id === id)).toBe(false);
+  });
+
   test("an item that changed since the host asked: shown, and approval refused before a tap", async () => {
     const path = "client-a/paas/staging";
     const id = m.store.vault.dels.add(path);

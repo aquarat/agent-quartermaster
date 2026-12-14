@@ -80,9 +80,8 @@ export class MockItemDeletes {
     }
     r.status = "deleted";
     const s = this.v.sets.find((x) => x.set_id === r.set_id)!;
+    // bin ends the other requests about the item, as the store's trigger does.
     const out = this.v.bin(s, `request=${r.id} host=${r.host}`);
-    // As the store's trigger: other requests about the item end.
-    for (const x of this.requests) if (x.set_id === s.set_id && x.status === "pending") x.status = "expired";
     return { ...out, path: r.path };
   }
 }
