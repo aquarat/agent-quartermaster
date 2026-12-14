@@ -95,31 +95,40 @@ func purgeDetail(p store.PurgeInfo) string {
 // applyDelete bins a set inside the finish transaction. The store's triggers
 // end its grants, releases, pending requests and don't-ask-again rules.
 func (s *Server) applyDelete(ctx context.Context, q *store.Q, pk int64, id string, now time.Time) (out any, object, detail, note string, evict []seal.ID, err error) {
-	t, err := q.VaultSet(ctx, id)
+	t, ended, purge, detail, evict, err := s.binItem(ctx, q, pk, id, now)
 	if err != nil {
 		return nil, "", "", "", nil, err
 	}
+	out = map[string]any{"ok": true, "purge_at": purge.UnixMilli(), "ended": ended}
+	return out, "set:" + t.SetID, detail, fmt.Sprintf("Deleted %s (restorable for 7 days)", t.Path()), evict, nil
+}
+
+// binItem moves a live set to the bin (the Vault's Delete, and an approved deletion request,
+// itemdelete.go): the set as it was, what ended, when it is purged, the audit detail and the
+// bucket to close after the commit.
+func (s *Server) binItem(ctx context.Context, q *store.Q, pk int64, id string, now time.Time) (t store.VaultTarget, ended store.Ended, purge time.Time, detail string, evict []seal.ID, err error) {
+	if t, err = q.VaultSet(ctx, id); err != nil {
+		return t, ended, purge, "", nil, err
+	}
 	digest, err := s.binDigest(ctx, q, t)
 	if err != nil {
-		return nil, "", "", "", nil, err
+		return t, ended, purge, "", nil, err
 	}
 	if row, err := q.BucketByRef(ctx, setBucketKind(t.Kind), t.SetID); err == nil {
 		evict = sealIDs([][]byte{row.ID})
 	}
-	ended, err := q.BinSet(ctx, t, pk, digest, now)
-	if err != nil {
+	if ended, err = q.BinSet(ctx, t, pk, digest, now); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			err = errConflict("the item changed since you opened it, or an item is named like its place in the bin; reload and review again")
 		}
-		return nil, "", "", "", nil, err
+		return t, ended, purge, "", nil, err
 	}
-	purge := now.Add(store.BinTTL)
-	out = map[string]any{"ok": true, "purge_at": purge.UnixMilli(), "ended": ended}
+	purge = now.Add(store.BinTTL)
 	detail = fmt.Sprintf("%s kind=%s revision=%d digest=%s purge_at=%d ended=grants:%d,standing:%d,releases:%d,pending:%d", t.Path(), t.Kind, t.Revision, digest, purge.UnixMilli(), ended.Grants, ended.Standing, ended.Releases, ended.Pending)
 	if fp := setFingerprint(t); fp != "" {
 		detail += " fingerprint=" + fp
 	}
-	return out, "set:" + t.SetID, detail, fmt.Sprintf("Deleted %s (restorable for 7 days)", t.Path()), evict, nil
+	return t, ended, purge, detail, evict, nil
 }
 
 // purgeDue destroys every binned item whose seven days are over. It needs no

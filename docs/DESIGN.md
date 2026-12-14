@@ -46,6 +46,10 @@ See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, ex
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
 See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: when the owner configures the vetting service (`[vetting] socket`; off otherwise), three LLM vetters judge the requests hosts make (every kind but GitHub, which is not wired yet) for study and replay, and never decide anything.
 See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token.
+Hosts can ask the owner to delete a whole Vault item (`aqmas item delete`, `aqmas set delete`,
+MCP `aqmas_delete_item`): asking changes nothing; one passkey tap over the exact item (its set
+ID and revision) moves it to the Vault's bin as the owner's own Delete does, ending its grants
+and rules (API.md "Item deletion requests", decision `261213-210811-01`).
 
 ## Key decisions
 

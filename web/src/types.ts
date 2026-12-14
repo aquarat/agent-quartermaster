@@ -525,3 +525,47 @@ export interface FJIssue {
   url?: string;
   error?: string;
 }
+
+/** One live use of an item that deleting it ends (api.ItemUse). */
+export interface ItemUse {
+  /** signing, ssh-login, ssh-handout, github, forgejo, env */
+  what: string;
+  /** grant, rule, release */
+  kind: string;
+  host: string;
+  until: number;
+}
+
+/** A host's request to delete a whole Vault item (api.ItemDeletionOwner): the item as the
+ * request pinned it (set ID and revision, both signed), who asked, and what the card shows. */
+export interface ItemDeletionOwner {
+  id: string;
+  ref: string;
+  kind: "item-delete";
+  status: string;
+  path: string;
+  set_id: string;
+  item_kind: string;
+  title: string;
+  revision: number;
+  host: string;
+  address: string;
+  enrollment: string;
+  class: string;
+  admission_generation: number;
+  reason: string;
+  created_at: number;
+  expires_at: number;
+  /** A GitHub item's account; a Forgejo item's "login at address". */
+  acts_as?: string;
+  fingerprint?: string;
+  /** Set when the item is no longer what was asked about: approval and denial are refused; it ends when it expires. */
+  stale?: string;
+  uses: ItemUse[];
+  /** Requests about the item that wait for the owner (they expire). */
+  pending: number;
+  /** Hosts that asked for or used it in the last 30 days, newest first. */
+  recent: { host: string; at: number }[];
+  /** Other live items of the same kind in the item's organisation. */
+  others_of_kind: number;
+}

@@ -172,6 +172,13 @@ default effort, and prices optional or automatic.
 - `proposals/linear-access.md` (Forgejo #11): scoped Linear access through aqmas, design only;
   ends with the decisions the owner must make.
 
+## Item deletion on request (Forgejo #12)
+
+- `261213-210811-01-item-deletion.md`: `aqmas item delete`, `aqmas set delete` and MCP
+  `aqmas_delete_item` ask; approval is the Vault's own Delete (the bin, restorable for seven
+  days), bound to the set ID and revision asked about; Cloudflare items are refused; the card
+  shows grants, rules, recent hosts and how many items of the kind are left.
+
 ## Refusals
 
 - `261211-090000-01-refusal-reasons.md`: every refusal of what an agent asked for takes an

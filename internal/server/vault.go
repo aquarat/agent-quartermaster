@@ -316,7 +316,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		// Descriptions (0.18.0): every live item with its description, and what hosts propose.
 		Descriptions []store.DescribeTarget  `json:"descriptions"`
 		Proposals    []describeOwnerProposal `json:"describe_proposals"`
-	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities}
+		// Deletion requests (itemdelete.go): hosts asking to delete a whole item.
+		ItemDeletions []api.ItemDeletionOwner `json:"item_deletions"`
+	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -364,6 +366,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 			return err
 		}
 		if out.Forgejo, out.ForgejoIssues, err = s.fjOwnerLists(ctx, q); err != nil {
+			return err
+		}
+		if out.ItemDeletions, err = s.itemDeleteOwnerList(ctx, q, sets); err != nil {
 			return err
 		}
 		binned, err := q.DeletedSets(ctx)
@@ -931,6 +936,10 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if m, err = s.reviewForgejo(ctx, q, sess, owner, &c); err != nil {
 			return "", nil, err
 		}
+	case "item-delete-approve", "item-delete-deny":
+		if m, err = s.reviewItemDelete(ctx, q, owner, c); err != nil {
+			return "", nil, err
+		}
 	case "describe", "describe-accept", "describe-discard":
 		r, err := s.reviewDescribe(ctx, q, owner, c)
 		if err != nil {
@@ -1190,7 +1199,7 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	}
 	// The owner's reason for refusing what an agent asked for (signing, an SSH key, GitHub
 	// access, a description), recorded before the refusal is applied.
-	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe, "forgejo-deny": noteForgejo, "forgejo-issue-deny": noteForgejoIssue}[m.Action]
+	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe, "forgejo-deny": noteForgejo, "forgejo-issue-deny": noteForgejoIssue, "item-delete-deny": noteItemDelete}[m.Action]
 	if err = s.recordOwnerNote(ctx, noteKind, m.ID, in.Note, noteKind != ""); err != nil {
 		return nil, err
 	}
@@ -1519,6 +1528,10 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s handout=%t was=%t fingerprint=%s", t.Path(), *f.Handout, t.Handout, setFingerprint(t)), fmt.Sprintf("Hand-out of SSH key %s set to %t", t.Path(), *f.Handout)
 		case "delete":
 			if out, auditObject, detail, note, evict, err = s.applyDelete(ctx, q, pk, m.ID, now); err != nil {
+				return err
+			}
+		case "item-delete-approve", "item-delete-deny":
+			if out, auditObject, detail, note, evict, err = s.applyItemDelete(ctx, q, pk, m.Action, m.ID, now); err != nil {
 				return err
 			}
 		case "github-create", "github-replace", "github-bounds", "github-approve", "github-deny", "github-revoke", "github-standing-revoke":

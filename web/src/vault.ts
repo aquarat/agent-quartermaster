@@ -167,6 +167,8 @@ export interface VaultState {
   forgejo?: import("./types").FJOwnerRequest[];
   /** Forgejo issues waiting to be filed with their exact text. */
   forgejo_issues?: import("./types").FJOwnerIssue[];
+  /** Hosts asking to delete a whole item (absent before deletion requests). */
+  item_deletions?: import("./types").ItemDeletionOwner[];
   /** The broker's Forgejo capability catalogue (compared with the page's own in forgejo.ts). */
   forgejo_capabilities?: import("./fjaccess").Capability[];
   /** Every live item with its description (docs/API.md "Descriptions"; absent before 0.18.0). */

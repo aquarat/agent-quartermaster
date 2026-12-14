@@ -19,6 +19,7 @@ import { FLEET } from "./exec";
 import { type CFDiscovery, type CFTokenCheck, type CFTokenFacts, type CFWebConfig, ENDS_ALL, ENDS_NO_CHANGE, ENDS_NOTHING, normalConfig } from "../src/cfweb";
 import { ulid } from "./ulid";
 import { MockForgejo } from "./forgejo";
+import { MockItemDeletes } from "./itemdelete";
 import type { FJCheck } from "../src/types";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
@@ -718,6 +719,8 @@ export class MockVault {
   cfItems: MockCFItems;
   /** Forgejo items, grant requests and issues (mock/forgejo.ts). */
   fj: MockForgejo;
+  /** Hosts asking to delete a whole item (mock/itemdelete.ts). */
+  dels: MockItemDeletes;
   cfScopes() {
     return CF_SCOPES;
   }
@@ -725,6 +728,7 @@ export class MockVault {
   constructor(readonly deps: VaultDeps) {
     this.cfItems = new MockCFItems(this);
     this.fj = new MockForgejo(this);
+    this.dels = new MockItemDeletes(this);
     this.seed();
   }
 
@@ -916,6 +920,36 @@ export class MockVault {
     if (apply) this.deps.audit(`${object}_${action}`, `${object}:${id}`, "change=" + planText);
   }
 
+  /** Moves a live item to the bin (the Vault's delete, and an approved deletion request):
+   * everything that could still use it ends. */
+  bin(s: VaultSet, extra = "") {
+    const path = `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
+    const ended = { grants: 0, standing: 0, releases: 0, pending: 0 };
+    for (const r of this.requests) {
+      if (r.set !== s.set_id || (r.status !== "pending" && r.status !== "approved")) continue;
+      if (r.status === "pending") ended.pending++;
+      else ended.grants++;
+      r.status = r.status === "pending" ? "expired" : "revoked";
+    }
+    for (const r of this.releases) {
+      if (r.set !== s.set_id || (r.status !== "pending" && r.status !== "approved")) continue;
+      if (r.status === "pending") ended.pending++;
+      else ended.releases++;
+      r.status = r.status === "pending" ? "expired" : "revoked";
+    }
+    // As the store's trigger item_del_end_set: waiting deletion requests about it end (the
+    // approved one, if any, is marked deleted before this).
+    for (const x of this.dels.requests) if (x.set_id === s.set_id && x.status === "pending") x.status = "expired";
+    ended.standing = this.standing.filter((x) => x.set === s.set_id).length;
+    this.standing = this.standing.filter((x) => x.set !== s.set_id);
+    this.sets = this.sets.filter((x) => x !== s);
+    const now = Date.now();
+    const digest = hex(sha256(`mock-bin:${s.set_id}:${s.revision}:${s.fingerprint ?? ""}:${s.names.join(",")}`));
+    this.deleted.push({ ...this.target(s), names: [...s.names], deleted_at: now, purge_at: now + BIN_SECONDS * 1000, deleted_by: "Mock passkey", digest, ...(s.scheme ? { scheme: s.scheme } : {}), ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}), ...(s.authorized_key ? { authorized_key: s.authorized_key } : {}), path_taken: false, set: s });
+    this.note(s.set_id, "vault_delete", `${path} kind=${s.kind} revision=${s.revision} digest=${digest} ended grants=${ended.grants} standing=${ended.standing} releases=${ended.releases} pending=${ended.pending}${extra ? " " + extra : ""}`);
+    return { ok: true as const, purge_at: now + BIN_SECONDS * 1000, ended };
+  }
+
   private state() {
     this.sweepBin();
     return {
@@ -932,6 +966,7 @@ export class MockVault {
       github: this.github.filter((r) => (r.status === "pending" && r.expires_at > Date.now()) || (r.status === "approved" && (r.until ?? 0) > Date.now())),
       capabilities: CAPABILITIES,
       ...this.fj.state(),
+      ...this.dels.state(),
       descriptions: this.describeItems(),
       describe_proposals: this.pendingDescribe().sort((a, b) => (a.id < b.id ? 1 : -1)),
     };
@@ -1250,6 +1285,9 @@ export class MockVault {
       case "forgejo-issue-approve":
       case "forgejo-issue-deny":
         return { meta: this.fj.review(session, c), facts };
+      case "item-delete-approve":
+      case "item-delete-deny":
+        return { meta: this.dels.review(c), facts };
     }
     return fail(400, "bad_request", "unknown vault action");
   }
@@ -1534,7 +1572,7 @@ export class MockVault {
       const c = this.buckets?.enabled ? (await this.buckets.finish(body, session)).canonical : this.deps.redeem(body.challenge_id, body.assertion, session);
       if (c.object !== "vault") fail(409, "conflict", "wrong ceremony");
       const signed = JSON.parse(c.metadata as string) as Record<string, unknown>;
-      const choice: Record<string, unknown> = String(c.action).startsWith("forgejo-") ? this.fj.choice(String(c.action), String(c.id), signed) : { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
+      const choice: Record<string, unknown> = String(c.action).startsWith("item-delete-") ? { action: c.action, id: c.id } : String(c.action).startsWith("forgejo-") ? this.fj.choice(String(c.action), String(c.id), signed) : { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
       // The describe actions carry the description as signed (docs/API.md "Descriptions").
       if (c.action === "describe") Object.assign(choice, { description_revision: signed.old_revision }, signed.new as object);
       if (c.action === "describe-accept") Object.assign(choice, signed.new as object);
@@ -1546,6 +1584,7 @@ export class MockVault {
       }
       if (canonicalJSON(reviewed.meta) !== c.metadata) fail(409, "conflict", "the proposal changed; review again");
       if (String(c.action).startsWith("forgejo-")) return this.fj.apply(String(c.action), String(c.id), signed, typeof body.note === "string" ? body.note : undefined);
+      if (String(c.action).startsWith("item-delete-")) return this.dels.apply(String(c.action), String(c.id), typeof body.note === "string" ? body.note : undefined);
       switch (c.action) {
         case "policy": {
           const o = this.orgs.find((x) => x.id === c.id)!;
@@ -1663,31 +1702,8 @@ export class MockVault {
           this.note(s.set_id, "vault_ssh_key_handout", `${s.org_slug}/${s.service_slug}/${s.set_slug} handout=${s.handout}`);
           return { ok: true };
         }
-        case "delete": {
-          const s = this.sets.find((x) => x.set_id === c.id)!;
-          const path = `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
-          const ended = { grants: 0, standing: 0, releases: 0, pending: 0 };
-          for (const r of this.requests) {
-            if (r.set !== s.set_id || (r.status !== "pending" && r.status !== "approved")) continue;
-            if (r.status === "pending") ended.pending++;
-            else ended.grants++;
-            r.status = r.status === "pending" ? "expired" : "revoked";
-          }
-          for (const r of this.releases) {
-            if (r.set !== s.set_id || (r.status !== "pending" && r.status !== "approved")) continue;
-            if (r.status === "pending") ended.pending++;
-            else ended.releases++;
-            r.status = r.status === "pending" ? "expired" : "revoked";
-          }
-          ended.standing = this.standing.filter((x) => x.set === s.set_id).length;
-          this.standing = this.standing.filter((x) => x.set !== s.set_id);
-          this.sets = this.sets.filter((x) => x !== s);
-          const now = Date.now();
-          const digest = hex(sha256(`mock-bin:${s.set_id}:${s.revision}:${s.fingerprint ?? ""}:${s.names.join(",")}`));
-          this.deleted.push({ ...this.target(s), names: [...s.names], deleted_at: now, purge_at: now + BIN_SECONDS * 1000, deleted_by: "Mock passkey", digest, ...(s.scheme ? { scheme: s.scheme } : {}), ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}), ...(s.authorized_key ? { authorized_key: s.authorized_key } : {}), path_taken: false, set: s });
-          this.note(s.set_id, "vault_delete", `${path} kind=${s.kind} revision=${s.revision} digest=${digest} ended grants=${ended.grants} standing=${ended.standing} releases=${ended.releases} pending=${ended.pending}`);
-          return { ok: true, purge_at: now + BIN_SECONDS * 1000, ended };
-        }
+        case "delete":
+          return this.bin(this.sets.find((x) => x.set_id === c.id)!);
         case "restore": {
           const d = this.deleted.find((x) => x.set_id === c.id)!;
           this.deleted = this.deleted.filter((x) => x !== d);

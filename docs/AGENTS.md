@@ -505,6 +505,37 @@ meanwhile (run it again).
 An owner device can still use the older one-use upload ticket from the Vault (`--ticket`
 for the hidden prompt, `--ticket-fd FD`); agents do not need it.
 
+### Ask to delete an item
+
+When an item is a duplicate or no longer needed (two identical GitHub items, so that
+`aqmas gh` without `--item` cannot choose; an env set of a stack that is gone), ask the owner
+to delete it. `aqmas set unset` removes one key; these remove the whole item.
+
+```sh
+aqmas item delete acme/dev/github-old --why "duplicate of acme/dev/github: same account and bounds, so aqmas gh cannot pick one"
+aqmas set delete acme/web/old-staging --why "the old staging stack was torn down on 2026-12-01"
+```
+
+- **Asking changes nothing.** The owner's red card shows the item (kind, title, path), what it
+  acts as (a GitHub account, a Forgejo bot), its live grants and "don't ask again" rules, the
+  hosts that used it in the last 30 days and how many items of its kind its organisation would
+  still hold. The owner approves with a passkey or denies (with a reason you see, like any
+  refusal).
+- `item delete` takes an env set, a secret, a signing key, an SSH key, a GitHub or a Forgejo
+  item; `set delete` only an env set or a secret. A Cloudflare item is refused: the owner
+  removes it on its Cloudflare page.
+- The request is about the item as it is when you ask: if it changes (a new revision, a
+  rename, a delete) or this host's admission changes before the owner decides, the request
+  ends (exit 4) and nothing is deleted. An item made again under the same path is another
+  item: ask again.
+- Approved, the item's grants, rules, uncollected releases and waiting requests end, and it
+  goes to the Vault's bin: no host can use it from then on, `aqmas ls` no longer lists it, and
+  its path is free. The owner can restore it for 7 days; then it is destroyed. The command
+  prints what ended and until when it can be restored (`--json` for the whole answer). Exit 0
+  deleted, 3 denied, 4 expired. One waiting request per item and host; at most ten an hour.
+- Ask only for items you know are unneeded; say in `--why` how you know. Never ask to delete
+  an item to get around a refusal or a bound.
+
 ### Describe an item
 
 When you have found out what an item is for (for a Cloudflare token, which zones and
@@ -808,14 +839,16 @@ Tools: `aqmas_guide` (this text), `aqmas_status`, `aqmas_list_credentials`,
 command on an SSH target, as `aqmas exec` above), `aqmas_store_env` (an `aqmas set import`
 of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; refusals and
 the grant are in the result), `aqmas_forgejo_issue` (an issue filed with its exact text, as
-`aqmas fj issue create`), `aqmas_forgejo_api` (one Forgejo API call, as `aqmas fj api`), and **`aqmas_ssh_exec`, deprecated**: a command line run by
+`aqmas fj issue create`), `aqmas_forgejo_api` (one Forgejo API call, as `aqmas fj api`),
+`aqmas_delete_item` (ask the owner to delete a whole item, as `aqmas item delete`; with
+`env_set_only`, as `aqmas set delete`), and **`aqmas_ssh_exec`, deprecated**: a command line run by
 the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAND`. Use
 `aqmas_exec` wherever the target supports it (`aqmas_list_targets` shows `exec: true`);
 `aqmas_ssh_exec` refuses such a target, works only for targets without the exec helper, and
 will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
 `aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_describe`, `aqmas_with_github`,
-`aqmas_forgejo_issue`, `aqmas_forgejo_api`, `aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`, `aqmas_propose_config`) **block until the owner decides** or
+`aqmas_forgejo_issue`, `aqmas_forgejo_api`, `aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`, `aqmas_propose_config`, `aqmas_delete_item`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the
