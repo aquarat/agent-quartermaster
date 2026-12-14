@@ -4,9 +4,11 @@
 // everything else "low". It records each request body (one JSON line per request) in
 // the file named by FAKELLM_LOG and checks the shape each adapter must send.
 //
-//   FAKELLM_LOG=/tmp/x.jsonl bun test/interop/fakellm.ts PORT
+//   FAKELLM_LOG=/tmp/x.jsonl bun test/interop/fakellm.ts
+//
+// It binds a free port itself (port 0) and prints "fakellm: listening on http://127.0.0.1:PORT"
+// (test/interop/ports.sh: listening_port).
 
-const port = Number(process.argv[2]);
 const logFile = process.env.FAKELLM_LOG!;
 const lines: string[] = [];
 
@@ -24,9 +26,9 @@ async function record(path: string, body: any) {
   await Bun.write(logFile, lines.join("\n") + "\n");
 }
 
-Bun.serve({
+const server = Bun.serve({
   hostname: "127.0.0.1",
-  port,
+  port: 0,
   async fetch(req) {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/v1/models") {
@@ -65,4 +67,4 @@ Bun.serve({
     return new Response("not found", { status: 404 });
   },
 });
-console.log("fakellm listening on " + port);
+console.log(`fakellm: listening on http://127.0.0.1:${server.port}`);

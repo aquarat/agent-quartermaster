@@ -74,8 +74,8 @@ ln -sfn "$OLD_AQMASD" "$T/bin/aqmasd"; ln -sfn "$OLD_AQMAS" "$T/bin/aqmas"
 D=$T/bin/aqmasd A=$T/bin/aqmas
 ok "built this tree and $OLD_TAG ($(git -C "$OLD" rev-parse --short HEAD)) from a temporary worktree"
 
-free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
-PA=$(free_port) PW=$(free_port) PS=$(free_port) PF=$(free_port) PX=$(free_port)
+source "$ROOT/test/interop/ports.sh"
+free_ports PA PW PS # aqmasd's and the test sshd's: in the configuration, kept across restarts
 ME=$(id -un) ORIGIN=https://aqmas.migrate.test
 mkdir -p "$L"/{etc/tok,data,systemd} "$T"/{sshd/principals,client/config,client/cache,work}
 chmod 700 "$L/data" "$L/etc/tok" "$T"/client/config "$T"/client/cache "$T/work"
@@ -86,11 +86,14 @@ echo "$ME@testhost" >"$T/sshd/principals/$ME"
 ACCT=0123456789abcdef0123456789abcdef ZID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 PROXY_TOK=fake-proxy-parent-$(openssl rand -hex 18) MINTER_TOK=fake-minter-parent-$(openssl rand -hex 18)
 (umask 077 && printf '%s\n' "$PROXY_TOK" >"$L/etc/tok/proxy" && printf '%s\n' "$MINTER_TOK" >"$L/etc/tok/minter" && printf '%s\n%s\n' "$PROXY_TOK" "$MINTER_TOK" >"$T/fakecf.tokens")
-"$T/bin/fakecf" -listen "127.0.0.1:$PF" -token-file "$T/fakecf.tokens" -account $ACCT -zone example.com=$ZID >"$T/fakecf.log" 2>&1 &
+# Both bind port 0 themselves and log the port they got.
+"$T/bin/fakecf" -listen 127.0.0.1:0 -token-file "$T/fakecf.tokens" -account $ACCT -zone example.com=$ZID >"$T/fakecf.log" 2>&1 &
 PIDS+=($!)
 TEAM=team.example.com AUD=interop-migrate-aud
-"$T/bin/fakeaccess" -listen "127.0.0.1:$PX" -team $TEAM -aud $AUD -ca-out "$T/access-ca.pem" -token-out "$T/access.jwt" >"$T/fakeaccess.log" 2>&1 &
+"$T/bin/fakeaccess" -listen 127.0.0.1:0 -team $TEAM -aud $AUD -ca-out "$T/access-ca.pem" -token-out "$T/access.jwt" >"$T/fakeaccess.log" 2>&1 &
 PIDS+=($!)
+PF=$(listening_port "$T/fakecf.log" 'fakecf: listening on')
+PX=$(listening_port "$T/fakeaccess.log" 'fakeaccess: proxy on')
 for _ in $(seq 50); do [[ -s $T/access.jwt ]] && curl -fsS "http://127.0.0.1:$PF/__fake/state" >/dev/null 2>&1 && break; sleep 0.1; done
 [[ -s $T/access.jwt ]] || fail "fakeaccess did not start"
 export AQMAS_ACCESS_JWT; AQMAS_ACCESS_JWT=$(cat "$T/access.jwt")

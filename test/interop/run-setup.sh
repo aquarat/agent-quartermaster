@@ -49,8 +49,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "setup-interop: failed at line $LINENO; logs in $T (KEEP=1 keeps them)" >&2; KEEP=1; for f in "$T"/maint.log "$T"/aqmasd-*.log; do [ -f "$f" ] && { echo "--- tail $f" >&2; tail -25 "$f" >&2; }; done' ERR  # test logs hold no real secrets
 
-free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
-PA=$(free_port) PW=$(free_port) PS=$(free_port) PF=$(free_port) PG=$(free_port) PR=$(free_port)
+source "$ROOT/test/interop/ports.sh"
+free_ports PA PW PS PR # aqmasd's and the test sshd's (kept across restarts); nothing listens on $PR
+# The release sources, GitHub's ($PG) and the second ($PF), bind port 0 themselves and run to the
+# end; serve_release changes what they publish through $T/rel-*.src (none yet: 503, "down").
+for s in github second; do
+	bun "$ROOT/test/interop/release-source.ts" "$VERSION" "@$T/rel-$s.src" >"$T/release-$s.log" 2>&1 &
+	PIDS+=($!)
+done
+PG=$(listening_port "$T/release-github.log" 'release-source: listening on')
+PF=$(listening_port "$T/release-second.log" 'release-source: listening on')
 ME=$(id -un) ORIGIN=https://aqmas.setup.test
 mkdir -p "$L"/{etc,data,systemd} "$T"/{sshd/principals,client/config,client/cache,rel-good,rel-bad}
 chmod 700 "$L/data" "$T"/client/config "$T"/client/cache
@@ -241,15 +249,11 @@ echo "cli aqmas-linux-arm" >"$T/rel-good/aqmas-linux-arm"
 cp "$T/rel-good/SHA256SUMS.more" "$T/rel-bad/SHA256SUMS.more"
 sed "s/^[0-9a-f]\{64\}  aqmasd-linux-arm64/$(printf 'f%.0s' {1..64})  aqmasd-linux-arm64/" "$T/rel-good/SHA256SUMS" >"$T/rel-bad/SHA256SUMS"
 serve_release() { # GITHUB_DIR [SECOND_DIR]: what GitHub ($PG) and the second source ($PF) publish
-	for p in "${REL_PIDS[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null || true; done
-	REL_PIDS=()
-	local dir
-	for port in "$PG" "$PF"; do
-		dir=$1; [[ $port == "$PF" ]] && dir=${2:-$1}
-		for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break; sleep 0.1; done
-		bun "$ROOT/test/interop/release-source.ts" "$port" "$VERSION" "$dir/SHA256SUMS" & REL_PIDS+=($!); PIDS+=($!)
-		for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$port/releases/tags/v$VERSION" >/dev/null 2>&1 && break; sleep 0.1; done
-	done
+	publish github "$1/SHA256SUMS"
+	publish second "${2:-$1}/SHA256SUMS"
+}
+publish() { # SOURCE SUMS: what the release source publishes from its next request on; no SUMS: down (503)
+	printf '%s\n' "${2:-}" >"$T/rel-$1.src.new" && mv -f "$T/rel-$1.src.new" "$T/rel-$1.src"
 }
 epoch() { owner buckets --json | bun -e 'console.log((await Bun.stdin.json()).epoch)'; }
 sources() { owner setup | bun -e 'const s=(await Bun.stdin.json()).update_sources;console.log([s.origin,(s.compared??[]).length,(s.active??[]).length,s.second_api?"second":"github-only"].join(" "))'; }
@@ -320,9 +324,9 @@ owner setup-wait enable-updates failed 60 | grep -q 'not the published' || fail 
 serve_release "$T/rel-good" "$T/rel-bad"
 owner setup-run enable-updates "$UP_PARAMS" "$UP_SECRETS"
 owner setup-wait enable-updates failed 60 | grep -q 'disagree between GitHub and the second source' || fail "disagreeing second source not refused"
-# ... and so is a second source that does not answer.
-kill "${REL_PIDS[1]}" 2>/dev/null || true
-for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$PF") 2>/dev/null || break; sleep 0.1; done
+# ... and so is a second source that does not answer (503 is offline to the broker, as a refused
+# connection is; the source keeps its port).
+publish second
 owner setup-run enable-updates "$UP_PARAMS" "$UP_SECRETS"
 owner setup-wait enable-updates failed 60 | grep -q 'second source (' || fail "unreachable second source not refused"
 cmp -s "$L/etc/config.toml" "$T/config.before-updates" || fail "refused enable-updates changed the configuration"

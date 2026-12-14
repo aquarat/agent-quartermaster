@@ -4,15 +4,15 @@
 # configuration names the socket), vet_check at the end of the suite.
 
 vet_start() {
-	PL=$(free_port)
 	mkdir -p "$T/vet/keys"
 	chmod 700 "$T/vet" "$T/vet/keys"
 	printf %s interop-anthropic-key >"$T/vet/keys/anthropic.key"
 	printf %s interop-openai-key >"$T/vet/keys/openai.key"
 	printf %s interop-local-key >"$T/vet/keys/local.key"
 	chmod 600 "$T"/vet/keys/*
-	FAKELLM_LOG=$T/vet/fakellm.jsonl bun "$ROOT/test/interop/fakellm.ts" "$PL" >"$T/vet/fakellm.out" 2>&1 &
+	FAKELLM_LOG=$T/vet/fakellm.jsonl bun "$ROOT/test/interop/fakellm.ts" >"$T/vet/fakellm.out" 2>&1 &
 	PIDS+=($!)
+	PL=$(listening_port "$T/vet/fakellm.out" 'fakellm: listening on') # it binds port 0 itself
 	cat >"$T/vet/config.toml" <<EOF
 enabled = true
 socket = "$T/vet/vet.sock"
@@ -54,7 +54,6 @@ output = 40.0
 cache_read = 0.4
 cache_write = 10.0
 EOF
-	for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$PL") 2>/dev/null && break; sleep 0.1; done
 	"$AQMASD" vet serve -config "$T/vet/config.toml" >"$T/vet/serve.log" 2>&1 &
 	PIDS+=($!)
 	for _ in $(seq 50); do [[ -S $T/vet/vet.sock ]] && break; sleep 0.1; done
