@@ -13,12 +13,15 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/secretfile"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
@@ -215,13 +218,14 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 			return
 		}
 		err = s.store.Tx(ctx, func(q *store.Q) error {
-			if err := q.ReplaceAppleDevice(ctx, in.Channel, in.Installation, in.Token); err != nil {
+			reg := store.AppleRegistration{Channel: in.Channel, Installation: in.Installation, Token: in.Token, NewID: ids.New(), Origin: s.clientPlace(r), Now: s.now()}
+			if err := q.ReplaceAppleDevice(ctx, reg); err != nil {
 				return err
 			}
 			return q.Audit(ctx, s.now(), "owner", action, appleRef(in.Installation), "channel="+in.Channel)
 		})
 		if err != nil {
-			s.writeErr(w, r, errConflict("could not update Apple notification registration (at most 16 devices)"))
+			s.writeErr(w, r, errConflict(fmt.Sprintf("could not update Apple notification registration (at most %d devices)", store.MaxAppleDevices)))
 			return
 		}
 		switch {
@@ -237,6 +241,60 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// appleView is the device list of GET /api/ui/notifications.
+func (s *Server) appleView(ctx context.Context) (api.AppleView, error) {
+	v := api.AppleView{MaxDevices: store.MaxAppleDevices, Devices: []api.AppleDevice{}}
+	if s.apple == nil {
+		return v, nil
+	}
+	v.Available, v.Channel = true, s.apple.channel()
+	devices, err := s.store.Q().AppleDevices(ctx)
+	if err != nil {
+		return v, err
+	}
+	for _, d := range devices {
+		env, topic, _ := strings.Cut(d.Channel, ":")
+		v.Devices = append(v.Devices, api.AppleDevice{ID: d.ID, Ref: ref(d.Installation), InstallationSHA256: sha256Hex([]byte(d.Installation)),
+			Environment: env, Topic: topic, Active: d.Channel == v.Channel, CreatedAt: d.Created, UpdatedAt: d.Updated, From: d.Origin})
+	}
+	return v, nil
+}
+
+// handleAppleRemove is POST /api/ui/notifications/apple/{id}/remove: the owner removes a
+// device from the list, as a browser (handlePushRemove), so that a device registered with a
+// stolen session need not be in hand to be removed. Its delivery records go with it; audited
+// and announced like a removal from the device, and counted in the same limit. The app on the
+// device can register again: that is a new device, announced and counted again.
+func (s *Server) handleAppleRemove(w http.ResponseWriter, r *http.Request, _ string) {
+	if s.apple == nil {
+		s.writeErr(w, r, &apiErr{http.StatusNotFound, "not_found", "Apple alerts are not configured on this broker"})
+		return
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	var d *store.AppleDevice
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		var err error
+		if d, err = q.AppleDeviceByID(ctx, id); errors.Is(err, store.ErrNotFound) {
+			return errNotFound()
+		} else if err != nil {
+			return err
+		}
+		if !s.push.changeAllowed() {
+			return errTooManyChanges()
+		}
+		if err := q.ReplaceAppleDevice(ctx, store.AppleRegistration{Channel: d.Channel, Installation: d.Installation}); err != nil {
+			return err
+		}
+		return q.Audit(ctx, s.now(), "owner", "apple_remove", appleRef(d.Installation), "channel="+d.Channel+" via=settings")
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications turned off for an iPhone or iPad in Settings → Notifications, %s [%s]. If this was not you, sign out everywhere.", s.whereFrom(r), appleRef(d.Installation)), "")
+	writeJSON(w, http.StatusOK, api.OK{OK: true})
 }
 
 func (a *applePush) authorization() (string, error) {

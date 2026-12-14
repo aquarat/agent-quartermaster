@@ -17,6 +17,17 @@ export interface MockSub {
   last_error: string;
 }
 
+/** An Apple device registration as the broker stores it (MOBILE.md); the page never sees
+ * `installation`. created/updated/from are absent for a row an earlier build stored. */
+export interface MockAppleDevice {
+  id: string;
+  channel: string;
+  installation: string;
+  created_at?: string;
+  updated_at?: string;
+  from?: string;
+}
+
 const iso = (t = Date.now()) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const len = (s: string) => Buffer.from(s, "base64url").length;
@@ -43,6 +54,10 @@ export class MockNotifications {
   revealDeps?: RevealDeps;
   max = 10;
   subs: MockSub[] = [];
+  /** Apple alerts: off by default (most brokers have no [apns]); tests turn them on. */
+  apple = { available: false, channel: "production:com.example.approvals", max: 16, devices: [] as MockAppleDevice[] };
+  /** What was audited here (action, object, detail), as the broker would. */
+  audited: [string, string, string][] = [];
   /** What tests sent: subscription ids and "ntfy". */
   sent: string[] = [];
   /** The answer to the next push test (an HTTP status the "push service" gives). */
@@ -76,7 +91,36 @@ export class MockNotifications {
             }))
           : [],
       },
+      apple: {
+        available: this.apple.available,
+        channel: this.apple.available ? this.apple.channel : "",
+        max_devices: this.apple.max,
+        devices: this.apple.available
+          ? this.apple.devices.map((d) => {
+              const [environment, topic] = [d.channel.slice(0, d.channel.indexOf(":")), d.channel.slice(d.channel.indexOf(":") + 1)];
+              return {
+                id: d.id,
+                ref: d.installation.slice(-6).toUpperCase(),
+                installation_sha256: createHash("sha256").update(d.installation, "utf8").digest("hex"),
+                environment,
+                topic,
+                active: d.channel === this.apple.channel,
+                ...(d.created_at ? { created_at: d.created_at } : {}),
+                ...(d.updated_at ? { updated_at: d.updated_at } : {}),
+                ...(d.from ? { from: d.from } : {}),
+              };
+            })
+          : [],
+      },
     };
+  }
+
+  /** Add a device as the app's registration would (tests and a hand-run mock). */
+  addAppleDevice(o: Partial<MockAppleDevice> = {}): MockAppleDevice {
+    const now = iso();
+    const d: MockAppleDevice = { id: randomBytes(16).toString("hex"), channel: this.apple.channel, installation: randomBytes(16).toString("hex"), created_at: now, updated_at: now, from: "192.0.2.10", ...o };
+    this.apple.devices.push(d);
+    return d;
   }
 
   /** POST /api/ui/notifications/ntfy/reveal/{challenge,finish} (docs/API.md "Notifications"). */
@@ -141,6 +185,15 @@ export class MockNotifications {
     if (p === "/api/ui/notifications/ntfy/test") {
       if (!this.ntfy.configured) fail(409, "conflict", "ntfy is not configured on this broker");
       this.sent.push("ntfy");
+      return { ok: true };
+    }
+    const apple = /^\/api\/ui\/notifications\/apple\/([A-Za-z0-9_-]{1,64})\/remove$/.exec(p);
+    if (apple) {
+      if (!this.apple.available) fail(404, "not_found", "Apple alerts are not configured on this broker");
+      const d = this.apple.devices.find((x) => x.id === apple[1]);
+      if (!d) return fail(404, "not_found", "not found");
+      this.apple.devices = this.apple.devices.filter((x) => x !== d);
+      this.audited.push(["apple_remove", "apple:" + d.installation.slice(-6).toUpperCase(), `channel=${d.channel} via=settings`]);
       return { ok: true };
     }
     if (!p.startsWith("/api/ui/notifications/push/")) return undefined;

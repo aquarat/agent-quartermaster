@@ -115,6 +115,8 @@ describe("Settings → Notifications", () => {
     n.sent = [];
     n.available = true;
     n.ntfy = { configured: true, host: "ntfy.example.com", source: "config" };
+    n.apple = { available: false, channel: "production:com.example.approvals", max: 16, devices: [] };
+    n.audited = [];
   });
   afterAll(async () => {
     await win.happyDOM.abort();
@@ -246,6 +248,69 @@ describe("Settings → Notifications", () => {
     await idle(el);
     expect(n.subs).toEqual([]);
     expect(el.querySelector(".notify-status")!.textContent).toBe("Removed Chrome on Android.");
+  });
+
+  describe("iPhones and iPads with Apple alerts", () => {
+    test("not shown without an Apple provider", async () => {
+      n.addAppleDevice();
+      const el = await panel(fakeEnv());
+      expect(el.querySelector(".notify-apple")).toBeNull();
+      expect(el.textContent).not.toContain("Apple alerts");
+    });
+
+    test("each device: reference, environment, times and where it was registered from; never its installation id", async () => {
+      n.apple.available = true;
+      const a = n.addAppleDevice({ installation: "00112233445566778899aabbccddeeff", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-05T08:30:00Z", from: "203.0.113.9 (NL)" });
+      // A row an earlier build stored, on the sandbox channel the broker no longer sends to.
+      const old = n.addAppleDevice({ channel: "sandbox:com.example.approvals", installation: "ffeeddccbbaa99887766554433221100", created_at: undefined, updated_at: undefined, from: undefined });
+      const el = await panel(fakeEnv());
+      const list = el.querySelector<HTMLElement>(".notify-apple")!;
+      expect(list.querySelector("h3")!.textContent).toBe("iPhones and iPads that get Apple alerts (1 of 16)");
+      expect(list.textContent).toContain("cannot tell which of them, if any, is the device you are holding");
+      const row = list.querySelector<HTMLElement>(`.notify-apple-device[data-id="${a.id}"]`)!;
+      expect(row.querySelector("h4")!.textContent).toBe("iPhone or iPad apple:DDEEFF");
+      expect(row.textContent).toContain("production (com.example.approvals)");
+      expect(row.textContent).toContain("203.0.113.9 (NL)");
+      expect(row.querySelector("time[datetime='2026-12-01T10:00:00Z']")).not.toBeNull();
+      expect(row.querySelector("time[datetime='2026-12-05T08:30:00Z']")).not.toBeNull();
+      expect(row.classList.contains("inactive")).toBe(false);
+      // No "This device": a browser cannot know which installation it runs beside.
+      expect(el.querySelector(".notify-apple .badge")).toBeNull();
+      expect(el.innerHTML).not.toContain(a.installation);
+      expect(el.innerHTML).not.toContain(old.installation);
+      const stale = list.querySelector<HTMLElement>(`.notify-apple-device[data-id="${old.id}"]`)!;
+      expect(stale.classList.contains("inactive")).toBe(true);
+      expect(stale.textContent).toContain("None: the broker now sends to production:com.example.approvals.");
+      expect(stale.textContent).toContain("not recorded");
+    });
+
+    test("Remove deletes only that device, says so, and leaves the browsers alone", async () => {
+      n.apple.available = true;
+      const a = n.addAppleDevice({ installation: "0123456789abcdef0123456789abc123" });
+      const b = n.addAppleDevice({ installation: "0123456789abcdef0123456789abc456" });
+      await api.pushSubscribe!({ endpoint: "https://fcm.example.com/keep", keys: { p256dh: p256dh(), auth: randomBytes(16).toString("base64url") }, label: "Chrome on Android" });
+      const el = await panel(fakeEnv());
+      button(el.querySelector<HTMLElement>(`.notify-apple-device[data-id="${a.id}"]`)!, "Remove")!.click();
+      await idle(el);
+      expect(n.apple.devices.map((d) => d.id)).toEqual([b.id]);
+      expect(n.audited).toEqual([["apple_remove", "apple:ABC123", "channel=production:com.example.approvals via=settings"]]);
+      expect(n.subs.length).toBe(1);
+      expect(el.querySelector(".notify-status")!.textContent).toBe("Removed apple:ABC123. If the app on it turns alerts on again, that is announced as a new device.");
+      expect(el.querySelectorAll(".notify-apple-device").length).toBe(1);
+      expect(el.querySelectorAll(".notify-sub").length).toBe(1);
+    });
+
+    test("a device removed meanwhile: the broker's answer is shown and the list reloads", async () => {
+      n.apple.available = true;
+      const a = n.addAppleDevice();
+      const el = await panel(fakeEnv());
+      n.apple.devices = [];
+      button(el.querySelector<HTMLElement>(".notify-apple-device")!, "Remove")!.click();
+      await idle(el);
+      expect(el.querySelector(".notify-status")!.classList.contains("error")).toBe(true);
+      expect(el.querySelector(`.notify-apple-device[data-id="${a.id}"]`)).toBeNull();
+      expect(el.querySelector(".notify-apple .empty")!.textContent).toBe("None yet.");
+    });
   });
 
   test("at the limit, Enable is off and says why", async () => {

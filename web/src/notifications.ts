@@ -30,6 +30,32 @@ export interface NotificationsView {
    * `subscribe_revision`, the count of its changes (a change signs the next one). */
   ntfy: { configured: boolean; host: string; source: "config" | "database" | ""; subscribe_at: string; subscribe_revision: number };
   push: { available: boolean; vapid_public_key: string; max_subscriptions: number; subscriptions: PushSubscriptionView[] };
+  /** Apple alerts (MOBILE.md): absent from a broker without them. */
+  apple?: AppleView;
+}
+
+/** The iPhones and iPads registered for Apple alerts, of every channel the broker stored.
+ * `channel` is the provider's environment:topic: only devices on it get alerts. */
+export interface AppleView {
+  available: boolean;
+  channel: string;
+  max_devices: number;
+  devices: AppleDeviceView[];
+}
+
+/** One registration. Neither its token nor its installation id reaches the page: `ref` is the
+ * installation's last six hex digits, as notices and the audit name it. `installation_sha256`
+ * lets the app recognise its own row; a browser has nothing to compare it with. */
+export interface AppleDeviceView {
+  id: string;
+  ref: string;
+  installation_sha256: string;
+  environment: string;
+  topic: string;
+  active: boolean;
+  created_at?: string;
+  updated_at?: string;
+  from?: string;
 }
 
 export interface PushSubscribeBody {
@@ -496,6 +522,15 @@ export class NotificationsPanel {
     });
   }
 
+  /** Remove an iPhone or iPad: the same click as a browser's Remove (no tap, like adding one;
+   * decision 261130-105500-02), audited and announced by the broker. */
+  private removeApple(d: AppleDeviceView): Promise<void> {
+    return this.act(async () => {
+      await this.api.appleRemove!(d.id);
+      return `Removed apple:${d.ref}. If the app on it turns alerts on again, that is announced as a new device.`;
+    });
+  }
+
   private ntfyTest(): Promise<void> {
     return this.act(async () => {
       await this.api.ntfyTest!();
@@ -557,6 +592,45 @@ export class NotificationsPanel {
         s.last_failure_at ? [h("dt", null, "Last failure"), h("dd", { class: failedLast ? "warn" : "muted" }, when(s.last_failure_at), s.last_error ? ` (${vt(s.last_error)})` : "")] : null,
       ),
       h("div", { class: "actions" }, this.button("Test", "", () => this.test(s.id)), this.button("Remove", "deny", () => this.remove(s))),
+    );
+  }
+
+  /** An iPhone or iPad registered for Apple alerts. No "This device" badge: a browser cannot
+   * know which installation, if any, is the device it runs on. */
+  private appleRow(d: AppleDeviceView, channel: string): HTMLElement {
+    const when = (iso?: string) => (iso ? h("time", { datetime: iso, title: absoluteTime(iso) }, shortDate(iso)) : h("span", { class: "muted" }, "not recorded"));
+    const name = `apple:${vt(d.ref)}`;
+    return h(
+      "article",
+      { class: `row notify-apple-device${d.active ? "" : " inactive"}`, "data-id": d.id, "aria-label": `Apple alerts on ${name}` },
+      h("h4", null, "iPhone or iPad ", h("span", { class: "mono" }, name)),
+      h(
+        "dl",
+        { class: "facts" },
+        h("dt", null, "Environment"),
+        h("dd", null, vt(d.environment), d.topic ? [" (", h("span", { class: "mono" }, vt(d.topic)), ")"] : null),
+        d.active ? null : [h("dt", null, "Alerts"), h("dd", { class: "warn" }, "None: the broker now sends to ", h("span", { class: "mono" }, vt(channel)), ".")],
+        h("dt", null, "Registered"),
+        h("dd", null, when(d.created_at)),
+        h("dt", null, "Updated"),
+        h("dd", null, when(d.updated_at)),
+        h("dt", null, "Registered from"),
+        h("dd", null, d.from ? h("span", { class: "mono" }, vt(d.from)) : h("span", { class: "muted" }, "not recorded")),
+      ),
+      h("div", { class: "actions" }, this.button("Remove", "deny", () => this.removeApple(d))),
+    );
+  }
+
+  /** "iPhones and iPads": the devices registered for Apple alerts, each with Remove, so a
+   * device someone else registered need not be in hand to be removed. */
+  private appleList(a: AppleView): HTMLElement {
+    const on = a.devices.filter((d) => d.active).length;
+    return h(
+      "div",
+      { class: "notify-list notify-apple" },
+      h("h3", null, `iPhones and iPads that get Apple alerts (${on} of ${a.max_devices})`),
+      h("p", { class: "muted" }, "Each one was registered from the aqmas app, and each registration was announced with its reference (apple:…). This page cannot tell which of them, if any, is the device you are holding. Remove one you do not recognise: its alerts stop at once."),
+      a.devices.length ? a.devices.map((d) => this.appleRow(d, a.channel)) : h("p", { class: "empty" }, "None yet."),
     );
   }
 
@@ -810,6 +884,7 @@ export class NotificationsPanel {
             subs.length ? subs.map((s) => this.row(s)) : h("p", { class: "empty" }, "None yet."),
           )
         : null,
+      v.apple?.available ? this.appleList(v.apple) : null,
       this.ntfyCard(),
     );
   }
