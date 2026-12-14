@@ -194,6 +194,8 @@ default effort, and prices optional or automatic.
 
 ## Notifications
 
+- `261213-221400-01-native-apple-notifications.md`: opt-in Apple alerts point to
+  live owner requests. Only signing alerts request time-sensitive presentation.
 - `261201-234500-03-ntfy-subscribe-reveal.md`: Settings explains ntfy and links the apps; the
   topic URL, a subscribe link and the topic name are shown after a passkey tap of its own
   (audited and announced, never logged), never with the broker's credentials in a link;
@@ -208,6 +210,11 @@ default effort, and prices optional or automatic.
 - `261210-111131-01-notification-offer.md`: the Approvals page offers notifications once on
   each browser (a card; the browser's prompt follows its click), never again there once
   answered or turned on; not where it cannot work.
+- `261213-205557-01-apple-alerts.md` (Forgejo #13): an optional APNs channel and a mobile inbox
+  for the owner's native app; opaque alerts, registration without a tap as a tripwire, the
+  pending rows as the queue, `[apns]` configuration only; the fixes from its review; and the
+  device list with Remove in Settings → Notifications (guarded like a browser's Remove), so a
+  device registered with a stolen session can be removed without it.
 
 ## Cloudflare from the web UI
 

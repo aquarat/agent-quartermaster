@@ -96,6 +96,8 @@ export interface Api {
   pushSubscribe?(body: import("./notifications").PushSubscribeBody): Promise<{ id: string; created: boolean }>;
   pushRemove?(id: string): Promise<unknown>;
   pushTest?(id: string): Promise<{ ok: boolean; status?: number }>;
+  /** POST /api/ui/notifications/apple/{id}/remove: an Apple device's registration (MOBILE.md). */
+  appleRemove?(id: string): Promise<unknown>;
   ntfyTest?(): Promise<unknown>;
   /** POST /api/ui/notifications/ntfy/reveal/{challenge,finish}: the topic URL after a passkey tap. */
   ntfyReveal?<T>(path: 'challenge' | 'finish', body: unknown): Promise<T>;
@@ -207,6 +209,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     pushSubscribe: (body) => call('POST','/api/ui/notifications/push/subscribe',body),
     pushRemove: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/remove`,{}),
     pushTest: (id) => call('POST',`/api/ui/notifications/push/${seg(id)}/test`,{}),
+    appleRemove: (id) => call('POST',`/api/ui/notifications/apple/${seg(id)}/remove`,{}),
     ntfyTest: () => call('POST','/api/ui/notifications/ntfy/test',{}),
     ntfyReveal: (path, body) => call('POST',`/api/ui/notifications/ntfy/reveal/${path}`,body),
     ntfySubscribeAt: (path, body) => call('POST',`/api/ui/notifications/ntfy/subscribe-at/${path}`,body),

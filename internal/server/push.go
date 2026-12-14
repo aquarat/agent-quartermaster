@@ -92,6 +92,7 @@ type notice struct {
 // announce tells the owner about a new pending item on every configured channel. Call it
 // after the item's transaction has committed.
 func (s *Server) announce(n notice) {
+	s.wakeApple()
 	s.notify.Send(n.Title, n.Text, n.URL)
 	s.push.kick(s.flushPush)
 }
@@ -402,15 +403,20 @@ func cleanHost(h string) string {
 // behind Cloudflare, the address and country Cloudflare reports (the client cannot set them);
 // otherwise the TCP peer. Plus the time, in UTC.
 func (s *Server) whereFrom(r *http.Request) string {
+	return "from " + s.clientPlace(r) + " at " + s.now().UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// clientPlace is whereFrom without the time: the address, and the country when Cloudflare
+// reports one ("203.0.113.7 (GB)").
+func (s *Server) clientPlace(r *http.Request) string {
 	ip := peerIP(r)
 	if v := strings.TrimSpace(r.Header.Get("Cf-Connecting-Ip")); net.ParseIP(v) != nil {
 		ip = v
 	}
-	out := "from " + ip
 	if c := r.Header.Get("Cf-Ipcountry"); len(c) == 2 && c[0] >= 'A' && c[0] <= 'Z' && c[1] >= 'A' && c[1] <= 'Z' {
-		out += " (" + c + ")"
+		ip += " (" + c + ")"
 	}
-	return out + " at " + s.now().UTC().Format("2006-01-02 15:04 UTC")
+	return ip
 }
 
 // changeAllowed applies the limit on subscription additions and removals.
@@ -456,6 +462,7 @@ func (s *Server) notificationRoutes(m *http.ServeMux) {
 	m.Handle("POST /api/ui/notifications/push/subscribe", s.requireSession(s.handlePushSubscribe))
 	m.Handle("POST /api/ui/notifications/push/{id}/remove", s.requireSession(s.handlePushRemove))
 	m.Handle("POST /api/ui/notifications/push/{id}/test", s.requireSession(s.handlePushTest))
+	m.Handle("POST /api/ui/notifications/apple/{id}/remove", s.requireSession(s.handleAppleRemove))
 }
 
 // ntfyView is the ntfy side of the view: the topic's host and where it is configured, and the
@@ -495,6 +502,10 @@ func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request, _ s
 			out.Push.Subscriptions = append(out.Push.Subscriptions, api.PushSubscription{ID: p.ID, Label: p.Label, Service: webpush.Service(p.Endpoint),
 				EndpointSHA256: sha256Hex([]byte(p.Endpoint)), CreatedAt: p.Created, LastSuccessAt: p.LastSuccess, LastFailureAt: p.LastFailure, LastError: p.LastError})
 		}
+	}
+	if out.Apple, err = s.appleView(r.Context()); err != nil {
+		s.writeErr(w, r, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -2,7 +2,9 @@
 
 A request blocks until the owner decides, and it expires after ten minutes. The owner has to
 notice it even when the approval page is minimised, in another tab or closed. aqmas has two
-channels (owner decision `decisions/261130-103833-02-notifications.md`); use either or both:
+channels (owner decision `decisions/261130-103833-02-notifications.md`); use either or both.
+A third, Apple alerts for the owner's native app, is optional and off unless configured
+([below](#apple-alerts-for-the-native-app-optional)).
 
 | | Web Push | ntfy |
 |---|---|---|
@@ -269,3 +271,49 @@ On Android, allow the app to run in the background for timely alerts.
 `aqmas-lock-alert.service` (SEAL-OPERATIONS.md, "Restart alert") tells you when a restart has
 closed every bucket. It has its own topic URL and publish-only token in `/etc/aqmas-alert/`,
 outside the broker's reach; this page does not show or change it.
+
+## Apple alerts for the native app (optional)
+
+A third channel, off unless the operator configures `[apns]` (setup, protocol and checks:
+[MOBILE.md](../MOBILE.md); decision `decisions/261213-205557-01-apple-alerts.md`). The owner's
+iPhone or iPad app signs in with the same Cloudflare Access identity and passkey as the web
+page and registers its Apple device token with the broker; the broker sends one alert per
+waiting request to each registered device. It does not replace Web Push or ntfy: each channel
+works, and fails, on its own.
+
+- **What it says:** a fixed line ("An approval is waiting.") and the request's id, nothing
+  else: no host, kind, reason, path or value. Apple sees the id and the timing, as the ntfy
+  server sees the card link. A tap opens the app, which fetches the live inbox; a request
+  decided on the web meanwhile shows as no longer pending, and the app clears its alert.
+- **Delivery:** the pending items are the queue. A loop started once the broker serves wakes
+  on every new request, and every 15 s, and sends each pending request once to each device
+  (`apple_sent`, kept until the request's expiry; `apns-expiration` is the same expiry, and the
+  request id is the `apns-collapse-id`). Failures are retried while the request waits; a
+  failure every send would meet (Apple not reached, the provider key refused, a rate limit, an
+  outage) ends that round. The log names the HTTP status and Apple's reason, once per 10
+  minutes. A token Apple refuses for good (410, `BadDeviceToken`, `DeviceTokenNotForTopic`) is
+  removed, audited `apple_expired` and announced.
+- **Devices:** registering a new device, and removing one, are audited (`apple_register`,
+  `apple_remove`) and announced on ntfy and to every browser with where the change came from,
+  as a tripwire like a new browser. A new token for a device already registered is audited
+  (`apple_reregister`) only: the app proves it by its installation id, which the broker never
+  shows. At most 16 devices; additions and removals share the browsers' 5 per 10 minutes.
+  Signing out of the app does not unregister it: use **Stop alerts** in the app first.
+- **The device list:** Settings → Notifications lists every registered iPhone and iPad below
+  the browsers (only when `[apns]` is configured): its reference (`apple:ABC123`, the last six
+  hex digits of its installation id, as the notices name it), its environment (production or
+  sandbox; a device on a channel the broker no longer sends to is marked as getting no
+  alerts), when it was registered and when its token last changed, and the address (and
+  Cloudflare's country) it was registered from. Rows an earlier build stored show "not
+  recorded" for these. The page cannot tell which device, if any, is the one in your hand,
+  so no row is marked "this device". **Remove** works like a browser's Remove: the session
+  and the usual POST guards, no passkey tap, the same 5 changes per 10 minutes; it deletes
+  the registration and its delivery records, is audited `apple_remove` (detail
+  `via=settings`) and announced on ntfy and to every browser with where it came from. The
+  device gets no more alerts, not even for requests already waiting. Other devices and the
+  browsers are untouched. If the app on it registers again, that is a new device: announced,
+  counted and listed under a new id. So a device registered with a stolen session can be
+  removed without having it; sign out everywhere as well, or it can come back.
+- **The provider key** is a file outside the database (`[apns] key_file`), owned by aqmasd's
+  user, mode 0600 or 0400; anything else stops the start. Device tokens, and where each
+  device was registered from, are in the database, not sealed (BUCKETS.md §9).

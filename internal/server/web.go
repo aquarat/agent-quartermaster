@@ -42,6 +42,8 @@ func (s *Server) WebHandler() http.Handler {
 	// Session required.
 	api.Handle("POST /api/ui/logout", s.requireSession(s.handleLogout))
 	api.Handle("GET /api/ui/state", s.requireSession(s.handleState))
+	api.Handle("GET /api/ui/mobile/inbox", s.requireSession(s.mobileInbox))
+	api.Handle("POST /api/ui/mobile/{action}", s.requireSession(s.mobileDevice))
 	api.Handle("GET /api/ui/hosts", s.requireSession(s.handleHosts))
 	api.Handle("GET /api/ui/updates", s.requireSession(s.handleUpdates))
 	api.Handle("GET /api/ui/help", s.requireSession(s.handleHelp))

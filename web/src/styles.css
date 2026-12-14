@@ -3177,7 +3177,8 @@ dialog.search-dialog::backdrop {
   display: grid;
   gap: 8px;
 }
-.notify-sub h4 {
+.notify-sub h4,
+.notify-apple-device h4 {
   margin: 0;
   overflow-wrap: anywhere;
 }
