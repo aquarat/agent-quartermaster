@@ -496,7 +496,7 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
-**Rolling back from the release with Apple alerts to 0.22.0.** By hand (decision
+**Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration
 key it does not know, so a rollback that keeps `[apns]` does not start at all. The automatic
@@ -505,7 +505,7 @@ release runs. The tables `apple_devices` and `apple_sent` stay and are ignored; 
 version is unchanged. Apple alerts stop; the web console, Web Push and ntfy are unchanged.
 Revoke the provider key at Apple if it should not outlive the rollback.
 
-**Rolling back from the release with item deletion requests to 0.22.0** (decision
+**Rolling back from 0.23.0 (item deletion requests) to 0.22.0** (decision
 `261213-210811-01`). Nothing needs preparation. The table `item_deletions` and its triggers
 (`item_del_end_set`, `item_del_end_admission`) stay: 0.22.0 never reads the table, and the
 triggers only mark a waiting request `expired` when its item or the host's admission changes.
@@ -517,7 +517,7 @@ purge work as for any other. A purge on 0.22.0 of an item that a deletion reques
 the emptied, archived row as a tombstone, because 0.22.0's purge does not know the table that
 still names it (its audit row says `tombstone=kept`).
 
-**Rolling back from the release with workload grants to 0.22.0.** By hand (decision
+**Rolling back from 0.23.0 (workload grants) to 0.22.0.** By hand (decision
 `261213-235700-01`, [WORKLOADS.md](WORKLOADS.md)). The tables `wl_principals`, `wl_workloads`,
 `wl_grants` and `wl_nonces` and the triggers `wl_end_host` (on `hosts`) and `wl_end_admission`
 (on `org_hosts`) stay. 0.22.0 ignores the tables; the triggers write only to them, so revoking a

@@ -2,7 +2,7 @@
 
 - Date: 2026-12-13
 - Decided by: a contributor (AI agent), following the owner's request for reliable iOS alerts
-- Status: built on `feature/ios-apns`, not released
+- Status: released in 0.23.0 (alerts off until `[apns]` is configured)
 - Replaces: nothing. Independent of Web Push and ntfy.
 
 Use the pending snapshot as the source for the native inbox and the delivery
