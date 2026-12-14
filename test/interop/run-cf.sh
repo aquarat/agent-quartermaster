@@ -49,24 +49,25 @@ if ! "$T/bin/aqmasd" version | grep -q 'web ui: embedded'; then
 fi
 AQMASD=$T/bin/aqmasd AQMAS=$T/bin/aqmas
 
-free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
-PA=$(free_port) PW=$(free_port) PF=$(free_port)
+source "$ROOT/test/interop/ports.sh"
+free_ports PA PW # aqmasd's: in the configuration, kept across restarts
 ORIGIN=https://aqmas.interop.test
 ACCT=0123456789abcdef0123456789abcdef
 ZID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 TUN=7e570b05-0000-4000-8000-000000000000
 DB=11111111-2222-4333-8444-555555555555
-FAKE=http://127.0.0.1:$PF
 # Fake parent tokens: random, never printed; the leak check at the end greps for them.
 PROXY_TOK=fake-proxy-parent-$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')
 MINTER_TOK=fake-minter-parent-$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')
 (umask 077 && printf '%s\n' "$PROXY_TOK" >"$T/tok/proxy" && printf '%s\n' "$MINTER_TOK" >"$T/tok/minter" &&
 	printf '%s\n%s\n' "$PROXY_TOK" "$MINTER_TOK" >"$T/tok/fakecf")
 
-# --- fake Cloudflare ---
-"$T/bin/fakecf" -listen "127.0.0.1:$PF" -token-file "$T/tok/fakecf" -account $ACCT \
+# --- fake Cloudflare (binds port 0 itself and logs the port it got) ---
+"$T/bin/fakecf" -listen 127.0.0.1:0 -token-file "$T/tok/fakecf" -account $ACCT \
 	-zone example.com=$ZID -tunnel home=$TUN -d1 times=$DB >"$T/fakecf.log" 2>&1 &
 PIDS+=($!)
+PF=$(listening_port "$T/fakecf.log" 'fakecf: listening on')
+FAKE=http://127.0.0.1:$PF
 for _ in $(seq 50); do curl -fsS "$FAKE/__fake/state" >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS "$FAKE/__fake/state" >/dev/null || fail "fakecf did not start"
 fakereq() { curl -fsS "$FAKE/__fake/requests" | sed "s/^null$/[]/"; }

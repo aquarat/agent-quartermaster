@@ -56,9 +56,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'echo "interop: failed at line $LINENO; logs in $T (KEEP=1 keeps them)" >&2; KEEP=1' ERR
 
-free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
-PA=$(free_port) PW=$(free_port) PS=$(free_port) PS2=$(free_port)
-PF=$(free_port) PG=$(free_port)
+source "$ROOT/test/interop/ports.sh"
+free_ports PA PW PS PS2 # aqmasd's and the test sshd's: in the configuration, kept across restarts
+# The release sources, GitHub's ($PG) and the second ($PF), bind port 0 themselves and run to
+# the end; what they serve is seeded into $T/releases/$VERSION further down (until then: 404).
+for s in second github; do
+	bun "$ROOT/test/interop/release-source.ts" "$VERSION" "$T/releases/$VERSION/SHA256SUMS" >"$T/release-$s.log" 2>&1 &
+	PIDS+=($!)
+done
+PF=$(listening_port "$T/release-second.log" 'release-source: listening on')
+PG=$(listening_port "$T/release-github.log" 'release-source: listening on')
 ME=$(id -un)
 ORIGIN=https://aqmas.interop.test
 mkdir -p "$T"/{data,sshd/principals,client/config,client/cache}
@@ -229,10 +236,7 @@ v=$(cat "$ROOT/VERSION")
 make -C "$ROOT" release >/dev/null
 mkdir -p "$T/releases/$v" "$T/upgrade"
 cp "$ROOT/dist/"aqmas-* "$ROOT/dist/SHA256SUMS" "$ROOT/dist/SHA256SUMS.extra" "$ROOT/dist/SHA256SUMS.more" "$T/releases/$v/"
-for port in "$PF" "$PG"; do
-  bun "$ROOT/test/interop/release-source.ts" "$port" "$v" "$T/releases/$v/SHA256SUMS" & PIDS+=($!)
-  for _ in {1..50}; do curl -fsS "http://127.0.0.1:$port/releases/tags/v$v" >/dev/null 2>&1 && break; sleep 0.1; done
-done
+# The release sources ($PF, $PG), running since the start, serve these files from now on.
 # Both sources must serve the same manifest before it becomes the cached release identity.
 bun -e 'const [v,commit,...ports]=process.argv.slice(1);const get=async(p,n)=>{const r=await (await fetch(`http://127.0.0.1:${p}/releases/tags/v${v}`)).json();const a=r.assets.find(a=>a.name===n);return await (await fetch(`http://127.0.0.1:${p}/releases/assets/${a.id}`)).text()};
 const parse=t=>Object.fromEntries(t.trim().split("\n").map(l=>l.split("  ").reverse()));const sums=[],extra=[],more=[];for(const p of ports){sums.push(await get(p,"SHA256SUMS"));extra.push(await get(p,"SHA256SUMS.extra"));more.push(await get(p,"SHA256SUMS.more"))}

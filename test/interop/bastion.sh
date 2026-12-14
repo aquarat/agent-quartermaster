@@ -62,7 +62,7 @@ bastion_sshd() {
 
 bastion_scenario() {
 	local PB PI pid id out CAFP ENR bad
-	PB=$(free_port) PI=$(free_port)
+	free_ports PB PI # sshd ports, chosen in advance: PB goes into the setup request long before its sshd starts
 	bastion_sys_tool
 	: >"$T/sys.log"
 	printf 'bash\t5.2.26-3.fc99.aarch64\nkernel-core\t6.11.4-300.fc99.aarch64\nopenssh-server\t9.6p1-1.fc99.aarch64\n' >"$T/rpm.list"
