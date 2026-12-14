@@ -59,6 +59,27 @@ alternate decision route. Request and response details: [docs/API.md](docs/API.m
   `installation`. Success for a test means Apple accepted the notification.
   It doesn't prove delivery to a phone.
 
+## The device list
+
+Settings → Notifications on the web page lists every registered device, so
+the owner can remove one without holding it (for example a device someone
+registered with a stolen session). `GET /api/ui/notifications` returns them
+under `apple.devices`: an opaque list id, the reference the notices use
+(`apple:` and the installation id's last six hex digits), the environment
+and topic, whether it is on the broker's current channel, when it was
+registered and when its token last changed, and the client address (and
+Cloudflare's country) it was registered from. The token and installation id
+are never in the list. `installation_sha256` lets the app mark its own row;
+the web page has nothing to compare it with, so it marks none.
+
+`POST /api/ui/notifications/apple/{id}/remove` deletes the registration and
+its delivery records. It takes the same session, CSRF guards and rate limit
+as removing a browser (no passkey tap) and is audited `apple_remove` with
+`via=settings` and announced like a removal from the device. The device gets
+no further alerts. The app is not told: its next test answers 409, and its
+next registration is a new device, announced and rate-limited again. Other
+devices and the browsers are untouched.
+
 Devices and per-request acceptance records are stored in SQLite, scoped to
 the channel. Protect the database and backups like browser subscriptions.
 The delivery loop starts once the broker serves (after it holds the data
@@ -82,4 +103,7 @@ an in-process vault. For a real device, enable notifications after sign-in, send
 a test, lock the phone, switch to cellular, and request a signature on a test
 artifact. Compare the reference and digest before approving. Repeat with a
 denial, an expired request, and a request handled on the web before tapping.
-Check that ntfy and browser push still work when APNs is unavailable.
+Check that ntfy and browser push still work when APNs is unavailable. Then
+find the device in Settings → Notifications by the reference in its
+registration notice, remove it there, and check that the removal is announced
+and that the next request alerts no longer reach it.

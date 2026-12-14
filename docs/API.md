@@ -333,7 +333,7 @@ its own (below); the usual POST guards apply. Design and payloads: [NOTIFICATION
 
 | endpoint | body | response |
 |---|---|---|
-| `GET /api/ui/notifications` | | `{ntfy: {configured, host, source, subscribe_at, subscribe_revision}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}}` |
+| `GET /api/ui/notifications` | | `{ntfy: {configured, host, source, subscribe_at, subscribe_revision}, push: {available, vapid_public_key, max_subscriptions, subscriptions: [PushSubscription]}, apple: {available, channel, max_devices, devices: [AppleDevice]}}` (`apple` below) |
 | `POST /api/ui/notifications/push/subscribe` | `{endpoint, keys: {p256dh, auth}, label, replaces?}` (a `PushSubscription.toJSON()` plus a label; other fields are ignored) | `{id, created}`. A re-registration (`created` false, not announced): the same endpoint again (keys and label updated), or a new endpoint with `replaces` = this browser's previous endpoint URL (the entry keeps its id and label). Anything else is a new browser: 429 `rate_limited` beyond 5 additions or removals per 10 minutes |
 | `POST /api/ui/notifications/push/{id}/remove` | `{}` | `OK`; 404 when unknown; 429 as above |
 | `POST /api/ui/notifications/push/{id}/test` | `{}` | `{ok, status}` (the push service's HTTP status); 502 `push_failed` when the service refused (the message names its answer), 410 `expired` when it no longer knows the subscription (removed), 429 `rate_limited` within 5 s of the last push test (to any browser) |
@@ -342,15 +342,31 @@ its own (below); the usual POST guards apply. Design and payloads: [NOTIFICATION
 | `POST /api/ui/notifications/ntfy/reveal/finish` (0.15.0) | `{challenge_id, assertion}` | `{topic_url, host}` (`Cache-Control: no-store`); 409 when the topic changed since the challenge |
 | `POST /api/ui/notifications/ntfy/subscribe-at/challenge` (0.16.0) | `{old, new, revision}`: the `ntfy.subscribe_at` and `ntfy.subscribe_revision` the page shows, and the address asked for (`""` clears) | `{challenge_id, canonical, public_key}`; 400 `bad_request` for an address that is not valid or not in normal form (the message names the normal form) or when nothing changes; 409 `conflict` when the broker has another address or revision, or to set one without a topic; 403 for a session that is not the owner's |
 | `POST /api/ui/notifications/ntfy/subscribe-at/finish` (0.16.0) | `{challenge_id, assertion}` | `{subscribe_at, revision}`; 400 for a challenge of another action; 409 when the address or revision changed since the challenge |
+| `POST /api/ui/notifications/apple/{id}/remove` (Apple alerts) | `{}` | `OK`: the device registration with that list id, of any channel, and its delivery records are deleted; audited `apple_remove` (detail `channel=… via=settings`) and announced on ntfy and to every browser with the client address; 404 when unknown or without an APNs provider; 429 `rate_limited` as for browsers (the same 5 additions or removals per 10 minutes) |
 | `GET /api/ui/mobile/inbox` (Apple alerts) | | `{pending: [{id, host, kind, expires}], channel}`: what the Approvals page lists (`expires` in Unix ms), and `environment:topic` of the APNs provider (`""` without one); 409 when the broker does not serve approvals in this mode |
 | `POST /api/ui/mobile/register` (Apple alerts) | `{channel, installation, token}`: the channel from the inbox, 16 random bytes and the APNs device token, both lower-case hex | `{ok}`. The same pair again changes nothing; a new token for a known installation replaces it (audited `apple_reregister`, not announced); a new installation is audited `apple_register` and announced. 400 for a wrong channel or malformed value, 409 without a provider or beyond 16 devices, 429 `rate_limited` beyond 5 browser or device additions or removals per 10 minutes |
-| `POST /api/ui/mobile/remove` (Apple alerts) | `{channel, installation}` | `{ok}` (also when not registered); audited `apple_remove` and announced; 429 as above |
+| `POST /api/ui/mobile/remove` (Apple alerts) | `{channel, installation}` | `{ok}` (also when not registered); audited `apple_remove` and announced; 429 as above. The owner can also remove any device from Settings → Notifications (`notifications/apple/{id}/remove`, above) |
 | `POST /api/ui/mobile/test` (Apple alerts) | `{channel, installation}` | `{ok}` when Apple accepted the alert (not proof of delivery); 409 when not registered or refused (the message names Apple's status and reason), 429 within 5 s of the last test; audited `apple_test` |
 
 The mobile routes take the web page's session, Access identity and POST guards; they decide
 nothing. The app approves and denies through the routes the page uses, with the same passkey
 challenge ([MOBILE.md](../MOBILE.md)).
 
+- `apple` lists the iPhones and iPads registered for Apple alerts, so the owner can remove one
+  without having it in hand (one registered with a stolen session, for instance). `available`
+  is false, and `devices` empty, without an `[apns]` provider; `channel` is the provider's
+  `environment:topic` and `max_devices` the limit per channel (16). Each `AppleDevice` is
+  `{id, ref, installation_sha256, environment, topic, active, created_at?, updated_at?, from?}`:
+  `id` is an opaque list id (the handle for Remove); `ref` the installation's last six hex
+  digits in capitals, as notices and the audit name it (`apple:ABC123`); `installation_sha256`
+  the lower-case hex SHA-256 of the installation id, so the app (which knows its own) can mark
+  its row, as `endpoint_sha256` does a browser's; `active` whether it is on `channel` (only those
+  get alerts); `created_at` when the installation registered, `updated_at` when its token last
+  changed, `from` the address (and Cloudflare's country) it registered from: these three are
+  absent for a row an earlier build stored. Neither the device token nor the installation id is
+  ever in the view. Remove takes the session and the usual POST guards, no passkey tap, like a
+  browser's Remove (decision `261130-105500-02`). The app on a removed device can register again;
+  that is a new device (new list id, announced, counted).
 - `ntfy.host` is the host name of the topic URL only (without a port, as the URL writes it):
   the URL is a capability and is sent only by `ntfy/reveal/finish`, after a fresh passkey tap
   (decisions `261201-234500-03`, `261202-001254-01`). The challenge takes this same string and
@@ -400,6 +416,9 @@ challenge ([MOBILE.md](../MOBILE.md)).
 - Audit: `push_subscribe`, `push_resubscribe`, `push_remove`, `push_test`, `push_expired`
   (system, after a 404/410), `ntfy_test`, `ntfy_reveal`, `notice_topic_set`, `notice_topic_clear` (object
   `push:<id>` or `ntfy`; the detail has the label and the service or ntfy host, never a URL).
+  Apple alerts: `apple_register`, `apple_reregister`, `apple_remove` (from the app, detail
+  `channel=…`; from Settings → Notifications, `channel=… via=settings`), `apple_test`,
+  `apple_expired` (system), object `apple:<ref>`, never a token or installation id.
   A new or removed subscription, and one dropped after a 404/410, is also announced on ntfy
   and by Web Push to the other browsers, with the client address and country as the broker
   sees them (`Cf-Connecting-Ip`/`Cf-Ipcountry` behind Cloudflare, else the TCP peer) and the

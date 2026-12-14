@@ -298,8 +298,22 @@ works, and fails, on its own.
   as a tripwire like a new browser. A new token for a device already registered is audited
   (`apple_reregister`) only: the app proves it by its installation id, which the broker never
   shows. At most 16 devices; additions and removals share the browsers' 5 per 10 minutes.
-  Signing out of the app does not unregister it: use **Stop alerts** in the app first. The
-  approval page does not list Apple devices yet.
+  Signing out of the app does not unregister it: use **Stop alerts** in the app first.
+- **The device list:** Settings → Notifications lists every registered iPhone and iPad below
+  the browsers (only when `[apns]` is configured): its reference (`apple:ABC123`, the last six
+  hex digits of its installation id, as the notices name it), its environment (production or
+  sandbox; a device on a channel the broker no longer sends to is marked as getting no
+  alerts), when it was registered and when its token last changed, and the address (and
+  Cloudflare's country) it was registered from. Rows an earlier build stored show "not
+  recorded" for these. The page cannot tell which device, if any, is the one in your hand,
+  so no row is marked "this device". **Remove** works like a browser's Remove: the session
+  and the usual POST guards, no passkey tap, the same 5 changes per 10 minutes; it deletes
+  the registration and its delivery records, is audited `apple_remove` (detail
+  `via=settings`) and announced on ntfy and to every browser with where it came from. The
+  device gets no more alerts, not even for requests already waiting. Other devices and the
+  browsers are untouched. If the app on it registers again, that is a new device: announced,
+  counted and listed under a new id. So a device registered with a stolen session can be
+  removed without having it; sign out everywhere as well, or it can come back.
 - **The provider key** is a file outside the database (`[apns] key_file`), owned by aqmasd's
-  user, mode 0600 or 0400; anything else stops the start. Device tokens are in the database,
-  not sealed (BUCKETS.md §9).
+  user, mode 0600 or 0400; anything else stops the start. Device tokens, and where each
+  device was registered from, are in the database, not sealed (BUCKETS.md §9).

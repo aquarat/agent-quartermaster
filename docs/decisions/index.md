@@ -205,7 +205,9 @@ default effort, and prices optional or automatic.
   answered or turned on; not where it cannot work.
 - `261213-205557-01-apple-alerts.md` (Forgejo #13): an optional APNs channel and a mobile inbox
   for the owner's native app; opaque alerts, registration without a tap as a tripwire, the
-  pending rows as the queue, `[apns]` configuration only; and the fixes from its review.
+  pending rows as the queue, `[apns]` configuration only; the fixes from its review; and the
+  device list with Remove in Settings → Notifications (guarded like a browser's Remove), so a
+  device registered with a stolen session can be removed without it.
 
 ## Cloudflare from the web UI
 
