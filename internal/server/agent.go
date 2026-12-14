@@ -45,6 +45,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.githubAgentRoutes(mux)
 	s.forgejoAgentRoutes(mux)
 	s.itemAgentRoutes(mux)
+	s.workloadAgentRoutes(mux)
 	s.orgAgentRoutes(mux)
 	s.targetAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))

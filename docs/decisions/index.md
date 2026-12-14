@@ -11,6 +11,19 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Workload grants (Forgejo #16)
+
+- `261213-235700-01-workload-grants.md`: run-scoped grants for one workload of a trusted
+  launcher, checked online by a trusted resource service. Launchers and resources are
+  principals with their own Ed25519 keys, bound to one enrolment and approved with a passkey
+  (a launcher with a signed ceiling); every call is signed (time, single-use nonce, body hash)
+  as well as mTLS; each workload is bound to a fresh proof key outside the job; each grant (one
+  audience, resource and operation, a lifetime and a use budget) is a passkey card; every use
+  is a single-use proof checked by `POST /v2/workload/check`, which fails closed; no host grant
+  or standing rule is ever consulted; revocation needs only the session and takes effect at the
+  next check; accepted operations run to completion. First increment; the owner's questions are
+  in the record.
+
 ## Fleet CLI upgrades
 
 - `261130-213545-01-fleet-upgrade-pull-agent.md`: an opt-in timer on each host pulls and

@@ -51,6 +51,10 @@ MCP `aqmas_delete_item`): asking changes nothing; one passkey tap over the exact
 ID and revision) moves it to the Vault's bin as the owner's own Delete does, ending its grants
 and rules (API.md "Item deletion requests", decision `261213-210811-01`).
 
+See [Workload grants](WORKLOADS.md) for grants to one workload (one job's run) of a trusted
+launcher, bound to a proof key outside the job and checked online by a trusted resource
+service; nothing there is granted to a host.
+
 ## Key decisions
 
 - **Approval channel:** web UI served by aqmasd on 127.0.0.1 on the bastion, published through
@@ -162,6 +166,7 @@ deploy/bastion/                aqmasd.service, install.sh, cloudflared unit + co
 deploy/hosts/                  10-aqmas.conf, install-host-trust.sh, forgejo-ca.md
 test/interop/                  run.sh (real binaries end to end), owner.ts, softauthn.ts
 internal/inspect/              the bastion inspect account's forced command (`aqmasd inspect`)
+internal/workload/             workload grants: call signatures, proofs, launcher client, fail-closed checker
 docs/                          DESIGN.md, API.md, HOSTS.md, CLOUDFLARE.md, UPDATES.md, BASTION-ACCESS.md
 ```
 

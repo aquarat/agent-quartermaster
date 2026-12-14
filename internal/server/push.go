@@ -63,8 +63,10 @@ const (
 	pkForgejo     = "forgejo"       // a Forgejo grant request (docs/FORGEJO.md)
 	pkForgejoIss  = "forgejo-issue" // an issue to file with its exact text
 	pkOrgRequest  = "org-request"
-	pkTargetProp  = "target-proposal" // an SSH target proposal (targetproposals.go)
-	pkItemDelete  = "item-delete"     // a request to delete a whole Vault item (itemdelete.go)
+	pkTargetProp  = "target-proposal"    // an SSH target proposal (targetproposals.go)
+	pkItemDelete  = "item-delete"        // a request to delete a whole Vault item (itemdelete.go)
+	pkWLPrincipal = "workload-principal" // a launcher or resource principal (workload.go)
+	pkWLGrant     = "workload-grant"     // a grant for one workload (workload.go)
 )
 
 var pendingWords = map[string]string{
@@ -73,6 +75,7 @@ var pendingWords = map[string]string{
 	pkSign: "signatures", pkSSHKey: "SSH logins with a key", pkSSHHandout: "a PRIVATE SSH key hand-out",
 	pkExec: "to run a command", pkGitHub: "GitHub access", pkForgejo: "Forgejo access", pkForgejoIss: "to file a Forgejo issue", pkSSHUnbound: "SSH access NOT bound to its address",
 	pkOrgRequest: "to join or create an organisation", pkTargetProp: "to add an SSH target", pkItemDelete: "to DELETE a Vault item",
+	pkWLPrincipal: "a workload launcher or resource", pkWLGrant: "a workload grant",
 }
 
 func kindWords(k string) string {

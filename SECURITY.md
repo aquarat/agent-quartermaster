@@ -31,7 +31,8 @@ will be credited in the advisory unless you ask not to be.
 
 - The broker `aqmasd`: the agent API (mTLS), the approval page and its API, passkey
   (WebAuthn) ceremonies and signed approvals, grant and certificate issuance, the sealed
-  store and its buckets, the Cloudflare proxy and token minting.
+  store and its buckets, the Cloudflare proxy and token minting, workload grants and their
+  check ([docs/WORKLOADS.md](docs/WORKLOADS.md)).
 - The root maintenance runner and the self-update path: approval verification, the release
   sources and their comparison, the sandboxed rebuild and installer
   ([docs/UPDATES.md](docs/UPDATES.md), [docs/SETUP.md](docs/SETUP.md)).

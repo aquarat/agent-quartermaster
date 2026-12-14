@@ -25,6 +25,7 @@ import { CERT_PROFILE, CERT_SECONDS, FLAG_ANALYSIS, FLAG_HIGH_RISK, MAX_STDIN, f
 import { anyHigh, decodeFindings, type Finding } from "./cmdcheck";
 import { parseTemplatesPlan, templatePlanRows } from "./execplan";
 import { describeOrgRequest, describeOrgRequestSettings, parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "./orgplan";
+import { WORKLOAD_ACTIONS, describeWorkload, parseWorkloadParams } from "./workloadplan";
 
 export interface Canonical {
   principal?: string; replaces_id?: string;
@@ -75,6 +76,9 @@ const ALLOWED_KEYS: Record<string, string[]> = {
   // Fleet CLI upgrades (docs/UPDATES.md "Automatic fleet upgrades"): id "cli", params
   // {"mode":"follow","version":"X.Y.Z"}.
   fleet: [...COMMON_KEYS, "params"],
+  // Workload grants (docs/WORKLOADS.md): id a principal's or a grant's ID, params the record
+  // the card shows (web/src/workloadplan.ts).
+  workload: [...COMMON_KEYS, "params"],
 };
 // kind "cloudflare" (API.md 5.4): a different, exact key set for request/standing/grant.
 const CF_KEYS: Record<string, string[]> = {
@@ -113,6 +117,7 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
   setup: ["run"],
   vetting: ["set", "cap", "purge", "sign-in", "sign-out"],
   fleet: ["set"],
+  workload: [...WORKLOAD_ACTIONS],
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
 for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KEYS,'plan'];ALLOWED_ACTIONS[k]=v;}
@@ -286,6 +291,14 @@ export function parseCanonical(text: string): Canonical {
   if (c.object === "setup") checkSetup(c);
   if (c.object === "vetting") checkVetting(c);
   if (c.object === "fleet") checkFleet(c);
+  if (c.object === "workload") {
+    if (c.v !== 1) throw new CanonicalError("a workload decision requires canonical v1");
+    try {
+      parseWorkloadParams(c.params, c.action, c.id);
+    } catch (e) {
+      throw new CanonicalError((e as Error).message);
+    }
+  }
   if (c.object==='request' && !cf && (typeof c.principal!=='string'||!c.principal||typeof c.address!=='string'||!c.address)) throw new CanonicalError('invalid SSH source or principal');
   if (c.object==='enrollment' && (typeof c.replaces_id!=='string'||Boolean(c.replaces_id)!==c.replaces||c.ttl_seconds!==0||c.standing_hours!==0)) throw new CanonicalError('inconsistent enrollment');
   if ((c.object==='host'||c.object==='enrollment') && (typeof c.address!=='string'||!c.address||!['owner-device','agent'].includes(c.class ?? ''))) throw new CanonicalError('invalid host address or class');
@@ -645,6 +658,11 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
     cmp("v", c.v, 1);
     cmp("params", c.params, e.params ?? "");
   }
+  if (e.object === "workload" || c.object === "workload") {
+    // Exactly the record the card showed (workloadplan.ts principalParams, grantParams).
+    cmp("v", c.v, 1);
+    cmp("params", c.params, e.params ?? "");
+  }
   cmp("requesting_host", c.requesting_host, e.requesting_host);
   cmp("kind", c.kind, e.kind);
   cmp("target", c.target, e.target);
@@ -910,6 +928,10 @@ export function describe(c: Canonical): Description {
   if (c.kind === "bastion" && c.object === "request") return describeBastion(c);
   if (c.object === "vetting") return describeVetting(c);
   if (c.object === "fleet") return describeFleet(c);
+  if (c.object === "workload") {
+    const d = describeWorkload(c.params, c.action, c.id);
+    return { headline: d.headline, headlineParts: d.parts, warnings: d.warnings, fields: d.rows };
+  }
   if (c.kind === "exec") return describeExec(c);
   const kind = kindLabel(c.kind ?? "ssh");
   const host = c.requesting_host ?? "?";

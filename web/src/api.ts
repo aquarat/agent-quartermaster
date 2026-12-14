@@ -121,6 +121,9 @@ export interface Api {
   /** Hosts → aqmas on each host (docs/API.md "Fleet CLI upgrades"). */
   fleet?(): Promise<import('./fleet').FleetView>;
   fleetPost?<T>(path: 'off' | 'challenge' | 'decide', body: unknown): Promise<T>;
+  /** Hosts → Workloads (docs/WORKLOADS.md): launchers, resources and workload grants. */
+  workloads?(): Promise<import('./workloadplan').WorkloadView>;
+  workloadsPost?<T>(path: 'challenge' | 'decide' | 'revoke', body: unknown): Promise<T>;
   updates(): Promise<import('./admin').UpdateView>;
   help(): Promise<HelpConfig>;
   state(): Promise<UIState>;
@@ -216,6 +219,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     hosts: () => call('GET','/api/ui/hosts'),
     fleet: () => call('GET','/api/ui/fleet'),
     fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),
+    workloads: () => call('GET','/api/ui/workloads'),
+    workloadsPost: (path, body) => call('POST', `/api/ui/workloads/${path}`, body),
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),

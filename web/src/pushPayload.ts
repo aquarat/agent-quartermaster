@@ -74,6 +74,8 @@ const KINDS: Record<string, string> = {
   "org-request": "to join or create an organisation",
   "target-proposal": "to add an SSH target",
   "item-delete": "to DELETE a Vault item",
+  "workload-principal": "a workload launcher or resource",
+  "workload-grant": "a workload grant",
 };
 
 export function kindWords(kind: string): string {

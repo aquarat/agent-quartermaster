@@ -133,6 +133,8 @@ type Server struct {
 	// only); fleet throttles recording what each host's CLI reports (fleet.go).
 	fleetOn bool
 	fleet   fleetState
+	// wl throttles the audit of workload check refusals (workload.go).
+	wl wlState
 }
 
 // DBPath returns the database path for a data dir.

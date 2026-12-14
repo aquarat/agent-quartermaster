@@ -31,6 +31,7 @@ export const PAGES: Record<PageId, PageDef> = {
     tab: "hosts",
     sections: [
       ["fleet", "aqmas on each host"],
+      ["workloads", "Workloads"],
       ["hosts", "Enrolled hosts"],
     ],
   },

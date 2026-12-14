@@ -4117,3 +4117,112 @@ Owner side (session, sealed store):
   `vault_item_delete_approve` (object `set:ID`, detail with the bin digest, `request=`,
   `host=` and `address=`) and `vault_item_delete_deny` (object `request:ID`); both are
   announced like other Vault changes.
+
+# Workload grants
+
+Design and trust: [WORKLOADS.md](WORKLOADS.md) (decision `261213-235700-01`). Types:
+`internal/api/workload.go`; the callers' side in Go: `internal/workload`. Times are Unix
+milliseconds unless said otherwise. Only on a broker with organisations; every route is
+`not_found` before, and `GET /api/ui/workloads` answers empty lists.
+
+## Signatures
+
+Keys are Ed25519; a public key is its 32 raw bytes in unpadded base64url, a signature its 64
+raw bytes likewise. A fingerprint is `SHA256:` and the unpadded standard base64 of SHA-256 over
+the raw key.
+
+* **A principal's call** carries the host's client certificate (the enrolment the principal
+  is bound to) and `Aqmas-Workload-Auth: ID.TS.NONCE.SIG`: ID the principal's ID (`new` while
+  proposing), TS Unix seconds within 60 s of the broker's clock, NONCE 16 to 64 random bytes
+  (base64url) never used before by this principal (kept until TS + 120 s, across restarts), SIG
+  over the lines `aqmas-workload-call/1`, ID, METHOD, the request URI as sent (path and query),
+  TS, NONCE and the lowercase hex SHA-256 of the body (of nothing for a GET), joined by `\n`.
+  Any failure is 401 `unauthenticated` with one message, whatever failed (an unknown ID, a
+  revoked principal, another enrolment, another role, a bad signature); a stale time or a
+  spent nonce says so.
+* **Binding a proof key** (creating a workload): `proof_pop` is the proof key's signature over
+  `aqmas-workload-bind/1`, the launcher's ID, the proof key (base64url) and the NONCE of the
+  same call, joined by `\n`.
+* **A proof** (`Aqmas-Workload-Proof`, from the launcher's helper to the resource):
+  `PAYLOAD.SIG`, at most 2048 bytes; PAYLOAD the base64url of a JSON object with exactly
+  `{"v":1,"grant","aud","res","op","iat","jti","bsh"}` (`iat` Unix seconds, `jti` 16 to 64
+  random bytes in base64url, `bsh` the lowercase hex SHA-256 of the request body), no other or
+  repeated key; SIG over `aqmas-workload-proof/1\n` + PAYLOAD.
+
+## Agent API (client certificate required)
+
+* `POST /v2/workload/principals` `WorkloadPrincipalIn {role, name, public_key, ceiling?,
+  audience?, reason}`, signed under `new` by the proposed key → `WorkloadPrincipal` (pending,
+  one hour). `role` `launcher` (with `ceiling {audiences, max_ttl_seconds, max_uses,
+  operations, organisations, projects, resources}`) or `resource` (with `audience`); `name`
+  as a host name; names in lists `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}` (organisations as
+  slugs), 1 to 32 each, sorted by the broker; `max_ttl_seconds` 60 to 28800, `max_uses` 1 to
+  100000; `reason` one line of 1 to 500 bytes; 400 when the record the owner's card would sign
+  (below) is over 8 KiB (list fewer or shorter names). 409 for a key ever proposed or bound, or a live
+  principal of that role and name; 429 past five waiting proposals from the host.
+* `GET /v2/workload/principals/{id}[?wait=25s]` (the client certificate is enough; the
+  host's own principals only) → `WorkloadPrincipal` (`status` pending, active, denied,
+  expired, revoked; `owner_note` once denied).
+* `POST /v2/workloads` (launcher) `WorkloadIn {organisation, project, label, proof_key,
+  proof_pop}` → `Workload`. 403 outside the ceiling or when the host is not admitted to the
+  organisation; 409 for a proof key ever bound; 429 past 1000 workloads not ended. `label`
+  at most 128 bytes of one line, display only.
+* `POST /v2/workloads/{id}/grants` (launcher, its own workloads) `WorkloadGrantIn {audience,
+  resource, operation, ttl_seconds, max_uses, reason}` → `WorkloadGrant` (pending, ten minutes,
+  with `approve_url`). 403 outside the ceiling (`ttl_seconds` 60 up to the ceiling's,
+  `max_uses` 1 up to the ceiling's; audited `workload_grant_refused`, no card); 409 for an
+  ended workload; 429 past ten waiting requests of the launcher.
+* `GET /v2/workload-grants/{id}[?wait=25s]` (launcher, signed) → `WorkloadGrant` (`status`
+  pending, approved, denied, expired, cancelled, revoked; `not_after` and `uses` once
+  approved; `owner_note` once denied).
+* `POST /v2/workloads/{id}/end` (launcher) → `Workload` (`status` `ended`): its pending
+  requests are cancelled and its grants revoked. Ending an ended workload answers it as it is.
+* `POST /v2/workload/check` (resource) `WorkloadCheckIn {proof, resource, operation,
+  body_sha256}` → `WorkloadCheck`: `{allow: true, grant, workload, launcher, organisation,
+  project, resource, operation, not_after, uses, max_uses}` or `{allow: false, reason}` with
+  `reason` one of `invalid_proof`, `stale_proof`, `wrong_audience`, `replay`, `out_of_scope`,
+  `not_approved`, `expired`, `revoked`, `not_admitted`, `exhausted` (WORKLOADS.md §4 gives the
+  order). A missing proof is `invalid_proof`. A denial is a 200; anything else (400 for a
+  resource, operation or hash that is not well formed, 401, 5xx, no answer) means no
+  decision, and the resource must refuse.
+
+## Web API (owner session)
+
+* `GET /api/ui/workloads` → `WorkloadView {principals, grants, workloads}`: pending and
+  active principals, waiting requests and live grants, workloads not ended.
+* `POST /api/ui/workloads/challenge` `{action, id}` → `ChallengeResponse`. `action`
+  `principal-approve`, `principal-deny`, `grant-approve` or `grant-deny`. 409 when the item is
+  no longer waiting, and for an approval when the host's enrolment ended, the launcher was
+  revoked, the workload ended, or the grant no longer fits the ceiling or the admission.
+* `POST /api/ui/workloads/decide` `DecideRequest {challenge_id, assertion, note?}` → the
+  decided `WorkloadPrincipal` or `WorkloadGrant`. The signer must be the owner (on a sealed
+  broker as for every owner action); the record is derived again from the store and must equal
+  the signed one (409 otherwise). `note` only with a refusal.
+* `POST /api/ui/workloads/revoke` `{what: grant|workload|principal, id}` → `WorkloadView`.
+  Session only (it takes access away); 409 when nothing live has that ID.
+
+## Canonical text (object `workload`, version 1)
+
+Keys: the common ones and `params`, the compact JSON of the record (encoding/json, field order
+alphabetical, no HTML escaping), whose ID equals `id`:
+
+* `principal-approve`, `principal-deny`: `{address, audience, ceiling, enrollment, host, key,
+  name, principal, role}`; `ceiling` is `null` for a resource and `audience` `""` for a
+  launcher; `key` the principal key's fingerprint.
+* `grant-approve`, `grant-deny`: `{audience, enrollment, grant, host, launcher, launcher_id,
+  launcher_key, max_uses, operation, org_id, organisation, project, proof_key, resource,
+  ttl_seconds, workload}`; `launcher_key` and `proof_key` are fingerprints.
+
+The page builds the record from the card it shows (`web/src/workloadplan.ts`) and refuses to
+sign another; the reason and the label are on the card, never in the record.
+
+## Audit and notices
+
+`workload_principal_propose`, `workload_principal_approve`, `workload_principal_deny`,
+`workload_create`, `workload_grant_request`, `workload_grant_refused`,
+`workload_grant_approve`, `workload_grant_deny`, `workload_use`, `workload_check_denied`,
+`workload_end`, `workload_revoke` (objects `workload_principal:ID`, `workload:ID`,
+`workload_grant:ID`). `workload_check_denied` is written at most 60 times a minute per resource
+principal; refusals past that are counted and the next one written carries `suppressed=N`.
+New proposals and grant requests are announced (push kinds
+`workload-principal`, `workload-grant`); decisions and revocations are pushed to ntfy.

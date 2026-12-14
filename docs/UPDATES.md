@@ -517,6 +517,18 @@ purge work as for any other. A purge on 0.22.0 of an item that a deletion reques
 the emptied, archived row as a tombstone, because 0.22.0's purge does not know the table that
 still names it (its audit row says `tombstone=kept`).
 
+**Rolling back from the release with workload grants to 0.22.0.** By hand (decision
+`261213-235700-01`, [WORKLOADS.md](WORKLOADS.md)). The tables `wl_principals`, `wl_workloads`,
+`wl_grants` and `wl_nonces` and the triggers `wl_end_host` (on `hosts`) and `wl_end_admission`
+(on `org_hosts`) stay. 0.22.0 ignores the tables; the triggers write only to them, so revoking a
+host or changing an admission on 0.22.0 still ends the workloads and grants it covers, and
+nothing else is stored differently. 0.22.0 has no `/v2/workload…` routes: a launcher gets 404,
+and so does a resource service's check, which `workload.Checker` treats as no decision: every
+request is refused while rolled back (fails closed). Proposals and grant requests waiting at the
+rollback are not shown and lapse. 0.22.0 has no Workloads panel, so a live grant cannot be
+revoked there: revoke the grants, workloads or launchers that must not outlive the rollback
+first; anything left is usable again after returning, until its own end.
+
 **Rolling back from 0.22.0 to 0.21.0.** By hand: delete any Forgejo item first (Vault →
 the item → Delete). An older broker does not know the kind: it would list the item as a
 signing key that cannot sign (its scheme is unknown to it), which only confuses. Forgejo grants and issue requests end
