@@ -319,6 +319,11 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 	if a.Object == ObjectFleet && (a.ID != FleetID || !ValidFleetParams(a.Params)) {
 		return "", errors.New("invalid fleet fields")
 	}
+	if a.Object == ObjectWorkload {
+		if err := validateWorkload(a); err != nil {
+			return "", err
+		}
+	}
 	if a.Action == "" || a.ID == "" {
 		return "", errors.New("canon: action and id are required")
 	}

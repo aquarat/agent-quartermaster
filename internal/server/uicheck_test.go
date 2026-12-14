@@ -90,6 +90,9 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	// Fleet CLI upgrades (web/src/canonical.ts object "fleet").
 	allowed["fleet"] = append(slices.Clone(common), "params")
 	actions["fleet"] = []string{"set"}
+	// Workload grants (web/src/canonical.ts object "workload", docs/WORKLOADS.md).
+	allowed["workload"] = append(slices.Clone(common), "params")
+	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny"}
 	al, ok := allowed[obj]
 	if kind, _ := v["kind"].(string); kind == "cloudflare" {
 		if al, ok = cfAllowed[obj]; !ok {

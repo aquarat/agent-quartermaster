@@ -47,6 +47,7 @@ import { MockConfigReview } from "./configreview";
 import { MockTargets } from "./targets";
 import { FLEET, MockExec } from "./exec";
 import { ulid } from "./ulid";
+import { MockWorkloads } from "./workloads";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -293,6 +294,7 @@ export class MockStore {
   passkeyFlows!: MockPasskeyFlows;
   configReview!: MockConfigReview;
   targets!: MockTargets;
+  workloads = new MockWorkloads();
   /** Hosts → aqmas on each host: the owner's fleet upgrade order. */
   fleet: { mode: string; version: string; setAt: string; revision: number } = { mode: "off", version: "", setAt: "", revision: 0 };
 
@@ -1201,6 +1203,34 @@ export function startMock(opts: MockOptions = {}) {
       store.fleet = { mode: "follow", version: target, setAt: new Date().toISOString(), revision: store.fleet.revision + 1 };
       store.audit("owner", "fleet_upgrade_set", "fleet:cli", `follow ${target}`);
       return json(view());
+    }
+    // Hosts → Workloads (docs/WORKLOADS.md).
+    if (/^\/api\/ui\/workloads(\/(challenge|decide|revoke))?$/.test(p)) {
+      needSession();
+      const w = store.workloads;
+      if (!isPost) return json(w.view);
+      if (p.endsWith("/revoke")) {
+        if (!w.revoke(body.what, body.id)) throw new HttpError(409, "conflict", "nothing live to revoke");
+        store.audit("owner", "workload_revoke", `${body.what === "workload" ? "workload" : `workload_${String(body.what)}`}:${String(body.id)}`, "by=owner session");
+        return json(w.view);
+      }
+      if (p.endsWith("/challenge")) {
+        const action = String(body.action), id = String(body.id);
+        const params = w.params(action, id);
+        if (params === null) throw new HttpError(409, "conflict", "this is no longer waiting for a decision");
+        const canonical = { v: 1, action, object: "workload", id, params, nonce: rid(32), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
+        const text = canonicalJSON(canonical);
+        const { id: cid, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+        return json({ challenge_id: cid, canonical: text, public_key: requestOptions(req, rec.challenge, true) });
+      }
+      const rec = take(body.challenge_id, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      if (rec.canonical?.object !== "workload") throw new HttpError(400, "bad_request", "challenge is for a different object");
+      checkCredential(body.assertion, rec, "webauthn.get");
+      store.applied.push({ object: "workload", action: String(rec.canonical.action), canonical: rec.canonical });
+      w.apply(String(rec.canonical.action), String(rec.canonical.id));
+      store.audit("owner", `workload_${String(rec.canonical.action).replace("-", "_")}`, String(rec.canonical.id), "");
+      return json({});
     }
     // Settings → Setup, its cutover review, seal import and upgrade approval (mock/setup.ts).
     if (/^\/api\/ui\/(setup|migration|migrations|updates|seal)(\/|$)/.test(p)) {

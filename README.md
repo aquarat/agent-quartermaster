@@ -137,6 +137,8 @@ programs. Point an agent's notes or knowledge base at that command instead of co
 - Host and Forgejo trust: [docs/HOSTS.md](docs/HOSTS.md)
 - Command-bound SSH (`aqmas exec`, the exec helper, command templates): [docs/EXEC.md](docs/EXEC.md)
 - GitHub through the broker's proxy (`aqmas gh`, the owner's token stays sealed): [docs/GITHUB.md](docs/GITHUB.md)
+- Workload grants (one job's run of a trusted launcher, checked online by a trusted resource
+  service; first increment): [docs/WORKLOADS.md](docs/WORKLOADS.md)
 - LLM vetting, shadow votes for study only (off unless configured): [docs/LLM-VETTING.md](docs/LLM-VETTING.md)
 - Cloudflare (milestone 2): [docs/CLOUDFLARE.md](docs/CLOUDFLARE.md)
 - Setup from the approval page (organisations cutover, sealing, self-update, upgrades) and the root maintenance runner: [docs/SETUP.md](docs/SETUP.md)

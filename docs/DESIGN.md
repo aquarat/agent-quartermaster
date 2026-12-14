@@ -46,6 +46,9 @@ See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, ex
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
 See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: when the owner configures the vetting service (`[vetting] socket`; off otherwise), three LLM vetters judge the requests hosts make (every kind but GitHub, which is not wired yet) for study and replay, and never decide anything.
 See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token.
+See [Workload grants](WORKLOADS.md) for grants to one workload (one job's run) of a trusted
+launcher, bound to a proof key outside the job and checked online by a trusted resource
+service; nothing there is granted to a host.
 
 ## Key decisions
 
@@ -158,6 +161,7 @@ deploy/bastion/                aqmasd.service, install.sh, cloudflared unit + co
 deploy/hosts/                  10-aqmas.conf, install-host-trust.sh, forgejo-ca.md
 test/interop/                  run.sh (real binaries end to end), owner.ts, softauthn.ts
 internal/inspect/              the bastion inspect account's forced command (`aqmasd inspect`)
+internal/workload/             workload grants: call signatures, proofs, launcher client, fail-closed checker
 docs/                          DESIGN.md, API.md, HOSTS.md, CLOUDFLARE.md, UPDATES.md, BASTION-ACCESS.md
 ```
 

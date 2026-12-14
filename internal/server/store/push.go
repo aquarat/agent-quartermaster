@@ -121,7 +121,7 @@ type PendingNote struct {
 // time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','org_requests','describe_proposals','target_proposals')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +188,15 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	}
 	if have["describe_proposals"] {
 		parts = append(parts, `SELECT id,host_name,'describe-proposal',created,'' FROM describe_proposals WHERE status='pending' AND expires>?`)
+		args = append(args, t)
+	}
+	if have["wl_principals"] {
+		// Workload principals and grants (docs/WORKLOADS.md).
+		parts = append(parts, `SELECT id,host_name,'workload-principal',created,'' FROM wl_principals WHERE status='pending' AND expires>?`)
+		args = append(args, t)
+	}
+	if have["wl_grants"] {
+		parts = append(parts, `SELECT g.id,p.host_name,'workload-grant',g.created,'' FROM wl_grants g JOIN wl_workloads w ON w.id=g.workload JOIN wl_principals p ON p.id=w.launcher WHERE g.status='pending' AND g.deadline>?`)
 		args = append(args, t)
 	}
 	if len(parts) == 0 {
