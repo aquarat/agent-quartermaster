@@ -4073,7 +4073,8 @@ Owner side (session, sealed store):
   an SSH key's), `uses` (live grants, "don't ask again" rules and uncollected releases, each
   `{what, kind, host, until}`), `pending` (requests about the item waiting), `recent` (hosts
   whose audit rows name the item's ID or start with its path in the last 30 days, newest
-  first), `others_of_kind` (other live items of the same kind) and `stale` (set when the item
+  first), `others_of_kind` (other live items of the same kind in the item's organisation: a host sees
+  only the organisations that admit it) and `stale` (set when the item
   is no longer what was asked about; approval is refused).
 * Vault actions `item-delete-approve` and `item-delete-deny` (`{id}`, the request ID; no
   choices). Metadata: the target fields of the set as pinned (so its `set_id` and

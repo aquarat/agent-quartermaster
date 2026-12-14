@@ -8,6 +8,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/envset"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
 // askDelete files a deletion request as a host.
@@ -252,6 +253,21 @@ func TestItemDeleteApprove(t *testing.T) {
 	}
 	_, err = v.s.store.DB().Exec(`INSERT INTO audit(at,actor,action,object,detail) VALUES(?,'host:other','github_write','grant:x',?)`, v.s.now().UnixMilli(), path+" acme/web")
 	requireNoError(t, err)
+	// A GitHub item of another organisation, which these hosts are not admitted to: it is no
+	// item "left" for them, so the card does not count it.
+	const orgB, svcB, setB = "77777777777777777777777777777777", "88888888888888888888888888888888", "99999999999999999999999999999999"
+	for _, q := range []string{
+		`INSERT INTO organisations(id,slug,title,revision) VALUES('` + orgB + `','client-b','Client B',1)`,
+		`INSERT INTO services(id,org_id,slug,title,provider,revision) VALUES('` + svcB + `','` + orgB + `','paas','PaaS','application',1)`,
+		`INSERT INTO credential_sets(id,service_id,provider,slug,title,kind,revision) VALUES('` + setB + `','` + svcB + `','application','github','GitHub','env-set',0)`,
+		`INSERT INTO signer_keys(set_id,scheme,public_key,origin,created,blob) VALUES('` + setB + `','` + store.GitHubScheme + `',x'00','imported',0,x'0b0b')`,
+	} {
+		_, err = v.s.store.DB().Exec(q)
+		requireNoError(t, err)
+	}
+	if other, err := v.s.store.Q().VaultSet(t.Context(), setB); err != nil || other.Kind != "github" {
+		t.Fatalf("the other organisation's GitHub item: %+v %v", other, err)
+	}
 
 	// set delete refuses a GitHub item; item delete asks.
 	if _, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: path, Only: api.ItemDeleteEnvOnly}); st != 400 {
@@ -334,7 +350,8 @@ func TestItemDeleteApprove(t *testing.T) {
 	if len(v.ownerDeletions()) != 0 {
 		t.Fatal("the card stayed")
 	}
-	// The last GitHub item: its card says nothing would be left.
+	// The last GitHub item of the organisation: its card says nothing would be left there,
+	// although another organisation holds one.
 	d2, st := v.askDelete(v.agent, api.ItemDeleteIn{Path: "client-a/paas/aquarat"})
 	mustStatus(t, "request for the last item", st, 200)
 	if ds := v.ownerDeletions(); len(ds) != 1 || ds[0].ID != d2.ID || ds[0].OthersOfKind != 0 {

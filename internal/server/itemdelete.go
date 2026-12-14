@@ -182,7 +182,8 @@ func (s *Server) itemDeleteStatus(w http.ResponseWriter, r *http.Request, h *sto
 
 // itemDeleteOwnerList is the Vault state's pending deletion requests, each with what the card
 // shows: the item as it is now (or why it is not what was asked about), what it acts as, what
-// deleting it ends, who used it lately and how many items of its kind would be left.
+// deleting it ends, who used it lately and how many items of its kind its organisation would
+// still hold.
 func (s *Server) itemDeleteOwnerList(ctx context.Context, q *store.Q, sets []store.VaultTarget) ([]api.ItemDeletionOwner, error) {
 	now := s.now()
 	if err := q.SweepItemDeletions(ctx, now); err != nil {
@@ -217,8 +218,10 @@ func (s *Server) itemDeleteOwnerList(ctx context.Context, q *store.Q, sets []sto
 					o.ActsAs = g.Login + " at " + g.BaseURL
 				}
 			}
+			// Within its organisation: a host sees the items of the organisations that admit
+			// it, so a count across organisations could promise hosts an item they cannot use.
 			for _, x := range sets {
-				if x.Kind == t.Kind && x.SetID != t.SetID {
+				if x.Kind == t.Kind && x.SetID != t.SetID && x.OrgID == t.OrgID {
 					o.OthersOfKind++
 				}
 			}

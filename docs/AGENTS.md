@@ -518,8 +518,9 @@ aqmas set delete acme/web/old-staging --why "the old staging stack was torn down
 
 - **Asking changes nothing.** The owner's red card shows the item (kind, title, path), what it
   acts as (a GitHub account, a Forgejo bot), its live grants and "don't ask again" rules, the
-  hosts that used it in the last 30 days and how many items of its kind would be left. The
-  owner approves with a passkey or denies (with a reason you see, like any refusal).
+  hosts that used it in the last 30 days and how many items of its kind its organisation would
+  still hold. The owner approves with a passkey or denies (with a reason you see, like any
+  refusal).
 - `item delete` takes an env set, a secret, a signing key, an SSH key, a GitHub or a Forgejo
   item; `set delete` only an env set or a secret. A Cloudflare item is refused: the owner
   removes it on its Cloudflare page.

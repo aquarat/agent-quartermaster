@@ -566,6 +566,6 @@ export interface ItemDeletionOwner {
   pending: number;
   /** Hosts that asked for or used it in the last 30 days, newest first. */
   recent: { host: string; at: number }[];
-  /** Other live items of the same kind. */
+  /** Other live items of the same kind in the item's organisation. */
   others_of_kind: number;
 }

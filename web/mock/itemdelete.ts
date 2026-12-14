@@ -49,7 +49,7 @@ export class MockItemDeletes {
         .map((r) => {
           const s = this.v.sets.find((x) => x.set_id === r.set_id);
           const stale = !s ? "the item is gone" : s.revision !== r.revision || pathOf(s) !== r.path || s.kind !== r.item_kind ? "the item changed since the host asked" : undefined;
-          return { ...r, others_of_kind: s ? this.v.sets.filter((x) => x.kind === s.kind && x.set_id !== s.set_id).length : 0, ...(stale ? { stale } : {}) };
+          return { ...r, others_of_kind: s ? this.v.sets.filter((x) => x.kind === s.kind && x.set_id !== s.set_id && x.org_id === s.org_id).length : 0, ...(stale ? { stale } : {}) };
         }),
     };
   }

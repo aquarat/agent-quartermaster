@@ -99,9 +99,10 @@ function kindNote(req: ItemDeletionOwner): HTMLElement | null {
   const cmd = req.item_kind === "github" ? "aqmas gh" : req.item_kind === "forgejo" ? "aqmas fj" : "";
   if (!cmd) return null;
   const name = kindWords(req.item_kind);
-  if (req.others_of_kind === 0) return h("p", { class: "warn item-delete-last" }, `This is the last ${name}: ${cmd} stops working for every host until you add another.`);
-  if (req.others_of_kind === 1) return h("p", { class: "muted item-delete-left" }, `One other ${name} is left: ${cmd} without --item uses it.`);
-  return h("p", { class: "muted item-delete-left" }, `${req.others_of_kind} other ${name}s are left: hosts name one with --item.`);
+  // Counted in the item's organisation: a host sees only the organisations that admit it.
+  if (req.others_of_kind === 0) return h("p", { class: "warn item-delete-last" }, `This is the last ${name} in its organisation: ${cmd} stops working for the organisation's hosts until you add another (unless another organisation that admits a host has one).`);
+  if (req.others_of_kind === 1) return h("p", { class: "muted item-delete-left" }, `One other ${name} is left in its organisation: ${cmd} without --item uses it for a host that sees no other.`);
+  return h("p", { class: "muted item-delete-left" }, `${req.others_of_kind} other ${name}s are left in its organisation: hosts name one with --item.`);
 }
 
 function itemDeleteCard(host: VaultHost, seal: SealView, state: VaultState, req: ItemDeletionOwner): HTMLElement {

@@ -118,8 +118,8 @@ type ItemDeletionOwner struct {
 	Pending int       `json:"pending"`
 	// Recent: hosts that asked for or used the item in the last 30 days, newest first.
 	Recent []ItemRecentHost `json:"recent"`
-	// OthersOfKind counts the other live items of the same kind (GitHub, Forgejo): 0 means
-	// `aqmas gh` or `aqmas fj` has no item at all afterwards, 1 that it finds the other
-	// without --item.
+	// OthersOfKind counts the other live items of the same kind in the item's organisation
+	// (GitHub, Forgejo): 0 means the organisation's hosts have no such item there afterwards
+	// (`aqmas gh` or `aqmas fj` stops working for a host no other organisation gives one).
 	OthersOfKind int `json:"others_of_kind"`
 }
