@@ -28,6 +28,9 @@ func init() {
 	objectActions[ObjectWorkload] = []string{WorkloadPrincipalApprove, WorkloadPrincipalDeny, WorkloadGrantApprove, WorkloadGrantDeny}
 }
 
+// WorkloadParamsMax bounds a workload decision's params (the page refuses longer ones too).
+const WorkloadParamsMax = 8 << 10
+
 // IsWorkloadPrincipal reports whether a workload action decides a principal (else a grant).
 func IsWorkloadPrincipal(action string) bool {
 	return action == WorkloadPrincipalApprove || action == WorkloadPrincipalDeny
@@ -36,7 +39,7 @@ func IsWorkloadPrincipal(action string) bool {
 // validateWorkload checks the shape a workload decision can have without the store: params is
 // exactly the encoding/json form of the record its action takes, naming the action's id.
 func validateWorkload(a Action) error {
-	if len(a.Params) > 8<<10 || !orgRequestID.MatchString(a.ID) {
+	if len(a.Params) > WorkloadParamsMax || !orgRequestID.MatchString(a.ID) {
 		return errors.New("invalid workload decision")
 	}
 	var rec any

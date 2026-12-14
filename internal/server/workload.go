@@ -348,6 +348,13 @@ func (s *Server) wlProposeErr(r *http.Request, h *store.Host, w http.ResponseWri
 		out = api.WorkloadPrincipal{ID: id, Ref: ref(id), Role: in.Role, Name: in.Name, Host: h.Name, Enrollment: h.EnrollmentID, Address: peer,
 			KeyFingerprint: workload.Fingerprint(pub), Ceiling: in.Ceiling, Audience: in.Audience, Reason: in.Reason,
 			Status: api.StatusPending, Created: now.UnixMilli(), Expires: now.Add(wlPrincipalTTL).UnixMilli()}
+		// The owner's card must be able to sign it: a proposal the card cannot carry would wait
+		// for a decision nobody can make.
+		if params, err := canon.WorkloadParams(wlPrincipalRecord(store.WLPrincipal{P: out})); err != nil {
+			return err
+		} else if len(params) > canon.WorkloadParamsMax {
+			return errBad(fmt.Sprintf("the ceiling is too long for the owner's approval card (%d bytes of at most %d): list fewer or shorter names", len(params), canon.WorkloadParamsMax))
+		}
 		if err := q.NewWLPrincipal(ctx, store.WLPrincipal{P: out, Host: h.ID, PublicKey: in.PublicKey}); err != nil {
 			return conflictOr(err, "a principal of that role and name exists or waits for the owner: choose another name, or ask the owner to revoke it")
 		}

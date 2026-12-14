@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -784,6 +785,16 @@ func TestWorkloadProposals(t *testing.T) {
 	bad("no reason", func(in *api.WorkloadPrincipalIn) { in.Reason = " " }, 400)
 	bad("a control character", func(in *api.WorkloadPrincipalIn) { in.Reason = "a\x1bb" }, 400)
 	bad("another role", func(in *api.WorkloadPrincipalIn) { in.Role = "admin" }, 400)
+	bad("a ceiling too long for the card", func(in *api.WorkloadPrincipalIn) {
+		long := func(p string) []string {
+			var l []string
+			for i := 0; i < wlMaxList; i++ {
+				l = append(l, fmt.Sprintf("%s%03d-%s", p, i, strings.Repeat("x", 100)))
+			}
+			return l
+		}
+		in.Ceiling.Audiences, in.Ceiling.Resources, in.Ceiling.Operations = long("a"), long("r"), long("o")
+	}, 400)
 
 	cl := v.wlClient(v.agent, workload.NewID, key)
 	if _, err := cl.Propose(ctx, good); err != nil {

@@ -4072,7 +4072,8 @@ the raw key.
   operations, organisations, projects, resources}`) or `resource` (with `audience`); `name`
   as a host name; names in lists `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}` (organisations as
   slugs), 1 to 32 each, sorted by the broker; `max_ttl_seconds` 60 to 28800, `max_uses` 1 to
-  100000; `reason` one line of 1 to 500 bytes. 409 for a key ever proposed or bound, or a live
+  100000; `reason` one line of 1 to 500 bytes; 400 when the record the owner's card would sign
+  (below) is over 8 KiB (list fewer or shorter names). 409 for a key ever proposed or bound, or a live
   principal of that role and name; 429 past five waiting proposals from the host.
 * `GET /v2/workload/principals/{id}[?wait=25s]` (the client certificate is enough; the
   host's own principals only) → `WorkloadPrincipal` (`status` pending, active, denied,
