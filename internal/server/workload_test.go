@@ -744,6 +744,30 @@ func TestWorkloadAdmissionEnds(t *testing.T) {
 	}
 }
 
+// A job can make the resource ask about garbage as fast as it likes: every request is still
+// refused, but only so many refusals a minute are written to the audit log, and the next one
+// written says how many were not.
+func TestWorkloadDenialAuditThrottled(t *testing.T) {
+	v := newVault(t)
+	res := v.wlPrincipal(v.other, api.WorkloadPrincipalIn{Role: api.WorkloadResource, Name: "model-gw", Audience: wlAudience, Reason: "the model gateway"})
+	gw := newFakeGateway(t, res)
+	for i := 0; i < wlDenyAuditPerMinute+15; i++ {
+		st, out := postGateway(t, gw, "chat", "garbage.proof", []byte(`{"model":"model:small"}`))
+		wantGateway(t, "garbage", st, out, 403, api.CheckInvalidProof)
+	}
+	if n := v.auditCount("workload_check_denied"); n != wlDenyAuditPerMinute {
+		t.Fatalf("%d refusals audited in a minute", n)
+	}
+	v.clock.Advance(time.Minute)
+	st, out := postGateway(t, gw, "chat", "garbage.proof", []byte(`{"model":"model:small"}`))
+	wantGateway(t, "garbage a minute later", st, out, 403, api.CheckInvalidProof)
+	var detail string
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT detail FROM audit WHERE action='workload_check_denied' ORDER BY id DESC LIMIT 1`).Scan(&detail))
+	if !strings.Contains(detail, " suppressed=15") {
+		t.Fatalf("the next refusal audited: %q", detail)
+	}
+}
+
 // A proposal must be signed by the key it proposes; names, keys and ceilings are checked
 // before the owner sees a card; nothing works before organisations exist.
 func TestWorkloadProposals(t *testing.T) {

@@ -4137,5 +4137,7 @@ sign another; the reason and the label are on the card, never in the record.
 `workload_create`, `workload_grant_request`, `workload_grant_refused`,
 `workload_grant_approve`, `workload_grant_deny`, `workload_use`, `workload_check_denied`,
 `workload_end`, `workload_revoke` (objects `workload_principal:ID`, `workload:ID`,
-`workload_grant:ID`). New proposals and grant requests are announced (push kinds
+`workload_grant:ID`). `workload_check_denied` is written at most 60 times a minute per resource
+principal; refusals past that are counted and the next one written carries `suppressed=N`.
+New proposals and grant requests are announced (push kinds
 `workload-principal`, `workload-grant`); decisions and revocations are pushed to ntfy.

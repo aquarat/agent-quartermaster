@@ -115,7 +115,12 @@ transaction:
 8. a use is left (`exhausted`); one is spent.
 
 An allow carries the grant, workload, launcher, organisation, project, resource, operation,
-end time and uses. Every answer is audited (`workload_use`, `workload_check_denied`).
+end time and uses. Every allow is audited (`workload_use`). Refusals (`workload_check_denied`)
+are audited up to 60 a minute for each resource service: a job can make the resource ask
+about garbage or a captured proof as fast as it likes, so past that a refusal is still
+answered but only counted, and the next one audited says how many were not (`suppressed=N`).
+Each check is also a write on the bastion: a resource service should limit how fast each of
+its clients may call it.
 
 **The check is online, and fails closed.** A resource must check every request, must not
 cache an allow, and must refuse whenever it gets no well-formed answer (aqmasd down, a network

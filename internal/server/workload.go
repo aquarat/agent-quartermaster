@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -43,6 +44,51 @@ const (
 	wlMaxLabel                 = 128
 	noteWorkload               = "workload"
 )
+
+// wlDenyAuditPerMinute is how many check refusals of one resource principal are audited a
+// minute. Refusals cost nothing to provoke: any job that reaches the resource can send it
+// garbage, or a captured proof again, as fast as it likes, and the resource asks aqmasd about
+// each. Past the limit a refusal is still answered but only counted, and the next audited
+// one says how many were not (suppressed=N). Uses (workload_use) are always audited; their
+// number is bounded by the grants' budgets.
+const wlDenyAuditPerMinute = 60
+
+type wlState struct {
+	mu     sync.Mutex
+	denied map[string]*wlDenyWindow // by resource principal ID (owner-approved: few)
+}
+
+type wlDenyWindow struct {
+	start      time.Time
+	audited    int
+	suppressed int
+}
+
+// denyAudit reports whether a refusal for this resource principal is audited now and, if so,
+// how many refusals were not audited before it.
+func (st *wlState) denyAudit(resource string, now time.Time) (bool, int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.denied == nil {
+		st.denied = map[string]*wlDenyWindow{}
+	}
+	w := st.denied[resource]
+	if w == nil {
+		w = &wlDenyWindow{start: now}
+		st.denied[resource] = w
+	}
+	if d := now.Sub(w.start); d >= time.Minute || d < 0 {
+		w.start, w.audited = now, 0
+	}
+	if w.audited >= wlDenyAuditPerMinute {
+		w.suppressed++
+		return false, 0
+	}
+	w.audited++
+	n := w.suppressed
+	w.suppressed = 0
+	return true, n
+}
 
 // wlToken is an audience, resource, operation or project: what a resource service names
 // things by. Compared exactly.
@@ -616,8 +662,13 @@ func (s *Server) wlCheck(ctx context.Context, q *store.Q, _ *http.Request, _ *st
 			object = "workload_grant:" + g.G.ID
 			detail += " workload=" + g.G.Workload + " launcher=" + g.G.Launcher
 		}
-		if err := q.Audit(ctx, now, actor, "workload_check_denied", object, detail); err != nil {
-			return nil, nil, err
+		if ok, suppressed := s.wl.denyAudit(p.P.ID, now); ok {
+			if suppressed > 0 {
+				detail += fmt.Sprintf(" suppressed=%d", suppressed)
+			}
+			if err := q.Audit(ctx, now, actor, "workload_check_denied", object, detail); err != nil {
+				return nil, nil, err
+			}
 		}
 		return api.WorkloadCheck{Allow: false, Reason: reason}, nil, nil
 	}
