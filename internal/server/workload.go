@@ -171,6 +171,14 @@ func (s *Server) wlCall(role string, f wlHandler) http.Handler {
 		var after func()
 		var refused *wlRefusal
 		err = s.store.Tx(ctx, func(q *store.Q) error {
+			// The principal and its host again, in this transaction: a revocation that
+			// committed after the authentication's own transaction stops this call too.
+			if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
+				return err
+			}
+			if x, err := q.WLPrincipalByID(ctx, p.P.ID); err != nil || x.P.Status != api.WorkloadActive || x.Host != h.ID {
+				return errWLAuth
+			}
 			var err error
 			out, after, err = f(ctx, q, r, h, p, a, body)
 			if errors.As(err, &refused) {
