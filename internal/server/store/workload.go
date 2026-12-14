@@ -19,6 +19,11 @@ import (
 // wl_workloads: one row per job's run, bound to one proof key (never reused).
 // wl_grants: one audience, resource and operation for one workload; spent per use.
 // wl_nonces: call nonces and proof jtis, kept until they are stale.
+//
+// Revoking a host ends its principals, their workloads and grants (wl_end_host). Any change to
+// a host's admission to an organisation ends the workloads its launchers run for that
+// organisation, and their grants (wl_end_admission), as it ends every other grant scoped to an
+// admission: admitting the host again later revives none of them.
 const workloadDDL = `CREATE TABLE IF NOT EXISTS wl_principals(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('launcher','resource')),name TEXT NOT NULL,host INTEGER NOT NULL REFERENCES hosts(id),host_name TEXT NOT NULL,enrollment TEXT NOT NULL,peer TEXT NOT NULL,public_key TEXT NOT NULL UNIQUE,key_fp TEXT NOT NULL,ceiling TEXT NOT NULL,audience TEXT NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','active','denied','expired','revoked')),created INTEGER NOT NULL,expires INTEGER NOT NULL,decided INTEGER NOT NULL DEFAULT 0,passkey INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS wl_principal_live_name ON wl_principals(role,name) WHERE status IN ('pending','active');
 CREATE TABLE IF NOT EXISTS wl_workloads(id TEXT PRIMARY KEY,launcher TEXT NOT NULL REFERENCES wl_principals(id),org_id TEXT NOT NULL,org_slug TEXT NOT NULL,project TEXT NOT NULL,label TEXT NOT NULL,proof_key TEXT NOT NULL UNIQUE,proof_fp TEXT NOT NULL,created INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,end_reason TEXT NOT NULL DEFAULT '') STRICT;
@@ -28,7 +33,8 @@ CREATE INDEX IF NOT EXISTS wl_grants_by_workload ON wl_grants(workload,status);
 CREATE INDEX IF NOT EXISTS wl_grants_by_status ON wl_grants(status);
 CREATE TABLE IF NOT EXISTS wl_nonces(scope TEXT NOT NULL,nonce TEXT NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(scope,nonce)) STRICT;
 CREATE INDEX IF NOT EXISTS wl_nonces_until ON wl_nonces(until);
-CREATE TRIGGER IF NOT EXISTS wl_end_host AFTER UPDATE OF revoked_at ON hosts WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL BEGIN UPDATE wl_principals SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,decided=NEW.revoked_at WHERE host=NEW.id AND status IN ('pending','active');UPDATE wl_workloads SET ended=NEW.revoked_at,end_reason='host revoked' WHERE ended=0 AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.id);UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='host revoked' WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.id);END;`
+CREATE TRIGGER IF NOT EXISTS wl_end_host AFTER UPDATE OF revoked_at ON hosts WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL BEGIN UPDATE wl_principals SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,decided=NEW.revoked_at WHERE host=NEW.id AND status IN ('pending','active');UPDATE wl_workloads SET ended=NEW.revoked_at,end_reason='host revoked' WHERE ended=0 AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.id);UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='host revoked' WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.id);END;
+CREATE TRIGGER IF NOT EXISTS wl_end_admission AFTER UPDATE ON org_hosts BEGIN UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='admission changed',decided=CASE status WHEN 'pending' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE decided END WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.host_id AND w.org_id=NEW.org_id);UPDATE wl_workloads SET ended=CAST(unixepoch('subsec')*1000 AS INTEGER),end_reason='admission changed' WHERE ended=0 AND org_id=NEW.org_id AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.host_id);END;`
 
 // EnsureWorkloads creates the tables (idempotent; inside the caller's transaction).
 func (q *Q) EnsureWorkloads(ctx context.Context) error {

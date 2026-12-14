@@ -698,6 +698,51 @@ func TestWorkloadGrants(t *testing.T) {
 	})
 }
 
+// A change to the launcher's host's admission ends its workloads for that organisation and
+// their grants for good, as it ends every other admission-scoped grant: admitting the host
+// again revives nothing.
+func TestWorkloadAdmissionEnds(t *testing.T) {
+	v := newVault(t)
+	ctx := t.Context()
+	res := v.wlPrincipal(v.other, api.WorkloadPrincipalIn{Role: api.WorkloadResource, Name: "model-gw", Audience: wlAudience, Reason: "the model gateway"})
+	gw := newFakeGateway(t, res)
+	l := v.wlPrincipal(v.agent, api.WorkloadPrincipalIn{Role: api.WorkloadLauncher, Name: "harness", Reason: "jobs", Ceiling: &api.WorkloadCeiling{Organisations: []string{"client-a"},
+		Projects: []string{"p"}, Audiences: []string{wlAudience}, Resources: []string{"model:small"}, Operations: []string{"chat"}, MaxTTLSeconds: 3600, MaxUses: 10}})
+	key := newKey(t)
+	wl, err := l.CreateWorkload(ctx, "client-a", "p", "s", key)
+	requireNoError(t, err)
+	in := api.WorkloadGrantIn{Audience: wlAudience, Resource: "model:small", Operation: "chat", TTLSeconds: 3600, MaxUses: 10, Reason: "r"}
+	g := v.wlGrant(l, wl.ID, in, true, "")
+	pending, err := l.RequestGrant(ctx, wl.ID, in)
+	requireNoError(t, err)
+	job := &sidecar{key: key, grant: g.ID, now: v.clock.Now}
+	st, out, _ := job.send(t, gw, "model:small", "model:small", "chat")
+	wantGateway(t, "admitted", st, out, 200, "")
+	admit := func(on int) {
+		t.Helper()
+		_, err := v.s.store.DB().Exec(`UPDATE org_hosts SET active=?,generation=generation+1 WHERE org_id=? AND host_id=(SELECT id FROM hosts WHERE name='workload')`, on, v.org)
+		requireNoError(t, err)
+	}
+	admit(0)
+	st, out, _ = job.send(t, gw, "model:small", "model:small", "chat")
+	wantGateway(t, "admission removed", st, out, 403, api.CheckRevoked)
+	admit(1)
+	st, out, _ = job.send(t, gw, "model:small", "model:small", "chat")
+	wantGateway(t, "admitted again", st, out, 403, api.CheckRevoked)
+	for id, want := range map[string]string{g.ID: api.StatusRevoked, pending.ID: api.StatusCancelled} {
+		if got, err := l.Grant(ctx, id, 0); err != nil || got.Status != want {
+			t.Fatalf("grant %s after the admission changed: %+v %v", id, got, err)
+		}
+	}
+	if _, err := l.RequestGrant(ctx, wl.ID, in); statusOf(err) != 409 {
+		t.Fatalf("a grant for a workload whose admission ended: %v", err)
+	}
+	// A new workload under the new admission starts from nothing, as it should.
+	if _, err := l.CreateWorkload(ctx, "client-a", "p", "s", newKey(t)); err != nil {
+		t.Fatalf("a new workload after re-admission: %v", err)
+	}
+}
+
 // A proposal must be signed by the key it proposes; names, keys and ceilings are checked
 // before the owner sees a card; nothing works before organisations exist.
 func TestWorkloadProposals(t *testing.T) {

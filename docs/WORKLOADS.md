@@ -131,8 +131,11 @@ request carries a fresh single-use proof that only aqmasd can accept. `workload.
   (a launcher's workloads and grants end with it). Revoking only takes access away, so the
   session is enough, as turning fleet upgrades off is; it is audited (`workload_revoke`) and
   announced on ntfy.
-* Revoking the **host** ends its principals at once; removing the host's admission to an
-  organisation refuses that organisation's grants at the next check.
+* Revoking the **host** ends its principals at once. Any change to the host's admission to an
+  organisation (removing it, or admitting it again) ends the workloads its launchers run for
+  that organisation and their grants, as it ends every other grant scoped to an admission:
+  admitting the host again later revives none of them. (The check also refuses a grant whose
+  launcher's host is not admitted at that moment, `not_admitted`.)
 
 Each takes effect at the **next check**. **An operation the resource already accepted runs to
 completion**: aqmas never reaches into a resource service and cannot stop a model call
