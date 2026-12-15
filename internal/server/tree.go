@@ -582,7 +582,7 @@ func (s *Server) treeDecision(ctx context.Context, q *store.Q, action, id string
 		if ttl <= 0 || ttl > t.R.TTLSeconds {
 			return "", t, errBad(fmt.Sprintf("the grant lasts 1 to %d seconds (what the host asked for)", t.R.TTLSeconds))
 		}
-		if standing < 0 || standing > s.treeRuleMax(h.Class) {
+		if standing < 0 || standing > s.treeRuleMax(h.Class) || !standingWithinCeiling(standing) {
 			return "", t, errBad(fmt.Sprintf("\"don't ask again\" lasts at most %d seconds", s.treeRuleMax(h.Class)))
 		}
 		if standing > 0 && standing < ttl {

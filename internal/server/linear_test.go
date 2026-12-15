@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
@@ -187,6 +188,17 @@ func TestLinearItemGrantsAndProxy(t *testing.T) {
 	if _, st := ask("admin", nil, 0); st != 400 {
 		t.Fatalf("an unknown level: %d", st)
 	}
+	// A high-risk grant never carries "don't ask again" (break-glass, issue #23), and no rule
+	// lasts longer than 24 hours.
+	hr, st := ask("write", []string{"delete"}, 1800)
+	mustStatus(t, "high-risk request", st, 200)
+	if st := v.linDecide("linear-approve", hr.ID, map[string]any{"level": "write", "caps": []string{"delete"}, "ttl_seconds": 900, "standing_seconds": 3600}, ""); st != 400 {
+		t.Fatalf("a rule on a high-risk grant: %d", st)
+	}
+	if st := v.linDecide("linear-approve", hr.ID, map[string]any{"level": "write", "caps": []string{}, "ttl_seconds": 900, "standing_seconds": 86400 + 60}, ""); st != 400 {
+		t.Fatalf("a rule of 24 h 1 min: %d", st)
+	}
+	mustStatus(t, "deny the high-risk request", v.linDecide("linear-deny", hr.ID, nil, ""), 200)
 	req, st := ask("write", []string{"projects"}, 1800)
 	mustStatus(t, "request", st, 200)
 	if req.Status != "pending" || req.ViewerName != "Owner Example" {
@@ -214,6 +226,22 @@ func TestLinearItemGrantsAndProxy(t *testing.T) {
 		t.Fatalf("grant %+v", got)
 	}
 	grant := got.Grant.ID
+	// A Linear rule made longer than 24 hours (as before the ceiling) is shortened at start-up.
+	{
+		db := v.s.store.DB()
+		var before int64
+		requireNoError(t, db.QueryRow(`SELECT standing_until FROM lin_requests WHERE id=?`, req.ID).Scan(&before))
+		_, err := db.Exec(`UPDATE lin_requests SET standing_until=? WHERE id=?`, v.s.now().Add(720*time.Hour).UnixMilli(), req.ID)
+		requireNoError(t, err)
+		v.s.endLongStanding(t.Context())
+		var after int64
+		requireNoError(t, db.QueryRow(`SELECT standing_until FROM lin_requests WHERE id=?`, req.ID).Scan(&after))
+		if want := v.s.now().Add(24 * time.Hour).UnixMilli(); after != want || !v.audited("standing_shortened", "table=lin_requests") {
+			t.Fatalf("a 720 h Linear rule: ends %d, want %d", after, want)
+		}
+		_, err = db.Exec(`UPDATE lin_requests SET standing_until=? WHERE id=?`, before, req.ID)
+		requireNoError(t, err)
+	}
 
 	// Check again asks Linear (the grant holds the bucket open); no tap.
 	var rc api.LinRecheck

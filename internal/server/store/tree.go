@@ -147,6 +147,9 @@ func (q *Q) DecideTreeRead(ctx context.Context, id string, approve bool, ttl int
 	if !approve {
 		return one(q.q.ExecContext(ctx, `UPDATE tree_requests SET status='denied',decided=?,passkey=? WHERE id=? AND kind='read' AND status='pending' AND deadline>?`, ms(now), pk, id, ms(now)))
 	}
+	if err := standingWithin(ms(now), standingUntil); standingUntil > 0 && err != nil {
+		return err
+	}
 	return one(q.q.ExecContext(ctx, `UPDATE tree_requests SET status='approved',decided=?,passkey=?,gttl=?,until_ms=?,standing_until=? WHERE id=? AND kind='read' AND status='pending' AND deadline>?`,
 		ms(now), pk, ttl, ms(now)+int64(ttl)*1000, standingUntil, id, ms(now)))
 }

@@ -100,6 +100,10 @@ var standingKinds = map[string]string{
 	"POST /v2/forgejo/requests":               standingRule,
 	"POST /v2/forgejo/requests high-risk":     standingBreakGlass,
 	"POST /v2/forgejo/issues":                 standingOneOff,
+	"POST /v2/linear/requests":                standingRule,
+	"POST /v2/linear/requests high-risk":      standingBreakGlass,
+	"POST /v2/tree/requests":                  standingRule,   // reads; the rule covers the path and below, from the same host and address
+	"POST /v2/tree/writes":                    standingOneOff, // each batch shows old and new values
 	"POST /v2/target-proposals":               standingOneOff,
 	"POST /v2/describe/proposals":             standingOneOff,
 	"POST /v2/org-requests":                   standingOneOff,

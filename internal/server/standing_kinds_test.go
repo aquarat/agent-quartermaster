@@ -14,6 +14,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/aquarat/agent-quartermaster/internal/linaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
@@ -34,6 +35,9 @@ var notRequests = map[string]bool{
 	"POST /v2/ssh/grants/{id}/key":     true,
 	"POST /v2/github/grants/{id}/end":  true,
 	"POST /v2/forgejo/grants/{id}/end": true,
+	"POST /v2/linear/grants/{id}/end":  true,
+	"POST /v2/tree/requests/{id}/end":  true,
+	"POST /v1/cf/grants/{id}/end":      true, // aqmas cf end: a host ends its own grant
 	"POST /v2/workloads":               true,
 	"POST /v2/workloads/{id}/end":      true,
 	"POST /v2/workload/check":          true,
@@ -98,6 +102,7 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 	//   sign, ssh-handout ............ TestSSHKeyDontAskAgain (sshstanding_test.go)
 	//   github high-risk ............. TestGitHubProxy (github_test.go); Forgejo shares the
 	//                                  check (forgejo_vault.go, a.HighRisk())
+	//   linear high-risk ............. TestLinearItemGrantsAndProxy (linear_test.go)
 	// The Cloudflare scopes that may never have a rule, from the catalogue itself:
 	cat, err := cfscope.NewCatalogue(&config.Defaults().Cloudflare)
 	if err != nil {
@@ -126,6 +131,8 @@ func TestOneStandingCeiling(t *testing.T) {
 		"env sets":            envset.StandingCapMax,
 		"GitHub":              ghaccess.MaxStandingSeconds,
 		"Forgejo":             fjaccess.MaxStandingSeconds,
+		"Linear":              linaccess.MaxStandingSeconds,
+		"tree reads":          api.TreeMaxRuleSeconds,
 		"agent class default": config.Defaults().TTL.ForHost(api.ClassAgent).MaxStandingHours * 3600,
 		"owner class default": config.Defaults().TTL.ForHost(api.ClassOwner).MaxStandingHours * 3600,
 	} {
@@ -203,6 +210,38 @@ func TestLongStandingEndsAtStart(t *testing.T) {
 	st := &store.Standing{ID: "new", HostID: host, HostName: "builder", Kind: "ssh", MaxTTL: 600, CreatedAt: now, ExpiresAt: now.Add(24*time.Hour + time.Second), SourceRequestID: "x"}
 	if err := e.s.store.Q().InsertStanding(t.Context(), st); !errors.Is(err, store.ErrStandingCeiling) {
 		t.Fatalf("a rule of 24 h 1 s: %v", err)
+	}
+}
+
+// Linear and tree rules: the store refuses one beyond the ceiling, and at start-up a tree read
+// rule made longer (before the ceiling) ends 24 hours from then. (A Linear rule's start-up
+// check is in TestLinearItemGrantsAndProxy, which has a real one.)
+func TestLinearAndTreeRulesWithinCeiling(t *testing.T) {
+	e := newEnv(t)
+	e.setupOwner()
+	e.enrollHost("builder")
+	ctx := t.Context()
+	q := e.s.store.Q()
+	now := e.clock.Now()
+	over := now.Add(24*time.Hour + time.Second).UnixMilli()
+	if err := q.DecideLin(ctx, "x", "approved", "g", linaccess.Access{}, 60, now.Add(time.Minute).UnixMilli(), over); !errors.Is(err, store.ErrStandingCeiling) {
+		t.Fatalf("a Linear rule of 24 h 1 s: %v", err)
+	}
+	requireNoError(t, q.EnsureTree(ctx))
+	if err := q.DecideTreeRead(ctx, "x", true, 60, over, 1, now); !errors.Is(err, store.ErrStandingCeiling) {
+		t.Fatalf("a tree rule of 24 h 1 s: %v", err)
+	}
+	db := e.s.store.DB()
+	var host int64
+	requireNoError(t, db.QueryRow(`SELECT id FROM hosts WHERE name='builder'`).Scan(&host))
+	_, err := db.Exec(`INSERT INTO tree_requests(id,kind,host,host_name,enrollment,peer,path,writes,ttl,reason,status,created,deadline,until_ms,standing_until) VALUES('long','read',?,'builder','e','127.0.0.1','/hosts','[]',60,'r','approved',?,?,?,?)`,
+		host, now.UnixMilli(), now.UnixMilli(), now.Add(time.Minute).UnixMilli(), now.Add(720*time.Hour).UnixMilli())
+	requireNoError(t, err)
+	e.s.endLongStanding(ctx)
+	var until int64
+	requireNoError(t, db.QueryRow(`SELECT standing_until FROM tree_requests WHERE id='long'`).Scan(&until))
+	if want := now.Add(24 * time.Hour).UnixMilli(); until != want {
+		t.Fatalf("a 720 h tree rule ends %d, want %d", until, want)
 	}
 }
 
