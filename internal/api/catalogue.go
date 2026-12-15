@@ -5,6 +5,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/aquarat/agent-quartermaster/internal/linaccess"
 )
 
 // DurationPolicy is the public, complete policy for an org. Scope exceptions
@@ -130,6 +131,12 @@ type HostCredential struct {
 	GitHubBounds *ghaccess.Bounds `json:"github_bounds,omitempty"`
 	// ForgejoBounds: a Forgejo item's bounds (docs/FORGEJO.md); Login is its bot account.
 	ForgejoBounds *fjaccess.Bounds `json:"forgejo_bounds,omitempty"`
+	// LinearBounds: a Linear item's bounds (docs/LINEAR.md); Login is the Linear user the key
+	// acts as (the owner), LinearTeams the keys of the teams it reaches and LinearWorkspace
+	// the workspace's name.
+	LinearBounds    *linaccess.Bounds `json:"linear_bounds,omitempty"`
+	LinearTeams     []string          `json:"linear_teams,omitempty"`
+	LinearWorkspace string            `json:"linear_workspace,omitempty"`
 	// A Cloudflare item (kind "cloudflare-proxy"): its account and the names it may be asked
 	// about (decision 261205-093808-01 item 9).
 	Cloudflare *CFItemInfo `json:"cloudflare,omitempty"`

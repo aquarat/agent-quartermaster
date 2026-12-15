@@ -1,0 +1,455 @@
+//go:build linux
+
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/linaccess"
+)
+
+const (
+	linKeySentinel   = "lin_api_owner_key_sentinel_0123456789abcdef"
+	linKeySentinel2  = "lin_api_second_key_sentinel_0123456789abcd"
+	linOtherUserKey  = "lin_api_other_user_sentinel_0123456789abcd"
+	linFakeViewerID  = "0b1d9c5e-1111-4a1b-9d2e-000000000001"
+	linFakeWorkspace = "9c1e2d3f-2222-4b2c-8e3f-000000000002"
+)
+
+// linUpstream is a small stand-in for Linear's GraphQL endpoint.
+type linUpstream struct {
+	mu     sync.Mutex
+	bodies []string // the bodies of proxied calls
+	auths  []string
+	teams  string // the teams the key reaches (JSON nodes)
+}
+
+func (u *linUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	auth := r.Header.Get("Authorization")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if auth != linKeySentinel && auth != linKeySentinel2 && auth != linOtherUserKey {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"errors":[{"message":"Authentication required, not authenticated","extensions":{"type":"authentication error","code":"AUTHENTICATION_ERROR"}}]}`))
+		return
+	}
+	var req struct {
+		Query string `json:"query"`
+	}
+	_ = json.Unmarshal(b, &req)
+	if strings.Contains(req.Query, "AqmasCheck") {
+		u.mu.Lock()
+		teams := u.teams
+		u.mu.Unlock()
+		if teams == "" {
+			teams = `[{"id":"t-eng","key":"ENG","name":"Engineering"},{"id":"t-ops","key":"OPS","name":"Operations"}]`
+		}
+		viewer := `{"id":"` + linFakeViewerID + `","name":"Owner Example","admin":false}`
+		if auth == linOtherUserKey {
+			viewer = `{"id":"0b1d9c5e-3333-4a1b-9d2e-000000000003","name":"Someone Else","admin":true}`
+		}
+		w.Write([]byte(`{"data":{"viewer":` + viewer + `,"organization":{"id":"` + linFakeWorkspace + `","name":"Example Co","urlKey":"example"},"teams":{"nodes":` + teams + `,"pageInfo":{"hasNextPage":false}}}}`))
+		return
+	}
+	u.mu.Lock()
+	u.bodies = append(u.bodies, string(b))
+	u.auths = append(u.auths, auth)
+	u.mu.Unlock()
+	w.Header().Set("X-RateLimit-Requests-Remaining", "2499")
+	w.Header().Set("X-Complexity", "12")
+	w.Header().Set("Set-Cookie", "must-not-pass=1")
+	w.Write([]byte(`{"data":{"ok":true}}`))
+}
+
+func (u *linUpstream) last() (string, string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.bodies) == 0 {
+		return "", ""
+	}
+	return u.bodies[len(u.bodies)-1], u.auths[len(u.auths)-1]
+}
+
+func (u *linUpstream) count() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.bodies)
+}
+
+// newLinear starts a fake Linear over TLS and points the broker at it.
+func newLinear(t *testing.T, v *vaultEnv) *linUpstream {
+	up := &linUpstream{}
+	srv := httptest.NewTLSServer(up)
+	t.Cleanup(srv.Close)
+	c := *srv.Client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	v.s.lin.client, v.s.lin.upstream = &c, srv.URL+"/graphql"
+	return up
+}
+
+func (v *vaultEnv) linCheck(id, key string) (api.LinCheck, string, int) {
+	v.t.Helper()
+	plain, _ := json.Marshal(map[string]string{"key": key})
+	attempt, enc, ct := v.sealUpload("linear-key", id, plain)
+	var chk api.LinCheck
+	st := v.web("POST", "/api/ui/linear/check", map[string]any{"set_id": id, "attempt_id": attempt, "enc": enc, "ciphertext": ct}, &chk)
+	return chk, attempt, st
+}
+
+var linTeamsWant = []linaccess.Team{{ID: "t-eng", Key: "ENG", Name: "Engineering"}, {ID: "t-ops", Key: "OPS", Name: "Operations"}}
+
+func (v *vaultEnv) linCreate(id, slug string, bounds linaccess.Bounds) {
+	v.t.Helper()
+	chk, attempt, st := v.linCheck(id, linKeySentinel)
+	mustStatus(v.t, "linear check", st, 200)
+	if chk.ViewerID != linFakeViewerID || chk.ViewerName != "Owner Example" || chk.Workspace != "Example Co" || chk.WorkspaceKey != "example" || len(chk.Teams) != 2 || chk.Teams[0] != linTeamsWant[0] || chk.Digest != linDigest(linKeySentinel) {
+		v.t.Fatalf("check: %+v", chk)
+	}
+	var r vaultReviewResp
+	mustStatus(v.t, "linear-create challenge", v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "linear-create", "id": id, "service_id": v.service, "set_slug": slug, "set_title": slug, "attempt_id": attempt, "linear_bounds": bounds}, &r), 200)
+	target := map[string]any{"org_id": vOrg, "org_slug": "client-a", "org_title": "Client A", "service_id": vService, "service_slug": "paas", "service_title": "PaaS", "set_id": id, "set_slug": slug, "set_title": slug, "kind": "linear", "revision": 0}
+	v.expect(r, "linear-create", id, with(target, "attempt_id", attempt, "recipient", v.recipient, "viewer_id", linFakeViewerID, "viewer_name", "Owner Example", "admin", false,
+		"workspace", "Example Co", "workspace_id", linFakeWorkspace, "workspace_key", "example", "teams", chk.Teams, "digest", chk.Digest, "bounds", asSorted(bounds), "result_revision", 0))
+	mustStatus(v.t, "linear-create finish", v.tap(r, nil), 200)
+}
+
+func (v *vaultEnv) linBinding(c *http.Client, path string) api.LinBinding {
+	v.t.Helper()
+	var b api.LinBinding
+	mustStatus(v.t, "linear item", v.host(c, "GET", "/v2/linear/item?path="+path, nil, &b), 200)
+	return b
+}
+
+func (v *vaultEnv) linCall(c *http.Client, grant, body string) (*http.Response, string) {
+	v.t.Helper()
+	req, _ := http.NewRequest("POST", v.env.agent.URL+"/linear/graphql", strings.NewReader(body))
+	req.Header.Set(api.HeaderLinGrant, grant)
+	req.Header.Set("Authorization", "placeholder-must-be-dropped")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	requireNoError(v.t, err)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	v.seen.Write(b)
+	return resp, string(b)
+}
+
+func TestLinearItemGrantsAndProxy(t *testing.T) {
+	v := newVault(t)
+	up := newLinear(t, v)
+	const id = "abababababababababababababababab"
+	path := "client-a/paas/linear"
+
+	// A key Linear refuses, and an OAuth token, are refused at the check.
+	if _, _, st := v.linCheck(id, "lin_api_unknown_key_0123456789"); st != 400 {
+		t.Fatalf("a refused key: %d", st)
+	}
+	if _, _, st := v.linCheck(id, "lin_oauth_0123456789abcdef"); st != 400 {
+		t.Fatalf("an OAuth token: %d", st)
+	}
+	bounds := linaccess.DefaultBounds()
+	bounds.StandingCap = 86400
+	v.linCreate(id, "linear", bounds)
+	b := v.linBinding(v.agent, path)
+	if b.ViewerName != "Owner Example" || b.Workspace != "Example Co" || len(b.Teams) != 2 || b.Bounds.StandingCap != 86400 {
+		t.Fatalf("binding %+v", b)
+	}
+	// The item is no signer or env set for a host.
+	if st := v.host(v.agent, "GET", "/v2/sign/key?path="+path, nil, nil); st != 404 {
+		t.Fatalf("a Linear item resolved as a signer: %d", st)
+	}
+	if st := v.host(v.agent, "GET", "/v2/env/set?path="+path, nil, nil); st != 404 {
+		t.Fatalf("a Linear item resolved as an env set: %d", st)
+	}
+
+	ask := func(level string, caps []string, ttl int) (api.LinRequest, int) {
+		var out api.LinRequest
+		st := v.host(v.agent, "POST", "/v2/linear/requests", api.LinRequestIn{Binding: b, Reason: "triage the open bugs", Level: level, Caps: caps, TTLSeconds: ttl}, &out)
+		return out, st
+	}
+	if _, st := ask("write", []string{"delete"}, 7200); st != 403 {
+		t.Fatalf("a high-risk grant over an hour: %d", st)
+	}
+	if !v.audited("linear_refused", "TTL is at most") {
+		t.Fatal("a refusal was not audited")
+	}
+	if _, st := ask("admin", nil, 0); st != 400 {
+		t.Fatalf("an unknown level: %d", st)
+	}
+	req, st := ask("write", []string{"projects"}, 1800)
+	mustStatus(t, "request", st, 200)
+	if req.Status != "pending" || req.ViewerName != "Owner Example" {
+		t.Fatalf("request %+v", req)
+	}
+	// The owner's list shows it.
+	var state struct {
+		Linear []api.LinOwnerRequest  `json:"linear"`
+		Caps   []linaccess.Capability `json:"linear_capabilities"`
+	}
+	mustStatus(t, "vault state", v.web("GET", "/api/ui/seal/vault/state", nil, &state), 200)
+	if len(state.Linear) != 1 || state.Linear[0].Level != "write" || state.Linear[0].Workspace != "Example Co" || len(state.Caps) != len(linaccess.Capabilities) {
+		t.Fatalf("owner list %+v", state.Linear)
+	}
+	// Widening is refused; narrowing works.
+	if st := v.linDecide("linear-approve", req.ID, map[string]any{"level": "write", "caps": []string{"delete", "projects"}, "ttl_seconds": 1800}, ""); st == 200 {
+		t.Fatal("approved a capability the host did not ask for")
+	}
+	if st := v.linDecide("linear-approve", req.ID, map[string]any{"level": "comment", "caps": []string{}, "ttl_seconds": 900, "standing_seconds": 3600}, ""); st != 200 {
+		t.Fatalf("approve: %d", st)
+	}
+	var got api.LinRequest
+	mustStatus(t, "status", v.host(v.agent, "GET", "/v2/linear/requests/"+req.ID, nil, &got), 200)
+	if got.Status != "approved" || got.Grant == nil || got.Grant.Level != "comment" || len(got.Grant.Caps) != 0 {
+		t.Fatalf("grant %+v", got)
+	}
+	grant := got.Grant.ID
+
+	// Check again asks Linear (the grant holds the bucket open); no tap.
+	var rc api.LinRecheck
+	mustStatus(t, "recheck", v.web("POST", "/api/ui/linear/recheck", map[string]any{"set_id": id}, &rc), 200)
+	if !rc.OK || rc.Status != "ok" || len(rc.Teams) != 2 || len(rc.Problems) != 0 {
+		t.Fatalf("recheck %+v", rc)
+	}
+	if st := v.web("POST", "/api/ui/linear/recheck", map[string]any{"set_id": id}, nil); st != 429 {
+		t.Fatalf("a second check at once: %d", st)
+	}
+
+	// No grant, another host's grant: refused.
+	read := `{"query":"query Me { viewer { id name } }","operationName":"Me"}`
+	if resp, _ := v.linCall(v.agent, "nope", read); resp.StatusCode != 403 || resp.Header.Get(api.HeaderLinError) != "no_grant" {
+		t.Fatalf("no grant: %d", resp.StatusCode)
+	}
+	if resp, _ := v.linCall(v.other, grant, read); resp.StatusCode != 403 {
+		t.Fatalf("another host used the grant: %d", resp.StatusCode)
+	}
+	resp, body := v.linCall(v.agent, grant, read)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"ok":true`) || resp.Header.Get("X-Ratelimit-Requests-Remaining") != "2499" || resp.Header.Get("X-Complexity") != "12" || resp.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("read: %d %s %v", resp.StatusCode, body, resp.Header)
+	}
+	sent, auth := up.last()
+	if auth != linKeySentinel || strings.Contains(sent, "placeholder") || !strings.Contains(sent, `"operationName":"Me"`) {
+		t.Fatalf("upstream got %q with %q", sent, auth)
+	}
+	// A comment is within comment; an issue edit needs write.
+	comment := `{"query":"mutation { commentCreate(input:{issueId:\"ENG-1\", body:\"on it\"}) { success } }"}`
+	if resp, body := v.linCall(v.agent, grant, comment); resp.StatusCode != 200 || !v.audited("linear_call", "commentCreate") {
+		t.Fatalf("comment: %d %s", resp.StatusCode, body)
+	}
+	update := `{"query":"mutation { issueUpdate(id:\"ENG-1\", input:{priority:1}) { success } }"}`
+	n := up.count()
+	resp, body = v.linCall(v.agent, grant, update)
+	if resp.StatusCode != 403 || resp.Header.Get(api.HeaderLinNeeds) != "--access write" || !strings.Contains(body, `"errors"`) || up.count() != n {
+		t.Fatalf("an update under comment: %d %q %s", resp.StatusCode, resp.Header.Get(api.HeaderLinNeeds), body)
+	}
+	if !v.audited("linear_call_refused", "issueUpdate") {
+		t.Fatal("a refused write was not audited")
+	}
+	// Never proxied, whatever the grant; malformed bodies; other methods.
+	for name, b := range map[string]string{
+		"webhook":       `{"query":"mutation { webhookCreate(input:{url:\"https://x\", teamId:\"t\"}) { success } }"}`,
+		"introspection": `{"query":"{ __schema { types { name } } }"}`,
+		"nested":        `{"query":"{ organization { integrations { nodes { id } } } }"}`,
+		"invite hash":   `{"query":"{ viewer { inviteHash } }"}`,
+	} {
+		if resp, _ := v.linCall(v.agent, grant, b); resp.StatusCode != 403 || resp.Header.Get(api.HeaderLinError) != "refused" {
+			t.Fatalf("%s: %d", name, resp.StatusCode)
+		}
+	}
+	if resp, _ := v.linCall(v.agent, grant, `{"query":"{ viewer { id } }","query":"{ viewer { name } }"}`); resp.StatusCode != 400 {
+		t.Fatalf("a duplicate key: %d", resp.StatusCode)
+	}
+	{
+		req, _ := http.NewRequest("GET", v.env.agent.URL+"/linear/graphql?query=%7Bviewer%7Bid%7D%7D", nil)
+		req.Header.Set(api.HeaderLinGrant, grant)
+		resp, err := v.agent.Do(req)
+		requireNoError(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("GET: %d", resp.StatusCode)
+		}
+		req, _ = http.NewRequest("POST", v.env.agent.URL+"/linear/graphql", strings.NewReader(read))
+		req.Header.Set(api.HeaderLinGrant, grant)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err = v.agent.Do(req)
+		requireNoError(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Fatalf("a form body: %d", resp.StatusCode)
+		}
+	}
+	if strings.Contains(v.seen.String(), linKeySentinel) {
+		t.Fatal("the key was in a response")
+	}
+
+	// "Don't ask again": the same host asking for no more is approved without a card.
+	again, st := ask("read", nil, 600)
+	mustStatus(t, "request under the rule", st, 200)
+	mustStatus(t, "status under the rule", v.host(v.agent, "GET", "/v2/linear/requests/"+again.ID, nil, &got), 200)
+	if got.Status != "approved" || got.Grant == nil || !got.Grant.Standing || !v.audited("linear_auto_approve", "rule="+req.ID) {
+		t.Fatalf("under the rule: %+v", got)
+	}
+	// More than the rule allows is a card.
+	more, st := ask("write", nil, 600)
+	mustStatus(t, "request beyond the rule", st, 200)
+	mustStatus(t, "status beyond the rule", v.host(v.agent, "GET", "/v2/linear/requests/"+more.ID, nil, &got), 200)
+	if got.Status != "pending" {
+		t.Fatalf("beyond the rule: %+v", got)
+	}
+	// A denial with the owner's reason.
+	mustStatus(t, "deny", v.linDecide("linear-deny", more.ID, nil, "Comment only for now."), 200)
+	mustStatus(t, "status after deny", v.host(v.agent, "GET", "/v2/linear/requests/"+more.ID, nil, &got), 200)
+	if got.Status != "denied" || got.OwnerNote != "Comment only for now." {
+		t.Fatalf("denied: %+v", got)
+	}
+	// Ending the rule ends the grants it approved; revoking ends the grant at once.
+	mustStatus(t, "standing revoke", v.linDecide("linear-standing-revoke", req.ID, nil, ""), 200)
+	var grants api.LinGrantList
+	mustStatus(t, "grants", v.host(v.agent, "GET", "/v2/linear/grants?path="+path, nil, &grants), 200)
+	if len(grants.Grants) != 1 || grants.Grants[0].ID != req.ID {
+		t.Fatalf("grants after the rule ended: %+v", grants)
+	}
+	mustStatus(t, "revoke", v.linDecide("linear-revoke", req.ID, nil, ""), 200)
+	if resp, _ := v.linCall(v.agent, grant, read); resp.StatusCode != 403 {
+		t.Fatalf("after revoke: %d", resp.StatusCode)
+	}
+	if where := v.leaked([]byte(linKeySentinel)); where != "" {
+		t.Fatalf("the key is in %s", where)
+	}
+}
+
+func (v *vaultEnv) linDecide(action, id string, choice map[string]any, note string) int {
+	v.t.Helper()
+	var r vaultReviewResp
+	if st := v.web("POST", "/api/ui/seal/vault/challenge", with(choice, "action", action, "id", id), &r); st != 200 {
+		return st
+	}
+	if note == "" {
+		return v.tap(r, nil)
+	}
+	as, pkt := v.fix.tapWith(v.t, v.s, v.auth, r.tap())
+	return v.web("POST", "/api/ui/seal/vault/finish", map[string]any{"challenge_id": r.ChallengeID, "assertion": as, "open": pkt, "note": note}, nil)
+}
+
+func TestLinearReplaceBoundsAndDelete(t *testing.T) {
+	v := newVault(t)
+	up := newLinear(t, v)
+	const id = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	path := "client-a/paas/linear"
+	v.linCreate(id, "linear", linaccess.DefaultBounds())
+	b := v.linBinding(v.agent, path)
+
+	// A grant, then the teams change in Linear: Check again says so and changes nothing.
+	var req api.LinRequest
+	mustStatus(t, "request", v.host(v.agent, "POST", "/v2/linear/requests", api.LinRequestIn{Binding: b, Reason: "read the backlog", Level: "read"}, &req), 200)
+	mustStatus(t, "approve", v.linDecide("linear-approve", req.ID, map[string]any{"level": "read", "caps": []string{}, "ttl_seconds": 600}, ""), 200)
+	up.mu.Lock()
+	up.teams = `[{"id":"t-eng","key":"ENG","name":"Engineering"}]`
+	up.mu.Unlock()
+	var rc api.LinRecheck
+	mustStatus(t, "recheck", v.web("POST", "/api/ui/linear/recheck", map[string]any{"set_id": id}, &rc), 200)
+	if !rc.OK || len(rc.Problems) != 1 || !strings.Contains(rc.Problems[0], "no longer OPS") {
+		t.Fatalf("recheck %+v", rc)
+	}
+
+	// Replace with another user's key is refused; with a key of the same user it records the
+	// teams Linear reports now and ends the grants (a new revision).
+	chk, attempt, st := v.linCheck(id, linOtherUserKey)
+	mustStatus(t, "check other", st, 200)
+	if !chk.Admin || len(chk.Warnings) == 0 {
+		t.Fatalf("an admin's key: %+v", chk)
+	}
+	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "linear-key", "id": id, "attempt_id": attempt}, nil); st != 400 {
+		t.Fatalf("another user's key: %d", st)
+	}
+	chk, attempt, st = v.linCheck(id, linKeySentinel2)
+	mustStatus(t, "check new", st, 200)
+	var r vaultReviewResp
+	mustStatus(t, "linear-key challenge", v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "linear-key", "id": id, "attempt_id": attempt}, &r), 200)
+	if !strings.Contains(r.Canonical, chk.Digest) || !strings.Contains(r.Canonical, linDigest(linKeySentinel)) {
+		t.Fatalf("canonical %s", r.Canonical)
+	}
+	mustStatus(t, "linear-key finish", v.tap(r, nil), 200)
+	nb := v.linBinding(v.agent, path)
+	if nb.Revision != b.Revision+1 || len(nb.Teams) != 1 || nb.Teams[0].Key != "ENG" {
+		t.Fatalf("after replace %+v", nb)
+	}
+	var got api.LinRequest
+	if st := v.host(v.agent, "GET", "/v2/linear/requests/"+req.ID, nil, &got); st != 404 && got.Status != "revoked" {
+		t.Fatalf("the grant outlived the replace: %d %+v", st, got)
+	}
+
+	// Bounds: read only, no capabilities.
+	nbounds := linaccess.DefaultBounds()
+	nbounds.Levels, nbounds.Caps = []string{"read"}, []string{}
+	mustStatus(t, "bounds", v.linDecide("linear-bounds", id, map[string]any{"linear_bounds": nbounds}, ""), 200)
+	nb = v.linBinding(v.agent, path)
+	if st := v.host(v.agent, "POST", "/v2/linear/requests", api.LinRequestIn{Binding: nb, Reason: "comment on a bug", Level: "comment"}, nil); st != 403 {
+		t.Fatalf("a level the bounds do not offer: %d", st)
+	}
+	bad := nbounds
+	bad.Levels = []string{"comment"}
+	if st := v.linDecide("linear-bounds", id, map[string]any{"linear_bounds": bad}, ""); st != 400 {
+		t.Fatalf("invalid bounds: %d", st)
+	}
+
+	// The catalogue names it for hosts.
+	var cat api.HostCatalogue
+	if st := v.host(v.agent, "GET", "/v2/catalogue", nil, &cat); st == 200 {
+		for _, c := range cat.Credentials {
+			if c.Path == path && (c.Kind != "linear" || c.Login != "Owner Example" || c.LinearBounds == nil || strings.Join(c.LinearTeams, ",") != "ENG") {
+				t.Fatalf("catalogue entry %+v", c)
+			}
+		}
+	}
+
+	// Delete: the item answers not_found; the keys never left the bastion in the clear.
+	mustStatus(t, "delete", v.linDecide("delete", id, map[string]any{"revision": nb.Revision}, ""), 200)
+	if st := v.host(v.agent, "GET", "/v2/linear/item?path="+path, nil, nil); st != 404 {
+		t.Fatalf("a deleted item: %d", st)
+	}
+	for _, k := range []string{linKeySentinel, linKeySentinel2} {
+		if where := v.leaked([]byte(k)); where != "" {
+			t.Fatalf("a key is in %s", where)
+		}
+	}
+}
+
+// TestLinearNeverFollowsRedirects: whatever client the broker is given, a redirect from
+// Linear's endpoint is never followed with the key; the caller sees Linear's status.
+func TestLinearNeverFollowsRedirects(t *testing.T) {
+	var mu sync.Mutex
+	hit := ""
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hit = r.Header.Get("Authorization") + " " + r.URL.Path
+		mu.Unlock()
+	}))
+	defer other.Close()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer up.Close()
+	s := &Server{}
+	s.setupLinear(Options{LinearEndpoint: up.URL + "/graphql", LinearClient: up.Client()})
+	err := s.linGraphQL(t.Context(), linKeySentinel, "query { viewer { id } }", nil)
+	le, ok := err.(*linError)
+	if !ok || le.Status != http.StatusTemporaryRedirect || strings.Contains(le.Error(), linKeySentinel) {
+		t.Fatalf("a redirect: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hit != "" {
+		t.Fatalf("the redirect was followed: %q", hit)
+	}
+}

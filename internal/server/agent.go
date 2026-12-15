@@ -44,6 +44,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.signAgentRoutes(mux)
 	s.githubAgentRoutes(mux)
 	s.forgejoAgentRoutes(mux)
+	s.linearAgentRoutes(mux)
 	s.itemAgentRoutes(mux)
 	s.workloadAgentRoutes(mux)
 	s.orgAgentRoutes(mux)
@@ -99,6 +100,10 @@ func (s *Server) AgentHandler() http.Handler {
 		}
 		if isFJRegistryPath(r) {
 			s.handleFJRegistry(w, r) // any method; fjscope.ClassifyRegistry validates them
+			return
+		}
+		if isLinProxyPath(r) {
+			s.handleLinProxy(w, r) // POST only; linscope validates the GraphQL
 			return
 		}
 		mux.ServeHTTP(w, r)

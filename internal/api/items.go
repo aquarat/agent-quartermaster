@@ -74,7 +74,7 @@ type ItemDeletion struct {
 // ItemUse is one live thing that uses an item: a grant, a "don't ask again" rule or an
 // uncollected release, by host.
 type ItemUse struct {
-	What  string `json:"what"` // signing, ssh-login, ssh-handout, github, forgejo, env
+	What  string `json:"what"` // signing, ssh-login, ssh-handout, github, forgejo, linear, env
 	Kind  string `json:"kind"` // grant, rule, release
 	Host  string `json:"host"`
 	Until int64  `json:"until"`

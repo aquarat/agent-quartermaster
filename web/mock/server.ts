@@ -1288,7 +1288,7 @@ export function startMock(opts: MockOptions = {}) {
         return json({ ...cat, organisations: [...cat.organisations, org] });
       }
     }
-    if (/^\/api\/ui\/(seal|catalogue|github|forgejo|cloudflare)(\/|$)/.test(p)) {
+    if (/^\/api\/ui\/(seal|catalogue|github|forgejo|linear|cloudflare)(\/|$)/.test(p)) {
       needSession();
       const out = await store.vault.handle(req, url, body, session);
       if (out !== undefined) return json(out);
@@ -1593,6 +1593,11 @@ if (import.meta.main) {
     exec: !args.includes("--no-exec"),
     overflow: args.includes("--overflow"),
   });
+  // A Linear item and a request for it, to look at (tests start without them).
+  if (!args.includes("--fresh")) {
+    m.store.vault.lin.addItem("client-a/linear/eng", "Linear ENG", { bounds: { standing_cap_seconds: 21600 } });
+    m.store.vault.lin.addRequest("client-a/linear/eng", { level: "comment", caps: ["files"] });
+  }
   const url = m.url.replace("127.0.0.1", "localhost");
   console.log(`aqmas mock on ${url}  (open http://localhost:${m.server.port}: WebAuthn needs "localhost", not an IP)`);
   if (m.store.enrollCode) console.log(`no passkey yet; enroll code: ${m.store.enrollCode}`);

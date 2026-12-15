@@ -45,7 +45,11 @@ See [Organisations, services and credential sets](ORGANISATIONS.md) for organisa
 See [Sealed mode and approval UX](SEALED.md) for the proposed locked startup, exact-action batches and optional per-organisation approval windows.
 See [Access to the bastion itself](BASTION-ACCESS.md) for inspect and root sessions on the bastion and routine maintenance as Setup tasks.
 See [LLM vetting, Phase 1](LLM-VETTING.md) for shadow votes: when the owner configures the vetting service (`[vetting] socket`; off otherwise), three LLM vetters judge the requests hosts make (every kind but GitHub, which is not wired yet) for study and replay, and never decide anything.
-See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token.
+See [GitHub access](GITHUB.md) for GitHub through an aqmas proxy holding the owner's token,
+[Forgejo access](FORGEJO.md) for the owner's Forgejo as a bot account, and
+[Linear access](LINEAR.md) for the `linear` CLI through aqmas with the owner's personal key,
+scoped to teams in Linear and by level and capability in aqmas. Vault item kinds: `env-set`,
+`secret`, `signer`, `ssh-key`, `github`, `forgejo`, `linear` and the Cloudflare items.
 Hosts can ask the owner to delete a whole Vault item (`aqmas item delete`, `aqmas set delete`,
 MCP `aqmas_delete_item`): asking changes nothing; one passkey tap over the exact item (its set
 ID and revision) moves it to the Vault's bin as the owner's own Delete does, ending its grants

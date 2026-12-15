@@ -71,6 +71,7 @@ const KINDS: Record<string, string> = {
   github: "GitHub access",
   forgejo: "Forgejo access",
   "forgejo-issue": "to file a Forgejo issue",
+  linear: "Linear access",
   "org-request": "to join or create an organisation",
   "target-proposal": "to add an SSH target",
   "item-delete": "to DELETE a Vault item",

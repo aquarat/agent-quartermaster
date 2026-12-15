@@ -268,6 +268,22 @@ try {
           const choice=verb==='approve'?{repositories:repos?repos.split(',').filter(Boolean).sort():req.repositories,level:level||req.level,caps:caps!==undefined?caps.split(',').filter(Boolean).sort():req.caps,ttl_seconds:Number(ttl||req.ttl_seconds),standing_seconds:Number(standing||0)}:undefined;
           const p=await gh.githubDecision(api,await api.sealStatus(),set,req,('github-'+verb) as any,choice,new URL(origin).hostname);console.error('owner: signing '+p.detail);await p.tap(auth);console.log(req.id);break}
         if(n>=150)throw Error('no GitHub request to '+verb);await Bun.sleep(100)}break;}
+    case 'linear-create': { // ORG/SERVICE/SLUG KEYFILE: Add item → Linear, the key sealed in this process; prints the created item and the check
+      const lin=await import(`${web}/src/linear.ts`),acc=await import(`${web}/src/linaccess.ts`),vault=await import(`${web}/src/vault.ts`);const [path,keyFile]=args;const [o,sv,slug]=path!.split('/');
+      const cat=await api.catalogue();const org=cat.organisations.find((x:any)=>x.slug===o),service=org.services.find((x:any)=>x.slug===sv);
+      const parent={org_id:org.id,org_slug:org.slug,org_title:org.title,service_id:service.id,service_slug:service.slug,service_title:service.title};
+      const v=await api.sealStatus(),id=vault.newSetId();
+      const sealed=await lin.linearCheck(api,v,id,readFileSync(keyFile!,'utf8').trim());
+      const p=await lin.linearCreate(api,v,parent,{id,slug,title:slug},sealed,acc.defaultBounds(),new URL(origin).hostname);
+      console.error('owner: signing '+p.detail);console.log(JSON.stringify({...(await p.tap(auth)),check:sealed.check}));break;}
+    case 'linear-decide': { // approve|deny|revoke|standing-revoke [TTL [LEVEL [STANDING [CAPS]]]]: the oldest matching Linear request, as the card signs it
+      const lin=await import(`${web}/src/linear.ts`);const [verb,ttl,level,standing,caps]=args;
+      for(let n=0;;n++){const st:any=await api.vaultState();const want=verb==='approve'||verb==='deny'?'pending':'approved';
+        const req=(st.linear??[]).find((r:any)=>r.status===want&&(verb!=='standing-revoke'||r.standing_until));
+        if(req){const set=st.sets.find((s:any)=>s.set_id===req.set_id);
+          const choice=verb==='approve'?{level:level||req.level,caps:caps!==undefined?caps.split(',').filter(Boolean).sort():req.caps,ttl_seconds:Number(ttl||req.ttl_seconds),standing_seconds:Number(standing||0)}:undefined;
+          const p=await lin.linearDecision(api,await api.sealStatus(),set,req,('linear-'+verb) as any,choice,new URL(origin).hostname);console.error('owner: signing '+p.detail);await p.tap(auth);console.log(req.id);break}
+        if(n>=150)throw Error('no Linear request to '+verb);await Bun.sleep(100)}break;}
     case 'batch': {const state=await api.state(),v=await api.sealStatus();const sel=args.map(id=>({item:state.pending.find((p:any)=>p.id===id),action:'approve',ttl_seconds:300}));const b=await (await import(`${web}/src/approvals.ts`)).batchReview(api,v,sel,new URL(origin).hostname);await b.tap(auth);break;}
     case 'seal-status': console.log((await api.sealStatus()).mode);break;
     // ---- Settings → Setup (docs/SETUP.md), through the web UI's own setup module ----

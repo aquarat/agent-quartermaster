@@ -19,8 +19,9 @@ import { FLEET } from "./exec";
 import { type CFDiscovery, type CFTokenCheck, type CFTokenFacts, type CFWebConfig, ENDS_ALL, ENDS_NO_CHANGE, ENDS_NOTHING, normalConfig } from "../src/cfweb";
 import { ulid } from "./ulid";
 import { MockForgejo } from "./forgejo";
+import { MockLinear } from "./linear";
 import { MockItemDeletes } from "./itemdelete";
-import type { FJCheck } from "../src/types";
+import type { FJCheck, LinCheck } from "../src/types";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const hex = (b: Uint8Array | Buffer) => Buffer.from(b).toString("hex");
@@ -128,7 +129,9 @@ export interface Attempt {
   session: string | undefined;
   priv: Buffer;
   expires: number;
-  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate" | "github-pat" | "forgejo-token" | "cf-proxy";
+  purpose?: "edit" | "signer-import" | "signer-generate" | "ssh-generate" | "github-pat" | "forgejo-token" | "linear-key" | "cf-proxy";
+  /** linear-key: what "Linear" said about the sealed key (POST /api/ui/linear/check). */
+  linCheck?: LinCheck;
   /** forgejo-token: what "Forgejo" said about the sealed token (POST /api/ui/forgejo/check). */
   fjCheck?: FJCheck;
   /** cf-proxy: what "Cloudflare" said about the sealed token (POST /api/ui/cloudflare/token/check). */
@@ -719,6 +722,8 @@ export class MockVault {
   cfItems: MockCFItems;
   /** Forgejo items, grant requests and issues (mock/forgejo.ts). */
   fj: MockForgejo;
+  /** Linear items and grant requests (mock/linear.ts). */
+  lin: MockLinear;
   /** Hosts asking to delete a whole item (mock/itemdelete.ts). */
   dels: MockItemDeletes;
   cfScopes() {
@@ -728,6 +733,7 @@ export class MockVault {
   constructor(readonly deps: VaultDeps) {
     this.cfItems = new MockCFItems(this);
     this.fj = new MockForgejo(this);
+    this.lin = new MockLinear(this);
     this.dels = new MockItemDeletes(this);
     this.seed();
   }
@@ -959,13 +965,14 @@ export class MockVault {
       organisations: this.orgs,
       sets: this.sets.map((s) => {
         const files = this.fileViews(s.set_id);
-        return { ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : s.kind === "forgejo" ? s.forgejo!.bounds.standing_cap_seconds : this.cap(s.set_id), ...(files.length ? { files } : {}) };
+        return { ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : s.kind === "forgejo" ? s.forgejo!.bounds.standing_cap_seconds : s.kind === "linear" ? s.linear!.bounds.standing_cap_seconds : this.cap(s.set_id), ...(files.length ? { files } : {}) };
       }),
       deleted: this.deleted.map((d) => this.binnedView(d)),
       requests: this.requests.filter((r) => r.status === "pending" || r.status === "approved"),
       github: this.github.filter((r) => (r.status === "pending" && r.expires_at > Date.now()) || (r.status === "approved" && (r.until ?? 0) > Date.now())),
       capabilities: CAPABILITIES,
       ...this.fj.state(),
+      ...this.lin.state(),
       ...this.dels.state(),
       descriptions: this.describeItems(),
       describe_proposals: this.pendingDescribe().sort((a, b) => (a.id < b.id ? 1 : -1)),
@@ -988,7 +995,7 @@ export class MockVault {
     if (!a || a.session !== session || a.expires < Date.now()) return this.deps.fail(409, "conflict", "upload attempt expired or already used; start again");
     return a;
   }
-  submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat" | "forgejo-token" | "cf-proxy", target: string): Attempt {
+  submit(session: string | undefined, c: Record<string, unknown>, purpose: "edit" | "signer-import" | "github-pat" | "forgejo-token" | "linear-key" | "cf-proxy", target: string): Attempt {
     const a = this.live(session, c.attempt_id);
     if (a.purpose) this.deps.fail(409, "conflict", "upload attempt already used; start again");
     if (typeof c.enc !== "string" || typeof c.ciphertext !== "string") this.deps.fail(400, "bad_request", "invalid sealed packet");
@@ -1285,6 +1292,14 @@ export class MockVault {
       case "forgejo-issue-approve":
       case "forgejo-issue-deny":
         return { meta: this.fj.review(session, c), facts };
+      case "linear-create":
+      case "linear-key":
+      case "linear-bounds":
+      case "linear-approve":
+      case "linear-deny":
+      case "linear-revoke":
+      case "linear-standing-revoke":
+        return { meta: this.lin.review(session, c), facts };
       case "item-delete-approve":
       case "item-delete-deny":
         return { meta: this.dels.review(c), facts };
@@ -1480,7 +1495,7 @@ export class MockVault {
 
   /** The bucket a reveal or a signing approval opens (format 2). */
   private bucketFor(c: Record<string, unknown>): string | undefined {
-    const set = c.action === "reveal" ? this.sets.find((s) => s.set_id === c.id) : c.action === "sign-approve" ? this.sets.find((s) => s.set_id === this.requests.find((r) => r.id === c.id)?.set) : c.action === "github-approve" ? this.sets.find((s) => s.set_id === this.github.find((r) => r.id === c.id)?.set_id) : this.fj.bucketSet(c);
+    const set = c.action === "reveal" ? this.sets.find((s) => s.set_id === c.id) : c.action === "sign-approve" ? this.sets.find((s) => s.set_id === this.requests.find((r) => r.id === c.id)?.set) : c.action === "github-approve" ? this.sets.find((s) => s.set_id === this.github.find((r) => r.id === c.id)?.set_id) : (this.fj.bucketSet(c) ?? this.lin.bucketSet(c));
     if (!set) return undefined;
     return this.buckets?.buckets.find((b) => b.label === `${set.org_slug}/${set.service_slug}/${set.set_slug}`)?.id;
   }
@@ -1537,6 +1552,7 @@ export class MockVault {
       return a.check;
     }
     if (p.startsWith("/api/ui/forgejo/") && post) return this.fj.route(p, body, session);
+    if (p.startsWith("/api/ui/linear/") && post) return this.lin.route(p, body, session);
     if (p === "/api/ui/github/recheck" && post) {
       const set = this.sets.find((s) => s.set_id === body.set_id && s.kind === "github") ?? fail(404, "not_found", "not found");
       if (this.ghRecheck.closed) fail(423, "locked", `${set.org_slug}/${set.service_slug}/${set.set_slug} is closed: waiting for the owner to reopen it`);
@@ -1566,7 +1582,7 @@ export class MockVault {
       const bucket = this.bucketFor(body);
       if (bucket && this.buckets?.enabled) {
         const ttl = Number(body.ttl_seconds ?? 0);
-        const hold = body.action === "github-approve" || body.action === "forgejo-approve" ? { hold: "grant", until: new Date(Date.now() + ttl * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : body.action === "sign-approve" ? { hold: "sign", until: new Date(Date.now() + (ttl > 0 ? ttl : 600) * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : { hold: "instant", until: "" };
+        const hold = body.action === "github-approve" || body.action === "forgejo-approve" || body.action === "linear-approve" ? { hold: "grant", until: new Date(Date.now() + ttl * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : body.action === "sign-approve" ? { hold: "sign", until: new Date(Date.now() + (ttl > 0 ? ttl : 600) * 1000).toISOString().replace(/\.\d+Z$/, "Z") } : { hold: "instant", until: "" };
         return { ...(await this.buckets.bucketOffer(req, text, { ...canonical, text }, session, { buckets: [{ id: bucket, ...hold }] })), facts };
       }
       const ch = this.deps.issue(text, { ...canonical, text }, session);
@@ -1576,7 +1592,7 @@ export class MockVault {
       const c = this.buckets?.enabled ? (await this.buckets.finish(body, session)).canonical : this.deps.redeem(body.challenge_id, body.assertion, session);
       if (c.object !== "vault") fail(409, "conflict", "wrong ceremony");
       const signed = JSON.parse(c.metadata as string) as Record<string, unknown>;
-      const choice: Record<string, unknown> = String(c.action).startsWith("item-delete-") ? { action: c.action, id: c.id } : String(c.action).startsWith("forgejo-") ? this.fj.choice(String(c.action), String(c.id), signed) : { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
+      const choice: Record<string, unknown> = String(c.action).startsWith("item-delete-") ? { action: c.action, id: c.id } : String(c.action).startsWith("forgejo-") ? this.fj.choice(String(c.action), String(c.id), signed) : String(c.action).startsWith("linear-") ? this.lin.choice(String(c.action), String(c.id), signed) : { action: c.action, id: c.id, attempt_id: signed.attempt_id, names: signed.names, recipient: signed.recipient, allow_reveal: signed.allow_reveal, service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, scheme: signed.scheme, source: signed.source, ttl_seconds: signed.ttl_seconds, max_signatures: signed.max_signatures, note: signed.note, url: signed.url, standing_cap_seconds: signed.standing_cap_seconds, comment: signed.comment, handout: signed.handout, revision: signed.revision, rename: signed.rename, repositories: signed.repositories, level: signed.level, caps: signed.caps, standing_seconds: signed.standing_seconds, bounds: signed.bounds };
       // The describe actions carry the description as signed (docs/API.md "Descriptions").
       if (c.action === "describe") Object.assign(choice, { description_revision: signed.old_revision }, signed.new as object);
       if (c.action === "describe-accept") Object.assign(choice, signed.new as object);
@@ -1588,6 +1604,7 @@ export class MockVault {
       }
       if (canonicalJSON(reviewed.meta) !== c.metadata) fail(409, "conflict", "the proposal changed; review again");
       if (String(c.action).startsWith("forgejo-")) return this.fj.apply(String(c.action), String(c.id), signed, typeof body.note === "string" ? body.note : undefined);
+      if (String(c.action).startsWith("linear-")) return this.lin.apply(String(c.action), String(c.id), signed, typeof body.note === "string" ? body.note : undefined);
       if (String(c.action).startsWith("item-delete-")) return this.dels.apply(String(c.action), String(c.id), typeof body.note === "string" ? body.note : undefined);
       switch (c.action) {
         case "policy": {

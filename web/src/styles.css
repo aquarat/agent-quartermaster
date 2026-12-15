@@ -3805,6 +3805,16 @@ dialog.search-dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
+/* ---- Linear (linearPage.ts): the teams a key reaches ---- */
+
+ul.lin-teams {
+  margin: 0;
+}
+.linear-card .lin-acts,
+.lin-level {
+  overflow-wrap: anywhere;
+}
+
 /* Cloudflare from the web (cloudflarePage.ts) */
 .cf-perm-table, .cf-object-table, .cf-scope-table {
   width: 100%;

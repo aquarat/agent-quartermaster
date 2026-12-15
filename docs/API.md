@@ -541,6 +541,7 @@ flagged).
   | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |
   | `aqmas_ssh_exec` (deprecated; removed in a later release) | `target, why, command`, optional `ttl_seconds, timeout_seconds, approval_timeout_seconds`: a login certificate and the remote login shell. Refused (usage error, pointing to `aqmas_exec`) for a target whose `GET /v1/ssh-target` answer has `exec: true`, and when the broker cannot be asked | unless a cached certificate or auto-approval covers it |
   | `aqmas_with_github` | `why, command[]`, optional `item, repositories[], access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas gh` ("GitHub proxy"); the result adds `grant {ref, until, repositories, level, caps}` | unless an open grant covers it |
+  | `aqmas_with_linear` | `why, command[]`, optional `item, access, caps[], cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds`: the command runs as under `aqmas linear` ("Linear proxy"); the result adds `grant {ref, until, level, caps}` | unless an open grant covers it |
   | `aqmas_forgejo_issue` | `repository, title, body, why`, optional `labels[], item, approval_timeout_seconds`: files the issue as under `aqmas fj issue create`; the result is `{number, url, repository, ref}` | always (one card per issue) |
   | `aqmas_forgejo_api` | `path, why`, optional `method, body, repositories[], access, caps[], item, ttl_seconds, approval_timeout_seconds`: one call as under `aqmas fj api`; the result is `{ok, body, truncated, note?}` | unless an open grant covers it |
 
@@ -4119,6 +4120,69 @@ Owner side (session, sealed store):
   each with the exact body and its hash) and `forgejo_capabilities`; a Forgejo set's view
   has `kind: "forgejo"` and `forgejo {base_url, login, user_id, digest, clone_hosts,
   bounds, checked_at}`.
+
+# Linear proxy
+
+Design: [LINEAR.md](LINEAR.md) (decision `261215-140000-01`). Calls act as the owner (the item
+holds the owner's personal API key, restricted in Linear to some teams); times are Unix
+milliseconds. Types in `internal/api/linear.go` and `internal/linaccess`. Every agent route
+needs a client certificate.
+
+Agent API:
+
+* `GET /v2/linear/item[?path=ORG/SERVICE/NAME]` → `LinBinding`: the item as this host sees it,
+  with `viewer_id`, `viewer_name`, `workspace`, `workspace_key`, `teams [{id, key, name}]`
+  and `bounds` (`linaccess.Bounds {levels, caps, default_ttl_seconds, max_ttl_seconds,
+  standing_cap_seconds}`). Without a path, the host's only Linear item.
+* `POST /v2/linear/requests` `LinRequestIn {binding, reason, level, caps, ttl_seconds}` →
+  `LinRequest` (pending, or approved by a "don't ask again" rule; then the first poll finds it
+  approved). Levels `read`, `comment`, `write`; capabilities `account`, `files`, `projects`,
+  `cycles`, `move` and the high-risk `delete`, `labels`, `team-admin`, `initiatives`. 400 for
+  an unknown level or capability; 403 `forbidden` outside the bounds or a high-risk grant over
+  an hour (audited `linear_refused`); 409 when the binding sent is not the current one; 429
+  past 30 an hour or the pending limit.
+* `GET /v2/linear/requests/{id}[?wait=25s]` → `LinRequest`, with `grant {id, until, level,
+  caps, standing}` once approved and `owner_note` once denied;
+  `POST /v2/linear/requests/{id}/cancel`.
+* `GET /v2/linear/grants?path=…` → `{grants: [LinRequest]}` (this host's live grants from this
+  address); `POST /v2/linear/grants/{grant}/end`.
+* `POST /linear/graphql` with `X-Aqmas-Grant: GRANT`, `Content-Type: application/json` and a
+  GraphQL body `{query, variables?, operationName?}` (nothing else; no duplicate keys; at most
+  1 MiB, the document at most 64 KiB): classified (LINEAR.md §3.1) and, if the grant covers
+  it, forwarded re-serialised (only the named operation, the fragments it uses and its declared
+  variables) to `https://api.linear.app/graphql` with the key. None of the caller's headers go
+  upstream; `Content-Type`, `Retry-After`, `X-Complexity` and `X-RateLimit-*` come back, with
+  `X-Aqmas-Grant-Used`; answers up to 16 MiB; redirects are never followed. A refusal by aqmas
+  is GraphQL-shaped (`{"errors":[{"message":"aqmas CODE: …","extensions":{"code":"AQMAS_CODE",
+  "needs":"…"}}]}`) with `X-Aqmas-Error` (`no_grant`, `refused`, `bad_request`,
+  `rate_limited`, `upstream`) and, for `no_grant`, `X-Aqmas-Needs` (the `aqmas linear` flags).
+  405 for any other method, 415 for another content type. Mutations are audited
+  (`linear_call`; refused ones `linear_call_refused`).
+
+Owner side (session, sealed store):
+
+* `POST /api/ui/linear/check {set_id, attempt_id, enc, ciphertext}`: the key, sealed in the
+  browser to a vault upload attempt with purpose `linear-key` (plaintext `{"key":"…"}`), is
+  opened and tried with one query (`viewer`, `organization`, `teams(first: 250)`) →
+  `LinCheck {viewer_id, viewer_name, admin, workspace, workspace_id, workspace_key, teams,
+  digest, warnings}`, kept with the attempt for the tap. 400 when Linear refuses the key, for
+  an OAuth token or a malformed key.
+* `POST /api/ui/linear/recheck {set_id}` → `LinRecheck {set_id, checked_at, ok, status
+  (ok, refused, other_user, other_workspace, linear_error, unreachable), problems, teams}`
+  (the item's bucket must be open: 423 otherwise; 429 within ten seconds of the last check).
+  A change in the teams the key reaches is one of the `problems`; nothing signed changes.
+* Vault actions (v3 vault canonicals; the metadata of each is built by `reviewLinear` in
+  `internal/server/linear_vault.go`): `linear-create {id, attempt_id, service_id, set_slug,
+  set_title, linear_bounds}`, `linear-key {id, attempt_id}` (the same user and workspace;
+  records the teams Linear reports now; a new revision), `linear-bounds {id, linear_bounds}`,
+  `linear-approve {id, level, caps, ttl_seconds, standing_seconds}` (narrowing only),
+  `linear-deny`, `linear-revoke`, `linear-standing-revoke` (`{id}`; denials take the optional
+  `note`).
+* The vault state adds `linear` (`[LinOwnerRequest]`) and `linear_capabilities`; a Linear
+  set's view has `kind: "linear"` and `linear {viewer_id, viewer_name, admin, workspace,
+  workspace_id, workspace_key, teams, digest, bounds, checked_at}`. The host catalogue
+  (`GET /v2/catalogue`) gives a Linear item's `login` (the owner's Linear name),
+  `linear_workspace`, `linear_teams` (team keys) and `linear_bounds`.
 
 # Item deletion requests
 

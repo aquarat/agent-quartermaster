@@ -572,3 +572,92 @@ export interface ItemDeletionOwner {
   /** Other live items of the same kind in the item's organisation. */
   others_of_kind: number;
 }
+
+// ---- Linear (docs/LINEAR.md; internal/api/linear.go) ----
+// Calls act as the owner (the item holds the owner's personal API key, restricted in Linear to
+// the teams it may reach). Times are Unix milliseconds.
+
+/** A Linear item's own part of its Vault set view (`linear` on a set of kind "linear"). */
+export interface LinItemView {
+  viewer_id: string;
+  viewer_name: string;
+  /** The key's user is a workspace admin (a warning, not a refusal). */
+  admin: boolean;
+  workspace: string;
+  workspace_id: string;
+  workspace_key: string;
+  /** The teams the key reached when it was last recorded (sorted by key). */
+  teams: import("./linaccess").Team[];
+  /** Of the sealed key (16 hex): what the signed metadata names. */
+  digest: string;
+  bounds: import("./linaccess").Bounds;
+  /** When sealed, or the last "Check again" that succeeded (0: unknown). */
+  checked_at: number;
+}
+
+/** POST /api/ui/linear/check: what Linear said about a pasted key (api.LinCheck). */
+export interface LinCheck {
+  viewer_id: string;
+  viewer_name: string;
+  admin: boolean;
+  workspace: string;
+  workspace_id: string;
+  workspace_key: string;
+  teams: import("./linaccess").Team[];
+  digest: string;
+  warnings: string[];
+}
+
+/** POST /api/ui/linear/recheck: what Linear says now about an item's sealed key. */
+export type LinKeyStatus = "ok" | "refused" | "other_user" | "other_workspace" | "linear_error" | "unreachable";
+export interface LinRecheck {
+  set_id: string;
+  checked_at: number;
+  ok: boolean;
+  status: LinKeyStatus;
+  problems: string[];
+  /** The teams the key reaches now (when ok). */
+  teams: import("./linaccess").Team[];
+}
+
+/** A Linear grant request, grant or "don't ask again" rule on the owner's page
+ * (api.LinOwnerRequest). `level`, `caps` and `ttl_seconds` are as requested; `grant_*` as
+ * approved. */
+export interface LinOwnerRequest {
+  id: string;
+  ref: string;
+  kind: "linear";
+  status: string;
+  path: string;
+  set_id: string;
+  host: string;
+  address: string;
+  enrollment: string;
+  class: string;
+  admission_generation: number;
+  policy_revision: number;
+  service_revision: number;
+  /** The Linear user the key acts as and its workspace, as the request's binding names them (signed). */
+  viewer_id: string;
+  viewer_name: string;
+  workspace: string;
+  reason: string;
+  created_at: number;
+  expires_at: number;
+  level: string;
+  caps: string[];
+  ttl_seconds: number;
+  high_risk: boolean;
+  soft_cap_seconds: number;
+  standing_cap_seconds: number;
+  grant_level?: string;
+  grant_caps?: string[];
+  grant_ttl_seconds?: number;
+  until?: number;
+  standing_until?: number;
+  calls: number;
+  writes: number;
+  /** Set when a "don't ask again" rule approved it: the rule's request ID. */
+  rule?: string;
+  owner_note?: string;
+}

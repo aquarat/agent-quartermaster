@@ -238,6 +238,18 @@ Usage:
       capability and names the owner; read pulls, write pushes; deletes add --cap packages.
       Transfers under way finish when the grant ends; the next one is asked for in time.
   aqmas fj show | end         the item, its bot account, bounds and grants | end the grants
+  aqmas linear [--item PATH] [--access read|comment|write] [--cap NAME ...] [--why "..."]
+         [--ttl 1h] -- COMMAND...
+      Run COMMAND (the linear CLI, curl ...) with Linear access through aqmas: it gets
+      LINEAR_GRAPHQL_ENDPOINT (a local endpoint) and a placeholder LINEAR_API_KEY; aqmasd
+      checks each GraphQL call against one approved grant and adds the owner's key, so
+      everything acts as the owner, in the teams the key reaches (aqmas linear show).
+      --access read (default), comment (comments and reactions) or write (issues);
+      --cap adds account, files, projects, cycles, move, or high-risk delete, labels,
+      team-admin, initiatives (red card, at most 1h). A covering open grant is reused
+      without asking; refused calls are printed with the flags that would allow them.
+      File downloads from uploads.linear.app are not proxied.
+  aqmas linear show | end [--item PATH]   the item, its teams, bounds and grants | end the grants
   aqmas version | help
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
@@ -738,6 +750,8 @@ func run(args []string) int {
 		return runGH(ctx, env, cmd, rest)
 	case "fj", "forgejo":
 		return runFJ(ctx, env, rest)
+	case "linear":
+		return runLinear(ctx, env, rest)
 	case "ssh-config":
 		self, err := os.Executable()
 		if err != nil {
