@@ -24,11 +24,13 @@ add the routes either.
   routes) Cloudflare uses.
 - Certificate packs and custom hostnames carry domain-validation (DCV) values. For cf.read
   these routes redact them (new route annotation `R:dcv`, `cfscope.Route.Redact`, applied by
-  cfproxy after the global set): `txt_value`, `http_body`, `http_url` under
-  `validation_records` and `dcv_delegation_records`; `value` under `ownership_verification`;
-  `http_body`, `http_url` under `ownership_verification_http`. cf.admin, which the owner
-  approves with a tap, gets them as Cloudflare sends them. An unknown redaction name makes the
-  proxy answer 502 rather than pass the answer on unchecked.
+  cfproxy after the global set): every `txt_value`, `http_body`, `http_url` at any depth
+  (they sit in `validation_records`, `dcv_delegation_records`, `ownership_verification_http`
+  and, in older custom hostname answers, directly on `ssl`), and `value` under
+  `ownership_verification`, key names case-insensitive. cf.admin, which the owner approves
+  with a tap, gets them as Cloudflare sends them. An unknown redaction name, or an answer on
+  such a route that is not JSON, makes the proxy answer 502 rather than pass the answer on
+  unchecked; a JSON answer is always re-encoded from the form that was checked.
 - Writes are unchanged: cf.read has no write route, and the deny-list keeps refusing every
   non-GET on certificate packs, custom hostnames and page rules.
 - The proxy parent needs SSL and Certificates **Read** for the certificate pack and custom

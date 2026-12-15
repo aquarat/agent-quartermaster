@@ -1,6 +1,7 @@
 package cfproxy
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -98,5 +99,73 @@ func TestRedactRouteNames(t *testing.T) {
 	}
 	if _, err := redactRoute(map[string]any{}, []string{"nope"}); err == nil {
 		t.Fatal("unknown redaction accepted")
+	}
+}
+
+// The DCV redaction covers every shape Cloudflare has used: the values directly on a custom
+// hostname's ssl object (older answers), keys in another case (JSON decoders match struct
+// fields case-insensitively), a key given twice, a list of custom hostnames, and values that
+// are not strings.
+func TestRedactDCVShapes(t *testing.T) {
+	cases := []struct{ name, in string }{
+		{"flat ssl", `{"result":{"id":"ch1","ssl":{"method":"http","status":"pending_validation","http_url":"http://a.example.net/.well-known/pki-validation/LEAK1.txt","http_body":"LEAK2","txt_name":"_acme-challenge.a.example.net","txt_value":"LEAK3"}}}`},
+		{"case", `{"result":[{"ssl":{"Validation_Records":[{"TXT_VALUE":"LEAK1","Http_Body":"LEAK2"}]},"Ownership_Verification":{"Value":"LEAK3"}}]}`},
+		{"duplicate key", `{"result":{"validation_records":[{"txt_value":"LEAK1","txt_value":""}]}}`},
+		{"list", `{"result":[{"ownership_verification":{"value":"LEAK1"}},{"ownership_verification_http":{"http_body":"LEAK2","http_url":"http://b.example.net/LEAK3"}}]}`},
+		{"not a string", `{"result":{"validation_records":[{"txt_value":["LEAK1"],"http_body":{"v":"LEAK2"}}],"ownership_verification":[{"value":["LEAK3"]}]}}`},
+	}
+	for _, tc := range cases {
+		out, n, err := redactJSON([]byte(tc.in), []string{cfscope.RedactDCV})
+		// (A key given twice keeps its last, empty, value: nothing to count, but the first
+		// value must not go out with the original bytes.)
+		if err != nil || strings.Contains(string(out), "LEAK") || (n == 0) != (tc.name == "duplicate key") {
+			t.Errorf("%s: %d %v %s", tc.name, n, err, out)
+		}
+		if !strings.Contains(string(out), "_acme-challenge") && tc.name == "flat ssl" {
+			t.Errorf("%s: txt_name lost: %s", tc.name, out)
+		}
+	}
+	// cf.admin (no route redaction): passed on byte for byte.
+	in := []byte(`{"result":{"validation_records":[{"txt_value":"KEEP"}]}}`)
+	if out, n, err := redactJSON(in, nil); err != nil || n != 0 || string(out) != string(in) {
+		t.Fatalf("admin: %d %v %s", n, err, out)
+	}
+}
+
+// A route with its own redaction refuses an answer it cannot check (not JSON) rather than
+// stream it; cf.admin still gets it.
+func TestReadDCVNotJSON(t *testing.T) {
+	h := newHarness(t)
+	h.grant("R", api.CFScopeRead, nil)
+	h.grant("A", api.CFScopeAdmin, nil)
+	z := "/zones/" + zoneA
+	for _, ct := range []string{"text/plain", ""} {
+		h.cf.on("GET "+z+"/custom_hostnames", func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Content-Type"] = []string{ct}
+			_, _ = w.Write([]byte(`{"result":[{"ownership_verification":{"value":"LEAK1"}}]}`))
+		})
+		r := h.call("GET", z+"/custom_hostnames", nil, g("R"))
+		expect(t, r, 502, api.CFErrUpstream)
+		if strings.Contains(r.Body.String(), "LEAK") {
+			t.Fatalf("%q: leaked %s", ct, r.Body)
+		}
+		r = h.call("GET", z+"/custom_hostnames", nil, g("A"))
+		expect(t, r, 200, "")
+		if !strings.Contains(r.Body.String(), "LEAK1") {
+			t.Fatalf("%q: admin %s", ct, r.Body)
+		}
+	}
+}
+
+// A custom hostname's ssl.custom_key (its own certificate's key) is redacted for every scope,
+// cf.admin included; the empty value Cloudflare normally sends stays as it is.
+func TestRedactCustomKey(t *testing.T) {
+	out, n, err := redactJSON([]byte(`{"result":{"ssl":{"custom_certificate":"CERT","custom_key":"LEAK1"}}}`), nil)
+	if err != nil || n != 1 || strings.Contains(string(out), "LEAK") || !strings.Contains(string(out), "CERT") {
+		t.Fatalf("%d %v %s", n, err, out)
+	}
+	in := []byte(`{"result":{"ssl":{"custom_key":""}}}`)
+	if out, n, err := redactJSON(in, nil); err != nil || n != 0 || string(out) != string(in) {
+		t.Fatalf("empty: %d %v %s", n, err, out)
 	}
 }

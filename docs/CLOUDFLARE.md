@@ -145,8 +145,10 @@ beyond the global set (section 3.3), for that scope only.
 any well-formed name, cf.read has no parameters.) The zone reads from `dnssec` down are what an
 OpenTofu snapshot of a zone (the `cloudflare/cloudflare` provider) reads besides DNS, rulesets
 and settings; the provider asks for certificate packs with `?status=all`. **R:dcv** = the
-answer's domain-validation values are redacted (section 3.3). Writes to certificate packs,
-custom hostnames (the fallback origin included) and page rules stay on the deny-list.
+answer's domain-validation values are redacted (section 3.3). `{id}` is `[A-Za-z0-9_-]{1,64}`,
+so `ssl/certificate_packs/quota` (the zone's certificate quota) also matches. Writes to
+certificate packs, custom hostnames (the fallback origin included) and page rules stay on the
+deny-list.
 
 **`cf.read.private`** (GET): `/accounts/{acct}/access/logs/access_requests`,
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
@@ -356,23 +358,28 @@ except that `/accounts/{acct}` must be the configured id byte for byte. The synt
 
 JSON responses (`application/json`, up to 32 MiB) are rewritten when they contain, at any
 depth: keys `secret`, `client_secret`, `tunnel_secret`, `token`, `private_key`, `password`,
-`credentials_file` (case-insensitive) with a non-empty string value; and `value` inside any
-object under an `env_vars` key whose `type` is not `plain_text` (Pages secrets) — every such
-value becomes `"[redacted by aqmas]"`. Redaction adds `X-Aqmas-Warning: redacted N fields`.
-Non-JSON (logs) and R2 object bodies (whatever their content type: they are the caller's data)
-pass through unchanged. A JSON answer that does not parse, or is larger than 32 MiB, answers
+`credentials_file`, `custom_key` (a custom hostname's certificate key) (case-insensitive) with a
+non-empty string value; and `value` inside any object under an `env_vars` key whose `type` is
+not `plain_text` (Pages secrets) — every such value becomes `"[redacted by aqmas]"`. Redaction
+adds `X-Aqmas-Warning: redacted N fields`. Non-JSON (logs) and R2 object bodies (whatever their
+content type: they are the caller's data) pass through unchanged, except on the R routes below. A JSON answer that does not parse, or is larger than 32 MiB, answers
 502 rather than going out unchecked. Snapshots store the redacted form.
 
 Routes marked **R:dcv** (cf.read's certificate packs and custom hostnames) also redact
-domain-validation values: `txt_value`, `http_body` and `http_url` in every object under
-`validation_records` or `dcv_delegation_records`, `value` under `ownership_verification`, and
-`http_body` and `http_url` under `ownership_verification_http`. They are challenge tokens for a
-certificate authority or for Cloudflare's hostname check, not credentials, but an auto-approved
-read has no use for a pending one. Names, statuses, hosts, `txt_name`, `cname` and
-`cname_target` stay. OpenTofu keeps these fields as computed values, so a snapshot or a
-refresh still works; a configuration that copies one into a DNS record would write the marker
-and be refused (below). `cf.admin`, which needs the owner's tap, gets them unredacted; the
-global set above still applies to it. **Any write whose body contains the string
+domain-validation values: every `txt_value`, `http_body` and `http_url` at any depth (Cloudflare
+puts them in `validation_records` and `dcv_delegation_records`, in
+`ownership_verification_http` and, in older answers, directly on a custom hostname's `ssl`),
+and `value` under `ownership_verification`; key names case-insensitive, any non-empty value.
+They are challenge tokens for a certificate authority or for Cloudflare's hostname check, not
+credentials, but an auto-approved read has no use for a pending one. Names, statuses, hosts,
+`txt_name`, `cname`, `cname_target`, `emails` and `validation_errors` stay. Such an answer is
+always re-encoded from the checked form, and one that is not JSON (any content type other than
+JSON, or none) answers 502 instead of passing through. The OpenTofu provider's schema has these
+fields read-only (`validation_records`, `dcv_delegation_records` on `cloudflare_certificate_pack`;
+`ownership_verification(_http)` on `cloudflare_custom_hostname`), so a snapshot or a refresh
+still works; a configuration that copies one into a DNS record would write the marker and be
+refused (below). `cf.admin`, which needs the owner's tap, gets them unredacted; the global set
+above still applies to it. **Any write whose body contains the string
 `[redacted by aqmas]` is refused** (never overridable): writing a redacted object back would
 destroy the secret.
 

@@ -59,8 +59,9 @@ const (
 // Response redactions (Route.Redact), on top of the global safety net (docs/CLOUDFLARE.md 3.3).
 const (
 	// RedactDCV: domain-validation (DCV) values of certificate packs and custom hostnames:
-	// txt_value, http_body and http_url in validation_records and dcv_delegation_records,
-	// value in ownership_verification, http_body and http_url in ownership_verification_http.
+	// txt_value, http_body and http_url at any depth (validation_records,
+	// dcv_delegation_records, ownership_verification_http, older answers' flat ssl fields),
+	// value in ownership_verification. A non-JSON answer on such a route is refused.
 	RedactDCV = "dcv"
 )
 
