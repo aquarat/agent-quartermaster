@@ -264,8 +264,13 @@ With `X-Aqmas-Grant: GRANT` (the host's own live grant, from its enrolment and a
 ### 6.4 Long transfers
 
 A call is checked when it starts and runs to its end even if the grant expires meanwhile;
-each new call needs a live grant. The owner's **Revoke** cuts the grant's calls in flight.
-The CLI asks for the next grant before the current one ends (§6.5).
+each new call needs a live grant. The owner's **Revoke** cuts the grant's calls in flight at
+once. Every 15 seconds a call in flight also looks at its grant again and is cut when the
+owner has taken it back by any other route: Revoke of the "don't ask again" grant that
+approved it, the host's enrolment revoked, its admission or the organisation's policy
+changed, the item's bounds or token changed, or the item deleted. Only the grant's natural
+end and the host's own `aqmas fj end` let calls run on. The CLI asks for the next grant
+before the current one ends (§6.5).
 
 ### 6.5 The CLI
 

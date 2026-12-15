@@ -498,6 +498,7 @@ func TestForgejoRegistryRefusals(t *testing.T) {
 // refused. The owner's Revoke cuts a call in flight.
 func TestForgejoRegistryLongPush(t *testing.T) {
 	e := newRegEnv(t)
+	e.s.fj.reg.recheck = 20 * time.Millisecond // calls in flight look at their grant often
 	start := func(grant string) (*io.PipeWriter, <-chan int) {
 		resp, _ := e.do(t, grant, "POST", "/widgets/dev/blobs/uploads/", nil, 0)
 		loc := resp.Header.Get("Location")
@@ -553,6 +554,37 @@ func TestForgejoRegistryLongPush(t *testing.T) {
 	pw.CloseWithError(io.ErrClosedPipe)
 	if st := <-done; st == http.StatusAccepted {
 		t.Fatal("a revoked grant's upload finished")
+	}
+
+	// The host ending its own grant does not cut a call under way.
+	_, grant = e.ask(t, "write", []string{"registry"}, []string{"widgets"})
+	e.grant = grant
+	pw, done = start(grant)
+	pw.Write(make([]byte, 1<<20))
+	waitInflight(1)
+	mustStatus(t, "host end", e.host(e.agent, "POST", "/v2/forgejo/grants/"+grant+"/end", nil, nil), 200)
+	time.Sleep(100 * time.Millisecond) // several rechecks
+	pw.Write(make([]byte, 1<<20))
+	pw.Close()
+	if st := <-done; st != http.StatusAccepted {
+		t.Fatalf("the upload under way after the host's own end: %d", st)
+	}
+
+	// Any other way the owner takes the grant back cuts it too: here a bounds change, which
+	// ends the item's grants (the same check covers the host's enrolment or admission revoked
+	// and the item deleted).
+	_, grant = e.ask(t, "write", []string{"registry"}, []string{"widgets"})
+	e.grant = grant
+	pw, done = start(grant)
+	pw.Write(make([]byte, 1<<20))
+	waitInflight(1)
+	bounds := e.b.Bounds
+	bounds.StandingCap = 3600
+	mustStatus(t, "bounds", e.fjDecide("forgejo-bounds", "dddddddddddddddddddddddddddddddd", map[string]any{"forgejo_bounds": bounds}, ""), 200)
+	waitInflight(0)
+	pw.CloseWithError(io.ErrClosedPipe)
+	if st := <-done; st == http.StatusAccepted {
+		t.Fatal("an upload went on after the owner changed the item's bounds")
 	}
 }
 

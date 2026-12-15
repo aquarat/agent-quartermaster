@@ -112,6 +112,14 @@ within 64 and 48 MiB of its baseline.
   closing does not matter. Every new call needs a live grant.
 - **Revoke cuts.** The owner's Revoke cancels the grant's registry calls in flight. A host
   ending its own grant, or the grant expiring, does not.
+- **So does any other way the owner takes a grant back** (review, 2026-12-15). Revoke alone
+  missed calls on a grant that a "don't ask again" rule approved when the owner revoked the
+  rule (the CLI's renewals are such grants), a call that passed its check in the moment the
+  Revoke committed, and the owner revoking the host's enrolment or admission, changing the
+  item's bounds or token, or deleting the item. A call in flight now looks at its grant
+  again every 15 seconds and is cut when the grant is revoked with time left, the host's
+  enrolment is revoked, or the item's binding for the host changed or is gone. The host's
+  own end sets the grant's end to that moment, so it does not count as taken back.
 - **The CLI renews.** When a call comes in during the last 5 minutes of the grant (or the
   last half of a short one), the local proxy looks for a later open grant that covers the
   same access, or asks for a new one. That is a card, or automatic under "don't ask again".

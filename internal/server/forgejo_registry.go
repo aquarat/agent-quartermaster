@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +40,8 @@ const (
 	fjRegMaxConcurrent = 16
 	// fjRegPerMinute bounds a host's registry calls a minute (a push makes a few per layer).
 	fjRegPerMinute = 1200
+	// fjRegRecheck is how often a call in flight checks that its grant was not taken back.
+	fjRegRecheck = 15 * time.Second
 	// fjRegAuthTTL bounds how long a registry token the broker obtained is reused.
 	fjRegAuthTTL = 10 * time.Minute
 )
@@ -48,6 +51,7 @@ type fjRegState struct {
 	mu       sync.Mutex
 	auth     map[string]fjRegAuth                     // "set|digest|registry" → how to authenticate
 	inflight map[string]map[uint64]context.CancelFunc // grant → calls in flight
+	recheck  time.Duration                            // how often a call in flight looks at its grant again
 	seq      uint64
 	rate     map[int64]*ghRate // per host, per minute
 	conc     map[int64]int     // per host, in flight
@@ -341,10 +345,17 @@ func (s *Server) handleFJRegistry(w http.ResponseWriter, r *http.Request) {
 	}()
 	// Revoke cuts: the context ends the upstream call, and deadlines in the past end a read of
 	// the caller's body that would otherwise wait for the next byte.
-	defer s.fjRegTrack(g.Grant, func() { dl.cut(); cancel() })()
+	cut := func() { dl.cut(); cancel() }
+	defer s.fjRegTrack(g.Grant, cut)()
 	go func() {
 		defer close(pumped)
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			s.fjRegWatch(ctx, h, g, cut)
+		}()
 		dl.pump(ctx)
+		<-watched
 	}()
 
 	var upBody io.Reader = http.NoBody
@@ -700,6 +711,54 @@ func (s *Server) fjRegTrack(grant string, cancel context.CancelFunc) func() {
 		delete(s.fj.reg.inflight[grant], id)
 		if len(s.fj.reg.inflight[grant]) == 0 {
 			delete(s.fj.reg.inflight, grant)
+		}
+	}
+}
+
+// fjRegWatch looks again every fj.reg.recheck while a call is in flight and cuts it when the
+// owner has taken the grant back by any route: Revoke (also of the "don't ask again" rule that
+// approved it, which fjRegCut does not reach, or in the moment between the call's check and
+// its tracking), the host's enrolment revoked, its admission or the organisation's policy
+// changed, the item changed or deleted. Only the grant's natural end and the host's own end
+// (which sets until to that moment) let calls run on. A store error is not a cut.
+func (s *Server) fjRegWatch(ctx context.Context, h *store.Host, g store.FJReq, cut func()) {
+	t := time.NewTicker(s.fj.reg.recheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		held := true
+		_ = s.store.Tx(ctx, func(q *store.Q) error {
+			now := s.now()
+			if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
+				var ae *apiErr
+				held = !errors.Is(err, store.ErrNotFound) && !(errors.As(err, &ae) && ae.status == http.StatusForbidden)
+				return nil
+			}
+			v, err := q.FJRequest(ctx, g.ID, false)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				held = false
+				return nil
+			case err != nil:
+				return nil
+			case v.Status == "revoked" && v.Until > now.UnixMilli():
+				held = false
+				return nil
+			}
+			b, err := q.ForgejoBinding(ctx, h.ID, g.Binding.Path, now)
+			if errors.Is(err, store.ErrNotFound) || err == nil && !reflect.DeepEqual(b, g.Binding) {
+				held = false
+			}
+			return nil
+		})
+		if !held && ctx.Err() == nil {
+			s.log.Info("forgejo registry: the grant was taken back; cutting a call in flight", "host", h.Name, "grant", g.Grant)
+			cut()
+			return
 		}
 	}
 }

@@ -101,6 +101,7 @@ func (s *Server) setupForgejo(o Options) {
 	rcc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.fj.reg.client = &rcc
 	s.fj.reg.auth, s.fj.reg.inflight, s.fj.reg.rate, s.fj.reg.conc = map[string]fjRegAuth{}, map[string]map[uint64]context.CancelFunc{}, map[int64]*ghRate{}, map[int64]int{}
+	s.fj.reg.recheck = fjRegRecheck
 	s.fj.canonical, s.fj.byID, s.fj.rate, s.fj.grantRate, s.fj.inflight = map[string]fjCached{}, map[string]fjCached{}, map[int64]*ghRate{}, map[string]*ghRate{}, map[int64]int{}
 }
 

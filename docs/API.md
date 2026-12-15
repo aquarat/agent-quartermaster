@@ -4052,8 +4052,10 @@ Agent API:
   error shape (`{"errors":[{"code","message"}]}`) with `X-Aqmas-Error` (`no_grant`,
   `refused`, `bad_path`, `bad_request`, `rate_limited`, `upstream`) and, for `no_grant`,
   `X-Aqmas-Needs` (`--owner O`, `--access write`, `--cap NAME`). A call that started runs to
-  its end after its grant expires; `forgejo-revoke` cuts it. 1200 calls a minute and 16 at
-  once per host.
+  its end after its grant expires or the host ends it; `forgejo-revoke` cuts it at once, and
+  any other way the owner takes the grant back (the rule that approved it revoked, the host's
+  enrolment or admission revoked, the item changed or deleted) within 15 seconds. 1200 calls
+  a minute and 16 at once per host.
 
 Owner side (session, sealed store):
 
