@@ -142,7 +142,8 @@ type CFDiscovery struct {
 	// for lists Cloudflare answered in full.
 	Gone CFObjects `json:"gone"`
 	// Partial: the lists ("zones", "tunnels", "d1_databases") Cloudflare did not answer in
-	// full (refused, no answer, an entry aqmas cannot use, or more than an item may name).
+	// full (refused, no answer, an entry aqmas cannot use, more than an item may name, or an
+	// answer that does not show it is complete).
 	Partial []string `json:"partial"`
 }
 

@@ -520,8 +520,12 @@ func (s *Server) cfDiscover(ctx context.Context, base, tok, acct string) *api.CF
 		if st != http.StatusOK || !full || dropped != before || len(out) > cfMaxObjects {
 			d.Partial = append(d.Partial, key)
 		}
-		if st == http.StatusOK && (!full || len(out) > cfMaxObjects) {
-			d.Notes = append(d.Notes, fmt.Sprintf("Cloudflare lists more %s than an item may name (%d): only the first %d by name are offered", strings.ReplaceAll(key, "_", " "), cfMaxObjects, cfMaxObjects))
+		what := strings.ReplaceAll(key, "_", " ")
+		switch {
+		case len(items) > cfMaxObjects:
+			d.Notes = append(d.Notes, fmt.Sprintf("Cloudflare lists more %s than an item may name (%d): only %d are offered", what, cfMaxObjects, min(len(out), cfMaxObjects)))
+		case st == http.StatusOK && !full:
+			d.Notes = append(d.Notes, fmt.Sprintf("Cloudflare's answer did not show whether its list of %s was complete: %d are offered", what, len(out)))
 		}
 		if len(out) > cfMaxObjects {
 			out = out[:cfMaxObjects]

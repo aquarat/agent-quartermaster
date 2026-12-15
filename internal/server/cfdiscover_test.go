@@ -94,10 +94,12 @@ func TestCFCompare(t *testing.T) {
 // cfListFull reads every page, and says so only when Cloudflare's answer shows it is all.
 func TestCFListFull(t *testing.T) {
 	type answer struct {
-		total     int  // items in the list
-		pages     bool // result_info has total_pages
-		count     bool // result_info has total_count
-		ignorePer bool
+		total    int  // items in the list
+		pages    bool // result_info has total_pages
+		count    bool // result_info has total_count
+		maxPer   int  // Cloudflare serves at most this many per page, whatever is asked (0: as asked)
+		failPage int  // this page is refused (429)
+		extra    int  // total_count says this many more than the list has
 	}
 	var a answer
 	calls := 0
@@ -105,6 +107,14 @@ func TestCFListFull(t *testing.T) {
 		calls++
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if a.maxPer > 0 {
+			per = min(per, a.maxPer)
+		}
+		if page == a.failPage {
+			w.WriteHeader(http.StatusTooManyRequests)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "result": nil})
+			return
+		}
 		items := []any{}
 		for i := (page - 1) * per; i < min(page*per, a.total); i++ {
 			items = append(items, map[string]any{"id": fmt.Sprint(i)})
@@ -114,7 +124,7 @@ func TestCFListFull(t *testing.T) {
 			ri["total_pages"] = (a.total + per - 1) / per
 		}
 		if a.count {
-			ri["total_count"] = a.total
+			ri["total_count"] = a.total + a.extra
 		}
 		json.NewEncoder(w).Encode(map[string]any{"success": true, "result": items, "result_info": ri})
 	}))
@@ -124,20 +134,32 @@ func TestCFListFull(t *testing.T) {
 	for _, c := range []struct {
 		a     answer
 		limit int
+		st    int
 		n     int
 		full  bool
 	}{
-		{answer{total: 7, pages: true}, 200, 7, true},
-		{answer{total: 120, pages: true}, 200, 120, true},
-		{answer{total: 100, count: true}, 200, 100, true},  // exact pages, counted
-		{answer{total: 100}, 200, 50, false},               // a full page, no count: cannot tell
-		{answer{total: 30}, 200, 30, true},                 // a short page ends it
-		{answer{total: 260, pages: true}, 200, 250, false}, // more than an item may name
+		{answer{total: 7, pages: true}, 200, 200, 7, true},
+		{answer{total: 120, pages: true}, 200, 200, 120, true},
+		{answer{total: 100, count: true}, 200, 200, 100, true},  // exact pages, counted
+		{answer{total: 100}, 200, 200, 50, false},               // a full page, no count: cannot tell
+		{answer{total: 30}, 200, 200, 30, true},                 // a short page ends it
+		{answer{total: 0}, 200, 200, 0, true},                   // an empty list
+		{answer{total: 0, count: true, pages: true}, 200, 200, 0, true},
+		{answer{total: 260, pages: true}, 200, 200, 250, false}, // more than an item may name
+		// Cloudflare serves fewer per page than asked: when it counts, a short page is not the
+		// last (else what is configured on later pages would look gone).
+		{answer{total: 45, count: true, maxPer: 20}, 200, 200, 45, true},
+		{answer{total: 45, pages: true, maxPer: 20}, 200, 200, 45, true},
+		// A count that says more than the pages give: not known to be all.
+		{answer{total: 30, count: true, extra: 5}, 200, 200, 30, false},
+		// A page refused: what came before it, with the refusal's status, not full.
+		{answer{total: 120, pages: true, failPage: 2}, 200, 429, 50, false},
+		{answer{total: 120, pages: true, failPage: 1}, 200, 429, 0, false},
 	} {
 		a, calls = c.a, 0
 		st, items, full := s.cfListFull(t.Context(), srv.URL, "tok", "/zones?account.id=x", 50, c.limit)
-		if st != 200 || len(items) != c.n || full != c.full {
-			t.Errorf("%+v: status %d, %d items, full %v (want %d, %v) in %d calls", c.a, st, len(items), full, c.n, c.full, calls)
+		if st != c.st || len(items) != c.n || full != c.full {
+			t.Errorf("%+v: status %d, %d items, full %v (want %d, %d, %v) in %d calls", c.a, st, len(items), full, c.st, c.n, c.full, calls)
 		}
 	}
 }
@@ -210,6 +232,10 @@ func TestCFItemsEverythingByDefault(t *testing.T) {
 	next.Zones = append(slices.Clone(next.Zones), l.New.Zones...)
 	_, _, st = c.change(api.CFItemChange{Action: "configure", SetID: cfItemA, ChainSHA: x.SHA, Config: &next})
 	mustStatus(t, "configure", st, 200)
+	// Adding a zone widens the auto-approved cf.read: the grant made before it ends.
+	if st, _, _ := c.proxied(c.agent, g, pathA, "GET", "/zones/"+zone3+"/dns_records"); st != 403 {
+		t.Fatalf("a grant made before the zone was added serves it: %d", st)
+	}
 	if _, st := c.request(c.agent, pathA, "cf.dns.edit", map[string]string{"zone": "example.org"}); st != 201 {
 		t.Fatalf("the added zone cannot be named: %d", st)
 	}

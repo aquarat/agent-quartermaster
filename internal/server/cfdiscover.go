@@ -29,8 +29,11 @@ func cfNoObjects() api.CFObjects {
 }
 
 // cfListFull pages through a list until Cloudflare says it is complete. full is false when it
-// is not known to be: more than limit items, more than 20 pages, or a full page from a list
-// whose answer counts neither pages nor items.
+// is not known to be: a page refused or unreadable (the items of the pages before it are
+// returned with that page's status), more than limit items, more than 20 pages, a list whose
+// count says more than its pages gave, or a full page from a list whose answer counts neither
+// pages nor items. When Cloudflare counts, the count decides, not the page size: it may serve
+// fewer items per page than asked for, and a short page then is not the last.
 func (s *Server) cfListFull(ctx context.Context, base, tok, path string, perPage, limit int) (int, []map[string]any, bool) {
 	var out []map[string]any
 	sep := "?"
@@ -40,21 +43,35 @@ func (s *Server) cfListFull(ctx context.Context, base, tok, path string, perPage
 	for page := 1; page <= 20; page++ {
 		st, env := s.cfGet(ctx, base, tok, fmt.Sprintf("%s%spage=%d&per_page=%d", path, sep, page, perPage))
 		if st != http.StatusOK || env == nil || !env.Success {
-			return st, nil, false
+			if st == http.StatusOK {
+				st = 0 // an answer aqmas cannot read is no answer
+			}
+			return st, out, false
 		}
 		var items []map[string]any
 		if json.Unmarshal(env.Result, &items) != nil {
-			return st, nil, false
+			return 0, out, false
 		}
 		out = append(out, items...)
 		ri := env.ResultInfo
 		switch {
 		case len(out) > limit:
 			return http.StatusOK, out, false
-		case len(items) < perPage, ri.TotalPages > 0 && ri.TotalPages <= page, ri.TotalCount > 0 && len(out) >= ri.TotalCount:
+		case ri.TotalCount > 0:
+			if len(out) >= ri.TotalCount {
+				return http.StatusOK, out, true
+			}
+		case ri.TotalPages > 0:
+			if page >= ri.TotalPages {
+				return http.StatusOK, out, true
+			}
+		case len(items) < perPage:
 			return http.StatusOK, out, true
-		case ri.TotalPages == 0 && ri.TotalCount == 0:
+		default:
 			return http.StatusOK, out, false // a full page and no count: aqmas cannot tell
+		}
+		if len(items) == 0 {
+			return http.StatusOK, out, false // counted more than it gave
 		}
 	}
 	return http.StatusOK, out, false
