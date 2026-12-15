@@ -140,10 +140,10 @@ func TestCFListFull(t *testing.T) {
 	}{
 		{answer{total: 7, pages: true}, 200, 200, 7, true},
 		{answer{total: 120, pages: true}, 200, 200, 120, true},
-		{answer{total: 100, count: true}, 200, 200, 100, true},  // exact pages, counted
-		{answer{total: 100}, 200, 200, 50, false},               // a full page, no count: cannot tell
-		{answer{total: 30}, 200, 200, 30, true},                 // a short page ends it
-		{answer{total: 0}, 200, 200, 0, true},                   // an empty list
+		{answer{total: 100, count: true}, 200, 200, 100, true}, // exact pages, counted
+		{answer{total: 100}, 200, 200, 50, false},              // a full page, no count: cannot tell
+		{answer{total: 30}, 200, 200, 30, true},                // a short page ends it
+		{answer{total: 0}, 200, 200, 0, true},                  // an empty list
 		{answer{total: 0, count: true, pages: true}, 200, 200, 0, true},
 		{answer{total: 260, pages: true}, 200, 200, 250, false}, // more than an item may name
 		// Cloudflare serves fewer per page than asked: when it counts, a short page is not the
