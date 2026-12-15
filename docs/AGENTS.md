@@ -893,7 +893,7 @@ of a file, as above), `aqmas_with_github` (a command run as `aqmas gh` runs it; 
 the grant are in the result), `aqmas_forgejo_issue` (an issue filed with its exact text, as
 `aqmas fj issue create`), `aqmas_forgejo_api` (one Forgejo API call, as `aqmas fj api`),
 `aqmas_delete_item` (ask the owner to delete a whole item, as `aqmas item delete`; with
-`env_set_only`, as `aqmas set delete`), `aqmas_tree_get`, `aqmas_tree_request`,
+`env_set_only`, as `aqmas set delete`), `aqmas_tree_read`, `aqmas_tree_request`,
 `aqmas_tree_propose` and `aqmas_tree_end` (aqmas's own data, as `aqmas tree` above), and
 **`aqmas_ssh_exec`, deprecated**: a command line run by
 the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAND`. Use

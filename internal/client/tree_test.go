@@ -30,7 +30,7 @@ func TestTreeMCPTools(t *testing.T) {
 	for _, n := range mcpToolNames() {
 		names[n] = true
 	}
-	for _, want := range []string{"aqmas_tree_get", "aqmas_tree_request", "aqmas_tree_propose", "aqmas_tree_end"} {
+	for _, want := range []string{"aqmas_tree_read", "aqmas_tree_request", "aqmas_tree_propose", "aqmas_tree_end"} {
 		if !names[want] {
 			t.Errorf("MCP lacks %s", want)
 		}

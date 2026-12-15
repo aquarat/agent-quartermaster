@@ -207,7 +207,7 @@ free text it wrote.
 ## Interfaces
 
 - CLI: `aqmas tree get|request|propose|show|end` (`aqmas help tree`).
-- MCP: `aqmas_tree_get`, `aqmas_tree_request`, `aqmas_tree_propose`, `aqmas_tree_end`.
+- MCP: `aqmas_tree_read`, `aqmas_tree_request`, `aqmas_tree_propose`, `aqmas_tree_end`.
 - Agent API: `docs/API.md` "aqmas's own data tree".
 - Web: Hosts → "Agents reading and changing aqmas": read cards (choose the grant's length and
   "don't ask again"), write cards (old → new per path), live read grants with End.
