@@ -86,6 +86,8 @@ func (e *Env) CFEnd(ctx context.Context, item string, grants []string, asJSON bo
 	}
 	res := CFEndResult{Item: item, Ended: []api.CFGrantEnded{}, NotEnded: []CFNotEnded{}}
 	seen := map[string]bool{}
+	// An error stops the loop, but the grants ended before it are still reported.
+	var stop error
 	for _, id := range ids {
 		if seen[id] {
 			continue
@@ -106,10 +108,16 @@ func (e *Env) CFEnd(ctx context.Context, item string, grants []string, asJSON bo
 		case errors.As(err, &ae) && ae.Code == "not_found":
 			res.NotEnded = append(res.NotEnded, CFNotEnded{ID: id, Reason: "not_found"})
 		case errors.As(err, &ae) && (ae.Code == "http_404" || ae.Code == "http_405"):
-			return fmt.Errorf("this broker is older and cannot end Cloudflare grants for a host; ask the owner to revoke them on the approval page (%w)", err)
+			stop = fmt.Errorf("this broker is older and cannot end Cloudflare grants for a host; ask the owner to revoke them on the approval page (%w)", err)
 		default:
-			return err
+			stop = err
 		}
+		if stop != nil {
+			break
+		}
+	}
+	if stop != nil && len(res.Ended) == 0 {
+		return stop
 	}
 	if asJSON {
 		enc := json.NewEncoder(e.Stdout)
@@ -127,7 +135,7 @@ func (e *Env) CFEnd(ctx context.Context, item string, grants []string, asJSON bo
 			case api.CFEndTokenDeleted:
 				line += "; child token deleted at Cloudflare"
 			case api.CFEndTokenPending:
-				line += "; deleting the child token at Cloudflare failed for now: the broker retries every minute"
+				line += "; the child token is not deleted at Cloudflare yet: the broker retries every minute"
 			case api.CFEndTokenNone:
 				line += "; no child token was minted"
 			}
@@ -148,6 +156,10 @@ func (e *Env) CFEnd(ctx context.Context, item string, grants []string, asJSON bo
 	on := ""
 	if res.Item != "" {
 		on = " on " + sanitize(res.Item)
+	}
+	if stop != nil {
+		e.logf("ended %d Cloudflare grant(s)%s before the error", len(res.Ended), on)
+		return stop
 	}
 	e.logf("ended %d Cloudflare grant(s)%s", len(res.Ended), on)
 	var missing []string

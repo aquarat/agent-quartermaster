@@ -25,6 +25,10 @@ func (f *fakeServer) handleCFEnd(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if f.cf.endFail != "" && r.PathValue("id") == f.cf.endFail {
+		apiErr(w, 500, "internal", "internal error")
+		return
+	}
 	item := r.URL.Query().Get("item")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -238,5 +242,31 @@ func TestCFRequestPrintsEnd(t *testing.T) {
 	}
 	if !strings.Contains(e.stderr.String(), "cf.admin is the widest scope there is: end it with `aqmas cf end "+itemA+" --grant GREQ0001`") {
 		t.Errorf("stderr %s", e.stderr)
+	}
+}
+
+// An error part-way through still reports the grants already ended (and still drops them).
+func TestCFEndReportsEndedBeforeAnError(t *testing.T) {
+	f, e := cfEnv(t)
+	a1 := f.approveCFItem("agenthost", itemA, api.CFScopeAdmin, nil)
+	a2 := f.approveCFItem("agenthost", itemA, api.CFScopeRead, nil)
+	f.cf.endFail = a2
+	err := e.CFEnd(context.Background(), itemA, []string{a1, a2}, false)
+	if err == nil || ExitCode(err) == ExitOK {
+		t.Fatalf("error lost: %v", err)
+	}
+	if !strings.Contains(e.stdout.String(), "ended    "+a1+" cf.admin on "+itemA) {
+		t.Errorf("ended grant not reported: %s", e.stdout)
+	}
+	if !strings.Contains(e.stderr.String(), "ended 1 Cloudflare grant(s) on "+itemA+" before the error") {
+		t.Errorf("stderr %s", e.stderr)
+	}
+	// Nothing ended before the error: nothing printed but the error.
+	reset(e)
+	if err := e.CFEnd(context.Background(), itemA, []string{a2}, true); err == nil {
+		t.Fatal("error lost")
+	}
+	if e.stdout.Len() != 0 {
+		t.Errorf("stdout %s", e.stdout)
 	}
 }

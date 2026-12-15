@@ -38,6 +38,7 @@ type fakeCF struct {
 	itemHeaders []string // X-Aqmas-Item of each proxied call
 	snapItems   []string // ?item= of each snapshot call
 	noEnd       bool     // a broker before `aqmas cf end`: POST /v1/cf/grants/{id}/end is not routed
+	endFail     string   // a grant id POST /v1/cf/grants/{id}/end answers 500 for
 }
 
 func (f *fakeServer) setupCF(mux *http.ServeMux) {
