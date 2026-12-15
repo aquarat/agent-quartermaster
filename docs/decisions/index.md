@@ -19,6 +19,17 @@ those decisions in their "owner decisions" sections.
   values redacted for cf.read (cf.admin sees them); writes and the deny-list unchanged; the
   proxy parent gains SSL and Certificates Read.
 
+## Forgejo container registry (Forgejo #18)
+
+- `261215-142624-01-forgejo-registry.md`: `aqmas fj registry` runs a `/v2/` registry on
+  127.0.0.1 with a per-run password that forwards to `ANY /fj/v2/` over the agent channel.
+  The broker does the registry's token exchange with the bot's credential and streams bodies
+  both ways, with idle deadlines and no size limit. Grants gain the normal-risk capability
+  `registry` plus the owners they reach (read pulls, write pushes, deletes also need
+  `packages`). The bounds gain a signed `registry_url` for a port that bypasses an ingress
+  that cuts long uploads. Calls under way finish after a grant ends, Revoke cuts them, and
+  the CLI asks for the next grant before the end. The credential helper is deferred.
+
 ## Workload grants (Forgejo #16)
 
 - `261213-235700-01-workload-grants.md`: run-scoped grants for one workload of a trusted

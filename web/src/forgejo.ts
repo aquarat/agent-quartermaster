@@ -29,6 +29,8 @@ export interface FJChoice {
   caps: string[];
   ttl_seconds: number;
   standing_seconds: number;
+  /** Registry owners approved (a request that named some). */
+  registry?: string[];
 }
 export type FJDecision = "forgejo-approve" | "forgejo-deny" | "forgejo-revoke" | "forgejo-standing-revoke";
 export type FJIssueDecision = "forgejo-issue-approve" | "forgejo-issue-deny";
@@ -185,7 +187,7 @@ export async function forgejoBounds(api: Api, v: SealView, set: VaultSet, bounds
 
 export function describeBounds(b: Bounds): string {
   const caps = b.caps.length ? b.caps.map((c) => (isHighRisk(c) ? c.toUpperCase() : c)).join(", ") : "none";
-  return `repositories ${b.repositories.join(", ")}; levels ${b.levels.join(", ")}; capabilities ${caps}; wildcards ${b.wildcards ? "allowed" : "off"}; at most ${b.max_repositories} repositories; ${b.default_ttl_seconds / 60} min by default, ${b.max_ttl_seconds / 60} min at most; don't ask again ${b.standing_cap_seconds ? b.standing_cap_seconds / 3600 + " h at most" : "off"}; issues ${b.issues ? "on" : "off"}`;
+  return `repositories ${b.repositories.join(", ")}; levels ${b.levels.join(", ")}; capabilities ${caps}; wildcards ${b.wildcards ? "allowed" : "off"}; at most ${b.max_repositories} repositories; ${b.default_ttl_seconds / 60} min by default, ${b.max_ttl_seconds / 60} min at most; don't ask again ${b.standing_cap_seconds ? b.standing_cap_seconds / 3600 + " h at most" : "off"}; issues ${b.issues ? "on" : "off"}${b.registry_url ? `; registry at ${b.registry_url}` : ""}`;
 }
 
 // ---- grant decisions ----
@@ -194,12 +196,13 @@ const isSubset = (a: readonly string[], b: readonly string[]) => a.every((x) => 
 
 /** Why a choice cannot be signed for this request (null = fine): only ever narrower. */
 export function choiceProblem(req: FJOwnerRequest, c: FJChoice): string | null {
-  const a: Access = { repositories: c.repositories, level: c.level, caps: c.caps };
+  const a: Access = { repositories: c.repositories, level: c.level, caps: c.caps, registry: c.registry ?? [] };
   // Sorted, distinct, known; a wildcard here is one the request named, which the bounds allowed.
   const p = accessProblem(a, true);
   if (p) return p;
   if (!isSubset(c.repositories, req.repositories)) return "only repositories the host asked for";
   if (!isSubset(c.caps, req.caps)) return "only capabilities the host asked for";
+  if (!isSubset(c.registry ?? [], req.registry ?? [])) return "only registry owners the host asked for";
   if (levelRank(c.level) > levelRank(req.level)) return "the level can only be lowered";
   const high = accessHighRisk(a);
   if (!Number.isSafeInteger(c.ttl_seconds) || c.ttl_seconds < MIN_TTL_SECONDS || c.ttl_seconds > req.ttl_seconds) return "a duration from one minute up to what was asked for";
@@ -222,13 +225,15 @@ function askedBy(r: FJOwnerRequest | FJOwnerIssue) {
 export function requestRecord(set: VaultSet, req: FJOwnerRequest, action: FJDecision, choice?: FJChoice): Record<string, unknown> {
   if (set.kind !== "forgejo" || set.set_id !== req.set_id) throw Error("This request is for another Forgejo item");
   let repositories: string[], level: string, caps: string[], ttl: number, standing: number;
+  let registry: string[] = [];
   switch (action) {
     case "forgejo-approve":
       if (req.status !== "pending") throw Error("This request is no longer waiting");
       if (!choice) throw Error("Choose what to approve");
       ({ repositories, level, caps, ttl_seconds: ttl, standing_seconds: standing } = { ...choice, repositories: sortedSet(choice.repositories), caps: sortedSet(choice.caps) });
+      registry = sortedSet(choice.registry ?? []);
       {
-        const p = choiceProblem(req, { repositories, level, caps, ttl_seconds: ttl, standing_seconds: standing });
+        const p = choiceProblem(req, { repositories, level, caps, ttl_seconds: ttl, standing_seconds: standing, registry });
         if (p) throw Error("Choose within what was asked for: " + p);
       }
       if (set.forgejo && req.login !== set.forgejo.login) throw Error(`This request names the bot ${req.login}, but the item acts as ${set.forgejo.login}; reload`);
@@ -245,6 +250,7 @@ export function requestRecord(set: VaultSet, req: FJOwnerRequest, action: FJDeci
       if (choice) throw Error("A revocation has no choices");
       // A revocation signs the granted values, with standing_seconds 0.
       [repositories, level, caps, ttl, standing] = [[...(req.grant_repositories ?? [])], req.grant_level, [...(req.grant_caps ?? [])], req.grant_ttl_seconds ?? 0, 0];
+      registry = [...(req.grant_registry ?? [])];
       break;
     default:
       throw Error("Unknown Forgejo decision");
@@ -257,6 +263,8 @@ export function requestRecord(set: VaultSet, req: FJOwnerRequest, action: FJDeci
     soft_cap_seconds: req.soft_cap_seconds, beyond_soft_cap: ttl > req.soft_cap_seconds, standing_seconds: standing,
   };
   if (action === "forgejo-standing-revoke") rec.standing_until = req.standing_until;
+  // The registry owners are signed only when the request named some (as the broker does).
+  if (req.registry?.length) Object.assign(rec, { requested_registry: [...req.registry], registry });
   return rec;
 }
 
@@ -264,8 +272,9 @@ export function requestRecord(set: VaultSet, req: FJOwnerRequest, action: FJDeci
 export function decisionWords(set: VaultSet, req: FJOwnerRequest, action: FJDecision, rec: Record<string, unknown>): string {
   const who = `${req.host} (${req.address})`;
   if (action === "forgejo-deny") return `Deny ${who} Forgejo access through ${pathOf(set)}.`;
-  const repos = (rec.repositories as string[]).join(", ") || "no repository";
-  const caps = (rec.caps as string[]).map((c) => (isHighRisk(c) ? c.toUpperCase() : c)).join(", ");
+  const reg = (rec.registry as string[] | undefined) ?? [];
+  const repos = [(rec.repositories as string[]).join(", "), reg.length ? `the CONTAINER REGISTRY of ${reg.join(", ")} (${rec.level === "write" ? "push and pull" : "pull"})` : ""].filter(Boolean).join(" and ") || "no repository";
+  const caps = (rec.caps as string[]).filter((c) => !(c === "registry" && reg.length)).map((c) => (isHighRisk(c) ? c.toUpperCase() : c)).join(", ");
   if (action === "forgejo-revoke") return `End ${who}'s ${rec.level} grant on ${repos}${caps ? ` with ${caps}` : ""} now${req.standing_until ? ", and its “don't ask again” rule" : ""}. The next call through aqmas is refused.`;
   if (action === "forgejo-standing-revoke") return `Stop “don't ask again” for ${who} on ${repos}. The current grant runs on until it ends.`;
   const ttl = rec.ttl_seconds as number, st = rec.standing_seconds as number;
@@ -276,7 +285,7 @@ export function decisionWords(set: VaultSet, req: FJOwnerRequest, action: FJDeci
  * itself; a canonical that differs by one byte is refused before the tap. */
 export async function forgejoDecision(api: Api, v: SealView, set: VaultSet, req: FJOwnerRequest, action: FJDecision, choice: FJChoice | undefined, rp: string) {
   const rec = requestRecord(set, req, action, choice);
-  const body = action === "forgejo-approve" ? { repositories: rec.repositories, level: rec.level, caps: rec.caps, ttl_seconds: rec.ttl_seconds, standing_seconds: rec.standing_seconds } : {};
+  const body = action === "forgejo-approve" ? { repositories: rec.repositories, level: rec.level, caps: rec.caps, ttl_seconds: rec.ttl_seconds, standing_seconds: rec.standing_seconds, ...((rec.registry as string[] | undefined)?.length ? { registry: rec.registry } : {}) } : {};
   const r = await review(api, v, action, req.id, body, () => rec, rp);
   return { opens: r.opens, canonical: r.canonical, record: rec, detail: decisionWords(set, req, action, rec), tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note) };
 }

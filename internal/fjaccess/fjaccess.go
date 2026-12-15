@@ -45,6 +45,7 @@ const (
 	CapOrg       = "org"       // organisation administration (high)
 	CapPackages  = "packages"  // delete or link packages (high)
 	CapUser      = "user"      // the bot account's own profile, settings, keys, tokens (high)
+	CapRegistry  = "registry"  // the container registry of the owners the grant names (normal)
 )
 
 // Capability describes one capability; Title is the card's short wording.
@@ -68,6 +69,7 @@ var Capabilities = []Capability{
 	{CapOrg, "organisation administration: settings, members, teams, organisation secrets, variables, webhooks and runners", true},
 	{CapPackages, "delete packages and link them to repositories", true},
 	{CapUser, "the bot account's own profile, settings, emails, keys, tokens and applications", true},
+	{CapRegistry, "the container registry of the owners named in the grant: pull images (read), push them (write)", false},
 }
 
 // Lookup returns a capability by name.
@@ -186,11 +188,14 @@ func SortedSet(in []string) []string {
 }
 
 // Access is what a request asks for and a grant allows. Repositories are lower-case exact
-// names or (where the item allows) `owner/*`, sorted; Caps sorted.
+// names or (where the item allows) `owner/*`, sorted; Caps sorted. Registry names the owners
+// whose container registry the grant reaches (with CapRegistry; docs/FORGEJO.md §6), sorted:
+// pulls at read, pushes at write.
 type Access struct {
 	Repositories []string `json:"repositories"`
 	Level        string   `json:"level"`
 	Caps         []string `json:"caps"`
+	Registry     []string `json:"registry,omitempty"`
 }
 
 // HighRisk reports whether any capability is high risk.
@@ -230,6 +235,29 @@ func (a Access) Validate(wildcards bool) error {
 	if len(a.Repositories) == 0 && len(a.Caps) == 0 {
 		return errors.New("name at least one repository or capability")
 	}
+	return a.registryValid()
+}
+
+// registryValid checks the registry owners: valid, sorted, distinct, at most MaxRepositories,
+// present exactly when the grant has CapRegistry.
+func (a Access) registryValid() error {
+	if !slices.Equal(a.Registry, SortedSet(a.Registry)) && len(a.Registry) > 0 {
+		return errors.New("registry owners must be sorted and distinct")
+	}
+	if len(a.Registry) > MaxRepositories {
+		return fmt.Errorf("at most %d registry owners", MaxRepositories)
+	}
+	for _, o := range a.Registry {
+		if !ValidOwner(o) {
+			return fmt.Errorf("%q is not an owner name (lower case)", o)
+		}
+	}
+	switch has := slices.Contains(a.Caps, CapRegistry); {
+	case has && len(a.Registry) == 0:
+		return errors.New("the registry capability names the owners whose registry it reaches")
+	case !has && len(a.Registry) > 0:
+		return errors.New("registry owners come with the registry capability")
+	}
 	return nil
 }
 
@@ -249,6 +277,11 @@ func (a Access) Within(b Access) bool {
 			return false
 		}
 	}
+	for _, o := range a.Registry {
+		if !slices.Contains(b.Registry, o) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -259,8 +292,10 @@ type Need struct {
 	// Owners whose organisation (or packages) the call administers (CapOrg, CapPackages):
 	// lower-case names; a grant covers an owner when one of its repositories belongs to it.
 	Owners []string `json:"owners,omitempty"`
-	Level  string   `json:"level"`
-	Caps   []string `json:"caps,omitempty"`
+	// Registry: owners whose container registry the call reaches (CapRegistry is in Caps).
+	Registry []string `json:"registry,omitempty"`
+	Level    string   `json:"level"`
+	Caps     []string `json:"caps,omitempty"`
 	// Write: audited and counted as a write.
 	Write bool `json:"write"`
 	// Route is the path template for the audit row ("PUT /repos/{o}/{r}/contents/{path}").
@@ -290,6 +325,11 @@ func (g Access) Allows(n Need) bool {
 			return false
 		}
 	}
+	for _, o := range n.Registry {
+		if !slices.Contains(g.Registry, o) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -304,6 +344,11 @@ func Missing(g Access, n Need) string {
 	for _, o := range n.Owners {
 		if !slices.ContainsFunc(g.Repositories, func(p string) bool { po, _, _ := strings.Cut(p, "/"); return po == o }) {
 			parts = append(parts, "--repo "+o+"/*")
+		}
+	}
+	for _, o := range n.Registry {
+		if !slices.Contains(g.Registry, o) {
+			parts = append(parts, "--owner "+o)
 		}
 	}
 	if LevelRank(g.Level) < LevelRank(n.Level) {
@@ -330,6 +375,10 @@ type Bounds struct {
 	StandingCap     int      `json:"standing_cap_seconds"`
 	// Issues: may hosts ask to file issues with their exact text.
 	Issues bool `json:"issues"`
+	// RegistryURL is where the bastion reaches Forgejo's container registry (`https://HOST[:PORT]`,
+	// §6.1), for example a port that bypasses an ingress that cuts long uploads; "" is the
+	// item's base URL's host. Signed with the bounds: the bot's token is sent there.
+	RegistryURL string `json:"registry_url,omitempty"`
 }
 
 // DefaultBounds is a new item's: whatever the bot can reach, both levels, every capability,
@@ -368,8 +417,31 @@ func (b Bounds) Validate() error {
 		return errors.New("default_ttl_seconds is 60 to max_ttl_seconds, in whole minutes")
 	case b.StandingCap < 0 || b.StandingCap > MaxStandingSeconds || b.StandingCap%60 != 0:
 		return errors.New("standing_cap_seconds is 0 to 86400, in whole minutes")
+	case b.RegistryURL != "" && !ValidRegistryURL(b.RegistryURL):
+		return errors.New("registry_url is https://HOST or https://HOST:PORT, lower case, without a path")
 	}
 	return nil
+}
+
+var registryURLRE = regexp.MustCompile(`^https://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::([1-9][0-9]{0,4}))?$`)
+
+// ValidRegistryURL reports whether s is `https://HOST[:PORT]` in lower case: a DNS name, an
+// IPv4 address or a bracketed IPv6 address, a port 1 to 65535, no path, user, query or fragment.
+func ValidRegistryURL(s string) bool {
+	m := registryURLRE.FindStringSubmatch(s)
+	if m == nil || len(s) > 300 {
+		return false
+	}
+	if m[2] != "" {
+		n := 0
+		for _, c := range m[2] {
+			n = n*10 + int(c-'0')
+		}
+		if n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 // Admits checks a request's access against the bounds; the error is the refusal message.
@@ -391,6 +463,11 @@ func (b Bounds) Admits(a Access) error {
 	for _, c := range a.Caps {
 		if !slices.Contains(b.Caps, c) {
 			return fmt.Errorf("this item does not offer the capability %s", c)
+		}
+	}
+	for _, o := range a.Registry {
+		if !b.Covers(o + "/*") {
+			return fmt.Errorf("the registry of %s is not among what this item allows (its repositories would need %s/* or */*)", o, o)
 		}
 	}
 	return nil

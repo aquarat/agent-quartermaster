@@ -21,7 +21,7 @@ describe("vocabulary (internal/fjaccess)", () => {
   test("capabilities: names, titles and risk as Go's", () => {
     const names = new Map([...go.matchAll(/^\t(Cap\w+)\s*=\s*"([a-z-]+)"/gm)].map((m) => [m[1]!, m[2]!]));
     const cat = [...go.matchAll(/^\t\{(Cap\w+), "([^"]*)", (true|false)\},$/gm)].map((m) => ({ name: names.get(m[1]!)!, title: m[2]!, high_risk: m[3] === "true" }));
-    expect(cat.length).toBe(12);
+    expect(cat.length).toBe(13);
     expect(fj.CAPABILITIES).toEqual(cat);
     expect(catalogueMismatch(cat)).toBeNull();
     expect(catalogueMismatch(cat.map((c) => (c.name === "admin" ? { ...c, high_risk: false } : c)))).not.toBeNull();
@@ -103,6 +103,42 @@ describe("records the page signs", () => {
     await expect(issueRecord(SET, { ...issue, labels: ["ci", "bug"] }, "forgejo-issue-approve")).rejects.toThrow("sorted");
     // A denial still signs what was shown.
     expect((await issueRecord(SET, issue, "forgejo-issue-deny")).body_sha256).toBe(await sha256Hex(body));
+  });
+});
+
+describe("the container registry (docs/FORGEJO.md §6)", () => {
+  const RREQ: FJOwnerRequest = { ...REQ, id: "01JFORGEJOREQUEST000000009", repositories: [], level: "write", caps: ["registry"], registry: ["acme", "widgets"], high_risk: false };
+  test("a registry grant signs the owners asked for and approved; other grants are unchanged", () => {
+    const rec = requestRecord(SET, RREQ, "forgejo-approve", { repositories: [], level: "write", caps: ["registry"], registry: ["widgets"], ttl_seconds: 600, standing_seconds: 0 });
+    expect(rec).toMatchObject({ requested_registry: ["acme", "widgets"], registry: ["widgets"], caps: ["registry"], level: "write" });
+    expect(Object.keys(rec).length).toBe(34);
+    expect(requestRecord(SET, RREQ, "forgejo-deny")).toMatchObject({ requested_registry: ["acme", "widgets"], registry: [] });
+    expect(requestRecord(SET, { ...RREQ, status: "approved", grant_level: "write", grant_repositories: [], grant_caps: ["registry"], grant_registry: ["widgets"], grant_ttl_seconds: 600 }, "forgejo-revoke")).toMatchObject({ registry: ["widgets"] });
+    const plain = requestRecord(SET, REQ, "forgejo-approve", { repositories: ["aquarat/b"], level: "read", caps: ["account"], ttl_seconds: 600, standing_seconds: 0 });
+    expect("registry" in plain || "requested_registry" in plain).toBe(false);
+  });
+  test("never more owners than asked; the capability and the owners go together", () => {
+    const c = { repositories: [], level: "write", caps: ["registry"], registry: ["widgets"], ttl_seconds: 600, standing_seconds: 0 };
+    expect(choiceProblem(RREQ, c)).toBeNull();
+    expect(choiceProblem(RREQ, { ...c, registry: ["evil"] })).toContain("only registry owners");
+    expect(choiceProblem(RREQ, { ...c, registry: [] })).toContain("names the owners");
+    expect(choiceProblem(RREQ, { ...c, caps: [], registry: ["widgets"] })).not.toBeNull();
+  });
+  test("access and bounds, as Go's", () => {
+    const a = { repositories: [], level: "write", caps: ["registry"], registry: ["widgets"] };
+    expect(fj.accessProblem(a, false)).toBeNull();
+    expect(fj.within({ ...a, level: "read" }, a)).toBe(true);
+    expect(fj.within({ ...a, registry: ["acme"] }, a)).toBe(false);
+    const b = fj.defaultBounds();
+    expect(b.caps).toContain("registry");
+    expect(fj.admitsProblem(b, a)).toBeNull();
+    expect(fj.admitsProblem({ ...b, repositories: ["widgets/web"] }, a)).toContain("widgets/*");
+    expect(fj.admitsProblem({ ...b, repositories: ["widgets/*"] }, a)).toBeNull();
+    for (const u of ["https://forge.example.com", "https://forge.example.com:8443", "https://192.0.2.7:443", "https://[2001:db8::1]:8443"]) expect([u, fj.validRegistryURL(u)]).toEqual([u, true]);
+    for (const u of ["http://forge.example.com", "https://Forge.example.com", "https://forge.example.com/", "https://forge.example.com/v2", "https://u@forge.example.com", "https://forge.example.com:0", "https://forge.example.com:70000", "https://forge.example.com?x", "https://-x.example.com"]) expect([u, fj.validRegistryURL(u)]).toEqual([u, false]);
+    expect(Object.keys(fj.boundsRecord(b))).not.toContain("registry_url");
+    expect(fj.boundsRecord({ ...b, registry_url: "https://forge.example.com:8443" }).registry_url).toBe("https://forge.example.com:8443");
+    expect(fj.boundsProblem({ ...b, registry_url: "http://x.example" })).toContain("registry_url");
   });
 });
 

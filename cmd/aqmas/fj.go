@@ -11,7 +11,7 @@ import (
 
 // runFJ is `aqmas fj` (docs/FORGEJO.md §4).
 func runFJ(ctx context.Context, env *client.Env, rest []string) int {
-	usage := &client.UsageError{Msg: "usage: aqmas fj issue|pr|run|api|show|end ... (aqmas help)"}
+	usage := &client.UsageError{Msg: "usage: aqmas fj issue|pr|run|api|registry|show|end ... (aqmas help)"}
 	if len(rest) == 0 {
 		return fail(usage)
 	}
@@ -71,6 +71,37 @@ func runFJ(ctx context.Context, env *client.Env, rest []string) int {
 			return fail(env.ForgejoShow(ctx, f.str["item"]))
 		}
 		return fail(env.ForgejoEnd(ctx, f.str["item"]))
+	case "registry":
+		f, err := parseFlags(args, add(map[string]bool{"owner": true, "docker": true}))
+		if err != nil {
+			return fail(err)
+		}
+		o, err := opts(f)
+		if err != nil {
+			return fail(err)
+		}
+		r := client.FJRegistryOptions{Owners: f.multi["owner"], Command: f.cmd, Docker: f.str["docker"]}
+		usageReg := &client.UsageError{Msg: "usage: aqmas fj registry push|pull [HOST/]OWNER/IMAGE[:TAG] --why REASON, or aqmas fj registry --owner OWNER [--access read|write] --why REASON -- COMMAND..."}
+		switch {
+		case len(f.pos) == 2 && (f.pos[0] == "push" || f.pos[0] == "pull"):
+			var code int
+			if f.pos[0] == "push" {
+				code, err = env.ForgejoRegistryPush(ctx, o, r, f.pos[1])
+			} else {
+				code, err = env.ForgejoRegistryPull(ctx, o, r, f.pos[1])
+			}
+			if err != nil {
+				return fail(err)
+			}
+			return code
+		case len(f.pos) == 0 && f.cmd != nil:
+			code, err := env.ForgejoRegistry(ctx, o, r)
+			if err != nil {
+				return fail(err)
+			}
+			return code
+		}
+		return fail(usageReg)
 	case "api":
 		f, err := parseFlags(args, add(map[string]bool{"X": true, "method": true, "H": true, "header": true, "f": true, "field": true, "input": true}))
 		if err != nil {

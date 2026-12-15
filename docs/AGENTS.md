@@ -718,6 +718,8 @@ aqmas fj run list --why "check the release build" ; aqmas fj run log 4121
 aqmas fj pr create --head fix-42 --base main --title "Fix 42" --body-file pr.md --why "open the PR for issue 42"
 aqmas fj api /repos/aquarat/x/labels --why "list the labels"            # any API call, read
 aqmas fj api -X PATCH /repos/aquarat/x/issues/3 -f state=closed --why "close the duplicate"
+aqmas fj registry push forge.example.com/acme/dev:1.4 --why "share the dev image built for issue 18"
+aqmas fj registry pull forge.example.com/acme/dev:1.4 --why "use the shared dev image"
 aqmas fj show ; aqmas fj end
 ```
 
@@ -742,6 +744,15 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   more. A call the grant does not cover is refused with the flags that would allow it
   (`ask again with --repo aquarat/other`): run it again with those and an honest `--why`.
 - The curated commands print plain text; `--json` prints Forgejo's JSON.
+- **Container images** (`aqmas fj registry`): `push` and `pull` run docker against a
+  registry on 127.0.0.1 that aqmas starts for the run. aqmas adds the bot's credential on the
+  bastion; never `docker login` to Forgejo yourself. The grant names the image's owner
+  (`read` pulls, `write` pushes) and needs the item's `registry` capability. Tell the owner
+  if the bounds refuse it. For other tools: `aqmas fj registry --owner OWNER [--access write]
+  --why "..." -- COMMAND` sets `DOCKER_CONFIG`, `REGISTRY_AUTH_FILE` and `AQMAS_REGISTRY`;
+  name images `$AQMAS_REGISTRY/OWNER/IMAGE:TAG`. Long pushes keep going when the grant ends,
+  and aqmas asks for the next grant in time (another card unless the owner chose "don't ask
+  again"). Build first, then push: a BuildKit container builder cannot reach 127.0.0.1.
 - Never mint or use a Forgejo token of your own on this host.
 
 ### The bastion itself

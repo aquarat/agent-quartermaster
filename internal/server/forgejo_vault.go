@@ -401,6 +401,12 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 		m := targetFields(t)
 		fjRequestFields(m, v.ID, v.Peer, v.Binding)
 		m["requested_repositories"], m["requested_level"], m["requested_caps"], m["requested_ttl_seconds"] = v.Ask.Repositories, v.Ask.Level, v.Ask.Caps, v.TTL
+		// The registry owners are signed only when the request named some, so every other
+		// grant's record is as before (docs/FORGEJO.md §6).
+		withRegistry := len(v.Ask.Registry) > 0
+		if withRegistry {
+			m["requested_registry"] = v.Ask.Registry
+		}
 		m["soft_cap_seconds"] = v.Binding.SoftCapSeconds
 		var a fjaccess.Access
 		ttl, standing := 0, 0
@@ -409,6 +415,20 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 			a = fjaccess.Access{Repositories: fjaccess.SortedSet(c.Repositories), Level: c.Level, Caps: fjaccess.SortedSet(c.Caps)}
 			if !slices.Equal(a.Repositories, c.Repositories) || !slices.Equal(a.Caps, c.Caps) {
 				return nil, errBad("repositories and capabilities must be sorted and distinct")
+			}
+			if len(c.Registry) > 0 {
+				a.Registry = fjaccess.SortedSet(c.Registry)
+				if !slices.Equal(a.Registry, c.Registry) {
+					return nil, errBad("registry owners must be sorted and distinct")
+				}
+			}
+			for _, o := range a.Registry {
+				if !slices.Contains(v.Ask.Registry, o) {
+					return nil, errBad("approve only registry owners the host asked for")
+				}
+			}
+			if slices.Contains(a.Caps, fjaccess.CapRegistry) != (len(a.Registry) > 0) {
+				return nil, errBad("keep the registry capability with at least one owner, or drop both")
 			}
 			for _, r := range a.Repositories {
 				if !slices.Contains(v.Ask.Repositories, r) {
@@ -439,12 +459,12 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 			}
 		case "forgejo-deny":
 			a = fjaccess.Access{Repositories: []string{}, Caps: []string{}}
-			if c.TTL != 0 || c.StandingSeconds != 0 || len(c.Repositories) != 0 || len(c.Caps) != 0 || c.Level != "" {
+			if c.TTL != 0 || c.StandingSeconds != 0 || len(c.Repositories) != 0 || len(c.Caps) != 0 || len(c.Registry) != 0 || c.Level != "" {
 				return nil, errBad("a denial carries no choices")
 			}
 		default:
 			a, ttl = v.Granted, v.GTTL
-			if c.TTL != 0 || c.StandingSeconds != 0 || len(c.Repositories) != 0 || len(c.Caps) != 0 || c.Level != "" {
+			if c.TTL != 0 || c.StandingSeconds != 0 || len(c.Repositories) != 0 || len(c.Caps) != 0 || len(c.Registry) != 0 || c.Level != "" {
 				return nil, errBad("a revocation carries no choices")
 			}
 			if c.Action == "forgejo-standing-revoke" {
@@ -458,6 +478,13 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 			a.Caps = []string{}
 		}
 		m["repositories"], m["level"], m["caps"], m["high_risk"] = a.Repositories, a.Level, a.Caps, a.HighRisk()
+		if withRegistry {
+			reg := a.Registry
+			if reg == nil {
+				reg = []string{}
+			}
+			m["registry"] = reg
+		}
 		m["ttl_seconds"], m["standing_seconds"], m["beyond_soft_cap"] = ttl, standing, ttl > v.Binding.SoftCapSeconds
 		return m, nil
 	case "forgejo-issue-approve", "forgejo-issue-deny":
@@ -546,6 +573,7 @@ type fjFinishFields struct {
 	Repositories    []string         `json:"repositories"`
 	Level           string           `json:"level"`
 	Caps            []string         `json:"caps"`
+	Registry        []string         `json:"registry"`
 	StandingSeconds int              `json:"standing_seconds"`
 }
 
@@ -558,7 +586,7 @@ func fjChoice(action, id string, f fjFinishFields) vaultChoice {
 	case "forgejo-bounds":
 		c.FJBounds = f.Bounds
 	case "forgejo-approve":
-		c.Repositories, c.Level, c.Caps, c.TTL, c.StandingSeconds = f.Repositories, f.Level, f.Caps, f.TTL, f.StandingSeconds
+		c.Repositories, c.Level, c.Caps, c.TTL, c.StandingSeconds, c.Registry = f.Repositories, f.Level, f.Caps, f.TTL, f.StandingSeconds, f.Registry
 	}
 	return c
 }
@@ -657,6 +685,9 @@ func (s *Server) applyForgejo(ctx context.Context, q *store.Q, sess, action, id 
 			return nil, "", "", "", err
 		}
 		a := fjaccess.Access{Repositories: f.Repositories, Level: f.Level, Caps: f.Caps}
+		if len(f.Registry) > 0 {
+			a.Registry = f.Registry
+		}
 		standing := int64(0)
 		if f.StandingSeconds > 0 {
 			standing = now.Add(secs(f.StandingSeconds)).UnixMilli()
@@ -676,6 +707,9 @@ func (s *Server) applyForgejo(ctx context.Context, q *store.Q, sess, action, id 
 		case "forgejo-revoke":
 			err = q.EndFJ(ctx, id)
 			s.seal.pool.release("fj:"+id, "fjstanding:"+id)
+			if v.Grant != "" {
+				s.fjRegCut(v.Grant) // registry transfers in flight end too (docs/FORGEJO.md §6.4)
+			}
 		default:
 			err = q.StopFJStanding(ctx, id, now)
 			s.seal.pool.release("fjstanding:" + id)
@@ -722,10 +756,16 @@ func (s *Server) fjOwnerLists(ctx context.Context, q *store.Q) ([]api.FJOwnerReq
 		g := items[v.Binding.Set]
 		o := api.FJOwnerRequest{ID: v.ID, Ref: ref(v.ID), Kind: api.KindForgejo, Status: v.Status, Path: v.Binding.Path, SetID: v.Binding.Set, Host: v.Binding.Host, Address: v.Peer, Reason: v.Reason,
 			Enrollment: v.Binding.Enrollment, Class: v.Binding.Class, AdmissionGeneration: v.Binding.AdmissionGeneration, PolicyRevision: v.Binding.PolicyRevision, ServiceRevision: v.Binding.ServiceRevision,
-			Login: v.Binding.Login, CreatedAt: v.Created, ExpiresAt: v.Deadline, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, TTLSeconds: v.TTL,
+			Login: v.Binding.Login, CreatedAt: v.Created, ExpiresAt: v.Deadline, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, Registry: v.Ask.Registry, TTLSeconds: v.TTL,
 			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule}
 		if v.Status == "approved" {
 			o.GrantRepositories, o.GrantLevel, o.GrantCaps, o.GrantTTLSeconds, o.Until, o.StandingUntil = v.Granted.Repositories, v.Granted.Level, v.Granted.Caps, v.GTTL, v.Until, v.StandingUntil
+			if len(v.Ask.Registry) > 0 {
+				o.GrantRegistry = v.Granted.Registry
+				if o.GrantRegistry == nil {
+					o.GrantRegistry = []string{}
+				}
+			}
 		}
 		grants = append(grants, o)
 	}

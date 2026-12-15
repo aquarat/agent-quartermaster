@@ -4076,6 +4076,24 @@ Agent API:
   `X-Aqmas-Error` (`no_grant`, `refused`, `bad_path`, `bad_request`, `rate_limited`,
   `upstream`, `lookup`) and, for `no_grant`, `X-Aqmas-Needs` (the `aqmas fj` flags). Bodies
   up to 8 MiB, answers up to 64 MiB; redirects are passed back, never followed.
+* The container registry (FORGEJO.md §6, decision `261215-142624-01`): `FJRequestIn`,
+  `FJRequest` and `FJGrant` carry `registry` (owners; with the capability `registry`), and
+  `fjaccess.Bounds` carries `registry_url` (`https://HOST[:PORT]`; omitted when empty). Both
+  are omitted when empty, so other grants and bounds are unchanged.
+* `ANY /fj/v2/{path}?{query}` with `X-Aqmas-Grant: GRANT`: one registry call forwarded to
+  `{registry}/v2/{path}` with the bot's credential (the broker does the `/v2/token`
+  exchange), if the grant covers it (`fjscope.ClassifyRegistry`). Bodies stream both ways
+  without a size limit; a call ends after 5 minutes without a byte and after 8 hours. Only
+  `Accept`, `Content-Type`, `Content-Range`, `Range` and `If-None-Match` go upstream. The
+  registry's headers listed in FORGEJO.md §6.3 come back, with `Location` and `Link` made
+  relative when they point at the registry or the site. A refusal is in the registry's
+  error shape (`{"errors":[{"code","message"}]}`) with `X-Aqmas-Error` (`no_grant`,
+  `refused`, `bad_path`, `bad_request`, `rate_limited`, `upstream`) and, for `no_grant`,
+  `X-Aqmas-Needs` (`--owner O`, `--access write`, `--cap NAME`). A call that started runs to
+  its end after its grant expires or the host ends it; `forgejo-revoke` cuts it at once, and
+  any other way the owner takes the grant back (the rule that approved it revoked, the host's
+  enrolment or admission revoked, the item changed or deleted) within 15 seconds. 1200 calls
+  a minute and 16 at once per host.
 
 Owner side (session, sealed store):
 
@@ -4089,12 +4107,15 @@ Owner side (session, sealed store):
   `internal/server/forgejo_vault.go`): `forgejo-create {id, attempt_id, service_id,
   set_slug, set_title, forgejo_bounds}`, `forgejo-token {id, attempt_id}`, `forgejo-bounds
   {id, forgejo_bounds}`, `forgejo-approve {id, repositories, level, caps, ttl_seconds,
-  standing_seconds}` (narrowing only), `forgejo-deny`, `forgejo-revoke`,
+  standing_seconds, registry}` (narrowing only; `registry` and the metadata's
+  `requested_registry` and `registry` only for a request that named registry owners),
+  `forgejo-deny`, `forgejo-revoke`,
   `forgejo-standing-revoke`, `forgejo-issue-approve` and `forgejo-issue-deny` (`{id}`; the
   metadata names the body by `body_sha256`, which the page recomputes from the body it
   shows). The finish of `forgejo-issue-approve` files the issue and answers the `FJIssue`;
   denials take the optional `note`.
-* The vault state adds `forgejo` (`[FJOwnerRequest]`), `forgejo_issues` (`[FJOwnerIssue]`,
+* The vault state adds `forgejo` (`[FJOwnerRequest]`, with `registry` and `grant_registry`
+  for registry grants), `forgejo_issues` (`[FJOwnerIssue]`,
   each with the exact body and its hash) and `forgejo_capabilities`; a Forgejo set's view
   has `kind: "forgejo"` and `forgejo {base_url, login, user_id, digest, clone_hosts,
   bounds, checked_at}`.

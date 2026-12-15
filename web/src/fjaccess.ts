@@ -34,6 +34,7 @@ export const CAPABILITIES: readonly Capability[] = [
   { name: "org", title: "organisation administration: settings, members, teams, organisation secrets, variables, webhooks and runners", high_risk: true },
   { name: "packages", title: "delete packages and link them to repositories", high_risk: true },
   { name: "user", title: "the bot account's own profile, settings, emails, keys, tokens and applications", high_risk: true },
+  { name: "registry", title: "the container registry of the owners named in the grant: pull images (read), push them (write)", high_risk: false },
 ];
 
 export function lookupCap(name: string): Capability | undefined {
@@ -117,6 +118,8 @@ export interface Access {
   repositories: string[];
   level: string;
   caps: string[];
+  /** Owners whose container registry the grant reaches (with the registry capability). */
+  registry?: string[];
 }
 
 export const accessHighRisk = (a: { caps: readonly string[] }): boolean => a.caps.some(isHighRisk);
@@ -132,6 +135,19 @@ export function accessProblem(a: Access, wildcards: boolean): string | null {
   }
   for (const c of a.caps) if (!lookupCap(c)) return `unknown capability "${c}"`;
   if (!a.repositories.length && !a.caps.length) return "name at least one repository or capability";
+  return registryProblem(a);
+}
+
+/** The registry owners (Access.registryValid): valid, sorted, distinct, present exactly when
+ * the access has the registry capability. */
+export function registryProblem(a: Access): string | null {
+  const reg = a.registry ?? [];
+  if (reg.length && !sameList(reg, sortedSet(reg))) return "registry owners must be sorted and distinct";
+  if (reg.length > MAX_REPOSITORIES) return `at most ${MAX_REPOSITORIES} registry owners`;
+  for (const o of reg) if (!validOwner(o)) return `"${o}" is not an owner name (lower case)`;
+  const has = a.caps.includes("registry");
+  if (has && !reg.length) return "the registry capability names the owners whose registry it reaches";
+  if (!has && reg.length) return "registry owners come with the registry capability";
   return null;
 }
 
@@ -139,6 +155,7 @@ export function accessProblem(a: Access, wildcards: boolean): string | null {
 export function within(a: Access, b: Access): boolean {
   if (levelRank(a.level) < 0 || levelRank(a.level) > levelRank(b.level)) return false;
   if (!a.repositories.every((r) => b.repositories.some((p) => patternCovers(p, r)))) return false;
+  if (!(a.registry ?? []).every((o) => (b.registry ?? []).includes(o))) return false;
   return a.caps.every((c) => b.caps.includes(c));
 }
 
@@ -155,6 +172,17 @@ export interface Bounds {
   standing_cap_seconds: number;
   /** May hosts ask to file issues with their exact text (§2.6). */
   issues: boolean;
+  /** Where the bastion reaches the container registry (https://HOST[:PORT], §6); absent or
+   * empty: the Forgejo address's host. Signed: the bot's token is sent there. */
+  registry_url?: string;
+}
+
+const REGISTRY_URL_RE = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::([1-9][0-9]{0,4}))?$/;
+
+/** fjaccess.ValidRegistryURL: https://HOST[:PORT] in lower case, no path, user, query or fragment. */
+export function validRegistryURL(s: string): boolean {
+  const m = REGISTRY_URL_RE.exec(s);
+  return !!m && s.length <= 300 && (m[2] === undefined || Number(m[2]) <= 65535);
 }
 
 /** A new item's bounds (fjaccess.DefaultBounds): whatever the bot can reach, both levels, every
@@ -188,6 +216,7 @@ export function boundsProblem(b: Bounds): string | null {
   if (!int(b.max_ttl_seconds) || b.max_ttl_seconds < MIN_TTL_SECONDS || b.max_ttl_seconds > MAX_TTL_SECONDS || b.max_ttl_seconds % 60 !== 0) return "max_ttl_seconds is 60 to 28800, in whole minutes";
   if (!int(b.default_ttl_seconds) || b.default_ttl_seconds < MIN_TTL_SECONDS || b.default_ttl_seconds > b.max_ttl_seconds || b.default_ttl_seconds % 60 !== 0) return "default_ttl_seconds is 60 to max_ttl_seconds, in whole minutes";
   if (!int(b.standing_cap_seconds) || b.standing_cap_seconds < 0 || b.standing_cap_seconds > MAX_STANDING_SECONDS || b.standing_cap_seconds % 60 !== 0) return "standing_cap_seconds is 0 to 86400, in whole minutes";
+  if (b.registry_url !== undefined && (typeof b.registry_url !== "string" || (b.registry_url !== "" && !validRegistryURL(b.registry_url)))) return "registry_url is https://HOST or https://HOST:PORT, lower case, without a path";
   return null;
 }
 
@@ -202,12 +231,16 @@ export function admitsProblem(b: Bounds, a: Access): string | null {
   if (a.repositories.length > b.max_repositories) return `at most ${b.max_repositories} repositories a request`;
   for (const r of a.repositories) if (!boundsCover(b, r)) return `${r} is not among the repositories this item allows`;
   for (const c of a.caps) if (!b.caps.includes(c)) return `this item does not offer the capability ${c}`;
+  for (const o of a.registry ?? []) if (!boundsCover(b, o + "/*")) return `the registry of ${o} is not among what this item allows (its repositories would need ${o}/* or */*)`;
   return null;
 }
 
-/** The bounds as they are signed: exactly these keys (the canonical encoder sorts them). */
+/** The bounds as they are signed: exactly these keys (the canonical encoder sorts them), and
+ * registry_url only when set (Go's omitempty). */
 export function boundsRecord(b: Bounds): Bounds {
-  return { repositories: [...b.repositories], levels: [...b.levels], caps: [...b.caps], wildcards: b.wildcards, max_repositories: b.max_repositories, default_ttl_seconds: b.default_ttl_seconds, max_ttl_seconds: b.max_ttl_seconds, standing_cap_seconds: b.standing_cap_seconds, issues: b.issues };
+  const out: Bounds = { repositories: [...b.repositories], levels: [...b.levels], caps: [...b.caps], wildcards: b.wildcards, max_repositories: b.max_repositories, default_ttl_seconds: b.default_ttl_seconds, max_ttl_seconds: b.max_ttl_seconds, standing_cap_seconds: b.standing_cap_seconds, issues: b.issues };
+  if (b.registry_url) out.registry_url = b.registry_url;
+  return out;
 }
 
 // ---- issues filed with their exact text (§2.6) ----

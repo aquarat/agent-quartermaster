@@ -351,7 +351,11 @@ func fjAsk(o FJOptions, b api.FJBinding, repos []string, level string) (fjaccess
 }
 
 func fjGrantAccess(g *api.FJGrant) fjaccess.Access {
-	return fjaccess.Access{Repositories: fjaccess.SortedSet(g.Repositories), Level: g.Level, Caps: fjaccess.SortedSet(g.Caps)}
+	a := fjaccess.Access{Repositories: fjaccess.SortedSet(g.Repositories), Level: g.Level, Caps: fjaccess.SortedSet(g.Caps)}
+	if len(g.Registry) > 0 {
+		a.Registry = fjaccess.SortedSet(g.Registry)
+	}
+	return a
 }
 
 func fjDescribe(a fjaccess.Access) string {
@@ -359,8 +363,14 @@ func fjDescribe(a fjaccess.Access) string {
 	if len(a.Repositories) > 0 {
 		s += " on " + strings.Join(a.Repositories, ", ")
 	}
-	if len(a.Caps) > 0 {
-		s += " + " + strings.Join(a.Caps, ", ")
+	if len(a.Registry) > 0 {
+		if len(a.Repositories) > 0 {
+			s += " and"
+		}
+		s += " on the registry of " + strings.Join(a.Registry, ", ")
+	}
+	if caps := slices.DeleteFunc(slices.Clone(a.Caps), func(c string) bool { return c == fjaccess.CapRegistry && len(a.Registry) > 0 }); len(caps) > 0 {
+		s += " + " + strings.Join(caps, ", ")
 	}
 	return s
 }
@@ -368,14 +378,24 @@ func fjDescribe(a fjaccess.Access) string {
 // fjGrant returns a live grant covering ask: one this host already holds, or a new one the
 // owner approves now.
 func (e *Env) fjGrant(ctx context.Context, c *APIClient, b api.FJBinding, ask fjaccess.Access, o FJOptions) (*api.FJGrant, error) {
+	if g, err := e.fjFindGrant(ctx, c, b, ask, 0); err != nil || g != nil {
+		return g, err
+	}
+	return e.fjNewGrant(ctx, c, b, ask, o.Why, o.TTL)
+}
+
+// fjFindGrant returns an open grant of this host covering ask that lasts beyond after (Unix
+// milliseconds; 0 = now), or nil.
+func (e *Env) fjFindGrant(ctx context.Context, c *APIClient, b api.FJBinding, ask fjaccess.Access, after int64) (*api.FJGrant, error) {
 	list, err := c.ForgejoGrants(ctx, b.Path)
 	if err != nil && !plainNotFound(err) {
 		return nil, err
 	}
 	now := e.now()
+	after = max(after, now.Add(5*time.Second).UnixMilli())
 	for i := range list {
 		g := list[i].Grant
-		if list[i].Status != api.StatusApproved || g == nil || !safeID(g.ID) || g.Until <= now.Add(5*time.Second).UnixMilli() {
+		if list[i].Status != api.StatusApproved || g == nil || !safeID(g.ID) || g.Until <= after {
 			continue
 		}
 		if ask.Within(fjGrantAccess(g)) {
@@ -383,11 +403,16 @@ func (e *Env) fjGrant(ctx context.Context, c *APIClient, b api.FJBinding, ask fj
 			return g, nil
 		}
 	}
-	why, err := e.checkWhy(o.Why)
+	return nil, nil
+}
+
+// fjNewGrant asks the owner for a grant and waits for the decision.
+func (e *Env) fjNewGrant(ctx context.Context, c *APIClient, b api.FJBinding, ask fjaccess.Access, whyIn string, ttl int) (*api.FJGrant, error) {
+	why, err := e.checkWhy(whyIn)
 	if err != nil {
 		return nil, err
 	}
-	v, err := c.ForgejoRequest(ctx, api.FJRequestIn{Binding: b, Reason: why, Repositories: ask.Repositories, Level: ask.Level, Caps: ask.Caps, TTLSeconds: o.TTL})
+	v, err := c.ForgejoRequest(ctx, api.FJRequestIn{Binding: b, Reason: why, Repositories: ask.Repositories, Level: ask.Level, Caps: ask.Caps, Registry: ask.Registry, TTLSeconds: ttl})
 	if err != nil {
 		return nil, err
 	}
@@ -764,6 +789,13 @@ func (e *Env) ForgejoShow(ctx context.Context, item string) error {
 		bd.MaxRepositories, time.Duration(bd.DefaultTTL)*time.Second, time.Duration(bd.MaxTTL)*time.Second, standing)
 	if err != nil {
 		return err
+	}
+	if slices.Contains(bd.Caps, fjaccess.CapRegistry) {
+		reg := "the Forgejo address's host"
+		if bd.RegistryURL != "" {
+			reg = sanitize(bd.RegistryURL)
+		}
+		fmt.Fprintf(e.Stdout, "registry        %s (aqmas fj registry push|pull)\n", reg)
 	}
 	list, err := c.ForgejoGrants(ctx, b.Path)
 	if err != nil {

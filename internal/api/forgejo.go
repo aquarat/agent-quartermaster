@@ -48,6 +48,9 @@ type FJRequestIn struct {
 	Level        string    `json:"level"`
 	Caps         []string  `json:"caps"`
 	TTLSeconds   int       `json:"ttl_seconds"`
+	// Registry: owners whose container registry the grant would reach (with the registry
+	// capability; docs/FORGEJO.md §6).
+	Registry []string `json:"registry,omitempty"`
 }
 
 // FJGrant is an approved request as the host sees it.
@@ -57,6 +60,7 @@ type FJGrant struct {
 	Repositories []string `json:"repositories"`
 	Level        string   `json:"level"`
 	Caps         []string `json:"caps"`
+	Registry     []string `json:"registry,omitempty"`
 	Standing     bool     `json:"standing"`
 }
 
@@ -75,6 +79,7 @@ type FJRequest struct {
 	Level        string   `json:"level"`
 	Caps         []string `json:"caps"`
 	TTLSeconds   int      `json:"ttl_seconds"`
+	Registry     []string `json:"registry,omitempty"`
 	Grant        *FJGrant `json:"grant,omitempty"`
 }
 
@@ -155,6 +160,7 @@ type FJOwnerRequest struct {
 	Repositories        []string `json:"repositories"`
 	Level               string   `json:"level"`
 	Caps                []string `json:"caps"`
+	Registry            []string `json:"registry,omitempty"`
 	TTLSeconds          int      `json:"ttl_seconds"`
 	HighRisk            bool     `json:"high_risk"`
 	SoftCapSeconds      int      `json:"soft_cap_seconds"`
@@ -162,6 +168,7 @@ type FJOwnerRequest struct {
 	GrantRepositories   []string `json:"grant_repositories,omitempty"`
 	GrantLevel          string   `json:"grant_level,omitempty"`
 	GrantCaps           []string `json:"grant_caps,omitempty"`
+	GrantRegistry       []string `json:"grant_registry,omitempty"`
 	GrantTTLSeconds     int      `json:"grant_ttl_seconds,omitempty"`
 	Until               int64    `json:"until,omitempty"`
 	StandingUntil       int64    `json:"standing_until,omitempty"`

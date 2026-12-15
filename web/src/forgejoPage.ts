@@ -103,6 +103,8 @@ export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; r
   const maxRepos = num("maxrepos", initial.max_repositories, `Repositories a request (1–${MAX_REPOSITORIES})`);
   const defMin = num("defttl", initial.default_ttl_seconds / 60, "Default minutes");
   const maxMin = num("maxttl", initial.max_ttl_seconds / 60, "Longest minutes (at most 480)");
+  const regURL = h("input", { type: "text", class: "text mono", id: `${idp}-registry`, spellcheck: "false", autocomplete: "off", placeholder: "https://forge.example.com:8443" });
+  regURL.value = initial.registry_url ?? "";
   const standing = h("select", { class: "text", id: `${idp}-standing` });
   for (const s of sortedSet([0, ...STANDING_CHOICES, initial.standing_cap_seconds].map(String)).map(Number).sort((a, b) => a - b)) standing.append(h("option", { value: String(s) }, words(s)));
   standing.value = String(initial.standing_cap_seconds);
@@ -115,6 +117,7 @@ export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; r
     h("label", { class: "check", for: issues.id }, issues, " Hosts may ask to file issues with their exact text (each still needs your tap; same repositories)"),
     h("fieldset", { class: "gh-caps" }, h("legend", null, "Capabilities hosts may ask for (each still needs your tap; high risk: a red card, an hour at most)"), capBoxes),
     h("div", { class: "sign-limits" }, maxRepos.field, defMin.field, maxMin.field, h("label", { for: standing.id }, "Longest “don't ask again” ", standing)),
+    h("div", { class: "field" }, h("label", { for: regURL.id }, "Container registry address, if not the Forgejo address (https://HOST:PORT, for example a port that bypasses an ingress that cuts long uploads; the bot's token is sent there)"), regURL),
   );
   return {
     el,
@@ -133,6 +136,8 @@ export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; r
         standing_cap_seconds: Number(standing.value),
         issues: issues.checked,
       };
+      const ru = regURL.value.trim().toLowerCase().replace(/\/+$/, "");
+      if (ru) b.registry_url = ru;
       return boundsProblem(b) ?? b;
     },
   };
@@ -587,6 +592,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
   const level = live ? (req.grant_level ?? "") : req.level;
   const repos = live ? (req.grant_repositories ?? []) : req.repositories;
   const caps = live ? (req.grant_caps ?? []) : req.caps;
+  const registry = live ? (req.grant_registry ?? []) : (req.registry ?? []);
   above.push(h("p", { class: "mono" }, vt(pathOf(set))));
   const what = actsAs(req.login, set);
   const warnings = set.forgejo && req.login !== set.forgejo.login ? [h("p", { class: "error" }, `This request names the bot ${req.login}, but the item acts as ${set.forgejo.login}. Reload; do not approve.`)] : [];
@@ -600,6 +606,13 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     h("h4", null, repos.length === 1 ? "Repository" : `${repos.length} repositories`),
     repos.length ? h("ul", { class: "gh-repos fj-repos" }, repos.map(repoLine)) : h("p", { class: "muted" }, "none (account-level capabilities only)"),
     caps.length ? [h("h4", null, "Capabilities"), h("ul", { class: "gh-caps-list fj-caps-list" }, caps.map(capLine))] : null,
+    registry.length
+      ? [
+          h("h4", null, "Container registry of"),
+          h("ul", { class: "gh-repos fj-registry" }, registry.map((o) => h("li", { class: "mono" }, vt(o)))),
+          h("p", { class: level === "write" ? "warn" : "muted" }, level === "write" ? "Pushes images to these owners' registry as the bot, which other hosts may then pull and run; deleting needs packages." : "Pulls these owners' images as the bot."),
+        ]
+      : null,
     level === "write" ? h("p", { class: "warn gh-write-warn" }, "Writes can create commits, branches and tags through the API, which may start workflows that use the repository's secrets.") : null,
     h("p", { class: "hint muted" }, "The token stays on the bastion; revoking stops the next call."),
   ];
@@ -640,6 +653,12 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     x.value = c;
     return x;
   });
+  const regBoxes = (req.registry ?? []).map((o) => {
+    const x = h("input", { type: "checkbox", id: `fjq-o-${req.id}-${o}` });
+    x.checked = true;
+    x.value = o;
+    return x;
+  });
   const lvl = h("select", { class: "text", id: `fjq-l-${req.id}` }, LEVELS.filter((l) => levelRank(l) <= levelRank(req.level)).map((l) => h("option", { value: l }, l)));
   lvl.value = req.level;
   const minutes = h("input", { type: "number", class: "text num", id: `fjq-m-${req.id}`, inputmode: "numeric" });
@@ -655,6 +674,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     caps: sortedSet(capBoxes.filter((x) => x.checked).map((x) => x.value)),
     ttl_seconds: Math.round(Number(minutes.value) * 60),
     standing_seconds: Number(st.value || 0),
+    ...(regBoxes.length ? { registry: sortedSet(regBoxes.filter((x) => x.checked).map((x) => x.value)) } : {}),
   });
   const draw = () => {
     const c = choice();
@@ -667,7 +687,8 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     minutes.max = String(hi ? Math.min(maxMin, HIGH_RISK_MAX_SECONDS / 60) : maxMin);
     const p = choiceProblem(req, choice());
     blunt.className = p ? "error" : hi ? "bad" : "warn";
-    blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as the bot ${req.login} on ${c.repositories.length ? c.repositories.join(", ") : "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
+    const on = [c.repositories.join(", "), c.registry?.length ? `the registry of ${c.registry.join(", ")}` : ""].filter(Boolean).join(" and ");
+    blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as the bot ${req.login} on ${on || "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
   };
   // A request with no high-risk capability is approved from the card, its text prepared
   // beforehand (decision 261210-140000-01); narrowing only lowers the risk. One that asks for a
@@ -692,7 +713,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     el.setAttribute("data-chosen", "");
     rc.ready.invalidate();
   };
-  for (const x of [...repoBoxes, ...capBoxes]) x.addEventListener("change", chose);
+  for (const x of [...repoBoxes, ...capBoxes, ...regBoxes]) x.addEventListener("change", chose);
   for (const x of [lvl, minutes, st]) x.addEventListener("input", chose);
   lvl.addEventListener("change", chose);
   st.addEventListener("change", chose);
@@ -711,6 +732,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
         h("summary", null, "Approve less"),
         repoBoxes.length ? h("fieldset", null, h("legend", null, "Repositories"), repoBoxes.map((x) => h("label", { class: "check", for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
         capBoxes.length ? h("fieldset", null, h("legend", null, "Capabilities"), capBoxes.map((x) => h("label", { class: "check" + (isHighRisk(x.value) ? " bad" : ""), for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
+        regBoxes.length ? h("fieldset", null, h("legend", null, "Container registry of (with the registry capability)"), regBoxes.map((x) => h("label", { class: "check", for: x.id }, x, " ", h("span", { class: "mono" }, vt(x.value))))) : null,
         h("div", { class: "sign-limits" }, h("label", { for: lvl.id }, "Level ", lvl), h("label", { for: minutes.id }, "Minutes (at most ", String(maxMin), ") ", minutes)),
       ),
       h("div", { class: "sign-limits" }, h("label", { for: st.id }, "Don't ask again ", st)),
