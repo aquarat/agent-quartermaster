@@ -93,6 +93,9 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	// Workload grants (web/src/canonical.ts object "workload", docs/WORKLOADS.md).
 	allowed["workload"] = append(slices.Clone(common), "params")
 	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny"}
+	// aqmas's own data tree (web/src/canonical.ts object "tree", docs/TREE.md).
+	allowed["tree"] = append(slices.Clone(common), "params")
+	actions["tree"] = []string{"read-approve", "read-deny", "write-approve", "write-deny"}
 	al, ok := allowed[obj]
 	if kind, _ := v["kind"].(string); kind == "cloudflare" {
 		if al, ok = cfAllowed[obj]; !ok {

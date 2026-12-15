@@ -205,6 +205,12 @@ try {
       const set=(await api.vaultState()).sets.find((s:any)=>`${s.org_slug}/${s.service_slug}/${s.set_slug}`===path);if(!set)throw Error('no set '+path);
       await (await vault.vaultStandingCap(api,await api.sealStatus(),set,Number(seconds),new URL(origin).hostname)).tap(auth);break;}
     case 'vault-state': console.log(JSON.stringify(await api.vaultState()));break;
+    case 'tree': { // read-approve|read-deny|write-approve|write-deny [TTL [STANDING]]: the oldest waiting tree request of that kind, through the card's own checks; prints the decided request
+      const tree=await import(`${web}/src/tree.ts`);const kind=args[0]!.startsWith('read')?'read':'write';
+      let item:any;for(let i=0;i<200&&!item;i++){item=(await api.tree!()).pending.filter((r:any)=>r.kind===kind).at(-1);if(!item)await new Promise(r=>setTimeout(r,100));}
+      if(!item)throw Error('no waiting tree request of kind '+kind);
+      const ttl=Number(args[1]??item.ttl_seconds??0),standing=Number(args[2]??0);
+      const p=await tree.prepareTree(api,args[0] as never,item,ttl,standing);console.log(JSON.stringify(await tree.completeTree(api,auth,p,args[0]!.endsWith('-deny')?'interop: not now':'')));break;}
     case 'vault-commit': { // PATH merge|import ENVFILE [REMOVE...]: the write-only form, values sealed in this process
       const vault=await import(`${web}/src/vault.ts`);const [path,operation,file,...remove]=args;
       const set=(await api.vaultState()).sets.find((s:any)=>`${s.org_slug}/${s.service_slug}/${s.set_slug}`===path);if(!set)throw Error('no set '+path);

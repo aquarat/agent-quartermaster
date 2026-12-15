@@ -49,6 +49,7 @@ func (s *Server) AgentHandler() http.Handler {
 	s.workloadAgentRoutes(mux)
 	s.orgAgentRoutes(mux)
 	s.targetAgentRoutes(mux)
+	s.treeAgentRoutes(mux)
 	mux.Handle("GET /v1/releases/latest", s.requireHost(s.latestRelease))
 	mux.Handle("GET /v1/releases/{version}/{asset}", s.requireHost(s.releaseAsset))
 	// Always routed: outside normal serving (a migration, say) the answer is 503, which a CLI

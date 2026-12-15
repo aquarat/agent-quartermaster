@@ -124,7 +124,7 @@ type PendingNote struct {
 // proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','env_groups','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','lin_requests','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','env_groups','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','lin_requests','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants','tree_requests')`)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +216,11 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	}
 	if have["wl_grants"] {
 		parts = append(parts, `SELECT g.id,p.host_name,'workload-grant',g.created,'',g.deadline FROM wl_grants g JOIN wl_workloads w ON w.id=g.workload JOIN wl_principals p ON p.id=w.launcher WHERE g.status='pending' AND g.deadline>?`)
+		args = append(args, t)
+	}
+	if have["tree_requests"] {
+		// Reads and write batches of aqmas's own data tree (docs/TREE.md).
+		parts = append(parts, `SELECT id,host_name,CASE kind WHEN 'write' THEN 'tree-write' ELSE 'tree-read' END,created,'',deadline FROM tree_requests WHERE status='pending' AND deadline>?`)
 		args = append(args, t)
 	}
 	if len(parts) == 0 {

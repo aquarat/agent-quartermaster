@@ -324,6 +324,11 @@ func Build(a Action, nonce string, issuedAt time.Time) (string, error) {
 			return "", err
 		}
 	}
+	if a.Object == ObjectTree {
+		if err := validateTree(a); err != nil {
+			return "", err
+		}
+	}
 	if a.Action == "" || a.ID == "" {
 		return "", errors.New("canon: action and id are required")
 	}

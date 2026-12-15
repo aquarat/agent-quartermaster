@@ -42,42 +42,8 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 	if err != nil {
 		return c, err
 	}
-	if s.seal != nil && s.seal.stage == nil {
-		// A signer set is stored as an application set with a signer_keys row.
-		signers, err := q.SignerSets(ctx)
-		if err != nil {
-			return c, err
-		}
-		// A secret likewise: an application set with a secret_sets row.
-		secrets, err := q.SecretSets(ctx)
-		if err != nil {
-			return c, err
-		}
-		// An SSH key: a signer row with an ssh_keys row.
-		sshKeys, err := q.SSHKeySets(ctx)
-		if err != nil {
-			return c, err
-		}
-		// A Cloudflare item: an application set with a cf_items row.
-		cfItems, err := q.CFItemSets(ctx)
-		if err != nil {
-			return c, err
-		}
-		for i := range c.Orgs {
-			for j := range c.Orgs[i].Services {
-				for k := range c.Orgs[i].Services[j].Sets {
-					if set := &c.Orgs[i].Services[j].Sets[k]; cfItems[set.ID] {
-						set.Kind = store.KindCFItem
-					} else if sshKeys[set.ID] {
-						set.Kind = "ssh-key"
-					} else if signers[set.ID] {
-						set.Kind = "signer"
-					} else if secrets[set.ID] {
-						set.Kind = "secret"
-					}
-				}
-			}
-		}
+	if err := s.refineSetKinds(ctx, q, &c); err != nil {
+		return c, err
 	}
 	for i := range c.Orgs {
 		o := &c.Orgs[i]
@@ -113,6 +79,50 @@ func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk
 		}
 	}
 	return c, nil
+}
+
+// refineSetKinds names each set's kind as the Vault does (an application set with a signer,
+// secret, SSH-key or Cloudflare row is that kind); without a sealed store there are none.
+func (s *Server) refineSetKinds(ctx context.Context, q *store.Q, c *api.Catalogue) error {
+	if s.seal == nil || s.seal.stage != nil {
+		return nil
+	}
+	// A signer set is stored as an application set with a signer_keys row.
+	signers, err := q.SignerSets(ctx)
+	if err != nil {
+		return err
+	}
+	// A secret likewise: an application set with a secret_sets row.
+	secrets, err := q.SecretSets(ctx)
+	if err != nil {
+		return err
+	}
+	// An SSH key: a signer row with an ssh_keys row.
+	sshKeys, err := q.SSHKeySets(ctx)
+	if err != nil {
+		return err
+	}
+	// A Cloudflare item: an application set with a cf_items row.
+	cfItems, err := q.CFItemSets(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range c.Orgs {
+		for j := range c.Orgs[i].Services {
+			for k := range c.Orgs[i].Services[j].Sets {
+				if set := &c.Orgs[i].Services[j].Sets[k]; cfItems[set.ID] {
+					set.Kind = store.KindCFItem
+				} else if sshKeys[set.ID] {
+					set.Kind = "ssh-key"
+				} else if signers[set.ID] {
+					set.Kind = "signer"
+				} else if secrets[set.ID] {
+					set.Kind = "secret"
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) catalogueHandler(w http.ResponseWriter, r *http.Request, sess string) {
@@ -300,25 +310,34 @@ func (s *Server) catalogueApply(ctx context.Context, sess string, pk int64, sg c
 	if sg.V != 2 || json.Unmarshal([]byte(sg.Plan), &c) != nil {
 		return errBad("invalid catalogue signature")
 	}
-	return s.store.Tx(ctx, func(q *store.Q) error {
-		cat, err := s.ownerCatalogue(ctx, q, sess, pk)
-		if err != nil {
+	return s.store.Tx(ctx, func(q *store.Q) error { return s.catalogueApplyQ(ctx, q, sess, pk, sg, c, "") })
+}
+
+// catalogueApplyQ checks a signed catalogue change against the catalogue as it is now and
+// writes it, inside the caller's transaction. via says what carried the signature when it was
+// not the change's own card (an approved tree write: "tree:ID").
+func (s *Server) catalogueApplyQ(ctx context.Context, q *store.Q, sess string, pk int64, sg canon.Signed, c api.CatalogueChange, via string) error {
+	cat, err := s.ownerCatalogue(ctx, q, sess, pk)
+	if err != nil {
+		return err
+	}
+	if err := s.validateChange(cat, sg.Object, sg.Action.Action, sg.ID, c); err != nil {
+		return err
+	}
+	if err := q.WriteCatalogue(ctx, sg.Object, sg.Action.Action, c, s.now()); err != nil {
+		return err
+	}
+	if sg.Object == "org_host" && sg.Action.Action == "admit" {
+		if err := s.resolveOrgRequests(ctx, q, c, pk, sg.Nonce, s.now()); err != nil {
 			return err
 		}
-		if err := s.validateChange(cat, sg.Object, sg.Action.Action, sg.ID, c); err != nil {
-			return err
-		}
-		if err := q.WriteCatalogue(ctx, sg.Object, sg.Action.Action, c, s.now()); err != nil {
-			return err
-		}
-		if sg.Object == "org_host" && sg.Action.Action == "admit" {
-			if err := s.resolveOrgRequests(ctx, q, c, pk, sg.Nonce, s.now()); err != nil {
-				return err
-			}
-		}
-		if err := q.MarkPolicySchema(ctx); err != nil {
-			return err
-		}
-		return q.Audit(ctx, s.now(), "owner", sg.Object+"_"+sg.Action.Action, sg.Object+":"+sg.ID, fmt.Sprintf("signer=%d nonce=%s change=%s", pk, sg.Nonce, sg.Plan))
-	})
+	}
+	if err := q.MarkPolicySchema(ctx); err != nil {
+		return err
+	}
+	detail := fmt.Sprintf("signer=%d nonce=%s change=%s", pk, sg.Nonce, sg.Plan)
+	if via != "" {
+		detail += " via=" + via
+	}
+	return q.Audit(ctx, s.now(), "owner", sg.Object+"_"+sg.Action.Action, sg.Object+":"+sg.ID, detail)
 }

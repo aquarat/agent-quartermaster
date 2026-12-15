@@ -62,6 +62,7 @@ import type { AuditEntry, BastionDecision, GrantSummary, PasskeyChange, PasskeyI
 import { hostCard, type HostInfo } from './admin';
 import { FleetPanel } from './fleet';
 import { WorkloadsPanel } from './workloads';
+import { TreePanel } from './tree';
 import { SetupPage, setupSummary } from './setupPage';
 import { VettingPage } from './vettingPage';
 import type { SetupView } from './setup';
@@ -395,6 +396,8 @@ export class App {
   private fleetPanel?: FleetPanel;
   /** Hosts → Workloads: launchers, resources and workload grants (docs/WORKLOADS.md). */
   private workloadsPanel?: WorkloadsPanel;
+  /** Hosts → agents reading and changing aqmas (docs/TREE.md). */
+  private treePanel?: TreePanel;
   private catalogue?: Catalogue|null;
   /** Organisation requests waiting for the owner (docs/API.md "Organisation requests"). */
   private orgRequests: OrgRequest[] = [];
@@ -780,6 +783,8 @@ export class App {
     this.fleetPanel = undefined;
     this.workloadsPanel?.stop();
     this.workloadsPanel = undefined;
+    this.treePanel?.stop();
+    this.treePanel = undefined;
     this.view = "signin";
     this.state = null;
     this.login = null;
@@ -908,6 +913,8 @@ export class App {
     this.fleetPanel = undefined;
     this.workloadsPanel?.stop();
     this.workloadsPanel = undefined;
+    this.treePanel?.stop();
+    this.treePanel = undefined;
     const filters = h(
       "div",
       { class: "filters", role: "group", "aria-label": "Show activity" },
@@ -991,6 +998,11 @@ export class App {
       this.workloadsPanel = new WorkloadsPanel(this.api, this.auth, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
       this.workloadsPanel.render();
       this.workloadsPanel.start();
+    }
+    if (this.page === "hosts" && this.api.tree && this.api.treePost) {
+      this.treePanel = new TreePanel(this.api, this.auth, { signedOut: () => this.signedOut("Your session ended. Sign in again.") });
+      this.treePanel.render();
+      this.treePanel.start();
     }
     if (this.page === "settings" && this.api.notifications) {
       this.notifyPanel = new NotificationsPanel(this.api, undefined, {
@@ -1125,6 +1137,7 @@ export class App {
       case "hosts":
         this.section('fleet',!!this.fleetPanel,()=>this.fleetPanel?[this.fleetPanel.el]:[],!this.fleetPanel,false,0);
         this.section('workloads',!!this.workloadsPanel,()=>this.workloadsPanel?[this.workloadsPanel.el]:[],!this.workloadsPanel,false,0);
+        this.section('tree',!!this.treePanel,()=>this.treePanel?[this.treePanel.el]:[],!this.treePanel,false,0);
         this.section('hosts',[this.hosts,this.catalogue,(s.pending??[]).filter(p=>p.kind==='enrollment').length],()=>this.hostsPage(s),false,false,this.hosts.length);
         break;
       case "security": {

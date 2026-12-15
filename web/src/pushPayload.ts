@@ -77,6 +77,8 @@ const KINDS: Record<string, string> = {
   "item-delete": "to DELETE a Vault item",
   "workload-principal": "a workload launcher or resource",
   "workload-grant": "a workload grant",
+  "tree-read": "to read aqmas's own data",
+  "tree-write": "to CHANGE aqmas settings",
 };
 
 export function kindWords(kind: string): string {

@@ -68,6 +68,8 @@ const (
 	pkItemDelete  = "item-delete"        // a request to delete a whole Vault item (itemdelete.go)
 	pkWLPrincipal = "workload-principal" // a launcher or resource principal (workload.go)
 	pkWLGrant     = "workload-grant"     // a grant for one workload (workload.go)
+	pkTreeRead    = "tree-read"          // reading a branch of aqmas's own data (tree.go)
+	pkTreeWrite   = "tree-write"         // a batch of writes to aqmas's settings (tree.go)
 )
 
 var pendingWords = map[string]string{
@@ -77,6 +79,7 @@ var pendingWords = map[string]string{
 	pkExec: "to run a command", pkGitHub: "GitHub access", pkForgejo: "Forgejo access", pkForgejoIss: "to file a Forgejo issue", pkLinear: "Linear access", pkSSHUnbound: "SSH access NOT bound to its address",
 	pkOrgRequest: "to join or create an organisation", pkTargetProp: "to add an SSH target", pkItemDelete: "to DELETE a Vault item",
 	pkWLPrincipal: "a workload launcher or resource", pkWLGrant: "a workload grant",
+	pkTreeRead: "to read aqmas's own data", pkTreeWrite: "to CHANGE aqmas settings",
 }
 
 func kindWords(k string) string {

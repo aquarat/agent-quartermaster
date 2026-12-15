@@ -287,26 +287,33 @@ func (s *Server) fleetOff(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	ctx := r.Context()
 	err := s.store.Tx(ctx, func(q *store.Q) error {
-		o, err := q.GetFleetOrder(ctx)
-		if err != nil {
-			return err
-		}
-		if o.Revision != in.ExpectedRevision {
-			return errConflict("the setting changed meanwhile: reload")
-		}
-		if o.Mode == api.FleetOff {
-			return nil
-		}
-		if err := q.SetFleetOrder(ctx, api.FleetOff, "", 0, o.Revision, s.now()); err != nil {
-			return errConflict("the setting changed meanwhile: reload")
-		}
-		return q.Audit(ctx, s.now(), "owner", "fleet_upgrade_off", "fleet:cli", "automatic fleet CLI upgrades stopped (session)")
+		return s.fleetOffQ(ctx, q, in.ExpectedRevision, "automatic fleet CLI upgrades stopped (session)")
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
 	s.fleetView(w, r, "")
+}
+
+// fleetOffQ stops automatic upgrades inside the caller's transaction, if the order is still
+// at revision expected. It is the one place the order is turned off: the owner's session
+// (fleetOff) and an approved tree write (treewrite.go) both come here.
+func (s *Server) fleetOffQ(ctx context.Context, q *store.Q, expected int, detail string) error {
+	o, err := q.GetFleetOrder(ctx)
+	if err != nil {
+		return err
+	}
+	if o.Revision != expected {
+		return errConflict("the setting changed meanwhile: reload")
+	}
+	if o.Mode == api.FleetOff {
+		return nil
+	}
+	if err := q.SetFleetOrder(ctx, api.FleetOff, "", 0, o.Revision, s.now()); err != nil {
+		return errConflict("the setting changed meanwhile: reload")
+	}
+	return q.Audit(ctx, s.now(), "owner", "fleet_upgrade_off", "fleet:cli", detail)
 }
 
 // fleetParams checks a requested order against the bastion's current verified release.

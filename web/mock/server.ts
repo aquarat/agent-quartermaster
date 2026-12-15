@@ -1232,6 +1232,11 @@ export function startMock(opts: MockOptions = {}) {
       store.audit("owner", `workload_${String(rec.canonical.action).replace("-", "_")}`, String(rec.canonical.id), "");
       return json({});
     }
+    // Hosts → agents reading and changing aqmas (docs/TREE.md): nothing waiting in the mock.
+    if (p === "/api/ui/tree" && !isPost) {
+      needSession();
+      return json({ pending: [], live: [], max_rule_seconds: 86400 });
+    }
     // Settings → Setup, its cutover review, seal import and upgrade approval (mock/setup.ts).
     if (/^\/api\/ui\/(setup|migration|migrations|updates|seal)(\/|$)/.test(p)) {
       needSession();
