@@ -64,7 +64,7 @@ func TestOwnerDevicePolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, class string
 		ttl, hours  int
-	}{{"agent", api.ClassAgent, 28800, 24}, {"owner", api.ClassOwner, 86400, 720}} {
+	}{{"agent", api.ClassAgent, 28800, 24}, {"owner", api.ClassOwner, 86400, 24}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := e.agentClient(ptr(e.enrollClass(tc.name, tc.class)))
 			request := func(host *http.Client, ttl int) string {

@@ -155,13 +155,14 @@ describe("SSH keys and the bin in a DOM", () => {
     click(main, "Copy public key");
     await until(() => copied.length === 1);
     expect(copied[0]).toBe(s.authorized_key!);
-    // In the list and the filters it is its own type; it has no values, limit or conversion.
+    // In the list and the filters it is its own type; it has no values or conversion.
     expect(page.el.querySelector(`.vault-item[data-item="${s.set_id}"]`)!.textContent).toContain("SSH key · Ed25519 · 0 logins");
     expect([...page.el.querySelectorAll(".vault-side .side-label")].map((e) => e.textContent)).toContain("SSH keys");
     const extra = page.el.querySelector<HTMLElement>(".vault-extra")!;
     expect(extra.textContent).toContain("Who may ask for it");
-    expect(extra.querySelector(".vault-more summary")!.textContent).toBe("More: reveal policy");
-    expect(extra.querySelector(".vault-standing")).toBeNull();
+    expect(extra.querySelector(".vault-more summary")!.textContent).toBe("More: reveal policy, don't ask again");
+    // "Don't ask again" for SSH logins (issue #23): off until the owner sets a limit.
+    expect(extra.querySelector<HTMLSelectElement>(".vault-standing select")!.value).toBe("0");
     expect(extra.textContent).not.toContain("aqmas run");
   });
 

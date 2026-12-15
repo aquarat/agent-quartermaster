@@ -149,6 +149,8 @@ export interface SignRequest {
   used: number;
   /** An SSH key: logins through `aqmas ssh-agent`, or the private key itself handed out. */
   use?: "ssh-agent" | "ssh-handout";
+  /** The "don't ask again" rule that approved these logins without a tap (its request's ID). */
+  rule?: string;
 }
 export interface VaultState {
   schemes: Scheme[];
@@ -175,6 +177,24 @@ export interface VaultState {
   descriptions?: import("./describe").DescribeItem[];
   /** Pending description proposals, newest first (absent before 0.18.0). */
   describe_proposals?: import("./describe").DescribeProposal[];
+  /** Live "don't ask again" rules for SSH logins with a key (absent before 0.24.0). */
+  ssh_standing?: SSHStanding[];
+}
+
+/** A "don't ask again" rule for SSH logins with a key: its ID is the request whose approval
+ * made it. The same host from the same address gets a grant no larger than this without a tap. */
+export interface SSHStanding {
+  id: string;
+  set: string;
+  path: string;
+  host: string;
+  enrollment: string;
+  address: string;
+  max_ttl_seconds: number;
+  max_signatures: number;
+  created_at: number;
+  expires_at: number;
+  uses: number;
 }
 export const BIN_SECONDS = 604800;
 /** GET /api/ui/seal/vault/history: the item view's "recent activity" (0 = not in the rows read). */
@@ -675,12 +695,14 @@ export const standingCap = (s: { standing_cap_seconds?: number }) => s.standing_
 
 /** The set's "longest don't-ask-again": how long one approval may cover later requests. */
 export async function vaultStandingCap(api: Api, v: SealView, set: VaultSet, seconds: number, rp: string) {
-  if (set.kind === "signer" || set.kind === "ssh-key") throw Error("A key has grants instead");
+  if (set.kind === "signer") throw Error("A signing key asks every time");
   if (set.kind === "github") throw Error("A GitHub item's limit is part of its bounds");
   if (set.kind === "forgejo") throw Error("A Forgejo item's limit is part of its bounds");
   if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400 || seconds % 60 !== 0) throw Error("Choose off, or up to 24 hours");
-  if (seconds === standingCap(set)) throw Error("The limit already has that value");
-  const r = await review(api, v, "standing-cap", set.set_id, { standing_cap_seconds: seconds }, () => ({ ...targetFields(set), old_standing_cap_seconds: standingCap(set), standing_cap_seconds: seconds }), rp);
+  // An SSH key's limit is off unless the owner set it (the broker always sends it).
+  const old = set.kind === "ssh-key" ? (set.standing_cap_seconds ?? 0) : standingCap(set);
+  if (seconds === old) throw Error("The limit already has that value");
+  const r = await review(api, v, "standing-cap", set.set_id, { standing_cap_seconds: seconds }, () => ({ ...targetFields(set), old_standing_cap_seconds: old, standing_cap_seconds: seconds }), rp);
   return { detail: `Longest "don't ask again" for ${pathOf(set)}: ${seconds === 0 ? "off" : seconds + " seconds"}`, tap: (auth: Authenticator) => r.finish<unknown>(auth) };
 }
 
@@ -810,8 +832,11 @@ export function hexPreview(m: Uint8Array, max = 4096): string {
  * (name, size, SHA-256, and SHA-512 where that is what gets signed) and the granted limits.
  * A request for an SSH key (`use`) has no artifacts: it is a number of logins for a time, or
  * the private key handed out once; its canonical also carries `use`. */
-export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, req: SignRequest, action: "sign-approve" | "sign-deny" | "sign-revoke", ttl: number, max: number, rp: string) {
+export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, req: SignRequest, action: "sign-approve" | "sign-deny" | "sign-revoke", ttl: number, max: number, rp: string, standing = 0) {
   const ssh = req.use !== undefined;
+  // "Don't ask again": SSH logins only, never a hand-out or a signing key (issue #23).
+  if (standing !== 0 && (action !== "sign-approve" || req.use !== "ssh-agent" || !Number.isSafeInteger(standing) || standing < 60 || standing % 60 !== 0 || standing > (set.standing_cap_seconds ?? 0) || standing > 86400))
+    throw Error("“Don't ask again” is off for this key, or longer than its limit");
   if (ssh !== (set.kind === "ssh-key") || (!ssh && set.kind !== "signer") || set.set_id !== req.set || set.scheme !== req.scheme) throw Error(ssh ? "This request is for another SSH key" : "This request is for another signer");
   if (ssh && req.use !== "ssh-agent" && req.use !== "ssh-handout") throw Error("This page does not know that kind of request");
   const fingerprint = ssh ? (await sshPublic(req.scheme, fromStdB64(req.public_key), "x")).fingerprint : hex(await sha256(fromStdB64(req.public_key)));
@@ -821,16 +846,18 @@ export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, re
   if (ssh && action === "sign-approve" && (req.use === "ssh-handout" ? ttl !== 0 || max !== 1 : !(ttl >= 60 && ttl <= req.ttl_seconds && max >= 1 && max <= req.max_signatures))) throw Error("Choose limits within what was asked for");
   for (const it of req.items) await itemMessage(it);
   const items = req.items.map((it) => (it.sha512 ? { name: it.name, size: it.size, sha256: it.sha256, sha512: it.sha512 } : { name: it.name, size: it.size, sha256: it.sha256 }));
-  const body = action === "sign-approve" ? { ttl_seconds: ttl, max_signatures: max } : {};
+  const body = action === "sign-approve" ? { ttl_seconds: ttl, max_signatures: max, ...(standing > 0 ? { standing_seconds: standing } : {}) } : {};
   const r = await review(api, v, action, req.id, body, () => ({
     ...targetFields(set), request_id: req.id, host: req.host, enrollment: req.enrollment, address: req.address, scheme: req.scheme, fingerprint, items,
     requested_ttl_seconds: req.ttl_seconds, requested_max_signatures: req.max_signatures, ttl_seconds: ttl, max_signatures: max,
     admission_generation: req.admission_generation, policy_revision: req.policy_revision, service_revision: req.service_revision, soft_cap_seconds: req.soft_cap_seconds, beyond_soft_cap: ttl > req.soft_cap_seconds,
     ...(ssh ? { use: req.use } : {}),
+    ...(standing > 0 ? { standing_seconds: standing } : {}),
   }), rp);
   const verb = action === "sign-deny" ? "deny" : "revoke";
   if (ssh) {
-    const what = action !== "sign-approve" ? verb : req.use === "ssh-handout" ? "HAND OUT THE PRIVATE KEY, once (it leaves aqmas and cannot be recalled)" : `up to ${max} SSH logins for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`;
+    const again = standing > 0 ? `. DON'T ASK AGAIN for ${standing / 3600 >= 1 && standing % 3600 === 0 ? standing / 3600 + " h" : standing / 60 + " min"}: the same request from ${req.host} at ${req.address} gets the same logins without asking you` : "";
+    const what = action !== "sign-approve" ? verb : req.use === "ssh-handout" ? "HAND OUT THE PRIVATE KEY, once (it leaves aqmas and cannot be recalled)" : `up to ${max} SSH logins for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}${again}`;
     return { opens: r.opens, canonical: r.canonical, detail: `SSH key ${pathOf(set)} (${fingerprint}) for ${req.host}, ${req.address}: ${what}`, tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note) };
   }
   const what = action === "sign-approve" ? (ttl === 0 ? `sign exactly ${items.length} artifact(s), once` : `up to ${max} signatures over anything ${req.host} submits for ${ttl} seconds${ttl > req.soft_cap_seconds ? " — BEYOND SOFT CAP" : ""}`) : verb;
@@ -839,6 +866,22 @@ export async function vaultSignDecision(api: Api, v: SealView, set: VaultSet, re
     canonical: r.canonical,
     detail: `${pathOf(set)} (${req.scheme}) for ${req.host}, ${req.address}: ${what}\n` + items.map((it) => `${it.name} · ${it.size < 0 ? "size not given" : it.size + " bytes"} · sha256 ${it.sha256}`).join("\n"),
     tap: (auth: Authenticator, note?: string) => r.finish<unknown>(auth, note),
+  };
+}
+
+/** Stop a "don't ask again" rule for SSH logins: the signed text is the rule as it is. The
+ * login grants it approved end with it; the host's next request asks again. */
+export async function vaultSSHStandingRevoke(api: Api, v: SealView, set: VaultSet, st: SSHStanding, rp: string) {
+  if (set.kind !== "ssh-key" || set.set_id !== st.set) throw Error("This rule is for another SSH key");
+  const r = await review(api, v, "ssh-standing-revoke", st.id, {}, () => ({
+    ...targetFields(set), rule_id: st.id, host: st.host, enrollment: st.enrollment, address: st.address,
+    max_ttl_seconds: st.max_ttl_seconds, max_signatures: st.max_signatures, expires_at: st.expires_at,
+  }), rp);
+  return {
+    opens: r.opens,
+    canonical: r.canonical,
+    detail: `Stop "don't ask again" for SSH key ${pathOf(set)} on ${st.host} (${st.address}). The login grants it approved end too; the next request asks you again.`,
+    tap: (auth: Authenticator) => r.finish<unknown>(auth),
   };
 }
 

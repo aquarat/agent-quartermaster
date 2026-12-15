@@ -249,6 +249,9 @@ func New(o Options) (*Server, error) {
 		cfg: cfg, log: o.Logger, now: o.Now, store: st, pki: p, wa: wa, rpID: rpID, ownerID: ownerID, maintenance: o.Maintenance,
 		notify: &notify.Notifier{TopicURL: cfg.Ntfy.TopicURL, Client: o.HTTPClient, Log: o.Logger},
 	}
+	for _, w := range cfg.Warnings() {
+		s.log.Warn("config: " + w)
+	}
 	s.setupGitHub(o)
 	s.setupForgejo(o)
 	for _, t := range cfg.Targets {
@@ -346,6 +349,9 @@ func New(o Options) (*Server, error) {
 			s.Close()
 			return nil, err
 		}
+	}
+	if !o.Maintenance && !o.SealSetup && !o.Recovery && mode != modeMigration {
+		s.endLongStanding(context.Background()) // issue #23: no rule beyond 24 hours
 	}
 	return s, nil
 }

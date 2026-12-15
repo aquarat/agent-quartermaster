@@ -283,8 +283,9 @@ func TestSSHKeyCreate(t *testing.T) {
 	if found != 2 || strings.Contains(raw, "PRIVATE") {
 		t.Fatalf("catalogue: %s", raw)
 	}
-	// An SSH key is not an env set, a secret or a signing key.
-	for _, action := range []string{"commit", "reveal", "standing-cap", "secret-convert"} {
+	// An SSH key is not an env set, a secret or a signing key. (Its "don't ask again" limit is
+	// TestSSHKeyDontAskAgain's.)
+	for _, action := range []string{"commit", "reveal", "secret-convert"} {
 		st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": action, "id": sshID, "names": []string{"X_KEY"}, "recipient": "x", "standing_cap_seconds": 0, "attempt_id": "x", "enc": "x", "ciphertext": "x"}, nil)
 		if st == 200 || st == 404 {
 			t.Fatalf("%s on an SSH key: %d", action, st)

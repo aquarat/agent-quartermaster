@@ -53,7 +53,8 @@ aqmas ssh-agent acme/forge/deploy-key --why "clone the app repository" -- git cl
 
 The approval card says: SSH logins with this key (its fingerprint), from this host and
 address, up to N logins for M minutes. Both can be lowered; there is no single-use and no
-indefinite form, and no "don't ask again" beyond the grant itself. Once approved, `aqmas`
+indefinite form. Where the key's limit allows it, the card also offers "don't ask again"
+(below). Once approved, `aqmas`
 runs the command with `SSH_AUTH_SOCK` pointing at a socket only that user can reach, which
 offers this one key. For each login the SSH client asks the socket for a signature; the
 CLI checks that the data is an SSH login request for this key and sends it to the broker,
@@ -67,6 +68,26 @@ A grant trusts the host for its duration: anything running as that user on it ca
 with the key until the count or time runs out, wherever the key is accepted. Each login is
 in the activity log. The key cannot be copied and stops being usable the moment the grant
 ends, the key is deleted or the host's admission ends.
+
+**"Don't ask again" (0.24.0, issue #23).** Each SSH key has a "longest don't ask again",
+**off** unless you set it (Vault → the key → More: off, 1, 6 or 24 hours; a passkey tap).
+With a limit set, the approval card for SSH logins offers "Next time: just this once, or
+don't ask again for 1, 6 or 24 hours", up to that limit. With a rule:
+
+* the same host (the same enrolment), from the same address, asking for the same key at the
+  same binding (key, revision, admission, policy) gets a login grant without a tap: no
+  longer and no more logins than the grant you approved (a larger ask is cut down to it);
+* only while the key's bucket is open. After a broker restart, or Close all, the first such
+  request is a card again; approving it re-arms the key's live rules (the tap says so);
+* at most 20 grants an hour from one rule (and the host's 30 requests for keys an hour);
+* each automatic approval is in the activity log (`ssh_auto_approve`, naming the rule);
+* the rule lasts what you chose, 24 hours at most, and ends earlier when you revoke it
+  (Approvals → the rule → Revoke, a tap: the login grants it approved end too), when you
+  change the key's limit, or when the key, the host's admission or the organisation's
+  policy changes.
+
+A hand-out never has a rule: it is break-glass (below). Signing keys have none either: every
+signing request is a tap, or a time-boxed grant you approved (docs/SIGNING.md).
 
 **The key is handed out (only for a key that "may be handed out"):**
 

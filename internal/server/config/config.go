@@ -62,7 +62,21 @@ type Config struct {
 
 	// live, when set (Live), is the target list lookups answer from in a serving broker.
 	live *LiveTargets
+	// warnings are what Validate changed or found suspicious (Warnings).
+	warnings []string
 }
+
+// MaxStandingHoursCeiling is the longest any "don't ask again" rule may last, for every host
+// class and every kind of request (decision 261215-150000-01, issue #23). A configuration that
+// asks for more is not refused, so an upgrade always starts: TTL.ForHost clamps the value the
+// broker uses, and Parse warns about a key set above it. The values stay as the file has them,
+// so the configuration's pinned fingerprint (the personal catalogue's) does not change at
+// upgrade and no configuration review is needed for it.
+const MaxStandingHoursCeiling = 24
+
+// Warnings lists what Parse found valid but not applied as written (a standing limit above
+// the ceiling). The broker logs them at start-up.
+func (c *Config) Warnings() []string { return c.warnings }
 
 // Vetting configures the broker's side of LLM vetting (shadow mode).
 type Vetting struct {
@@ -378,6 +392,16 @@ func Parse(b []byte) (*Config, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	// Only a key the file sets: the built-in owner-device default (720, kept so the pinned
+	// fingerprint of a configuration without the key stays the same) is clamped silently.
+	for _, f := range []struct {
+		key string
+		v   int
+	}{{"max_standing_hours", c.TTL.MaxStandingHours}, {"owner_max_standing_hours", c.TTL.OwnerMaxStandingHours}} {
+		if md.IsDefined("ttl", f.key) && f.v > MaxStandingHoursCeiling {
+			c.warnings = append(c.warnings, fmt.Sprintf("[ttl] %s = %d is above the %d-hour ceiling of every \"don't ask again\" rule: the broker uses %d (set it to %d or less to silence this)", f.key, f.v, MaxStandingHoursCeiling, MaxStandingHoursCeiling, MaxStandingHoursCeiling))
+		}
+	}
 	return c, nil
 }
 
@@ -390,7 +414,7 @@ func Defaults() *Config {
 		OwnerName:      "owner",
 		ClientCertDays: 730,
 		TTL: TTL{
-			OwnerMaxSeconds: 86400, OwnerMaxStandingHours: 720,
+			OwnerMaxSeconds: 86400, OwnerMaxStandingHours: 720, // used as 24 (ForHost)
 			DefaultSeconds:          1800,
 			MaxSeconds:              28800,
 			MinSeconds:              60,
@@ -623,6 +647,7 @@ func (p TTL) ForHost(class string) TTL {
 		p.MaxSeconds = p.OwnerMaxSeconds
 		p.MaxStandingHours = p.OwnerMaxStandingHours
 	}
+	p.MaxStandingHours = min(p.MaxStandingHours, MaxStandingHoursCeiling)
 	return p
 }
 

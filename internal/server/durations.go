@@ -88,7 +88,9 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 				l.Forever = false
 			}
 		}
-		l.StandingForever = l.Standing && p.StandingIndefinite
+		// No rule "until revoked" any more (issue #23): a stored policy that still says
+		// standing_indefinite offers 24 hours at most, like every other.
+		l.StandingForever = false
 	default:
 		return l, errNotFound()
 	}

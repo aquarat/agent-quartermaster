@@ -413,6 +413,9 @@ func (s *Server) orgRequestCheck(ctx context.Context, q *store.Q, sess string, p
 	if pol.Default < s.cfg.TTL.MinSeconds || pol.Default > pol.Soft || pol.Soft > 315360000 || pol.StandingDefault < 0 || pol.StandingDefault > pol.StandingSoft || pol.StandingSoft > 315360000 {
 		return x, nil, errBad("invalid policy duration")
 	}
+	if pol.StandingIndefinite {
+		return x, nil, errStandingIndefinite
+	}
 	switch st, _, err := q.OrgSlug(ctx, x.R.Slug); {
 	case err != nil:
 		return x, nil, err
@@ -528,6 +531,9 @@ func (s *Server) orgRequestSettingsCheck(ctx context.Context, q *store.Q, sess s
 	}
 	if d := p.New.DefaultPolicy; d != nil && d.Default < s.cfg.TTL.MinSeconds {
 		return p, errBad("invalid policy duration")
+	}
+	if d := p.New.DefaultPolicy; d != nil && d.StandingIndefinite {
+		return p, errStandingIndefinite
 	}
 	return p, nil
 }

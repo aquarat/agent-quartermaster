@@ -431,6 +431,9 @@ func (s *Server) applyCFApprove(ctx context.Context, q *store.Q, r *store.Reques
 	if a.StandingHours == 0 && a.StandingSeconds == 0 && !a.StandingIndefinite {
 		return nil
 	}
+	if err := actionWithinCeiling(a); err != nil {
+		return err
+	}
 	st := &store.Standing{
 		ID: ids.New(), HostID: r.HostID, HostName: r.HostName, Kind: r.Kind, MaxTTL: a.TTLSeconds, CreatedAt: now,
 		ExpiresAt: now.Add(time.Duration(a.StandingHours) * time.Hour), SourceRequestID: r.ID, PeerAddress: r.PeerAddress,
@@ -590,7 +593,7 @@ func (s *Server) applyQ(ctx context.Context, q *store.Q, sg canon.Signed, passke
 			return err
 		}
 		if a.StandingHours > 0 || a.StandingSeconds > 0 {
-			if a.StandingHours > p.MaxStandingHours || s.highRisk(r) {
+			if a.StandingHours > p.MaxStandingHours || s.highRisk(r) || actionWithinCeiling(a) != nil {
 				return errConflict("signed standing_hours outside policy")
 			}
 			st := &store.Standing{

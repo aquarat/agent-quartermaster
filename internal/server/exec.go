@@ -540,6 +540,9 @@ func (s *Server) applyExecApprove(ctx context.Context, q *store.Q, r *store.Requ
 	if a.StandingSeconds == 0 {
 		return nil
 	}
+	if err := actionWithinCeiling(a); err != nil {
+		return err
+	}
 	st := &store.Standing{ID: ids.New(), HostID: r.HostID, HostName: r.HostName, Kind: api.KindExec, TargetHost: r.TargetHost, LoginUser: r.LoginUser,
 		MaxTTL: execspec.CertSeconds, CreatedAt: now, ExpiresAt: now.Add(secs(a.StandingSeconds)), SourceRequestID: r.ID, PeerAddress: r.PeerAddress, ScopeParams: r.ScopeParams}
 	if err := q.InsertStanding(ctx, st); err != nil {

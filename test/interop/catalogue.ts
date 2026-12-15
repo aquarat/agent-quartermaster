@@ -150,7 +150,8 @@ export async function exerciseCatalogue(api: Api, auth: Authenticator, mode: str
       default_seconds: 120,
       soft_cap_seconds: 300,
       indefinite: true,
-      standing_indefinite: true,
+      // Auto-approval "until revoked" is never offered since issue #23 (24 hours at most).
+      standing_indefinite: false,
     };
     const change = {
       organisation: node(o),
@@ -183,7 +184,7 @@ export async function exerciseCatalogue(api: Api, auth: Authenticator, mode: str
         indefinite: true,
         standing_default_seconds: 3600,
         standing_soft_cap_seconds: 86400,
-        standing_indefinite: true,
+        standing_indefinite: false,
       },
       result_revision: 1,
     });

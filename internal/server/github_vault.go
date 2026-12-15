@@ -300,7 +300,7 @@ func (s *Server) reviewGitHub(ctx context.Context, q *store.Q, sess string, owne
 			if ttl < ghaccess.MinTTLSeconds || ttl > maxTTL {
 				return nil, errBad(fmt.Sprintf("the TTL is 60 to %d seconds", maxTTL))
 			}
-			if standing != 0 && (a.HighRisk() || standing < 60 || standing > g.Bounds.StandingCap || standing%60 != 0) {
+			if standing != 0 && (a.HighRisk() || standing < 60 || standing > g.Bounds.StandingCap || !standingWithinCeiling(standing) || standing%60 != 0) {
 				return nil, errBad("don't ask again is not available for this request at that length")
 			}
 		case "github-deny":

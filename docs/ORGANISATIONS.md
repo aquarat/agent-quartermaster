@@ -277,6 +277,9 @@ and must not result from a policy-auto or standing match.
    separate explicit selection and is shown prominently on the card, in the activity log and in
    the active-access list. Standing approvals are configured the same way (default, soft cap,
    indefinite allowed or not). This replaces the earlier 10 min / 30 min proposal.
+   **Superseded for standing (owner, 2026-12-15, issue #23):** every "don't ask again" lasts
+   24 hours at most, for every kind of request that may have one; standing is never indefinite
+   and owner devices no longer get longer rules. See `decisions/261215-150000-01-dont-ask-again-24h.md`.
    - What "indefinite" means per kind: proxied grants (e.g. Cloudflare) and env-set grants stay
      active until revoked, and the broker checks them on every use, so revocation works. **SSH
      certificates cannot be recalled once issued**, so indefinite SSH certificates require a
