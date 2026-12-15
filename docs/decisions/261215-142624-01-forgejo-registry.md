@@ -145,7 +145,7 @@ specification's own fallback, and better than a refusal that would fail the push
 `aqmas fj registry push|pull IMAGE` and `aqmas fj registry --owner O -- COMMAND` start the
 proxy on `127.0.0.1:0` with a random 32-byte password (user `aqmas`). It answers only that
 password (a `Basic` challenge otherwise), answers `/v2/` itself and refuses browser requests
-(`Origin`). It forwards only `Accept`, `Content-Type`, `Content-Range`, `Range`,
+(`Origin`, or a `Host` other than its own address, as after DNS rebinding). It forwards only `Accept`, `Content-Type`, `Content-Range`, `Range`,
 `If-None-Match` and `User-Agent`, never `Authorization`. A per-run `DOCKER_CONFIG` in
 `$XDG_RUNTIME_DIR` (0700, removed at the end) keeps the user's `currentContext`, aliases and
 plugin settings, and links `contexts` and `cli-plugins`. It never copies the user's

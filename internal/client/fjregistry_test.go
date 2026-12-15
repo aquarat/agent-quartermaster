@@ -299,6 +299,18 @@ func TestFJRegistryProxy(t *testing.T) {
 			if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
 				t.Errorf("browser: %v", err)
 			}
+			// A page that rebound its own name to 127.0.0.1 is refused even with the
+			// password; localhost:PORT is the same registry.
+			req, _ = http.NewRequest("GET", "http://"+d.addr+"/v2/acme/dev/tags/list", nil)
+			req.SetBasicAuth(d.user, d.pass)
+			req.Host = "evil.example:" + strings.TrimPrefix(d.addr, "127.0.0.1:")
+			if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
+				t.Errorf("rebinding: %v", err)
+			}
+			req.Host = "localhost:" + strings.TrimPrefix(d.addr, "127.0.0.1:")
+			if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 200 {
+				t.Errorf("localhost: %v %v", resp, err)
+			}
 			return 0, nil
 		}})
 	if err != nil || code != 0 {

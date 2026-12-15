@@ -609,6 +609,28 @@ func TestParseChallenge(t *testing.T) {
 	}
 }
 
+// The realm gets the bot's credential only on the registry's or the site's exact origin:
+// scheme, host and port.
+func TestFJOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Forge.Example.com/v2/token":            "https://forge.example.com",
+		"https://forge.example.com:443/v2/token":        "https://forge.example.com",
+		"https://forge.example.com:8443/v2/token":       "https://forge.example.com:8443",
+		"http://forge.example.com/v2/token":             "",
+		"https://forge.example.com@evil.example/v2/":    "",
+		"https://forge.example.com:443@evil.example/v2": "",
+		"//forge.example.com/v2/token":                  "",
+		"/v2/token":                                     "",
+	} {
+		if got := fjOrigin(in); got != want {
+			t.Errorf("fjOrigin(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if fjOrigin("https://forge.example.com:0443/v2/token") == "https://forge.example.com" {
+		t.Error("another port spelled with a leading zero")
+	}
+}
+
 // A client older than the registry drops registry_url from the binding it sends back; the
 // broker still takes its requests, but not a stale binding.
 func TestForgejoRegistryOldClientBinding(t *testing.T) {

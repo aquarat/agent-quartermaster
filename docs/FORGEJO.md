@@ -278,7 +278,8 @@ before the current one ends (§6.5).
 
 `aqmas fj registry` starts a registry on `127.0.0.1` (a random port) that answers only a
 random per-run password (user `aqmas`; a `Basic` challenge otherwise). It answers `/v2/`
-itself, refuses browser requests, and forwards every other `/v2/` call to `/fj/v2/` with the
+itself, refuses browser requests (an `Origin` header, or a `Host` other than
+`127.0.0.1:PORT` or `localhost:PORT`, as after DNS rebinding), and forwards every other `/v2/` call to `/fj/v2/` with the
 grant. It never forwards `Authorization`. Docker treats `127.0.0.0/8` as an insecure
 registry by default (plain HTTP). Podman needs `--tls-verify=false`.
 
@@ -302,4 +303,5 @@ registry by default (plain HTTP). Podman needs `--tls-verify=false`.
 
 Not supported yet: a docker credential helper; an MCP tool; pushing from a BuildKit
 `docker-container` builder (it cannot reach the host's 127.0.0.1: build, then push); a
-docker daemon on another machine.
+docker daemon that does not share this host's 127.0.0.1 (one on another machine or in a
+virtual machine, or rootless docker without host loopback).

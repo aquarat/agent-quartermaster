@@ -227,6 +227,13 @@ func regError(w http.ResponseWriter, status int, code, msg string) {
 	json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"code": code, "message": "aqmas: " + msg}}})
 }
 
+// hostOK reports whether a request's Host names this registry: 127.0.0.1:PORT as images
+// are named, or localhost:PORT.
+func (p *FJRegistry) hostOK(host string) bool {
+	_, port, _ := net.SplitHostPort(p.addr)
+	return host == p.addr || strings.EqualFold(host, "localhost:"+port)
+}
+
 func (p *FJRegistry) authorized(r *http.Request) bool {
 	user, pass, ok := r.BasicAuth()
 	return ok && subtle.ConstantTimeCompare([]byte(user+":"+pass), []byte("aqmas:"+p.password)) == 1
@@ -234,7 +241,9 @@ func (p *FJRegistry) authorized(r *http.Request) bool {
 
 // ServeHTTP is the local registry.
 func (p *FJRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != "" {
+	if r.Header.Get("Origin") != "" || !p.hostOK(r.Host) {
+		// A browser, or a page that rebound its own name to 127.0.0.1 (DNS rebinding): the
+		// password already stops both; this is the second lock.
 		regError(w, http.StatusForbidden, "DENIED", "browser requests are not accepted")
 		return
 	}
