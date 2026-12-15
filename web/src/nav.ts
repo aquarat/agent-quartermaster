@@ -32,6 +32,7 @@ export const PAGES: Record<PageId, PageDef> = {
     sections: [
       ["fleet", "aqmas on each host"],
       ["workloads", "Workloads"],
+      ["tree", "Agents reading and changing aqmas"],
       ["hosts", "Enrolled hosts"],
     ],
   },

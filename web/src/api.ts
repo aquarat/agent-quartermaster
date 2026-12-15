@@ -124,6 +124,9 @@ export interface Api {
   /** Hosts → Workloads (docs/WORKLOADS.md): launchers, resources and workload grants. */
   workloads?(): Promise<import('./workloadplan').WorkloadView>;
   workloadsPost?<T>(path: 'challenge' | 'decide' | 'revoke', body: unknown): Promise<T>;
+  /** Hosts → agents reading and changing aqmas (docs/TREE.md). */
+  tree?(): Promise<import('./treeplan').TreeView>;
+  treePost?<T>(path: 'challenge' | 'decide' | 'revoke', body: unknown): Promise<T>;
   updates(): Promise<import('./admin').UpdateView>;
   help(): Promise<HelpConfig>;
   state(): Promise<UIState>;
@@ -221,6 +224,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),
     workloads: () => call('GET','/api/ui/workloads'),
     workloadsPost: (path, body) => call('POST', `/api/ui/workloads/${path}`, body),
+    tree: () => call('GET','/api/ui/tree'),
+    treePost: (path, body) => call('POST', `/api/ui/tree/${path}`, body),
     updates: () => call('GET','/api/ui/updates'),
     migration: () => call('GET','/api/ui/migration'),
     catalogue: () => call('GET','/api/ui/catalogue'),
