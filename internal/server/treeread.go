@@ -82,9 +82,15 @@ func (sc *treeScope) orgIDs() []string {
 	return out
 }
 
+// setIDs are only those of organisations that let hosts list their items (discovery): the
+// entries about an item name it (its path, its key names), and the tree shows items nowhere
+// else without listing.
 func (sc *treeScope) setIDs() []string {
 	out := []string{}
 	for _, o := range sc.orgs {
+		if !o.Policy.Discovery {
+			continue
+		}
 		for _, v := range o.Services {
 			for _, x := range v.Sets {
 				out = append(out, x.ID)
