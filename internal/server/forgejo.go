@@ -47,6 +47,7 @@ type fjState struct {
 	rate      map[int64]*ghRate   // per host, per minute
 	grantRate map[string]*ghRate  // per grant, per hour
 	inflight  map[int64]int
+	reg       fjRegState // the container registry (forgejo_registry.go)
 }
 
 type fjCached struct {
@@ -56,6 +57,7 @@ type fjCached struct {
 
 func (s *Server) setupForgejo(o Options) {
 	c := o.ForgejoClient
+	reg := o.ForgejoClient
 	if c == nil {
 		// The base URL is the owner's (signed), but a session alone can ask for a check: never
 		// connect to this machine's own loopback, link-local or unspecified addresses.
@@ -79,11 +81,26 @@ func (s *Server) setupForgejo(o Options) {
 			IdleConnTimeout:       90 * time.Second,
 			ForceAttemptHTTP2:     true,
 		}}
+		// The registry's: a registry may take minutes to answer once a large layer is in
+		// (it checks the digest); bodies stream, so there is no overall timeout.
+		reg = &http.Client{Transport: &http.Transport{
+			Proxy:                 nil,
+			DialContext:           d.DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: fjRegHeaderTimeout,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       90 * time.Second,
+			ForceAttemptHTTP2:     true,
+		}}
 	}
 	// Never follow a redirect with the token: the caller gets the 3xx.
 	cc := *c
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.fj.client = &cc
+	rcc := *reg
+	rcc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.fj.reg.client = &rcc
+	s.fj.reg.auth, s.fj.reg.inflight, s.fj.reg.rate, s.fj.reg.conc = map[string]fjRegAuth{}, map[string]map[uint64]context.CancelFunc{}, map[int64]*ghRate{}, map[int64]int{}
 	s.fj.canonical, s.fj.byID, s.fj.rate, s.fj.grantRate, s.fj.inflight = map[string]fjCached{}, map[string]fjCached{}, map[int64]*ghRate{}, map[string]*ghRate{}, map[int64]int{}
 }
 
@@ -94,7 +111,11 @@ func fjBindingEqual(a, b api.FJBinding) bool {
 }
 
 func fjAccessText(a fjaccess.Access) string {
-	return fmt.Sprintf("level=%s repositories=%s caps=%s", a.Level, strings.Join(a.Repositories, ","), strings.Join(a.Caps, ","))
+	s := fmt.Sprintf("level=%s repositories=%s caps=%s", a.Level, strings.Join(a.Repositories, ","), strings.Join(a.Caps, ","))
+	if len(a.Registry) > 0 {
+		s += " registry=" + strings.Join(a.Registry, ",")
+	}
+	return s
 }
 
 func fjGrantHold(request string, until time.Time) bucketHold {
@@ -185,9 +206,9 @@ func (s *Server) forgejoAgentRoutes(m *http.ServeMux) {
 // fjView is a grant request as its host sees it.
 func (s *Server) fjView(v store.FJReq) api.FJRequest {
 	out := api.FJRequest{ID: v.ID, Ref: ref(v.ID), Status: v.Status, ApproveURL: s.approveURL(v.ID), CreatedAt: v.Created, ExpiresAt: v.Deadline,
-		Path: v.Binding.Path, Login: v.Binding.Login, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, TTLSeconds: v.TTL}
+		Path: v.Binding.Path, Login: v.Binding.Login, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, Registry: v.Ask.Registry, TTLSeconds: v.TTL}
 	if v.Status == "approved" {
-		out.Grant = &api.FJGrant{ID: v.Grant, Until: v.Until, Repositories: v.Granted.Repositories, Level: v.Granted.Level, Caps: v.Granted.Caps, Standing: v.Rule != ""}
+		out.Grant = &api.FJGrant{ID: v.Grant, Until: v.Until, Repositories: v.Granted.Repositories, Level: v.Granted.Level, Caps: v.Granted.Caps, Registry: v.Granted.Registry, Standing: v.Rule != ""}
 		if v.Until <= s.now().UnixMilli() {
 			out.Status = "expired"
 		}
@@ -201,6 +222,12 @@ func fjAsk(in api.FJRequestIn) fjaccess.Access {
 		a.Repositories = append(a.Repositories, fjaccess.Normalise(r))
 	}
 	a.Repositories = fjaccess.SortedSet(a.Repositories)
+	if len(in.Registry) > 0 {
+		for _, o := range in.Registry {
+			a.Registry = append(a.Registry, strings.ToLower(strings.TrimSpace(o)))
+		}
+		a.Registry = fjaccess.SortedSet(a.Registry)
+	}
 	return a
 }
 
@@ -322,6 +349,9 @@ func fjNotice(host string, a fjaccess.Access, id string) string {
 		if len(a.Repositories) > 1 {
 			what += fmt.Sprintf(" (+%d)", len(a.Repositories)-1)
 		}
+	}
+	if len(a.Repositories) == 0 && len(a.Registry) > 0 {
+		what = "the registry of " + strings.Join(a.Registry, ", ")
 	}
 	text := fmt.Sprintf("aqmas: %s wants Forgejo %s on %s", host, a.Level, what)
 	if len(a.Caps) > 0 {

@@ -272,6 +272,36 @@ describe("Forgejo in a DOM", () => {
     box.remove();
   });
 
+  test("a registry request: the owners are listed and can be narrowed; the signed grant names them", async () => {
+    const id = m.store.vault.fj.addRequest(PATH, { repositories: ["aquarat/web"], level: "write", caps: ["approve", "registry"], registry: ["acme", "widgets"] });
+    await refresh();
+    await settled();
+    const box = await cards();
+    const card = box.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+    expect([...card.querySelectorAll(".fj-registry li")].map((x) => x.textContent)).toEqual(["acme", "widgets"]);
+    expect(card.textContent).toContain("Container registry of");
+    expect(card.textContent).toContain("Pushes images to these owners' registry as the bot");
+    const tick = (sel2: string) => {
+      const x = card.querySelector<HTMLInputElement>(sel2)!;
+      x.checked = false;
+      fire(x, "change");
+    };
+    tick(`[id="fjq-c-${id}-approve"]`);
+    tick(`[id="fjq-o-${id}-acme"]`);
+    const taps = auth.gets.length;
+    click(card, "Approve…");
+    await until(() => !!card.querySelector(".vault-confirm .confirm"));
+    const text = card.querySelector(".vault-confirm")!.textContent!;
+    expect(text).toContain("the CONTAINER REGISTRY of widgets (push and pull)");
+    expect(text).not.toContain("acme");
+    card.querySelector<HTMLButtonElement>(".vault-confirm .confirm")!.click();
+    await until(() => auth.gets.length === taps + 1);
+    await settled();
+    await refresh();
+    expect(state.forgejo!.find((x) => x.id === id)).toMatchObject({ status: "approved", grant_registry: ["widgets"], grant_caps: ["registry"], grant_repositories: ["aquarat/web"] });
+    box.remove();
+  });
+
   test("a grant request denied with a reason: the agent gets the reason, nothing is granted", async () => {
     const id = m.store.vault.fj.addRequest(PATH, { repositories: ["aquarat/web"], level: "read" });
     await refresh();

@@ -46,6 +46,10 @@ bounds; the token is sealed in the item's bucket. **Check again** repeats the ch
 `forgejo-bounds` (one tap; a revision bump ends the item's grants, rules and pending
 requests).
 
+For the container registry (§6) the token also needs `write:package` (`read:package` if
+agents only pull), and the bot needs package write on each organisation it pushes to: add it
+to a team with that permission. A token made before needs **Replace token**.
+
 ## 2. Requests, cards, limits
 
 ### 2.1 Grants
@@ -76,6 +80,7 @@ statuses, tracked time, notifications of the granted repositories.
 | `org` | administration of an organisation that owns a granted repository | **high** |
 | `packages` | delete packages of an owner of a granted repository, link and unlink them | **high** |
 | `user` | the bot account's own profile, settings, emails, keys, tokens, applications, blocks, hooks | **high** |
+| `registry` | the container registry of the owners the grant names (§6): pull at `read`, push at `write` | normal |
 
 Site administration (`/admin/…`) and ActivityPub are never proxied.
 
@@ -83,7 +88,8 @@ Site administration (`/admin/…`) and ActivityPub are never proxied.
 
 As GitHub's (`repositories`, `levels`, `caps`, `wildcards`, `max_repositories`, TTLs,
 `standing_cap_seconds`), plus `issues` (may hosts file issues with their exact text, §2.6;
-default on). Per host: 30 requests an hour, the shared pending limit, 10 issues an hour;
+default on) and `registry_url` (where the bastion reaches the container registry, §6.1;
+empty by default). Per host: 30 requests an hour, the shared pending limit, 10 issues an hour;
 proxy 600 calls and 60 writes a minute, 16 in flight; per grant 1500 calls an hour. Request
 bodies 8 MiB, responses 64 MiB.
 
@@ -183,3 +189,110 @@ MCP: `aqmas_forgejo_api` (method, path, body, repositories, access, caps, why) a
   Forgejo about it, so a grant does not reveal which repositories the bot can see.
 * **Runner registration tokens** are a lasting credential Forgejo makes on first read: reading
   one counts as a write (audited) and needs `admin`, `org` or `user`.
+
+## 6. The container registry
+
+Decision [`261215-142624-01`](decisions/261215-142624-01-forgejo-registry.md), Forgejo #18.
+Agents push and pull container images on Forgejo's registry as the bot, through aqmas:
+
+```sh
+aqmas fj registry push forge.example.com/acme/dev:ruby4.0 --why "share the dev image with the fleet"
+aqmas fj registry pull forge.example.com/acme/dev:ruby4.0 --why "use the shared dev image"
+aqmas fj registry --owner acme --access write --why "push the build's images" -- \
+    sh -c 'docker tag app "$AQMAS_REGISTRY/acme/app:1.2" && docker push "$AQMAS_REGISTRY/acme/app:1.2"'
+```
+
+### 6.1 Setting it up (the owner)
+
+* The bot's token needs `write:package` (or `read:package` for pulls only), and the bot
+  needs package write on the organisation (§1).
+* The item's bounds must include the capability `registry`. New items have it. Items made
+  before have their capabilities listed explicitly, so add it with a bounds change. An owner
+  is within the bounds when the repository patterns cover `owner/*` (`*/*` does).
+* **Registry address** (`registry_url` in the bounds): `https://HOST[:PORT]`, lower case,
+  without a path. Empty means the base URL's host. Use it when long uploads must avoid a
+  proxy or ingress that cuts them (for example `https://forge.example.com:8443`, a port that
+  reaches Forgejo directly). The bot's token is sent there, so it is signed with the bounds;
+  changing it ends the item's grants. The registry is at `/v2/` of that address.
+
+### 6.2 Grants
+
+A registry grant has the capability `registry` and names the **owners** (users or
+organisations) whose registry it reaches: `FJRequestIn.registry`, `FJGrant.registry`. Owners
+and the capability always go together. `read` pulls (manifests, blobs, tags, referrers);
+`write` also pushes (upload sessions, manifest PUT). Deleting a manifest or a blob also
+needs `packages` (high risk). A repository grant does not reach the registry, and a
+registry grant does not reach repositories. The card lists the owners ("Container registry
+of"), and the owner may approve fewer. The signed record (`forgejo-approve`, `-deny`,
+`-revoke`, `-standing-revoke`) gains `requested_registry` and `registry` only when the
+request named owners.
+
+### 6.3 The broker: `ANY /fj/v2/{path}`
+
+With `X-Aqmas-Grant: GRANT` (the host's own live grant, from its enrolment and address):
+
+* `fjscope.ClassifyRegistry` parses the path from its end: `…/manifests/{tag|digest}`,
+  `…/blobs/{digest}`, `…/blobs/uploads/`, `…/blobs/uploads/{uuid}`, `…/tags/list`,
+  `…/referrers/{digest}`. What precedes it is the repository name. Its components follow the
+  distribution spec, and the first is a Forgejo owner. Refused: `_catalog`,
+  percent-encoding, `.`, `..` and empty segments, unknown routes, a method the route does
+  not take, unknown or repeated query keys (`digest`, `mount`, `from`, `n`, `last`,
+  `artifactType` where they belong). The query is forwarded re-encoded. A mount whose `from`
+  owner the grant does not reach is forwarded as an ordinary upload.
+* The bot's credential: the broker asks `/v2/` without one. On a `Bearer` challenge it
+  fetches a token from the realm with the bot's login and token, but only when the realm is
+  on the registry's or the Forgejo site's origin. It keeps that token in memory for at most
+  10 minutes. On a `Basic` challenge it uses the login and token directly. A `401` on a call
+  without a body: the broker exchanges again and repeats the call once.
+* Only `Accept`, `Content-Type`, `Content-Range`, `Range` and `If-None-Match` go upstream.
+  Back come `Content-Type`, `Content-Length`, `Content-Range`, `Range`, `Accept-Ranges`,
+  `Docker-Content-Digest`, `Docker-Upload-UUID`, `Docker-Distribution-API-Version`, `ETag`,
+  `Last-Modified`, `OCI-Subject`, `OCI-Filters-Applied`, `Link` and `Location` (made
+  relative when it points at the registry or the site; any other address, such as a storage
+  service's signed link, is passed back as it is), and `X-Aqmas-Grant-Used`. Never
+  `WWW-Authenticate`. Redirects are not followed.
+* Bodies stream both ways, with no size limit. A call ends after 5 minutes without a byte
+  in either direction, and after 8 hours in any case. The registry's answer to a finished
+  upload may take up to 15 minutes.
+* Refusals come in the registry's error shape (`{"errors":[{"code":"DENIED",…}]}`), with
+  `X-Aqmas-Error` and, for `no_grant`, `X-Aqmas-Needs` (`--owner O`, `--access write`,
+  `--cap packages`).
+* Limits per host: 1200 calls a minute, 16 at once (apart from the API proxy's). Every call
+  is counted on its grant. A manifest written or deleted, and a blob deleted, are audited
+  (`forgejo_registry_write`). Refused writes are audited (`forgejo_call_refused`).
+
+### 6.4 Long transfers
+
+A call is checked when it starts and runs to its end even if the grant expires meanwhile;
+each new call needs a live grant. The owner's **Revoke** cuts the grant's calls in flight.
+The CLI asks for the next grant before the current one ends (§6.5).
+
+### 6.5 The CLI
+
+`aqmas fj registry` starts a registry on `127.0.0.1` (a random port) that answers only a
+random per-run password (user `aqmas`; a `Basic` challenge otherwise). It answers `/v2/`
+itself, refuses browser requests, and forwards every other `/v2/` call to `/fj/v2/` with the
+grant. It never forwards `Authorization`. Docker treats `127.0.0.0/8` as an insecure
+registry by default (plain HTTP). Podman needs `--tls-verify=false`.
+
+* A per-run `DOCKER_CONFIG` (in `$XDG_RUNTIME_DIR`, mode 0700, removed at the end) holds the
+  password for that address only. It keeps the user's `currentContext`, aliases and plugin
+  settings, and links `contexts` and `cli-plugins`. It never copies the user's credentials.
+  `REGISTRY_AUTH_FILE` names the same file; `AQMAS_REGISTRY` is `127.0.0.1:PORT`.
+* `push [HOST/]OWNER/IMAGE[:TAG]`: tags the local image as `$AQMAS_REGISTRY/OWNER/IMAGE:TAG`,
+  pushes it (a `write` grant on the owner) and removes that alias. `HOST` must be one of the
+  item's (the site's host, the registry address's, the clone hosts).
+* `pull [HOST/]OWNER/IMAGE[:TAG]`: pulls it (a `read` grant), tags it `HOST/OWNER/IMAGE:TAG`
+  (the site's host when none is given), removes the alias and prints the name.
+* `--owner OWNER … [--access read|write] [--cap packages] -- COMMAND`: runs any command with
+  that environment (read by default).
+* Grants: an open grant that covers the request is reused. When a call comes in during the
+  grant's last 5 minutes (or the last half of a short grant), the CLI looks for a later
+  grant or asks for a new one with the same `--why`, and keeps using the current grant
+  meanwhile. After it ends, calls wait for the new one. A denial or an unanswered request
+  ends the asking for that run: calls already under way finish, new ones are refused.
+* Refusals are printed once, with the flags that would allow the call.
+
+Not supported yet: a docker credential helper; an MCP tool; pushing from a BuildKit
+`docker-container` builder (it cannot reach the host's 127.0.0.1: build, then push); a
+docker daemon on another machine.

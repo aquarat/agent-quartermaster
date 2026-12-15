@@ -96,6 +96,10 @@ func (s *Server) AgentHandler() http.Handler {
 			s.handleFJProxy(w, r) // any method; fjscope validates path and method
 			return
 		}
+		if isFJRegistryPath(r) {
+			s.handleFJRegistry(w, r) // any method; fjscope.ClassifyRegistry validates them
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

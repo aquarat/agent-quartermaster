@@ -470,6 +470,9 @@ export interface FJOwnerRequest {
   grant_repositories?: string[];
   grant_level?: string;
   grant_caps?: string[];
+  /** Owners whose container registry the request names (docs/FORGEJO.md §6); absent when none. */
+  registry?: string[];
+  grant_registry?: string[];
   grant_ttl_seconds?: number;
   until?: number;
   standing_until?: number;

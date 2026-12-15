@@ -229,6 +229,14 @@ Usage:
       directory's remotes on the item's Forgejo. --cap adds account, forks, or high-risk
       approve, actions, workflows, secrets, admin, delete, create, org, packages, user.
       Calls act as the item's Forgejo bot account; git itself stays on SSH.
+  aqmas fj registry push|pull [HOST/]OWNER/IMAGE[:TAG] [--item PATH] [--ttl 1h] --why "..."
+  aqmas fj registry --owner OWNER ... [--access read|write] --why "..." -- COMMAND...
+      Container images on Forgejo's registry as the bot: push and pull run docker against
+      a registry on 127.0.0.1 that forwards to aqmas (the token stays on the bastion);
+      -- COMMAND runs any tool with DOCKER_CONFIG, REGISTRY_AUTH_FILE and AQMAS_REGISTRY
+      set (images are $AQMAS_REGISTRY/OWNER/IMAGE:TAG). The grant has the registry
+      capability and names the owner; read pulls, write pushes; deletes add --cap packages.
+      Transfers under way finish when the grant ends; the next one is asked for in time.
   aqmas fj show | end         the item, its bot account, bounds and grants | end the grants
   aqmas version | help
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]

@@ -483,6 +483,8 @@ type vaultChoice struct {
 	Level           string           `json:"level,omitempty"`
 	Caps            []string         `json:"caps,omitempty"`
 	StandingSeconds int              `json:"standing_seconds,omitempty"`
+	// forgejo-approve: the registry owners approved (docs/FORGEJO.md §6).
+	Registry []string `json:"registry,omitempty"`
 	// forgejo-create, forgejo-bounds: the bounds (forgejo-approve uses the fields above).
 	FJBounds *fjaccess.Bounds `json:"forgejo_bounds,omitempty"`
 	// describe, describe-accept: the description written (url above is its link);

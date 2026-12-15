@@ -9,7 +9,7 @@
 // an account that sees no repository yet (a warning); anything else is the bot "aqmas-agent".
 // Filing an issue succeeds with the next number (12, 13, …) unless `fileError` is set.
 import { createHash } from "node:crypto";
-import { CAPABILITIES, type Bounds, accessHighRisk, accessProblem, boundsProblem, boundsRecord, defaultBounds, issueFooter, levelRank, sortedSet } from "../src/fjaccess";
+import { CAPABILITIES, type Bounds, accessHighRisk, accessProblem, boundsProblem, boundsRecord, defaultBounds, issueFooter, levelRank, registryProblem, sortedSet } from "../src/fjaccess";
 import type { FJCheck, FJIssue, FJOwnerIssue, FJOwnerRequest, FJRecheck } from "../src/types";
 import type { VaultSet } from "../src/vault";
 import type { Attempt, MockVault } from "./vault";
@@ -96,7 +96,7 @@ export class MockForgejo {
   }
 
   /** A host asks for Forgejo access (as `aqmas fj … --repo … --access … --cap …` would). */
-  addRequest(path: string, access: { repositories: string[]; level: string; caps?: string[] }, opts: { host?: string; ttl?: number; reason?: string } = {}): string {
+  addRequest(path: string, access: { repositories: string[]; level: string; caps?: string[]; registry?: string[] }, opts: { host?: string; ttl?: number; reason?: string } = {}): string {
     const s = this.itemAt(path);
     const id = ulid();
     const caps = sortedSet(access.caps ?? []);
@@ -104,6 +104,7 @@ export class MockForgejo {
       id, ref: ref(id), kind: "forgejo", status: "pending", ...this.asker(s, opts.host), reason: opts.reason ?? "triage the open issues and label them",
       created_at: Date.now(), expires_at: Date.now() + 600_000, repositories: sortedSet(access.repositories), level: access.level, caps, ttl_seconds: opts.ttl ?? 3600,
       high_risk: accessHighRisk({ caps }), soft_cap_seconds: 86400, standing_cap_seconds: s.forgejo!.bounds.standing_cap_seconds, calls: 0, writes: 0,
+      ...(access.registry?.length ? { registry: sortedSet(access.registry) } : {}),
     });
     return id;
   }
@@ -223,15 +224,20 @@ export class MockForgejo {
         const r = this.requests.find((x) => x.id === c.id) ?? fail(404, "not_found", "not found");
         const s = this.v.sets.find((x) => x.set_id === r.set_id && x.kind === "forgejo") ?? fail(409, "conflict", "the Forgejo item is no longer available");
         const now = Date.now();
-        const none = c.ttl_seconds === undefined && c.standing_seconds === undefined && c.repositories === undefined && c.caps === undefined && c.level === undefined;
+        const none = c.ttl_seconds === undefined && c.standing_seconds === undefined && c.repositories === undefined && c.caps === undefined && c.level === undefined && c.registry === undefined;
         let repositories: string[], level: string, caps: string[], ttl: number, standing: number;
+        let registry: string[] = [];
         if (c.action === "forgejo-approve") {
           if (r.status !== "pending" || r.expires_at <= now) fail(409, "conflict", "decision no longer available");
           [repositories, level, caps, ttl, standing] = [c.repositories as string[], c.level as string, c.caps as string[], c.ttl_seconds as number, (c.standing_seconds as number) ?? 0];
+          registry = (c.registry as string[] | undefined) ?? [];
           const a = { repositories, level, caps };
-          if (!Array.isArray(repositories) || !Array.isArray(caps) || accessProblem(a, true)) fail(400, "bad_request", "repositories and capabilities must be sorted and distinct");
+          if (!Array.isArray(registry) || registryProblem({ ...a, registry })) fail(400, "bad_request", "keep the registry capability with at least one owner, or drop both");
+          if (!Array.isArray(repositories) || !Array.isArray(caps) || accessProblem({ ...a, registry }, true)) fail(400, "bad_request", "repositories and capabilities must be sorted and distinct");
           if (!repositories.every((x) => r.repositories.includes(x))) fail(400, "bad_request", "approve only repositories the host asked for");
           if (!caps.every((x) => r.caps.includes(x))) fail(400, "bad_request", "approve only capabilities the host asked for");
+          if (!Array.isArray(registry) || !registry.every((x) => (r.registry ?? []).includes(x))) fail(400, "bad_request", "approve only registry owners the host asked for");
+          if (registryProblem({ repositories, level, caps, registry })) fail(400, "bad_request", "keep the registry capability with at least one owner, or drop both");
           if (levelRank(level) < 0 || levelRank(level) > levelRank(r.level)) fail(400, "bad_request", "the level can only be lowered");
           const high = accessHighRisk(a);
           const maxTTL = high ? Math.min(r.ttl_seconds, 3600) : r.ttl_seconds;
@@ -246,6 +252,7 @@ export class MockForgejo {
           if (c.action === "forgejo-standing-revoke" && (r.status !== "approved" || (r.standing_until ?? 0) <= now)) fail(409, "conflict", "no live don't-ask-again rule");
           if (!none) fail(400, "bad_request", "a revocation carries no choices");
           [repositories, level, caps, ttl, standing] = [r.grant_repositories ?? [], r.grant_level ?? "", r.grant_caps ?? [], r.grant_ttl_seconds ?? 0, 0];
+          registry = r.grant_registry ?? [];
         }
         const m: Record<string, unknown> = {
           ...this.target(s), ...this.askedBy(r),
@@ -253,6 +260,7 @@ export class MockForgejo {
           repositories, level, caps, high_risk: accessHighRisk({ caps }), ttl_seconds: ttl, standing_seconds: standing, beyond_soft_cap: ttl > r.soft_cap_seconds,
         };
         if (c.action === "forgejo-standing-revoke") m.standing_until = r.standing_until;
+        if (r.registry?.length) Object.assign(m, { requested_registry: r.registry, registry });
         return m;
       }
       case "forgejo-issue-approve":
@@ -307,7 +315,7 @@ export class MockForgejo {
         const r = this.requests.find((x) => x.id === id)!;
         if (action === "forgejo-approve") {
           const ttl = signed.ttl_seconds as number, st = signed.standing_seconds as number;
-          Object.assign(r, { status: "approved", grant_repositories: signed.repositories, grant_level: signed.level, grant_caps: signed.caps, grant_ttl_seconds: ttl, until: Date.now() + ttl * 1000, ...(st > 0 ? { standing_until: Date.now() + st * 1000 } : {}) });
+          Object.assign(r, { status: "approved", grant_repositories: signed.repositories, grant_level: signed.level, grant_caps: signed.caps, grant_ttl_seconds: ttl, until: Date.now() + ttl * 1000, ...(st > 0 ? { standing_until: Date.now() + st * 1000 } : {}), ...(signed.registry ? { grant_registry: signed.registry } : {}) });
         } else if (action === "forgejo-deny") Object.assign(r, { status: "denied", ...(note ? { owner_note: note } : {}) });
         else if (action === "forgejo-revoke") Object.assign(r, { status: "revoked", until: 0, standing_until: 0 });
         else r.standing_until = 0;
@@ -343,7 +351,7 @@ export class MockForgejo {
     const c: Record<string, unknown> = { action, id, attempt_id: signed.attempt_id };
     if (action === "forgejo-create") Object.assign(c, { service_id: signed.service_id, set_slug: signed.set_slug, set_title: signed.set_title, forgejo_bounds: signed.bounds });
     if (action === "forgejo-bounds") c.forgejo_bounds = signed.bounds;
-    if (action === "forgejo-approve") Object.assign(c, { repositories: signed.repositories, level: signed.level, caps: signed.caps, ttl_seconds: signed.ttl_seconds, standing_seconds: signed.standing_seconds });
+    if (action === "forgejo-approve") Object.assign(c, { repositories: signed.repositories, level: signed.level, caps: signed.caps, ttl_seconds: signed.ttl_seconds, standing_seconds: signed.standing_seconds, ...((signed.registry as string[] | undefined)?.length ? { registry: signed.registry } : {}) });
     return c;
   }
 }

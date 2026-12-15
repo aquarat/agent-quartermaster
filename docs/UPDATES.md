@@ -496,6 +496,16 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Rolling back from the container registry release (unreleased, decision
+`261215-142624-01`) to 0.23.0.** Nothing needs preparation and the schema is unchanged.
+0.23.0 has no `/fj/v2/` route, so registry calls stop (404) and `aqmas fj registry` fails.
+End live registry grants first if they should not outlive the rollback; 0.23.0 cannot use
+them, but returning would. Bounds keep `registry_url` and the capability `registry`. 0.23.0
+ignores `registry_url`, lists `registry` among the capabilities, and drops both when the
+owner saves the bounds there. A waiting registry request cannot be approved on 0.23.0
+(unknown capability), only denied. Other grants and bounds are signed and stored exactly
+as before.
+
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration
