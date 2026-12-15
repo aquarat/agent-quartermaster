@@ -1005,9 +1005,19 @@ types: `internal/api/cloudflare_web.go`.
   five minutes.
 - `POST /api/ui/cloudflare/discover {attempt_id, account_id}` → `CFDiscovery {account_id,
   zones[], tunnels[], d1_databases[], scripts[], pages_projects[], r2_buckets[],
-  kv_namespaces[], probes[] ({key, title, ok, status, scopes[]}), notes[]}` with the pasted
-  token (no tap). Names and IDs only; entries with IDs the configuration would refuse are
-  left out and counted in `notes`.
+  kv_namespaces[], probes[] ({key, title, ok, status, scopes[]}), notes[], new, gone,
+  partial[]}` with the pasted token (no tap). Names and IDs only; entries with IDs the
+  configuration would refuse are left out and counted in `notes`. Zones, tunnels and D1
+  databases are read page by page, at most 200 each. `new` and `gone` are `{zones[],
+  tunnels[], d1_databases[]}` of `{name, id}` (decision `261215-140000-01`). `new` holds what
+  Cloudflare lists that the configuration compared with does not name, each under the name the
+  broker proposes (valid, and unique beside the names configured). `gone` holds what that
+  configuration names that Cloudflare no longer lists. `partial` lists the lists (`zones`,
+  `tunnels`, `d1_databases`) Cloudflare did not answer in full; nothing in them counts as
+  gone. The comparison is with the personal item's configuration while Cloudflare is on (and
+  of the same account), else with nothing, so everything is new. A Look up's `lookup`
+  (`CFApplied`, `CFItemApplied`) carries the same fields, compared with the item's
+  configuration. Neither changes it.
 - `POST /api/ui/cloudflare/preview` and `.../challenge`, body `CFChange {action, pinned_sha256,
   token_revision, attempt_id?, account_id?, config?, acknowledged?}`. The preview answers
   `CFPreview {action, repin, pinned_sha256, config_sha256?, old, new, review?, ends?, counts
@@ -1077,7 +1087,8 @@ verifier: `web/src/cfitems.ts` (vectors shared with Go:
   catalogue object has), plus the one-account rule: 400 when `GET /accounts` lists more than
   one account, or, for a user token, an unfiltered `GET /zones` lists a zone of another
   account (the fix in words). → `CFTokenCheck`.
-- `POST /api/ui/cloudflare/items/discover {set_id, attempt_id, account_id}` → `CFDiscovery`.
+- `POST /api/ui/cloudflare/items/discover {set_id, attempt_id, account_id}` → `CFDiscovery`
+  (a setup: compared with nothing, so `new` is everything listed).
 - `POST /api/ui/cloudflare/items/preview` and `.../challenge`, body `CFItemChange {action,
   set_id, chain_sha256, token_revision, attempt_id?, account_id?, config?, acknowledged?,
   org_id?, service?, service_title?, name?, title?, auto?, set_ids?}`; the preview answers

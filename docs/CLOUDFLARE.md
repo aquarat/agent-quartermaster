@@ -41,7 +41,11 @@ audit row, a push notification and a revertable snapshot.
 - Parameters naming zones, tunnels and D1 databases use **names configured in aqmasd**
   (`[[cloudflare.zones]]` etc.); aqmasd maps them to ids. An unconfigured zone/tunnel/database
   can only be reached with `cf.admin` (a tunnel that agents should not edit routinely is simply
-  left out of the config).
+  left out of the config). Set up on the approval page, the configuration starts with
+  **everything the token reaches** (§8.1 step 3, decision `261215-140000-01`). The token is the
+  list of what agents may ask for, and the owner unticks what they should not name. The list is
+  still explicit and signed whole: a zone the token gains later is not reachable until the
+  owner adds it (Look up shows it; one tap).
 - **Approval** works as in M1 (passkey per decision; the canonical text now carries
   `scope`, `scope_params`, `mode`, `ip_condition`; API.md 5.4). `cf.read` and `cf.cache.purge`
   in proxy mode are **auto-approved** (config can turn that off). "Approve similar for N hours" (standing
@@ -773,11 +777,19 @@ broker keeps its parent tokens as root-owned files (§6), never in its database.
    equivalent) and shows its id, kind, status and expiry and the accounts it reaches. A token
    that is not active, expired or reaches no account is refused. A token that can read API
    tokens or memberships is shown red and going on needs a tick.
-3. **The account and discovery.** Choose the account; the broker lists, with the pasted token,
-   its zones, tunnels, D1 databases, Workers, Pages projects, R2 buckets and KV namespaces
-   (names and IDs only) and tries one read per permission the scopes need, so the page says
-   which scopes would fail. Pick zones, tunnels and D1 databases from the lists; each gets the
-   name agents use (suggested in lower case, editable).
+3. **The account and discovery.** Choose the account. Using the pasted token, the broker
+   lists its zones, tunnels, D1 databases, Workers, Pages projects, R2 buckets and KV
+   namespaces (names and IDs only). It also tries one read per permission the scopes need, so
+   the page says which scopes would fail. **Every zone, tunnel and D1 database the token
+   reaches is offered ticked** (decision `261215-140000-01`), every page of each list and at
+   most 200 per list. Each gets the name agents use, which the broker proposes: lower case,
+   other characters turned into `-`, and the start of the ID appended when two would clash.
+   Names are editable. Untick what agents should not name (a tunnel they must never edit, for
+   example), or use Untick all and tick a few. A list Cloudflare did not give in full is shown
+   as such: what it did list is offered, and the rest can be added by ID. Every scope is
+   offered as before. "All by default" applies to what agents may *name*, not to what needs
+   no tap: only `cf.read` and `cf.cache.purge` can be approved without one (step 5, §8.2),
+   `cf.admin` keeps its limits, and the deny-list (§3) applies to everything.
 4. **Guard rails, bindings, limits**: protected hostnames (the approval page's own hostname is
    proposed), the reverse-proxy origins, email forwarding addresses, Worker and Pages data
    bindings (one line each: `worker NAME: d1:app-db r2:assets`), and scope limits that only
@@ -795,7 +807,16 @@ the configuration and these actions, each one tap over a text the page checks fi
 
 - **Look up in Cloudflare**: opens the token's bucket for an instant, checks the stored token
   and lists the account for the editor (once every ten seconds at most). A token sealed at
-  seal-import gets its facts this way.
+  seal-import gets its facts this way. It also compares the lists with the configuration.
+  **New** is what Cloudflare lists that the configuration does not name, under proposed
+  names. **Gone** is what the configuration names that Cloudflare no longer lists (judged only
+  for lists Cloudflare answered in full; calls to those fail). A Look up changes nothing. New
+  objects appear in Configure unticked and marked "new", so they are never added unseen.
+  **Add them…** opens Configure with them ticked, and the owner's tap adds them. That is a
+  configuration change like any other, so it ends what every change ends (below). This is
+  needed because the auto-approved `cf.read` covers every named zone, so adding one widens
+  it. aqmas keeps no record of what was unticked, so an object left out on purpose shows as new
+  on every Look up, and Add them… ticks it too: untick it again before the tap.
 - **Configure…**: the editor above. **Every change ends every Cloudflare grant, every "approve
   similar" rule for Cloudflare, every pending Cloudflare request and every open approval window
   that includes Cloudflare** (as a reviewed file change does); the card says so and how many
@@ -887,6 +908,11 @@ Configure, Replace, Remove, and the account's other items and shared guard rails
   revision: durations from the organisation's defaults within each scope's limits, "approve
   similar" where the scope allows it, and without a tap only the scopes left ticked (`cf.read`
   and `cf.cache.purge` by default). The text lists the hosts already admitted that get them.
+  Everything the token reaches being ticked (§8.1 step 3) changes none of this: no other scope
+  can be approved without a tap, whatever the item names.
+- **What it names.** As §8.1 step 3: every zone, tunnel and D1 database of the account the
+  token reaches, ticked, under proposed names. Look up and **Add them…** re-sync the list with
+  one tap when the token gains more (§8.1, Look up).
 - **Holds are per item**: a held item holds no other; the personal item keeps its pin-based
   holds.
 - **Downgrading**: a broker before this feature does not know these items (its views do not show

@@ -134,6 +134,24 @@ type CFDiscovery struct {
 	KVNamespaces  []CFNamed `json:"kv_namespaces"`
 	Probes        []CFProbe `json:"probes"`
 	Notes         []string  `json:"notes"`
+	// New: what Cloudflare lists that the configuration it was compared with does not name
+	// (at a setup: everything it lists), each under the name aqmas proposes for it (valid,
+	// and unique beside the configured names). Decision 261215-140000-01.
+	New CFObjects `json:"new"`
+	// Gone: what that configuration names that Cloudflare no longer lists for the token, only
+	// for lists Cloudflare answered in full.
+	Gone CFObjects `json:"gone"`
+	// Partial: the lists ("zones", "tunnels", "d1_databases") Cloudflare did not answer in
+	// full (refused, no answer, an entry aqmas cannot use, more than an item may name, or an
+	// answer that does not show it is complete).
+	Partial []string `json:"partial"`
+}
+
+// CFObjects are zones, tunnels and D1 databases by name and ID.
+type CFObjects struct {
+	Zones       []CFNamed `json:"zones"`
+	Tunnels     []CFNamed `json:"tunnels"`
+	D1Databases []CFNamed `json:"d1_databases"`
 }
 
 // CFChange is the body of POST /api/ui/cloudflare/{preview,challenge}.

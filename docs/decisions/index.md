@@ -260,6 +260,11 @@ default effort, and prices optional or automatic.
   the item's path; the
   proxy serves one item per call; descriptions (text, link, facts) on every Vault item, edited
   by the owner with a tap and proposed by agents, shown to hosts only where listing is on.
+- `261215-140000-01-cloudflare-everything-by-default.md` (Forgejo #21): discovery lists every
+  zone, tunnel and D1 database the token reaches, under names the broker proposes, all ticked
+  by default; the configuration stays an explicit list signed at the tap; Look up reports what
+  is new and gone, and new objects are added only by a Configure (one tap); scopes, auto-approval,
+  `cf.admin`, the deny-list and data bindings unchanged; the owner's questions are in the record.
 - `261205-105612-01-cloudflare-items-build-notes.md`: an item is an application set with a
   `cf_items` row; views beside the personal ones (an older binary never serves an item); one
   proxy instance per item with a shared rate limiter; `X-Aqmas-Item`; agent routes need an

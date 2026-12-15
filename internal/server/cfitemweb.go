@@ -352,7 +352,9 @@ func (s *Server) cfItemDiscover(ctx context.Context, r *http.Request, sess strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, cfLookDeadline)
 	defer cancel()
-	return s.cfDiscover(ctx, s.cfWebBase(), tok, in.Account), nil
+	d := s.cfDiscover(ctx, s.cfWebBase(), tok, in.Account)
+	cfCompare(d, nil) // a setup: everything listed is new
+	return d, nil
 }
 
 // ---- changes ----
@@ -1206,6 +1208,7 @@ func (s *Server) cfItemLookup(ctx context.Context, pl *cfItemPlan, pk int64, non
 	if d == nil {
 		return nil, verr
 	}
+	cfCompare(d, x.Web) // what Cloudflare lists beside what the item names (issue 21)
 	if unsure {
 		d.Notes = append(d.Notes, "Cloudflare did not list the token's accounts or zones in full: aqmas cannot tell whether it reaches only the item's account")
 	}

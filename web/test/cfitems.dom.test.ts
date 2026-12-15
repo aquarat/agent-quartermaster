@@ -168,9 +168,15 @@ describe("Cloudflare items in a DOM", () => {
     await until(() => !!w.querySelector(".cf-accounts p") && !buttonOf(w, "Look in this account").disabled);
     expect(w.querySelector(".cf-accounts")!.textContent).toContain("No other item uses this account");
     buttonOf(w, "Look in this account").click();
-    await until(() => !!w.querySelector("#cf-zones-pick option[value]:not([value=''])"));
+    await until(() => !!w.querySelector(".cf-object-table input[aria-label$='name']"));
     expect(w.querySelector<HTMLTextAreaElement>("#cf-pah")!.readOnly).toBe(false);
-    setIn(w, "#cf-zones-pick", CF_FRESH, "change");
+    // Everything the token reaches, ticked by default.
+    expect([...w.querySelectorAll<HTMLInputElement>("#cf-zones input[aria-label='zone name']")].map((x) => x.value)).toEqual(["fresh.example", "fresh.dev"]);
+    expect(w.querySelector("#cf-tunnels .cf-count")!.textContent).toBe("1 of 1 ticked");
+    // The owner may untick any: the .dev zone.
+    const dev = [...w.querySelectorAll<HTMLTableRowElement>("#cf-zones tbody tr")].find((r) => r.querySelector<HTMLInputElement>("input[aria-label='zone name']")!.value === "fresh.dev")!;
+    dev.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+    expect(w.querySelector("#cf-zones .cf-count")!.textContent).toBe("1 of 2 ticked");
     setIn(w, "#cf-pah", "id.fresh.example");
     buttonOf(w, "Next").click();
     // cf.read and cf.cache.purge without a tap, ticked; the admitted hosts get them at once.
@@ -191,6 +197,8 @@ describe("Cloudflare items in a DOM", () => {
     expect(x.account_id).toBe(CF_FRESH);
     expect(x.auto).toEqual(["cf.cache.purge", "cf.read"]);
     expect(x.config.zones).toEqual([{ name: "fresh.example", id: CF_FRESH }]);
+    expect(x.config.tunnels.map((t) => t.name)).toEqual(["fresh-edge"]);
+    expect(x.config.d1_databases.map((t) => t.name)).toEqual(["fresh-db"]);
     expect(m.store.vault.services.some((v) => v.slug === "dns" && v.title === "DNS")).toBe(true);
     await until(() => location.hash === `#/vault/${x.set_id}`);
     expect((win.document.body as unknown as HTMLElement).innerHTML).not.toContain(FRESH);
@@ -273,6 +281,36 @@ describe("Cloudflare items in a DOM", () => {
     await until(() => hasButton(p, "Look up with passkey"));
     buttonOf(p, "Look up with passkey").click();
     await until(() => (p.textContent ?? "").includes("Cloudflare lists 2 zones"));
+  });
+
+  test("a zone the token gains later: Look up shows it, Configure offers it unticked, Add them… ticks it for one tap", async () => {
+    const x = setOf("client-a/cloudflare/main");
+    const z = "9".repeat(32);
+    cfm.gained[x.account_id] = [{ name: "Late.Example", id: z }];
+    try {
+      const p = await openItem("client-a/cloudflare/main");
+      buttonOf(p, "Look up (one tap)").click();
+      await until(() => hasButton(p, "Look up with passkey"));
+      buttonOf(p, "Look up with passkey").click();
+      await until(() => !!p.querySelector(".cf-lookup .cf-new"));
+      expect(p.querySelector(".cf-lookup .cf-new")!.textContent).toContain("late.example");
+      const row = () => [...p.querySelectorAll<HTMLTableRowElement>("#cf-zones tbody tr")].find((r) => r.querySelector<HTMLInputElement>("input[aria-label='zone ID']")!.value === z)!;
+      // A plain Configure shows it unticked: it is not added by itself.
+      buttonOf(p, "Configure…").click();
+      expect(row().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(false);
+      expect(row().textContent).toContain("new: Cloudflare lists it");
+      buttonOf(p, "Cancel").click();
+      // Add them…: ticked, and one tap adds it.
+      buttonOf(p, "Add them…").click();
+      expect(row().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+      buttonOf(p, "Review…").click();
+      await until(() => hasButton(p, "Change with passkey"));
+      expect(p.querySelector(".vault-confirm .cf-diff")!.textContent).toContain("late.example");
+      buttonOf(p, "Change with passkey").click();
+      await until(() => setOf("client-a/cloudflare/main").config.zones.some((q) => q.id === z && q.name === "late.example"));
+    } finally {
+      delete cfm.gained[x.account_id];
+    }
   });
 
   test("the page refuses a text that differs from the card, before the tap", async () => {

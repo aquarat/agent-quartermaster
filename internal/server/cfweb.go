@@ -323,6 +323,7 @@ type cfEnvelope struct {
 	Result     json.RawMessage `json:"result"`
 	ResultInfo struct {
 		TotalPages int `json:"total_pages"`
+		TotalCount int `json:"total_count"`
 	} `json:"result_info"`
 }
 
@@ -478,7 +479,8 @@ func (s *Server) cfDangerousFor(ctx context.Context, base, tok string) []string 
 // cfDiscover lists what the token sees in one account, names and IDs only, and probes the
 // reads the scopes need.
 func (s *Server) cfDiscover(ctx context.Context, base, tok, acct string) *api.CFDiscovery {
-	d := &api.CFDiscovery{AccountID: acct, Zones: []api.CFNamed{}, Tunnels: []api.CFNamed{}, D1Databases: []api.CFNamed{}, Scripts: []string{}, PagesProjects: []string{}, R2Buckets: []string{}, KVNamespaces: []api.CFNamed{}, Probes: []api.CFProbe{}, Notes: []string{}}
+	d := &api.CFDiscovery{AccountID: acct, Zones: []api.CFNamed{}, Tunnels: []api.CFNamed{}, D1Databases: []api.CFNamed{}, Scripts: []string{}, PagesProjects: []string{}, R2Buckets: []string{}, KVNamespaces: []api.CFNamed{}, Probes: []api.CFProbe{}, Notes: []string{},
+		New: cfNoObjects(), Gone: cfNoObjects(), Partial: []string{}}
 	dropped := 0
 	named := func(items []map[string]any, idKey, nameKey string, idRE *regexp.Regexp) []api.CFNamed {
 		out := []api.CFNamed{}
@@ -509,10 +511,31 @@ func (s *Server) cfDiscover(ctx context.Context, base, tok, acct string) *api.CF
 	probe := func(key, title string, st int, scopes ...string) {
 		d.Probes = append(d.Probes, api.CFProbe{Key: key, Title: title, OK: st == http.StatusOK, Status: st, Scopes: scopes})
 	}
+	// The lists a configuration names objects from: every page, at most what an item may
+	// name; one Cloudflare did not answer in full is Partial (nothing in it counts as gone).
+	listed := func(key, path, idKey string, idRE *regexp.Regexp) (int, []api.CFNamed) {
+		st, items, full := s.cfListFull(ctx, base, tok, path, 50, cfMaxObjects)
+		before := dropped
+		out := named(items, idKey, "name", idRE)
+		if st != http.StatusOK || !full || dropped != before || len(out) > cfMaxObjects {
+			d.Partial = append(d.Partial, key)
+		}
+		what := strings.ReplaceAll(key, "_", " ")
+		switch {
+		case len(items) > cfMaxObjects:
+			d.Notes = append(d.Notes, fmt.Sprintf("Cloudflare lists more %s than an item may name (%d): only %d are offered", what, cfMaxObjects, min(len(out), cfMaxObjects)))
+		case st == http.StatusOK && !full:
+			d.Notes = append(d.Notes, fmt.Sprintf("Cloudflare's answer did not show whether its list of %s was complete: %d are offered", what, len(out)))
+		}
+		if len(out) > cfMaxObjects {
+			out = out[:cfMaxObjects]
+		}
+		return st, out
+	}
 	a := "/accounts/" + acct
-	st, zones := s.cfList(ctx, base, tok, "/zones?account.id="+acct, 50)
+	st, zones := listed("zones", "/zones?account.id="+acct, "id", cfHex32RE)
 	probe("zones", "Zone: Zone Read", st, "cf.read", "cf.dns.edit", "cf.rulesets", "cf.zone-settings", "cf.cache.purge", "cf.email")
-	d.Zones = named(zones, "id", "name", cfHex32RE)
+	d.Zones = zones
 	if len(d.Zones) > 0 {
 		z := "/zones/" + d.Zones[0].ID
 		st, _ := s.cfGet(ctx, base, tok, z+"/dns_records?per_page=1")
@@ -529,20 +552,18 @@ func (s *Server) cfDiscover(ctx context.Context, base, tok, acct string) *api.CF
 		}
 		d.Notes = append(d.Notes, "no zone to try the zone permissions with")
 	}
-	st, items := s.cfList(ctx, base, tok, a+"/cfd_tunnel?is_deleted=false", 50)
+	st, d.Tunnels = listed("tunnels", a+"/cfd_tunnel?is_deleted=false", "id", cfUUIDRE)
 	probe("tunnels", "Account: Cloudflare Tunnel", st, "cf.tunnel.config")
-	d.Tunnels = named(items, "id", "name", cfUUIDRE)
 	st, _ = s.cfGet(ctx, base, tok, a+"/access/apps")
 	probe("access", "Account: Access: Apps and Policies", st, "cf.access.apps", "cf.access.policies")
-	st, items = s.cfList(ctx, base, tok, a+"/workers/scripts", 100)
+	st, items := s.cfList(ctx, base, tok, a+"/workers/scripts", 100)
 	probe("workers", "Account: Workers Scripts", st, "cf.workers.deploy")
 	d.Scripts = names(items, "id")
 	st, items = s.cfList(ctx, base, tok, a+"/pages/projects", 10)
 	probe("pages", "Account: Cloudflare Pages", st, "cf.pages")
 	d.PagesProjects = names(items, "name")
-	st, items = s.cfList(ctx, base, tok, a+"/d1/database", 50)
+	st, d.D1Databases = listed("d1_databases", a+"/d1/database", "uuid", cfUUIDRE)
 	probe("d1", "Account: D1", st, "cf.d1")
-	d.D1Databases = named(items, "uuid", "name", cfUUIDRE)
 	if st, env := s.cfGet(ctx, base, tok, a+"/r2/buckets"); st == http.StatusOK && env != nil {
 		var r struct {
 			Buckets []map[string]any `json:"buckets"`
@@ -764,7 +785,9 @@ func (s *Server) cfDiscoverPasted(ctx context.Context, r *http.Request, sess str
 	if !slices.ContainsFunc(p.cf.Accounts, func(a api.CFNamed) bool { return a.ID == in.Account }) {
 		return nil, errBad("the token does not reach that account")
 	}
-	return s.cfDiscover(ctx, s.cfCheckBase(), tok, in.Account), nil
+	d := s.cfDiscover(ctx, s.cfCheckBase(), tok, in.Account)
+	cfCompare(d, s.cfPersonalWeb())
+	return d, nil
 }
 
 // ---- changes ----
@@ -1660,6 +1683,7 @@ func (s *Server) cfLookup(ctx context.Context, pl *cfPlan, pk int64, nonce strin
 	var d *api.CFDiscovery
 	if verr == nil || facts.TokenID != "" {
 		d = s.cfDiscover(ctx, base, tok, pl.in.AccountID)
+		cfCompare(d, s.cfPersonalWeb())
 	}
 	tok = ""
 	if d == nil {

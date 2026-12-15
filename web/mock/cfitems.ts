@@ -11,7 +11,7 @@
 // "multi" reaches two accounts (refused); "user" makes a user token; "admin" can read API tokens.
 import { createHash, randomBytes } from "node:crypto";
 import type { CFDiscovery, CFEndCounts, CFTokenCheck, CFTokenFacts, CFWebConfig } from "../src/cfweb";
-import { ENDS_NO_CHANGE, normalConfig } from "../src/cfweb";
+import { type CFNamed, ENDS_NO_CHANGE, configName, normalConfig } from "../src/cfweb";
 import { ITEM_ENDS_ACCOUNT, ITEM_ENDS_CONFIRM, ITEM_ENDS_ITEM, ITEM_ENDS_NEW, type CFItemPreview, type CFItemRef, type CFItemsView, type CFItemView } from "../src/cfitems";
 import { canonicalJSON, type VaultSet } from "../src/vault";
 import type { Attempt, MockVault } from "./vault";
@@ -68,6 +68,8 @@ export class MockCFItems {
   lie?: (p: CFItemPreview) => void;
   /** Tests: change the text the challenge signs (a broker whose text differs from the card). */
   tamper?: (fields: Record<string, unknown>) => void;
+  /** Tests: zones a token gained after its item was set up, by account. */
+  gained: Record<string, { name: string; id: string }[]> = {};
   private byNonce = new Map<string, Record<string, unknown>>();
 
   constructor(private v: MockVault) {}
@@ -153,17 +155,21 @@ export class MockCFItems {
     if (tok.includes("other")) return [CF_OTHER];
     return [CF_FRESH];
   }
-  discovery(account: string): CFDiscovery {
+  discovery(account: string, conf: CFWebConfig | null = null): CFDiscovery {
     const stem = (CF_ACCOUNT_NAMES[account] ?? "fresh").toLowerCase().split(" ")[0]!;
     const ok = (key: string, title: string, scopes: string[]) => ({ key, title, ok: true, status: 200, scopes });
-    return {
-      account_id: account,
-      zones: [{ name: `${stem}.example`, id: account }, { name: `${stem}.dev`, id: sha("zone " + account).slice(0, 32) }],
+    const ds = {
+      zones: [{ name: `${stem}.example`, id: account }, { name: `${stem}.dev`, id: sha("zone " + account).slice(0, 32) }, ...(this.gained[account] ?? [])],
       tunnels: [{ name: `${stem} edge`, id: "e1e1e1e1-2222-3333-4444-" + account.slice(0, 12) }],
       d1_databases: [{ name: `${stem}-db`, id: "d1d1d1d1-2222-3333-4444-" + account.slice(0, 12) }],
+    };
+    return {
+      account_id: account,
+      ...ds,
       scripts: ["api"], pages_projects: ["site"], r2_buckets: [], kv_namespaces: [],
       probes: [ok("zones", "Zone: Zone Read", ["cf.read"]), ok("dns", "Zone: DNS", ["cf.dns.edit"]), { key: "kv", title: "Account: Workers KV Storage (optional)", ok: false, status: 403, scopes: [] }],
       notes: [],
+      ...cfCompare(account, ds, conf),
     };
   }
 
@@ -425,7 +431,7 @@ export class MockCFItems {
       case "lookup": {
         const x = plan.item!;
         x.token.checked_at = Date.now();
-        out.lookup = this.discovery(x.account_id);
+        out.lookup = this.discovery(x.account_id, x.config);
         out.token = { kind: x.token.kind, token_id: x.token.token_id, digest: x.token.digest, status: x.token.status, not_before: x.token.not_before, expires_on: x.token.expires_on };
         break;
       }
@@ -447,4 +453,33 @@ export class MockCFItems {
     this.v.deps.audit("cf_" + p.action.replace("-", "_"), "set:" + (p.set_id || "held-items"), `path=${p.path}`);
     return out;
   }
+}
+
+/** Zones, tunnels and D1 databases (the discovery's lists). */
+type Objects = { zones: CFNamed[]; tunnels: CFNamed[]; d1_databases: CFNamed[] };
+
+/** What the broker's cfCompare does (internal/server/cfdiscover.go): what Cloudflare lists that
+ * conf does not name, under a proposed name, and what conf names that it no longer lists. */
+export function cfCompare(account: string, listed: Objects, conf: CFWebConfig | null): Pick<CFDiscovery, "new" | "gone" | "partial"> {
+  const c = conf && conf.account_id === account ? conf : null;
+  const propose = (kind: string, xs: CFNamed[], named: CFNamed[]) => {
+    const taken = new Set(named.map((o) => o.name)),
+      have = new Set(named.map((o) => o.id));
+    const out: CFNamed[] = [];
+    for (const o of xs) {
+      if (have.has(o.id)) continue;
+      have.add(o.id);
+      const short = o.id.slice(0, 8);
+      const base = configName(o.name) || `${kind}-${short}`;
+      const n = [base, `${base}-${short}`, `${base}-${o.id}`].find((x) => !taken.has(x));
+      if (n) taken.add(n), out.push({ name: n, id: o.id });
+    }
+    return out;
+  };
+  const missing = (named: CFNamed[], xs: CFNamed[]) => named.filter((o) => !xs.some((x) => x.id === o.id));
+  return {
+    new: { zones: propose("zone", listed.zones, c?.zones ?? []), tunnels: propose("tunnel", listed.tunnels, c?.tunnels ?? []), d1_databases: propose("db", listed.d1_databases, c?.d1_databases ?? []) },
+    gone: { zones: missing(c?.zones ?? [], listed.zones), tunnels: missing(c?.tunnels ?? [], listed.tunnels), d1_databases: missing(c?.d1_databases ?? [], listed.d1_databases) },
+    partial: [],
+  };
 }

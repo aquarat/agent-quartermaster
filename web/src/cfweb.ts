@@ -112,6 +112,18 @@ export interface CFDiscovery {
   kv_namespaces: CFNamed[];
   probes: CFProbe[];
   notes: string[];
+  /** What Cloudflare lists that the configuration compared with does not name (at a setup:
+   * everything), each under the name the broker proposes (decision 261215-140000-01). */
+  new: CFObjects;
+  /** What that configuration names that Cloudflare no longer lists (lists answered in full only). */
+  gone: CFObjects;
+  /** The lists ("zones", "tunnels", "d1_databases") Cloudflare did not answer in full. */
+  partial: string[];
+}
+export interface CFObjects {
+  zones: CFNamed[];
+  tunnels: CFNamed[];
+  d1_databases: CFNamed[];
 }
 export type CFAction = "setup" | "configure" | "token-replace" | "remove" | "lookup" | "confirm";
 export interface CFChange {
@@ -270,7 +282,8 @@ export function normalConfig(c: CFWebConfig): CFWebConfig {
 export const sameConfig = (a: CFWebConfig | null | undefined, b: CFWebConfig | null | undefined) => (a && b ? canonicalJSON(a) === canonicalJSON(b) : a === b);
 
 /** A configuration name for a discovered object (lower case, the characters the broker
- * allows: letters, digits, dot, dash). */
+ * allows: letters, digits, dot, dash): the broker's cfObjName (internal/server/cfdiscover.go),
+ * which proposes the names discovery offers. */
 export function configName(n: string): string {
   return n
     .toLowerCase()

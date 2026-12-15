@@ -10,6 +10,7 @@ import {
   type CFApplied,
   type CFDiscovery,
   type CFNamed,
+  type CFObjects,
   type CFScopeDefault,
   type CFWebConfig,
   type CFWebView,
@@ -19,7 +20,6 @@ import {
   type Pasted,
   cfChange,
   cfCheck,
-  configName,
   emptyConfig,
   expiryNote,
   normalConfig,
@@ -64,7 +64,7 @@ function tokenHowTo(): HTMLElement {
       "ol",
       { class: "gh-howto" },
       h("li", null, link("Open Cloudflare: new user API token ↗", tokenTemplateURL("user", name)), " (recommended) or ", link("an account-owned token ↗", tokenTemplateURL("account", name)), ". Cloudflare's form opens with the permissions it knows by short name ticked; tick the rest from the list below."),
-      h("li", null, "Resources: the account aqmas works in, and the zones agents may use (or all zones of that account)."),
+      h("li", null, "Resources: the account aqmas works in, and its zones: “All zones from an account” → that account. aqmas offers every zone the token reaches, ticked; you can untick any."),
       h("li", null, h("strong", null, "Client IP address filtering:"), " add the bastion's public egress address. aqmas cannot see the token's filter or its own public address, so this is yours to set; it means a copy of the token is useless anywhere else."),
       h("li", null, "TTL: none, or a year (aqmas reminds you ten days before a reported expiry)."),
       h("li", null, "“Create token”, copy it, paste it below. Cloudflare shows it only once."),
@@ -88,58 +88,77 @@ export function permissionsBox(open = true): HTMLElement {
 
 interface ObjectsBox {
   el: HTMLElement;
+  /** The ticked rows: what agents may name. */
   read(): CFNamed[];
+  /** Rows for what Cloudflare lists and the configuration does not name, and a mark on what
+   * it names that Cloudflare no longer lists. */
+  offer(listed: CFNamed[], gone: CFNamed[], how: OfferHow): void;
 }
-function objectsBox(id: string, what: string, initial: CFNamed[], found: CFNamed[] | undefined): ObjectsBox {
+/** How a discovery's new objects arrive in the editor: at a setup ticked (everything the
+ * token reaches is the default), after a Look up unticked and marked new (a zone the token
+ * gained is never added by itself), or ticked and marked new ("Add them…"). */
+export type OfferHow = "setup" | "offer" | "add";
+const NEW_MARK = "new: Cloudflare lists it";
+const GONE_MARK = "Cloudflare no longer lists it";
+
+function objectsBox(id: string, what: string, initial: CFNamed[]): ObjectsBox {
   const body = h("tbody");
-  const rows: { name: HTMLInputElement; oid: HTMLInputElement; tr: HTMLElement }[] = [];
-  const add = (n: string, i: string) => {
+  const rows: { on: HTMLInputElement; name: HTMLInputElement; oid: HTMLInputElement; mark: HTMLElement; tr: HTMLElement }[] = [];
+  const count = h("span", { class: "muted cf-count", role: "status" });
+  const recount = () => (count.textContent = rows.length ? `${rows.filter((r) => r.on.checked).length} of ${rows.length} ticked` : "none");
+  const add = (n: string, i: string, on = true, note = "") => {
+    if (i && rows.some((r) => r.oid.value.trim() === i)) return;
+    const box = h("input", { type: "checkbox", "aria-label": `Agents may name this ${what}` });
+    box.checked = on;
+    box.addEventListener("change", recount);
     const name = h("input", { type: "text", class: "text mono", maxlength: "253", spellcheck: "false", "aria-label": `${what} name` });
     const oid = h("input", { type: "text", class: "text mono", maxlength: "64", spellcheck: "false", "aria-label": `${what} ID` });
     name.value = n;
     oid.value = i;
-    const row = { name, oid, tr: h("tr") };
-    append(row.tr, [h("td", null, name), h("td", null, oid), h("td", null, btn("Remove", "small", () => (row.tr.remove(), rows.splice(rows.indexOf(row), 1))))]);
+    const row = { on: box, name, oid, mark: h("td", { class: "muted cf-obj-mark" }, note), tr: h("tr") };
+    append(row.tr, [h("td", null, box), h("td", null, name), h("td", null, oid), row.mark, h("td", null, btn("Remove", "small", () => (row.tr.remove(), rows.splice(rows.indexOf(row), 1), recount())))]);
     rows.push(row);
     body.append(row.tr);
   };
   for (const o of initial) add(o.name, o.id);
-  const pick = h("select", { class: "text", id: id + "-pick", "aria-label": `Add a ${what} Cloudflare lists` });
-  const fill = () => {
-    replace(pick, h("option", { value: "" }, found ? `Add one Cloudflare lists (${found.length})…` : "Look up in Cloudflare to pick from a list"), (found ?? []).filter((f) => !rows.some((r) => r.oid.value === f.id)).map((f) => h("option", { value: f.id }, vt(`${f.name} (${f.id})`))));
-    pick.disabled = !found?.length;
+  recount();
+  const tickAll = (on: boolean) => () => {
+    for (const r of rows) r.on.checked = on;
+    recount();
   };
-  pick.addEventListener("change", () => {
-    const f = found?.find((x) => x.id === pick.value);
-    if (f) add(configName(f.name), f.id);
-    fill();
-  });
-  fill();
-  const el = h("div", { class: "field cf-objects", id }, h("label", { for: pick.id }, `${what[0]!.toUpperCase()}${what.slice(1)}s agents may name`), h("table", { class: "cf-object-table" }, h("thead", null, h("tr", null, h("th", null, "Name agents use"), h("th", null, "Cloudflare ID"), h("th"))), body), h("div", { class: "actions start" }, pick, btn(`Add a ${what} by ID`, "small", () => add("", ""))));
-  return { el, read: () => rows.map((r) => ({ name: r.name.value.trim(), id: r.oid.value.trim() })) };
+  const el = h(
+    "div",
+    { class: "field cf-objects", id },
+    h("p", { class: "cf-objects-head" }, h("strong", null, `${what[0]!.toUpperCase()}${what.slice(1)}s agents may name`), " ", count),
+    h("table", { class: "cf-object-table" }, h("thead", null, h("tr", null, h("th", null, "Named"), h("th", null, "Name agents use"), h("th", null, "Cloudflare ID"), h("th"), h("th"))), body),
+    h("div", { class: "actions start" }, btn(`Add a ${what} by ID`, "small", () => (add("", ""), recount())), btn("Tick all", "small", tickAll(true)), btn("Untick all", "small", tickAll(false))),
+  );
+  return {
+    el,
+    read: () => rows.filter((r) => r.on.checked).map((r) => ({ name: r.name.value.trim(), id: r.oid.value.trim() })),
+    offer(listed, gone, how) {
+      for (const o of listed) add(o.name, o.id, how !== "offer", how === "setup" ? "" : NEW_MARK);
+      for (const g of gone) for (const r of rows) if (r.oid.value.trim() === g.id) r.mark.textContent = GONE_MARK;
+      recount();
+    },
+  };
 }
 
 export interface ConfigEditor {
   el: HTMLElement;
   read(): CFWebConfig;
-  /** New lists from a Look up. */
-  discovered(d: CFDiscovery): void;
+  /** What a discovery or Look up found: its new objects as rows (how: OfferHow), what is gone marked. */
+  discovered(d: CFDiscovery, how: OfferHow): void;
 }
 
 /** Everything of the configuration but the account (that comes with the token). */
 export function configEditor(account: string, initial: CFWebConfig | null, scopes: CFScopeDefault[], approvalHost: string, opts: { railsLocked?: Child; railsNote?: Child } = {}): ConfigEditor {
   const c = initial ?? { ...emptyConfig(account), protected_access_hostnames: approvalHost ? [approvalHost] : [] };
   const el = h("div", { class: "cf-editor" });
-  let found: CFDiscovery | undefined;
-  let zones: ObjectsBox, tunnels: ObjectsBox, d1: ObjectsBox;
-  const objectsSlot = h("div");
-  const drawObjects = (from: { zones: CFNamed[]; tunnels: CFNamed[]; d1: CFNamed[] }) => {
-    zones = objectsBox("cf-zones", "zone", from.zones, found?.zones);
-    tunnels = objectsBox("cf-tunnels", "tunnel", from.tunnels, found?.tunnels);
-    d1 = objectsBox("cf-d1", "D1 database", from.d1, found?.d1_databases);
-    replace(objectsSlot, zones.el, tunnels.el, d1.el);
-  };
-  drawObjects({ zones: c.zones, tunnels: c.tunnels, d1: c.d1_databases });
+  const zones = objectsBox("cf-zones", "zone", c.zones);
+  const tunnels = objectsBox("cf-tunnels", "tunnel", c.tunnels);
+  const d1 = objectsBox("cf-d1", "D1 database", c.d1_databases);
+  const partial = h("div", { class: "cf-partial" });
   const bindings = area("cf-bindings", c.worker_bindings.map((b) => `${b.script ? "worker " + b.script : "pages " + b.pages_project}: ${b.allow.join(" ")}`), "worker hello: d1:app-db r2:assets\npages site: d1:app-db");
   const pah = area("cf-pah", c.protected_access_hostnames, "id.example.com");
   const pdn = area("cf-pdn", c.protected_dns_names, "id.example.com");
@@ -174,8 +193,11 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
   });
   append(el, [
     h("h5", null, "What agents may name"),
-    h("p", { class: "hint muted" }, "Parameters such as zone=, tunnel= and db= use these names; anything else can only be reached with cf.admin. Leave a tunnel out if agents should not edit it routinely."),
-    objectsSlot,
+    h("p", { class: "hint muted" }, "Everything the token reaches is offered, ticked: the token is the list of what agents may ask for. Agents use these names in parameters such as zone=, tunnel= and db=; an unticked one can only be reached with cf.admin. Untick a tunnel agents should not edit routinely. A zone the token gains later is not added by itself: Look up shows it, and you add it here (one tap)."),
+    partial,
+    zones.el,
+    tunnels.el,
+    d1.el,
     h("h5", null, "Guard rails"),
     opts.railsLocked ? h("div", { class: "cf-rails-locked" }, opts.railsLocked) : null,
     opts.railsNote ? h("div", { class: "cf-rails-note" }, opts.railsNote) : null,
@@ -218,12 +240,60 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
         scopes: sc,
       });
     },
-    discovered(d: CFDiscovery) {
-      const keep = { zones: zones.read(), tunnels: tunnels.read(), d1: d1.read() };
-      found = d;
-      drawObjects(keep);
+    discovered(d: CFDiscovery, how: OfferHow) {
+      const none = { zones: [], tunnels: [], d1_databases: [] };
+      const fresh = d.new ?? none,
+        gone = d.gone ?? none;
+      zones.offer(fresh.zones, gone.zones, how);
+      tunnels.offer(fresh.tunnels, gone.tunnels, how);
+      d1.offer(fresh.d1_databases, gone.d1_databases, how);
+      replace(partial, partialNote(d));
     },
   };
+}
+
+const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const PARTIAL_WORDS: Record<string, string> = { zones: "zones", tunnels: "tunnels", d1_databases: "D1 databases" };
+
+/** The lists Cloudflare did not answer in full: nothing in them is offered as gone. */
+export function partialNote(d: CFDiscovery): HTMLElement | null {
+  const p = d.partial ?? [];
+  if (!p.length) return null;
+  return h("p", { class: "warn" }, `Cloudflare did not list the ${p.map((x) => PARTIAL_WORDS[x] ?? x).join(", ")} in full (see what the token can read below): what it did list is offered; add the rest by ID.`);
+}
+
+/** What a Look up found beside what the configuration names: what is new (not reachable by
+ * agents until added with a tap), what is gone, and the "Add them…" step when the page may
+ * change the configuration. */
+export function lookupNote(d: CFDiscovery, add?: () => void): HTMLElement {
+  const none: CFObjects = { zones: [], tunnels: [], d1_databases: [] };
+  const fresh = d.new ?? none,
+    gone = d.gone ?? none;
+  const names = (o: CFObjects) => {
+    const parts: [string, CFNamed[]][] = [
+      ["zone", o.zones],
+      ["tunnel", o.tunnels],
+      ["D1 database", o.d1_databases],
+    ];
+    return parts.filter(([, xs]) => xs.length).map(([what, xs]) => [plural(xs.length, what), ": ", xs.map((x, i) => [i ? ", " : "", h("bdi", { class: "mono" }, vt(x.name))])]);
+  };
+  const n = (o: CFObjects) => o.zones.length + o.tunnels.length + o.d1_databases.length;
+  return h(
+    "div",
+    { class: "cf-lookup" },
+    h("p", { class: "muted" }, `Cloudflare lists ${plural(d.zones.length, "zone")}, ${plural(d.tunnels.length, "tunnel")}, ${plural(d.d1_databases.length, "D1 database")}.`),
+    n(fresh)
+      ? h(
+          "div",
+          { class: "cf-new warn" },
+          h("p", null, h("strong", null, "Not named here: "), names(fresh).map((x, i) => [i ? "; " : "", x]), ". Agents cannot name them until you add them (one tap, which ends this configuration's grants as every change does). Any you left out on purpose show here too: Add them… ticks them all, so untick those."),
+          add ? h("div", { class: "actions start" }, btn("Add them…", "approve small", add)) : null,
+        )
+      : null,
+    n(gone) ? h("p", { class: "warn cf-gone" }, h("strong", null, "No longer listed by Cloudflare: "), names(gone).map((x, i) => [i ? "; " : "", x]), ". Calls to them fail; remove them with Configure… if they are gone for good.") : null,
+    !n(fresh) && !n(gone) && !(d.partial ?? []).length ? h("p", { class: "ok" },"Everything Cloudflare lists is named here, and nothing more.") : null,
+    partialNote(d),
+  );
 }
 
 export function probesList(d: CFDiscovery): HTMLElement {
@@ -352,7 +422,7 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFW
     try {
       const d = await host.api.cloudflarePost!<CFDiscovery>("discover", { attempt_id: pasted.attempt_id, account_id: account });
       editor = configEditor(account, null, view.scopes, new URL(location.href).hostname);
-      editor.discovered(d);
+      editor.discovered(d, "setup");
       replace(found, h("h5", null, "What the token can read"), probesList(d));
       replace(editorSlot, editor.el);
     } catch (e) {
@@ -437,17 +507,17 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
     changeCeremony(host, seal, v, slot, "Look up with passkey", "lookup", () => ({ action: "lookup", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision, account_id: v.config!.account_id }), undefined, (out) => {
       if (out.lookup) {
         found = out.lookup;
-        replace(result, h("p", { class: "muted" }, `Cloudflare lists ${out.lookup.zones.length} zones, ${out.lookup.tunnels.length} tunnels, ${out.lookup.d1_databases.length} D1 databases.`), probesList(out.lookup));
-        editor?.discovered(out.lookup);
+        replace(result, lookupNote(out.lookup, v.mode === "web" && !v.rollback ? () => openConfigure("add") : undefined), probesList(out.lookup));
+        editor?.discovered(out.lookup, "offer");
       }
     }),
   );
   lookup.disabled = !t;
   let found: CFDiscovery | undefined;
   let editor: ConfigEditor | undefined;
-  const configure = btn("Configure…", "approve small", () => {
+  const openConfigure = (how: OfferHow) => {
     editor = configEditor(v.config!.account_id, v.config, v.scopes, "");
-    if (found) editor.discovered(found);
+    if (found) editor.discovered(found, how);
     const error = h("p", { class: "error", role: "alert" });
     replace(
       slot,
@@ -464,7 +534,8 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
         changeCeremony(host, seal, v, inner, "Change with passkey", "configure", () => ({ action: "configure", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision, config: cfg }), undefined, () => (host.changed(), reload()));
       }))),
     );
-  });
+  };
+  const configure = btn("Configure…", "approve small", () => openConfigure("offer"));
   const replaceBtn = btn("Replace the token…", "small", () => replace(slot, replaceFlow(host, seal, v, forget, reload)));
   replaceBtn.disabled = !t;
   const remove = btn("Remove Cloudflare…", "deny small", () => changeCeremony(host, seal, v, slot, "Remove with passkey", "remove", () => ({ action: "remove", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision }), undefined, () => (host.changed(), reload())));

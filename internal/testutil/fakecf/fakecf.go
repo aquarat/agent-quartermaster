@@ -187,6 +187,13 @@ func New(o Options) (*Fake, error) {
 	return f, nil
 }
 
+// AddZone adds a zone after start: one the token gains later.
+func (f *Fake) AddZone(z Named) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.zones[z.ID] = newZone(z, f.now())
+}
+
 // SetSingleAssetUploads switches Options.SingleAssetUploads for later upload sessions.
 func (f *Fake) SetSingleAssetUploads(on bool) {
 	f.mu.Lock()

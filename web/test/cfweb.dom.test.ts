@@ -140,13 +140,19 @@ describe("Cloudflare from the web in a DOM", () => {
     expect(look.disabled).toBe(false);
     expect(w.textContent).toContain("Example account");
     look.click();
-    await until(() => !!w.querySelector("#cf-zones-pick option[value]:not([value=''])"));
+    await until(() => !!w.querySelector(".cf-object-table input[aria-label$='name']"));
     expect(w.querySelector(".cf-probes")!.textContent).toContain("Zone: Zone Read");
-    // Pick from the lists: a zone and the tunnel (its name made a configuration name).
-    setIn(w, "#cf-zones-pick", "a".repeat(32), "change");
-    setIn(w, "#cf-tunnels-pick", "11111111-2222-3333-4444-555555555555", "change");
+    // Everything the token reaches is offered, ticked, under the names the broker proposes.
     const names = [...w.querySelectorAll<HTMLInputElement>(".cf-object-table input[aria-label$='name']")].map((x) => x.value);
-    expect(names).toEqual(["example.com", "home-tunnel"]);
+    expect(names).toEqual(["example.com", "example.org", "home-tunnel", "app-db"]);
+    expect([...w.querySelectorAll<HTMLInputElement>(".cf-object-table input[type=checkbox]")].every((b) => b.checked)).toBe(true);
+    expect(w.querySelector("#cf-zones .cf-count")!.textContent).toBe("2 of 2 ticked");
+    // Unticking one leaves it out.
+    const org = [...w.querySelectorAll<HTMLTableRowElement>("#cf-zones tbody tr")].find((r) => r.querySelector<HTMLInputElement>("input[aria-label='zone ID']")!.value === "b".repeat(32))!;
+    const box = org.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    box.checked = false;
+    fire(box, "change");
+    expect(w.querySelector("#cf-zones .cf-count")!.textContent).toBe("1 of 2 ticked");
     // The approval page's own hostname is proposed as a protected hostname.
     expect(w.querySelector<HTMLTextAreaElement>("#cf-pah")!.value).toBe(new URL(m.url).hostname);
     setIn(w, "#cf-pah", "id.example.com");
@@ -158,6 +164,7 @@ describe("Cloudflare from the web in a DOM", () => {
     const cf = m.store.vault.cf;
     expect(cf.config!.zones).toEqual([{ name: "example.com", id: "a".repeat(32) }]);
     expect(cf.config!.tunnels[0]!.name).toBe("home-tunnel");
+    expect(cf.config!.d1_databases).toEqual([{ name: "app-db", id: "99999999-8888-7777-6666-555555555555" }]);
     expect(cf.config!.protected_access_hostnames).toEqual(["id.example.com"]);
     expect(cf.token!.status).toBe("active");
     expect(body().innerHTML).not.toContain(TOKEN);
@@ -202,6 +209,9 @@ describe("Cloudflare from the web in a DOM", () => {
     await until(() => hasButton(item, "Look up with passkey"));
     buttonOf(item, "Look up with passkey").click();
     await until(() => (item.textContent ?? "").includes("Cloudflare lists 2 zones"));
+    // The zone left out at setup is listed as not named, with the step that adds it.
+    expect(item.querySelector(".cf-lookup .cf-new")!.textContent).toContain("example.org");
+    expect(hasButton(item, "Add them…")).toBe(true);
 
     // Remove.
     buttonOf(item, "Remove Cloudflare…").click();
@@ -231,5 +241,18 @@ describe("Cloudflare from the web in a DOM", () => {
     expect(item.querySelector(".cf-ends")!.textContent).toContain(ENDS_ALL);
     buttonOf(item, "Confirm with passkey").click();
     await until(() => cf.rollback === undefined);
+  });
+
+  test("a Look up's note: nothing new or gone says so only when every list was answered in full", async () => {
+    const { lookupNote } = await import("../src/cloudflarePage");
+    const none = { zones: [], tunnels: [], d1_databases: [] };
+    const d = { account_id: "a".repeat(32), zones: [{ name: "example.com", id: "a".repeat(32) }], tunnels: [], d1_databases: [], scripts: [], pages_projects: [], r2_buckets: [], kv_namespaces: [], probes: [], notes: [], new: none, gone: none, partial: [] as string[] };
+    expect(lookupNote(d).textContent).toContain("Everything Cloudflare lists is named here");
+    const part = lookupNote({ ...d, partial: ["tunnels"] }).textContent!;
+    expect(part).not.toContain("Everything Cloudflare lists is named here");
+    expect(part).toContain("did not list the tunnels in full");
+    const fresh = lookupNote({ ...d, new: { ...none, zones: [{ name: "example.org", id: "b".repeat(32) }] } }, () => {});
+    expect(fresh.textContent).toContain("example.org");
+    expect([...fresh.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Add them…"]);
   });
 });

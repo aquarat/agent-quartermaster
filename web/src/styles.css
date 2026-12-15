@@ -3817,9 +3817,22 @@ dialog.search-dialog::backdrop {
   border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.25));
   vertical-align: top;
 }
-.cf-object-table input, .cf-scope-table input[type="text"] {
+.cf-object-table input[type="text"], .cf-scope-table input[type="text"] {
   width: 100%;
   min-width: 8em;
+}
+.cf-object-table td:first-child {
+  width: 1%;
+  vertical-align: middle;
+}
+.cf-obj-mark {
+  white-space: nowrap;
+}
+.cf-objects-head {
+  margin: 0.6em 0 0.2em;
+}
+.cf-lookup .cf-new, .cf-lookup .cf-gone {
+  margin: 0.5em 0;
 }
 .cf-scope-table input.narrow {
   width: 5em;
