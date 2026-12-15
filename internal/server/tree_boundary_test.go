@@ -26,7 +26,7 @@ func TestTreeBoundaryMidGrant(t *testing.T) {
 	if st != 200 || g.Node.Children["client-a"] == nil || g.Node.Children["client-b"] == nil {
 		t.Fatalf("both organisations: %d %s", st, body)
 	}
-	_, err := v.s.store.DB().Exec(`UPDATE org_hosts SET active=0 WHERE org_id=? AND host_id=(SELECT id FROM hosts WHERE name='other' AND revoked_at IS NULL)`, treeOrgB)
+	_, err := v.s.store.DB().Exec(`UPDATE org_hosts SET active=0,generation=generation+1 WHERE org_id=? AND host_id=(SELECT id FROM hosts WHERE name='other' AND revoked_at IS NULL)`, treeOrgB)
 	requireNoError(t, err)
 	g, st, body = v.treeGet(v.other, "catalogue")
 	if st != 200 || g.Node.Children["client-a"] == nil || g.Node.Children["client-b"] != nil {
