@@ -8,7 +8,7 @@
 import { createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { suite, tuple } from "../src/seal";
 import type { MockBuckets } from "./buckets";
-import { MockCFItems } from "./cfitems";
+import { MockCFItems, cfCompare } from "./cfitems";
 import { groupMetadata, sentNames, type EnvGroup, type EnvProposal } from "../src/envsets";
 import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
 import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, entryFromWire, isFile, sshCommentProblem, type DeletedSet, type Edit, type Entry, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
@@ -1316,13 +1316,17 @@ export class MockVault {
       rollback: c.rollback,
     };
   }
-  private cfDiscovery(account: string): CFDiscovery {
+  private cfDiscovery(account: string, conf: CFWebConfig | null): CFDiscovery {
     const ok = (key: string, title: string, scopes: string[]) => ({ key, title, ok: true, status: 200, scopes });
-    return {
-      account_id: account,
+    const ds = {
       zones: [{ name: "example.com", id: "a".repeat(32) }, { name: "example.org", id: "b".repeat(32) }],
       tunnels: [{ name: "Home Tunnel", id: "11111111-2222-3333-4444-555555555555" }],
       d1_databases: [{ name: "app-db", id: "99999999-8888-7777-6666-555555555555" }],
+    };
+    return {
+      account_id: account,
+      ...ds,
+      ...cfCompare(account, ds, conf),
       scripts: ["hello"],
       pages_projects: ["site"],
       r2_buckets: ["assets"],
@@ -1418,7 +1422,7 @@ export class MockVault {
     if (p === "/api/ui/cloudflare/discover" && post) {
       const a = this.live(session, body.attempt_id);
       if (!a.cfCheck?.accounts.some((x) => x.id === body.account_id)) fail(400, "bad_request", "the token does not reach that account");
-      return this.cfDiscovery(String(body.account_id));
+      return this.cfDiscovery(String(body.account_id), this.cf.mode === "off" ? null : this.cf.config);
     }
     if (p === "/api/ui/cloudflare/preview" && post) {
       if (body.config) body = { ...body, config: normalConfig(body.config as CFWebConfig) };
@@ -1465,7 +1469,7 @@ export class MockVault {
         case "lookup":
           c.token = { ...(c.token ?? { kind: "user", token_id: "tokseal00", digest: "5ea1ed00aa11bb22", status: "active", not_before: "", expires_on: "" }), account_id: String(ch.account_id), checked_at: Date.now() };
           this.deps.audit("cf_lookup", "set:" + CF_SET, "account=" + ch.account_id);
-          return { ok: true, action, pinned_sha256: c.pinned, restart_required: false, lookup: this.cfDiscovery(String(ch.account_id)), token: c.token };
+          return { ok: true, action, pinned_sha256: c.pinned, restart_required: false, lookup: this.cfDiscovery(String(ch.account_id), c.config), token: c.token };
       }
       if (typeof ch.attempt_id === "string") this.attempts.delete(ch.attempt_id);
       this.deps.audit("cf_" + action.replace("-", "_"), "config:" + c.pinned, "mock");
