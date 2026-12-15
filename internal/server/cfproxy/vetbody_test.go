@@ -34,6 +34,35 @@ func TestOnWriteHook(t *testing.T) {
 	}
 }
 
+// vetAllow is keyed by the route templates the catalogue reports: each ruleset write carries
+// its listed fields to the write hook.
+func TestOnWriteHookRulesetFields(t *testing.T) {
+	h := newHarness(t)
+	var got []WriteEvent
+	h.p.o.OnWrite = func(e WriteEvent) { got = append(got, e) }
+	h.grant("R", api.CFScopeRulesets, map[string]string{"zone": "example.com"})
+	fakeEntrypoints(h, zoneA)
+	base := "/zones/" + zoneA + "/rulesets"
+	h.cf.result("GET "+base+"/rs1", map[string]any{"id": "rs1", "phase": "http_request_late_transform", "rules": []any{}})
+	rule := map[string]any{"expression": `http.host eq "app.example.com"`, "action": "rewrite"}
+	calls := []struct {
+		method, path, route string
+		body                any
+	}{
+		{"PUT", base + "/phases/http_request_transform/entrypoint", "PUT /zones/{zone}/rulesets/phases/{phase}/entrypoint", map[string]any{"rules": []any{rule}}},
+		{"POST", base, "POST /zones/{zone}/rulesets", map[string]any{"kind": "zone", "phase": "http_request_late_transform", "rules": []any{rule}}},
+		{"PUT", base + "/rs1", "PUT /zones/{zone}/rulesets/{id}", map[string]any{"rules": []any{rule}}},
+		{"POST", base + "/rs1/rules", "POST /zones/{zone}/rulesets/{id}/rules", rule},
+	}
+	for _, c := range calls {
+		got = nil
+		expect(t, h.call(c.method, c.path, c.body, g("R")), 200, "")
+		if len(got) != 1 || got[0].Route != c.route || !strings.Contains(string(got[0].Fields), "app.example.com") {
+			t.Errorf("%s %s: %+v", c.method, c.path, got)
+		}
+	}
+}
+
 // Only allow-listed fields of known routes ever leave the proxy for vetting.
 func TestVetFieldsAllowList(t *testing.T) {
 	fields := func(tmpl, body string) map[string]any {
@@ -67,7 +96,7 @@ func TestVetFieldsAllowList(t *testing.T) {
 	}
 	// Header rule values: action_parameters never pass; an expression that compares a header
 	// loses its string literals.
-	rs := fields("PUT /zones/{zone}/rulesets/phases/{phase*}/entrypoint", `{"rules":[{"action":"rewrite","expression":"http.request.headers[\"x-auth\"][0] eq \"s3cret-header\"","enabled":true,
+	rs := fields("PUT /zones/{zone}/rulesets/phases/{phase}/entrypoint", `{"rules":[{"action":"rewrite","expression":"http.request.headers[\"x-auth\"][0] eq \"s3cret-header\"","enabled":true,
 		"action_parameters":{"headers":{"X-Api-Key":{"operation":"set","value":"s3cret-value"}}}},{"action":"block","expression":"ip.src eq 192.0.2.7","description":"block one"}]}`)
 	all, _ := json.Marshal(rs)
 	if strings.Contains(string(all), "s3cret") || strings.Contains(string(all), "action_parameters") || !strings.Contains(string(all), "ip.src eq 192.0.2.7") || !strings.Contains(string(all), "rewrite") {
