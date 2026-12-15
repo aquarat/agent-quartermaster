@@ -9,8 +9,9 @@ type CFGrantEnded struct {
 	ScopeParams string `json:"scope_params"`
 	Mode        string `json:"mode"`
 	// Token (token mode only): what happened to the minted child token: "deleted" (at
-	// Cloudflare, now), "pending" (the delete failed; the broker retries every minute until
-	// Cloudflare confirms it), or "none" (no token was ever minted for the grant).
+	// Cloudflare, now), "pending" (not deleted yet: the delete failed, or the token was being
+	// minted at that moment; the broker deletes it and retries every minute until Cloudflare
+	// confirms it), or "none" (no token was ever minted for the grant).
 	Token string `json:"token,omitempty"`
 }
 

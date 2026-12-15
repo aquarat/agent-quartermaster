@@ -70,10 +70,15 @@ func (s *Server) handleCFGrantEnd(w http.ResponseWriter, r *http.Request, h *sto
 // revoke does (deleteGrantToken: audited cf_token_delete). A failure is logged and left to the
 // sweeper, which retries every minute until Cloudflare confirms the delete.
 func (s *Server) endGrantToken(ctx context.Context, g *store.Grant) string {
-	if g.TokenID == "" {
-		return api.CFEndTokenNone // never delivered: nothing was minted
-	}
 	fresh, err := s.store.Q().GetGrant(ctx, g.ID) // revoked now: the audit says why
+	if err == nil && fresh.TokenID == "" {
+		if fresh.TokenDelivered {
+			// A mint is in flight (deliverToken): once it has recorded the token it finds the
+			// grant revoked and deletes it, and the sweeper retries if that fails.
+			return api.CFEndTokenPending
+		}
+		return api.CFEndTokenNone // never collected: nothing was minted
+	}
 	if err == nil {
 		err = s.deleteGrantToken(context.WithoutCancel(ctx), fresh)
 	}

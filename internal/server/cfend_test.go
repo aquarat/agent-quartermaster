@@ -162,10 +162,23 @@ func TestCFHostEndsTokenGrant(t *testing.T) {
 		t.Fatal("sweeper did not delete the ended grant's token")
 	}
 
-	// A token grant never collected: nothing was minted.
+	// A mint in flight (the delivery claimed, the token not yet recorded): pending, since
+	// deliverToken deletes the token once it finds the grant revoked.
 	rc, _ := e.cfRequest(c, "cf.workers.deploy", map[string]string{"script": "api"}, "token", 1800)
 	mustStatus(t, "approve", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve"}), 200)
 	sg, err := e.s.Store().Q().GrantByRequest(context.Background(), rc.ID)
+	requireNoError(t, err)
+	if won, err := e.s.Store().Q().MarkTokenDelivering(context.Background(), sg.ID, e.clock.Now()); err != nil || !won {
+		t.Fatalf("claim: %v %v", won, err)
+	}
+	if out, st := e.cfEnd(c, sg.ID, ""); st != 200 || out.Token != api.CFEndTokenPending {
+		t.Fatalf("mint in flight: %d %+v", st, out)
+	}
+
+	// A token grant never collected: nothing was minted.
+	rc, _ = e.cfRequest(c, "cf.workers.deploy", map[string]string{"script": "api"}, "token", 1800)
+	mustStatus(t, "approve", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve"}), 200)
+	sg, err = e.s.Store().Q().GrantByRequest(context.Background(), rc.ID)
 	requireNoError(t, err)
 	if out, st := e.cfEnd(c, sg.ID, ""); st != 200 || out.Token != api.CFEndTokenNone {
 		t.Fatalf("uncollected: %d %+v", st, out)

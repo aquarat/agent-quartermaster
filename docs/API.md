@@ -824,8 +824,9 @@ own item's account and `item` its path.
   is deleted upstream at once. Standing approvals ("approve similar") are the owner's and stay.
   Any address of the host may end its grants. -> `CFGrantEnded {id, item, scope, scope_params,
   mode, token?}`; `token` (token mode only) is `deleted` (deleted at Cloudflare now), `pending`
-  (the delete failed: the grant has ended all the same, the sweeper retries every minute until
-  Cloudflare confirms) or `none` (never collected, so nothing was minted). 404 `not_found` for
+  (not deleted yet: the delete failed, or the token was being minted at that moment; the grant
+  has ended all the same, and the broker deletes the token, the sweeper retrying every minute
+  until Cloudflare confirms) or `none` (never collected, so nothing was minted). 404 `not_found` for
   another host's grant, an unknown id, a grant the host may no longer see, or one on another
   item than `item` names; 409 `conflict` for a grant that has expired or was ended or revoked
   already; 400 for an `item` that is not a path. Audit: `cf_grant_end` (actor `host:<name>`,

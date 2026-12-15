@@ -549,7 +549,9 @@ content back through the proxy with the matching write scope (it is snapshotted 
   mark is undone and the poll returns 502 (the CLI retries).
 - **Deletion**: on grant revoke or when the host ends the grant (`aqmas cf end`; at once, best
   effort) and by the sweeper (every minute) for every token-mode grant revoked, ended or past
-  `not_after` whose token is not yet deleted (retries until 2xx or 404). Every 15 minutes the sweeper also lists upstream tokens named exactly
+  `not_after` whose token is not yet deleted (retries until 2xx or 404). A grant revoked or
+  ended while its token is being minted has the token deleted as soon as the mint records it.
+  Every 15 minutes the sweeper also lists upstream tokens named exactly
   `aqmas:<grant id>:<host>` (other names, including other `aqmas…` tokens, are never touched):
   one past its expiry, or one aqmasd has no record of, is deleted, audited `cf_token_orphan` and pushed.
 - Audit: `cf_token_mint` (grant, token id, permissions), `cf_token_delete`.
