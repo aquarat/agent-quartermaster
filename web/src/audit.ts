@@ -96,6 +96,11 @@ const KNOWN: Record<string, EventInfo> = {
   env_collect_shell: { kind: "token", label: "Values delivered (shell)", groups: ["requests"] },
   env_collect_get: { kind: "warning", label: "Secret value handed out (get)", groups: ["requests"] },
   env_auto_approve: { kind: "auto", label: "Env release auto-approved", groups: ["decisions", "requests"] },
+  ssh_auto_approve: { kind: "auto", label: "SSH logins auto-approved", groups: ["decisions", "requests"] },
+  ssh_standing_create: { kind: "auto", label: "SSH key: don't ask again on", groups: ["decisions"] },
+  vault_ssh_standing_revoke: { kind: "revoke", label: "SSH key: don't ask again stopped", groups: ["decisions"] },
+  standing_ended: { kind: "system", label: "Rule until revoked ended (24 h ceiling)", groups: ["decisions"] },
+  standing_shortened: { kind: "system", label: "Rule shortened to 24 h", groups: ["decisions"] },
   env_standing_revoke: { kind: "revoke", label: "Don't-ask-again off", groups: ["decisions"] },
   // Commands (docs/EXEC.md).
   exec_auto_approve: { kind: "auto", label: "Command auto-approved", groups: ["decisions", "requests"] },

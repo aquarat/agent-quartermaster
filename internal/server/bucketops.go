@@ -1051,6 +1051,9 @@ func (s *Server) holdLive(ctx context.Context, q *store.Q, h bucketHold) (bool, 
 		return r.Status == "approved" && r.Until > now.UnixMilli(), nil
 	case "gh", "ghstanding":
 		return s.ghHoldLive(ctx, q, kind, id), nil
+	case "sshstanding":
+		_, err := q.SSHStandingRule(ctx, id, now)
+		return err == nil || !gone(err), nil
 	case "fj", "fjstanding", "fjissue":
 		return s.fjHoldLive(ctx, q, kind, id), nil
 	case "lin", "linstanding":
@@ -1132,6 +1135,11 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 			return nil, err
 		}
 		out = append(out, gh...)
+		ssh, err := s.sshStandingLiveHolds(ctx, q, row.Ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ssh...)
 		fj, err := s.fjLiveHolds(ctx, q, row.Ref)
 		if err != nil {
 			return nil, err

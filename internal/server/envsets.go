@@ -805,7 +805,7 @@ func (s *Server) envReview(ctx context.Context, q *store.Q, sess string, pk int6
 				if err != nil {
 					return "", err
 				}
-				if in.Standing < 60 || in.Standing > limit || in.TTL <= 0 {
+				if in.Standing < 60 || in.Standing > limit || !standingWithinCeiling(in.Standing) || in.TTL <= 0 {
 					return "", errBad("don't-ask-again is off for this set, or longer than its limit")
 				}
 			}

@@ -44,7 +44,9 @@ So:
 - Some things need no tap: a cached SSH certificate that is still valid, an SSH target the
   owner gave an auto-approval for, the Cloudflare scopes the owner marked automatic.
   Environment values, secrets and signatures always need a tap (or, for signing and for SSH
-  logins with a key, a time-boxed grant the owner approved once).
+  logins with a key, a time-boxed grant the owner approved once), unless the owner chose
+  "don't ask again" on an earlier approval: such a rule lasts 24 hours at most, only the
+  owner makes one, and signing never has one.
 
 ## Is this host set up?
 
@@ -604,6 +606,10 @@ exit status is the command's.
   without a tap and without `--why`, until it runs out, expires or the owner revokes it.
   For several commands, either run them one after the other like this or put them in one
   script and run that.
+- The owner may also have chosen "don't ask again" for that key (up to 24 hours). Then a
+  new grant for the same key, from this host and address, is approved without a tap, no
+  larger than the one the owner approved; nothing changes for you, the command just does
+  not wait. You cannot ask for such a rule: only the owner sets it, on the card.
 - It signs SSH logins with that key and nothing else. It is not a general SSH agent: no
   keys can be added, and `ssh-keygen -Y sign`, Git commit signing with the key or agent
   forwarding tricks are refused.

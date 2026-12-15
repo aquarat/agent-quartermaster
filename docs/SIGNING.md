@@ -83,7 +83,9 @@ host's admission, the organisation's policy or the set changes. Signing needs
 an unlocked broker; requests queue while it is locked. Every signature is in
 the activity log with the key, scheme, digest, artifact name and size,
 requesting host and address. Signing approvals are always an individual
-passkey tap: they are not offered in batches or approval windows.
+passkey tap: they are not offered in batches or approval windows, and there is no "don't ask
+again" for signing (the owner keeps a tap every time; issue #23, decision
+`261215-150000-01`). The broker refuses one.
 
 A time-boxed grant trusts the host for its duration: a compromised agent on
 it can obtain signatures over artifacts of its choosing until the count or

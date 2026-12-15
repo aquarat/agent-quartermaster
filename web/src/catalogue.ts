@@ -51,7 +51,7 @@ export const NEW_ORG_POLICY: Readonly<Policy> = {
   indefinite: true,
   standing_default_seconds: 3600,
   standing_soft_cap_seconds: 86400,
-  standing_indefinite: true,
+  standing_indefinite: false,
 };
 export function planString(value: unknown) {
   return JSON.stringify(value).replace(
@@ -83,20 +83,23 @@ export function proposeCreate(cat: Catalogue, sign: Sign, kind: "organisation" |
   );
 }
 
-export type Duration = Exclude<keyof Policy, "discovery" | "deny_get">;
+/** The policy fields the forms show. `standing_indefinite` is not one: a "don't ask again" rule
+ * lasts 24 hours at most (issue #23), so every form signs it off (withoutForever). */
+export type Duration = Exclude<keyof Policy, "discovery" | "deny_get" | "standing_indefinite">;
+/** A policy as a form starts from it: auto-approval "until revoked" off, whatever was stored. */
+export const withoutForever = (p: Policy): Policy => ({ ...p, standing_indefinite: false });
 export const POLICY_WORDS: Record<Duration, string> = {
   default_seconds: "Grant: default duration (seconds)",
   soft_cap_seconds: "Grant: longest duration (seconds)",
   indefinite: "Grant: offer “until revoked”",
   standing_default_seconds: "Auto-approval: default duration (seconds)",
   standing_soft_cap_seconds: "Auto-approval: longest duration (seconds)",
-  standing_indefinite: "Auto-approval: offer “until revoked”",
 };
 const RULE_WORDS = { auto: "auto-approve", standing: "may have an auto-approval", relax_proxy_duration: "relax the proxy duration" } as const;
 
 /** Settings: one organisation's grant and auto-approval policy, replaced as a whole. */
 export function policyForm(cat: Catalogue, o: Org, sign: Sign): HTMLElement {
-  const next = { ...o.policy };
+  const next = withoutForever(o.policy);
   const rules = o.rules.map((r) => ({ ...r }));
   const setTitle = (id: string) => {
     for (const v of o.services) for (const s of v.sets) if (s.id === id) return `${v.slug}/${s.slug}`;
@@ -106,7 +109,7 @@ export function policyForm(cat: Catalogue, o: Org, sign: Sign): HTMLElement {
     "details",
     { class: "policy-form" },
     h("summary", null, "Grant and auto-approval policy"),
-    h("p", { class: "muted" }, "SSH certificates are capped at the longest duration and never indefinite until KRL distribution is available. Indefinite is never preselected."),
+    h("p", { class: "muted" }, "SSH certificates are capped at the longest duration and never indefinite until KRL distribution is available. Indefinite is never preselected. An auto-approval (“don't ask again”) lasts 24 hours at most, never “until revoked”."),
     h(
       "div",
       { class: "policy-fields" },

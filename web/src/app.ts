@@ -253,14 +253,13 @@ export function approveChoices(p: PendingItem, where: "card" | "sheet" = "card")
         "fieldset",
         { class: "chips" },
         h("legend", null, standLegend),
-        [...new Set([...STANDING_PRESETS, p.max_standing_hours ?? 8])].filter((n) => n <= (p.max_standing_hours ?? 8)).map((n) =>
+        [...new Set([...STANDING_PRESETS, Math.min(p.max_standing_hours ?? 8, 24)])].filter((n) => n <= Math.min(p.max_standing_hours ?? 8, 24)).sort((a, b) => a - b).map((n) =>
           h("label", { class: "chip" }, h("input", { type: "radio", name: name("standing"), value: String(n), checked: n === 0 }), h("span", null, n === 0 ? "No" : `for ${hours(n)}`)),
         ),
       );
   if (p.scoped_facts?.offers_indefinite) ttlSet.append(h("label", null, h("input", { type: "radio", name: name("ttl"), value: "-1" }), " Indefinite — until revoked"));
   const standard = Number(p.scoped_facts?.standing_default ?? 0);
   if (standard > 0 && standard <= (p.max_standing_hours ?? 0) * 3600) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "default" }), ` Policy default: ${duration(standard)}`));
-  if (p.scoped_facts?.offers_standing_indefinite) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "-1" }), " Indefinite standing — until revoked"));
   return {
     el: h("div", { class: "approve-choices" }, ttlSet, standSet),
     read: () => {

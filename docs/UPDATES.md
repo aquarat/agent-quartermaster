@@ -519,6 +519,26 @@ and lapses; hosts' `aqmas linear` gets 404 from the broker and stops with an err
 the key in Linear (Settings → Account → Security & access) if it should not outlive the
 rollback; deleting the item does not revoke it at Linear.
 
+**Unreleased: rolling back "don't ask again" for up to 24 hours (issue #23) to 0.23.0.**
+By hand (decision `261215-150000-01`). **What the upgrade ended stays ended:** at its first
+start the new release ends every "don't ask again" rule that was "until revoked" (Cloudflare)
+and shortens every rule that ran on for more than 24 hours (owner devices, up to 720 hours) to
+24 hours from then, each audited (`standing_ended`, `standing_shortened`). A rollback does not
+bring them back; the owner makes them again on 0.23.0 if wanted (and the next upgrade ends
+them again). Otherwise nothing needs preparation:
+- The table `sign_standing`, its triggers (`sign_standing_end_admission`, `_end_policy`,
+  `_end_set`) and the columns `ssh_keys.standing_cap` and `sign_requests.rule` stay; 0.23.0
+  ignores them. SSH-key rules stop approving while rolled back (requests are cards again);
+  login grants they approved run to their own end. After returning, rules still within their
+  time work again. A purge on 0.23.0 of an SSH key that has a row in `sign_standing` keeps
+  the emptied row as a tombstone, as for item deletions above.
+- The configuration is not rewritten: with `owner_max_standing_hours` (default 720) or
+  `max_standing_hours` above 24, 0.23.0 offers the longer rules again. Set both to 24 or less
+  to keep the ceiling across a rollback (a changed `[ttl]` is a configuration review, as
+  always).
+- Organisation policies are not rewritten: one stored with `standing_indefinite: true` offers
+  rules "until revoked" again on 0.23.0. New organisations made meanwhile have it off.
+
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration

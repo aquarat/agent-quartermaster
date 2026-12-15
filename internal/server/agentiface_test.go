@@ -26,6 +26,7 @@ func (v *vaultEnv) setPolicy(slug string, change func(*api.DurationPolicy)) int 
 			continue
 		}
 		old, next := o.Policy, o.Policy
+		next.StandingIndefinite = false // as the page's form signs it since issue #23
 		change(&next)
 		rules := append([]api.CatalogueRule{}, o.Rules...)
 		raw, _ := json.Marshal(api.CatalogueChange{Owner: cat.OwnerID, Org: o.CatalogueNode, OldPolicy: &old, Policy: &next, OldRules: &o.Rules, Rules: &rules, ResultRevision: o.Revision + 1})
@@ -185,7 +186,7 @@ func TestHostCatalogueDiscovery(t *testing.T) {
 	}
 	// ... and the owner turns listing on for one organisation with the same signed flow.
 	mustStatus(t, "enable discovery", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.Discovery = true }), 200)
-	if raw = catalogueJSON(); !strings.Contains(raw, `"standing_indefinite":true,"discovery":true}`) {
+	if raw = catalogueJSON(); !strings.Contains(raw, `"standing_indefinite":false,"discovery":true}`) {
 		t.Fatalf("the catalogue does not carry the switch: %s", raw)
 	}
 	if !v.audited("org_policy_replace", `"discovery":true`) {

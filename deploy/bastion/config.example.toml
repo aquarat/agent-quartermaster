@@ -21,9 +21,9 @@ max_seconds               = 28800  # 8 h
 min_seconds               = 60
 pending_expiry_seconds    = 600    # undecided requests expire after 10 min
 enrollment_expiry_seconds = 3600
-max_standing_hours        = 24     # "approve similar requests for N hours"
+max_standing_hours        = 24     # "don't ask again" for at most N hours (24 at most)
 owner_max_seconds         = 86400  # SSH only; target caps still apply
-owner_max_standing_hours  = 720    # only where standing approvals are allowed
+owner_max_standing_hours  = 24     # owner devices; 24 at most (a larger value is used as 24)
 
 [ntfy]
 # Random topic name; leave empty to disable ntfy notices (docs/NOTIFICATIONS.md). Once the store

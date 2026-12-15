@@ -59,6 +59,9 @@ type Request struct {
 	// Use is empty for ordinary signing. For an SSH key it is UseSSHAgent
 	// (login signatures) or UseSSHHandout (the private key is delivered once).
 	Use string `json:"use,omitempty"`
+	// Rule names the "don't ask again" rule that approved an SSH login grant without a tap
+	// (the ID of the request whose approval made the rule); empty after a tap.
+	Rule string `json:"rule,omitempty"`
 }
 
 // SSHKey is what an admitted host learns about an SSH key (GET /v2/ssh/key):

@@ -983,6 +983,9 @@ func scanStanding(sc interface{ Scan(...any) error }) (*Standing, error) {
 
 // InsertStanding stores a standing approval.
 func (q *Q) InsertStanding(ctx context.Context, s *Standing) error {
+	if err := standingWithin(ms(s.CreatedAt), ms(s.ExpiresAt)); err != nil {
+		return err
+	}
 	_, err := q.q.ExecContext(ctx, `INSERT INTO standing(id, host_id, host_name, kind, target_host, login_user, max_ttl, created_at, expires_at, source_request_id, peer_address,
 			scope, scope_params, mode)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

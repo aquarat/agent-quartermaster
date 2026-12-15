@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS deleted_sets(set_id TEXT PRIMARY KEY REFERENCES crede
 			return err
 		}
 	}
+	if err = s.initSSHStanding(ctx); err != nil {
+		return err
+	}
 	if err = s.InitGitHub(ctx); err != nil {
 		return err
 	}
@@ -112,7 +115,7 @@ func (t VaultTarget) Path() string { return t.OrgSlug + "/" + t.ServiceSlug + "/
 
 // vaultCols selects one application set. A binned set is read with the slug it
 // had (deleted_sets keeps it; the row itself carries a tombstone slug).
-const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0),EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
+const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0),coalesce(y.standing_cap,0),EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
 
 // vaultLive and vaultBinned complete vaultCols: the sets in use, and the bin.
 const (
@@ -123,7 +126,8 @@ const (
 func scanVault(row interface{ Scan(...any) error }) (t VaultTarget, err error) {
 	var names string
 	var secret, sshKey, cfItem bool
-	if err = row.Scan(&t.OrgID, &t.OrgSlug, &t.OrgTitle, &t.ServiceID, &t.ServiceSlug, &t.ServiceTitle, &t.SetID, &t.SetSlug, &t.SetTitle, &t.Revision, &t.ServiceRevision, &t.PolicyRevision, &names, &t.AllowReveal, &t.Scheme, &t.PublicKey, &t.Origin, &t.Created, &t.Signatures, &secret, &t.Note, &t.URL, &t.StandingCap, &sshKey, &t.Comment, &t.Handout, &cfItem); err != nil {
+	var sshCap int
+	if err = row.Scan(&t.OrgID, &t.OrgSlug, &t.OrgTitle, &t.ServiceID, &t.ServiceSlug, &t.ServiceTitle, &t.SetID, &t.SetSlug, &t.SetTitle, &t.Revision, &t.ServiceRevision, &t.PolicyRevision, &names, &t.AllowReveal, &t.Scheme, &t.PublicKey, &t.Origin, &t.Created, &t.Signatures, &secret, &t.Note, &t.URL, &t.StandingCap, &sshKey, &t.Comment, &t.Handout, &sshCap, &cfItem); err != nil {
 		return t, err
 	}
 	t.Kind = "env-set"
@@ -140,7 +144,7 @@ func scanVault(row interface{ Scan(...any) error }) (t VaultTarget, err error) {
 	} else if t.Scheme != "" {
 		t.Kind, t.StandingCap = "signer", 0
 		if sshKey {
-			t.Kind = "ssh-key"
+			t.Kind, t.StandingCap = "ssh-key", sshCap // off (0) unless the owner set it
 		}
 	} else if secret {
 		t.Kind = "secret"
@@ -354,7 +358,8 @@ const tombstonePrefix = "zz-deleted-"
 // BinSet moves a live application set to the bin. The UPDATE fires the
 // triggers that end everything that could still use the set: drafts, pending
 // requests and approved releases (env_end_revision), signing requests and
-// grants (sign_end_set) and don't-ask-again rules (env_standing_end_revision).
+// grants (sign_end_set) and don't-ask-again rules (env_standing_end_revision,
+// sign_standing_end_set).
 // A set whose revision moved since the owner reviewed it is ErrConflict.
 func (q *Q) BinSet(ctx context.Context, t VaultTarget, passkey int64, digest string, now time.Time) (Ended, error) {
 	var e Ended
@@ -364,7 +369,7 @@ func (q *Q) BinSet(ctx context.Context, t VaultTarget, passkey int64, digest str
 		query string
 	}{
 		{&e.Grants, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM lin_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)`},
-		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM lin_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)`},
+		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM lin_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM sign_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)`},
 		{&e.Releases, `SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='approved' AND NOT consumed AND until_ms>?2`},
 		{&e.Pending, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_issues WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM lin_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)`},
 	} {
@@ -483,6 +488,7 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM env_standing WHERE set_id=?`,
 		`DELETE FROM set_standing WHERE set_id=?`,
 		`DELETE FROM sign_requests WHERE set_id=?`,
+		`DELETE FROM sign_standing WHERE set_id=?`,
 		`DELETE FROM gh_requests WHERE set_id=?`,
 		`DELETE FROM github_items WHERE set_id=?`,
 		`DELETE FROM github_expiry_notices WHERE set_id=?`,
@@ -559,7 +565,7 @@ func (q *Q) SignRequest(ctx context.Context, id string, grant bool) (r signer.Re
 		col = "grant_id"
 	}
 	var b, items string
-	err = q.q.QueryRowContext(ctx, `SELECT id,coalesce(grant_id,''),host,binding,items,peer,reason,ttl,max,deadline,until_ms,status,used,coalesce(use,'') FROM sign_requests WHERE `+col+`=?`, id).Scan(&r.ID, &r.Grant, &host, &b, &items, &r.Peer, &r.Reason, &r.TTL, &r.Max, &r.Deadline, &r.Until, &r.Status, &r.Used, &r.Use)
+	err = q.q.QueryRowContext(ctx, `SELECT id,coalesce(grant_id,''),host,binding,items,peer,reason,ttl,max,deadline,until_ms,status,used,coalesce(use,''),coalesce(rule,'') FROM sign_requests WHERE `+col+`=?`, id).Scan(&r.ID, &r.Grant, &host, &b, &items, &r.Peer, &r.Reason, &r.TTL, &r.Max, &r.Deadline, &r.Until, &r.Status, &r.Used, &r.Use, &r.Rule)
 	if err == nil {
 		err = json.Unmarshal([]byte(b), &r.Binding)
 	}

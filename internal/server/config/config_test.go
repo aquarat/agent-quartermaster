@@ -203,3 +203,31 @@ func TestSameFileIgnoresLive(t *testing.T) {
 		t.Fatal("a changed file compares equal")
 	}
 }
+
+// Every "don't ask again" rule lasts 24 hours at most (issue #23): an older configuration
+// with a longer limit still starts, used as 24 hours, with a warning naming a key the file
+// sets; the values stay as written, so the configuration's pinned fingerprint does not move.
+func TestStandingHoursCeiling(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TTL.ForHost("owner").MaxStandingHours != 24 || c.TTL.ForHost("agent").MaxStandingHours != 24 || len(c.Warnings()) != 0 {
+		t.Fatalf("defaults: %+v %v", c.TTL, c.Warnings())
+	}
+	c, err = Parse([]byte(strings.Replace(example, "max_seconds = 14400", "max_seconds = 14400\nowner_max_standing_hours = 720\nmax_standing_hours = 48", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TTL.OwnerMaxStandingHours != 720 || c.TTL.MaxStandingHours != 48 || c.TTL.ForHost("owner").MaxStandingHours != 24 || c.TTL.ForHost("agent").MaxStandingHours != 24 {
+		t.Fatalf("not as written, or not used as 24: %+v", c.TTL)
+	}
+	if w := c.Warnings(); len(w) != 2 || !strings.Contains(w[0], "max_standing_hours = 48") || !strings.Contains(w[1], "owner_max_standing_hours = 720") {
+		t.Fatalf("warnings %q", w)
+	}
+	for _, class := range []string{"agent", "owner"} {
+		if h := (TTL{MaxStandingHours: 100, OwnerMaxStandingHours: 720}).ForHost(class).MaxStandingHours; h != 24 {
+			t.Fatalf("%s: ForHost %d", class, h)
+		}
+	}
+}

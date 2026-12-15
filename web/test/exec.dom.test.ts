@@ -101,7 +101,7 @@ describe("commands in a DOM", () => {
     const ready = c.querySelector<HTMLButtonElement>("button.ready-tap")!;
     c.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
     const radios = [...c.querySelectorAll<HTMLInputElement>('input[name*="-standing-"]')];
-    expect(radios.map((r) => Number(r.value))).toEqual([0, 3600, 14400, 28800]);
+    expect(radios.map((r) => Number(r.value))).toEqual([0, 3600, 21600, 86400]);
     radios[1]!.checked = true;
     radios[1]!.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     await until(() => !ready.disabled && bodies(`/requests/${ORD}/challenge`).at(-1)?.standing_seconds === 3600);

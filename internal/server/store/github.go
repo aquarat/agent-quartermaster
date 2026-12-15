@@ -265,6 +265,10 @@ func (q *Q) GHPending(ctx context.Context, host int64, now time.Time) (int, erro
 // request.
 func (q *Q) DecideGH(ctx context.Context, id, status, grant string, granted ghaccess.Access, gttl int, until, standingUntil int64) error {
 	if status == "approved" {
+		// The grant starts now and lasts gttl seconds: its rule lasts 24 hours from now at most.
+		if err := standingWithin(until-int64(gttl)*1000, standingUntil); standingUntil > 0 && err != nil {
+			return err
+		}
 		return one(q.q.ExecContext(ctx, `UPDATE gh_requests SET status='approved',grant_id=?,granted=?,gttl=?,until_ms=?,standing_until=? WHERE id=? AND status='pending'`, grant, mustJSON(granted), gttl, until, standingUntil, id))
 	}
 	return one(q.q.ExecContext(ctx, `UPDATE gh_requests SET status=? WHERE id=? AND status='pending'`, status, id))

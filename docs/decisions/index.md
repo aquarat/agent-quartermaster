@@ -30,6 +30,19 @@ those decisions in their "owner decisions" sections.
   that cuts long uploads. Calls under way finish after a grant ends, Revoke cuts them, and
   the CLI asks for the next grant before the end. The credential helper is deferred.
 
+## "Don't ask again" for up to 24 hours (Forgejo #23)
+
+- `261215-150000-01-dont-ask-again-24h.md`: one 24-hour ceiling for every rule of every kind,
+  checked where each rule is made and by the store; no rule "until revoked" (new and stored
+  Cloudflare policies); `owner_max_standing_hours` above 24 is used as 24 (the file and its
+  pinned fingerprint unchanged; a warning for a key the file sets); rules
+  beyond the ceiling end or shorten at start-up (a rollback does not bring them back); the
+  same 1, 6 and 24 hour card steps; `standingKinds` and its test name every kind of request
+  and whether it may carry a rule; a new per-key rule for SSH logins (off by default, 20
+  grants an hour, re-armed by a tap after a restart, Revoke on Approvals); never for signing,
+  a hand-out or other break-glass. The owner's three questions on the issue are open; the
+  record says how each was read meanwhile.
+
 ## Workload grants (Forgejo #16)
 
 - `261213-235700-01-workload-grants.md`: run-scoped grants for one workload of a trusted

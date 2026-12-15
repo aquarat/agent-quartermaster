@@ -294,6 +294,9 @@ func scanEnvStanding(row interface{ Scan(...any) error }) (st envset.Standing, e
 
 // NewEnvStanding records a rule under the ID of the release whose approval made it.
 func (q *Q) NewEnvStanding(ctx context.Context, host int64, st envset.Standing) error {
+	if err := standingWithin(st.Created, st.Expires); err != nil {
+		return err
+	}
 	b, err := json.Marshal(st.Binding)
 	if err != nil {
 		return err
