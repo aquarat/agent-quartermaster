@@ -4242,13 +4242,17 @@ organisations (404 otherwise, and during a migration).
   live read grant of this host, for calls from this address, covers PATH (checked before
   anything is looked up); 404 when the node does not exist or the host may not see it (the same
   answer); 409 when the subtree has more than 20,000 nodes. `limit` (default 200, at most 1000)
-  and `before` page `audit`. Each read is audited (`tree_read`).
+  and `before` page `audit`; one read carries about 1 MiB of entries at most (at least one), so
+  page on from the last `id` returned. Each read is audited (`tree_read`). 429 `rate_limited`
+  past 60 reads and read requests a minute from one host.
 * `POST /v2/tree/requests` `TreeReadIn {path, ttl_seconds?, reason}` → 201 `TreeRequest`
   (`kind` `read`). `ttl_seconds` 0 means 3600; otherwise `[ttl] min_seconds` to 86400 and at most
   the host class's `max_seconds`. 404 when the path does not exist for this host. Approved at
   once (`status` `approved`, `rule` set) when a live "don't ask again" rule of this host and
-  address covers the path and its grant is at least this long; otherwise `pending` and
-  announced (push kind `tree-read`). 429 when the host has five requests pending (all kinds).
+  address covers the path and its grant is at least this long, and the rule has been armed by
+  the owner's tap since the broker started (a restart or Close all pauses every rule:
+  `rule_paused` on the rule's own request); otherwise `pending` and announced (push kind
+  `tree-read`). 429 when the host has five requests pending (all kinds), or past the rate above.
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
@@ -4267,7 +4271,8 @@ organisations (404 otherwise, and during a migration).
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
-standing_until` (0: no rule) and `rule` (the rule that approved it without a card); for a write
+standing_until` (0: no rule), `rule_paused` (the rule waits for a tap after a restart or Close
+all) and `rule` (the rule that approved it without a card); for a write
 `writes`; `note?`, `owner_note?`, `approve_url`. Times are Unix milliseconds.
 
 ## Web API (owner session)

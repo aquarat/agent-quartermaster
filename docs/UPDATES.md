@@ -505,8 +505,9 @@ stop working while rolled back; requests waiting at the rollback are not shown a
 challenge prepared before is refused (0.23.0 does not know the `tree` object). Writes already
 applied stay applied: they were ordinary `fleet_upgrade_off` and `org_policy_replace` changes.
 0.23.0 has no panel to end a read grant, so end the ones that must not outlive the rollback first
-(Hosts → Agents reading and changing aqmas → End); anything left is usable again after
-returning, until its own end.
+(Hosts → Agents reading and changing aqmas → End); a grant left is usable again after
+returning, until its own end, and a "don't ask again" rule left is paused (as after any
+restart) until the owner approves a read with "don't ask again" again.
 
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and

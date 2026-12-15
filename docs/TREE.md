@@ -62,7 +62,11 @@ spelling. A grant on a path covers that path and the paths that start with all o
 4. While a "don't ask again" rule lasts, a later read request **from the same host and
    address**, for the rule's branch or a path below it, and no longer than the rule's grant, is
    approved at once without a card (`tree_auto_approve`). A rule never approves a write and is
-   never created, extended or changed by an agent.
+   never created, extended or changed by an agent. As every other kind of rule
+   ([BUCKETS.md](BUCKETS.md) §5), a rule is armed by the owner's tap in the running broker:
+   after a restart, or Close all, it is **paused** (`rule_paused`; the Hosts page says so) and
+   the next matching request is an ordinary card. Choosing "don't ask again" on that card arms
+   a new rule.
 5. The agent ends its grant (and its rule) with `aqmas tree end ID`; the owner ends any with
    End on the Hosts page. Both need no passkey: they only take access away. Revoking the
    host ends them too.
@@ -99,12 +103,14 @@ boundary. The audit table has no organisation column, so `audit` is a fixed filt
   `request:`, `grant:`, `standing:`, `tree:` of its rows) and its admissions (`org_host:` of its
   enrolment);
 - the fleet order (`fleet:cli`);
-- entries about the organisations that admit it (`organisation:ORG`, `org_policy:ORG`) and
-  their items (`set:SET`).
+- entries about the organisations that admit it (`organisation:ORG`, `org_policy:ORG`), and
+  about their items (`set:SET`) only where the organisation lets hosts list its items
+  (`discovery`), as for the items themselves.
 
 Everything else (other hosts' activity, other organisations, the owner's passkeys, sessions,
 seal and notification settings) is not returned. Newest first, 200 by default, at most 1000 a
-read; `--before ID` pages back.
+read and about 1 MiB of text (at least one entry); `--before ID` pages back from the last
+entry returned, so nothing is skipped.
 
 ### Never in the tree
 
@@ -115,6 +121,14 @@ vetting keys, passkey credentials, sessions, bucket and scope keys, recovery mat
 `TestTreeNoSecretsAndBoundary` stores a secret with a sentinel value and note, walks every path
 of the tree for two hosts in different organisations, and checks the allowlist, the sentinel
 and the boundary.
+
+Two kinds of value are free text the allowlist cannot vet field by field: titles, and the
+`audit` branch, which is one leaf whose entries carry each audit entry's `detail` as written.
+The audit log itself never records a secret value (a token's or key's ID, digest or
+fingerprint at most: `cf_lookup` and `cf_token_mint` name a Cloudflare token ID and account
+ID, for example), so the tree inherits that rule rather than enforcing it: a new audit entry
+that wrote a value would reach every host with an `audit` grant. The sentinel test covers
+only the entries its fixture makes.
 
 ## Writing (Stage 1: narrowing only)
 
@@ -189,14 +203,14 @@ text it read.
 | A secret reaches an agent | Allowlist of fields per node, written by hand from typed rows; no table holding secrets is read by the builder; allowlist and sentinel test over every path |
 | A path trick widens a grant (`..`, `%2e`, `fleet/hosts/web-0` covering `fleet/hosts/web-01`, case, Unicode look-alikes, empty segments) | One canonical spelling (`treepath.Parse` refuses, never repairs); covering compares whole segments; tests |
 | A read grant used from elsewhere, or by another host | Bound to the host's enrolment and address; another host's request is `not_found` |
-| An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most a day and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule |
+| An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most a day and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule; a rule is paused after a restart or Close all until the owner taps again |
 | An agent writes something that widens access, or approves itself | Allowlist of writable paths, narrowing direction checked at proposal and again at apply; decisions, rules, grants, hosts, approvers have no writable path; the card shows each old → new |
 | The card shows one thing and something else is applied | The passkey signs every path, old, new, revision and action; the record is derived again from the store at the tap and compared byte for byte; the page parses and checks the record before signing (`web/src/treeplan.ts`) |
 | A value changes between the card and the tap (by the owner, another agent, or a race) | Compare and swap on value and revision inside the apply transaction; all or none; `stale` |
 | A batch hides a dangerous change among harmless ones | Stage 1 has no dangerous change to hide: everything writable narrows. Stage 3 changes will never be batched (roadmap) |
 | A write bypasses the action's own checks | It goes through the action's own code (`fleetOffQ`; `canon.Parse` and `catalogueApplyQ` with `validateChange`), in the same transaction |
 | Text in the tree (titles, reasons, audit details, host reports) steers the agent | It is data. The guide, the CLI and the MCP tool say so; the CLI strips control characters; nothing in the tree is ever executed |
-| Read volume, or many cards | Every read is audited; at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused |
+| Read volume, or many cards | Every read is audited; at most 60 reads and read requests a minute per host (`429 rate_limited`); at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused; an audit read carries at most 1000 entries and about 1 MiB |
 | A narrowing write used as a denial of service (a policy write ends the organisation's live grants; fleet off stops upgrades) | Each is the owner's tap with that consequence on the card; reversing is the owner's ordinary card |
 
 Residual risks: the owner can approve a harmful narrowing; an approved read lets the agent see
