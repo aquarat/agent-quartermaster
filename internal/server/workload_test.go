@@ -20,6 +20,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/server/vauth"
 	"github.com/aquarat/agent-quartermaster/internal/workload"
 )
@@ -901,4 +902,61 @@ func revokeHostByName(v *vaultEnv, name string) int {
 	}
 	v.t.Fatalf("no host %s", name)
 	return 0
+}
+
+// Workload proposals and grant requests are on the Approvals page like any other request
+// (issue #17): each is announced on every channel, its ntfy notice opens its card (/#r=ID),
+// the push counts it with its kind, and it is counted only while workloads are served (the
+// page has nothing to show otherwise).
+func TestWorkloadPushAndNotice(t *testing.T) {
+	f := newFakePush(t)
+	var nt fakeNtfy
+	v := newVault(t)
+	v.s.notify.TopicURL = nt.start(t)
+	v.usePush(f)
+	mustStatus(t, "subscribe", v.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/wl"), nil), 200)
+	ctx := t.Context()
+
+	in := api.WorkloadPrincipalIn{Role: api.WorkloadLauncher, Name: "harness", Reason: "jobs", Ceiling: &api.WorkloadCeiling{Organisations: []string{"client-a"}, Projects: []string{"p"},
+		Audiences: []string{wlAudience}, Resources: []string{"r"}, Operations: []string{"op"}, MaxTTLSeconds: 600, MaxUses: 1}}
+	cl := v.wlClient(v.agent, workload.NewID, newKey(t))
+	p, err := cl.Propose(ctx, in)
+	requireNoError(t, err)
+	m := f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != p.ID || m.Items[0].Kind != pkWLPrincipal || m.Items[0].Host != "workload" || m.URL != "/#r="+p.ID {
+		t.Fatalf("%+v", m)
+	}
+	if b := nt.waitFor(t, "proposes a workload launcher harness"); !strings.HasSuffix(strings.TrimSpace(b), "/#r="+p.ID) {
+		t.Fatalf("ntfy notice does not open the card: %q", b)
+	}
+
+	// Approved: no longer counted. A grant request is.
+	card, _ := v.wlPending(p.ID)
+	_, st := v.wlTap(canon.WorkloadPrincipalApprove, p.ID, "", principalCard(card))
+	mustStatus(t, "approve principal", st, 200)
+	cl.ID = p.ID
+	wl, err := cl.CreateWorkload(ctx, "client-a", "p", "job", newKey(t))
+	requireNoError(t, err)
+	g, err := cl.RequestGrant(ctx, wl.ID, api.WorkloadGrantIn{Audience: wlAudience, Resource: "r", Operation: "op", TTLSeconds: 60, MaxUses: 1, Reason: "one call"})
+	requireNoError(t, err)
+	m = f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != g.ID || m.Items[0].Kind != pkWLGrant || m.URL != "/#r="+g.ID {
+		t.Fatalf("%+v", m)
+	}
+	if strings.Contains(m.raw, "one call") || strings.Contains(m.raw, "client-a") {
+		t.Fatalf("payload says too much: %s", m.raw)
+	}
+
+	// While workloads are not served (maintenance), the page lists none: neither does the count.
+	snap, err := v.s.store.Q().PendingSnapshot(ctx, v.clock.Now(), "", time.Hour, time.Hour)
+	requireNoError(t, err)
+	if got := v.s.asListed(append([]store.PendingNote(nil), snap...)); len(got) != 1 || got[0].ID != g.ID {
+		t.Fatalf("listed: %+v", got)
+	}
+	v.s.maintenance = true
+	got := v.s.asListed(append([]store.PendingNote(nil), snap...))
+	v.s.maintenance = false
+	if len(got) != 0 {
+		t.Fatalf("listed in maintenance: %+v", got)
+	}
 }

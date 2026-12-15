@@ -91,7 +91,10 @@ describe("navigation", () => {
     // And the dev fixture's SSH target proposal (docs/API.md "SSH target proposals").
     const targets = m.store.targets.proposals.length;
     expect(targets).toBe(1);
-    const waiting = m.store.pending.length + m.store.vault.requests.filter((r) => r.status === "pending").length + proposals + described + targets;
+    // And the dev fixture's workload grant request (docs/WORKLOADS.md; issue #17).
+    const workloads = m.store.workloads.view.grants.filter((g) => g.status === "pending").length + m.store.workloads.view.principals.filter((p) => p.status === "pending").length;
+    expect(workloads).toBe(1);
+    const waiting = m.store.pending.length + m.store.vault.requests.filter((r) => r.status === "pending").length + proposals + described + targets + workloads;
     expect(root.querySelector('.tab[data-tab="approvals"] .tab-count')!.textContent).toBe(String(waiting));
     // Every kind waits in the one list, counted there as on the tab (docs/decisions/
     // 261210-121203-01-approvals-order.md); none of them in the batch panel.

@@ -222,14 +222,17 @@ func (s *Server) flushPush() {
 // asListed makes the snapshot count what the Approvals page lists (handleState): a Cloudflare
 // request is left out while Cloudflare is held for a configuration review (the page cannot
 // show or decide it; it expires), a maintenance task only counts while the bastion feature
-// serves, and an SSH request for a target whose certificates are not bound to the requesting
-// address (source_address = false) is named as such.
+// serves, workload proposals and grant requests only while workloads are served (the page
+// shows them from /api/ui/workloads, empty otherwise), and an SSH request for a target whose
+// certificates are not bound to the requesting address (source_address = false) is named as
+// such.
 func (s *Server) asListed(snap []store.PendingNote) []store.PendingNote {
 	cfHeld := s.cfHeldErr() != nil
+	wlOn := s.workloadsOn()
 	out := snap[:0]
 	for _, p := range snap {
 		switch {
-		case p.Kind == pkCloudflare && cfHeld, p.Kind == pkSetup && !s.bastionOn:
+		case p.Kind == pkCloudflare && cfHeld, p.Kind == pkSetup && !s.bastionOn, (p.Kind == pkWLPrincipal || p.Kind == pkWLGrant) && !wlOn:
 			continue
 		case p.Kind == pkSSH:
 			if t, ok := s.knownTarget(p.Target); ok && t.Unbound() {
