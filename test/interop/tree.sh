@@ -1,8 +1,9 @@
-# Sourced by run.sh; called last, on the sealed broker (docs/TREE.md, Forgejo #22). The real
-# CLI asks to read a branch of aqmas's own data, the owner approves it with a software passkey
-# (shorter, with "don't ask again"), the CLI reads under the grant, and a narrowing write batch
-# is applied with one tap; a widening one is refused before a card. Last because a policy
-# write ends the organisation's live grants.
+# Sourced by run.sh; called on the sealed broker before env_scenario, whose recovery revokes
+# every host (docs/TREE.md, Forgejo #22). The real CLI asks to read a branch of aqmas's own
+# data, the owner approves it with a software passkey (shorter, with "don't ask again"), the CLI
+# reads under the grant, and a narrowing write batch is applied with one tap; a widening one is
+# refused before a card. The write lowers the personal organisation's default, which also ends
+# that organisation's live grants.
 tree_scenario() {
   local w="$T/tree" pid rc def
   mkdir -m 700 "$w"

@@ -516,7 +516,7 @@ source "$ROOT/test/interop/envsets.sh"
 source "$ROOT/test/interop/orgscope.sh"
 source "$ROOT/test/interop/tree.sh"
 orgscope_scenario
-env_scenario
 tree_scenario
+env_scenario
 vet_check
 echo "interop: ALL OK"
