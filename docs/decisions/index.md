@@ -201,7 +201,7 @@ default effort, and prices optional or automatic.
 
 ## Linear access (Forgejo #11)
 
-- `261215-140000-01-linear-access.md`: the owner's personal API key, restricted in Linear;
+- `261215-140000-02-linear-access.md`: the owner's personal API key, restricted in Linear;
   team scoping lives in Linear (one item per key and set of teams); grants name a level
   (`read`, `comment`, `write`) and capabilities, classified per GraphQL call against Linear's
   embedded schema; never-proxied list as proposed; `aqmas linear -- linear …` with a local

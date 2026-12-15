@@ -38,7 +38,7 @@ const (
 )
 
 // Why a root field is refused whatever the grant. The first group is the owner's list of
-// what is never proxied (decision 261215-140000-01, item 3); "unsupported" is what this
+// what is never proxied (decision 261215-140000-02, item 3); "unsupported" is what this
 // release does not offer (deny by default; a later release may classify it).
 const (
 	whyKeys        = "API keys, access keys and OAuth applications are never proxied"

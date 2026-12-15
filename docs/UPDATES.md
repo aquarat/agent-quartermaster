@@ -506,7 +506,7 @@ owner saves the bounds there. A waiting registry request cannot be approved on 0
 (unknown capability), only denied. Other grants and bounds are signed and stored exactly
 as before.
 
-**Unreleased: rolling back from the release with Linear access (decision `261215-140000-01`)
+**Unreleased: rolling back from the release with Linear access (decision `261215-140000-02`)
 to 0.23.0.**
 By hand: delete every Linear item first (Vault → the item → Delete), so that its grants and
 rules end and nothing lists it. 0.23.0 does not know the kind: it would list the item as a

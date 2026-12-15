@@ -5,7 +5,7 @@
 //
 // Calls act as the owner (the item holds the owner's personal API key). Team scoping lives in
 // Linear: each item is one key restricted there to a set of teams, so a grant names only a
-// level and capabilities (decision 261215-140000-01).
+// level and capabilities (decision 261215-140000-02).
 package linaccess
 
 import (

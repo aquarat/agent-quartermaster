@@ -4123,7 +4123,7 @@ Owner side (session, sealed store):
 
 # Linear proxy
 
-Design: [LINEAR.md](LINEAR.md) (decision `261215-140000-01`). Calls act as the owner (the item
+Design: [LINEAR.md](LINEAR.md) (decision `261215-140000-02`). Calls act as the owner (the item
 holds the owner's personal API key, restricted in Linear to some teams); times are Unix
 milliseconds. Types in `internal/api/linear.go` and `internal/linaccess`. Every agent route
 needs a client certificate.

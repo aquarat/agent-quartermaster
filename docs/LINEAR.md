@@ -1,6 +1,6 @@
 # Linear access through aqmas
 
-**Design · 2026-12-15.** Owner decision [`261215-140000-01`](decisions/261215-140000-01-linear-access.md)
+**Design · 2026-12-15.** Owner decision [`261215-140000-02`](decisions/261215-140000-02-linear-access.md)
 (Forgejo issue #11). Modelled on [GITHUB.md](GITHUB.md) and [FORGEJO.md](FORGEJO.md); where this
 page is silent, their rule applies with "Linear" for "GitHub". Wire contract:
 [API.md](API.md#linear-proxy).
