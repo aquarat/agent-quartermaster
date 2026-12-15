@@ -496,61 +496,87 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
-**Rolling back from the container registry release (unreleased, decision
-`261215-142624-01`) to 0.23.0.** Nothing needs preparation and the schema is unchanged.
-0.23.0 has no `/fj/v2/` route, so registry calls stop (404) and `aqmas fj registry` fails.
-End live registry grants first if they should not outlive the rollback; 0.23.0 cannot use
-them, but returning would. Bounds keep `registry_url` and the capability `registry`. 0.23.0
-ignores `registry_url`, lists `registry` among the capabilities, and drops both when the
-owner saves the bounds there. A waiting registry request cannot be approved on 0.23.0
-(unknown capability), only denied. Other grants and bounds are signed and stored exactly
-as before.
+**Unreleased: rolling back the next release to 0.23.0.** The automatic rollback right after an
+install is unaffected. By hand, the short list first; each change's note follows.
 
-**Unreleased: rolling back from the release with Linear access (decision `261215-140000-02`)
-to 0.23.0.**
-By hand: delete every Linear item first (Vault → the item → Delete), so that its grants and
-rules end and nothing lists it. 0.23.0 does not know the kind: it would list the item as a
-signing key that cannot sign (its scheme `linear-key` is unknown to it; signing and SSH routes
-answer `not_found`), which only confuses. The new tables (`linear_items`, `lin_requests`) and
-their triggers (`lin_end_admission`, `lin_end_policy`, `lin_end_set`) stay and are ignored;
-the triggers write only to `lin_requests`. A Linear request waiting at the rollback can no
-longer be decided (0.23.0 has no such vault action; a challenge prepared before is refused)
-and lapses; hosts' `aqmas linear` gets 404 from the broker and stops with an error. Revoke
-the key in Linear (Settings → Account → Security & access) if it should not outlive the
-rollback; deleting the item does not revoke it at Linear.
+- Delete every Linear item (Vault → the item → Delete), and revoke its key in Linear if it
+  should not outlive the rollback.
+- End what must not outlive the rollback and that 0.23.0 has no page to end: live tree read
+  grants (Hosts → Agents reading and changing aqmas → End) and Forgejo registry grants.
+- To keep the 24-hour ceiling of "don't ask again" across the rollback, set
+  `owner_max_standing_hours` and `max_standing_hours` to 24 or less first.
 
-**Unreleased: rolling back "don't ask again" for up to 24 hours (issue #23) to 0.23.0.**
-By hand (decision `261215-150000-01`). **What the upgrade ended stays ended:** at its first
-start the new release ends every "don't ask again" rule that was "until revoked" (Cloudflare)
-and shortens every rule that ran on for more than 24 hours (owner devices, up to 720 hours) to
-24 hours from then, each audited (`standing_ended`, `standing_shortened`). A rollback does not
-bring them back; the owner makes them again on 0.23.0 if wanted (and the next upgrade ends
-them again). Otherwise nothing needs preparation:
-- The table `sign_standing`, its triggers (`sign_standing_end_admission`, `_end_policy`,
-  `_end_set`) and the columns `ssh_keys.standing_cap` and `sign_requests.rule` stay; 0.23.0
-  ignores them. SSH-key rules stop approving while rolled back (requests are cards again);
-  login grants they approved run to their own end. After returning, rules still within their
-  time work again. A purge on 0.23.0 of an SSH key that has a row in `sign_standing` keeps
-  the emptied row as a tombstone, as for item deletions above.
-- The configuration is not rewritten: with `owner_max_standing_hours` (default 720) or
-  `max_standing_hours` above 24, 0.23.0 offers the longer rules again. Set both to 24 or less
-  to keep the ceiling across a rollback (a changed `[ttl]` is a configuration review, as
-  always).
-- Organisation policies are not rewritten: one stored with `standing_indefinite: true` offers
-  rules "until revoked" again on 0.23.0. New organisations made meanwhile have it off.
+The notes, change by change:
 
-**Unreleased: rolling back from the release with aqmas's data tree to 0.23.0.** No
-preparation is needed for safety (decision `261215-150000-02`, [TREE.md](TREE.md)). The table
-`tree_requests` and its trigger `tree_end_host` (on `hosts`) stay; 0.23.0 ignores the table and
-the trigger writes only to it. 0.23.0 has no `/v2/tree…` routes: `aqmas tree` gets 404 and says
-the bastion does not serve the tree, so live read grants and "don't ask again" rules for reads
-stop working while rolled back; requests waiting at the rollback are not shown and lapse, and a
-challenge prepared before is refused (0.23.0 does not know the `tree` object). Writes already
-applied stay applied: they were ordinary `fleet_upgrade_off` and `org_policy_replace` changes.
-0.23.0 has no panel to end a read grant, so end the ones that must not outlive the rollback first
-(Hosts → Agents reading and changing aqmas → End); a grant left is usable again after
-returning, until its own end, and a "don't ask again" rule left is paused (as after any
-restart) until the owner approves a read with "don't ask again" again.
+- **cf.read zone reads (issue #19, decision `261215-133527-01`).** No schema or configuration
+  change. 0.23.0 refuses the new cf.read routes again (`no_grant`): a zone snapshot under
+  cf.read stops at DNSSEC, certificate packs, custom hostnames and the other routes the
+  release added.
+- **A phase's first zone ruleset (issue #24, decision `261215-141500-01`).** No schema or
+  configuration change. 0.23.0 denies the POST that creates one again and compares every rule
+  with every protected name again.
+- **Cloudflare items offer everything their token reaches (issue #21, decision
+  `261215-140000-01`).** No schema or configuration change. 0.23.0 ignores the new discovery
+  fields (`new`, `gone`, `partial`); items and configurations signed meanwhile are read and
+  served as before.
+- **`aqmas cf end` (issue #20).** No schema change. 0.23.0 has no
+  `POST /v1/cf/grants/{id}/end`: `aqmas cf end` says the broker is older and asks for the
+  grants to be revoked on the approval page.
+- **Workload and tree requests on the Approvals page (issue #17).** Nothing is stored. On
+  0.23.0's page, workload proposals and grant requests are decided on Hosts → Workloads only.
+- **Container images through `aqmas fj registry` (issue #18, decision `261215-142624-01`).**
+  Nothing needs preparation and the schema is unchanged. 0.23.0 has no `/fj/v2/` route, so
+  registry calls stop (404) and `aqmas fj registry` fails. End live registry grants first if
+  they should not outlive the rollback; 0.23.0 cannot use them, but returning would. Bounds
+  keep `registry_url` and the capability `registry`. 0.23.0 ignores `registry_url`, lists
+  `registry` among the capabilities, and drops both when the owner saves the bounds there. A
+  waiting registry request cannot be approved on 0.23.0 (unknown capability), only denied.
+  Other grants and bounds are signed and stored exactly as before.
+- **Linear access (issue #11, decision `261215-140000-02`).** Delete every Linear item first
+  (Vault → the item → Delete), so that its grants and rules end and nothing lists it. 0.23.0
+  does not know the kind: it would list the item as a signing key that cannot sign (its scheme
+  `linear-key` is unknown to it; signing and SSH routes answer `not_found`), which only
+  confuses. The new tables (`linear_items`, `lin_requests`) and their triggers
+  (`lin_end_admission`, `lin_end_policy`, `lin_end_set`) stay and are ignored; the triggers
+  write only to `lin_requests`. A Linear request waiting at the rollback can no longer be
+  decided (0.23.0 has no such vault action; a challenge prepared before is refused) and lapses;
+  hosts' `aqmas linear` gets 404 from the broker and stops with an error. Revoke the key in
+  Linear (Settings → Account → Security & access) if it should not outlive the rollback;
+  deleting the item does not revoke it at Linear.
+- **"Don't ask again" for up to 24 hours (issue #23, decision `261215-150000-01`).** **What
+  the upgrade ended stays ended:** at its first start the new release ends every "don't ask
+  again" rule that was "until revoked" (Cloudflare) and shortens every rule that ran on for
+  more than 24 hours (owner devices, up to 720 hours) to 24 hours from then, each audited
+  (`standing_ended`, `standing_shortened`); the same pass covers Linear and tree rules, which
+  are made within the ceiling anyway. A rollback does not bring them back; the owner makes them
+  again on 0.23.0 if wanted (and the next upgrade ends them again). Otherwise nothing needs
+  preparation:
+  - The table `sign_standing`, its triggers (`sign_standing_end_admission`, `_end_policy`,
+    `_end_set`) and the columns `ssh_keys.standing_cap` and `sign_requests.rule` stay; 0.23.0
+    ignores them. SSH-key rules stop approving while rolled back (requests are cards again);
+    login grants they approved run to their own end. After returning, rules still within their
+    time work again. A purge on 0.23.0 of an SSH key that has a row in `sign_standing` keeps
+    the emptied row as a tombstone, as for item deletions below.
+  - The configuration is not rewritten: with `owner_max_standing_hours` (default 720) or
+    `max_standing_hours` above 24, 0.23.0 offers the longer rules again. Set both to 24 or
+    less to keep the ceiling across a rollback (a changed `[ttl]` is a configuration review,
+    as always).
+  - Organisation policies are not rewritten at the upgrade: one stored with
+    `standing_indefinite: true` offers rules "until revoked" again on 0.23.0. A policy saved
+    on the new release (on its page, or by a tree write batch) has it off, as have new
+    organisations.
+- **aqmas's own data tree (issue #22, decision `261215-150000-02`, [TREE.md](TREE.md)).** No
+  preparation is needed for safety. The table `tree_requests` and its trigger `tree_end_host`
+  (on `hosts`) stay; 0.23.0 ignores the table and the trigger writes only to it. 0.23.0 has no
+  `/v2/tree…` routes: `aqmas tree` gets 404 and says the bastion does not serve the tree, so
+  live read grants and "don't ask again" rules for reads stop working while rolled back;
+  requests waiting at the rollback are not shown and lapse, and a challenge prepared before is
+  refused (0.23.0 does not know the `tree` object). Writes already applied stay applied: they
+  were ordinary `fleet_upgrade_off` and `org_policy_replace` changes. 0.23.0 has no panel to
+  end a read grant, so end the ones that must not outlive the rollback first (Hosts → Agents
+  reading and changing aqmas → End); a grant left is usable again after returning, until its
+  own end, and a "don't ask again" rule left is paused (as after any restart) until the owner
+  approves a read with "don't ask again" again.
 
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
