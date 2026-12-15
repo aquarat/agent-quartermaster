@@ -60,9 +60,16 @@ type builtin struct {
 
 // builtins is THE catalogue. The web UI (web/src/cfscopes.ts) carries the same names with its
 // own plain-words text; a scope added here must be added there too.
+//
+// Every field a scope shows (Catalogue.API: title, description, risk, params, TTLs, ...) is in
+// the personal catalogue's pinned fingerprint (organisations.PublicConfig): changing one makes
+// every installation's configuration differ from its pin at the upgrade (a configuration review,
+// and a refused start in a supervised mode such as a seal or bucket migration). Say what a
+// scope newly covers in web/src/cfscopes.ts and the docs; TestCatalogueFingerprintStable holds
+// the text still.
 var builtins = []builtin{
 	{scope: Scope{Name: api.CFScopeRead, Title: "Read Cloudflare configuration",
-		Description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS (DNSSEC included), rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens redacted), Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
+		Description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS, rulesets, zone settings, Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
 		Risk:        api.CFRiskLow, AutoApprove: true, StandingAllowed: true, DefaultTTL: 8 * hour, MaxTTL: 8 * hour},
 		autoEligible: true},
 	{scope: Scope{Name: api.CFScopeReadPrivate, Title: "Read personal data in Cloudflare",
