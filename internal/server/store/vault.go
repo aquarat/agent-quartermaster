@@ -353,7 +353,8 @@ const tombstonePrefix = "zz-deleted-"
 // BinSet moves a live application set to the bin. The UPDATE fires the
 // triggers that end everything that could still use the set: drafts, pending
 // requests and approved releases (env_end_revision), signing requests and
-// grants (sign_end_set) and don't-ask-again rules (env_standing_end_revision).
+// grants (sign_end_set) and don't-ask-again rules (env_standing_end_revision,
+// sign_standing_end_set).
 // A set whose revision moved since the owner reviewed it is ErrConflict.
 func (q *Q) BinSet(ctx context.Context, t VaultTarget, passkey int64, digest string, now time.Time) (Ended, error) {
 	var e Ended
@@ -363,7 +364,7 @@ func (q *Q) BinSet(ctx context.Context, t VaultTarget, passkey int64, digest str
 		query string
 	}{
 		{&e.Grants, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND until_ms>?2)`},
-		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)`},
+		{&e.Standing, `SELECT (SELECT count(*) FROM env_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='approved' AND standing_until>?2)+(SELECT count(*) FROM sign_standing WHERE set_id=?1 AND revoked_at IS NULL AND expires>?2)`},
 		{&e.Releases, `SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='approved' AND NOT consumed AND until_ms>?2`},
 		{&e.Pending, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_issues WHERE set_id=?1 AND status='pending' AND deadline>?2)`},
 	} {

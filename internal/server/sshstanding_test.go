@@ -2,10 +2,12 @@ package server
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/signer"
 )
@@ -125,6 +127,24 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 	if v.sshStatus(hand.ID).Status != "pending" {
 		t.Fatal("a rule approved a hand-out")
 	}
+	// Another address of the same host asks the owner too.
+	db := v.s.store.DB()
+	_, err := db.Exec(`UPDATE sign_standing SET peer='192.0.2.7' WHERE id=?`, req.ID)
+	requireNoError(t, err)
+	moved, st := v.askSSH(v.agent, f, signer.UseSSHAgent, 600, 5)
+	mustStatus(t, "another address", st, 200)
+	if v.sshStatus(moved.ID).Status != "pending" {
+		t.Fatal("a rule approved a request from another address")
+	}
+	_, err = db.Exec(`UPDATE sign_standing SET peer='127.0.0.1' WHERE id=?`, req.ID)
+	requireNoError(t, err)
+	mustStatus(t, "cancel", v.host(v.agent, "POST", "/v2/sign/requests/"+moved.ID+"/cancel", nil, nil), 200)
+	// Deleting the key would end the rule: the deletion card and the answer count it.
+	uses, err := v.s.store.Q().ItemUses(t.Context(), f.id, v.clock.Now())
+	requireNoError(t, err)
+	if !slices.ContainsFunc(uses, func(u api.ItemUse) bool { return u.What == "ssh-login" && u.Kind == "rule" && u.Host == "workload" }) {
+		t.Fatalf("the rule is not among the key's uses: %+v", uses)
+	}
 	// Never a rule on a hand-out (break-glass) or on a signing key (a tap every time).
 	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "sign-approve", "id": hand.ID, "ttl_seconds": 0, "max_signatures": 1, "standing_seconds": 3600}, nil); st != 400 {
 		t.Fatalf("a rule on a hand-out: %d", st)
@@ -210,7 +230,7 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 
 	// The store refuses a rule beyond the 24-hour ceiling, whoever asks.
 	now := v.clock.Now()
-	err := v.s.store.Q().NewSSHStanding(t.Context(), store.SSHStanding{ID: "x", HostID: 1, Binding: req.Binding, Peer: "127.0.0.1", MaxTTL: 60, MaxSignatures: 1, Created: now.UnixMilli(), Expires: now.Add(24*time.Hour + time.Second).UnixMilli()})
+	err = v.s.store.Q().NewSSHStanding(t.Context(), store.SSHStanding{ID: "x", HostID: 1, Binding: req.Binding, Peer: "127.0.0.1", MaxTTL: 60, MaxSignatures: 1, Created: now.UnixMilli(), Expires: now.Add(24*time.Hour + time.Second).UnixMilli()})
 	if !errors.Is(err, store.ErrStandingCeiling) {
 		t.Fatalf("a 24 h 1 s rule: %v", err)
 	}
