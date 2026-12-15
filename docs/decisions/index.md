@@ -11,6 +11,17 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## aqmas's own data tree (Forgejo #22)
+
+- `261215-150000-01-data-tree.md`: agents ask to read a branch of aqmas's own data (fleet,
+  hosts, catalogue, approvals, audit) and propose batches of narrowing writes. Reads stop at
+  the organisation boundary, evaluated at each read, and never include secrets (an allowlist of
+  fields per node, tested over every path); paths have one spelling and cover whole segments;
+  the owner chooses the grant's length and "don't ask again" for reads (at most a day). Writes
+  are an allowlist of narrowing changes, each applied by one existing canonical action
+  (`fleet:off`, `org_policy:replace`) in one transaction, all or none, compare and swap against
+  the values on the card. The roadmap's four open questions are built the cautious way.
+
 ## Workload grants (Forgejo #16)
 
 - `261213-235700-01-workload-grants.md`: run-scoped grants for one workload of a trusted

@@ -496,6 +496,18 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Unreleased: rolling back from the release with aqmas's data tree to 0.23.0.** No
+preparation is needed for safety (decision `261215-150000-01`, [TREE.md](TREE.md)). The table
+`tree_requests` and its trigger `tree_end_host` (on `hosts`) stay; 0.23.0 ignores the table and
+the trigger writes only to it. 0.23.0 has no `/v2/tree…` routes: `aqmas tree` gets 404 and says
+the bastion does not serve the tree, so live read grants and "don't ask again" rules for reads
+stop working while rolled back; requests waiting at the rollback are not shown and lapse, and a
+challenge prepared before is refused (0.23.0 does not know the `tree` object). Writes already
+applied stay applied: they were ordinary `fleet_upgrade_off` and `org_policy_replace` changes.
+0.23.0 has no panel to end a read grant, so end the ones that must not outlive the rollback first
+(Hosts → Agents reading and changing aqmas → End); anything left is usable again after
+returning, until its own end.
+
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration
