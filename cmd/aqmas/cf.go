@@ -43,6 +43,10 @@ Usage:
   aqmas cf snapshot PATH list [--object KEY] [--type T] [--grant ID] [--json]
   aqmas cf snapshot PATH get ID [-o FILE]
       Snapshots aqmasd took before/after writes (needs an active grant on the item).
+  aqmas cf end PATH [--grant ID]... [--json]
+      End this host's active grants on the item now, or only those named; no owner tap (it
+      only takes access away). A token-mode grant's child token is deleted at Cloudflare.
+      End a grant as soon as the work is done, a cf.admin grant above all.
 
 Exit codes: 0 ok (cf env/curl/token: the command's own), 1 error or upstream non-2xx,
 2 usage, 3 denied / aqmas refusal (no_grant, denied, guard_rail, mixed_items, held),
@@ -361,6 +365,15 @@ func runCF(ctx context.Context, env *client.Env, args []string) int {
 			return fail(err)
 		}
 		return code
+	case "end":
+		f, err := parseArgs(rest, map[string]int{"grant": flagMulti, "json": flagBool})
+		if err != nil {
+			return fail(err)
+		}
+		if len(f.pos) > 0 || f.cmd != nil {
+			return fail(&client.UsageError{Msg: "usage: aqmas cf end [PATH] [--grant ID]... [--json]"})
+		}
+		return fail(env.CFEnd(ctx, item, f.multi["grant"], f.bool["json"]))
 	case "snapshot", "snapshots":
 		if len(rest) == 0 {
 			return fail(&client.UsageError{Msg: "usage: aqmas cf snapshot [PATH] list|get ..."})

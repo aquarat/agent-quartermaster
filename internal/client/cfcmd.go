@@ -296,6 +296,10 @@ func (e *Env) CFRequestCmd(ctx context.Context, spec CFRequestSpec, ttl time.Dur
 	} else {
 		fmt.Fprintf(e.Stdout, "use      aqmas cf api %s... | aqmas cf env %s-- CMD\n", item, item)
 	}
+	fmt.Fprintf(e.Stdout, "end      aqmas cf end %s--grant %s (once the work is done)\n", item, sanitize(g.ID))
+	if g.Cloudflare.Scope == api.CFScopeAdmin {
+		e.logf("cf.admin is the widest scope there is: end it with `aqmas cf end %s--grant %s` as soon as the work is done", item, sanitize(g.ID))
+	}
 	return nil
 }
 

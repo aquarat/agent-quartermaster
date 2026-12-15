@@ -16,6 +16,7 @@
 # (exact, wildcard, destinations; not overridable even with cf.admin) and the PATCH refusal;
 # a cf.admin override of an overridable guard; child-token mint with name/expiry/IP condition,
 # use, and deletion by the sweeper after expiry; revoke of a proxy grant takes effect at once;
+# the host ending its own cf.admin grant (aqmas cf end) takes effect at once;
 # audit rows; no fake parent token value in any log or output; optionally wrangler deploy +
 # d1 execute through `aqmas cf env` and the real proxy.
 set -Eeuo pipefail
@@ -305,6 +306,19 @@ cfapi GET /user/tokens --grant "$ADM_GID" >/dev/null 2>&1 || RC=$?
 ((RC == 3)) || fail "cf.admin reached /user/tokens"
 ok "cf.admin (card approved 30 min): overrides tunnel-traefik-sni; cannot override the id. guard or reach /user/tokens; override refused for other grants"
 
+# --- the host ends its cf.admin grant itself: no card, refused at once ---
+"$AQMAS" cf end --grant "$ADM_GID" </dev/null >"$T/end.out" 2>"$T/end.err" || { cat "$T/end.err"; fail "aqmas cf end"; }
+grep -q "^ended    $ADM_GID cf.admin" "$T/end.out" || { cat "$T/end.out"; fail "aqmas cf end output"; }
+RC=0
+cfapi GET /zones --grant "$ADM_GID" >/dev/null 2>"$T/end-use.err" || RC=$?
+((RC == 3)) || { cat "$T/end-use.err"; fail "ended cf.admin grant still works (exit $RC)"; }
+"$AQMAS" list --json | bun -e 'const j = await Bun.stdin.json(); if (j.grants.some((g) => g.id === process.argv[1])) process.exit(1)' "$ADM_GID" ||
+	fail "ended grant still listed by aqmas list"
+RC=0
+"$AQMAS" cf end --grant "$ADM_GID" </dev/null >"$T/end2.out" 2>&1 || RC=$?
+((RC == 0)) && grep -q "skipped  $ADM_GID: no longer active" "$T/end2.out" || { cat "$T/end2.out"; fail "ending twice (exit $RC)"; }
+ok "aqmas cf end --grant: the host ends its cf.admin grant without a card; refused at once, gone from aqmas list"
+
 # --- child token: mint once, name/expiry/IP condition, use, deletion after expiry ---
 "$AQMAS" cf token cf.workers.deploy script=interop-worker --ttl 1m --why "interop token" -- \
 	sh -c 'curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$0/client/v4/user/tokens/verify"' "$FAKE" \
@@ -374,8 +388,8 @@ fi
 
 # --- audit ---
 owner state | bun -e 'const s = await Bun.stdin.json(); const a = new Set(s.recent.map((x) => x.action));
-for (const w of ["cf_write", "cf_refused", "cf_token_mint"]) if (!a.has(w)) { console.error("missing " + w, [...a]); process.exit(1) }' || fail "audit rows"
-ok "audit has cf_write, cf_refused, cf_token_mint"
+for (const w of ["cf_write", "cf_refused", "cf_token_mint", "cf_grant_end"]) if (!a.has(w)) { console.error("missing " + w, [...a]); process.exit(1) }' || fail "audit rows"
+ok "audit has cf_write, cf_refused, cf_token_mint, cf_grant_end"
 
 # --- the child token is deleted upstream after expiry (sweeper, every minute) ---
 for _ in $(seq 180); do
