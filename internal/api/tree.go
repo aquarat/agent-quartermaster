@@ -19,13 +19,14 @@ const (
 // Tree limits.
 const (
 	TreeMaxWrites         = 16
-	TreeMaxReadSeconds    = 86400 // the longest read grant
-	TreeMaxRuleSeconds    = 86400 // the longest "don't ask again" for reads (owner, 2026-12-15)
-	TreeDefaultSeconds    = 3600  // a read grant's default length (owner, 2026-12-11)
-	TreeAuditDefault      = 200   // audit entries a read returns by default
-	TreeAuditMax          = 1000  // and at most
-	TreeMaxNodes          = 20000 // a read of a larger subtree is refused: read a narrower path
-	TreeMaxStringValue    = 32    // a written string value is an enumerated word
+	TreeMaxReadSeconds    = 86400   // the longest read grant
+	TreeMaxRuleSeconds    = 86400   // the longest "don't ask again" for reads (owner, 2026-12-15)
+	TreeDefaultSeconds    = 3600    // a read grant's default length (owner, 2026-12-11)
+	TreeAuditDefault      = 200     // audit entries a read returns by default
+	TreeAuditMax          = 1000    // and at most
+	TreeAuditMaxBytes     = 1 << 20 // and about this much text: page back with before
+	TreeMaxNodes          = 20000   // a read of a larger subtree is refused: read a narrower path
+	TreeMaxStringValue    = 32      // a written string value is an enumerated word
 	TreeMaxPendingPerHost = 5
 )
 
@@ -110,6 +111,10 @@ type TreeRequest struct {
 	Until         int64  `json:"until,omitempty"`
 	StandingUntil int64  `json:"standing_until,omitempty"`
 	Rule          string `json:"rule,omitempty"`
+	// RulePaused: the "don't ask again" rule has not been armed by a tap since the broker
+	// started (or since Close all), so it approves nothing: the next matching request is a
+	// card, as for every other kind of rule.
+	RulePaused bool `json:"rule_paused,omitempty"`
 	// Write: the batch.
 	Writes     []TreeChange `json:"writes,omitempty"`
 	Note       string       `json:"note,omitempty"`

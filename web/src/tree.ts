@@ -331,7 +331,11 @@ export class TreePanel {
             " reads ",
             h("bdi", null, vt(r.path ?? "")),
             (r.until ?? 0) > now ? ` for ${countdown(r.until!, now)} more` : " (grant ended)",
-            (r.standing_until ?? 0) > now ? `; asks again without a card for ${countdown(r.standing_until!, now)}` : "",
+            (r.standing_until ?? 0) > now
+              ? r.rule_paused
+                ? `; "don't ask again" is paused since the broker restarted (or Close all): its next request is a card (${countdown(r.standing_until!, now)} left)`
+                : `; asks again without a card for ${countdown(r.standing_until!, now)}`
+              : "",
             r.rule ? " (approved by a rule)" : "",
             " ",
             h("button", { type: "button", class: "btn small", "data-act": "revoke", on: { click: () => this.revoke(r.id) } }, "End"),

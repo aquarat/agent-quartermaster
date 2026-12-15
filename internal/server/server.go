@@ -135,6 +135,9 @@ type Server struct {
 	fleet   fleetState
 	// wl throttles the audit of workload check refusals (workload.go).
 	wl wlState
+	// tree holds the "don't ask again" rules for tree reads armed in this process, and the
+	// per-host rate of tree calls (tree.go).
+	tree treeState
 }
 
 // DBPath returns the database path for a data dir.

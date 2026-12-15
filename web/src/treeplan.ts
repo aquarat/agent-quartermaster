@@ -31,6 +31,8 @@ export interface TreeRequest {
   until?: number;
   standing_until?: number;
   rule?: string;
+  /** The "don't ask again" rule waits for a tap after a restart or Close all. */
+  rule_paused?: boolean;
   writes?: TreeChange[];
   note?: string;
 }

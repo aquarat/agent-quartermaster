@@ -205,12 +205,18 @@ func (q *Q) TreeAudit(ctx context.Context, h *Host, orgs, sets []string, before 
 	}
 	args = append(args, before, limit)
 	out := []api.TreeAuditEntry{}
+	size, full := 0, false
 	err := q.rows(ctx, `SELECT id,at,actor,action,object,detail FROM audit WHERE (`+where+`) AND id<? ORDER BY id DESC LIMIT ?`, func(rs *sql.Rows) error {
 		var e api.TreeAuditEntry
 		var at int64
 		err := rs.Scan(&e.ID, &at, &e.Actor, &e.Action, &e.Object, &e.Detail)
 		e.At = fromMS(at).Format(time.RFC3339)
-		out = append(out, e)
+		// A read carries at most about TreeAuditMaxBytes (at least one entry); the rest is
+		// read by paging back from the last entry (before=ID), so nothing is skipped.
+		size += len(e.Actor) + len(e.Action) + len(e.Object) + len(e.Detail) + 64
+		if full = full || len(out) > 0 && size > api.TreeAuditMaxBytes; !full {
+			out = append(out, e)
+		}
 		return err
 	}, args...)
 	return out, err

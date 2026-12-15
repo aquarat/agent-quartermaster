@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +30,82 @@ import (
 // chosen by the owner on the card) is on the same row and approves only later reads.
 
 const noteTree = "tree" // owner_notes kind
+
+// treeCallsPerMinute is how many reads and read requests one host may make in a minute. Each
+// is audited and may scan the audit log, inside the store's one writer.
+const treeCallsPerMinute = 60
+
+// treeState is what the tree keeps in memory.
+type treeState struct {
+	mu sync.Mutex
+	// armed are the "don't ask again" rules (by request ID) the owner's tap armed in this
+	// process. As every other kind of rule (docs/BUCKETS.md §5), a rule approves nothing
+	// after a restart or Close all until the owner taps again: until then the next matching
+	// request is an ordinary card.
+	armed map[string]bool
+	calls map[int64]*treeWindow // tree calls per host in the current minute
+}
+
+type treeWindow struct {
+	start time.Time
+	n     int
+}
+
+func (st *treeState) arm(id string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.armed == nil {
+		st.armed = map[string]bool{}
+	}
+	st.armed[id] = true
+}
+
+func (st *treeState) isArmed(id string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.armed[id]
+}
+
+// disarmAll pauses every rule (Close all).
+func (st *treeState) disarmAll() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	clear(st.armed)
+}
+
+// allow counts one tree call of a host and reports whether it is within the rate.
+func (st *treeState) allow(host int64, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.calls == nil {
+		st.calls = map[int64]*treeWindow{}
+	}
+	w := st.calls[host]
+	if w == nil || now.Sub(w.start) >= time.Minute || now.Before(w.start) {
+		if len(st.calls) > 4096 {
+			for k, x := range st.calls {
+				if now.Sub(x.start) >= time.Minute {
+					delete(st.calls, k)
+				}
+			}
+		}
+		w = &treeWindow{start: now}
+		st.calls[host] = w
+	}
+	if w.n >= treeCallsPerMinute {
+		return false
+	}
+	w.n++
+	return true
+}
+
+func (s *Server) treeRateLimited(w http.ResponseWriter, r *http.Request, h *store.Host) bool {
+	if s.tree.allow(h.ID, s.now()) {
+		return false
+	}
+	s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("at most %d tree reads and read requests a minute from one host: wait a minute", treeCallsPerMinute)})
+	return true
+}
 
 func (s *Server) treeOn() bool { return s.store.Q().Scoped() && !s.maintenance }
 
@@ -74,6 +151,7 @@ func (s *Server) treeOut(t store.TreeReq, now time.Time) api.TreeRequest {
 		out.Status = api.StatusExpired
 	}
 	out.ApproveURL = s.approveURL(out.ID)
+	out.RulePaused = out.Kind == api.TreeRead && out.Status == api.StatusApproved && out.StandingUntil > now.UnixMilli() && !s.tree.isArmed(out.ID)
 	return out
 }
 
@@ -89,6 +167,9 @@ func (s *Server) treeGet(w http.ResponseWriter, r *http.Request, h *store.Host) 
 	p, err := treepath.Parse(r.URL.Query().Get("path"))
 	if err != nil {
 		s.writeErr(w, r, errBad(err.Error()))
+		return
+	}
+	if s.treeRateLimited(w, r, h) {
 		return
 	}
 	var ao treeAuditOpts
@@ -172,6 +253,9 @@ func (s *Server) treeReadRequest(w http.ResponseWriter, r *http.Request, h *stor
 		s.writeErr(w, r, err)
 		return
 	}
+	if s.treeRateLimited(w, r, h) {
+		return
+	}
 	ttl := in.TTLSeconds
 	if ttl == 0 {
 		ttl = api.TreeDefaultSeconds
@@ -215,8 +299,8 @@ func (s *Server) treeReadRequest(w http.ResponseWriter, r *http.Request, h *stor
 		}
 		for _, rule := range rules {
 			rp, err := treepath.Parse(rule.R.Path)
-			if err != nil || !rp.Covers(p) || ttl > rule.R.GrantSeconds {
-				continue
+			if err != nil || !rp.Covers(p) || ttl > rule.R.GrantSeconds || !s.tree.isArmed(rule.R.ID) {
+				continue // a rule not armed in this process (a restart, Close all) asks the owner
 			}
 			x := &out.R
 			x.Status, x.Decided, x.GrantSeconds, x.Until, x.Rule = api.StatusApproved, now.UnixMilli(), ttl, now.UnixMilli()+int64(ttl)*1000, rule.R.ID
@@ -700,6 +784,9 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 	}
 	if out.R.Status == api.StatusApplied {
 		s.reconcileHolds(ctx) // a policy replacement ends rules and releases: their holds go
+	}
+	if out.R.Kind == api.TreeRead && out.R.Status == api.StatusApproved && out.R.StandingUntil > 0 {
+		s.tree.arm(out.R.ID) // the owner's tap arms the rule in this process
 	}
 	s.bcast.notify()
 	s.notify.Send("aqmas: "+summary, "aqmas: "+summary+" [ref "+ref(id)+"]", s.cfg.PublicBaseURL)

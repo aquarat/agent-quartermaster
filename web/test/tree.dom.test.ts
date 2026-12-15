@@ -171,4 +171,17 @@ describe("Hosts → agents reading and changing aqmas", () => {
     const prepared = await prepareTree(ok.api, "write-approve", write);
     expect(prepared.description.headline).toContain("all or none");
   });
+
+  test("a live rule says when it is paused (after a restart or Close all)", async () => {
+    const now = Date.now();
+    const live = { ...read, status: "approved", until: now + 600_000, standing_until: now + 3_600_000 };
+    const armed = new TreePanel(stubApi({ pending: [], live: [live], max_rule_seconds: 86400 }, () => "").api, fakeAuth());
+    await armed.load();
+    expect(armed.el.querySelector(".tree-live")!.textContent).toContain("asks again without a card");
+    const paused = new TreePanel(stubApi({ pending: [], live: [{ ...live, rule_paused: true }], max_rule_seconds: 86400 }, () => "").api, fakeAuth());
+    await paused.load();
+    const text = paused.el.querySelector(".tree-live")!.textContent!;
+    expect(text).toContain("is paused");
+    expect(text).not.toContain("asks again without a card");
+  });
 });

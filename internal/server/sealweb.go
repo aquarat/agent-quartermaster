@@ -573,6 +573,7 @@ func (s *Server) closeAll() {
 	z.capabilities.wipe()
 	z.orgScopes.wipe()
 	z.pool.closeAll()
+	s.tree.disarmAll() // tree "don't ask again" rules wait for a tap again (tree.go)
 }
 
 // rekey replaces a scope key and every bucket key of the scope, re-encrypts
