@@ -286,12 +286,12 @@ export function lookupNote(d: CFDiscovery, add?: () => void): HTMLElement {
       ? h(
           "div",
           { class: "cf-new warn" },
-          h("p", null, h("strong", null, "Not named here: "), names(fresh).map((x, i) => [i ? "; " : "", x]), ". Agents cannot name them until you add them (one tap, which ends this configuration's grants as every change does)."),
+          h("p", null, h("strong", null, "Not named here: "), names(fresh).map((x, i) => [i ? "; " : "", x]), ". Agents cannot name them until you add them (one tap, which ends this configuration's grants as every change does). Any you left out on purpose show here too: Add them… ticks them all, so untick those."),
           add ? h("div", { class: "actions start" }, btn("Add them…", "approve small", add)) : null,
         )
       : null,
     n(gone) ? h("p", { class: "warn cf-gone" }, h("strong", null, "No longer listed by Cloudflare: "), names(gone).map((x, i) => [i ? "; " : "", x]), ". Calls to them fail; remove them with Configure… if they are gone for good.") : null,
-    !n(fresh) && !n(gone) ? h("p", { class: "ok" }, "Everything Cloudflare lists is named here, and nothing more.") : null,
+    !n(fresh) && !n(gone) && !(d.partial ?? []).length ? h("p", { class: "ok" },"Everything Cloudflare lists is named here, and nothing more.") : null,
     partialNote(d),
   );
 }

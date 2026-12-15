@@ -728,7 +728,8 @@ the configuration and these actions, each one tap over a text the page checks fi
   **Add them…** opens Configure with them ticked, and the owner's tap adds them. That is a
   configuration change like any other, so it ends what every change ends (below). This is
   needed because the auto-approved `cf.read` covers every named zone, so adding one widens
-  it.
+  it. aqmas keeps no record of what was unticked, so an object left out on purpose shows as new
+  on every Look up, and Add them… ticks it too: untick it again before the tap.
 - **Configure…**: the editor above. **Every change ends every Cloudflare grant, every "approve
   similar" rule for Cloudflare, every pending Cloudflare request and every open approval window
   that includes Cloudflare** (as a reviewed file change does); the card says so and how many

@@ -242,4 +242,17 @@ describe("Cloudflare from the web in a DOM", () => {
     buttonOf(item, "Confirm with passkey").click();
     await until(() => cf.rollback === undefined);
   });
+
+  test("a Look up's note: nothing new or gone says so only when every list was answered in full", async () => {
+    const { lookupNote } = await import("../src/cloudflarePage");
+    const none = { zones: [], tunnels: [], d1_databases: [] };
+    const d = { account_id: "a".repeat(32), zones: [{ name: "example.com", id: "a".repeat(32) }], tunnels: [], d1_databases: [], scripts: [], pages_projects: [], r2_buckets: [], kv_namespaces: [], probes: [], notes: [], new: none, gone: none, partial: [] as string[] };
+    expect(lookupNote(d).textContent).toContain("Everything Cloudflare lists is named here");
+    const part = lookupNote({ ...d, partial: ["tunnels"] }).textContent!;
+    expect(part).not.toContain("Everything Cloudflare lists is named here");
+    expect(part).toContain("did not list the tunnels in full");
+    const fresh = lookupNote({ ...d, new: { ...none, zones: [{ name: "example.org", id: "b".repeat(32) }] } }, () => {});
+    expect(fresh.textContent).toContain("example.org");
+    expect([...fresh.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Add them…"]);
+  });
 });
