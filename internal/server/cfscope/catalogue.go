@@ -62,7 +62,7 @@ type builtin struct {
 // own plain-words text; a scope added here must be added there too.
 var builtins = []builtin{
 	{scope: Scope{Name: api.CFScopeRead, Title: "Read Cloudflare configuration",
-		Description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS, rulesets, zone settings, Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
+		Description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS (DNSSEC included), rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens redacted), Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
 		Risk:        api.CFRiskLow, AutoApprove: true, StandingAllowed: true, DefaultTTL: 8 * hour, MaxTTL: 8 * hour},
 		autoEligible: true},
 	{scope: Scope{Name: api.CFScopeReadPrivate, Title: "Read personal data in Cloudflare",

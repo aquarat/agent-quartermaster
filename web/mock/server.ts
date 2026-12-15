@@ -95,7 +95,7 @@ interface MockCFScope {
 export const MOCK_CF_SCOPES: Record<string, MockCFScope> = {
   "cf.read": {
     title: "Read Cloudflare configuration",
-    description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS, rulesets, zone settings, Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
+    description: "GET only, on an allow-list: tunnels and their config, Access apps/policies/groups, zones, DNS (DNSSEC included), rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens redacted), Workers/Pages/R2/D1 metadata. Never secrets, tokens, logs with personal data or object data.",
     risk: "low",
     standing: true,
     maxTTL: 28800,
