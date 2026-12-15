@@ -334,6 +334,12 @@ func TestLinearItemGrantsAndProxy(t *testing.T) {
 	if got.Status != "pending" {
 		t.Fatalf("beyond the rule: %+v", got)
 	}
+	// It counts in the push and phone count as the Approvals page lists it.
+	snap, err := v.s.store.Q().PendingSnapshot(t.Context(), v.clock.Now(), "", time.Hour, time.Hour)
+	requireNoError(t, err)
+	if l := v.s.asListed(snap); len(l) != 1 || l[0].ID != more.ID || l[0].Kind != pkLinear {
+		t.Fatalf("listed: %+v", l)
+	}
 	// A denial with the owner's reason.
 	mustStatus(t, "deny", v.linDecide("linear-deny", more.ID, nil, "Comment only for now."), 200)
 	mustStatus(t, "status after deny", v.host(v.agent, "GET", "/v2/linear/requests/"+more.ID, nil, &got), 200)
