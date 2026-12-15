@@ -184,7 +184,21 @@ always refused with a hint); `POST /accounts/{acct}/access/apps/{id}/policies`, 
 `…/rulesets/phases/{phase}/entrypoint`; `PUT /zones/{zone}/rulesets/phases/{phase}/entrypoint`
 (S:ruleset-entrypoint, G:ruleset); `POST /zones/{zone}/rulesets/{id}/rules`, `PATCH|DELETE
 …/rulesets/{id}/rules/{id}` (S:ruleset, G:ruleset: the ruleset's `phase`, read from the
-before-snapshot, must be allowed and equal the `phase` param when set).
+before-snapshot, must be allowed and equal the `phase` param when set); `POST
+/zones/{zone}/rulesets` (S:ruleset-entrypoint, G:ruleset), which is how OpenTofu and Terraform
+create a ruleset. It is accepted only when it amounts to the entrypoint PUT: the body's `kind`
+is `zone` (any other kind, or none, is 403 `denied`, also for `cf.admin`), its `phase` is
+allowed and equals the `phase` param when set (scope enforcement, as `{phase}`), and the
+phase has no ruleset yet. aqmasd checks the last one with the before GET of the phase
+entrypoint: only a 404 lets the POST through; an existing ruleset is 403 `denied`, naming its
+id (change it by id, or import it into OpenTofu). If another client creates the phase's
+ruleset between that GET and the POST, Cloudflare refuses the POST itself (a phase has at
+most one zone ruleset; 400, code 20217), so nothing is replaced. The rules in the body go
+through the same guard rails as a first entrypoint PUT (`ruleset-protected-hostname`), and the
+snapshots are the entrypoint's (`ruleset-entrypoint:<zone id>:<phase>`, before = missing).
+Deleting a ruleset stays denied (section 3). Known limit: the provider's later updates (`PUT
+…/rulesets/{id}`) send no rule ids (provider 5.x computes them), so `ruleset-keep-rules`
+refuses an update of a ruleset that has rules.
 
 **`cf.zone-settings`** (zone): GET settings; `PATCH /zones/{zone}/settings/{name}` and `PATCH
 /zones/{zone}/settings` (bulk `{"items":[…]}`) (S:zone-setting, G:zone-settings).
@@ -313,10 +327,11 @@ Refused with 403 `denied` (and an audit row, and a push for the first four group
   /zones/*`; non-GET under `/zones/*/hostnames/settings`, `/zones/*/pagerules`,
   `/zones/*/snippets`, `/zones/*/workers/filters`, `/zones/*/load_balancers`,
   `/zones/*/spectrum`, `/zones/*/custom_hostnames`, `/accounts/*/workers/services`,
-  `/accounts/*/workers/workers`; `POST /zones/*/rulesets` (PUT the phase entrypoint instead),
-  `DELETE /zones/*/rulesets/*`; `PUT|PATCH|POST /accounts/*/workers/domains/*` and below.
-  (`PUT /zones/{zone}/rulesets/{id}` is a cf.rulesets route with S:ruleset and
-  `ruleset-keep-rules`.)
+  `/accounts/*/workers/workers`; `DELETE /zones/*/rulesets/*`; `PUT|PATCH|POST
+  /accounts/*/workers/domains/*` and below. (`PUT /zones/{zone}/rulesets/{id}` is a
+  cf.rulesets route with S:ruleset and `ruleset-keep-rules`; `POST /zones/{zone}/rulesets` is
+  one too, for a phase's first zone ruleset only, section 2.1: any other ruleset creation is
+  still 403 `denied`, also for `cf.admin`.)
 - Anything in `[cloudflare.scopes."<scope>"].extra_deny` (`"METHOD /path/template"`, `*` or
   `{x}` for any method or segment; an entry covers its path and everything below it; invalid
   entries are a start-up error) for that scope.
@@ -410,7 +425,7 @@ naming the guard; warnings answer normally with `X-Aqmas-Warning`. Each guard ha
 | `zone-settings-policy` | settings PATCH | `always_use_https` off, `min_tls_version` < 1.2, `ssl` other than `strict`, HSTS (`security_header`) `include_subdomains` or `preload` true | yes |
 | `workers-domain-remove` | Workers custom-domain DELETE | always (dropping a custom domain deletes its DNS record) | yes |
 | `redacted-write` | any write | body contains `[redacted by aqmas]` | **never** |
-| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname; a changed rule that newly could; a rule that could match one changing its `action`, `action_parameters` or becoming enabled. Unchanged rules (same id, expression, action, parameters, enabled) are not re-checked | **never** |
+| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset creation, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname the zone's rules can reach (below); a changed rule that newly could; a rule that could match one changing its `action`, `action_parameters` or becoming enabled. Unchanged rules (same id, expression, action, parameters, enabled) are not re-checked | **never** |
 | `ruleset-protected-removal` | the same writes and rule DELETE in `http_request_late_transform` / `http_request_firewall_custom` | a rule that could match a protected hostname stops matching it, is disabled (`enabled` true → false) or is removed (such rules usually protect it, e.g. dropping a spoofable header) | yes |
 | `email-forward` | email routing rule POST/PUT, catch-all PUT, destination address POST | a `forward` action to an address not in `email_forward_allow`, a `worker` (or any other non-`drop`) action, a destination address not in the list | yes |
 
@@ -430,6 +445,36 @@ as matching every protected hostname. Anything else (`true`, a path test, `or`, 
 unprotected names in an `http.host in {…}` set of a rule that already covers a protected
 hostname is allowed when its action and parameters stay the same. A new
 `http_request_firewall_custom` rule with action `log` is not checked.
+
+**Which protected hostnames a zone's rules can reach** (`ruleset-protected-hostname` and
+`ruleset-protected-removal`; decision `261215-141500-01`): a zone's rules run for requests to
+hostnames at or below the zone's name, and also for the zone's Cloudflare for SaaS custom
+hostnames, which may be in any domain. So a zone's rules are compared only with the protected
+hostnames at or below the zone's name (a `*.name` entry counts when `name` is at, above or
+below the zone; `*`, other wildcard forms and names aqmasd cannot judge always count), and only
+when all of these hold:
+- the phase is one `cf.rulesets` may write (`cfscope.AllowedPhases`). In other phases (cf.admin
+  only), such as `http_request_origin`, whose `route` action can send the zone's requests to a
+  host in another zone of the account, every protected hostname counts;
+- Cloudflare confirms the zone's name (`GET /zones/{id}` with the item's token, remembered for
+  the process's life; the configured name is not used);
+- Cloudflare lists no custom hostnames for the zone (`GET /zones/{id}/custom_hostnames`, on
+  every such write, answering `success` with an empty list). This needs the item's token to
+  read SSL and Certificates; without that, or with any error, every protected hostname
+  counts;
+- every protected hostname left out is served by its own zone: it is a plain name (no
+  wildcard) in a configured zone other than this one, and Cloudflare lists at least one `A`,
+  `AAAA` or `CNAME` record of exactly that name there, all of them proxied (`GET
+  /zones/{id}/dns_records?name=…`, on every such write). A DNS-only record would hand the
+  name's requests to the zone where its CNAME chain reaches a proxied record, with the `Host`
+  header unchanged, so that zone's rules would see them. A name covered only by a wildcard
+  record, a record that cannot be read, or any error: every protected hostname counts.
+
+aqmasd makes these GETs only when some protected hostname lies outside the zone. A refusal
+says why every protected hostname counted. Nothing aqmasd serves can add a custom hostname
+(section 3) or change a protected hostname's DNS record (`protected-hostname`), but the owner
+can in the dashboard; a rule accepted before that then also runs for the new custom hostname,
+or for the name whose record became DNS only.
 
 **Strict JSON** on every route with a guard rail or scope check (and Pages project PATCH): the
 body must be `application/json` (aqmasd forwards it as exactly that), valid UTF-8, and no
@@ -532,7 +577,7 @@ Never logged anywhere: the parent token, child-token values, request or response
 | `access-idp` / `access-org` | `…/identity_providers/{id}` / `…/access/organizations` | `access-idp:<id>` / `access-org` |
 | `dns-record` | `/zones/{z}/dns_records/{id}` | `dns-record:<zone id>:<id>` |
 | `dns-name` (POST) | `/zones/{z}/dns_records?name=<name>` (before), the new record (after) | `dns-name:<zone id>:<name>` |
-| `ruleset-entrypoint` | `/zones/{z}/rulesets/phases/{phase}/entrypoint` | `ruleset-entrypoint:<zone id>:<phase>` |
+| `ruleset-entrypoint` | `/zones/{z}/rulesets/phases/{phase}/entrypoint` (ruleset creation: the body's phase; before = missing) | `ruleset-entrypoint:<zone id>:<phase>` |
 | `ruleset` | `/zones/{z}/rulesets/{id}` | `ruleset:<zone id>:<id>` |
 | `zone-setting` | `/zones/{z}/settings/{name}` or `/zones/{z}/settings` | `zone-setting:<zone id>:<name>` or `…:all` |
 | `email-rules` | `/zones/{z}/email/routing/rules` | `email-rules:<zone id>` |
@@ -689,7 +734,11 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
    Leave out: API Tokens on the proxy parent, Memberships, User Details, Logs/Logpush, SSL and
    Certificates Write, Zero Trust devices/gateway/teamnet, Secrets Store, Hyperdrive, Registrar,
    Billing, Workers Tail, Access: Service Tokens Write. Check the exact permission names in
-   `GET /user/tokens/permission_groups`; they drift.
+   `GET /user/tokens/permission_groups`; they drift. Without SSL and Certificates Read, aqmasd
+   cannot list a zone's custom hostnames, so `ruleset-protected-hostname` compares every zone's
+   rules with every protected hostname (section 4, "Which protected hostnames a zone's rules
+   can reach"); adding that one read permission (zones only) lets it compare a zone's rules
+   only with the zone's own protected names.
 3. **Install** each value as a root-owned 0600 file (`/etc/aqmas/cf-proxy-token`,
    `/etc/aqmas/cf-minter-token`, written from stdin, never on a command line), enable the
    commented `LoadCredential=` lines of `deploy/bastion/aqmasd.service` in a drop-in, fill

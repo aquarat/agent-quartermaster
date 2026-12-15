@@ -113,7 +113,6 @@ var denyList = []denyEntry{
 	de("!GET", "/zones/*/load_balancers", below, quiet, "load balancer hostnames"),
 	de("!GET", "/zones/*/spectrum", below, quiet, "Spectrum"),
 	de("!GET", "/zones/*/custom_hostnames", below, quiet, "custom hostnames"),
-	de("POST", "/zones/*/rulesets", exact, quiet, "ruleset creation (PUT the phase entrypoint)"),
 	de("DELETE", "/zones/*/rulesets/*", exact, quiet, "ruleset deletion (rules are added, never dropped wholesale)"),
 	de("!GET", "/accounts/*/workers/services", below, quiet, "legacy Workers services API writes"),
 	de("!GET", "/accounts/*/workers/workers", below, quiet, "Workers API writes (wrangler uses the scripts API)"),

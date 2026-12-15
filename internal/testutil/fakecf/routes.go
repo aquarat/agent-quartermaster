@@ -467,6 +467,33 @@ func (f *Fake) zoneRoutes() {
 		z.rulesets.put(id, rs)
 		c.ok(rs)
 	})
+	// Creation (the Terraform/OpenTofu provider's way): a kind "zone" ruleset becomes the
+	// phase's entrypoint; a phase has at most one, as on Cloudflare (400, code 20217).
+	f.handle("POST /zones/{zone}/rulesets", func(c *call) {
+		z := f.zones[c.pv("zone")]
+		var in map[string]any
+		if !c.body(&in) {
+			return
+		}
+		kind, phase := toString(in["kind"]), toString(in["phase"])
+		if kind != "zone" || phase == "" {
+			c.err(http.StatusBadRequest, 20217, "fake: only kind \"zone\" rulesets with a phase can be created")
+			return
+		}
+		if _, exists := z.entry[phase]; exists {
+			c.err(http.StatusBadRequest, 20217, "'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase "+sanitizePath(phase))
+			return
+		}
+		id := randHex(16)
+		rs := map[string]any{"id": id, "name": firstNonEmpty(toString(in["name"]), "default"), "description": toString(in["description"]),
+			"kind": "zone", "phase": phase, "version": "1", "last_updated": ts(f.now())}
+		rs["rules"] = normaliseRules(in["rules"], 1, f.now())
+		z.entry[phase] = id
+		z.rulesets.put(id, rs)
+		c.ok(rs)
+	})
+	// Cloudflare for SaaS: the fake's zones have no custom hostnames.
+	f.handle("GET /zones/{zone}/custom_hostnames", func(c *call) { c.paged([]any{}, 20) })
 	f.handle("POST /zones/{zone}/rulesets/{id}/rules", func(c *call) {
 		z := f.zones[c.pv("zone")]
 		rs := z.rulesets.get(c.pv("id"))
