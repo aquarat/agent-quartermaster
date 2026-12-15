@@ -222,7 +222,7 @@ func (s *Server) envGroupRequest(ctx context.Context, q *store.Q, r *http.Reques
 	if c, _ := ctx.Value(signCallKey{}).(*signCall); c != nil {
 		c.after = func() {
 			s.bcast.notify()
-			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants the values of several sets of %s (%s) [ref %s]", h.Name, org, in.Mode, ref(id)), URL: s.cfg.PublicBaseURL + "/",
+			s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants the values of several sets of %s (%s) [ref %s]", h.Name, org, in.Mode, ref(id)), URL: s.approveURL(id),
 				ID: id, Host: h.Name, Kind: pkEnvRelease})
 		}
 	}

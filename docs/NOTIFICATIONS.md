@@ -32,14 +32,14 @@ browser, with the client address.
 The kinds a push names (`kind` in the payload, `web/src/pushPayload.ts`): `ssh` ("SSH access"),
 `ssh-unbound` ("SSH access NOT bound to its address": a target with `source_address = false`;
 the ntfy text says so too), `exec` ("to run a command"), `cloudflare`, `github` ("GitHub
-access"), `bastion-inspect`, `bastion-root`, `setup`, `enrollment`, `env-release`,
-`env-proposal`, `describe-proposal` ("to describe an item", 0.18.0), `sign`, `ssh-key`,
-`ssh-handout`, `forgejo`, `forgejo-issue`, `org-request`, `target-proposal`, `item-delete`,
-`workload-principal` and `workload-grant`. The count matches what the Approvals page
-lists: Cloudflare requests are left out while Cloudflare is held for a configuration review
-(the page cannot show or decide them then; they expire, and revoking the host ends them),
-maintenance tasks only count while the bastion feature serves, and workload proposals and
-grant requests only while workloads are served (not in maintenance).
+access"), `bastion-inspect`, `bastion-root`, `setup`, `enrollment`, `env-release` (a multi-set
+env request too), `env-proposal`, `describe-proposal` ("to describe an item", 0.18.0), `sign`,
+`ssh-key`, `ssh-handout`, `forgejo`, `forgejo-issue`, `org-request`, `target-proposal`,
+`item-delete`, `workload-principal` and `workload-grant`. The count matches what the Approvals
+page lists: Cloudflare requests are left out while Cloudflare is held for a configuration
+review (the page cannot show or decide them then; they expire, and revoking the host ends
+them), maintenance tasks only count while the bastion feature serves, and workload proposals
+and grant requests only while workloads are served (not in maintenance).
 
 ## Web Push
 

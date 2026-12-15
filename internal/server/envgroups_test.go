@@ -472,3 +472,39 @@ func TestGroupPathologicalSelectors(t *testing.T) {
 		t.Fatalf("at the pending limit: %d %s", st, body)
 	}
 }
+
+// A multi-set request is a card on the Approvals page, counted on its tab: the push and the
+// phone count it too (kind env-release, as its notice names it), and its ntfy notice opens
+// its card. Once decided it is no longer counted.
+func TestGroupPushAndNotice(t *testing.T) {
+	v := newVault(t)
+	f := newFakePush(t)
+	v.usePush(f) // before the sets' own notices schedule a push at the default pace
+	v.stack(t)
+	var nt fakeNtfy
+	v.s.notify.TopicURL = nt.start(t)
+	mustStatus(t, "subscribe", v.webDo("POST", "/api/ui/notifications/push/subscribe", f.subscription("/push/group"), nil), 200)
+	st, g, body := v.askGroup(v.agent, envset.GroupRequest{Selectors: envset.Selectors{Globs: []string{"client-a/stack/*-credentials"}}})
+	if st != 200 || g.Status != "pending" {
+		t.Fatalf("request: %d %s", st, body)
+	}
+	m := f.next(t)
+	if m.Total != 1 || len(m.Items) != 1 || m.Items[0].ID != g.ID || m.Items[0].Kind != pkEnvRelease || m.Items[0].Host != "workload" || m.URL != "/#r="+g.ID {
+		t.Fatalf("%+v", m)
+	}
+	if strings.Contains(m.raw, "stack") || strings.Contains(m.raw, "client-a") {
+		t.Fatalf("payload says too much: %s", m.raw)
+	}
+	if b := nt.waitFor(t, "wants the values of several sets"); !strings.HasSuffix(strings.TrimSpace(b), "/#r="+g.ID) {
+		t.Fatalf("ntfy notice does not open the card: %q", b)
+	}
+	_, cst, fst := v.decideGroup(map[string]any{"id": g.ID, "action": "deny", "ttl_seconds": 0}, nil)
+	if cst != 200 || fst != 200 {
+		t.Fatalf("deny: %d %d", cst, fst)
+	}
+	snap, err := v.s.store.Q().PendingSnapshot(t.Context(), v.clock.Now(), "", time.Hour, time.Hour)
+	requireNoError(t, err)
+	if got := v.s.asListed(snap); len(got) != 0 {
+		t.Fatalf("a decided request is still counted: %+v", got)
+	}
+}
