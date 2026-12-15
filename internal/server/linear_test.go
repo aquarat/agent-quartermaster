@@ -424,3 +424,32 @@ func TestLinearReplaceBoundsAndDelete(t *testing.T) {
 		}
 	}
 }
+
+// TestLinearNeverFollowsRedirects: whatever client the broker is given, a redirect from
+// Linear's endpoint is never followed with the key; the caller sees Linear's status.
+func TestLinearNeverFollowsRedirects(t *testing.T) {
+	var mu sync.Mutex
+	hit := ""
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hit = r.Header.Get("Authorization") + " " + r.URL.Path
+		mu.Unlock()
+	}))
+	defer other.Close()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer up.Close()
+	s := &Server{}
+	s.setupLinear(Options{LinearEndpoint: up.URL + "/graphql", LinearClient: up.Client()})
+	err := s.linGraphQL(t.Context(), linKeySentinel, "query { viewer { id } }", nil)
+	le, ok := err.(*linError)
+	if !ok || le.Status != http.StatusTemporaryRedirect || strings.Contains(le.Error(), linKeySentinel) {
+		t.Fatalf("a redirect: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hit != "" {
+		t.Fatalf("the redirect was followed: %q", hit)
+	}
+}
