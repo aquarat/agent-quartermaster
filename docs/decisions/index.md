@@ -265,6 +265,13 @@ default effort, and prices optional or automatic.
   no answer depends on the current description with listing off (limits first, no-ops wait,
   stored parts never fail a proposal); one link expression on both sides; one proposal per
   item in a Batch; busy cards are not redrawn; `--show` follows the catalogue; downgrade.
+- `261215-141500-01-ruleset-creation-and-zone-reach.md` (Forgejo #24): `cf.rulesets` may
+  `POST /zones/{zone}/rulesets` when it amounts to the entrypoint PUT (`kind` `zone`, an
+  allowed phase, the phase's first ruleset, checked by the entrypoint GET; Cloudflare refuses a
+  racing second one); a zone's rules are compared only with the protected names at or below
+  the zone's name, in the phases `cf.rulesets` writes, when Cloudflare confirms the name and
+  lists no custom hostnames (Cloudflare for SaaS); the owner's questions (OpenTofu updates and
+  `ruleset-keep-rules`, dry runs, origin-rule targets).
 
 ## Env names (Forgejo #2, #3)
 

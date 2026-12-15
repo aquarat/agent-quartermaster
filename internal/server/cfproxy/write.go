@@ -236,6 +236,23 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		body, clen = bytes.NewReader(raw), int64(len(raw))
 	}
 
+	// Creating a zone ruleset is the entrypoint PUT in another shape: its phase comes from the
+	// body (checked here, before anything is read upstream) and it must be the phase's first.
+	create := isRulesetCreate(route, call)
+	if create {
+		ph, rf := rulesetCreatePhase(parsed, admin, cd.res)
+		if rf != nil {
+			refuseW(rf, true)
+			return
+		}
+		vars := make(map[string]string, len(route.Vars)+1)
+		for k, v := range route.Vars {
+			vars[k] = v
+		}
+		vars["phase"] = ph
+		route.Vars = vars
+	}
+
 	zoneName, err := p.zoneName(ctx, route.Vars["zone"])
 	if err != nil {
 		p.log.Warn("cf proxy: zone lookup", "error", err)
@@ -266,6 +283,10 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 			refuseW(refuse(http.StatusBadGateway, api.CFErrUpstream, fmt.Sprintf("before-snapshot GET answered %d; nothing written", ar.status)), false)
 			return
 		}
+	}
+	if create && before != nil {
+		refuseW(rulesetExists(route.Vars["phase"], before.result), true)
+		return
 	}
 	g := &guardCtx{call: call, route: route, host: c, admin: admin, res: cd.res, body: parsed, parts: parts, zoneName: zoneName}
 	if before != nil {
@@ -682,7 +703,14 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 			warns = append(warns, "a ruleset rule is being deleted")
 		}
 		phase, written, prior, removed := rulesetWrite(m, g.route.Snapshot, g.route.Vars, g.body, g.before)
-		for _, f := range guardRulesetProtected(phase, written, prior, removed, p.cfg.ProtectedHostnames()) {
+		protected, note := p.cfg.ProtectedHostnames(), ""
+		if len(protected) > 0 && !rulesetUncheckedPhases[phase] && len(written)+len(removed) > 0 {
+			protected, note = p.rulesetProtectedNames(ctx, g.route.Vars["zone"], phase, protected)
+		}
+		for _, f := range guardRulesetProtected(phase, written, prior, removed, protected) {
+			if note != "" {
+				f.msg += " (" + note + ")"
+			}
 			add(f)
 		}
 	case cfscope.GuardZoneSettings:

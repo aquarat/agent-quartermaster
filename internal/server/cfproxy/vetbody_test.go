@@ -73,6 +73,12 @@ func TestVetFieldsAllowList(t *testing.T) {
 	if strings.Contains(string(all), "s3cret") || strings.Contains(string(all), "action_parameters") || !strings.Contains(string(all), "ip.src eq 192.0.2.7") || !strings.Contains(string(all), "rewrite") {
 		t.Fatalf("ruleset fields %s", all)
 	}
+	create := fields("POST /zones/{zone}/rulesets", `{"kind":"zone","phase":"http_request_dynamic_redirect","name":"default","rules":[{"action":"redirect","expression":"true",
+		"action_parameters":{"from_value":{"target_url":{"value":"https://s3cret.example.net/"}}}}]}`)
+	cb, _ := json.Marshal(create)
+	if strings.Contains(string(cb), "s3cret") || create["kind"] != "zone" || create["phase"] != "http_request_dynamic_redirect" || !strings.Contains(string(cb), "redirect") {
+		t.Fatalf("ruleset creation fields %s", cb)
+	}
 	// DNS: the content of an address record passes, a TXT record's does not.
 	if f := fields("POST /zones/{zone}/dns_records", `{"name":"_verify","type":"TXT","content":"s3cret-token","ttl":60}`); f["content"] != nil || f["type"] != "TXT" {
 		t.Fatalf("TXT %v", f)

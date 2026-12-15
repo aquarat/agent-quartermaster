@@ -263,6 +263,10 @@ var scopeRoutes = map[string][]rdef{
 		rt("GET", "/zones/{zone}/rulesets/{id}"),
 		rt("GET", "/zones/{zone}/rulesets/phases/{phase}/entrypoint"),
 		rt("PUT", "/zones/{zone}/rulesets/phases/{phase}/entrypoint", optSG(SnapRulesetEntrypoint, GuardRuleset)),
+		// Creating a phase's first zone ruleset (OpenTofu/Terraform): the entrypoint PUT in
+		// another shape. cfproxy reads the phase from the body and refuses any other kind or a
+		// phase that already has a ruleset (docs/CLOUDFLARE.md 2.1).
+		rt("POST", "/zones/{zone}/rulesets", optSG(SnapRulesetEntrypoint, GuardRuleset)),
 		rt("POST", "/zones/{zone}/rulesets/{id}/rules", optSG(SnapRuleset, GuardRuleset)),
 		rt("PATCH|DELETE", "/zones/{zone}/rulesets/{id}/rules/{id}", optSG(SnapRuleset, GuardRuleset)),
 		// Replacing a whole ruleset by id: the same object as the entrypoint (keep-rules applies).

@@ -281,6 +281,22 @@ func TestRulesetsSettingsPurge(t *testing.T) {
 	if l := c.ok("GET", v4+"/zones/"+zoneID+"/rulesets", nil); len(l.list) != 1 || strings.Contains(string(l.raw), "expression") {
 		t.Errorf("list: %s", l.raw)
 	}
+	// Creation: a phase's first zone ruleset becomes its entrypoint; a second one is refused.
+	create := map[string]any{"kind": "zone", "name": "default", "phase": "http_request_late_transform", "rules": []any{map[string]any{"expression": "true", "action": "rewrite"}}}
+	made := c.ok("POST", v4+"/zones/"+zoneID+"/rulesets", create)
+	if g := c.ok("GET", v4+"/zones/"+zoneID+"/rulesets/phases/http_request_late_transform/entrypoint", nil); g.m["id"] != made.m["id"] {
+		t.Errorf("created entrypoint: %s", g.raw)
+	}
+	if r := c.do("POST", v4+"/zones/"+zoneID+"/rulesets", parent, create, ""); r.status != 400 {
+		t.Errorf("second creation: %d", r.status)
+	}
+	create["phase"] = "http_request_dynamic_redirect" // has an entrypoint (PUT above)
+	if r := c.do("POST", v4+"/zones/"+zoneID+"/rulesets", parent, create, ""); r.status != 400 {
+		t.Errorf("creation in a phase with an entrypoint: %d", r.status)
+	}
+	if l := c.ok("GET", v4+"/zones/"+zoneID+"/custom_hostnames", nil); len(l.list) != 0 {
+		t.Errorf("custom hostnames: %s", l.raw)
+	}
 
 	s := v4 + "/zones/" + zoneID + "/settings"
 	if g := c.ok("GET", s+"/min_tls_version", nil); g.m["value"] != "1.2" {

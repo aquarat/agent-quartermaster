@@ -1,9 +1,17 @@
 package cfproxy
 
 import (
+	"context"
+	"fmt"
+	"net/http"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 )
 
 // Ruleset rules can redirect, rewrite, block or re-route a protected hostname as surely as a
@@ -307,7 +315,7 @@ func rulesetWrite(method, snapshot string, vars map[string]string, body, before 
 	}
 	ruleID := vars["id2"] // .../rulesets/{id}/rules/{id}
 	switch {
-	case method == "PUT": // entrypoint or whole ruleset
+	case method == "PUT", method == "POST" && snapshot == cfscope.SnapRulesetEntrypoint: // entrypoint, whole ruleset, or a phase's first ruleset
 		seen := map[string]bool{}
 		for _, r := range arr(obj(body)["rules"]) {
 			m := obj(r)
@@ -345,4 +353,143 @@ func rulesetWrite(method, snapshot string, vars map[string]string, body, before 
 		}
 	}
 	return
+}
+
+// ---- creating a phase's first zone ruleset (docs/CLOUDFLARE.md 2.1) ----
+
+var phaseNameRE = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// isRulesetCreate: POST /zones/{zone}/rulesets (the route carries the entrypoint snapshot).
+func isRulesetCreate(rt cfscope.Route, call cfscope.Call) bool {
+	return call.Method == http.MethodPost && rt.Snapshot == cfscope.SnapRulesetEntrypoint
+}
+
+// rulesetCreatePhase checks a ruleset creation body and returns its phase. Any kind but
+// "zone" is refused as the deny-list refused every creation before, also for cf.admin. Without
+// cf.admin the phase must be one cf.rulesets may change, and the grant's phase when it names
+// one (as the {phase} of the entrypoint PUT).
+func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved) (string, *refusal) {
+	b := obj(body)
+	if kind, _ := b["kind"].(string); kind != "zone" {
+		return "", refuse(http.StatusForbidden, api.CFErrDenied, `only a zone's entrypoint ruleset (kind "zone") can be created through aqmas`)
+	}
+	ph, _ := b["phase"].(string)
+	if !phaseNameRE.MatchString(ph) {
+		return "", refuse(http.StatusBadRequest, api.CFErrBadRequest, "the ruleset needs a phase")
+	}
+	if !admin {
+		if err := enforceRulesetPhase(map[string]any{"phase": ph}, res.Params[api.CFParamPhase]); err != nil {
+			rf := refuse(http.StatusForbidden, api.CFErrNoGrant, err.Error())
+			rf.needs = api.CFScopeAdmin
+			if slices.Contains(cfscope.AllowedPhases, ph) {
+				rf.needs = api.CFScopeRulesets + " " + cfscope.CanonicalParams(map[string]string{api.CFParamZone: res.Params[api.CFParamZone], api.CFParamPhase: ph})
+			}
+			return "", rf
+		}
+	}
+	return ph, nil
+}
+
+// rulesetExists refuses a creation in a phase that already has a ruleset (the before GET of
+// its entrypoint answered it): creating would not be the entrypoint PUT's equivalent.
+func rulesetExists(phase string, current any) *refusal {
+	id := asciiOnly(str(obj(current)["id"]))
+	if id == "" {
+		id = "?"
+	}
+	return refuse(http.StatusForbidden, api.CFErrDenied, fmt.Sprintf("the %s phase already has a ruleset (%s), and only a phase's first ruleset can be created: change that one (PUT its entrypoint or id, or add rules; OpenTofu/Terraform: import it)", phase, id))
+}
+
+// ---- which protected hostnames a zone's rules can reach (decision 261215-141500-01) ----
+
+// rulesetProtectedNames returns the protected hostnames a zone's ruleset in phase is compared
+// with. A zone's rules run for requests to hostnames at or below the zone's name, and, through
+// Cloudflare for SaaS, for the zone's custom hostnames, which may lie in any domain. So the
+// list is narrowed to the names at or below the zone's name only in the phases cf.rulesets
+// may change (in others, such as http_request_origin, an action can send the zone's requests
+// to a host in another zone), and only when Cloudflare confirms the zone's name and that the
+// zone has no custom hostnames. Otherwise every protected name counts, and note says why
+// (refusals carry it).
+func (p *Proxy) rulesetProtectedNames(ctx context.Context, zoneID, phase string, protected []string) ([]string, string) {
+	const every = ", so every protected hostname counts"
+	if zoneID == "" {
+		return protected, ""
+	}
+	if !slices.Contains(cfscope.AllowedPhases, phase) {
+		return protected, "rules in the " + phase + " phase are compared with every protected hostname"
+	}
+	name, err := p.cfZoneName(ctx, zoneID)
+	if err != nil || !plainHostname(name) {
+		return protected, "aqmas could not confirm the zone's name" + every
+	}
+	var near []string
+	for _, h := range protected {
+		if protectedNearZone(h, name) {
+			near = append(near, h)
+		}
+	}
+	if len(near) == len(protected) {
+		return protected, ""
+	}
+	ar, err := p.get(ctx, "/zones/"+zoneID+"/custom_hostnames?per_page=5")
+	if err != nil || !ar.ok() || ar.doc["success"] != true {
+		return protected, "aqmas could not confirm that the zone has no custom hostnames" + every
+	}
+	list, isList := ar.result.([]any)
+	if total := num(obj(ar.doc["result_info"])["total_count"]); !isList || len(list) > 0 || total > 0 {
+		return protected, "the zone has custom hostnames (Cloudflare for SaaS), whose requests its rules also see" + every
+	}
+	return near, ""
+}
+
+// cfZoneName is the zone's name as Cloudflare reports it (not the configured name, which
+// the owner typed). A zone id never changes its name, so the answer is remembered.
+func (p *Proxy) cfZoneName(ctx context.Context, id string) (string, error) {
+	p.zmu.Lock()
+	n, ok := p.zoneNames[id]
+	p.zmu.Unlock()
+	if ok {
+		return n, nil
+	}
+	ar, err := p.get(ctx, "/zones/"+id)
+	if err != nil {
+		return "", err
+	}
+	res := obj(ar.result)
+	n = strings.ToLower(str(res["name"]))
+	if !ar.ok() || n == "" || str(res["id"]) != id {
+		return "", fmt.Errorf("zone lookup answered %d", ar.status)
+	}
+	p.zmu.Lock()
+	p.zoneNames[id] = n
+	p.zmu.Unlock()
+	return n, nil
+}
+
+// plainHostname: lower-case ASCII letters, digits, '-' and '.', no empty label.
+func plainHostname(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if l == "" {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// protectedNearZone: the protected name (or "*." wildcard) could name a host at or below
+// zone. A name aqmasd cannot judge (another wildcard form, non-ASCII, ...) counts as near.
+func protectedNearZone(h, zone string) bool {
+	if r, ok := strings.CutPrefix(h, "*."); ok {
+		return !plainHostname(r) || inZone(r, zone) || inZone(zone, r)
+	}
+	return !plainHostname(h) || inZone(h, zone)
 }

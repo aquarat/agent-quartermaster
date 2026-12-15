@@ -374,3 +374,41 @@ func TestD1Routes(t *testing.T) {
 		t.Fatalf("hint %q", h)
 	}
 }
+
+// Creating a zone ruleset (issue #24): a cf.rulesets route for the grant's zone, guarded and
+// snapshotted like the entrypoint PUT (cfproxy checks kind and phase); deleting a ruleset
+// stays on the deny-list.
+func TestRulesetCreateRoute(t *testing.T) {
+	c := mustCat(t, matchCfg())
+	create := call("POST", "/zones/"+tZone+"/rulesets")
+	if dv := c.CheckDeny(create); dv.Denied {
+		t.Fatalf("ruleset creation denied: %s", dv.Reason)
+	}
+	for _, params := range []map[string]string{{"zone": "example.com"}, {"zone": "example.com", "phase": "http_request_late_transform"}} {
+		rs := grant(t, c, api.CFScopeRulesets, params)
+		m, ok := c.Match(rs, create)
+		if !ok || m.Snapshot != SnapRulesetEntrypoint || m.Guard != GuardRuleset || m.Vars["zone"] != tZone || m.Vars["phase"] != "" {
+			t.Fatalf("%v: %+v %v", params, m, ok)
+		}
+		if _, ok := c.Match(rs, call("POST", "/zones/"+tZoneB+"/rulesets")); ok {
+			t.Fatalf("%v: another zone matched", params)
+		}
+	}
+	if _, ok := c.Match(grant(t, c, api.CFScopeDNSEdit, map[string]string{"zone": "example.com"}), create); ok {
+		t.Fatal("cf.dns.edit matched")
+	}
+	admin := grant(t, c, api.CFScopeAdmin, nil)
+	if m, ok := c.Match(admin, call("POST", "/zones/"+tUnconf+"/rulesets")); !ok || m.Snapshot != SnapRulesetEntrypoint || m.Guard != GuardRuleset {
+		t.Fatalf("admin %+v", m)
+	}
+	if got := c.NeedsScope(create); got != "cf.rulesets zone=example.com" {
+		t.Fatalf("hint %q", got)
+	}
+	del := call("DELETE", "/zones/"+tZone+"/rulesets/abc")
+	if dv := c.CheckDeny(del); !dv.Denied {
+		t.Fatal("ruleset deletion not denied")
+	}
+	if _, ok := c.Match(admin, del); ok {
+		t.Fatal("admin deleted a ruleset")
+	}
+}
