@@ -636,6 +636,7 @@ aqmas cf scopes acme/cloudflare/main               # what can be asked for on th
 aqmas cf api acme/cloudflare/main GET /zones       # one call; a GET with no grant asks for cf.read
 aqmas cf request acme/cloudflare/main cf.dns.edit zone=acme.example --ttl 1h --why "add the TXT record for the new mail host"
 aqmas cf env acme/cloudflare/main --request cf.workers.deploy script=api --why "deploy the api worker" -- wrangler deploy
+aqmas cf end acme/cloudflare/main                  # done: end this host's grants on the item now
 ```
 
 A Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard rails.
@@ -650,6 +651,11 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - One item per command: `aqmas cf env` and `aqmas cf curl` serve one item per run, with that
   item's account in `CLOUDFLARE_ACCOUNT_ID`. A grant is for one item; it never works for
   another (`mixed_items`, exit 3).
+- **End a grant when the work is done**: `aqmas cf end PATH` ends this host's grants on the
+  item at once, `aqmas cf end PATH --grant ID` only that one (`aqmas cf request` prints the
+  line). No tap: it only gives access back. Do it above all for `cf.admin`, the widest scope
+  there is, rather than leaving the grant open until it expires. A token-mode grant's child
+  token is deleted at Cloudflare too.
 - `held` (exit 3): the owner has to look at the item (its configuration, its token or its
   guard rails changed). Stop and tell the owner; asking again does not help.
 - "Cloudflare access is not enabled" or `not_found` for every path means the owner has not set

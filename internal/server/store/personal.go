@@ -95,6 +95,15 @@ func (q *Q) PersonalStatus(ctx context.Context, id string, host int64, now time.
 	return scanRequest(q.q.QueryRowContext(ctx, query, args...))
 }
 
+// HostCFGrant is one of host's own Cloudflare grants, if the host may see it (as in its grant
+// list): another host's grant, or one it may no longer see, is ErrNotFound.
+func (q *Q) HostCFGrant(ctx context.Context, host int64, id string, now time.Time) (*Grant, error) {
+	query := `SELECT ` + grantCols + ` FROM grants WHERE id=? AND host_id=? AND kind='cloudflare'`
+	args := []any{id, host}
+	query, args = q.personalOnly(query, args, "request_id", host, now)
+	return scanGrant(q.q.QueryRowContext(ctx, query, args...))
+}
+
 // Use in host-facing reads only. Owner recovery/revocation may also need
 // archived objects. Do not scope the host-wide pending limit this way.
 func (q *Q) personalOnly(query string, args []any, source string, host int64, now time.Time) (string, []any) {

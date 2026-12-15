@@ -547,9 +547,9 @@ content back through the proxy with the matching write scope (it is snapshotted 
   `com.cloudflare.api.account.<acct>` and/or `com.cloudflare.api.account.zone.<zone id>`.
   It returns the value in that response only and stores just the token id. If minting fails the
   mark is undone and the poll returns 502 (the CLI retries).
-- **Deletion**: on grant revoke (at once, best effort) and by the sweeper (every minute) for
-  every token-mode grant past `not_after` whose token is not yet deleted (retries until 2xx or
-  404). Every 15 minutes the sweeper also lists upstream tokens named exactly
+- **Deletion**: on grant revoke or when the host ends the grant (`aqmas cf end`; at once, best
+  effort) and by the sweeper (every minute) for every token-mode grant revoked, ended or past
+  `not_after` whose token is not yet deleted (retries until 2xx or 404). Every 15 minutes the sweeper also lists upstream tokens named exactly
   `aqmas:<grant id>:<host>` (other names, including other `aqmas…` tokens, are never touched):
   one past its expiry, or one aqmasd has no record of, is deleted, audited `cf_token_orphan` and pushed.
 - Audit: `cf_token_mint` (grant, token id, permissions), `cf_token_delete`.
@@ -623,10 +623,20 @@ never in the database. Setup: section 8.
 
 ## 7. Agent-side tools (API.md 5.6)
 
-`aqmas cf request|api|curl|env|token|snapshot|scopes`. `aqmas cf env -- <cmd>` runs a command
+`aqmas cf request|api|curl|env|token|snapshot|scopes|end`. `aqmas cf env -- <cmd>` runs a command
 with `CLOUDFLARE_API_BASE_URL` pointing at a **local shim** on `127.0.0.1` (random port, random
 per-run bearer as `CLOUDFLARE_API_TOKEN`), which forwards to the proxy with mTLS and the grant
 list. Unmodified wrangler, curl and scripts work through it.
+
+`aqmas cf end PATH [--grant ID]... [--json]` ends the host's active grants on the item at once,
+or only those named, without an owner tap (it only takes access away, as `aqmas gh --end` and
+`aqmas fj end` do). It is the owner's revoke otherwise (API.md 5.2): the proxy refuses the grant
+on its next call and a token-mode grant's child token is deleted upstream at once (if Cloudflare
+fails that delete, the grant has ended all the same and the sweeper retries every minute, as
+after the owner's revoke, §5). It never touches another host's grants, grants on other items or
+the owner's standing approvals; it is audited `cf_grant_end` (actor the host). Agents end a
+grant as soon as the work is done, a `cf.admin` grant above all: `aqmas cf request` prints the
+command for each grant it gets.
 
 ## 8. Operator setup (generic)
 

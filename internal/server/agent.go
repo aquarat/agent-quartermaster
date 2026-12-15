@@ -76,6 +76,7 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.Handle("GET /v1/cf/snapshots", s.requireAdmitted(s.handleCFSnapshots))
 	mux.Handle("GET /v1/cf/snapshots/{id}", s.requireAdmitted(s.handleCFSnapshot))
 	mux.Handle("GET /v1/cf/items", s.requireHost(s.handleCFItems))
+	mux.Handle("POST /v1/cf/grants/{id}/end", s.requireAdmitted(s.handleCFGrantEnd))
 	proxy := s.requireHostCF(s.handleCFProxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

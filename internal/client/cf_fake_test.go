@@ -37,6 +37,7 @@ type fakeCF struct {
 	items       []api.CFItemInfo
 	itemHeaders []string // X-Aqmas-Item of each proxied call
 	snapItems   []string // ?item= of each snapshot call
+	noEnd       bool     // a broker before `aqmas cf end`: POST /v1/cf/grants/{id}/end is not routed
 }
 
 func (f *fakeServer) setupCF(mux *http.ServeMux) {
@@ -61,6 +62,7 @@ func (f *fakeServer) setupCF(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/cf/catalogue", f.handleCatalogue)
 	mux.HandleFunc("GET /v1/cf/snapshots", f.handleSnapshots)
 	mux.HandleFunc("GET /v1/cf/snapshots/{id}", f.handleSnapshot)
+	mux.HandleFunc("POST /v1/cf/grants/{id}/end", f.handleCFEnd)
 	mux.HandleFunc("GET /v1/cf/items", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.host(w, r); !ok {
 			return

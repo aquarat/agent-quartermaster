@@ -816,6 +816,21 @@ own item's account and `item` its path.
 - Revoking a proxy grant (web UI) stops it at the next call; revoking a token grant deletes the
   child token upstream at once. Revoking or replacing a host (`aqmasd revoke-host`, re-enrollment)
   revokes its Cloudflare grants too (their child tokens are then deleted by the sweeper).
+- `POST /v1/cf/grants/{id}/end[?item=PATH]` (body `{}`): the host ends one of its own
+  Cloudflare grants early (`aqmas cf end`). No owner tap, as `POST /v2/github/grants/{id}/end`
+  and `POST /v2/forgejo/grants/{id}/end`: it only takes access away. It is otherwise the
+  owner's revoke: the grant and its request read `revoked`, the proxy refuses the grant on the
+  next call, `GET /v1/grants?active=1` no longer lists it, and a token-mode grant's child token
+  is deleted upstream at once. Standing approvals ("approve similar") are the owner's and stay.
+  Any address of the host may end its grants. -> `CFGrantEnded {id, item, scope, scope_params,
+  mode, token?}`; `token` (token mode only) is `deleted` (deleted at Cloudflare now), `pending`
+  (the delete failed: the grant has ended all the same, the sweeper retries every minute until
+  Cloudflare confirms) or `none` (never collected, so nothing was minted). 404 `not_found` for
+  another host's grant, an unknown id, a grant the host may no longer see, or one on another
+  item than `item` names; 409 `conflict` for a grant that has expired or was ended or revoked
+  already; 400 for an `item` that is not a path. Audit: `cf_grant_end` (actor `host:<name>`,
+  object `grant:<id>`, detail `cloudflare <scope> [<params>] mode=<mode> item=<path> — ended by
+  the host: ...`), and `cf_token_delete` when the child token is deleted.
 - Before the proxy sees a call, a missing/invalid client certificate gets a Cloudflare-shaped
   401/403 body (no `X-Aqmas-Error`).
 
@@ -949,6 +964,17 @@ exit 3. The forms below show the personal item without a path.
   Unix user until 2 min before expiry, then deleted.
 - `aqmas cf snapshot list [--object KEY] [--type T] [--grant ID] [--json]`,
   `aqmas cf snapshot get ID [-o FILE]` (content as pretty JSON).
+- `aqmas cf end [--grant ID]... [--json]`: end this host's active grants on the item at once
+  (`POST /v1/cf/grants/{id}/end` for each), or only the grants named; no owner tap. Without a
+  path and with grants on several items it refuses locally ("name the item"). Prints one line
+  per grant (`ended ...`, with what happened to a child token; `skipped ID: ...` for one that
+  was no longer active or not found) and drops ended token grants from the local token cache.
+  `--json`: `{item, ended: [CFGrantEnded], not_ended: [{id, reason: not_active|not_found}]}`.
+  Exit 0 when every grant asked about has ended or was no longer active, 1 when a named grant
+  is not found (not this host's, or not on the item; the others are still ended), 2 usage. An
+  older broker (the route answers a plain 404) is an error saying to ask the owner to revoke.
+  `aqmas cf request` prints the `aqmas cf end PATH --grant ID` line for every grant it gets,
+  and for `cf.admin` a reminder on stderr to end it as soon as the work is done.
 - `aqmas list` shows Cloudflare grants (scope, params, mode, validity).
 
 ### 5.7 Web API additions

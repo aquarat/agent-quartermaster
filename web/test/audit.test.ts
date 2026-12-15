@@ -74,6 +74,8 @@ describe("classify: Cloudflare", () => {
     }
     // A host's write or refusal also counts as a host event.
     expect(classify(e("cf_write", "host:agenthost", "grant:x")).groups).toEqual(["cloudflare", "hosts"]);
+    // A host ending its own grant (aqmas cf end).
+    expect(classify(e("cf_grant_end", "host:agenthost", "grant:x"))).toEqual({ kind: "revoke", label: "Cloudflare grant ended by the host", groups: ["requests", "cloudflare", "hosts"], cloudflare: true });
     // An unknown future cf_ event still lands in the Cloudflare filter, refusal-like ones warn.
     expect(classify(e("cf_snapshot_prune", "system", "x"))).toEqual({ kind: "system", label: "Cloudflare: Cf snapshot prune", groups: ["cloudflare"], cloudflare: true });
     expect(classify(e("cf_mint_failed", "system", "x")).kind).toBe("warning");

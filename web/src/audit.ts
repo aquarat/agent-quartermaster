@@ -127,6 +127,7 @@ const KNOWN: Record<string, EventInfo> = {
   cf_token_mint: { kind: "token", label: "Token minted", groups: ["cloudflare"], cloudflare: true },
   cf_token_delete: { kind: "token", label: "Token deleted", groups: ["cloudflare"], cloudflare: true },
   cf_token_orphan: { kind: "warning", label: "Stray token deleted", groups: ["cloudflare"], cloudflare: true },
+  cf_grant_end: { kind: "revoke", label: "Cloudflare grant ended by the host", groups: ["requests", "cloudflare"], cloudflare: true },
 };
 
 // Decisions about Cloudflare objects: aqmasd's detail names "cloudflare <scope>" at a fixed

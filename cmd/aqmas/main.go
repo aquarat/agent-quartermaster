@@ -99,7 +99,7 @@ Usage:
   aqmas status [REQUEST-ID]   enrollment + cached certificates, or one request
   aqmas list [--json]         this host's active grants on the server
   aqmas ssh-config [USER@]HOST...  print an opt-in ~/.ssh/config snippet (read its notes)
-  aqmas cf items; aqmas cf scopes|request|api|env|curl|token|snapshot PATH ...
+  aqmas cf items; aqmas cf scopes|request|api|env|curl|token|snapshot|end PATH ...
       Cloudflare API access through aqmasd; PATH names the Cloudflare item (aqmas cf help).
   aqmas set import PATH --from FILE --why REASON [--create [--title TITLE]]
   aqmas set put PATH KEY --why REASON [--create [--title TITLE]]
