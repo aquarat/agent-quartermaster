@@ -40,7 +40,7 @@ export interface VaultSet {
   set_title: string;
   /** A secret is one value: `names` holds its one environment variable name. A `github` item
    * holds the owner's GitHub token(s) behind the proxy (docs/GITHUB.md §1). */
-  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github" | "forgejo" | "cloudflare-proxy";
+  kind: "env-set" | "signer" | "secret" | "ssh-key" | "github" | "forgejo" | "linear" | "cloudflare-proxy";
   revision: number;
   names: string[];
   allow_reveal: boolean;
@@ -73,6 +73,8 @@ export interface VaultSet {
   checked_at?: number;
   /** A Forgejo item (docs/FORGEJO.md §1): its address, bot account, token digest and bounds. */
   forgejo?: import("./types").FJItemView;
+  /** A Linear item (docs/LINEAR.md §1): who the key acts as, the workspace, its teams, digest and bounds. */
+  linear?: import("./types").LinItemView;
 }
 export interface VaultFile {
   name: string;
@@ -171,6 +173,10 @@ export interface VaultState {
   item_deletions?: import("./types").ItemDeletionOwner[];
   /** The broker's Forgejo capability catalogue (compared with the page's own in forgejo.ts). */
   forgejo_capabilities?: import("./fjaccess").Capability[];
+  /** Linear grant requests waiting, live grants and live rules (absent before Linear). */
+  linear?: import("./types").LinOwnerRequest[];
+  /** The broker's Linear capability catalogue (compared with the page's own in linear.ts). */
+  linear_capabilities?: import("./linaccess").Capability[];
   /** Every live item with its description (docs/API.md "Descriptions"; absent before 0.18.0). */
   descriptions?: import("./describe").DescribeItem[];
   /** Pending description proposals, newest first (absent before 0.18.0). */
@@ -548,7 +554,7 @@ const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string })
 function sealBinding(v: SealView) {
   return { install: raw(v.installation, 32), epoch: raw(v.epoch, 32) };
 }
-const OPENS = ["reveal", "sign-approve", "github-approve", "forgejo-approve", "forgejo-issue-approve"];
+const OPENS = ["reveal", "sign-approve", "github-approve", "forgejo-approve", "forgejo-issue-approve", "linear-approve"];
 /** Ask for a vault challenge and check its canonical against the metadata this page built. */
 export async function review(api: Api, v: SealView, action: string, id: string, body: Record<string, unknown>, metadata: (facts: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>, rp: string) {
   const b = await api.vaultPost!<VaultReview>("challenge", { action, id, ...body });
@@ -571,7 +577,7 @@ export async function review(api: Api, v: SealView, action: string, id: string, 
 }
 
 /** Seal one upload to a fresh broker recipient. The plaintext buffer is zeroed. */
-export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat" | "forgejo-token" | "cf-proxy", setId: string, plain: Uint8Array) {
+export async function upload(api: Api, v: SealView, purpose: "edit" | "signer-import" | "github-pat" | "forgejo-token" | "linear-key" | "cf-proxy", setId: string, plain: Uint8Array) {
   try {
     const { install, epoch } = sealBinding(v);
     const a = await api.vaultPost!<{ attempt_id: string; recipient: string }>("attempt", {});
@@ -678,6 +684,7 @@ export async function vaultStandingCap(api: Api, v: SealView, set: VaultSet, sec
   if (set.kind === "signer" || set.kind === "ssh-key") throw Error("A key has grants instead");
   if (set.kind === "github") throw Error("A GitHub item's limit is part of its bounds");
   if (set.kind === "forgejo") throw Error("A Forgejo item's limit is part of its bounds");
+  if (set.kind === "linear") throw Error("A Linear item's limit is part of its bounds");
   if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400 || seconds % 60 !== 0) throw Error("Choose off, or up to 24 hours");
   if (seconds === standingCap(set)) throw Error("The limit already has that value");
   const r = await review(api, v, "standing-cap", set.set_id, { standing_cap_seconds: seconds }, () => ({ ...targetFields(set), old_standing_cap_seconds: standingCap(set), standing_cap_seconds: seconds }), rp);

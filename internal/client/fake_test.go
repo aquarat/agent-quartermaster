@@ -137,6 +137,7 @@ type fakeServer struct {
 	bastion fakeBastion // the bastion itself (bastion_test.go)
 	ssh     fakeSSH     // one SSH key held by the broker (sshkey_test.go)
 	gh      fakeGH      // the GitHub proxy (gh_test.go)
+	lin     fakeLinear  // the Linear proxy (linear_test.go)
 	fleet   fakeFleet   // fleet CLI upgrades (autoupgrade_test.go)
 	prop    fakeProps
 	orgs    fakeOrgs     // organisation requests (orgs_test.go)
@@ -201,6 +202,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	f.setupProposals(mux)
 	f.setupSSH(mux)
 	f.setupGH(mux)
+	f.setupLinear(mux)
 	f.setupFleet(mux)
 	f.setupOrgs(mux)
 	f.setupDescribe(mux)

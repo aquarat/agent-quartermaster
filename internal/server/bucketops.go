@@ -1053,6 +1053,8 @@ func (s *Server) holdLive(ctx context.Context, q *store.Q, h bucketHold) (bool, 
 		return s.ghHoldLive(ctx, q, kind, id), nil
 	case "fj", "fjstanding", "fjissue":
 		return s.fjHoldLive(ctx, q, kind, id), nil
+	case "lin", "linstanding":
+		return s.linHoldLive(ctx, q, kind, id), nil
 	case "window":
 		p := &s.seal.windows
 		p.Lock()
@@ -1135,6 +1137,11 @@ func (s *Server) liveUsers(ctx context.Context, q *store.Q, row store.BucketRow)
 			return nil, err
 		}
 		out = append(out, fj...)
+		lin, err := s.linLiveHolds(ctx, q, row.Ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, lin...)
 	}
 	return out, nil
 }

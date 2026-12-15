@@ -177,6 +177,8 @@ UNION ALL SELECT 'github','grant',coalesce(h.name,''),r.until_ms FROM gh_request
 UNION ALL SELECT 'github','rule',coalesce(h.name,''),r.standing_until FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.standing_until>?2
 UNION ALL SELECT 'forgejo','grant',coalesce(h.name,''),r.until_ms FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.until_ms>?2
 UNION ALL SELECT 'forgejo','rule',coalesce(h.name,''),r.standing_until FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.standing_until>?2
+UNION ALL SELECT 'linear','grant',coalesce(h.name,''),r.until_ms FROM lin_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.until_ms>?2
+UNION ALL SELECT 'linear','rule',coalesce(h.name,''),r.standing_until FROM lin_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.standing_until>?2
 UNION ALL SELECT 'env','release',coalesce(h.name,''),r.until_ms FROM env_releases r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND NOT r.consumed AND r.until_ms>?2
 UNION ALL SELECT 'env','rule',coalesce(h.name,''),r.expires FROM env_standing r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.revoked_at IS NULL AND r.expires>?2
 ORDER BY 4 DESC,3,1`, func(rs *sql.Rows) error {
@@ -192,7 +194,7 @@ ORDER BY 4 DESC,3,1`, func(rs *sql.Rows) error {
 // (deletion requests aside): what deleting it expires.
 func (q *Q) ItemPendingRequests(ctx context.Context, set string, now time.Time) (int, error) {
 	var n int
-	err := q.q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_issues WHERE set_id=?1 AND status='pending' AND deadline>?2)`, set, ms(now)).Scan(&n)
+	err := q.q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM sign_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM env_releases WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM gh_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM fj_issues WHERE set_id=?1 AND status='pending' AND deadline>?2)+(SELECT count(*) FROM lin_requests WHERE set_id=?1 AND status='pending' AND deadline>?2)`, set, ms(now)).Scan(&n)
 	return n, err
 }
 

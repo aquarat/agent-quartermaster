@@ -496,6 +496,19 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Unreleased: rolling back from the release with Linear access (decision `261215-140000-01`)
+to 0.23.0.**
+By hand: delete every Linear item first (Vault → the item → Delete), so that its grants and
+rules end and nothing lists it. 0.23.0 does not know the kind: it would list the item as a
+signing key that cannot sign (its scheme `linear-key` is unknown to it; signing and SSH routes
+answer `not_found`), which only confuses. The new tables (`linear_items`, `lin_requests`) and
+their triggers (`lin_end_admission`, `lin_end_policy`, `lin_end_set`) stay and are ignored;
+the triggers write only to `lin_requests`. A Linear request waiting at the rollback can no
+longer be decided (0.23.0 has no such vault action; a challenge prepared before is refused)
+and lapses; hosts' `aqmas linear` gets 404 from the broker and stops with an error. Revoke
+the key in Linear (Settings → Account → Security & access) if it should not outlive the
+rollback; deleting the item does not revoke it at Linear.
+
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration

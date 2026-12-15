@@ -70,7 +70,7 @@ func (s *Server) itemDeleteView(v store.ItemDeletionReq) api.ItemDeletion {
 // itemDeletable says why an item of this kind cannot be deleted on request ("" = it can).
 func itemDeletable(kind string) string {
 	switch kind {
-	case "env-set", "secret", "signer", "ssh-key", api.KindGitHub, api.KindForgejo:
+	case "env-set", "secret", "signer", "ssh-key", api.KindGitHub, api.KindForgejo, api.KindLinear:
 		return ""
 	case store.KindCFItem:
 		// Its configuration chain and anchor end with its own removal (decision
@@ -216,6 +216,10 @@ func (s *Server) itemDeleteOwnerList(ctx context.Context, q *store.Q, sets []sto
 			case api.KindForgejo:
 				if g, err := q.ForgejoItem(ctx, t.SetID); err == nil {
 					o.ActsAs = g.Login + " at " + g.BaseURL
+				}
+			case api.KindLinear:
+				if g, err := q.LinearItem(ctx, t.SetID); err == nil {
+					o.ActsAs = g.ViewerName + " in the Linear workspace " + g.Workspace
 				}
 			}
 			// Within its organisation: a host sees the items of the organisations that admit

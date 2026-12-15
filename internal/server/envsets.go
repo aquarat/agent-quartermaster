@@ -1055,8 +1055,12 @@ func (s *Server) allPending(ctx context.Context, q *store.Q, host int64, now tim
 		if err != nil {
 			return 0, err
 		}
+		lin, err := q.LinPending(ctx, host, now)
+		if err != nil {
+			return 0, err
+		}
 		del, err := q.ItemDeletionsPending(ctx, host, now)
-		return n + e + g + p + d + gh + fj + del, err
+		return n + e + g + p + d + gh + fj + lin + del, err
 	}
 	return n, err
 }

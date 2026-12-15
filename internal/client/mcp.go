@@ -68,7 +68,7 @@ func mcpTools() []mcpTool {
 			call:        func(context.Context, *Env, json.RawMessage) (string, error) { return Guide(), nil }},
 		{Name: "aqmas_status", Description: "This host's enrolment (server, host name, client certificate), whether the owner admitted it, whether listing is allowed, cached SSH certificates and active grants. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpStatus},
-		{Name: "aqmas_list_credentials", Description: "Credential sets this host may ask for: path (organisation/service/set), kind (secret, env-set, signer, ssh-key, cloudflare-*, github), key names or variable name (never values), an SSH key's public authorized_keys line, a GitHub item's account and bounds (use it with aqmas_with_github), a Cloudflare item's account and zone/tunnel/D1 names (use its path with aqmas cf PATH ...), and the command to use. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off; that does not mean nothing exists. Needs no approval.",
+		{Name: "aqmas_list_credentials", Description: "Credential sets this host may ask for: path (organisation/service/set), kind (secret, env-set, signer, ssh-key, cloudflare-*, github, forgejo, linear), key names or variable name (never values), an SSH key's public authorized_keys line, a GitHub item's account and bounds (use it with aqmas_with_github), a Linear item's account, workspace, teams and bounds (use it with aqmas_with_linear), a Cloudflare item's account and zone/tunnel/D1 names (use its path with aqmas cf PATH ...), and the command to use. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off; that does not mean nothing exists. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(false)},
 		{Name: "aqmas_list_targets", Description: "SSH targets this host may ask a certificate for: name, address, port, allowed login users, whether it runs bound commands (exec: true, with any command templates) and whether its certificates are not bound to this host's address. Returns a clear \"discovery is disabled by the owner\" result when the owner has listing off. Needs no approval.",
 			InputSchema: schema(nil, map[string]any{}), call: mcpList(true)},
@@ -196,7 +196,7 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpSSH},
-	}, append(fjMCPTools(), itemMCPTools()...)...)
+	}, append(append(fjMCPTools(), linMCPTools()...), itemMCPTools()...)...)
 }
 
 func mcpToolNames() []string {

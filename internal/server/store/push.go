@@ -122,7 +122,7 @@ type PendingNote struct {
 // time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','lin_requests','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +177,11 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	}
 	if have["fj_issues"] {
 		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'forgejo-issue',r.created,'',r.deadline FROM fj_issues r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, t)
+	}
+	if have["lin_requests"] {
+		// Linear grant requests (docs/LINEAR.md).
+		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'linear',r.created,'',r.deadline FROM lin_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
 		args = append(args, t)
 	}
 	if have["item_deletions"] {

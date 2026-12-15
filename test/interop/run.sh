@@ -148,6 +148,18 @@ for _ in $(seq 100); do grep -q '^fakegh: listening on ' "$T/fakegh.log" && brea
 export AQMASD_GITHUB_TEST_BASE=$(sed -n 's/^fakegh: listening on //p' "$T/fakegh.log")
 [[ -n $AQMASD_GITHUB_TEST_BASE ]] || { cat "$T/fakegh.log"; fail 'fakegh did not start'; }
 
+# --- the fake Linear (test/interop/fakelinear), which aqmasd reaches through the interop build's
+# AQMASD_LINEAR_TEST_ENDPOINT (docs/LINEAR.md) ---
+(cd "$ROOT" && go build -o "$T/fakelinear" ./test/interop/fakelinear) || fail 'building fakelinear'
+LIN_KEY_FILE=$T/linear-key
+printf 'lin_api_interop%s' "$(openssl rand -hex 16)" >"$LIN_KEY_FILE"
+chmod 600 "$LIN_KEY_FILE"
+"$T/fakelinear" -listen 127.0.0.1:0 -key-file "$LIN_KEY_FILE" >"$T/fakelinear.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 100); do grep -q '^fakelinear: listening on ' "$T/fakelinear.log" && break; sleep 0.1; done
+export AQMASD_LINEAR_TEST_ENDPOINT=$(sed -n 's/^fakelinear: listening on //p' "$T/fakelinear.log")
+[[ -n $AQMASD_LINEAR_TEST_ENDPOINT ]] || { cat "$T/fakelinear.log"; fail 'fakelinear did not start'; }
+
 # --- aqmasd ---
 "$AQMASD" -config "$T/config.toml" serve >"$T/aqmasd.log" 2>&1 &
 PIDS+=($!)
@@ -512,6 +524,7 @@ source "$ROOT/test/interop/proposals.sh"
 source "$ROOT/test/interop/files.sh"
 source "$ROOT/test/interop/exec.sh"
 source "$ROOT/test/interop/github.sh"
+source "$ROOT/test/interop/linear.sh"
 source "$ROOT/test/interop/envsets.sh"
 source "$ROOT/test/interop/orgscope.sh"
 orgscope_scenario

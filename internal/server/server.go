@@ -76,6 +76,10 @@ type Options struct {
 	GitHubClient *http.Client
 	// ForgejoClient (tests) is the HTTP client for Forgejo; production code leaves it nil.
 	ForgejoClient *http.Client
+	// LinearEndpoint and LinearClient (tests) replace https://api.linear.app/graphql and the
+	// HTTP client of the Linear proxy; production code sets neither.
+	LinearEndpoint string
+	LinearClient   *http.Client
 
 	// CloudflareBase (tests) replaces https://api.cloudflare.com/client/v4 for a Cloudflare
 	// configuration made on the approval page (cfweb.go). Production code never sets it.
@@ -119,9 +123,10 @@ type Server struct {
 	apple           *applePush
 	access          *cfaccess.Verifier
 	bcast           broadcaster
-	cf              cfState // milestone 2; zero when cloudflare.enabled is false
-	gh              ghState // the GitHub proxy (docs/GITHUB.md)
-	fj              fjState // the Forgejo proxy (docs/FORGEJO.md)
+	cf              cfState  // milestone 2; zero when cloudflare.enabled is false
+	gh              ghState  // the GitHub proxy (docs/GITHUB.md)
+	fj              fjState  // the Forgejo proxy (docs/FORGEJO.md)
+	lin             linState // the Linear proxy (docs/LINEAR.md)
 	// notesOn: the owner_notes table exists (not in maintenance, seal setup, recovery or a
 	// migration-required start): refusal reasons are recorded and shown.
 	notesOn bool
@@ -251,6 +256,7 @@ func New(o Options) (*Server, error) {
 	}
 	s.setupGitHub(o)
 	s.setupForgejo(o)
+	s.setupLinear(o)
 	for _, t := range cfg.Targets {
 		if t.HostKey == "" {
 			o.Logger.Warn("target has no host_key: grants carry no known_hosts line", "target", t.Name)

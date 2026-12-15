@@ -180,10 +180,15 @@ default effort, and prices optional or automatic.
   ("re-arms 12 GitHub don't-ask-again rules"); the broker never sends a hold text over the
   page's 256 bytes (cut with "…", logged); the page says which descriptor check failed.
 
-## Proposals awaiting the owner
+## Linear access (Forgejo #11)
 
-- `proposals/linear-access.md` (Forgejo #11): scoped Linear access through aqmas, design only;
-  ends with the decisions the owner must make.
+- `261215-140000-01-linear-access.md`: the owner's personal API key, restricted in Linear;
+  team scoping lives in Linear (one item per key and set of teams); grants name a level
+  (`read`, `comment`, `write`) and capabilities, classified per GraphQL call against Linear's
+  embedded schema; never-proxied list as proposed; `aqmas linear -- linear …` with a local
+  endpoint and a placeholder key; "don't ask again" up to the item's cap (0 by default); no
+  exact-text issues; no file downloads yet. Keeps the proposal (2026-12-11) below the
+  owner's answers.
 
 ## Item deletion on request (Forgejo #12)
 

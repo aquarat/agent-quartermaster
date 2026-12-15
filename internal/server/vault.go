@@ -21,6 +21,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/aquarat/agent-quartermaster/internal/linaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
@@ -59,6 +60,7 @@ type vaultPending struct {
 	priv, pub []byte
 	gh        *api.GHCheck      // purpose "github-pat": what GitHub said about the pasted tokens
 	fj        *api.FJCheck      // purpose "forgejo-token": what Forgejo said about the pasted token
+	lin       *api.LinCheck     // purpose "linear-key": what Linear said about the pasted key
 	cf        *api.CFTokenCheck // purpose "cf-proxy": what Cloudflare said about the pasted token
 }
 type vaultPool struct {
@@ -175,6 +177,19 @@ func (p *vaultPool) setFJ(now time.Time, sess, id string, c *api.FJCheck) bool {
 	return true
 }
 
+// setLin records the key check of a bound linear-key packet.
+func (p *vaultPool) setLin(now time.Time, sess, id string, c *api.LinCheck) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(now)
+	v := p.m[id]
+	if v == nil || v.session != sess || v.purpose != linPurpose {
+		return false
+	}
+	v.lin = c
+	return true
+}
+
 // setCF records the token check of a bound cf-proxy packet.
 func (p *vaultPool) setCF(now time.Time, sess, id string, c *api.CFTokenCheck) bool {
 	p.mu.Lock()
@@ -215,6 +230,7 @@ func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/seal/vault/attempt", s.vaultAttempt)
 	s.githubWebRoutes(m)
 	s.forgejoWebRoutes(m)
+	s.linearWebRoutes(m)
 	s.cloudflareWebRoutes(m)
 	s.cloudflareItemRoutes(m)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
@@ -243,6 +259,8 @@ type vaultSetView struct {
 	*ghItemView
 	// A Forgejo item's address, bot account and bounds (absent otherwise).
 	Forgejo *fjItemView `json:"forgejo,omitempty"`
+	// A Linear item's identity, workspace, teams and bounds (absent otherwise).
+	Linear *linItemView `json:"linear,omitempty"`
 	// Files (0.19.0): the current revision's file entries, by key: file name and size.
 	Files []vaultFileView `json:"files,omitempty"`
 }
@@ -312,13 +330,16 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		Forgejo       []api.FJOwnerRequest  `json:"forgejo"`
 		ForgejoIssues []api.FJOwnerIssue    `json:"forgejo_issues"`
 		FJCaps        []fjaccess.Capability `json:"forgejo_capabilities"`
-		Caps          []ghaccess.Capability `json:"capabilities"`
+		// Linear (docs/LINEAR.md): grant requests, grants and rules, and the capabilities.
+		Linear     []api.LinOwnerRequest  `json:"linear"`
+		LinearCaps []linaccess.Capability `json:"linear_capabilities"`
+		Caps       []ghaccess.Capability  `json:"capabilities"`
 		// Descriptions (0.18.0): every live item with its description, and what hosts propose.
 		Descriptions []store.DescribeTarget  `json:"descriptions"`
 		Proposals    []describeOwnerProposal `json:"describe_proposals"`
 		// Deletion requests (itemdelete.go): hosts asking to delete a whole item.
 		ItemDeletions []api.ItemDeletionOwner `json:"item_deletions"`
-	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}}
+	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, Linear: []api.LinOwnerRequest{}, LinearCaps: linaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -347,6 +368,10 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		if err != nil {
 			return err
 		}
+		linItems, err := q.LinearItems(ctx)
+		if err != nil {
+			return err
+		}
 		for _, t := range sets {
 			v := setView(t)
 			if v.Files, err = setFiles(ctx, q, t); err != nil {
@@ -360,12 +385,19 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 				v.StandingCap = g.Bounds.StandingCap
 				v.Forgejo = &fjItemView{BaseURL: g.BaseURL, Login: g.Login, UserID: g.UserID, Digest: g.Digest, CloneHosts: g.CloneHosts, Bounds: g.Bounds, CheckedAt: g.Checked}
 			}
+			if g, ok := linItems[t.SetID]; ok && t.Kind == api.KindLinear {
+				v.StandingCap = g.Bounds.StandingCap
+				v.Linear = linItemViewOf(g)
+			}
 			out.Sets = append(out.Sets, v)
 		}
 		if out.GitHub, err = s.ghOwnerList(ctx, q); err != nil {
 			return err
 		}
 		if out.Forgejo, out.ForgejoIssues, err = s.fjOwnerLists(ctx, q); err != nil {
+			return err
+		}
+		if out.Linear, err = s.linOwnerList(ctx, q); err != nil {
 			return err
 		}
 		if out.ItemDeletions, err = s.itemDeleteOwnerList(ctx, q, sets); err != nil {
@@ -485,6 +517,8 @@ type vaultChoice struct {
 	StandingSeconds int              `json:"standing_seconds,omitempty"`
 	// forgejo-create, forgejo-bounds: the bounds (forgejo-approve uses the fields above).
 	FJBounds *fjaccess.Bounds `json:"forgejo_bounds,omitempty"`
+	// linear-create, linear-bounds: the bounds (linear-approve uses level and caps above).
+	LinBounds *linaccess.Bounds `json:"linear_bounds,omitempty"`
 	// describe, describe-accept: the description written (url above is its link);
 	// describe: the description revision the page showed.
 	Text                string          `json:"text,omitempty"`
@@ -936,6 +970,10 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if m, err = s.reviewForgejo(ctx, q, sess, owner, &c); err != nil {
 			return "", nil, err
 		}
+	case "linear-create", "linear-key", "linear-bounds", "linear-approve", "linear-deny", "linear-revoke", "linear-standing-revoke":
+		if m, err = s.reviewLinear(ctx, q, sess, owner, &c); err != nil {
+			return "", nil, err
+		}
 	case "item-delete-approve", "item-delete-deny":
 		if m, err = s.reviewItemDelete(ctx, q, owner, c); err != nil {
 			return "", nil, err
@@ -1120,6 +1158,8 @@ func (s *Server) vaultNeeds(ctx context.Context, q *store.Q, c vaultChoice) ([]b
 		return s.ghNeeds(ctx, q, c)
 	case "forgejo-approve", "forgejo-issue-approve":
 		return s.fjNeeds(ctx, q, c)
+	case "linear-approve":
+		return s.linNeeds(ctx, q, c)
 	}
 	return nil, nil
 }
@@ -1199,7 +1239,7 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 	}
 	// The owner's reason for refusing what an agent asked for (signing, an SSH key, GitHub
 	// access, a description), recorded before the refusal is applied.
-	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe, "forgejo-deny": noteForgejo, "forgejo-issue-deny": noteForgejoIssue, "item-delete-deny": noteItemDelete}[m.Action]
+	noteKind := map[string]string{"sign-deny": noteSign, "github-deny": noteGitHub, "describe-discard": noteDescribe, "forgejo-deny": noteForgejo, "forgejo-issue-deny": noteForgejoIssue, "linear-deny": noteLinear, "item-delete-deny": noteItemDelete}[m.Action]
 	if err = s.recordOwnerNote(ctx, noteKind, m.ID, in.Note, noteKind != ""); err != nil {
 		return nil, err
 	}
@@ -1214,6 +1254,14 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			return nil, err
 		}
 		choice = fjChoice(m.Action, m.ID, ff)
+	}
+	var lf linFinishFields
+	if strings.HasPrefix(m.Action, "linear-") {
+		if json.Unmarshal([]byte(m.Metadata), &lf) != nil {
+			err = errBad("invalid vault decision")
+			return nil, err
+		}
+		choice = linChoice(m.Action, m.ID, lf)
 	}
 	switch m.Action {
 	case "policy":
@@ -1540,6 +1588,10 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			}
 		case "forgejo-create", "forgejo-token", "forgejo-bounds", "forgejo-approve", "forgejo-deny", "forgejo-revoke", "forgejo-standing-revoke", "forgejo-issue-approve", "forgejo-issue-deny":
 			if out, auditObject, detail, note, err = s.applyForgejo(ctx, q, sess, m.Action, m.ID, ff, now); err != nil {
+				return err
+			}
+		case "linear-create", "linear-key", "linear-bounds", "linear-approve", "linear-deny", "linear-revoke", "linear-standing-revoke":
+			if out, auditObject, detail, note, err = s.applyLinear(ctx, q, sess, m.Action, m.ID, lf, now); err != nil {
 				return err
 			}
 		case "restore":

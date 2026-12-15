@@ -145,6 +145,17 @@ func (s *Server) handleHostCatalogue(w http.ResponseWriter, r *http.Request, h *
 					}
 					c.Approval, c.Login, c.ForgejoBounds = "owner-or-standing", g.Login, &g.Bounds
 					c.Use = "aqmas fj issue create|list|view|comment, aqmas fj pr ..., aqmas fj run ..., aqmas fj api PATH --item " + path + " [--repo OWNER/NAME] [--access read|write] [--cap NAME] --why \"...\" (acts as the Forgejo user " + g.Login + ")"
+				case api.KindLinear:
+					g, err := q.LinearItem(ctx, x.SetID)
+					if err != nil {
+						continue
+					}
+					c.Approval, c.Login, c.LinearBounds, c.LinearWorkspace = "owner-or-standing", g.ViewerName, &g.Bounds, g.Workspace
+					c.LinearTeams = []string{}
+					for _, t := range g.Teams {
+						c.LinearTeams = append(c.LinearTeams, t.Key)
+					}
+					c.Use = "aqmas linear --item " + path + " [--access read|comment|write] [--cap NAME] --why \"...\" -- linear ... (acts as the owner's Linear account " + g.ViewerName + ")"
 				default:
 					c.Names, c.Use = d.Names, "aqmas run "+path+" --why \"...\" -- COMMAND"
 					c.FileDelivery, c.Files = catalogueDelivery(d.Records), catalogueFiles(d.Records)

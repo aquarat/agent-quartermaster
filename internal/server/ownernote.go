@@ -28,6 +28,7 @@ const (
 	noteGitHub         = "github"
 	noteForgejo        = "forgejo"
 	noteForgejoIssue   = "forgejo_issue"
+	noteLinear         = "linear"
 	noteDescribe       = "describe"
 	noteEnv            = "env"
 	noteEnvGroup       = "env_group"

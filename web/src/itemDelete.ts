@@ -23,11 +23,11 @@ const heading = (o: string, s: string, i: string) => h("h3", { class: "vault-sco
 const when = (t: number) => h("time", { "data-since": String(t), datetime: new Date(t).toISOString(), title: absoluteTime(t) }, ago(t));
 
 /** The kinds a host may ask to delete (the broker refuses any other). */
-export const DELETABLE_ON_REQUEST = ["env-set", "secret", "signer", "ssh-key", "github", "forgejo"];
+export const DELETABLE_ON_REQUEST = ["env-set", "secret", "signer", "ssh-key", "github", "forgejo", "linear"];
 
 /** An item kind in the owner's words. */
 export function kindWords(kind: string): string {
-  return ({ "env-set": "env set", secret: "secret", signer: "signing key", "ssh-key": "SSH key", github: "GitHub item", forgejo: "Forgejo item" } as Record<string, string>)[kind] ?? kind;
+  return ({ "env-set": "env set", secret: "secret", signer: "signing key", "ssh-key": "SSH key", github: "GitHub item", forgejo: "Forgejo item", linear: "Linear item" } as Record<string, string>)[kind] ?? kind;
 }
 
 /** The fingerprint the broker signs for an item: a signer's or an SSH key's, else "". */
@@ -89,14 +89,14 @@ export async function itemDeleteDecision(api: Api, v: SealView, set: VaultSet, r
 
 /** One live use, in words. */
 function useLine(u: ItemUse): HTMLElement {
-  const what = ({ signing: "signing", "ssh-login": "SSH logins", "ssh-handout": "a key hand-out", github: "GitHub", forgejo: "Forgejo", env: "env values" } as Record<string, string>)[u.what] ?? u.what;
+  const what = ({ signing: "signing", "ssh-login": "SSH logins", "ssh-handout": "a key hand-out", github: "GitHub", forgejo: "Forgejo", linear: "Linear", env: "env values" } as Record<string, string>)[u.what] ?? u.what;
   const kind = u.kind === "rule" ? "“don't ask again” rule" : u.kind === "release" ? "release not collected yet" : "grant";
   return h("li", null, h("bdi", { class: "host-name" }, vt(u.host)), `: ${what} ${kind}, until `, h("time", { datetime: new Date(u.until).toISOString(), title: absoluteTime(u.until) }, absoluteTime(u.until)));
 }
 
 /** What the last item of a kind means for the commands that use it. */
 function kindNote(req: ItemDeletionOwner): HTMLElement | null {
-  const cmd = req.item_kind === "github" ? "aqmas gh" : req.item_kind === "forgejo" ? "aqmas fj" : "";
+  const cmd = req.item_kind === "github" ? "aqmas gh" : req.item_kind === "forgejo" ? "aqmas fj" : req.item_kind === "linear" ? "aqmas linear" : "";
   if (!cmd) return null;
   const name = kindWords(req.item_kind);
   // Counted in the item's organisation: a host sees only the organisations that admit it.

@@ -68,6 +68,9 @@ export interface Api {
   /** POST /api/ui/forgejo/{path} (docs/FORGEJO.md §1): `check` asks Forgejo who a pasted token is;
    * `recheck` asks again about an item's sealed token (no tap, read-only). */
   forgejoPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
+  /** POST /api/ui/linear/{path} (docs/LINEAR.md §1): `check` asks Linear who a pasted key is;
+   * `recheck` asks again about an item's sealed key (no tap, read-only). */
+  linearPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
   /** Cloudflare from the web (docs/API.md "Cloudflare from the web"): the view, and POST
    * /api/ui/cloudflare/{token/check,discover,preview,challenge,finish}. */
   cloudflare?(): Promise<import('./cfweb').CFWebView>;
@@ -195,6 +198,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     vaultPost: (path, body) => call('POST', `/api/ui/seal/vault/${path}`, body),
     githubPost: (path, body) => call('POST', `/api/ui/github/${path}`, body),
     forgejoPost: (path, body) => call('POST', `/api/ui/forgejo/${path}`, body),
+    linearPost: (path, body) => call('POST', `/api/ui/linear/${path}`, body),
     cloudflare: () => call('GET', '/api/ui/cloudflare'),
     cloudflarePost: (path, body) => call('POST', `/api/ui/cloudflare/${path}`, body),
     cloudflareItems: () => call('GET', '/api/ui/cloudflare/items'),

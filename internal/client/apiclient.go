@@ -127,11 +127,12 @@ func ExitCode(err error) int {
 	var cfr *CFRefusalError
 	var cfs *CFStatusError
 	var ghr *GHRefusedError
+	var linr *LinRefusedError
 	var ce *ChildExit
 	switch {
 	case errors.As(err, &ce):
 		return ce.Code
-	case errors.As(err, &cfr), errors.As(err, &ghr):
+	case errors.As(err, &cfr), errors.As(err, &ghr), errors.As(err, &linr):
 		return ExitDenied
 	case errors.As(err, &cfs):
 		if cfs.Status == http.StatusBadGateway || cfs.Status == http.StatusServiceUnavailable || cfs.Status == http.StatusGatewayTimeout {
