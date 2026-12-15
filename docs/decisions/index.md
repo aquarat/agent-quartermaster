@@ -269,8 +269,10 @@ default effort, and prices optional or automatic.
   `POST /zones/{zone}/rulesets` when it amounts to the entrypoint PUT (`kind` `zone`, an
   allowed phase, the phase's first ruleset, checked by the entrypoint GET; Cloudflare refuses a
   racing second one); a zone's rules are compared only with the protected names at or below
-  the zone's name, in the phases `cf.rulesets` writes, when Cloudflare confirms the name and
-  lists no custom hostnames (Cloudflare for SaaS); the owner's questions (OpenTofu updates and
+  the zone's name, in the phases `cf.rulesets` writes, when Cloudflare confirms the name,
+  lists no custom hostnames (Cloudflare for SaaS) and shows every name left out on proxied
+  records in its own zone (a DNS-only record can hand its requests to this zone); the owner's
+  questions (OpenTofu updates and
   `ruleset-keep-rules`, dry runs, origin-rule targets).
 
 ## Env names (Forgejo #2, #3)

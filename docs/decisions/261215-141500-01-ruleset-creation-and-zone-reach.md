@@ -74,10 +74,24 @@ where it reaches further (Cloudflare docs, 2026-12-15):
   override. Such a rule does not run for the other zone's hostname, but it sends this zone's
   visitors to that hostname's origin. That phase is not one `cf.rulesets` may write; only
   `cf.admin` can.
+- **DNS-only records that lead into this zone** (added in review): "If a hostname resource
+  record is not proxied (gray-clouded) for a zone on Cloudflare, that zone's settings are not
+  applied and any settings configured at the associated origin are applied instead. This
+  origin could be another zone on Cloudflare" ("Certificate and hostname priority"), and
+  "Cloudflare will also proxy a request if a hostname on a CNAME chain ... is proxied", with
+  the example of a DNS-only CNAME in one zone to a proxied hostname in another zone of the
+  account ("Proxied DNS records"). So when a protected hostname's record in its own zone is
+  DNS only and leads to a proxied hostname of this zone, its requests get this zone's settings
+  and rules, Host unchanged. **Detectable**: the protected hostname's records in its own zone.
 - **Workers routes and custom domains, partial (CNAME) zones, subdomain zones**: nothing found
   that makes a zone's rulesets run for a hostname outside it. A subrequest to another zone is
   evaluated by that zone. A subdomain zone takes over its subtree from the parent, so
   comparing the parent's rules with names below the parent only over-includes, which is safe.
+- **Allowed phases with effects elsewhere**: a cache key includes the zone's id (Cloudflare
+  Trace's `key_string`), so `http_request_cache_settings` cannot reach another zone's cache;
+  Request Header Transform Rules cannot set `Host`; URL rewrites change only path and query.
+  A dynamic redirect can send visitors to a protected hostname, but that was never judged
+  (the guard reads expressions), and it does not change what the protected hostname serves.
 - **Account-level rulesets** run across zones, but they are written under `/accounts/…`, which
   `cf.rulesets` does not reach; they do not change what a zone rule can do.
 
@@ -97,19 +111,34 @@ otherwise with every protected hostname, as before:
    (custom hostnames can be added at any time). Anything else counts as "has custom hostnames",
    including an error or a token that cannot read them (the list needs SSL and Certificates
    Read).
+4. Every protected name that would be dropped is served by its own zone (added in review):
+   it is a plain name in a configured zone other than this one, and `GET
+   /zones/{its zone}/dns_records?name=<name>` lists at least one `A`, `AAAA` or `CNAME`
+   record of exactly that name, all proxied, and no more records than it returned. A
+   wildcard protected name, a name in no configured zone, a name covered only by a wildcard
+   record, and any error keep every name. The configured zone is only where aqmasd looks: a
+   wrong one finds no record and keeps every name.
 
 "At or below" is judged per protected name: a plain name counts when it is the zone or below
 it; `*.name` when `name` is at, above or below the zone (it then covers hosts in the zone);
 `*`, any other wildcard form and names aqmasd cannot judge (non-ASCII, ...) always count. aqmasd
-makes the two GETs only when some protected name would be dropped, so a zone that holds every
+makes these GETs only when some protected name would be dropped, so a zone that holds every
 protected name costs nothing extra. A refusal says why every protected name counted (custom
-hostnames, a name or list aqmasd could not confirm, the phase).
+hostnames, a DNS-only record, a name or list aqmasd could not confirm, the phase).
 
 The rail stays never-overridable. Residual risks, accepted:
 
 - The owner can add a custom hostname in the dashboard after a rule was accepted; the rule then
   also runs for it. Nothing aqmasd serves can add one (`/zones/*/custom_hostnames` writes are on
   the deny-list, also for `cf.admin`).
+- The owner can likewise make a protected hostname's record DNS only after a rule was
+  accepted. No agent can: `protected-hostname` refuses DNS writes touching a protected
+  hostname, also for `cf.admin`.
+- An origin rule (DNS record override), load balancer or Worker of the protected hostname's
+  own zone that sends its requests on to a proxied hostname of this zone was not researched to
+  the end: the docs say a Worker's subrequest to another zone is evaluated by that zone, but
+  not which `Host` an origin-rule override presents there. Only cf.admin or the owner can set
+  those up, in the protected hostname's zone.
 - The guard judges rule expressions, not where an action sends a request; this was so before
   and is unchanged (question 3).
 

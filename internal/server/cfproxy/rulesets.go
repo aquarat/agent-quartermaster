@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -439,7 +440,59 @@ func (p *Proxy) rulesetProtectedNames(ctx context.Context, zoneID, phase string,
 	if total := num(obj(ar.doc["result_info"])["total_count"]); !isList || len(list) > 0 || total > 0 {
 		return protected, "the zone has custom hostnames (Cloudflare for SaaS), whose requests its rules also see" + every
 	}
+	for _, h := range protected {
+		if !slices.Contains(near, h) {
+			if why := p.servedByOwnZone(ctx, h, zoneID); why != "" {
+				return protected, why + every
+			}
+		}
+	}
 	return near, ""
+}
+
+// servedByOwnZone confirms that requests for the protected hostname h are handled by its own
+// zone, so another zone's rules never see them. That needs a proxied record for h in that
+// zone: when h's record is DNS only (a CNAME to a proxied hostname in another zone of the
+// account, say), Cloudflare applies the settings of the zone where the chain reaches a proxied
+// record, with the Host header still h ("Proxy status", "Certificate and hostname priority").
+// So h must be an exact name (no wildcard) in a configured zone other than zoneID, and every
+// A, AAAA and CNAME record of that name there must be proxied (at least one). Anything else,
+// an error included, returns why it could not be confirmed.
+func (p *Proxy) servedByOwnZone(ctx context.Context, h, zoneID string) string {
+	why := "aqmas could not confirm that the protected hostname " + asciiOnly(h) + " is served by a proxied record in its own zone"
+	if !plainHostname(h) {
+		return why
+	}
+	z, ok := zoneFor(p.cfg, h)
+	if !ok || z.ID == "" || z.ID == zoneID {
+		return why
+	}
+	ar, err := p.get(ctx, "/zones/"+z.ID+"/dns_records?per_page=100&name="+url.QueryEscape(h))
+	if err != nil || !ar.ok() || ar.doc["success"] != true {
+		return why
+	}
+	list, isList := ar.result.([]any)
+	if !isList || num(obj(ar.doc["result_info"])["total_count"]) > int64(len(list)) {
+		return why
+	}
+	n := 0
+	for _, r := range list {
+		m := obj(r)
+		if !strings.EqualFold(strings.TrimSuffix(str(m["name"]), "."), h) {
+			return why
+		}
+		switch str(m["type"]) {
+		case "A", "AAAA", "CNAME":
+			if m["proxied"] != true {
+				return "the protected hostname " + asciiOnly(h) + " has a DNS-only record, whose requests another zone's rules may see"
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return why
+	}
+	return ""
 }
 
 // cfZoneName is the zone's name as Cloudflare reports it (not the configured name, which

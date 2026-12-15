@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 )
 
 func TestExprCovers(t *testing.T) {
@@ -258,6 +259,7 @@ func TestRulesetProtectedZone(t *testing.T) {
 	fakeEntrypoints(h, zoneB)
 	fakeZone(h, zoneA, "example.com", []any{})
 	fakeZone(h, zoneB, "example.org", []any{})
+	fakeDNS(h, zoneA, map[string]any{"name": "id.example.com", "type": "CNAME", "content": "tunnel.example.net", "proxied": true})
 	open := map[string]any{"expression": `http.request.uri.path eq "/old"`, "action": "redirect"}
 	epB := "/zones/" + zoneB + "/rulesets/phases/http_request_dynamic_redirect/entrypoint"
 	epA := "/zones/" + zoneA + "/rulesets/phases/http_request_dynamic_redirect/entrypoint"
@@ -302,6 +304,91 @@ func TestRulesetProtectedZone(t *testing.T) {
 	}
 	h.cf.on("GET /zones/"+zoneB+"/custom_hostnames", func(w http.ResponseWriter, r *http.Request) { cfJSON(w, 200, map[string]any{}) })
 	expectGuard(t, put(epB, "RB", open), GRulesetProtected)
+}
+
+// fakeDNS answers a zone's DNS record list, filtered by ?name= as Cloudflare does.
+func fakeDNS(h *harness, zone string, records ...any) {
+	h.cf.on("GET /zones/"+zone+"/dns_records", func(w http.ResponseWriter, r *http.Request) {
+		out := []any{}
+		for _, rec := range records {
+			if n := r.URL.Query().Get("name"); n == "" || n == rec.(map[string]any)["name"] {
+				out = append(out, rec)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": out,
+			"result_info": map[string]any{"page": 1, "per_page": 100, "count": len(out), "total_count": len(out)}})
+	})
+}
+
+// A protected hostname outside the zone is dropped from the comparison only when its own zone
+// serves it through a proxied record: a DNS-only record (a CNAME to a proxied hostname of
+// this zone, say) hands its requests to this zone's rules, Host unchanged.
+func TestRulesetProtectedZoneOwnRecord(t *testing.T) {
+	h := newHarness(t, func(c *config.Cloudflare) {
+		c.ProtectedDNSNames = append(c.ProtectedDNSNames, "auth.example.com")
+	})
+	h.grant("RB", api.CFScopeRulesets, map[string]string{"zone": "example.org"})
+	fakeEntrypoints(h, zoneB)
+	fakeZone(h, zoneB, "example.org", []any{})
+	open := map[string]any{"expression": `true`, "action": "redirect"}
+	named := map[string]any{"expression": `http.host eq "id.example.com"`, "action": "redirect"}
+	epB := "/zones/" + zoneB + "/rulesets/phases/http_request_dynamic_redirect/entrypoint"
+	put := func(rule any) res { return h.call("PUT", epB, map[string]any{"rules": []any{rule}}, g("RB")) }
+	refused := func(why string) {
+		t.Helper()
+		for _, rule := range []any{open, named} {
+			r := put(rule)
+			expectGuard(t, r, GRulesetProtected)
+			if !strings.Contains(r.Body.String(), why) {
+				t.Fatalf("no reason %q: %s", why, r.Body)
+			}
+		}
+	}
+	idP := map[string]any{"name": "id.example.com", "type": "CNAME", "content": "tunnel.example.net", "proxied": true}
+	authP := map[string]any{"name": "auth.example.com", "type": "A", "content": "192.0.2.1", "proxied": true}
+
+	// Both proxied in example.com: example.org's rules cannot see them.
+	fakeDNS(h, zoneA, idP, authP)
+	expect(t, put(open), 200, "")
+	expect(t, put(named), 200, "")
+	// id.example.com is a DNS-only CNAME to a proxied hostname of example.org: example.org's
+	// settings and rules apply to its requests.
+	fakeDNS(h, zoneA, map[string]any{"name": "id.example.com", "type": "CNAME", "content": "edge.example.org", "proxied": false}, authP)
+	refused("id.example.com has a DNS-only record")
+	// One DNS-only address among proxied ones: strict.
+	fakeDNS(h, zoneA, idP, authP, map[string]any{"name": "auth.example.com", "type": "AAAA", "content": "2001:db8::1", "proxied": false})
+	refused("auth.example.com has a DNS-only record")
+	// No record of that name (a wildcard record may cover it), only other types, or an error.
+	fakeDNS(h, zoneA, idP)
+	refused("could not confirm that the protected hostname auth.example.com is served by a proxied record in its own zone")
+	fakeDNS(h, zoneA, idP, map[string]any{"name": "auth.example.com", "type": "TXT", "content": "x", "proxied": false})
+	refused("auth.example.com is served by a proxied record")
+	h.cf.on("GET /zones/"+zoneA+"/dns_records", func(w http.ResponseWriter, r *http.Request) { cfJSON(w, 500, nil) })
+	refused("id.example.com is served by a proxied record")
+	// A partial list: strict.
+	h.cf.on("GET /zones/"+zoneA+"/dns_records", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{idP}, "result_info": map[string]any{"total_count": 2}})
+	})
+	refused("id.example.com is served by a proxied record")
+}
+
+// Protected names aqmasd cannot look up in their own zone keep every name in the comparison.
+func TestRulesetProtectedZoneUnknownZone(t *testing.T) {
+	for _, extra := range []string{"id.example.net", "*.example.net"} {
+		h := newHarness(t, func(c *config.Cloudflare) { c.ProtectedDNSNames = append(c.ProtectedDNSNames, extra) })
+		h.grant("RB", api.CFScopeRulesets, map[string]string{"zone": "example.org"})
+		fakeEntrypoints(h, zoneB)
+		fakeZone(h, zoneB, "example.org", []any{})
+		fakeDNS(h, zoneA, map[string]any{"name": "id.example.com", "type": "CNAME", "content": "tunnel.example.net", "proxied": true})
+		r := h.call("PUT", "/zones/"+zoneB+"/rulesets/phases/http_request_dynamic_redirect/entrypoint",
+			map[string]any{"rules": []any{map[string]any{"expression": "true", "action": "redirect"}}}, g("RB"))
+		expectGuard(t, r, GRulesetProtected)
+		if !strings.Contains(r.Body.String(), "protected hostname "+extra+" is served by a proxied record") {
+			t.Fatalf("%s: no reason: %s", extra, r.Body)
+		}
+	}
 }
 
 // The zone's name comes from Cloudflare, not from the configuration; without it every

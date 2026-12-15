@@ -432,12 +432,20 @@ when all of these hold:
 - Cloudflare lists no custom hostnames for the zone (`GET /zones/{id}/custom_hostnames`, on
   every such write, answering `success` with an empty list). This needs the item's token to
   read SSL and Certificates; without that, or with any error, every protected hostname
-  counts.
+  counts;
+- every protected hostname left out is served by its own zone: it is a plain name (no
+  wildcard) in a configured zone other than this one, and Cloudflare lists at least one `A`,
+  `AAAA` or `CNAME` record of exactly that name there, all of them proxied (`GET
+  /zones/{id}/dns_records?name=…`, on every such write). A DNS-only record would hand the
+  name's requests to the zone where its CNAME chain reaches a proxied record, with the `Host`
+  header unchanged, so that zone's rules would see them. A name covered only by a wildcard
+  record, a record that cannot be read, or any error: every protected hostname counts.
 
 aqmasd makes these GETs only when some protected hostname lies outside the zone. A refusal
 says why every protected hostname counted. Nothing aqmasd serves can add a custom hostname
-(section 3), but the owner can in the dashboard; a rule accepted before that is then also
-run for the new custom hostname.
+(section 3) or change a protected hostname's DNS record (`protected-hostname`), but the owner
+can in the dashboard; a rule accepted before that then also runs for the new custom hostname,
+or for the name whose record became DNS only.
 
 **Strict JSON** on every route with a guard rail or scope check (and Pages project PATCH): the
 body must be `application/json` (aqmasd forwards it as exactly that), valid UTF-8, and no
