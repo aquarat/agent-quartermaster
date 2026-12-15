@@ -16,11 +16,11 @@ import { completeWorkload, prepareWorkload } from "./workloads";
 import type { WorkloadAction, WorkloadGrant, WorkloadPrincipal, WorkloadView } from "./workloadplan";
 
 /** A countdown the page's tick keeps current (class and attribute as its own). */
-function untilEl(ms: number): HTMLElement {
+export function untilEl(ms: number): HTMLElement {
   return h("time", { class: "countdown", "data-until": String(ms), datetime: Number.isFinite(ms) ? new Date(ms).toISOString() : "" }, countdown(ms));
 }
 
-function sinceEl(ms: number): HTMLElement {
+export function sinceEl(ms: number): HTMLElement {
   return h("time", { "data-since": String(ms), datetime: Number.isFinite(ms) ? new Date(ms).toISOString() : "" }, ago(ms));
 }
 

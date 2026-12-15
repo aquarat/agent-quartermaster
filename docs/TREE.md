@@ -223,8 +223,14 @@ free text it wrote.
 - CLI: `aqmas tree get|request|propose|show|end` (`aqmas help tree`).
 - MCP: `aqmas_tree_read`, `aqmas_tree_request`, `aqmas_tree_propose`, `aqmas_tree_end`.
 - Agent API: `docs/API.md` "aqmas's own data tree".
-- Web: Hosts → "Agents reading and changing aqmas": read cards (choose the grant's length and
-  "don't ask again"), write cards (old → new per path), live read grants with End.
+- Web: each waiting read and write batch is a card on the Approvals page, in the one list with
+  every other request and counted on the tab (issue #17): read cards (choose the grant's length
+  and "don't ask again"), write cards (old → new per path, and what applying it does). Hosts →
+  "Agents reading and changing aqmas" shows the same cards and the live read grants with End.
+  Either place takes the same passkey review; never an approval window or a batch.
+- A write batch that changes an organisation's policy also turns its old "until revoked"
+  switch (`standing_indefinite`) off, as the page's policy form does since issue #23: no rule
+  lasts longer than 24 hours, whatever the switch says.
 - Canonical object `tree` (v1), key `params`.
 - Audit: `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`,
   `tree_read`, `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`,

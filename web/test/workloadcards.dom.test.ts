@@ -84,7 +84,7 @@ describe("Approvals: workload cards", () => {
     const deps = { api, auth: me, changed: () => {}, signedOut: () => {} };
     expect(kindWaiting(views, deps)).toBe(w.view.grants.filter((g) => g.status === "pending").length + w.view.principals.filter((p) => p.status === "pending").length);
     // Before organisations there is nothing to load.
-    expect((await loadKinds(api, { catalogue_enabled: false } as never)).size).toBe(0);
+    expect((await loadKinds(api, { catalogue_enabled: false } as never)).has("workload")).toBe(false);
   });
 
   test("a grant request: one card in the list, counted on the tab, with what the panel shows", async () => {

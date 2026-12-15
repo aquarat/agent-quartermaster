@@ -48,6 +48,8 @@ import { MockTargets } from "./targets";
 import { FLEET, MockExec } from "./exec";
 import { ulid } from "./ulid";
 import { MockWorkloads } from "./workloads";
+import { MockTree } from "./tree";
+import type { TreeAction } from "../src/treeplan";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -295,6 +297,8 @@ export class MockStore {
   configReview!: MockConfigReview;
   targets!: MockTargets;
   workloads = new MockWorkloads();
+  /** Hosts → agents reading and changing aqmas (and their cards on Approvals). */
+  tree = new MockTree();
   /** Hosts → aqmas on each host: the owner's fleet upgrade order. */
   fleet: { mode: string; version: string; setAt: string; revision: number } = { mode: "off", version: "", setAt: "", revision: 0 };
 
@@ -1232,10 +1236,36 @@ export function startMock(opts: MockOptions = {}) {
       store.audit("owner", `workload_${String(rec.canonical.action).replace("-", "_")}`, String(rec.canonical.id), "");
       return json({});
     }
-    // Hosts → agents reading and changing aqmas (docs/TREE.md): nothing waiting in the mock.
-    if (p === "/api/ui/tree" && !isPost) {
+    // Hosts → agents reading and changing aqmas (docs/TREE.md): nothing waits at first.
+    if (/^\/api\/ui\/tree(\/(challenge|decide|revoke))?$/.test(p)) {
       needSession();
-      return json({ pending: [], live: [], max_rule_seconds: 86400 });
+      const t = store.tree;
+      if (!isPost) return json(t.view);
+      if (p.endsWith("/revoke")) {
+        if (!t.revoke(String(body.id))) throw new HttpError(409, "conflict", "nothing live to end");
+        store.audit("owner", "tree_revoke", `tree:${String(body.id)}`, "by=owner session");
+        return json(t.view);
+      }
+      if (p.endsWith("/challenge")) {
+        const action = String(body.action) as TreeAction, id = String(body.id);
+        const params = t.params(action, id, Number(body.ttl_seconds ?? 0), Number(body.standing_seconds ?? 0));
+        if (params === null) throw new HttpError(409, "conflict", "this is no longer waiting for a decision (decided, withdrawn or lapsed): reload");
+        const canonical = { v: 1, action, object: "tree", id, params, nonce: rid(32), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
+        const text = canonicalJSON(canonical);
+        const { id: cid, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+        return json({ challenge_id: cid, canonical: text, public_key: requestOptions(req, rec.challenge, true) });
+      }
+      const rec = take(body.challenge_id, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      if (rec.canonical?.object !== "tree") throw new HttpError(400, "bad_request", "challenge is for a different object");
+      checkCredential(body.assertion, rec, "webauthn.get");
+      const action = String(rec.canonical.action) as TreeAction, id = String(rec.canonical.id);
+      const signed = JSON.parse(String(rec.canonical.params)) as { ttl_seconds?: number; standing_seconds?: number };
+      if (t.params(action, id, action === "read-approve" ? signed.ttl_seconds ?? 0 : 0, action === "read-approve" ? signed.standing_seconds ?? 0 : 0) !== rec.canonical.params) throw new HttpError(409, "conflict", "what you signed is no longer what waits for a decision: reload and review again");
+      store.applied.push({ object: "tree", action, canonical: rec.canonical });
+      t.apply(action, id, signed.ttl_seconds ?? 0, signed.standing_seconds ?? 0);
+      store.audit("owner", `tree_${action.replace("-", "_")}`, `tree:${id}`, "");
+      return json({});
     }
     // Settings → Setup, its cutover review, seal import and upgrade approval (mock/setup.ts).
     if (/^\/api\/ui\/(setup|migration|migrations|updates|seal)(\/|$)/.test(p)) {

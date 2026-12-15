@@ -536,3 +536,34 @@ func TestTreeWrites(t *testing.T) {
 		t.Fatalf("again: %d %+v", st, again)
 	}
 }
+
+// Tree reads and write batches count where the Approvals page lists them (issue #17): in the
+// push and phone count while the tree is served, and not while it is not (maintenance: the
+// page's /api/ui/tree view is empty then).
+func TestTreeCountsAsListed(t *testing.T) {
+	v := treeVault(t)
+	ctx := t.Context()
+	r, st, body := v.treeAsk(v.agent, "catalogue/client-a", 1800)
+	if st != 201 {
+		t.Fatalf("read request: %d %s", st, body)
+	}
+	b, st, body := v.treePropose(v.agent, treeW("catalogue/client-a/policy/default_seconds", `600`))
+	if st != 201 {
+		t.Fatalf("write batch: %d %s", st, body)
+	}
+	snap, err := v.s.store.Q().PendingSnapshot(ctx, v.clock.Now(), "", time.Hour, time.Hour)
+	requireNoError(t, err)
+	kinds := map[string]string{}
+	for _, p := range v.s.asListed(append([]store.PendingNote(nil), snap...)) {
+		kinds[p.ID] = p.Kind
+	}
+	if len(kinds) != 2 || kinds[r.ID] != pkTreeRead || kinds[b.ID] != pkTreeWrite {
+		t.Fatalf("listed: %+v", kinds)
+	}
+	v.s.maintenance = true
+	got := v.s.asListed(append([]store.PendingNote(nil), snap...))
+	v.s.maintenance = false
+	if len(got) != 0 {
+		t.Fatalf("listed while the tree is not served: %+v", got)
+	}
+}

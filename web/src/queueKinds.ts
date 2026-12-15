@@ -11,6 +11,7 @@ import { ApiError, type Api } from "./api";
 import type { QueueItem } from "./queue";
 import type { UIState } from "./types";
 import type { Authenticator } from "./webauthn";
+import { treeQueue } from "./treeCards";
 import { workloadQueue } from "./workloadCards";
 
 /** What a card of an external kind may use. */
@@ -41,7 +42,7 @@ export interface QueueKind<V = unknown> {
 }
 
 /** Every external kind, in no particular order (the page orders cards by time). */
-export const QUEUE_KINDS: QueueKind[] = [workloadQueue];
+export const QUEUE_KINDS: QueueKind[] = [workloadQueue, treeQueue];
 
 /** Loads every kind's view; a kind that fails with 404 has none. Other errors propagate, as
  * for the page's other sources. */
