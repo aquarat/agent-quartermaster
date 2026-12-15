@@ -95,6 +95,7 @@ import { NotificationOffer, NotificationsPanel, closePendingNotifications, start
 import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
 import { targetProposalCard, webTargetsPanel, type OwnerTargets } from './targetProposals';
+import { kindBusy, kindContext, kindItems, kindWaiting, loadKinds, type KindDeps } from './queueKinds';
 import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, scopeStateOf, settingsDraft, type CardDraft, type OrgRequest, type ScopeDeps, type SettingsDraft, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
@@ -397,6 +398,8 @@ export class App {
   private orgRequests: OrgRequest[] = [];
   /** SSH targets hosts propose, and those added on the page (GET /api/ui/targets). */
   private targetsView?: OwnerTargets;
+  /** The views of the Approvals page's external kinds (queueKinds.ts), by kind. */
+  private kindViews = new Map<string, unknown>();
   /** Their broker-wide settings (undefined: this broker has none). */
   private orgReqSettings?: SettingsView;
   /** What the owner typed on "Create and admit" cards, by request ID, kept across redraws. */
@@ -524,6 +527,8 @@ export class App {
       this.orgRequests=orq?.requests??[];this.orgReqSettings=orq?.settings;
       // SSH target proposals (404: a broker before them).
       this.targetsView=s.catalogue_enabled&&this.api.targets?await this.api.targets().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
+      // Kinds with a route of their own (workloads, ...): on Approvals like any other request.
+      this.kindViews=await loadKinds(this.api,s);
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='vault') this.vaultCF=await this.loadVaultCF();
@@ -1027,7 +1032,12 @@ export class App {
   /** Requests of every kind that wait for a decision (the Approvals tab's badge, the title). */
   private waiting(): number {
     const s = this.state;
-    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo_issues ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.item_deletions ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length + (this.targetsView?.proposals.length ?? 0);
+    return (s?.pending ?? []).length + (this.vaultState?.requests ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.github ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.forgejo_issues ?? []).filter((r) => r.status === "pending").length + (this.vaultState?.item_deletions ?? []).filter((r) => r.status === "pending").length + (this.envState?.releases ?? []).filter((r) => r.status === "pending").length + (this.envState?.drafts ?? []).length + (this.envState?.proposals ?? []).length + (this.envState?.groups ?? []).length + (this.vaultState?.describe_proposals ?? []).length + this.orgRequests.length + (this.targetsView?.proposals.length ?? 0) + kindWaiting(this.kindViews, this.kindDeps());
+  }
+
+  /** What the cards of the external kinds use. */
+  private kindDeps(): KindDeps {
+    return { api: this.api, auth: this.auth, changed: () => this.changed(), signedOut: () => this.signedOut("Your session ended. Sign in again.") };
   }
 
   /** "Create and admit" went through: offer the new organisation's key step on this page (a
@@ -1255,6 +1265,7 @@ export class App {
       describe: [v?.descriptions, seal?.epoch],
       orgreq: [cat, this.orgReqSettings?.default_policy, deps?.scopes],
       target: [tv?.pinned_sha256, seal?.epoch],
+      ...kindContext(this.kindViews),
     };
     type Entry = QueueItem & { q: string; data: unknown };
     const kind = (q: string, items: QueueItem[], data: (x: QueueItem) => unknown = (x) => x.data): Entry[] => items.map((x) => ({ ...x, q, data: data(x) }));
@@ -1269,9 +1280,10 @@ export class App {
       ...kind("describe", v && seal ? describe.map((p) => ({ id: p.id, at: askedAt(p.id), waiting: true, data: p, card: () => describeProposalCard(this.vaultHost(), seal, v.descriptions, p) })) : []),
       ...kind("orgreq", orgReqs.map((r) => ({ id: r.id, at: askedAt(r.id), waiting: true, data: r, card: () => (cat ? orgRequestCard(r, cat, (t, c, f, n) => this.sheet.openCatalogue(t, c, f, n), this.orgReqSettings?.default_policy, this.orgReqDrafts, deps) : orgRequestPlaceholder(r)) }))),
       ...kind("target", tv ? tv.proposals.map((p) => ({ id: p.id, at: askedAt(p.id), waiting: true, data: p, card: () => targetProposalCard(p, this.targetDeps(tv)) })) : []),
+      ...kindItems(this.kindViews, this.kindDeps()),
     ];
     const { waiting, decided } = arrange(items) as { waiting: Entry[]; decided: Entry[] };
-    const entry = (x: Entry): KeyedCard => ({ id: `${x.q}:${x.id}`, key: JSON.stringify([x.data, ctx[x.q] ?? null]), build: () => withQueue(x.card(), x.q), busy: BUSY[x.q] });
+    const entry = (x: Entry): KeyedCard => ({ id: `${x.q}:${x.id}`, key: JSON.stringify([x.data, ctx[x.q] ?? null]), build: () => withQueue(x.card(), x.q), busy: BUSY[x.q] ?? kindBusy(x.q) });
     // The next step of what the owner just did (an organisation's key) comes before the rest.
     // Built only when drawn: an automatic step starts with its card.
     const steps: KeyedCard[] = keys.map((o) => ({
@@ -1325,6 +1337,7 @@ export class App {
     for (const p of s.pending ?? []) out.add(p.id);
     for (const a of s.standing ?? []) out.add(a.id);
     for (const g of s.grants ?? []) if (g.status === "approved") out.add(g.id);
+    for (const x of kindItems(this.kindViews, this.kindDeps())) out.add(x.id);
     return out;
   }
 

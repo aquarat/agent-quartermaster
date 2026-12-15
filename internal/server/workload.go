@@ -411,7 +411,7 @@ func (s *Server) wlProposeErr(r *http.Request, h *store.Host, w http.ResponseWri
 	}
 	s.bcast.notify()
 	s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s proposes a workload %s %s [ref %s]", h.Name, out.Role, out.Name, out.Ref),
-		URL: s.cfg.PublicBaseURL + "/", ID: out.ID, Host: h.Name, Kind: pkWLPrincipal})
+		URL: s.approveURL(out.ID), ID: out.ID, Host: h.Name, Kind: pkWLPrincipal})
 	return out, nil
 }
 

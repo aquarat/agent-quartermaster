@@ -49,7 +49,8 @@ must call from, and for a launcher a **ceiling**, for a resource an **audience**
 proofs and grants use for it).
 
 The host it runs on proposes it, signed with the new key (`POST /v2/workload/principals`). The
-owner sees a card on **Hosts → Workloads** with the host, the address, the key's fingerprint
+owner sees a card on the **Approvals** page, in the one list with every other request (and on
+**Hosts → Workloads**), with the host, the address, the key's fingerprint
 and the ceiling or audience, and approves or refuses it with a passkey (canonical object
 `workload`, actions `principal-approve` and `principal-deny`, the record in `params`). A key is
 used for one principal or one workload, ever. Two live principals of one role cannot share a
@@ -79,7 +80,8 @@ workload with no grants, whatever its label.
 The launcher asks for a **grant** for one workload (`POST /v2/workloads/{id}/grants`): one
 audience, one resource, one operation, a lifetime and a number of uses within the ceiling, and
 a reason. Anything outside the ceiling is refused before a card and audited
-(`workload_grant_refused`). The owner's card shows the launcher and its host, the workload and
+(`workload_grant_refused`). The owner's card (on Approvals, as every request, and on Hosts →
+Workloads) shows the launcher and its host, the workload and
 its label (unverified), the organisation and project, audience, resource, operation, uses,
 the lifetime, the proof key's fingerprint and the reason (unverified). The passkey signs the
 record (`grant-approve` or `grant-deny`) without the label and the reason: free text a host
@@ -87,6 +89,11 @@ wrote is never signed. A grant runs from approval for its lifetime. There is no 
 again" and no standing approval for workload grants, and nothing a host was granted is ever
 consulted for a workload. Requests nobody decides lapse after ten minutes; a launcher may have
 ten waiting.
+
+Proposals and grant requests reach the owner as every request does: a notice on ntfy that
+opens the card (`/#r=ID`), a browser or phone notification with the kind (`workload-principal`,
+`workload-grant`) and the host only, and the count on the Approvals tab. They are never in an
+approval window or a batch. While workloads are not served (maintenance) none is counted.
 
 ## 4. Using a grant
 

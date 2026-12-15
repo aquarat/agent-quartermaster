@@ -115,14 +115,16 @@ type PendingNote struct {
 }
 
 // PendingSnapshot lists every item waiting for the owner, newest first: the Approvals page's
-// cards (requests, enrolments, maintenance tasks, env releases, signing and SSH key requests,
-// env proposals). Tables that do not exist in this mode are skipped. Kinds are the push
-// payload's: a bastion request is bastion-inspect when its login user is inspectUser,
-// bastion-root otherwise; env releases and signing requests have only a deadline, so their
-// time is the deadline minus pendingTTL, a proposal's its expiry minus proposalTTL.
+// cards (requests, enrolments, maintenance tasks, env releases and multi-set env requests,
+// signing and SSH key requests, env proposals, ...). Tables that do not exist in this mode are
+// skipped. Kinds are the push payload's: a bastion request is bastion-inspect when its login
+// user is inspectUser, bastion-root otherwise, and a multi-set env request is env-release, as
+// its notice names it; env releases, multi-set env requests and signing requests have only a
+// deadline, so their time is the deadline minus pendingTTL, a proposal's its expiry minus
+// proposalTTL.
 func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser string, pendingTTL, proposalTTL time.Duration) ([]PendingNote, error) {
 	have := map[string]bool{}
-	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
+	rows, err := q.q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('requests','enrollments','setup_requests','env_releases','env_groups','sign_requests','env_proposals','gh_requests','fj_requests','fj_issues','item_deletions','org_requests','describe_proposals','target_proposals','wl_principals','wl_grants')`)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +157,12 @@ func (q *Q) PendingSnapshot(ctx context.Context, now time.Time, inspectUser stri
 	}
 	if have["env_releases"] {
 		parts = append(parts, `SELECT r.id,coalesce(h.name,''),'env-release',r.deadline-?,'',r.deadline FROM env_releases r LEFT JOIN hosts h ON h.id=r.host WHERE r.status='pending' AND r.deadline>?`)
+		args = append(args, pt, t)
+	}
+	if have["env_groups"] {
+		// A multi-set env request is one card on the page (envgroups.go); its members are
+		// released only when it is approved, so none of them is in env_releases before.
+		parts = append(parts, `SELECT g.id,coalesce(h.name,''),'env-release',g.deadline-?,'',g.deadline FROM env_groups g LEFT JOIN hosts h ON h.id=g.host WHERE g.status='pending' AND g.deadline>?`)
 		args = append(args, pt, t)
 	}
 	if have["sign_requests"] {

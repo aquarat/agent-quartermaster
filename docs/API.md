@@ -4263,4 +4263,6 @@ sign another; the reason and the label are on the card, never in the record.
 `workload_grant:ID`). `workload_check_denied` is written at most 60 times a minute per resource
 principal; refusals past that are counted and the next one written carries `suppressed=N`.
 New proposals and grant requests are announced (push kinds
-`workload-principal`, `workload-grant`); decisions and revocations are pushed to ntfy.
+`workload-principal`, `workload-grant`; the ntfy notice opens the card, `/#r=ID`) and are
+cards on the Approvals page like every other request (issue #17), counted on its tab and in
+the push while workloads are served; decisions and revocations are pushed to ntfy.
