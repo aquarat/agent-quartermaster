@@ -191,7 +191,8 @@ Deny by default:
   refused however it is reached, initiative types need `initiatives` and the account's types
   `account` wherever they appear, and the never-proxied fields above are refused.
 * **Complexity** is estimated as Linear describes it: an object 1 point, a scalar 0.1, a
-  connection or list multiplies its selection by its `first`/`last`, or 50.
+  connection or list multiplies its selection by its `first`/`last` (the larger when both are
+  given, in any numeric form a variable may carry), or 50.
 * What is forwarded is exactly what was classified: `{"query": the formatted operation and its
   fragments, "variables": the declared ones, "operationName": its name}`.
 

@@ -417,4 +417,22 @@ func TestPoints(t *testing.T) {
 	if d.Points < 50 {
 		t.Fatalf("default page points %d", d.Points)
 	}
+	// A page size in a variable counts in every numeric form Linear accepts for an Int
+	// (250.0 and 2.5e2 are whole JSON numbers), and with first and last both given, the larger.
+	nested := `query($n: Int) { issues(first: $n) { nodes { id labels(first: $n) { nodes { id } } } } }`
+	for _, raw := range []string{`250`, `250.0`, `2.5e2`, `"250"`} {
+		b := []byte(`{"query":` + strconvQuote(nested) + `,"variables":{"n":` + raw + `}}`)
+		if _, err := Classify(b); err == nil || !strings.Contains(err.Error(), "complexity") {
+			t.Errorf("first: %s: want a complexity refusal, got %v", raw, err)
+		}
+	}
+	both := wantNeed(t, "first and last", `query { issues(first: 250, last: 1) { nodes { id } } }`, nil, "read")
+	if both.Points != 276 {
+		t.Fatalf("first and last: points %d", both.Points)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

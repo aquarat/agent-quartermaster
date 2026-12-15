@@ -31,6 +31,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -577,13 +578,41 @@ func (w *walk) field(f *ast.Field, depth int) float64 {
 	if strings.HasSuffix(named, "Connection") || t.Elem != nil && !strings.HasSuffix(f.ObjectDefinition.Name, "Connection") {
 		mult = defaultPage
 		args := f.ArgumentMap(w.vars)
+		given := false
 		for _, k := range []string{"first", "last"} {
-			if n, ok := args[k].(int64); ok && n >= 0 {
-				mult = float64(n)
+			if n, ok := pageSize(args[k]); ok && (!given || n > mult) {
+				mult, given = n, true
 			}
 		}
 	}
 	return 1 + mult*inner
+}
+
+// pageSize reads a first or last argument as Linear will: a variable may hold an Int as a
+// whole JSON number written as a float (250.0, 2.5e2), which coercion keeps as a float64, so
+// every numeric form counts. Both given: the larger.
+func pageSize(v any) (float64, bool) {
+	var n float64
+	switch x := v.(type) {
+	case int64:
+		n = float64(x)
+	case int:
+		n = float64(x)
+	case float64:
+		n = x
+	case string:
+		i, err := strconv.ParseInt(x, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		n = float64(i)
+	default:
+		return 0, false
+	}
+	if n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, false
+	}
+	return math.Ceil(n), true
 }
 
 // ---- strict JSON (as ghscope's: exact keys, no duplicates, numbers as written) ----
