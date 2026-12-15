@@ -68,29 +68,85 @@ func moveCheck(args map[string]any) ([]string, string) {
 // name Linear's own upload (fileUploadDangerouslyDelete's assetUrl).
 var loadedURLFields = map[string]bool{"iconUrl": true, "displayIconUrl": true, "avatarUrl": true}
 
-// loadedURL finds a loadedURLFields member with a value in coerced arguments.
-func loadedURL(v any, depth int) string {
-	if depth > 16 {
-		return ""
+// inputRule is what one input field of a mutation needs wherever it appears in the arguments,
+// whatever the mutation: fields that turn an ordinary edit into something a capability (or
+// nothing) covers.
+type inputRule struct {
+	caps    []string
+	refusal string
+	// set: the rule applies when the field is given at all, null included (a null trashed
+	// restores); otherwise only when it has a value.
+	set bool
+}
+
+var inputRules = map[string]inputRule{
+	// The trash marker of an issue, document, project or initiative update: trashing an
+	// archived one (Linear deletes it later) or taking it out of the trash.
+	"trashed": {caps: []string{del}, set: true},
+	// Who sees an issue: a sub-issue inheriting its parent's shared access is sharing.
+	"inheritsSharedAccess": {caps: []string{teamAdmin}, set: true},
+	// An initiative named from a comment, reaction, document, link or notification.
+	"initiativeId":        {caps: []string{initiatives}},
+	"initiativeUpdateId":  {caps: []string{initiatives}},
+	"relatedInitiativeId": {caps: []string{initiatives}},
+	// Delegating an issue to an agent starts that agent application's session.
+	"delegateId": {refusal: "delegating an issue to an agent starts its agent session; " + whyAgentApp},
+	// The workspace's sign-in and security settings, on a team.
+	"securitySettings": {refusal: whyOrgAdmin, set: true},
+	"scimManaged":      {refusal: whyOrgAdmin, set: true},
+	"scimGroupName":    {refusal: whyOrgAdmin, set: true},
+	// Slack integration settings and actions on a team or project.
+	"slackChannelName":          {refusal: whyIntegration},
+	"slackIssueComments":        {refusal: whyIntegration, set: true},
+	"slackIssueStatuses":        {refusal: whyIntegration, set: true},
+	"slackNewIssue":             {refusal: whyIntegration, set: true},
+	"createOnSyncedSlackThread": {refusal: whyIntegration},
+}
+
+// maxArgDepth bounds how deep scanArgs looks; deeper arguments are refused, not skipped.
+const maxArgDepth = 32
+
+// scanArgs checks a mutation's coerced arguments, at any depth: a URL Linear would load, and
+// inputRules. It returns the capabilities they add, or why the call is refused.
+func scanArgs(v any, depth int, caps map[string]bool) string {
+	if depth > maxArgDepth {
+		return "its arguments are nested too deeply for aqmas to check"
 	}
 	switch x := v.(type) {
 	case map[string]any:
 		for k, e := range x {
 			if loadedURLFields[k] && e != nil {
-				return k
+				return k + " is a URL Linear loads; " + whyFetch
 			}
-			if f := loadedURL(e, depth+1); f != "" {
-				return f
+			if r, ok := inputRules[k]; ok && (r.set || e != nil && e != false) {
+				if r.refusal != "" {
+					return k + ": " + r.refusal
+				}
+				for _, c := range r.caps {
+					caps[c] = true
+				}
+			}
+			if why := scanArgs(e, depth+1, caps); why != "" {
+				return why
 			}
 		}
 	case []any:
 		for _, e := range x {
-			if f := loadedURL(e, depth+1); f != "" {
-				return f
+			if why := scanArgs(e, depth+1, caps); why != "" {
+				return why
 			}
 		}
 	}
 	return ""
+}
+
+// selfCheck: a user's profile may be changed only as `me` (another user's is member
+// management, workspace administration).
+func selfCheck(args map[string]any) ([]string, string) {
+	if args["id"] != "me" {
+		return nil, "change only your own profile, as id \"me\"; " + whyOrgAdmin
+	}
+	return nil, ""
 }
 
 func withCheck(x rule, f func(map[string]any) ([]string, string)) rule {
@@ -383,7 +439,7 @@ var mutationRules = map[string]rule{
 	"userFlagUpdate":                                r(write, account),
 	"userSettingsFlagsReset":                        r(write, account),
 	"userSettingsUpdate":                            r(write, account),
-	"userUpdate":                                    r(write, account),
+	"userUpdate":                                    withCheck(r(write, account), selfCheck),
 	"viewPreferencesCreate":                         r(write, account),
 	"viewPreferencesDelete":                         r(write, account),
 	"viewPreferencesUpdate":                         r(write, account),

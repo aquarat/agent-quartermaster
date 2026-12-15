@@ -96,7 +96,8 @@ subscriptions; introspection beyond `__typename`; invite and calendar links
 wherever they are selected. **Not offered in this release** (refused, a later release may
 classify them): customers and customer needs, writes to releases and release pipelines,
 roadmaps (deprecated by Linear), custom emoji, the Linear Agent's skills and OAuth-app agent
-sessions, workspace home pins, support messages and analytics events.
+sessions (including delegating an issue to an agent, which starts one), workspace home pins,
+support messages and analytics events.
 
 ### 2.3 Refusals before a card
 
@@ -173,8 +174,18 @@ Deny by default:
 * **Root fields**: every root field of Query and Mutation in the schema is either in the rule
   table (`rules.go`: its level and capabilities) or refused with a reason; a test keeps this
   complete. A mutation's root field needs at least `comment`. A few mutation rules read their
-  arguments: an issue update with `input.teamId` needs `move`; an attachment with `iconUrl`
-  and a profile with `avatarUrl` are refused.
+  arguments: an issue update with `input.teamId` needs `move`; `userUpdate` is allowed only
+  as `id: "me"`. Some input fields count wherever they appear in a mutation's arguments,
+  however they are passed: `trashed` (trashing or restoring an archived issue, document,
+  project or initiative) needs `delete`; `inheritsSharedAccess` (a sub-issue shared like its
+  parent) needs `team-admin`; `initiativeId`, `initiativeUpdateId` and `relatedInitiativeId`
+  (a comment, reaction, document or link on an initiative) need `initiatives`; and these are
+  refused: `iconUrl`, `displayIconUrl` and `avatarUrl` (URLs Linear loads), `delegateId`
+  with a value (delegating an issue to an agent starts that agent's session; clearing it is
+  allowed), a team's `securitySettings`, `scimManaged` and `scimGroupName`, and the Slack
+  integration's `slackChannelName`, `slackNewIssue`, `slackIssueComments`,
+  `slackIssueStatuses` and `createOnSyncedSlackThread: true`. Arguments nested deeper than
+  32 levels are refused.
 * **Every selected field, at any depth**, is checked by the type it returns and by its name:
   a never-proxied type (an integration, a webhook, an invite, a paid subscription, …) is
   refused however it is reached, initiative types need `initiatives` and the account's types

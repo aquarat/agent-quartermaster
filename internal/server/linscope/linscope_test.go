@@ -271,6 +271,20 @@ func TestMutations(t *testing.T) {
 	wantNeed(t, "initiative", `mutation { initiativeCreate(input:{name:"x"}) { success } }`, nil, "write", "initiatives")
 	wantNeed(t, "notification read", `mutation { notificationMarkReadAll(input:{issueId:"x"}, readAt:"2026-01-01T00:00:00Z") { success } }`, nil, "write", "account")
 	wantNeed(t, "two mutations", `mutation { a: issueAddLabel(id:"x", labelId:"l") { success } b: commentDelete(id:"c") { success } }`, nil, "write", "delete")
+	// Input fields that turn an ordinary edit into something a capability covers, wherever
+	// they appear and however they are passed.
+	wantNeed(t, "trash an archived issue", `mutation { issueUpdate(id:"x", input:{trashed:true}) { success } }`, nil, "write", "delete")
+	wantNeed(t, "untrash by variable", `mutation($i: IssueUpdateInput!) { issueUpdate(id:"x", input:$i) { success } }`, map[string]any{"i": map[string]any{"trashed": nil}}, "write", "delete")
+	wantNeed(t, "batch trash", `mutation { issueBatchUpdate(ids:["a"], input:{trashed:true}) { success } }`, nil, "write", "delete")
+	wantNeed(t, "trash a document", `mutation { documentUpdate(id:"x", input:{trashed:true}) { success } }`, nil, "write", "delete", "projects")
+	wantNeed(t, "trash flag of a project", `mutation { projectUpdate(id:"x", input:{trashed:true}) { success } }`, nil, "write", "delete", "projects")
+	wantNeed(t, "inherit shared access", `mutation { issueUpdate(id:"x", input:{inheritsSharedAccess:true}) { success } }`, nil, "write", "team-admin")
+	wantNeed(t, "comment on an initiative", `mutation { commentCreate(input:{initiativeId:"i", body:"x"}) { success } }`, nil, "comment", "initiatives")
+	wantNeed(t, "react to an initiative update", `mutation { reactionCreate(input:{emoji:"+1", initiativeUpdateId:"u"}) { success } }`, nil, "comment", "initiatives")
+	wantNeed(t, "document of an initiative", `mutation { documentCreate(input:{title:"x", initiativeId:"i"}) { success } }`, nil, "write", "initiatives", "projects")
+	wantNeed(t, "remove the delegate", `mutation { issueUpdate(id:"x", input:{delegateId:null}) { success } }`, nil, "write")
+	wantNeed(t, "own profile", `mutation { userUpdate(id:"me", input:{statusEmoji:":wave:"}) { success } }`, nil, "write", "account")
+	wantNeed(t, "not a synced thread", `mutation { commentCreate(input:{issueId:"x", body:"b", createOnSyncedSlackThread:false}) { success } }`, nil, "comment")
 }
 
 func TestMutationRefusals(t *testing.T) {
@@ -287,6 +301,14 @@ func TestMutationRefusals(t *testing.T) {
 	wantRefused(t, "logout", `mutation { logoutAllSessions { success } }`, nil, "sessions")
 	wantRefused(t, "role", `mutation { userChangeRole(id:"u", role:admin) { success } }`, nil, "workspace administration")
 	wantRefused(t, "import", `mutation { importFileUpload(contentType:"text/csv", filename:"a.csv", size:1) { success } }`, nil, "imports")
+	wantRefused(t, "other user's profile", `mutation { userUpdate(id:"u-other", input:{name:"x"}) { success } }`, nil, "workspace administration")
+	wantRefused(t, "delegate to an agent", `mutation { issueUpdate(id:"x", input:{delegateId:"agent"}) { success } }`, nil, "agent session")
+	wantRefused(t, "delegate on create", `mutation($i: IssueCreateInput!) { issueCreate(input:$i) { success } }`, map[string]any{"i": map[string]any{"teamId": "t", "title": "x", "delegateId": "agent"}}, "agent session")
+	wantRefused(t, "team security", `mutation { teamUpdate(id:"t", input:{scimManaged:true}) { success } }`, nil, "workspace administration")
+	wantRefused(t, "team security settings", `mutation { teamUpdate(id:"t", input:{securitySettings:{}}) { success } }`, nil, "workspace administration")
+	wantRefused(t, "project slack", `mutation { projectUpdate(id:"p", input:{slackNewIssue:false}) { success } }`, nil, "integrations")
+	wantRefused(t, "project slack channel", `mutation { projectCreate(input:{name:"x", teamIds:["t"]}, slackChannelName:"proj-x") { success } }`, nil, "integrations")
+	wantRefused(t, "synced slack thread", `mutation { commentCreate(input:{issueId:"x", body:"b", createOnSyncedSlackThread:true}) { success } }`, nil, "integrations")
 	var many strings.Builder
 	many.WriteString("mutation {")
 	for i := 0; i < 11; i++ {

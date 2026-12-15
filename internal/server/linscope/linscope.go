@@ -500,10 +500,13 @@ func (w *walk) root(sel ast.SelectionSet, kind string, rules map[string]rule, na
 		}
 		w.need(x.level, x.caps...)
 		if kind == "M" {
-			args := f.ArgumentMap(w.vars)
-			if k := loadedURL(map[string]any(args), 0); k != "" {
-				w.fail(refused(f.Name + ": " + k + " is a URL Linear loads; " + whyFetch))
+			caps := map[string]bool{}
+			if why := scanArgs(map[string]any(f.ArgumentMap(w.vars)), 0, caps); why != "" {
+				w.fail(refused(f.Name + ": " + why))
 				return
+			}
+			for c := range caps {
+				w.need(x.level, c)
 			}
 		}
 		if x.check != nil {
