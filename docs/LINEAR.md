@@ -134,8 +134,10 @@ Batches and approval windows never decide Linear requests.
 | `default_ttl_seconds` / `max_ttl_seconds` | 3600 / 3600 | 60–28800; high-risk grants ≤ 3600 |
 | `standing_cap_seconds` | 0 | 0–86400 |
 
-Per host: 5 pending (shared with every kind), 30 Linear requests an hour; proxy 120 calls and
-30 mutations a minute, counted before any work, and at most 8 calls in flight. Per grant: 600
+Per host: 5 pending (shared with every kind), 30 Linear requests an hour (those a "don't ask
+again" rule approves are not counted); proxy 120 calls a minute, counted before any work
+(refused calls too), 30 mutations a minute, counted once the call is classified, and at most 8
+calls in flight. Per grant: 600
 calls and 1,000,000 estimated complexity points an hour (Linear allows the owner 3,000,000).
 One call: a body of at most 1 MiB, a GraphQL document of at most 64 KiB, at most 10 mutation
 fields, an estimated complexity of at most 9,000 points (Linear refuses over 10,000); an answer

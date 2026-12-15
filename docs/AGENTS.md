@@ -771,10 +771,12 @@ owner approved and adds the key on the bastion. `curl` works too: POST JSON to
 - A call the grant does not cover fails with a GraphQL error `aqmas no_grant: ...`, and aqmas
   prints on stderr the flags that would allow it (`a grant with --access write would allow
   it`). Run the command again with those flags and an honest `--why` if it is really needed.
-  Never proxied, whatever you ask for: API keys, webhooks, integrations, workspace
-  administration, imports and exports, audit entries, introspection, and anything that makes
-  Linear fetch a URL (`linear` commands that link a URL through `attachmentLinkURL` fail with
-  that reason).
+  Never proxied, whatever you ask for: API keys, webhooks, integrations (Slack settings
+  included), workspace administration, imports and exports, audit entries, introspection,
+  delegating an issue to an agent, and anything that makes Linear fetch a URL (`linear`
+  commands that link a URL through `attachmentLinkURL` fail with that reason). Some fields
+  need a capability in any edit: `trashed` needs `delete`, sharing (`inheritsSharedAccess`)
+  `team-admin`, and naming an initiative `initiatives`.
 - **Downloads of images and files** from `uploads.linear.app` do not work through aqmas yet
   (they would need the real key); uploads do, with `--cap files`.
 - `aqmas linear` uses the host's only Linear item; `--item ORG/SERVICE/NAME` names one when
