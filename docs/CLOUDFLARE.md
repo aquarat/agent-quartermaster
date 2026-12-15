@@ -107,7 +107,8 @@ still only the configured `{acct}`.
 Annotations: **S:type** = snapshot type (section 4.2), **G:name** = guard rails (section 4),
 **U** = upload (streamed, `upload_max_body_bytes`), **J** = JWT passthrough (the client's
 `Authorization: Bearer <upload JWT>` is forwarded and the parent token is NOT injected; the JWT
-came from an upload-session call the same scope allowed).
+came from an upload-session call the same scope allowed), **R:name** = a response redaction
+beyond the global set (section 3.3), for that scope only.
 
 **`cf.read`** (GET only):
 ```
@@ -122,7 +123,13 @@ came from an upload-session call the same scope allowed).
 /zones/{zone}/dns_records   /zones/{zone}/dns_records/{id}   /zones/{zone}/dns_records/export
 /zones/{zone}/rulesets   /zones/{zone}/rulesets/{id}   /zones/{zone}/rulesets/phases/{phase*}/entrypoint
 /zones/{zone}/settings   /zones/{zone}/settings/{name}
-/zones/{zone}/workers/routes   /zones/{zone}/pagerules   /zones/{zone}/bot_management   /zones/{zone}/managed_headers
+/zones/{zone}/workers/routes   /zones/{zone}/workers/routes/{id}   /zones/{zone}/pagerules   /zones/{zone}/pagerules/{id}
+/zones/{zone}/bot_management   /zones/{zone}/managed_headers
+/zones/{zone}/dnssec   /zones/{zone}/url_normalization
+/zones/{zone}/argo/tiered_caching   /zones/{zone}/cache/tiered_cache_smart_topology_enable
+/zones/{zone}/ssl/certificate_packs   /zones/{zone}/ssl/certificate_packs/{id}        (R:dcv)
+/zones/{zone}/custom_hostnames   /zones/{zone}/custom_hostnames/{id}                 (R:dcv)
+/zones/{zone}/custom_hostnames/fallback_origin
 /zones/{zone}/email/routing   /zones/{zone}/email/routing/rules   /zones/{zone}/email/routing/rules/catch_all
 /accounts/{acct}/workers/scripts   /accounts/{acct}/workers/domains   /accounts/{acct}/workers/subdomain
 /accounts/{acct}/workers/account-settings   /accounts/{acct}/workers/scripts/{script*}/versions
@@ -135,7 +142,13 @@ came from an upload-session call the same scope allowed).
 /accounts/{acct}/challenges/widgets                     (list only)
 ```
 (`{phase*}` here: any phase name `[a-z_]{1,64}`, read-only; `{script*}`/`{project*}`/`{bucket*}`:
-any well-formed name, cf.read has no parameters.)
+any well-formed name, cf.read has no parameters.) The zone reads from `dnssec` down are what an
+OpenTofu snapshot of a zone (the `cloudflare/cloudflare` provider) reads besides DNS, rulesets
+and settings; the provider asks for certificate packs with `?status=all`. **R:dcv** = the
+answer's domain-validation values are redacted (section 3.3). `{id}` is `[A-Za-z0-9_-]{1,64}`,
+so `ssl/certificate_packs/quota` (the zone's certificate quota) also matches. Writes to
+certificate packs, custom hostnames (the fallback origin included) and page rules stay on the
+deny-list.
 
 **`cf.read.private`** (GET): `/accounts/{acct}/access/logs/access_requests`,
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
@@ -345,12 +358,28 @@ except that `/accounts/{acct}` must be the configured id byte for byte. The synt
 
 JSON responses (`application/json`, up to 32 MiB) are rewritten when they contain, at any
 depth: keys `secret`, `client_secret`, `tunnel_secret`, `token`, `private_key`, `password`,
-`credentials_file` (case-insensitive) with a non-empty string value; and `value` inside any
-object under an `env_vars` key whose `type` is not `plain_text` (Pages secrets) — every such
-value becomes `"[redacted by aqmas]"`. Redaction adds `X-Aqmas-Warning: redacted N fields`.
-Non-JSON (logs) and R2 object bodies (whatever their content type: they are the caller's data)
-pass through unchanged. A JSON answer that does not parse, or is larger than 32 MiB, answers
-502 rather than going out unchecked. Snapshots store the redacted form. **Any write whose body contains the string
+`credentials_file`, `custom_key` (a custom hostname's certificate key) (case-insensitive) with a
+non-empty string value; and `value` inside any object under an `env_vars` key whose `type` is
+not `plain_text` (Pages secrets) — every such value becomes `"[redacted by aqmas]"`. Redaction
+adds `X-Aqmas-Warning: redacted N fields`. Non-JSON (logs) and R2 object bodies (whatever their
+content type: they are the caller's data) pass through unchanged, except on the R routes below. A JSON answer that does not parse, or is larger than 32 MiB, answers
+502 rather than going out unchecked. Snapshots store the redacted form.
+
+Routes marked **R:dcv** (cf.read's certificate packs and custom hostnames) also redact
+domain-validation values: every `txt_value`, `http_body` and `http_url` at any depth (Cloudflare
+puts them in `validation_records` and `dcv_delegation_records`, in
+`ownership_verification_http` and, in older answers, directly on a custom hostname's `ssl`),
+and `value` under `ownership_verification`; key names case-insensitive, any non-empty value.
+They are challenge tokens for a certificate authority or for Cloudflare's hostname check, not
+credentials, but an auto-approved read has no use for a pending one. Names, statuses, hosts,
+`txt_name`, `cname`, `cname_target`, `emails` and `validation_errors` stay. Such an answer is
+always re-encoded from the checked form, and one that is not JSON (any content type other than
+JSON, or none) answers 502 instead of passing through. The OpenTofu provider's schema has these
+fields read-only (`validation_records`, `dcv_delegation_records` on `cloudflare_certificate_pack`;
+`ownership_verification(_http)` on `cloudflare_custom_hostname`), so a snapshot or a refresh
+still works; a configuration that copies one into a DNS record would write the marker and be
+refused (below). `cf.admin`, which needs the owner's tap, gets them unredacted; the global set
+above still applies to it. **Any write whose body contains the string
 `[redacted by aqmas]` is refused** (never overridable): writing a redacted object back would
 destroy the secret.
 
@@ -645,11 +674,20 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
 
    | Token | Permissions |
    |---|---|
-   | proxy parent | Account: Account Settings Read; Cloudflare Tunnel Write; Access: Apps and Policies Write; Access: Organizations, Identity Providers, and Groups Write; Access: Service Tokens Read; Access: Audit Logs Read; Access: Users Read; Workers Scripts Write; Workers R2 Storage Write; Cloudflare Pages Write; D1 Write; Email Routing Addresses Write (and Email Sending if used); Turnstile Sites Read. Zone (the zones agents may use): Zone Read; Zone Settings Write; DNS Write; Zone WAF Write; Transform Rules Write; Dynamic URL Redirects Write; Cache Rules / Cache Settings Write; Cache Purge; Workers Routes Write; Email Routing Rules Write; Page Rules Read; Bot Management Read |
+   | proxy parent | Account: Account Settings Read; Cloudflare Tunnel Write; Access: Apps and Policies Write; Access: Organizations, Identity Providers, and Groups Write; Access: Service Tokens Read; Access: Audit Logs Read; Access: Users Read; Workers Scripts Write; Workers R2 Storage Write; Cloudflare Pages Write; D1 Write; Email Routing Addresses Write (and Email Sending if used); Turnstile Sites Read. Zone (the zones agents may use): Zone Read; Zone Settings Write; DNS Write; Zone WAF Write; Transform Rules Write; Dynamic URL Redirects Write; Cache Rules / Cache Settings Write; Cache Purge; Workers Routes Write; Email Routing Rules Write; Page Rules Read; Bot Management Read; SSL and Certificates Read |
    | minter parent | User: API Tokens Write only (needed for token mode; Cloudflare lets it create tokens with any permission the user holds, so it must live only in aqmasd's credential) |
 
+   What cf.read's zone snapshot reads (section 2.1) need: DNSSEC, DNS Read (DNS Write covers
+   it); tiered caching and Smart Tiered Cache, Zone Settings Read or Zone Read (held above);
+   certificate packs, custom hostnames and their fallback origin, **SSL and Certificates Read**
+   (read only: the deny-list still refuses custom, client and origin certificates and every
+   certificate pack or custom hostname write, also for cf.admin); URL normalisation, which
+   Cloudflare's reference files under Sanitize Read: add that only if
+   `GET /zones/{zone}/url_normalization` answers an authentication error with the permissions
+   above. Without a permission Cloudflare answers that read with an error; nothing else changes.
+
    Leave out: API Tokens on the proxy parent, Memberships, User Details, Logs/Logpush, SSL and
-   Certificates, Zero Trust devices/gateway/teamnet, Secrets Store, Hyperdrive, Registrar,
+   Certificates Write, Zero Trust devices/gateway/teamnet, Secrets Store, Hyperdrive, Registrar,
    Billing, Workers Tail, Access: Service Tokens Write. Check the exact permission names in
    `GET /user/tokens/permission_groups`; they drift.
 3. **Install** each value as a root-owned 0600 file (`/etc/aqmas/cf-proxy-token`,

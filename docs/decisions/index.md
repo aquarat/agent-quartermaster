@@ -11,6 +11,14 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## cf.read zone snapshot (Forgejo #19)
+
+- `261215-133527-01-cf-read-zone-snapshot.md`: cf.read GETs DNSSEC, URL normalisation, tiered
+  caching, certificate packs, custom hostnames (and their fallback origin) and single page
+  rules and Worker routes; certificate packs and custom hostnames have their domain-validation
+  values redacted for cf.read (cf.admin sees them); writes and the deny-list unchanged; the
+  proxy parent gains SSL and Certificates Read.
+
 ## Workload grants (Forgejo #16)
 
 - `261213-235700-01-workload-grants.md`: run-scoped grants for one workload of a trusted

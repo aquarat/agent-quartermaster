@@ -49,6 +49,11 @@ func readUpstream(resp *http.Response, rt cfscope.Route) (*upResp, *refusal) {
 	}
 	u := &upResp{resp: resp, isJSON: isJSONType(resp.Header.Get("Content-Type")) && !(objectData(rt) && resp.StatusCode/100 == 2)}
 	if !u.isJSON {
+		if len(rt.Redact) > 0 {
+			// The route's redaction works on JSON only: an answer it cannot check is not
+			// passed on (cf.admin, which has none, still gets it).
+			return nil, refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare's answer is not JSON, so it could not be redacted (not passed on unchecked)")
+		}
 		return u, nil
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxRedactBytes+1))
@@ -68,9 +73,11 @@ func readUpstream(resp *http.Response, rt cfscope.Route) (*upResp, *refusal) {
 		return nil, refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare's JSON answer did not parse (not passed on unchecked)")
 	}
 	u.doc, _ = v.(map[string]any)
-	if out, n, err := redactJSON(b); err == nil {
-		u.out, u.redacted = out, n
+	out, n, err := redactJSON(b, rt.Redact)
+	if err != nil {
+		return nil, refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare's JSON answer could not be checked for secrets")
 	}
+	u.out, u.redacted = out, n
 	return u, nil
 }
 

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 )
 
 // RedactedMarker replaces secret values in responses (docs/CLOUDFLARE.md 3.3). A write whose
@@ -16,6 +18,7 @@ const maxRedactBytes = 32 << 20
 var secretKeys = map[string]bool{
 	"secret": true, "client_secret": true, "tunnel_secret": true, "token": true,
 	"private_key": true, "password": true, "credentials_file": true,
+	"custom_key": true, // a custom hostname's own certificate key (ssl.custom_key; answers carry the field)
 }
 
 // decodeJSON parses JSON keeping numbers exact.
@@ -106,16 +109,103 @@ func redactEnvVars(v any) int {
 	return n
 }
 
-// redactJSON redacts a JSON document; it returns the original bytes when nothing changed.
-func redactJSON(b []byte) ([]byte, int, error) {
+// dcvValueKeys: domain-validation values (cfscope.RedactDCV), replaced at any depth of the
+// answer. Cloudflare puts them in validation_records and dcv_delegation_records (certificate
+// packs, a custom hostname's ssl), in ownership_verification_http and, in older answers,
+// directly on a custom hostname's ssl object; matching the names anywhere covers all of these
+// (they mean nothing else in these answers). They are challenge tokens for a certificate
+// authority or for Cloudflare's hostname check, not credentials, but an auto-approved read
+// has no use for them.
+var dcvValueKeys = map[string]bool{"txt_value": true, "http_body": true, "http_url": true}
+
+// dcvOwnership: the object (or array of objects) whose "value" is the hostname ownership token.
+const dcvOwnership = "ownership_verification"
+
+// redactDCVValue replaces o[k] unless it is null, empty or already the marker. A value of any
+// other type is replaced too: an unexpected shape is not passed on.
+func redactDCVValue(o map[string]any, k string) int {
+	switch x := o[k].(type) {
+	case nil:
+		return 0
+	case string:
+		if x == "" || x == RedactedMarker {
+			return 0
+		}
+	}
+	o[k] = RedactedMarker
+	return 1
+}
+
+// redactDCV rewrites domain-validation values in place and returns how many it replaced. Key
+// names match case-insensitively, as JSON decoders match struct fields.
+func redactDCV(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			lk := strings.ToLower(k)
+			if dcvValueKeys[lk] {
+				n += redactDCVValue(x, k)
+				continue
+			}
+			if lk == dcvOwnership {
+				objs := []any{val}
+				if arr, ok := val.([]any); ok {
+					objs = arr
+				}
+				for _, e := range objs {
+					if o, ok := e.(map[string]any); ok {
+						for k2 := range o {
+							if strings.ToLower(k2) == "value" {
+								n += redactDCVValue(o, k2)
+							}
+						}
+					}
+				}
+			}
+			n += redactDCV(val)
+		}
+	case []any:
+		for _, e := range x {
+			n += redactDCV(e)
+		}
+	}
+	return n
+}
+
+// redactRoute applies a route's own redactions (cfscope.Route.Redact). An unknown name is an
+// error, so the answer is not passed on unchecked.
+func redactRoute(v any, names []string) (int, error) {
+	n := 0
+	for _, name := range names {
+		switch name {
+		case cfscope.RedactDCV:
+			n += redactDCV(v)
+		default:
+			return 0, constErr("unknown route redaction " + name)
+		}
+	}
+	return n, nil
+}
+
+// redactJSON redacts a JSON document (the global set, then the route's own redactions); it
+// returns the original bytes when nothing changed and the route has no redactions of its own.
+func redactJSON(b []byte, route []string) ([]byte, int, error) {
 	v, err := decodeJSON(b)
 	if err != nil {
 		return nil, 0, err
 	}
 	n := redactValue(v)
-	if n == 0 {
+	m, err := redactRoute(v, route)
+	if err != nil {
+		return nil, 0, err
+	}
+	n += m
+	if n == 0 && len(route) == 0 {
 		return b, 0, nil
 	}
+	// A route redaction always sends the checked form: the original bytes could differ from
+	// it where a client reads them otherwise (a key given twice keeps its last value here).
 	return encodeJSON(v), n, nil
 }
 

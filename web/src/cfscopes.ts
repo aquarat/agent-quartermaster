@@ -77,7 +77,7 @@ const SCOPES: CFScopeDesc[] = [
     token: false,
     params: [],
     phrase: () => ["read the Cloudflare configuration (allow-listed reads only)"],
-    can: ["Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, rulesets, zone settings, and Workers/Pages/R2/D1 metadata."],
+    can: ["Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata."],
     cannot: ["Change anything.", "Read secrets, tokens, personal data (Access logs, users) or object data."],
   },
   {
