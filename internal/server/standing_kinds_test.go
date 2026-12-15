@@ -52,7 +52,9 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 	route := regexp.MustCompile(`"(POST /v[12]/[^" ]+)"`)
 	routes := map[string]bool{}
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
+		// The table's own file names every route it lists: scanning it would make each
+		// entry its own proof of being a route.
+		if strings.HasSuffix(f, "_test.go") || f == "standing_ceiling.go" {
 			continue
 		}
 		b, err := os.ReadFile(f)

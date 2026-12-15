@@ -87,7 +87,7 @@ var standingKinds = map[string]string{
 	"POST /v1/requests cloudflare restricted": standingBreakGlass, // cf.admin, cf.read.private, cf.access.idp-org, cf.email
 	"POST /v1/requests cloudflare token":      standingBreakGlass, // the token leaves aqmas
 	"POST /v1/bastion/requests":               standingBreakGlass, // inspect and root sessions, bastion exec
-	"POST /v1/setup-requests":                 standingBreakGlass, // maintenance tasks: a pinned passkey signs each one
+	"POST /v1/setup-requests":                 standingBreakGlass, // maintenance tasks, configuration proposals (config-apply) too: a pinned passkey signs each one
 	"POST /v1/enroll":                         standingOneOff,
 	"POST /v2/env/requests":                   standingRule, // the set's limit, 1 h by default
 	"POST /v2/env/groups":                     standingRule, // every member's own rule
@@ -106,5 +106,4 @@ var standingKinds = map[string]string{
 	"POST /v2/items/deletions":                standingOneOff,
 	"POST /v2/workload/principals":            standingOneOff,
 	"POST /v2/workloads/{id}/grants":          standingElsewhere, // issue #16 (automatic ceilings)
-	"POST /v1/config-proposals":               standingOneOff,
 }
