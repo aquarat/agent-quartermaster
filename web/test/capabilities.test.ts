@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { createApi, type Api } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
 import { startMock } from "../mock/server";
-import { prfAuth, jarFetch, type PrfAuth, type Sent } from "./helpers";
+import { prfAuth, prfKeys, jarFetch, type PrfAuth, type Sent } from "./helpers";
 import { startCapability, type Intent, type Step } from "../src/capabilities";
 import { beginRecovery } from "../src/recoveryPanel";
 import { generateAgeIdentity } from "../src/setup";
@@ -93,8 +93,10 @@ describe("passkeys and scopes", () => {
     const posts = log.filter((x) => /passkeys\/(authorize|finish)$/.test(x.url));
     expect(posts.length).toBe(4);
     for (const p of posts) expect(Object.keys((p.body as { open: object }).open).sort()).toEqual(["attempt_id", "ciphertext", "enc"]);
-    // Nothing PRF-shaped in the assertion; every PRF output was wiped.
-    expect(JSON.stringify(posts.map((p) => (p.body as { assertion: unknown }).assertion))).not.toContain("prf");
+    // Nothing PRF-shaped in the assertion (by its keys); every PRF output was wiped.
+    for (const p of posts) expect(prfKeys((p.body as { assertion: unknown }).assertion)).toEqual([]);
+    expect(prfKeys({ clientExtensionResults: { prf: { results: { first: "AAAA" } } } })).toEqual(["prf", "clientExtensionResults"]);
+    expect(prfKeys({ response: { authenticatorData: "xxprfxx" }, clientExtensionResults: {} })).toEqual([]);
     for (const b of [...me.handed, ...yk.handed]) expect(b.every((x) => x === 0)).toBe(true);
     const after = await pk(yk.id);
     expect(after.missing).toEqual([]);

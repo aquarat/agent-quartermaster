@@ -188,3 +188,14 @@ export async function prepared(card: HTMLElement, ms = 5000): Promise<HTMLButton
     await new Promise((r) => setTimeout(r, 10));
   }
 }
+
+/** The keys of an encoded assertion that carry PRF anything: its extension results when not
+ * empty, and any key, at any depth, that names PRF. Keys only: the base64 values are random
+ * and may spell anything (a string search on the JSON fails now and then). */
+export function prfKeys(assertion: unknown): string[] {
+  const keys = (v: unknown): string[] => (v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...keys(x)]) : []);
+  const out = keys(assertion).filter((k) => /prf/i.test(k));
+  const ext = (assertion as { clientExtensionResults?: unknown } | null)?.clientExtensionResults;
+  if (ext !== undefined && (ext === null || typeof ext !== "object" || Object.keys(ext).length > 0)) out.push("clientExtensionResults");
+  return out;
+}

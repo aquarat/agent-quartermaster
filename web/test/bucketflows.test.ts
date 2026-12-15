@@ -9,7 +9,7 @@ import { envReview, type EnvState } from "../src/envsets";
 import { beginControl, prepareControl, type SealView } from "../src/sealPanel";
 import { startMock } from "../mock/server";
 import { MockBuckets } from "../mock/buckets";
-import { fakeAuth, jarFetch, prfAuth, rnd, type Sent } from "./helpers";
+import { fakeAuth, jarFetch, prfAuth, prfKeys, rnd, type Sent } from "./helpers";
 import { encode } from "../src/b64url";
 
 describe("approvals open their buckets (sealed mock)", () => {
@@ -50,7 +50,7 @@ describe("approvals open their buckets (sealed mock)", () => {
     const body = last(`/requests/${item.id}/decide`);
     expect(Object.keys(body).sort()).toEqual(["assertion", "challenge_id", "open"]);
     expect(Object.keys(body.open as object).sort()).toEqual(["attempt_id", "ciphertext", "enc"]);
-    expect(JSON.stringify(body.assertion)).not.toContain("prf");
+    expect(prfKeys(body.assertion)).toEqual([]);
     expect(m.store.buckets.packets.length).toBe(packets + 1);
     const ssh = await statusOf("ssh-ca");
     expect(ssh.open).toBe(true);
