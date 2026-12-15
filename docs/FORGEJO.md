@@ -213,7 +213,9 @@ aqmas fj registry --owner acme --access write --why "push the build's images" --
   without a path. Empty means the base URL's host. Use it when long uploads must avoid a
   proxy or ingress that cuts them (for example `https://forge.example.com:8443`, a port that
   reaches Forgejo directly). The bot's token is sent there, so it is signed with the bounds;
-  changing it ends the item's grants. The registry is at `/v2/` of that address.
+  changing it ends the item's grants. The registry is at `/v2/` of that address. Hosts on
+  an aqmas older than the registry do not see the field and send their binding back
+  without it; the broker accepts that (the item's revision still has to match).
 
 ### 6.2 Grants
 

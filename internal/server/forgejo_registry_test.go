@@ -608,3 +608,22 @@ func TestParseChallenge(t *testing.T) {
 		t.Fatal("the registry's own link was not made relative")
 	}
 }
+
+// A client older than the registry drops registry_url from the binding it sends back; the
+// broker still takes its requests, but not a stale binding.
+func TestForgejoRegistryOldClientBinding(t *testing.T) {
+	e := newRegEnv(t)
+	old := e.b
+	old.Bounds.RegistryURL = ""
+	mustStatus(t, "an older client's request", e.host(e.agent, "POST", "/v2/forgejo/requests", api.FJRequestIn{Binding: old, Reason: "read issues", Repositories: []string{"widgets/dev"}, Level: "read", TTLSeconds: 600}, nil), 200)
+	stale := old
+	stale.Revision--
+	if st := e.host(e.agent, "POST", "/v2/forgejo/requests", api.FJRequestIn{Binding: stale, Reason: "read issues", Repositories: []string{"widgets/dev"}, Level: "read", TTLSeconds: 600}, nil); st != http.StatusConflict {
+		t.Fatalf("a stale binding: %d", st)
+	}
+	other := e.b
+	other.Bounds.RegistryURL = "https://elsewhere.example"
+	if fjBindingCurrent(e.b, other) || !fjBindingCurrent(e.b, e.b) || !fjBindingCurrent(e.b, old) || fjBindingCurrent(old, e.b) {
+		t.Fatal("fjBindingCurrent")
+	}
+}

@@ -111,6 +111,21 @@ func fjBindingEqual(a, b api.FJBinding) bool {
 	return string(x) == string(y)
 }
 
+// fjBindingCurrent reports whether a binding a host sent (in) is the item's current one (cur).
+// A client older than the registry (docs/FORGEJO.md §6) drops the bounds' registry_url when
+// it decodes the binding and so sends it back without one: that still matches, since any
+// bounds change also moves the item's revision, which the comparison keeps.
+func fjBindingCurrent(cur, in api.FJBinding) bool {
+	if fjBindingEqual(cur, in) {
+		return true
+	}
+	if in.Bounds.RegistryURL != "" || cur.Bounds.RegistryURL == "" {
+		return false
+	}
+	cur.Bounds.RegistryURL = ""
+	return fjBindingEqual(cur, in)
+}
+
 func fjAccessText(a fjaccess.Access) string {
 	s := fmt.Sprintf("level=%s repositories=%s caps=%s", a.Level, strings.Join(a.Repositories, ","), strings.Join(a.Caps, ","))
 	if len(a.Registry) > 0 {
@@ -260,7 +275,7 @@ func (s *Server) fjRequest(ctx context.Context, q *store.Q, r *http.Request, h *
 	if err != nil {
 		return nil, err
 	}
-	if !fjBindingEqual(b, in.Binding) {
+	if !fjBindingCurrent(b, in.Binding) {
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
@@ -451,7 +466,7 @@ func (s *Server) fjIssueRequest(ctx context.Context, q *store.Q, r *http.Request
 	if err != nil {
 		return nil, err
 	}
-	if !fjBindingEqual(b, in.Binding) {
+	if !fjBindingCurrent(b, in.Binding) {
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
