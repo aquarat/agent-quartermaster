@@ -470,7 +470,9 @@ func TestTreeWrites(t *testing.T) {
 	}
 	pol, err := v.s.store.Q().OrgPolicy(ctx, vOrg, 2)
 	requireNoError(t, err)
-	if pol.Default != 600 || pol.Soft != 7200 || pol.Indefinite || !pol.DenyGet || !pol.StandingIndefinite || pol.StandingSoft != 86400 {
+	// standing_indefinite, on in this organisation made as before issue #23, is turned off by
+	// any replacement, as the page's form does.
+	if pol.Default != 600 || pol.Soft != 7200 || pol.Indefinite || !pol.DenyGet || pol.StandingIndefinite || pol.StandingSoft != 86400 {
 		t.Fatalf("policy after: %+v", pol)
 	}
 	// Through the action's own apply path, audited as such and as the batch.
@@ -485,7 +487,7 @@ func TestTreeWrites(t *testing.T) {
 	}
 
 	// Compare and swap: the policy moved after the proposal, so nothing applies.
-	c2, st, _ := v.treePropose(v.agent, treeW("catalogue/client-a/policy/default_seconds", `300`), treeW("catalogue/client-a/policy/standing_indefinite", `false`))
+	c2, st, _ := v.treePropose(v.agent, treeW("catalogue/client-a/policy/default_seconds", `300`), treeW("catalogue/client-a/policy/soft_cap_seconds", `3600`))
 	mustStatus(t, "propose 2", st, 201)
 	mustStatus(t, "owner changes the policy", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.StandingSoft = 43200 }), 200)
 	if _, st, _ := v.treeTap(canon.TreeWriteApprove, c2.ID, 0, 0, ""); st != 409 && st != 0 {
@@ -496,7 +498,7 @@ func TestTreeWrites(t *testing.T) {
 	}
 	pol, err = v.s.store.Q().OrgPolicy(ctx, vOrg, 3)
 	requireNoError(t, err)
-	if pol.Default != 600 || !pol.StandingIndefinite {
+	if pol.Default != 600 || pol.StandingSoft != 43200 {
 		t.Fatalf("a stale batch changed something: %+v", pol)
 	}
 
