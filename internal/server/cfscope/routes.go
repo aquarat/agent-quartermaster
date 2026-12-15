@@ -56,6 +56,17 @@ const (
 	GuardEmailAddress = "email-address"
 )
 
+// Response redactions (Route.Redact), on top of the global safety net (docs/CLOUDFLARE.md 3.3).
+const (
+	// RedactDCV: domain-validation (DCV) values of certificate packs and custom hostnames:
+	// txt_value, http_body and http_url in validation_records and dcv_delegation_records,
+	// value in ownership_verification, http_body and http_url in ownership_verification_http.
+	RedactDCV = "dcv"
+)
+
+// Redactions lists every Route.Redact name cfproxy must know.
+var Redactions = []string{RedactDCV}
+
 // tseg is one template segment.
 type tseg struct {
 	lits  []string // literal alternatives ("query|raw"); nil for a placeholder
@@ -75,6 +86,7 @@ type rdef struct {
 	jwt      bool
 	whenKey  string // route exists only when the grant's param whenKey == whenVal
 	whenVal  string
+	redact   []string // Route.Redact
 }
 
 type opt func(*rdef)
@@ -88,6 +100,10 @@ func optS(t string) opt       { return func(r *rdef) { r.snapshot = t } }
 func optG(g string) opt       { return func(r *rdef) { r.guard = g } }
 func optWhen(k, v string) opt { return func(r *rdef) { r.whenKey, r.whenVal = k, v } }
 func optSG(s, g string) opt   { return func(r *rdef) { r.snapshot, r.guard = s, g } }
+
+// optR names response redactions (Route.Redact).
+func optR(names ...string) opt { return func(r *rdef) { r.redact = names } }
+
 func rt(methods, tmpl string, opts ...opt) rdef {
 	r := rdef{methods: strings.Split(methods, "|"), tmpl: tmpl, segs: parseTemplate(tmpl)}
 	for _, o := range opts {
@@ -142,7 +158,7 @@ func parseTemplate(t string) []tseg {
 // scopeRoutes: the route tables (docs/CLOUDFLARE.md 2.1). Order matters only for which
 // route's annotations a call reports when two routes of one scope match.
 var scopeRoutes = map[string][]rdef{
-	api.CFScopeRead: gets(
+	api.CFScopeRead: append(gets(
 		"/accounts/{acct}",
 		"/accounts/{acct}/cfd_tunnel",
 		"/accounts/{acct}/cfd_tunnel/{tunnel}",
@@ -168,9 +184,16 @@ var scopeRoutes = map[string][]rdef{
 		"/zones/{zone}/settings",
 		"/zones/{zone}/settings/{name}",
 		"/zones/{zone}/workers/routes",
+		"/zones/{zone}/workers/routes/{id}",
 		"/zones/{zone}/pagerules",
+		"/zones/{zone}/pagerules/{id}",
 		"/zones/{zone}/bot_management",
 		"/zones/{zone}/managed_headers",
+		"/zones/{zone}/dnssec",
+		"/zones/{zone}/url_normalization",
+		"/zones/{zone}/argo/tiered_caching",
+		"/zones/{zone}/cache/tiered_cache_smart_topology_enable",
+		"/zones/{zone}/custom_hostnames/fallback_origin", // before custom_hostnames/{id}
 		"/zones/{zone}/email/routing",
 		"/zones/{zone}/email/routing/rules",
 		"/zones/{zone}/email/routing/rules/catch_all",
@@ -190,6 +213,13 @@ var scopeRoutes = map[string][]rdef{
 		"/accounts/{acct}/d1/database",
 		"/accounts/{acct}/d1/database/{db}",
 		"/accounts/{acct}/challenges/widgets",
+	),
+		// Certificate packs and custom hostnames carry domain-validation tokens: redacted
+		// for cf.read (cf.admin, an owner tap, sees them).
+		rt("GET", "/zones/{zone}/ssl/certificate_packs", optR(RedactDCV)),
+		rt("GET", "/zones/{zone}/ssl/certificate_packs/{id}", optR(RedactDCV)),
+		rt("GET", "/zones/{zone}/custom_hostnames", optR(RedactDCV)),
+		rt("GET", "/zones/{zone}/custom_hostnames/{id}", optR(RedactDCV)),
 	),
 
 	api.CFScopeReadPrivate: gets(

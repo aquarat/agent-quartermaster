@@ -198,6 +198,7 @@ export const PERMISSIONS: readonly CFPermission[] = [
   { level: "Zone", name: "Email Routing Rules Write", why: "cf.email" },
   { level: "Zone", name: "Page Rules Read", key: "page_rules", type: "read", why: "cf.read" },
   { level: "Zone", name: "Bot Management Read", why: "cf.read" },
+  { level: "Zone", name: "SSL and Certificates Read", why: "cf.read reads certificate packs and custom hostnames (validation tokens redacted); never Write" },
 ];
 /** What the proxy parent must not have (docs/CLOUDFLARE.md §8). */
 export const LEAVE_OUT: readonly string[] = [
@@ -205,7 +206,7 @@ export const LEAVE_OUT: readonly string[] = [
   "Memberships",
   "User Details",
   "Logs and Logpush",
-  "SSL and Certificates",
+  "SSL and Certificates Write",
   "Zero Trust devices, Gateway, teamnet",
   "Secrets Store",
   "Hyperdrive",

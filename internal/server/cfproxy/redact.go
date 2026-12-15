@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 )
 
 // RedactedMarker replaces secret values in responses (docs/CLOUDFLARE.md 3.3). A write whose
@@ -106,13 +108,81 @@ func redactEnvVars(v any) int {
 	return n
 }
 
-// redactJSON redacts a JSON document; it returns the original bytes when nothing changed.
-func redactJSON(b []byte) ([]byte, int, error) {
+// dcvFields: domain-validation values (cfscope.RedactDCV), by the key of the object (or array
+// of objects) that holds them. They are challenge tokens for a certificate authority or for
+// Cloudflare's hostname check, not credentials, but an auto-approved read has no use for them.
+var dcvFields = map[string][]string{
+	"validation_records":          {"txt_value", "http_body", "http_url"},
+	"dcv_delegation_records":      {"txt_value", "http_body", "http_url"},
+	"ownership_verification":      {"value"},
+	"ownership_verification_http": {"http_body", "http_url"},
+}
+
+// redactDCV rewrites domain-validation values in place and returns how many it replaced.
+func redactDCV(v any) int {
+	n := 0
+	one := func(e any, fields []string) {
+		o, ok := e.(map[string]any)
+		if !ok {
+			return
+		}
+		for _, f := range fields {
+			if s, ok := o[f].(string); ok && s != "" && s != RedactedMarker {
+				o[f] = RedactedMarker
+				n++
+			}
+		}
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if fields, ok := dcvFields[strings.ToLower(k)]; ok {
+				if arr, isArr := val.([]any); isArr {
+					for _, e := range arr {
+						one(e, fields)
+					}
+				} else {
+					one(val, fields)
+				}
+			}
+			n += redactDCV(val)
+		}
+	case []any:
+		for _, e := range x {
+			n += redactDCV(e)
+		}
+	}
+	return n
+}
+
+// redactRoute applies a route's own redactions (cfscope.Route.Redact). An unknown name is an
+// error, so the answer is not passed on unchecked.
+func redactRoute(v any, names []string) (int, error) {
+	n := 0
+	for _, name := range names {
+		switch name {
+		case cfscope.RedactDCV:
+			n += redactDCV(v)
+		default:
+			return 0, constErr("unknown route redaction " + name)
+		}
+	}
+	return n, nil
+}
+
+// redactJSON redacts a JSON document (the global set, then the route's own redactions); it
+// returns the original bytes when nothing changed.
+func redactJSON(b []byte, route []string) ([]byte, int, error) {
 	v, err := decodeJSON(b)
 	if err != nil {
 		return nil, 0, err
 	}
 	n := redactValue(v)
+	m, err := redactRoute(v, route)
+	if err != nil {
+		return nil, 0, err
+	}
+	n += m
 	if n == 0 {
 		return b, 0, nil
 	}

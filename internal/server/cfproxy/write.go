@@ -68,9 +68,11 @@ func readUpstream(resp *http.Response, rt cfscope.Route) (*upResp, *refusal) {
 		return nil, refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare's JSON answer did not parse (not passed on unchecked)")
 	}
 	u.doc, _ = v.(map[string]any)
-	if out, n, err := redactJSON(b); err == nil {
-		u.out, u.redacted = out, n
+	out, n, err := redactJSON(b, rt.Redact)
+	if err != nil {
+		return nil, refuse(http.StatusBadGateway, api.CFErrUpstream, "Cloudflare's JSON answer could not be checked for secrets")
 	}
+	u.out, u.redacted = out, n
 	return u, nil
 }
 
