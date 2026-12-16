@@ -811,7 +811,9 @@ aqmas workload status [--json]
 - **Proofs** are made by the launcher's helper code outside the job (`internal/workload` in
   Go, or `aqmas workload prove`): a proof is good for one request body, once, for a minute.
 - **End the workload** when the job ends: its grants end at the resource's next check and its
-  proof key file is removed. The owner can revoke any grant, workload or launcher at any time.
+  proof key file is removed. The owner can revoke any grant, workload or launcher at any time;
+  once a launcher is revoked (or its host), its workloads have ended and `end` only removes
+  their proof key files.
 
 ## Exit codes and what to do
 

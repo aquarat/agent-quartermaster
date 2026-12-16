@@ -296,6 +296,16 @@ func TestWorkloadCLI(t *testing.T) {
 	if _, err := e.WorkloadProve(WorkloadProveOptions{Workload: w.ID, Grant: g.ID, Audience: "gw", Resource: "model:small", Operation: "chat", BodySHA256: "XYZ"}); err == nil {
 		t.Fatal("a bad body hash made a proof")
 	}
+	// A body past what prove reads is refused, not signed cut short.
+	big := io.LimitReader(zeros{}, wlMaxProveBody+1)
+	if _, err := e.WorkloadProve(WorkloadProveOptions{Workload: w.ID, Grant: g.ID, Audience: "gw", Resource: "model:small", Operation: "chat", Body: big}); err == nil {
+		t.Fatal("a proof over a cut-off body")
+	}
+	if p, err := e.WorkloadProve(WorkloadProveOptions{Workload: w.ID, Grant: g.ID, Audience: "gw", Resource: "model:small", Operation: "chat", Body: io.LimitReader(zeros{}, wlMaxProveBody)}); err != nil {
+		t.Fatal(err)
+	} else if c, _, _, _ := workload.ParseProof(p); c.BodySHA != workload.BodySHA256(make([]byte, wlMaxProveBody)) {
+		t.Fatal("the largest body is not hashed whole")
+	}
 
 	e.stdout.Reset()
 	if err := e.WorkloadStatusPrint(ctx, true); err != nil {
@@ -342,6 +352,40 @@ func TestWorkloadCLI(t *testing.T) {
 	g, err = e.WorkloadGrant(ctx, WorkloadGrantOptions{Workload: w2.ID, Audience: "gw", Resource: "model:small", Operation: "chat", TTL: time.Minute, Uses: 1, Why: "x"})
 	if err != nil || g.Automatic == "" || !strings.Contains(e.stderr.String(), "approved automatically") {
 		t.Fatalf("automatic: %+v %v %s", g, err, e.stderr)
+	}
+	// A launcher revoked since (with its host, say): the broker ended its workloads and refuses
+	// its signature; end still clears the proof key file, as status says it does.
+	_, w2path, err := e.wlWorkload(w2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.wl.principals[w2.LauncherID].p.Status = api.StatusRevoked
+	f.wl.workloads[w2.ID].Status = api.WorkloadEnded
+	f.mu.Unlock()
+	if got, err := e.WorkloadEnd(ctx, w2.ID); err != nil || got.Status != api.WorkloadEnded {
+		t.Fatalf("end after the launcher's revocation: %+v %v", got, err)
+	}
+	if _, err := os.Stat(w2path); !os.IsNotExist(err) {
+		t.Fatalf("the proof key file is still there: %v", err)
+	}
+	f.mu.Lock()
+	f.wl.principals[w2.LauncherID].p.Status = api.WorkloadActive
+	f.mu.Unlock()
+	w2, _, err = e.WorkloadCreate(ctx, WorkloadCreateOptions{Organisation: "client-a", Project: "proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An end the broker refuses while the launcher is active keeps the file.
+	_, w2path, _ = e.wlWorkload(w2.ID)
+	f.mu.Lock()
+	delete(f.wl.workloads, w2.ID)
+	f.mu.Unlock()
+	if _, err := e.WorkloadEnd(ctx, w2.ID); err == nil {
+		t.Fatal("an end the broker refused succeeded")
+	}
+	if _, err := os.Stat(w2path); err != nil {
+		t.Fatalf("the proof key file went: %v", err)
 	}
 	// Checked here first.
 	for name, o := range map[string]WorkloadGrantOptions{
@@ -410,4 +454,12 @@ func TestWorkloadMCP(t *testing.T) {
 	if text, isErr := s.tool("aqmas_workload_grant", map[string]any{"workload": c.Workload.ID, "audience": "gw", "resource": "r", "operation": "o", "why": "x", "proof_key": "x"}); !isErr || !strings.Contains(text, "exit code: 2") {
 		t.Fatalf("unknown argument: %s", text)
 	}
+}
+
+// zeros reads as endless zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }

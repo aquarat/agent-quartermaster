@@ -236,8 +236,10 @@ The keys live in `~/.config/aqmas/workload/` (directory 0700): `launcher-NAME.js
 `fingerprint`) and `workload-ID.json` (`workload`, `launcher_id`, `proof_key` the seed,
 `fingerprint`), each 0600 and refused when group- or world-readable. A resource service written
 in Go loads its file and uses `workload.Checker`. Commands and MCP results show IDs,
-fingerprints and file paths, never a key. `end` removes the workload's file. A job must never
-be able to read this directory: run the job under another user, or in a sandbox without it.
+fingerprints and file paths, never a key. `end` removes the workload's file (also once the
+launcher is no longer active: the broker ended its workloads then, and `end` only clears the
+file). A job must never be able to read this directory: run the job under another user, or in
+a sandbox without it.
 
 ## 8. Limits
 

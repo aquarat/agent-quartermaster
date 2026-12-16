@@ -246,7 +246,8 @@ Usage:
       owner made that part of the launcher's ceiling automatic. Exit 0 approved, 3 denied,
       4 expired.
   aqmas workload end WORKLOAD [--json]
-      End the workload when its job ends: every grant of it ends; its proof key file goes.
+      End the workload when its job ends: every grant of it ends; its proof key file goes
+      (also after the launcher was revoked, when the broker already ended it).
   aqmas workload status [--json]
       The principals proposed from here, their ceilings and automatic approval, their
       running workloads and grants (from the broker; key files by path only).

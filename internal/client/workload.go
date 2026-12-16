@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -472,6 +474,19 @@ func (e *Env) WorkloadEnd(ctx context.Context, id string) (api.Workload, error) 
 	}
 	w, err := cl.EndWorkload(ctx, f.Workload)
 	if err != nil {
+		// A launcher that is no longer active (revoked, or its host revoked) cannot sign the
+		// end any more, but the broker ended every workload of it when it stopped: the proof
+		// key file is all that is left here (aqmas workload status points at this command).
+		if ctx.Err() == nil {
+			if p, perr := cl.Principal(ctx, f.LauncherID, 0); perr == nil && p.ID == f.LauncherID && p.Status != api.WorkloadActive && p.Status != api.StatusPending {
+				if err := os.Remove(path); err != nil {
+					return api.Workload{}, err
+				}
+				e.logf("launcher %s is %s, so the broker ended workload %s with it; its proof key file is removed", f.Launcher, p.Status, f.Workload)
+				return api.Workload{ID: f.Workload, Launcher: f.Launcher, LauncherID: f.LauncherID, Organisation: f.Organisation, Project: f.Project, Label: f.Label,
+					ProofKeyFingerprint: f.Fingerprint, Status: api.WorkloadEnded}, nil
+			}
+		}
 		return w, wlErr(ctx, err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -615,6 +630,9 @@ func (e *Env) WorkloadStatusPrint(ctx context.Context, asJSON bool) error {
 
 // ---- prove ----
 
+// wlMaxProveBody is the largest body `aqmas workload prove` reads to hash itself.
+const wlMaxProveBody = 64 << 20
+
 // WorkloadProveOptions is `aqmas workload prove`.
 type WorkloadProveOptions struct {
 	Workload, Grant, Audience, Resource, Operation string
@@ -641,11 +659,16 @@ func (e *Env) WorkloadProve(o WorkloadProveOptions) (string, error) {
 		if o.Body == nil {
 			return "", &UsageError{Msg: "prove needs --body-file FILE (- for stdin) or --body-sha256 HEX"}
 		}
-		b, err := io.ReadAll(io.LimitReader(o.Body, 64<<20))
+		// Hashed as it streams; a proof over a cut-off body would sign the wrong bytes.
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(o.Body, wlMaxProveBody+1))
 		if err != nil {
 			return "", err
 		}
-		sha = workload.BodySHA256(b)
+		if n > wlMaxProveBody {
+			return "", &UsageError{Msg: fmt.Sprintf("the body is over %d MiB: give its SHA-256 with --body-sha256 HEX instead", wlMaxProveBody>>20)}
+		}
+		sha = hex.EncodeToString(h.Sum(nil))
 	}
 	k, err := wlKey(f.ProofKey)
 	if err != nil {
