@@ -969,7 +969,28 @@ export class MockVault {
       ...this.dels.state(),
       descriptions: this.describeItems(),
       describe_proposals: this.pendingDescribe().sort((a, b) => (a.id < b.id ? 1 : -1)),
+      tags: Object.fromEntries([...this.tags].filter(([, t]) => t.length > 0)),
     };
+  }
+
+  // ---- project tags (decision 261215-160000-01): session only, they grant nothing ----
+  tags = new Map<string, string[]>();
+  private tag(body: Record<string, unknown>) {
+    const fail = this.deps.fail;
+    const set = this.sets.find((s) => s.set_id === body.set_id) ?? fail(404, "not_found", "not found");
+    const add = typeof body.add === "string" ? body.add : "", remove = typeof body.remove === "string" ? body.remove : "";
+    if (!add === !remove) fail(400, "bad_request", "add or remove one tag");
+    const tag = add || remove;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(tag)) fail(400, "bad_request", "invalid project tag");
+    const now = this.tags.get(set.set_id) ?? [];
+    if (add) {
+      if (now.includes(tag) || now.length >= 16) fail(409, "conflict", "the item has this tag already, or 16 tags");
+      this.tags.set(set.set_id, [...now, tag].sort());
+    } else {
+      if (!now.includes(tag)) fail(409, "conflict", "the item has no such tag");
+      this.tags.set(set.set_id, now.filter((t) => t !== tag));
+    }
+    return { set_id: set.set_id, tags: this.tags.get(set.set_id)! };
   }
   private target(s: VaultSet) {
     return { org_id: s.org_id, org_slug: s.org_slug, org_title: s.org_title, service_id: s.service_id, service_slug: s.service_slug, service_title: s.service_title, set_id: s.set_id, set_slug: s.set_slug, set_title: s.set_title, kind: s.kind, revision: s.revision };
@@ -1545,6 +1566,7 @@ export class MockVault {
     if (!p.startsWith("/api/ui/seal/vault/")) return undefined;
     const verb = p.slice("/api/ui/seal/vault/".length);
     if (verb === "state" && !post) return this.state();
+    if (verb === "tags" && post) return this.tag(body);
     if (verb === "attempt" && post) {
       const e = createECDH("prime256v1");
       e.generateKeys();

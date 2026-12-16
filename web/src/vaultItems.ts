@@ -162,6 +162,9 @@ export function buildItems(vault: VaultState | undefined, cat: Catalogue | null 
   for (const it of items) {
     const d = vault?.descriptions?.find((x) => x.set_id === it.id)?.description;
     if (d) it.about = [d.text, d.url, ...d.facts.flatMap((f) => [f.label, f.value])].join("\n");
+    // Project tags are searched too (decision 261215-160000-01).
+    const tags = vault?.tags?.[it.id];
+    if (tags?.length) it.about = [it.about ?? "", ...tags].join("\n");
   }
   return items;
 }

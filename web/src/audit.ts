@@ -120,6 +120,11 @@ const KNOWN: Record<string, EventInfo> = {
   workload_check_denied: { kind: "warning", label: "Workload use refused", groups: ["requests"] },
   workload_end: { kind: "revoke", label: "Workload ended", groups: ["requests"] },
   workload_revoke: { kind: "revoke", label: "Workload access revoked", groups: ["decisions"] },
+  workload_grant_auto: { kind: "auto", label: "Workload grant approved automatically", groups: ["decisions", "requests"] },
+  workload_automatic_on: { kind: "auto", label: "Workload launcher's grants made automatic", groups: ["decisions", "hosts"] },
+  workload_automatic_off: { kind: "revoke", label: "Workload launcher's automatic approval turned off", groups: ["decisions", "hosts"] },
+  vault_tag: { kind: "system", label: "Project tag added", groups: ["decisions"] },
+  vault_untag: { kind: "system", label: "Project tag removed", groups: ["decisions"] },
   // Cloudflare (API.md 5.7): writes and token events have their own colours, refusals warn.
   cf_auto_approve: { kind: "auto", label: "Cloudflare auto-approved", groups: ["decisions", "requests", "cloudflare"], cloudflare: true },
   cf_write: { kind: "cfwrite", label: "Cloudflare write", groups: ["cloudflare"], cloudflare: true },

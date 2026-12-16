@@ -1,6 +1,8 @@
 // Hosts → Workloads in the mock (docs/WORKLOADS.md): one launcher and one resource service,
-// a running workload and a grant request waiting for the owner.
-import { grantParams, principalParams, type WorkloadGrant, type WorkloadPrincipal, type WorkloadView } from "../src/workloadplan";
+// a running workload and a grant request waiting for the owner. Automatic approval (decision
+// 261215-160000-01): the owner signs a subset of the launcher's ceiling; turning it off needs
+// the session only.
+import { automaticParams, grantParams, normalAutomatic, principalParams, type WorkloadAutomatic, type WorkloadGrant, type WorkloadPrincipal, type WorkloadView } from "../src/workloadplan";
 import { ulid } from "./ulid";
 
 const fp = (s: string) => "SHA256:" + Buffer.from(s.padEnd(32, "0").slice(0, 32)).toString("base64").replace(/=+$/, "");
@@ -32,11 +34,28 @@ export class MockWorkloads {
       principals: [launcher, resource],
       grants: [grant],
       workloads: [{ id: workload, ref: workload.slice(-6), launcher: launcher.name, launcher_id: launcher.id, host: launcher.host, organisation: "client-a", project: "tickets", label: grant.label, proof_key_fingerprint: grant.proof_key_fingerprint, status: "active", created: now - 40_000 }],
+      owner: true,
+      projects: { "client-a": ["tickets"] },
     };
   }
 
-  /** The record a decision signs, or null for an unknown or decided item. */
-  params(action: string, id: string): string | null {
+  /** The subset a challenge for automatic-on carried, by launcher, until it is applied. */
+  private chosen = new Map<string, WorkloadAutomatic>();
+
+  /** The record a decision signs, or null for an unknown or decided item (or a bad subset). */
+  params(action: string, id: string, automatic?: unknown): string | null {
+    if (action === "automatic-on") {
+      const p = this.view.principals.find((x) => x.id === id && x.status === "active" && x.role === "launcher");
+      const a = automatic as WorkloadAutomatic | undefined;
+      const c = p?.ceiling;
+      if (!p || !c || !a || typeof a !== "object") return null;
+      const inside = (l: unknown, ceil: string[]) => Array.isArray(l) && l.length > 0 && l.every((x) => ceil.includes(x));
+      if (!inside(a.audiences, c.audiences) || !inside(a.operations, c.operations) || !inside(a.organisations, c.organisations) || !inside(a.projects, c.projects) || !inside(a.resources, c.resources)) return null;
+      if (!(a.max_ttl_seconds >= 60 && a.max_ttl_seconds <= c.max_ttl_seconds && a.max_uses >= 1 && a.max_uses <= c.max_uses && a.max_grants_per_hour >= 1 && a.max_grants_per_hour <= 600 && a.duration_seconds >= 60 && a.duration_seconds <= 86400)) return null;
+      const n = normalAutomatic(a);
+      this.chosen.set(id, n);
+      return automaticParams(p, n);
+    }
     if (action.startsWith("principal-")) {
       const p = this.view.principals.find((x) => x.id === id && x.status === "pending");
       return p ? principalParams(p) : null;
@@ -47,6 +66,13 @@ export class MockWorkloads {
 
   apply(action: string, id: string): void {
     const approve = action.endsWith("-approve");
+    if (action === "automatic-on") {
+      const p = this.view.principals.find((x) => x.id === id)!;
+      const now = Date.now();
+      const subset = this.chosen.get(id)!;
+      p.automatic = { id: ulid(), subset, since: now, until: now + subset.duration_seconds * 1000, grants_last_hour: 0 };
+      return;
+    }
     if (action.startsWith("principal-")) {
       const p = this.view.principals.find((x) => x.id === id)!;
       p.status = approve ? "active" : "denied";
@@ -62,6 +88,12 @@ export class MockWorkloads {
 
   revoke(what: unknown, id: unknown): boolean {
     const v = this.view;
+    if (what === "automatic") {
+      const p = v.principals.find((x) => x.id === id && x.automatic);
+      if (!p) return false;
+      delete p.automatic;
+      return true;
+    }
     if (what === "grant") {
       const n = v.grants.length;
       v.grants = v.grants.filter((g) => g.id !== id);

@@ -175,6 +175,8 @@ export interface VaultState {
   descriptions?: import("./describe").DescribeItem[];
   /** Pending description proposals, newest first (absent before 0.18.0). */
   describe_proposals?: import("./describe").DescribeProposal[];
+  /** Project tags by set ID, each list sorted; items without tags are absent (0.24.0). */
+  tags?: Record<string, string[]>;
 }
 export const BIN_SECONDS = 604800;
 /** GET /api/ui/seal/vault/history: the item view's "recent activity" (0 = not in the rows read). */

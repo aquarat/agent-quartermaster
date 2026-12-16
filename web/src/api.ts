@@ -62,6 +62,8 @@ export interface Api {
   /** One set's recent audit rows and when it last changed and was last used (display only). */
   vaultHistory?(set: string): Promise<import('./vault').SetHistory>;
   vaultPost?<T>(path: 'attempt' | 'challenge' | 'finish', body: unknown): Promise<T>;
+  /** Adds or removes one project tag on a Vault item (session only: a tag grants nothing). */
+  vaultTags?(body: { set_id: string; add?: string; remove?: string }): Promise<{ set_id: string; tags: string[] }>;
   /** POST /api/ui/github/{path} (docs/API.md "GitHub proxy"): `check` asks GitHub who pasted tokens are;
    * `recheck` asks again about an item's sealed tokens (no tap, read-only). */
   githubPost?<T>(path: 'check' | 'recheck', body: unknown): Promise<T>;
@@ -193,6 +195,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     vaultState: () => call('GET', '/api/ui/seal/vault/state'),
     vaultHistory: (set) => call('GET', `/api/ui/seal/vault/history?set=${encodeURIComponent(set)}`),
     vaultPost: (path, body) => call('POST', `/api/ui/seal/vault/${path}`, body),
+    vaultTags: (body) => call('POST', '/api/ui/seal/vault/tags', body),
     githubPost: (path, body) => call('POST', `/api/ui/github/${path}`, body),
     forgejoPost: (path, body) => call('POST', `/api/ui/forgejo/${path}`, body),
     cloudflare: () => call('GET', '/api/ui/cloudflare'),
