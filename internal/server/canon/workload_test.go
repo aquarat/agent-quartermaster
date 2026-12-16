@@ -59,3 +59,36 @@ func TestWorkloadCanonical(t *testing.T) {
 		}
 	}
 }
+
+// automatic-on (decision 261215-160000-01): the launcher and the subset, in one encoding.
+func TestWorkloadAutomaticCanonical(t *testing.T) {
+	r := api.WorkloadAutomaticRecord{Automatic: api.WorkloadAutomatic{Audiences: []string{"gw"}, DurationSeconds: 3600, MaxGrantsPerHour: 10, MaxTTLSeconds: 600, MaxUses: 5,
+		Operations: []string{"chat"}, Organisations: []string{"client-a"}, Projects: []string{"p"}, Resources: []string{"model:small"}}, Enrollment: "E", Host: "h", Key: "SHA256:k", Name: "harness", Principal: wlID}
+	params, err := WorkloadParams(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"automatic":{"audiences":["gw"],"duration_seconds":3600,"max_grants_per_hour":10,"max_ttl_seconds":600,"max_uses":5,"operations":["chat"],"organisations":["client-a"],"projects":["p"],"resources":["model:small"]},"enrollment":"E","host":"h","key":"SHA256:k","name":"harness","principal":"` + wlID + `"}`
+	if params != want {
+		t.Fatalf("params\n got %s\nwant %s", params, want)
+	}
+	if _, err := Build(Action{Object: ObjectWorkload, Action: WorkloadAutomaticOn, ID: wlID, Params: params}, NewNonce(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]Action{
+		"another launcher":   {Action: WorkloadAutomaticOn, ID: "01JBBBBBBBBBBBBBBBBBBBBBBB", Params: params},
+		"as a grant":         {Action: WorkloadGrantApprove, ID: wlID, Params: params},
+		"no cap":             {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `"max_grants_per_hour":10`, `"max_grants_per_hour":0`, 1)},
+		"no duration":        {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `"duration_seconds":3600`, `"duration_seconds":0`, 1)},
+		"an empty list":      {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `"operations":["chat"]`, `"operations":[]`, 1)},
+		"a missing list":     {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `"projects":["p"],`, ``, 1)},
+		"an extra key":       {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `{"automatic":{`, `{"automatic":{"all":true,`, 1)},
+		"reordered":          {Action: WorkloadAutomaticOn, ID: wlID, Params: strings.Replace(params, `"enrollment":"E","host":"h"`, `"host":"h","enrollment":"E"`, 1)},
+		"a principal record": {Action: WorkloadAutomaticOn, ID: wlID, Params: `{"address":"","audience":"gw","ceiling":null,"enrollment":"E","host":"h","key":"k","name":"n","principal":"` + wlID + `","role":"resource"}`},
+	} {
+		a.Object = ObjectWorkload
+		if _, err := Build(a, NewNonce(), time.Now()); err == nil {
+			t.Errorf("%s: built", name)
+		}
+	}
+}

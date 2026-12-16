@@ -893,6 +893,51 @@ task needs several steps, ask for them one by one, each with its own `--why`. Th
 analysis refuses what it cannot read and marks what is risky; a refused command is not worth
 rephrasing to slip past it: split it, simplify it, or ask the owner.
 
+### Workload grants (a launcher that starts jobs)
+
+Only if you run a **launcher**: a service on this host that starts isolated jobs (possibly for
+different clients) and must get each job access to one resource service, such as a model
+gateway, without giving the job any credential or the host's own grants. Design and trust:
+`docs/WORKLOADS.md`. Everything else in this guide is per host; this is per job.
+
+```sh
+aqmas workload propose launcher harness --org client-a --project support-bot \
+    --audience model-gateway --resource model:small --operation chat --max-ttl 1h --max-uses 100 \
+    --why "Simple Harness starts the support bot's jobs on this host"
+aqmas workload create --org client-a --project support-bot --label "ticket 812"     # prints the workload ID
+aqmas workload grant WORKLOAD --audience model-gateway --resource model:small --operation chat \
+    --ttl 15m --uses 20 --why "summarise ticket 812 for the support queue"
+aqmas workload prove WORKLOAD --grant GRANT --audience model-gateway --resource model:small \
+    --operation chat --body-file request.json          # one Aqmas-Workload-Proof, for that body only
+aqmas workload end WORKLOAD                            # when the job ends
+aqmas workload status [--json]
+```
+
+- **Propose once.** `propose` makes the launcher's key, keeps it in `~/.config/aqmas/workload`
+  (mode 600, never printed) and waits for the owner, who approves the launcher and its
+  **ceiling** (organisations, projects, audiences, resources, operations, the longest grant up
+  to 24 hours, the most uses a grant) with a passkey. Each project must be a project tag on a
+  Vault item of those organisations (the owner tags items in the Vault); otherwise the owner
+  cannot approve it yet. A resource service is proposed the same way: `propose resource NAME
+  --audience NAME`.
+- **One workload per job run.** `create` makes a fresh proof key for it, kept in its own file
+  here. **Never give the job that file, the launcher's key, or anything in that directory**:
+  the job reaches the resource only through your helper, which attaches a proof to each of its
+  requests. A new run is a new workload with no grants; the label is only shown to the owner.
+- **A grant per need.** `grant` asks for one audience, resource and operation for one
+  workload, within the ceiling, and waits for the owner's tap (exit 0 approved, 3 denied, 4
+  expired). If the owner made part of the launcher's ceiling **automatic**, a request inside
+  it is approved at once without a tap, up to an hourly cap; the result says `automatic`.
+  You cannot ask for automatic approval; ask the same way either way. Unlike other requests,
+  Ctrl-C does not withdraw a waiting proposal or grant request: it lapses by itself (an hour,
+  ten minutes), and `status` shows what became of it.
+- **Proofs** are made by the launcher's helper code outside the job (`internal/workload` in
+  Go, or `aqmas workload prove`): a proof is good for one request body, once, for a minute.
+- **End the workload** when the job ends: its grants end at the resource's next check and its
+  proof key file is removed. The owner can revoke any grant, workload or launcher at any time;
+  once a launcher is revoked (or its host), its workloads have ended and `end` only removes
+  their proof key files.
+
 ## Exit codes and what to do
 
 | Code | Meaning | What to do |
@@ -968,7 +1013,11 @@ the grant are in the result), `aqmas_with_linear` (a command run as `aqmas linea
 `aqmas fj issue create`), `aqmas_forgejo_api` (one Forgejo API call, as `aqmas fj api`),
 `aqmas_delete_item` (ask the owner to delete a whole item, as `aqmas item delete`; with
 `env_set_only`, as `aqmas set delete`), `aqmas_tree_read`, `aqmas_tree_request`,
-`aqmas_tree_propose` and `aqmas_tree_end` (aqmas's own data, as `aqmas tree` above), and
+`aqmas_tree_propose` and `aqmas_tree_end` (aqmas's own data, as `aqmas tree` above), `aqmas_workload_propose`,
+`aqmas_workload_create`, `aqmas_workload_grant`, `aqmas_workload_end` and
+`aqmas_workload_status` (as `aqmas workload propose|create|grant|end|status` above; they
+return IDs, fingerprints and key file paths, never a key, and there is no tool that makes a
+proof), and
 **`aqmas_ssh_exec`, deprecated**: a command line run by
 the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAND`. Use
 `aqmas_exec` wherever the target supports it (`aqmas_list_targets` shows `exec: true`);
@@ -976,7 +1025,7 @@ the remote login shell under a login certificate, like `aqmas ssh HOST -- COMMAN
 will be removed in a later release.
 The tools that need the owner (`aqmas_run`, `aqmas_sign`, `aqmas_with_ssh_key`,
 `aqmas_exec`, `aqmas_ssh_exec`, `aqmas_store_env`, `aqmas_describe`, `aqmas_with_github`,
-`aqmas_with_linear`, `aqmas_forgejo_issue`, `aqmas_forgejo_api`, `aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`, `aqmas_propose_config`, `aqmas_delete_item`, `aqmas_tree_request`, `aqmas_tree_propose`) **block until the owner decides** or
+`aqmas_with_linear`, `aqmas_forgejo_issue`, `aqmas_forgejo_api`, `aqmas_request_org`, `aqmas_create_org`, `aqmas_propose_target`, `aqmas_propose_config`, `aqmas_delete_item`, `aqmas_tree_request`, `aqmas_tree_propose`, `aqmas_workload_propose`, `aqmas_workload_grant`) **block until the owner decides** or
 the tool's `approval_timeout_seconds` passes; they take a required `why`. There is no tool
 that returns a secret's value: `aqmas_run` runs your command with the value in its
 environment and returns the exit code and output. If your command prints the secret, the

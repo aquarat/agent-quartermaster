@@ -66,6 +66,14 @@ those decisions in their "owner decisions" sections.
   or standing rule is ever consulted; revocation needs only the session and takes effect at the
   next check; accepted operations run to completion. First increment; the owner's questions are
   in the record.
+- `261215-160000-01-workload-grants-automatic-approvers-projects.md`: the second increment, on
+  the owner's answers. The owner may sign a subset of a launcher's ceiling as automatic (inside
+  the ceiling, an hourly cap, at most 24 hours, off without a tap; automatic grants audited,
+  announced and listed; everything else still a tap); an organisation's approvers may decide
+  and end that organisation's grants (principals and automatic approval stay the owner's);
+  projects are tags on Vault items, required when a launcher is approved and granting nothing;
+  grants up to 24 hours; `aqmas workload` and five MCP tools, keys only in mode-600 files.
+  Asks what a project tag should allow.
 
 ## Fleet CLI upgrades
 

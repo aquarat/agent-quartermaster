@@ -218,6 +218,13 @@ func (v *vaultEnv) wlPrincipal(c *http.Client, in api.WorkloadPrincipalIn) *work
 	if card.Status != api.StatusPending || card.KeyFingerprint != workload.Fingerprint(key.Public().(ed25519.PublicKey)) || card.Reason != in.Reason {
 		v.t.Fatalf("principal card: %+v", card)
 	}
+	// A launcher's projects are project tags on Vault items of its organisations (0.24.0):
+	// tag the test organisation's item with each.
+	if in.Ceiling != nil {
+		for _, pr := range in.Ceiling.Projects {
+			v.wlTag(vSet, pr)
+		}
+	}
 	_, st := v.wlTap(canon.WorkloadPrincipalApprove, p.ID, "", principalCard(card))
 	mustStatus(v.t, "approve principal", st, 200)
 	got, err := cl.Principal(v.t.Context(), p.ID, 0)
@@ -930,7 +937,8 @@ func TestWorkloadPushAndNotice(t *testing.T) {
 		t.Fatalf("ntfy notice does not open the card: %q", b)
 	}
 
-	// Approved: no longer counted. A grant request is.
+	// Approved: no longer counted. A grant request is. (Its project is a tag first, 0.24.0.)
+	v.wlTag(vSet, "p")
 	card, _ := v.wlPending(p.ID)
 	_, st := v.wlTap(canon.WorkloadPrincipalApprove, p.ID, "", principalCard(card))
 	mustStatus(t, "approve principal", st, 200)

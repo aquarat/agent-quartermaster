@@ -196,7 +196,7 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpSSH},
-	}, append(append(append(fjMCPTools(), linMCPTools()...), itemMCPTools()...), treeMCPTools()...)...)
+	}, append(append(append(append(fjMCPTools(), linMCPTools()...), itemMCPTools()...), treeMCPTools()...), workloadMCPTools()...)...)
 }
 
 func mcpToolNames() []string {

@@ -265,6 +265,31 @@ Usage:
       without asking; refused calls are printed with the flags that would allow them.
       File downloads from uploads.linear.app are not proxied.
   aqmas linear show | end [--item PATH]   the item, its teams, bounds and grants | end the grants
+  aqmas workload propose launcher NAME --org ORG --project P --audience A --resource R
+         --operation OP [--max-ttl 1h] [--max-uses 100] --why "..." [--json]
+  aqmas workload propose resource NAME --audience A --why "..." [--json]
+      Workload grants (docs/WORKLOADS.md) for a launcher that starts jobs here: make a key
+      for a new launcher or resource principal, propose it with its ceiling (lists repeat
+      or take commas) and wait for the owner. The key stays in ~/.config/aqmas/workload
+      (mode 600) and is never printed. Exit 0 approved, 3 denied, 4 expired.
+  aqmas workload create --org ORG --project P [--label TEXT] [--launcher NAME] [--json]
+      A fresh workload for one job: a new proof key, kept here (never in the job), bound
+      to a new workload ID. The label is shown to the owner and confers nothing.
+  aqmas workload grant WORKLOAD --audience A --resource R --operation OP [--ttl 15m]
+         [--uses 1] --why "..." [--json]
+      Ask for a grant for one workload and wait for the owner; approved at once when the
+      owner made that part of the launcher's ceiling automatic. Exit 0 approved, 3 denied,
+      4 expired.
+  aqmas workload end WORKLOAD [--json]
+      End the workload when its job ends: every grant of it ends; its proof key file goes
+      (also after the launcher was revoked, when the broker already ended it).
+  aqmas workload status [--json]
+      The principals proposed from here, their ceilings and automatic approval, their
+      running workloads and grants (from the broker; key files by path only).
+  aqmas workload prove WORKLOAD --grant G --audience A --resource R --operation OP
+         (--body-file FILE|- | --body-sha256 HEX)
+      Print one single-use Aqmas-Workload-Proof for one request body, for the launcher's
+      helper (outside the job); it is good for a minute and for that body only.
   aqmas version | help
   aqmas upgrade | update [--check] [--yes --expect-sha256 HEX] [--allow-single-source]
       A system-wide install (e.g. /usr/local/bin/aqmas): sudo aqmas upgrade. It uses
@@ -410,6 +435,8 @@ func run(args []string) int {
 		return runOrg(ctx, env, rest)
 	case "tree":
 		return runTree(ctx, env, rest)
+	case "workload":
+		return runWorkload(ctx, env, rest)
 	case "target":
 		return runTarget(ctx, env, rest)
 	case "config":

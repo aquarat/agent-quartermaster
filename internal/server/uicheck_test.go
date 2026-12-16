@@ -92,7 +92,7 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	actions["fleet"] = []string{"set"}
 	// Workload grants (web/src/canonical.ts object "workload", docs/WORKLOADS.md).
 	allowed["workload"] = append(slices.Clone(common), "params")
-	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny"}
+	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny", "automatic-on"}
 	// aqmas's own data tree (web/src/canonical.ts object "tree", docs/TREE.md).
 	allowed["tree"] = append(slices.Clone(common), "params")
 	actions["tree"] = []string{"read-approve", "read-deny", "write-approve", "write-deny"}

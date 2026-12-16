@@ -69,8 +69,6 @@ const (
 	// standingOneOff: each request carries content the owner reads and decides on once
 	// (a text, a file, a value, a deletion); a rule would approve content nobody saw.
 	standingOneOff = "one-off"
-	// standingElsewhere: decided on another branch or issue; no rule here yet.
-	standingElsewhere = "not yet"
 )
 
 // standingKinds lists every kind of request an agent can make, keyed by its route, with
@@ -109,5 +107,7 @@ var standingKinds = map[string]string{
 	"POST /v2/org-requests":                   standingOneOff,
 	"POST /v2/items/deletions":                standingOneOff,
 	"POST /v2/workload/principals":            standingOneOff,
-	"POST /v2/workloads/{id}/grants":          standingElsewhere, // issue #16 (automatic ceilings)
+	// A workload grant's "don't ask again" is its launcher's automatic approval (issue #16,
+	// decision 261215-160000-01): a signed subset of the ceiling, for at most 24 hours.
+	"POST /v2/workloads/{id}/grants": standingRule,
 }

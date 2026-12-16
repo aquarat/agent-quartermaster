@@ -84,7 +84,7 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 		if !routes[base] {
 			t.Errorf("standingKinds lists %q, which is not a request route", k)
 		}
-		if !slices.Contains([]string{standingRule, standingBreakGlass, standingOneOff, standingElsewhere}, v) {
+		if !slices.Contains([]string{standingRule, standingBreakGlass, standingOneOff}, v) {
 			t.Errorf("%s: unknown decision %q", k, v)
 		}
 	}

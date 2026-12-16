@@ -4261,10 +4261,18 @@ Owner side (session, sealed store):
 
 # Workload grants
 
-Design and trust: [WORKLOADS.md](WORKLOADS.md) (decision `261213-235700-01`). Types:
-`internal/api/workload.go`; the callers' side in Go: `internal/workload`. Times are Unix
-milliseconds unless said otherwise. Only on a broker with organisations; every route is
-`not_found` before, and `GET /api/ui/workloads` answers empty lists.
+Design and trust: [WORKLOADS.md](WORKLOADS.md) (decisions `261213-235700-01` and
+`261215-160000-01`). Types: `internal/api/workload.go`; the callers' side in Go:
+`internal/workload`; for an agent-run launcher, `aqmas workload` and the `aqmas_workload_*` MCP
+tools (0.24.0). Times are Unix milliseconds unless said otherwise. Only on a broker with
+organisations; every route is `not_found` before, and `GET /api/ui/workloads` answers empty
+lists.
+
+**0.24.0 is additive on the wire.** Nothing a 0.23.0 launcher or resource sends or verifies
+changed: the same headers, signatures, proofs and check. Answers gained fields
+(`WorkloadPrincipal.automatic`, `WorkloadGrant.automatic`), there is one new route
+(`GET /v2/workloads`), a grant request may now be answered `approved` at once (only for a
+launcher the owner made automatic), and a ceiling may allow grants of up to 24 hours.
 
 ## Signatures
 
@@ -4297,13 +4305,21 @@ the raw key.
   one hour). `role` `launcher` (with `ceiling {audiences, max_ttl_seconds, max_uses,
   operations, organisations, projects, resources}`) or `resource` (with `audience`); `name`
   as a host name; names in lists `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}` (organisations as
-  slugs), 1 to 32 each, sorted by the broker; `max_ttl_seconds` 60 to 28800, `max_uses` 1 to
-  100000; `reason` one line of 1 to 500 bytes; 400 when the record the owner's card would sign
-  (below) is over 8 KiB (list fewer or shorter names). 409 for a key ever proposed or bound, or a live
-  principal of that role and name; 429 past five waiting proposals from the host.
+  slugs), 1 to 32 each, sorted by the broker; `max_ttl_seconds` 60 to 86400 (24 hours; 28800
+  until 0.24.0), `max_uses` 1 to 100000; `reason` one line of 1 to 500 bytes; 400 when the
+  record the owner's card would sign (below) is over 8 KiB (list fewer or shorter names). 409
+  for a key ever proposed or bound, or a live principal of that role and name; 429 past five
+  waiting proposals from the host. A launcher's projects need not exist when it is proposed,
+  but the owner can approve it only once each is a project tag on a live Vault item of one of
+  its organisations (0.24.0; the proposal answers the same either way).
 * `GET /v2/workload/principals/{id}[?wait=25s]` (the client certificate is enough; the
   host's own principals only) → `WorkloadPrincipal` (`status` pending, active, denied,
-  expired, revoked; `owner_note` once denied).
+  expired, revoked; `owner_note` once denied; `automatic` (0.24.0) while the owner has made
+  some of a launcher's grants automatic: `{id, subset, since, until, grants_last_hour}`, with
+  `subset` a `WorkloadAutomatic`, below).
+* `GET /v2/workloads` (launcher, signed; 0.24.0) → `WorkloadList {principal, workloads,
+  grants}`: the launcher (with `automatic`), its workloads not ended, and its waiting grant
+  requests and grants in force.
 * `POST /v2/workloads` (launcher) `WorkloadIn {organisation, project, label, proof_key,
   proof_pop}` → `Workload`. 403 outside the ceiling or when the host is not admitted to the
   organisation; 409 for a proof key ever bound; 429 past 1000 workloads not ended. `label`
@@ -4312,7 +4328,15 @@ the raw key.
   resource, operation, ttl_seconds, max_uses, reason}` → `WorkloadGrant` (pending, ten minutes,
   with `approve_url`). 403 outside the ceiling (`ttl_seconds` 60 up to the ceiling's,
   `max_uses` 1 up to the ceiling's; audited `workload_grant_refused`, no card); 409 for an
-  ended workload; 429 past ten waiting requests of the launcher.
+  ended workload; 429 past ten waiting requests of the launcher. **Automatic (0.24.0):** when
+  the owner has made part of the launcher's ceiling automatic, it is on, the request lies
+  inside it (organisation, project, audience, resource and operation in its lists,
+  `ttl_seconds` and `max_uses` within its limits) and fewer than its `max_grants_per_hour`
+  grants of this launcher were approved automatically in the last hour, the answer is the
+  grant already `approved` (`not_after` set, `automatic` the automatic approval's ID, no
+  `approve_url`), audited `workload_grant_auto` and pushed to ntfy. Otherwise, including over
+  the hourly cap, it waits for a person as before (the audit entry says
+  `automatic=outside_subset` or `automatic=over_hourly_cap`).
 * `GET /v2/workload-grants/{id}[?wait=25s]` (launcher, signed) → `WorkloadGrant` (`status`
   pending, approved, denied, expired, cancelled, revoked; `not_after` and `uses` once
   approved; `owner_note` once denied).
@@ -4329,18 +4353,46 @@ the raw key.
 
 ## Web API (owner session)
 
-* `GET /api/ui/workloads` → `WorkloadView {principals, grants, workloads}`: pending and
-  active principals, waiting requests and live grants, workloads not ended.
-* `POST /api/ui/workloads/challenge` `{action, id}` → `ChallengeResponse`. `action`
-  `principal-approve`, `principal-deny`, `grant-approve` or `grant-deny`. 409 when the item is
-  no longer waiting, and for an approval when the host's enrolment ended, the launcher was
-  revoked, the workload ended, or the grant no longer fits the ceiling or the admission.
+* `GET /api/ui/workloads` → `WorkloadView {principals, grants, workloads, owner, projects}`:
+  pending and active principals (with `automatic`), waiting requests and live grants (an
+  automatic one with `automatic`), workloads not ended; `projects` the project tags on live
+  Vault items by organisation slug. For a person who approves for some organisations but is not
+  the owner (0.24.0), `owner` is false and the view holds only the grants and workloads of
+  those organisations, no principals and no projects.
+* `POST /api/ui/workloads/challenge` `WorkloadChallengeIn {action, id, automatic?}` →
+  `ChallengeResponse`. `action` `principal-approve`, `principal-deny`, `grant-approve`,
+  `grant-deny` or (0.24.0) `automatic-on` with `id` a launcher's ID and `automatic` the subset
+  the owner chose (`WorkloadAutomatic {audiences, duration_seconds, max_grants_per_hour,
+  max_ttl_seconds, max_uses, operations, organisations, projects, resources}`; every list 1 to
+  32 names, each in the launcher's ceiling; `max_ttl_seconds` 60 up to the ceiling's;
+  `max_uses` 1 up to the ceiling's; `max_grants_per_hour` 1 to 600; `duration_seconds` 60 to
+  86400; 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
+  (or, for `automatic-on`, the launcher is not active), and for an approval when the host's
+  enrolment ended, the launcher was revoked, the workload ended, the grant no longer fits the
+  ceiling or the admission, or (0.24.0) a launcher's project is not a project tag on a live
+  Vault item of one of its organisations. 403 for a session whose person may not decide it
+  (below).
 * `POST /api/ui/workloads/decide` `DecideRequest {challenge_id, assertion, note?}` → the
-  decided `WorkloadPrincipal` or `WorkloadGrant`. The signer must be the owner (on a sealed
-  broker as for every owner action); the record is derived again from the store and must equal
-  the signed one (409 otherwise). `note` only with a refusal.
-* `POST /api/ui/workloads/revoke` `{what: grant|workload|principal, id}` → `WorkloadView`.
-  Session only (it takes access away); 409 when nothing live has that ID.
+  decided `WorkloadPrincipal` (for `automatic-on` with its `automatic`) or `WorkloadGrant`. The
+  signer must be the owner (on a sealed broker as for every owner action) or, for a grant only
+  (0.24.0), a person who approves for the grant's organisation (`org_approvers`), signing with a
+  passkey of their own in their own session; principals and automatic approvals stay the
+  owner's. The record is derived again from the store and must equal the signed one (409
+  otherwise). `note` only with a refusal. `automatic-on` replaces the launcher's automatic
+  approval, if it had one.
+* `POST /api/ui/workloads/revoke` `{what: grant|workload|principal|automatic, id}` →
+  `WorkloadView`. Session only (it takes access away); 409 when nothing live has that ID.
+  `automatic` (0.24.0, `id` the launcher's) turns the launcher's automatic approval off; the
+  grants it approved stay until they end or are revoked. A grant or a workload may be ended by
+  the owner or an approver of its organisation; a principal or an automatic approval only by
+  the owner (403 otherwise).
+* `POST /api/ui/seal/vault/tags` (0.24.0) `ItemTagIn {set_id, add | remove}` → `{set_id,
+  tags}`: one project tag added to or removed from a live Vault item (owner session, no tap; a
+  tag grants nothing). A tag matches `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`; an item holds at
+  most 16. 400 for a bad name or neither or both of add and remove, 404 for an item that is not
+  live, 409 for a tag it has already (add) or lacks (remove), or a 17th. Audited `vault_tag`,
+  `vault_untag` (object `set:ID`). The Vault state (`GET /api/ui/seal/vault/state`) carries
+  `tags`: set ID → sorted tags, for items that have any.
 
 ## Canonical text (object `workload`, version 1)
 
@@ -4353,6 +4405,9 @@ alphabetical, no HTML escaping), whose ID equals `id`:
 * `grant-approve`, `grant-deny`: `{audience, enrollment, grant, host, launcher, launcher_id,
   launcher_key, max_uses, operation, org_id, organisation, project, proof_key, resource,
   ttl_seconds, workload}`; `launcher_key` and `proof_key` are fingerprints.
+* `automatic-on` (0.24.0): `{automatic, enrollment, host, key, name, principal}`; `automatic`
+  the `WorkloadAutomatic` above, lists sorted, keys in alphabetical order; `key` the launcher
+  key's fingerprint.
 
 The page builds the record from the card it shows (`web/src/workloadplan.ts`) and refuses to
 sign another; the reason and the label are on the card, never in the record.
@@ -4363,12 +4418,16 @@ sign another; the reason and the label are on the card, never in the record.
 `workload_create`, `workload_grant_request`, `workload_grant_refused`,
 `workload_grant_approve`, `workload_grant_deny`, `workload_use`, `workload_check_denied`,
 `workload_end`, `workload_revoke` (objects `workload_principal:ID`, `workload:ID`,
-`workload_grant:ID`). `workload_check_denied` is written at most 60 times a minute per resource
-principal; refusals past that are counted and the next one written carries `suppressed=N`.
-New proposals and grant requests are announced (push kinds
-`workload-principal`, `workload-grant`; the ntfy notice opens the card, `/#r=ID`) and are
-cards on the Approvals page like every other request (issue #17), counted on its tab and in
-the push while workloads are served; decisions and revocations are pushed to ntfy.
+`workload_grant:ID`), and since 0.24.0 `workload_automatic_on`, `workload_automatic_off`
+(object `workload_principal:ID`) and `workload_grant_auto` (with `automatic=ID`,
+`signed_by=owner`, `use_in_hour=N/CAP` and `not_after`). A decision's detail carries
+`as=owner` or `as=org-approver`, and its actor is `owner` or `org-approver`.
+`workload_check_denied` is written at most 60 times a minute per resource principal; refusals
+past that are counted and the next one written carries `suppressed=N`. New proposals and grant
+requests are announced (push kinds `workload-principal`, `workload-grant`; the ntfy notice
+opens the card, `/#r=ID`) and are cards on the Approvals page like every other request (issue
+#17), counted on its tab and in the push while workloads are served; decisions,
+automatic grants and revocations are pushed to ntfy.
 
 # aqmas's own data tree (0.24.0)
 

@@ -187,10 +187,19 @@ func ProofMessage(payload string) []byte { return []byte(proofContext + "\n" + p
 
 // Prove makes a proof for one request with the workload's proof key.
 func Prove(key ed25519.PrivateKey, grant, audience, resource, op string, body []byte, now time.Time) string {
-	c := Claims{V: 1, Grant: grant, Audience: audience, Resource: resource, Op: op, IssuedAt: now.Unix(), JTI: NewNonce(), BodySHA: BodySHA256(body)}
+	p, _ := ProveSHA256(key, grant, audience, resource, op, BodySHA256(body), now)
+	return p
+}
+
+// ProveSHA256 is Prove for a body known by its lowercase hex SHA-256.
+func ProveSHA256(key ed25519.PrivateKey, grant, audience, resource, op, bodySHA string, now time.Time) (string, error) {
+	if !ValidBodySHA256(bodySHA) {
+		return "", errors.New("proof: the body's SHA-256 is 64 lowercase hex digits")
+	}
+	c := Claims{V: 1, Grant: grant, Audience: audience, Resource: resource, Op: op, IssuedAt: now.Unix(), JTI: NewNonce(), BodySHA: bodySHA}
 	raw, _ := json.Marshal(c)
 	payload := Encode(raw)
-	return payload + "." + Encode(ed25519.Sign(key, ProofMessage(payload)))
+	return payload + "." + Encode(ed25519.Sign(key, ProofMessage(payload))), nil
 }
 
 // ParseProof splits and decodes a proof without checking its signature: the claims, the

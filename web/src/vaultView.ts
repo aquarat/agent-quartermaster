@@ -23,6 +23,7 @@ import { linearCards, linearView, newLinear } from "./linearPage";
 import { cloudflareView, newCloudflare } from "./cloudflarePage";
 import { cfItemPage, newCloudflareItem, type CFItemPlace } from "./cfItemsPage";
 import { descriptionCard } from "./describePage";
+import { tagsCard } from "./itemTags";
 
 export interface VaultViewHost extends VaultHost {
   /** Start the passkey flow that creates an organisation's scope key (capabilities.ts). */
@@ -295,7 +296,7 @@ export class VaultView {
     const who = requesters(it, this.catalogue);
     // The set itself is part of the key: "More" holds forms built from its revision and limit.
     const described = this.state!.descriptions?.find((d) => d.set_id === it.id);
-    const ek = JSON.stringify([it.id, it.set, who, mine, gh, fj, lin, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue, described]);
+    const ek = JSON.stringify([it.id, it.set, who, mine, gh, fj, lin, this.history?.id === it.id ? this.history.data : null, org, it.type, this.seal!.epoch, !!this.catalogue, described, this.state!.tags?.[it.id] ?? null]);
     // A signing card waiting for its tap stays as it is.
     // (the selection has not changed here: a new selection emptied the pane above). A CLI
     // ticket on show stays too, and "More" stays open across a redraw.
@@ -373,6 +374,8 @@ export class VaultView {
     // What the item is for (docs/API.md "Descriptions"): every item with a set has one place.
     const described = this.state!.descriptions?.find((d) => d.set_id === it.id);
     if (described) out.push(descriptionCard(this.host, this.seal!, described));
+    // Its project tags (decision 261215-160000-01), where the broker has them.
+    if (described && this.state!.tags) out.push(tagsCard(this.host, it.id, this.state!.tags[it.id] ?? []));
     const gh = it.set?.kind === "github" ? (this.state!.github ?? []).filter((r) => r.set_id === it.id) : [];
     if (gh.length) out.push(h("div", { class: "vault-requests" }, h("h4", null, "Requests and grants for this GitHub item"), githubCards(this.host, this.seal!, { ...this.state!, github: gh })));
     // A Forgejo item: its waiting requests and issues, live grants (Revoke) and rules (Stop).

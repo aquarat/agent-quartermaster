@@ -1215,12 +1215,13 @@ export function startMock(opts: MockOptions = {}) {
       if (!isPost) return json(w.view);
       if (p.endsWith("/revoke")) {
         if (!w.revoke(body.what, body.id)) throw new HttpError(409, "conflict", "nothing live to revoke");
-        store.audit("owner", "workload_revoke", `${body.what === "workload" ? "workload" : `workload_${String(body.what)}`}:${String(body.id)}`, "by=owner session");
+        if (body.what === "automatic") store.audit("owner", "workload_automatic_off", `workload_principal:${String(body.id)}`, "by=owner session");
+        else store.audit("owner", "workload_revoke", `${body.what === "workload" ? "workload" : `workload_${String(body.what)}`}:${String(body.id)}`, "by=owner session");
         return json(w.view);
       }
       if (p.endsWith("/challenge")) {
         const action = String(body.action), id = String(body.id);
-        const params = w.params(action, id);
+        const params = w.params(action, id, body.automatic);
         if (params === null) throw new HttpError(409, "conflict", "this is no longer waiting for a decision");
         const canonical = { v: 1, action, object: "workload", id, params, nonce: rid(32), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
         const text = canonicalJSON(canonical);

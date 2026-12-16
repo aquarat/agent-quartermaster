@@ -503,6 +503,8 @@ install is unaffected. By hand, the short list first; each change's note follows
   should not outlive the rollback.
 - End what must not outlive the rollback and that 0.23.0 has no page to end: live tree read
   grants (Hosts → Agents reading and changing aqmas → End) and Forgejo registry grants.
+- Turn off automatic workload approvals (Hosts → Workloads → Turn off) if they should not be
+  in force again after returning.
 - To keep the 24-hour ceiling of "don't ask again" across the rollback, set
   `owner_max_standing_hours` and `max_standing_hours` to 24 or less first.
 
@@ -577,6 +579,30 @@ The notes, change by change:
   reading and changing aqmas → End); a grant left is usable again after returning, until its
   own end, and a "don't ask again" rule left is paused (as after any restart) until the owner
   approves a read with "don't ask again" again.
+- **Workload grants, second increment (issue #16, decision `261215-160000-01`,
+  [WORKLOADS.md](WORKLOADS.md)).** Nothing needs preparation for the rollback to start; three
+  additive tables stay and are ignored by 0.23.0: `wl_automatic` and `wl_auto_grants`
+  (automatic approval) and `item_tags` (project tags on Vault items). The schema version is
+  unchanged and no existing table or trigger changed. What changes back:
+  - **Automatic approval stops.** 0.23.0 does not read `wl_automatic`: every grant request waits
+    for the owner's tap again. Grants approved automatically before the rollback are ordinary
+    approved rows (passkey 0) and stay usable until they end; 0.23.0's panel lists and revokes
+    them like any grant (without the "automatic" mark). Turn automatic approval off first if
+    that matters for when you return: an automatic approval still on (not past its end) is in
+    force again after returning, unless its launcher was revoked meanwhile (0.24.0 reads an
+    automatic approval only for an active launcher).
+  - **Grants longer than 8 hours** approved before the rollback run to their end (0.23.0 checks a
+    grant's own end, not the limit). A ceiling approved with more than 8 hours keeps working in
+    0.23.0 too (it compares a request with the ceiling); only new proposals are held to 8 hours.
+  - **Organisation approvers**: 0.23.0 lets only the owner decide workload cards, and shows any
+    session the whole panel and lets it revoke anything on it.
+  - **Project tags** are not shown or edited, and 0.23.0 approves a launcher whatever its
+    projects. 0.23.0 does not know `item_tags` when it purges a binned item: a tagged item's
+    purge destroys its sealed records as always but keeps the emptied row as a tombstone (audited
+    `tombstone=kept`); 0.24.0 removes an item's tags when it purges it.
+  - **`aqmas workload` and the MCP tools** need `GET /v2/workloads` only for `status`, which gets
+    404 on 0.23.0 (the other subcommands use 0.23.0's routes and keep working). Key files in
+    `~/.config/aqmas/workload` are unaffected.
 
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and

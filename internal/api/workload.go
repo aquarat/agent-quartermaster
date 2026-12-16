@@ -69,6 +69,35 @@ type WorkloadPrincipal struct {
 	Expires        int64            `json:"expires"` // while pending: when the proposal lapses
 	Decided        int64            `json:"decided,omitempty"`
 	OwnerNote      string           `json:"owner_note,omitempty"`
+	// Automatic (0.24.0) is a launcher's automatic approval while it is on (decision
+	// 261215-160000-01): the subset of its ceiling whose grants need no tap.
+	Automatic *WorkloadAutomaticState `json:"automatic,omitempty"`
+}
+
+// WorkloadAutomatic is the part of a launcher's ceiling the owner signed as automatic: a grant
+// request inside it is approved without a tap (decision 261215-160000-01). Every list is
+// sorted, distinct, non-empty and inside the ceiling's; the fields are in alphabetical order so
+// that encoding/json writes the canonical form the owner signs.
+type WorkloadAutomatic struct {
+	Audiences        []string `json:"audiences"`
+	DurationSeconds  int      `json:"duration_seconds"`    // how long it stays on, from the tap (at most 24 h)
+	MaxGrantsPerHour int      `json:"max_grants_per_hour"` // automatic grants of this launcher in any hour
+	MaxTTLSeconds    int      `json:"max_ttl_seconds"`
+	MaxUses          int      `json:"max_uses"`
+	Operations       []string `json:"operations"`
+	Organisations    []string `json:"organisations"`
+	Projects         []string `json:"projects"`
+	Resources        []string `json:"resources"`
+}
+
+// WorkloadAutomaticState is a launcher's automatic approval as the owner and the launcher see
+// it.
+type WorkloadAutomaticState struct {
+	ID             string            `json:"id"`
+	Subset         WorkloadAutomatic `json:"subset"`
+	Since          int64             `json:"since"`
+	Until          int64             `json:"until"`
+	GrantsLastHour int               `json:"grants_last_hour"`
 }
 
 // WorkloadIn is POST /v2/workloads (launcher): one fresh workload.
@@ -137,6 +166,17 @@ type WorkloadGrant struct {
 	Decided             int64  `json:"decided,omitempty"`
 	ApproveURL          string `json:"approve_url,omitempty"`
 	OwnerNote           string `json:"owner_note,omitempty"`
+	// Automatic (0.24.0) is the ID of the launcher's automatic approval that approved this
+	// grant without a tap; empty when a person approved it.
+	Automatic string `json:"automatic,omitempty"`
+}
+
+// WorkloadList is GET /v2/workloads (launcher, 0.24.0): the launcher itself, its workloads
+// that have not ended and their grant requests and grants still in force.
+type WorkloadList struct {
+	Principal WorkloadPrincipal `json:"principal"`
+	Workloads []Workload        `json:"workloads"`
+	Grants    []WorkloadGrant   `json:"grants"`
 }
 
 // WorkloadCheckIn is POST /v2/workload/check (resource): the proof the resource received and
@@ -179,11 +219,16 @@ type WorkloadCheck struct {
 	MaxUses      int    `json:"max_uses,omitempty"`
 }
 
-// WorkloadView is GET /api/ui/workloads (owner session).
+// WorkloadView is GET /api/ui/workloads (owner session; an organisation's approver sees the
+// grants and workloads of its organisations only, and no principals).
 type WorkloadView struct {
 	Principals []WorkloadPrincipal `json:"principals"` // pending and active
 	Grants     []WorkloadGrant     `json:"grants"`     // pending and live
 	Workloads  []Workload          `json:"workloads"`  // active
+	// Owner (0.24.0): the session is the owner's (else an organisation's approver).
+	Owner bool `json:"owner"`
+	// Projects (0.24.0): the project tags on live Vault items, by organisation slug.
+	Projects map[string][]string `json:"projects"`
 }
 
 // WorkloadPrincipalRecord is the canonical params of principal-approve and principal-deny
@@ -221,8 +266,35 @@ type WorkloadGrantRecord struct {
 	Workload     string `json:"workload"`
 }
 
+// WorkloadAutomaticRecord is the canonical params of automatic-on (alphabetical): the launcher
+// and the subset of its ceiling the owner makes automatic.
+type WorkloadAutomaticRecord struct {
+	Automatic  WorkloadAutomatic `json:"automatic"`
+	Enrollment string            `json:"enrollment"`
+	Host       string            `json:"host"`
+	Key        string            `json:"key"`
+	Name       string            `json:"name"`
+	Principal  string            `json:"principal"`
+}
+
+// WorkloadChallengeIn is POST /api/ui/workloads/challenge: a decision about a principal or a
+// grant, or (automatic-on) the subset of a launcher's ceiling the owner chose.
+type WorkloadChallengeIn struct {
+	Action    string             `json:"action"`
+	ID        string             `json:"id"`
+	Automatic *WorkloadAutomatic `json:"automatic,omitempty"`
+}
+
 // WorkloadRevokeIn is POST /api/ui/workloads/revoke (session; it only takes access away).
 type WorkloadRevokeIn struct {
-	What string `json:"what"` // grant, workload, principal
+	What string `json:"what"` // grant, workload, principal, automatic (ID: the launcher's)
 	ID   string `json:"id"`
+}
+
+// ItemTagIn is POST /api/ui/seal/vault/tags (0.24.0, session): add or remove one project tag
+// on a Vault item. A tag grants nothing (decision 261215-160000-01).
+type ItemTagIn struct {
+	SetID  string `json:"set_id"`
+	Add    string `json:"add,omitempty"`
+	Remove string `json:"remove,omitempty"`
 }

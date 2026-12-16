@@ -126,6 +126,14 @@ func (c *Client) Grant(ctx context.Context, id string, wait time.Duration) (api.
 	return out, err
 }
 
+// List reads the launcher, its workloads that have not ended and their grant requests and
+// grants in force (0.24.0).
+func (c *Client) List(ctx context.Context) (api.WorkloadList, error) {
+	var out api.WorkloadList
+	err := c.Do(ctx, http.MethodGet, "/v2/workloads", nil, &out)
+	return out, err
+}
+
 // EndWorkload ends a workload and every grant it holds.
 func (c *Client) EndWorkload(ctx context.Context, workload string) (api.Workload, error) {
 	var out api.Workload

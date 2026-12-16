@@ -31,6 +31,29 @@ export interface WorkloadPrincipal {
   created: number;
   expires: number;
   decided?: number;
+  /** A launcher's automatic approval while it is on (decision 261215-160000-01). */
+  automatic?: WorkloadAutomaticState | null;
+}
+
+/** The subset of a launcher's ceiling whose grants need no tap (api.WorkloadAutomatic). */
+export interface WorkloadAutomatic {
+  audiences: string[];
+  duration_seconds: number;
+  max_grants_per_hour: number;
+  max_ttl_seconds: number;
+  max_uses: number;
+  operations: string[];
+  organisations: string[];
+  projects: string[];
+  resources: string[];
+}
+
+export interface WorkloadAutomaticState {
+  id: string;
+  subset: WorkloadAutomatic;
+  since: number;
+  until: number;
+  grants_last_hour: number;
 }
 
 export interface WorkloadGrant {
@@ -60,6 +83,8 @@ export interface WorkloadGrant {
   deadline: number;
   not_after?: number;
   decided?: number;
+  /** The automatic approval that approved it without a tap; absent when a person did. */
+  automatic?: string;
 }
 
 export interface Workload {
@@ -82,15 +107,21 @@ export interface WorkloadView {
   principals: WorkloadPrincipal[];
   grants: WorkloadGrant[];
   workloads: Workload[];
+  /** The session is the owner's; otherwise an organisation's approver (no principals then). */
+  owner?: boolean;
+  /** Project tags on live Vault items, by organisation slug. */
+  projects?: Record<string, string[]>;
 }
 
-export const WORKLOAD_ACTIONS = ["principal-approve", "principal-deny", "grant-approve", "grant-deny"] as const;
+export const WORKLOAD_ACTIONS = ["principal-approve", "principal-deny", "grant-approve", "grant-deny", "automatic-on"] as const;
 export type WorkloadAction = (typeof WORKLOAD_ACTIONS)[number];
 
 // ---- the signed records (api.WorkloadPrincipalRecord, api.WorkloadGrantRecord) ----
 
 const PRINCIPAL_KEYS = ["address", "audience", "ceiling", "enrollment", "host", "key", "name", "principal", "role"];
 const GRANT_KEYS = ["audience", "enrollment", "grant", "host", "launcher", "launcher_id", "launcher_key", "max_uses", "operation", "org_id", "organisation", "project", "proof_key", "resource", "ttl_seconds", "workload"];
+const AUTOMATIC_RECORD_KEYS = ["automatic", "enrollment", "host", "key", "name", "principal"];
+const AUTOMATIC_KEYS = ["audiences", "duration_seconds", "max_grants_per_hour", "max_ttl_seconds", "max_uses", "operations", "organisations", "projects", "resources"];
 const CEILING_KEYS = ["audiences", "max_ttl_seconds", "max_uses", "operations", "organisations", "projects", "resources"];
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -141,6 +172,31 @@ export function grantParams(g: WorkloadGrant): string {
   });
 }
 
+const sortedDistinct = (l: string[]): string[] => [...new Set(l)].sort();
+
+/** The subset in its canonical form: lists sorted and distinct, keys in Go's order. */
+export function normalAutomatic(a: WorkloadAutomatic): WorkloadAutomatic {
+  return {
+    audiences: sortedDistinct(a.audiences),
+    duration_seconds: a.duration_seconds,
+    max_grants_per_hour: a.max_grants_per_hour,
+    max_ttl_seconds: a.max_ttl_seconds,
+    max_uses: a.max_uses,
+    operations: sortedDistinct(a.operations),
+    organisations: sortedDistinct(a.organisations),
+    projects: sortedDistinct(a.projects),
+    resources: sortedDistinct(a.resources),
+  };
+}
+
+export type AutomaticLauncher = Pick<WorkloadPrincipal, "id" | "enrollment" | "host" | "key_fingerprint" | "name">;
+
+/** The params automatic-on signs (api.WorkloadAutomaticRecord): the launcher and the subset of
+ * its ceiling the owner chose, lists sorted. */
+export function automaticParams(p: AutomaticLauncher, a: WorkloadAutomatic): string {
+  return goJSON({ automatic: normalAutomatic(a), enrollment: p.enrollment, host: p.host, key: p.key_fingerprint, name: p.name, principal: p.id });
+}
+
 function exactKeys(o: unknown, keys: string[], what: string): Record<string, unknown> {
   if (o === null || typeof o !== "object" || Array.isArray(o)) throw Error(`${what} is not an object`);
   const got = Object.keys(o).sort();
@@ -160,16 +216,17 @@ function int(o: Record<string, unknown>, k: string, what: string): number {
   return v;
 }
 
-function strList(o: Record<string, unknown>, k: string): string[] {
+function strList(o: Record<string, unknown>, k: string, what = "ceiling"): string[] {
   const v = o[k];
-  if (!Array.isArray(v) || v.length === 0 || v.some((x) => typeof x !== "string" || x === "")) throw Error(`ceiling: ${k} is not a list of names`);
+  if (!Array.isArray(v) || v.length === 0 || v.some((x) => typeof x !== "string" || x === "")) throw Error(`${what}: ${k} is not a list of names`);
   const sorted = [...v].sort();
-  if (sorted.some((x, i) => x !== v[i] || (i > 0 && x === sorted[i - 1]))) throw Error(`ceiling: ${k} is not sorted and distinct`);
+  if (sorted.some((x, i) => x !== v[i] || (i > 0 && x === sorted[i - 1]))) throw Error(`${what}: ${k} is not sorted and distinct`);
   return v as string[];
 }
 
 export type ParsedWorkload =
   | { kind: "principal"; p: WorkloadPrincipal }
+  | { kind: "automatic"; p: AutomaticLauncher; a: WorkloadAutomatic }
   | { kind: "grant"; g: Pick<WorkloadGrant, "id" | "audience" | "enrollment" | "host" | "launcher" | "launcher_id" | "launcher_key" | "max_uses" | "operation" | "org_id" | "organisation" | "project" | "proof_key_fingerprint" | "resource" | "ttl_seconds" | "workload"> };
 
 /** Parses a workload decision's params exactly as canon.validateWorkload checks them: the
@@ -183,6 +240,19 @@ export function parseWorkloadParams(params: unknown, action: string, id: string)
     v = JSON.parse(params);
   } catch {
     throw Error("workload params are not JSON");
+  }
+  if (action === "automatic-on") {
+    const r = "automatic record", w = "automatic subset";
+    const o = exactKeys(v, AUTOMATIC_RECORD_KEYS, r);
+    const x = exactKeys(o["automatic"], AUTOMATIC_KEYS, w);
+    const a: WorkloadAutomatic = {
+      audiences: strList(x, "audiences", w), duration_seconds: int(x, "duration_seconds", w), max_grants_per_hour: int(x, "max_grants_per_hour", w), max_ttl_seconds: int(x, "max_ttl_seconds", w),
+      max_uses: int(x, "max_uses", w), operations: strList(x, "operations", w), organisations: strList(x, "organisations", w), projects: strList(x, "projects", w), resources: strList(x, "resources", w),
+    };
+    const p: AutomaticLauncher = { id: str(o, "principal", r), enrollment: str(o, "enrollment", r), host: str(o, "host", r), key_fingerprint: str(o, "key", r), name: str(o, "name", r) };
+    if (p.id !== id) throw Error("the record names another launcher");
+    if (automaticParams(p, a) !== params) throw Error("workload params are not in canonical form");
+    return { kind: "automatic", p, a };
   }
   if (action.startsWith("principal-")) {
     const o = exactKeys(v, PRINCIPAL_KEYS, "principal");
@@ -220,6 +290,30 @@ export function parseWorkloadParams(params: unknown, action: string, id: string)
 export function describeWorkload(params: unknown, action: string, id: string): { headline: string; parts: Array<string | { value: string }>; warnings: string[]; rows: Array<[string, string]> } {
   const d = parseWorkloadParams(params, action, id);
   const approve = action.endsWith("-approve");
+  if (d.kind === "automatic") {
+    const { p, a } = d;
+    const parts: Array<string | { value: string }> = ["Approve, without asking you, grants of launcher ", { value: p.name }, " on ", { value: p.host }, ` inside this subset, for ${duration(a.duration_seconds)}.`];
+    const rows: Array<[string, string]> = [
+      ["Launcher", `${p.name} (${p.id}, key ${p.key_fingerprint})`],
+      ["Host", `${p.host} (enrolment ${p.enrollment})`],
+      ["Organisations", a.organisations.join(", ")],
+      ["Projects", a.projects.join(", ")],
+      ["Audiences", a.audiences.join(", ")],
+      ["Resources", a.resources.join(", ")],
+      ["Operations", a.operations.join(", ")],
+      ["Longest automatic grant", duration(a.max_ttl_seconds)],
+      ["Most uses an automatic grant", String(a.max_uses)],
+      ["Automatic grants an hour", `at most ${a.max_grants_per_hour}`],
+      ["Stays on for", duration(a.duration_seconds)],
+    ];
+    const warnings = [
+      "Within this subset the launcher, not you, decides which of its workloads get a grant: a compromised launcher can use all of it.",
+      "Each automatic grant is still audited, announced and listed here, and you can revoke it.",
+      "Anything outside this subset, or over the hourly cap, still needs your passkey.",
+      "You can turn it off at any time without a passkey.",
+    ];
+    return { headline: parts.map((x) => (typeof x === "string" ? x : x.value)).join(""), parts, warnings, rows };
+  }
   if (d.kind === "principal") {
     const p = d.p;
     const what = p.role === "launcher" ? "workload launcher" : "resource service";

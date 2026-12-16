@@ -34,13 +34,31 @@ CREATE INDEX IF NOT EXISTS wl_grants_by_status ON wl_grants(status);
 CREATE TABLE IF NOT EXISTS wl_nonces(scope TEXT NOT NULL,nonce TEXT NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(scope,nonce)) STRICT;
 CREATE INDEX IF NOT EXISTS wl_nonces_until ON wl_nonces(until);
 CREATE TRIGGER IF NOT EXISTS wl_end_host AFTER UPDATE OF revoked_at ON hosts WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL BEGIN UPDATE wl_principals SET status=CASE status WHEN 'pending' THEN 'expired' ELSE 'revoked' END,decided=NEW.revoked_at WHERE host=NEW.id AND status IN ('pending','active');UPDATE wl_workloads SET ended=NEW.revoked_at,end_reason='host revoked' WHERE ended=0 AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.id);UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='host revoked' WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.id);END;
-CREATE TRIGGER IF NOT EXISTS wl_end_admission AFTER UPDATE ON org_hosts BEGIN UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='admission changed',decided=CASE status WHEN 'pending' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE decided END WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.host_id AND w.org_id=NEW.org_id);UPDATE wl_workloads SET ended=CAST(unixepoch('subsec')*1000 AS INTEGER),end_reason='admission changed' WHERE ended=0 AND org_id=NEW.org_id AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.host_id);END;`
+CREATE TRIGGER IF NOT EXISTS wl_end_admission AFTER UPDATE ON org_hosts BEGIN UPDATE wl_grants SET status=CASE status WHEN 'pending' THEN 'cancelled' ELSE 'revoked' END,end_reason='admission changed',decided=CASE status WHEN 'pending' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE decided END WHERE status IN ('pending','approved') AND workload IN (SELECT w.id FROM wl_workloads w JOIN wl_principals p ON p.id=w.launcher WHERE p.host=NEW.host_id AND w.org_id=NEW.org_id);UPDATE wl_workloads SET ended=CAST(unixepoch('subsec')*1000 AS INTEGER),end_reason='admission changed' WHERE ended=0 AND org_id=NEW.org_id AND launcher IN (SELECT id FROM wl_principals WHERE host=NEW.host_id);END;` + workloadAutoDDL
+
+// Automatic approval (0.24.0, decision 261215-160000-01). Two more additive tables; 0.23.0
+// ignores them (its grant requests then always wait for a tap) and never writes them.
+//
+// wl_automatic: the subset of a launcher's ceiling the owner signed as automatic, one live row
+// per launcher (ended=0), on from since to until (at most 24 h); turning it off, signing a new
+// one or revoking the launcher ends it.
+// wl_auto_grants: which grants an automatic approval approved, for the hourly cap and the
+// panel; the grant itself is an ordinary approved wl_grants row (passkey 0).
+const workloadAutoDDL = `
+CREATE TABLE IF NOT EXISTS wl_automatic(id TEXT PRIMARY KEY,launcher TEXT NOT NULL REFERENCES wl_principals(id),subset TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,passkey INTEGER NOT NULL,signed_by TEXT NOT NULL,ended INTEGER NOT NULL DEFAULT 0,end_reason TEXT NOT NULL DEFAULT '') STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS wl_automatic_live ON wl_automatic(launcher) WHERE ended=0;
+CREATE TABLE IF NOT EXISTS wl_auto_grants(grant_id TEXT PRIMARY KEY REFERENCES wl_grants(id),automatic TEXT NOT NULL REFERENCES wl_automatic(id),launcher TEXT NOT NULL,at INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS wl_auto_grants_by_launcher ON wl_auto_grants(launcher,at);`
 
 // EnsureWorkloads creates the tables (idempotent; inside the caller's transaction).
 func (q *Q) EnsureWorkloads(ctx context.Context) error {
 	_, err := q.q.ExecContext(ctx, workloadDDL)
 	return err
 }
+
+// hasAuto reports whether the automatic-approval tables exist (a database a 0.23.0 broker
+// made has the others only, until the first workload call of this one).
+func (q *Q) hasAuto(ctx context.Context) bool { return q.HasTable(ctx, "wl_auto_grants") }
 
 // HasWorkloads reports whether the tables exist.
 func (q *Q) HasWorkloads(ctx context.Context) bool { return q.HasTable(ctx, "wl_grants") }
@@ -156,6 +174,9 @@ func (q *Q) RevokeWLPrincipal(ctx context.Context, id string, now time.Time) err
 	if err := one(q.q.ExecContext(ctx, `UPDATE wl_principals SET status=CASE status WHEN 'pending' THEN 'denied' ELSE 'revoked' END,decided=? WHERE id=? AND status IN ('pending','active')`, ms(now), id)); err != nil {
 		return err
 	}
+	if _, err := q.EndWLAutomatic(ctx, id, "launcher revoked", now); err != nil {
+		return err
+	}
 	return q.endWorkloadsWhere(ctx, `launcher=?`, "launcher revoked", now, id)
 }
 
@@ -268,13 +289,24 @@ type WLGrant struct {
 	Passkey  int64
 }
 
-const wlGrantCols = `g.id,g.workload,w.label,p.name,p.id,p.key_fp,p.host_name,p.enrollment,g.peer,w.org_id,w.org_slug,w.project,w.proof_fp,g.audience,g.resource,g.operation,g.ttl,g.max_uses,g.uses,g.reason,g.status,g.created,g.deadline,g.not_after,g.decided,p.host,w.proof_key,g.passkey FROM wl_grants g JOIN wl_workloads w ON w.id=g.workload JOIN wl_principals p ON p.id=w.launcher`
+const wlGrantColsBase = `g.id,g.workload,w.label,p.name,p.id,p.key_fp,p.host_name,p.enrollment,g.peer,w.org_id,w.org_slug,w.project,w.proof_fp,g.audience,g.resource,g.operation,g.ttl,g.max_uses,g.uses,g.reason,g.status,g.created,g.deadline,g.not_after,g.decided,p.host,w.proof_key,g.passkey,`
+
+const wlGrantFrom = ` FROM wl_grants g JOIN wl_workloads w ON w.id=g.workload JOIN wl_principals p ON p.id=w.launcher`
+
+// wlGrantCols is the grant columns: with the automatic approval that approved it, where the
+// table exists.
+func (q *Q) wlGrantCols(ctx context.Context) string {
+	if q.hasAuto(ctx) {
+		return wlGrantColsBase + `COALESCE((SELECT a.automatic FROM wl_auto_grants a WHERE a.grant_id=g.id),'')` + wlGrantFrom
+	}
+	return wlGrantColsBase + `''` + wlGrantFrom
+}
 
 func scanWLGrant(row interface{ Scan(...any) error }) (WLGrant, error) {
 	var x WLGrant
 	g := &x.G
 	if err := row.Scan(&g.ID, &g.Workload, &g.Label, &g.Launcher, &g.LauncherID, &g.LauncherKey, &g.Host, &g.Enrollment, &g.Address, &g.OrgID, &g.Organisation, &g.Project, &g.ProofKeyFingerprint,
-		&g.Audience, &g.Resource, &g.Operation, &g.TTLSeconds, &g.MaxUses, &g.Uses, &g.Reason, &g.Status, &g.Created, &g.Deadline, &g.NotAfter, &g.Decided, &x.Host, &x.ProofKey, &x.Passkey); err != nil {
+		&g.Audience, &g.Resource, &g.Operation, &g.TTLSeconds, &g.MaxUses, &g.Uses, &g.Reason, &g.Status, &g.Created, &g.Deadline, &g.NotAfter, &g.Decided, &x.Host, &x.ProofKey, &x.Passkey, &g.Automatic); err != nil {
 		return x, notFound(err)
 	}
 	g.Ref = refOf(g.ID)
@@ -293,21 +325,34 @@ func (q *Q) WLGrantByID(ctx context.Context, id string) (WLGrant, error) {
 	if !q.HasWorkloads(ctx) {
 		return WLGrant{}, ErrNotFound
 	}
-	return scanWLGrant(q.q.QueryRowContext(ctx, `SELECT `+wlGrantCols+` WHERE g.id=?`, id))
+	return scanWLGrant(q.q.QueryRowContext(ctx, `SELECT `+q.wlGrantCols(ctx)+` WHERE g.id=?`, id))
 }
 
 // LiveWLGrants lists grant requests waiting for the owner and grants still in force.
 func (q *Q) LiveWLGrants(ctx context.Context, now time.Time) ([]WLGrant, error) {
+	return q.liveWLGrantsWhere(ctx, now, "")
+}
+
+// LiveWLGrantsOf is LiveWLGrants for one launcher.
+func (q *Q) LiveWLGrantsOf(ctx context.Context, launcher string, now time.Time) ([]WLGrant, error) {
+	return q.liveWLGrantsWhere(ctx, now, launcher)
+}
+
+func (q *Q) liveWLGrantsWhere(ctx context.Context, now time.Time, launcher string) ([]WLGrant, error) {
 	out := []WLGrant{}
 	if !q.HasWorkloads(ctx) {
 		return out, nil
 	}
 	t := ms(now)
-	err := q.rows(ctx, `SELECT `+wlGrantCols+` WHERE g.status='pending' AND g.deadline>? OR g.status='approved' AND g.not_after>? ORDER BY g.id`, func(rs *sql.Rows) error {
+	query, args := `SELECT `+q.wlGrantCols(ctx)+` WHERE (g.status='pending' AND g.deadline>? OR g.status='approved' AND g.not_after>?)`, []any{t, t}
+	if launcher != "" {
+		query, args = query+` AND w.launcher=?`, append(args, launcher)
+	}
+	err := q.rows(ctx, query+` ORDER BY g.id`, func(rs *sql.Rows) error {
 		x, err := scanWLGrant(rs)
 		out = append(out, x)
 		return err
-	}, t, t)
+	}, args...)
 	return out, err
 }
 
@@ -336,6 +381,102 @@ func (q *Q) RevokeWLGrant(ctx context.Context, id, reason string, now time.Time)
 // SpendWLGrant takes one use of a live grant; ErrConflict when none is left (or it ended).
 func (q *Q) SpendWLGrant(ctx context.Context, id string, now time.Time) error {
 	return one(q.q.ExecContext(ctx, `UPDATE wl_grants SET uses=uses+1 WHERE id=? AND status='approved' AND not_after>? AND uses<max_uses`, id, ms(now)))
+}
+
+// ---- automatic approval (decision 261215-160000-01) ----
+
+// WLAutomatic is a launcher's automatic approval.
+type WLAutomatic struct {
+	State     api.WorkloadAutomaticState
+	Launcher  string
+	Passkey   int64
+	SignedBy  string
+	Ended     int64
+	EndReason string
+}
+
+const wlAutomaticCols = `id,launcher,subset,since,until,passkey,signed_by,ended,end_reason FROM wl_automatic`
+
+func scanWLAutomatic(row interface{ Scan(...any) error }) (WLAutomatic, error) {
+	var x WLAutomatic
+	var subset string
+	if err := row.Scan(&x.State.ID, &x.Launcher, &subset, &x.State.Since, &x.State.Until, &x.Passkey, &x.SignedBy, &x.Ended, &x.EndReason); err != nil {
+		return x, notFound(err)
+	}
+	return x, json.Unmarshal([]byte(subset), &x.State.Subset)
+}
+
+// LiveWLAutomatic is a launcher's automatic approval that is on now (ErrNotFound otherwise),
+// with the number of grants it approved in the last hour.
+func (q *Q) LiveWLAutomatic(ctx context.Context, launcher string, now time.Time) (WLAutomatic, error) {
+	if !q.hasAuto(ctx) {
+		return WLAutomatic{}, ErrNotFound
+	}
+	// Only for a launcher that is still active: a host's revocation (trigger wl_end_host) revokes
+	// its principals without touching this table.
+	x, err := scanWLAutomatic(q.q.QueryRowContext(ctx, `SELECT `+wlAutomaticCols+` WHERE launcher=? AND ended=0 AND until>? AND EXISTS(SELECT 1 FROM wl_principals p WHERE p.id=wl_automatic.launcher AND p.status='active' AND p.role='launcher')`, launcher, ms(now)))
+	if err != nil {
+		return x, err
+	}
+	x.State.GrantsLastHour, err = q.WLAutoGrantsSince(ctx, launcher, now.Add(-time.Hour))
+	return x, err
+}
+
+// WLAutoGrantsSince counts the grants a launcher's automatic approvals approved since then.
+func (q *Q) WLAutoGrantsSince(ctx context.Context, launcher string, since time.Time) (int, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM wl_auto_grants WHERE launcher=? AND at>?`, launcher, ms(since)).Scan(&n)
+	return n, err
+}
+
+// SetWLAutomatic makes subset a launcher's automatic approval from now for its duration,
+// ending the one it had (the owner signed this one in its place).
+func (q *Q) SetWLAutomatic(ctx context.Context, id, launcher string, subset api.WorkloadAutomatic, passkey int64, signedBy string, now time.Time) error {
+	b, err := json.Marshal(subset)
+	if err != nil {
+		return err
+	}
+	if _, err := q.EndWLAutomatic(ctx, launcher, "replaced by a new automatic approval", now); err != nil {
+		return err
+	}
+	_, err = q.q.ExecContext(ctx, `INSERT INTO wl_automatic(id,launcher,subset,since,until,passkey,signed_by) VALUES(?,?,?,?,?,?,?)`,
+		id, launcher, string(b), ms(now), ms(now)+int64(subset.DurationSeconds)*1000, passkey, signedBy)
+	return err
+}
+
+// EndWLAutomatic turns a launcher's automatic approval off; it reports whether one was on.
+// Grants it approved stay as they are (each can be revoked on its own).
+func (q *Q) EndWLAutomatic(ctx context.Context, launcher, reason string, now time.Time) (bool, error) {
+	if !q.hasAuto(ctx) {
+		return false, nil
+	}
+	res, err := q.q.ExecContext(ctx, `UPDATE wl_automatic SET ended=?,end_reason=? WHERE launcher=? AND ended=0`, ms(now), reason, launcher)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// AutoApproveWLGrant approves a pending grant request under an automatic approval: the grant
+// runs from now for its TTL, and the approval is recorded for the hourly cap.
+func (q *Q) AutoApproveWLGrant(ctx context.Context, id, automatic, launcher string, now time.Time) error {
+	if err := one(q.q.ExecContext(ctx, `UPDATE wl_grants SET status='approved',decided=?,passkey=0,not_after=?+ttl*1000 WHERE id=? AND status='pending'`, ms(now), ms(now), id)); err != nil {
+		return err
+	}
+	_, err := q.q.ExecContext(ctx, `INSERT INTO wl_auto_grants(grant_id,automatic,launcher,at) VALUES(?,?,?,?)`, id, automatic, launcher, ms(now))
+	return err
+}
+
+// ActiveWLWorkloadsOfLauncher lists a launcher's workloads that have not ended, oldest first.
+func (q *Q) ActiveWLWorkloadsOfLauncher(ctx context.Context, launcher string) ([]WLWorkload, error) {
+	out := []WLWorkload{}
+	err := q.rows(ctx, `SELECT `+wlWorkloadCols+` WHERE w.ended=0 AND w.launcher=? ORDER BY w.id`, func(rs *sql.Rows) error {
+		x, err := scanWLWorkload(rs)
+		out = append(out, x)
+		return err
+	}, launcher)
+	return out, err
 }
 
 // IsConflict reports ErrConflict.

@@ -32,11 +32,16 @@ import (
 // here consults or creates a host grant, a standing approval or a "don't ask again" rule.
 
 const (
-	wlPrincipalTTL             = time.Hour   // how long a principal proposal waits for the owner
-	wlGrantTTL                 = ProposalTTL // how long a grant request waits for the owner
-	WorkloadMaxTTLSeconds      = 8 * 3600    // the longest grant a ceiling may allow
-	WorkloadMinTTLSeconds      = 60
-	WorkloadMaxUses            = 100000 // the most uses a ceiling may allow per grant
+	wlPrincipalTTL        = time.Hour   // how long a principal proposal waits for the owner
+	wlGrantTTL            = ProposalTTL // how long a grant request waits for the owner
+	WorkloadMaxTTLSeconds = 24 * 3600   // the longest grant a ceiling may allow (8 h until 0.24.0)
+	WorkloadMinTTLSeconds = 60
+	WorkloadMaxUses       = 100000 // the most uses a ceiling may allow per grant
+	// WorkloadMaxAutoSeconds is the longest an automatic approval stays on after the owner's tap:
+	// the owner's "don't ask again for up to 24 hours" (decision 261215-160000-01).
+	WorkloadMaxAutoSeconds = 24 * 3600
+	// WorkloadMaxAutoPerHour bounds the hourly cap the owner may sign for automatic grants.
+	WorkloadMaxAutoPerHour     = 600
 	wlPendingPrincipalsPerHost = 5
 	wlPendingGrantsPerLauncher = 10
 	wlActivePerLauncher        = 1000
@@ -98,6 +103,7 @@ func (s *Server) workloadAgentRoutes(m *http.ServeMux) {
 	m.Handle("POST /v2/workload/principals", s.requireHost(s.wlPropose))
 	m.Handle("GET /v2/workload/principals/{id}", s.requireHost(s.wlPrincipalStatus))
 	m.Handle("POST /v2/workloads", s.wlCall(api.WorkloadLauncher, s.wlCreate))
+	m.Handle("GET /v2/workloads", s.requireHost(s.wlList))
 	m.Handle("POST /v2/workloads/{id}/grants", s.wlCall(api.WorkloadLauncher, s.wlGrantRequest))
 	m.Handle("POST /v2/workloads/{id}/end", s.wlCall(api.WorkloadLauncher, s.wlEnd))
 	m.Handle("GET /v2/workload-grants/{id}", s.requireHost(s.wlGrantStatus))
@@ -289,6 +295,58 @@ func normCeiling(c *api.WorkloadCeiling) error {
 	return nil
 }
 
+// normAutomatic checks the subset of a launcher's ceiling the owner chose to make automatic:
+// every list non-empty and inside the ceiling's (put in canonical order), the limits within the
+// ceiling's, the hourly cap and the duration within the broker's.
+func normAutomatic(a *api.WorkloadAutomatic, c *api.WorkloadCeiling) error {
+	if c == nil {
+		return errBad("only a launcher can be made automatic")
+	}
+	for _, l := range []struct {
+		name    string
+		list    *[]string
+		ceiling []string
+	}{
+		{"audiences", &a.Audiences, c.Audiences},
+		{"operations", &a.Operations, c.Operations},
+		{"organisations", &a.Organisations, c.Organisations},
+		{"projects", &a.Projects, c.Projects},
+		{"resources", &a.Resources, c.Resources},
+	} {
+		v := slices.Clone(*l.list)
+		if len(v) == 0 || len(v) > wlMaxList {
+			return errBad(fmt.Sprintf("an automatic approval lists 1 to %d %s", wlMaxList, l.name))
+		}
+		for _, x := range v {
+			if !slices.Contains(l.ceiling, x) {
+				return errBad(fmt.Sprintf("the automatic %s must be in the launcher's ceiling: %q is not", l.name, x))
+			}
+		}
+		slices.Sort(v)
+		*l.list = slices.Compact(v)
+	}
+	if a.MaxTTLSeconds < WorkloadMinTTLSeconds || a.MaxTTLSeconds > c.MaxTTLSeconds {
+		return errBad(fmt.Sprintf("an automatic grant lasts %d to %d seconds (the ceiling's longest)", WorkloadMinTTLSeconds, c.MaxTTLSeconds))
+	}
+	if a.MaxUses < 1 || a.MaxUses > c.MaxUses {
+		return errBad(fmt.Sprintf("an automatic grant has 1 to %d uses (the ceiling's most)", c.MaxUses))
+	}
+	if a.MaxGrantsPerHour < 1 || a.MaxGrantsPerHour > WorkloadMaxAutoPerHour {
+		return errBad(fmt.Sprintf("the hourly cap on automatic grants is 1 to %d", WorkloadMaxAutoPerHour))
+	}
+	if a.DurationSeconds < WorkloadMinTTLSeconds || a.DurationSeconds > WorkloadMaxAutoSeconds {
+		return errBad(fmt.Sprintf("an automatic approval stays on %d seconds to 24 hours", WorkloadMinTTLSeconds))
+	}
+	return nil
+}
+
+// wlAutoFits reports whether a grant request lies inside an automatic subset.
+func wlAutoFits(a api.WorkloadAutomatic, org, project string, in api.WorkloadGrantIn) bool {
+	return slices.Contains(a.Organisations, org) && slices.Contains(a.Projects, project) && slices.Contains(a.Audiences, in.Audience) &&
+		slices.Contains(a.Resources, in.Resource) && slices.Contains(a.Operations, in.Operation) &&
+		in.TTLSeconds >= WorkloadMinTTLSeconds && in.TTLSeconds <= a.MaxTTLSeconds && in.MaxUses >= 1 && in.MaxUses <= a.MaxUses
+}
+
 // wlKeyFree reports whether a public key was never bound to a principal or a workload.
 func wlKeyFree(ctx context.Context, q *store.Q, key string) (bool, error) {
 	if _, err := q.WLPrincipalByKey(ctx, key); err == nil {
@@ -439,6 +497,9 @@ func (s *Server) wlPrincipalStatus(w http.ResponseWriter, r *http.Request, h *st
 			out.Status = api.StatusExpired
 		}
 		out.OwnerNote = ownerNoteFor(ctx, q, noteWorkload, out.ID, out.Status)
+		if err := wlWithAutomatic(ctx, q, &out, s.now()); err != nil {
+			return false, err
+		}
 		return out.Status != api.StatusPending, nil
 	})
 	if err != nil {
@@ -559,10 +620,31 @@ func (s *Server) wlGrantRequest(ctx context.Context, q *store.Q, r *http.Request
 		return nil, nil, err
 	}
 	now := s.now()
-	if n, err := q.PendingWLGrants(ctx, p.P.ID, now); err != nil {
+	// Automatic approval (decision 261215-160000-01): a request inside the subset of the
+	// ceiling the owner signed as automatic, while it is on and under its hourly cap, is
+	// approved now without a tap. Everything else, including a request over the cap, waits
+	// for a person as before.
+	var auto *store.WLAutomatic
+	autoNote := ""
+	if a, err := q.LiveWLAutomatic(ctx, p.P.ID, now); err == nil {
+		if wlAutoFits(a.State.Subset, x.W.Organisation, x.W.Project, in) {
+			if a.State.GrantsLastHour < a.State.Subset.MaxGrantsPerHour {
+				auto = &a
+			} else {
+				autoNote = " automatic=over_hourly_cap"
+			}
+		} else {
+			autoNote = " automatic=outside_subset"
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, nil, err
-	} else if n >= wlPendingGrantsPerLauncher {
-		return nil, nil, &apiErr{429, "rate_limited", "too many grant requests of this launcher wait for the owner"}
+	}
+	if auto == nil {
+		if n, err := q.PendingWLGrants(ctx, p.P.ID, now); err != nil {
+			return nil, nil, err
+		} else if n >= wlPendingGrantsPerLauncher {
+			return nil, nil, &apiErr{429, "rate_limited", "too many grant requests of this launcher wait for the owner"}
+		}
 	}
 	id := ids.New()
 	g := api.WorkloadGrant{ID: id, Workload: x.W.ID, Address: peerIP(r), Audience: in.Audience, Resource: in.Resource, Operation: in.Operation,
@@ -570,13 +652,31 @@ func (s *Server) wlGrantRequest(ctx context.Context, q *store.Q, r *http.Request
 	if err := q.NewWLGrant(ctx, g); err != nil {
 		return nil, nil, err
 	}
+	if auto != nil {
+		if err := q.AutoApproveWLGrant(ctx, id, auto.State.ID, p.P.ID, now); err != nil {
+			return nil, nil, err
+		}
+	}
 	full, err := q.WLGrantByID(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	out := full.G
+	if auto != nil {
+		// Audited and announced as a decision, naming the automatic approval and who signed it.
+		if err := q.Audit(ctx, now, "launcher:"+p.P.Name, "workload_grant_auto", "workload_grant:"+id,
+			wlGrantDetail(out)+" reason="+wlText(in.Reason)+fmt.Sprintf(" automatic=%s signed_by=%s use_in_hour=%d/%d not_after=%s",
+				auto.State.ID, auto.SignedBy, auto.State.GrantsLastHour+1, auto.State.Subset.MaxGrantsPerHour, wlTime(out.NotAfter))); err != nil {
+			return nil, nil, err
+		}
+		summary := fmt.Sprintf("automatically allowed %s %s on %s for a workload of %s (launcher %s), %d uses, ttl %ds", in.Operation, in.Resource, in.Audience, h.Name, p.P.Name, in.MaxUses, in.TTLSeconds)
+		return out, func() {
+			s.bcast.notify()
+			s.notify.Send("aqmas: "+summary, "aqmas: "+summary+" [ref "+ref(id)+"]", s.cfg.PublicBaseURL)
+		}, nil
+	}
 	out.ApproveURL = s.approveURL(id)
-	if err := q.Audit(ctx, now, "launcher:"+p.P.Name, "workload_grant_request", "workload_grant:"+id, wlGrantDetail(out)+" reason="+wlText(in.Reason)); err != nil {
+	if err := q.Audit(ctx, now, "launcher:"+p.P.Name, "workload_grant_request", "workload_grant:"+id, wlGrantDetail(out)+" reason="+wlText(in.Reason)+autoNote); err != nil {
 		return nil, nil, err
 	}
 	after := func() {
@@ -585,6 +685,60 @@ func (s *Server) wlGrantRequest(ctx context.Context, q *store.Q, r *http.Request
 			URL: s.approveURL(id), ID: id, Host: h.Name, Kind: pkWLGrant})
 	}
 	return out, after, nil
+}
+
+// wlWithAutomatic adds a launcher's automatic approval, while it is on, to its principal.
+func wlWithAutomatic(ctx context.Context, q *store.Q, p *api.WorkloadPrincipal, now time.Time) error {
+	if p.Role != api.WorkloadLauncher || p.Status != api.WorkloadActive {
+		return nil
+	}
+	a, err := q.LiveWLAutomatic(ctx, p.ID, now)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p.Automatic = &a.State
+	return nil
+}
+
+// wlList is GET /v2/workloads (launcher-signed): the launcher, its workloads that have not
+// ended and their grant requests and grants in force.
+func (s *Server) wlList(w http.ResponseWriter, r *http.Request, h *store.Host) {
+	if !s.workloadsOn() {
+		s.writeErr(w, r, errNotFound())
+		return
+	}
+	ctx := r.Context()
+	p, _, err := s.wlAuth(ctx, r, h, api.WorkloadLauncher, nil, true)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	q := s.store.Q()
+	now := s.now()
+	out := api.WorkloadList{Principal: p.P, Workloads: []api.Workload{}, Grants: []api.WorkloadGrant{}}
+	err = wlWithAutomatic(ctx, q, &out.Principal, now)
+	if err == nil {
+		var ws []store.WLWorkload
+		if ws, err = q.ActiveWLWorkloadsOfLauncher(ctx, p.P.ID); err == nil {
+			for _, x := range ws {
+				out.Workloads = append(out.Workloads, x.W)
+			}
+			var gs []store.WLGrant
+			if gs, err = q.LiveWLGrantsOf(ctx, p.P.ID, now); err == nil {
+				for _, g := range gs {
+					out.Grants = append(out.Grants, g.G)
+				}
+			}
+		}
+	}
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // wlEnd is POST /v2/workloads/{id}/end: the workload and every grant it holds end now.
@@ -800,9 +954,54 @@ func wlGrantRecord(x store.WLGrant) api.WorkloadGrantRecord {
 		TTLSeconds: g.TTLSeconds, Workload: g.Workload}
 }
 
-// wlView is GET /api/ui/workloads.
-func (s *Server) wlView(w http.ResponseWriter, r *http.Request, _ string) {
-	out := api.WorkloadView{Principals: []api.WorkloadPrincipal{}, Grants: []api.WorkloadGrant{}, Workloads: []api.Workload{}}
+func wlAutomaticRecord(x store.WLPrincipal, a api.WorkloadAutomatic) api.WorkloadAutomaticRecord {
+	p := x.P
+	return api.WorkloadAutomaticRecord{Automatic: a, Enrollment: p.Enrollment, Host: p.Host, Key: p.KeyFingerprint, Name: p.Name, Principal: p.ID}
+}
+
+// wlDecider says who may make a workload decision or revocation (decision 261215-160000-01):
+// the global owner, always; for a grant or a workload (orgID set), also a person who approves
+// for its organisation (org_approvers, as for every other scoped decision). Principals and
+// automatic approvals span organisations and stay the owner's. pk is the passkey that signed,
+// or for a session-only revocation the session's own. It answers "owner" or "org-approver".
+func (s *Server) wlDecider(ctx context.Context, q *store.Q, sess string, pk int64, orgID string) (string, error) {
+	if v, _ := ctx.Value(verifiedSignerKey{}).(*verifiedIdentity); v != nil && v.row != 0 {
+		if v.row != pk || q.SameSigner(ctx, pk, v.raw) != nil {
+			return "", errForbidden("actual signing credential no longer enrolled")
+		}
+	}
+	now := s.now()
+	who := ""
+	if _, err := q.GlobalOwner(ctx, sess, pk, now); err == nil {
+		who = "owner"
+	} else if orgID != "" && q.OrgApprover(ctx, orgID, sess, pk, now) == nil {
+		who = "org-approver"
+	} else if orgID != "" {
+		return "", errForbidden("only the owner or an approver of this organisation decides this")
+	} else {
+		return "", errForbidden("owner session and credential required")
+	}
+	if s.seal != nil {
+		if ok, err := q.SessionValid(ctx, sess, accessSub(ctx), now); err != nil || !ok {
+			return "", errForbidden("session no longer valid")
+		}
+	}
+	return who, nil
+}
+
+// wlSessionDecider is wlDecider for the session's own passkey (reads and revocations).
+func (s *Server) wlSessionDecider(ctx context.Context, q *store.Q, sess, orgID string) (string, error) {
+	pk, err := q.SessionPasskeyID(ctx, sess)
+	if err != nil {
+		return "", errForbidden("owner session required")
+	}
+	return s.wlDecider(ctx, q, sess, pk, orgID)
+}
+
+// wlView is GET /api/ui/workloads. The owner sees everything; a person who approves for some
+// organisations sees the grants and workloads of those and no principals.
+func (s *Server) wlView(w http.ResponseWriter, r *http.Request, sess string) {
+	out := api.WorkloadView{Principals: []api.WorkloadPrincipal{}, Grants: []api.WorkloadGrant{}, Workloads: []api.Workload{}, Projects: map[string][]string{}}
 	if !s.workloadsOn() {
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -810,24 +1009,50 @@ func (s *Server) wlView(w http.ResponseWriter, r *http.Request, _ string) {
 	ctx := r.Context()
 	q := s.store.Q()
 	now := s.now()
-	ps, err := q.LiveWLPrincipals(ctx, now)
-	if err == nil {
-		for _, p := range ps {
-			out.Principals = append(out.Principals, p.P)
+	var orgs map[string]bool
+	if _, err := s.wlSessionDecider(ctx, q, sess, ""); err == nil {
+		out.Owner = true
+	} else if orgs, err = q.ApproverOrgs(ctx, sess, now); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	shown := func(org string) bool { return out.Owner || orgs[org] }
+	err := func() error {
+		if out.Owner {
+			ps, err := q.LiveWLPrincipals(ctx, now)
+			if err != nil {
+				return err
+			}
+			for _, p := range ps {
+				if err := wlWithAutomatic(ctx, q, &p.P, now); err != nil {
+					return err
+				}
+				out.Principals = append(out.Principals, p.P)
+			}
 		}
-		var gs []store.WLGrant
-		if gs, err = q.LiveWLGrants(ctx, now); err == nil {
-			for _, g := range gs {
+		gs, err := q.LiveWLGrants(ctx, now)
+		if err != nil {
+			return err
+		}
+		for _, g := range gs {
+			if shown(g.OrgID) {
 				out.Grants = append(out.Grants, g.G)
 			}
-			var ws []store.WLWorkload
-			if ws, err = q.ActiveWLWorkloads(ctx); err == nil {
-				for _, x := range ws {
-					out.Workloads = append(out.Workloads, x.W)
-				}
+		}
+		ws, err := q.ActiveWLWorkloads(ctx)
+		if err != nil {
+			return err
+		}
+		for _, x := range ws {
+			if shown(x.OrgID) {
+				out.Workloads = append(out.Workloads, x.W)
 			}
 		}
-	}
+		if out.Owner {
+			out.Projects, err = q.ProjectTags(ctx)
+		}
+		return err
+	}()
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -837,58 +1062,103 @@ func (s *Server) wlView(w http.ResponseWriter, r *http.Request, _ string) {
 
 // wlDecision re-derives the record a decision signs from the store, and checks that it can
 // still be applied: pending and unexpired, and for a grant's approval everything the grant
-// would hang on (the launcher active, the workload running, the ceiling and the admission).
-func (s *Server) wlDecision(ctx context.Context, q *store.Q, action, id string) (string, error) {
+// would hang on (the launcher active, the workload running, the ceiling and the admission);
+// for a launcher's approval, that each project of its ceiling is a tag on a live Vault item of
+// its organisations; for automatic-on, the launcher active and auto (the owner's choice)
+// inside its ceiling. orgID is a grant's organisation (empty for the other actions), set
+// whenever the grant was found, so that the caller can say who may decide before saying why
+// it cannot be decided.
+func (s *Server) wlDecision(ctx context.Context, q *store.Q, action, id string, auto *api.WorkloadAutomatic) (params, orgID string, err error) {
 	now := s.now()
 	gone := errConflict("this is no longer waiting for a decision (decided, withdrawn or lapsed): reload")
-	if canon.IsWorkloadPrincipal(action) {
+	hostLive := func(host int64) error {
+		h, err := q.GetHost(ctx, host)
+		if err != nil {
+			return err
+		}
+		if h.RevokedAt != nil || !now.Before(h.NotAfter) {
+			return errConflict("the host's enrolment ended")
+		}
+		return nil
+	}
+	switch {
+	case canon.IsWorkloadPrincipal(action):
 		x, err := q.WLPrincipalByID(ctx, id)
 		if err != nil {
-			return "", errNotFound()
+			return "", "", errNotFound()
 		}
 		if x.P.Status != api.StatusPending || now.UnixMilli() >= x.P.Expires {
-			return "", gone
+			return "", "", gone
 		}
-		if h, err := q.GetHost(ctx, x.Host); err != nil {
-			return "", err
-		} else if action == canon.WorkloadPrincipalApprove && (h.RevokedAt != nil || !now.Before(h.NotAfter)) {
-			return "", errConflict("the host's enrolment ended: deny this proposal")
+		if action == canon.WorkloadPrincipalApprove {
+			if err := hostLive(x.Host); err != nil {
+				return "", "", errConflict("the host's enrolment ended: deny this proposal")
+			}
+			if c := x.P.Ceiling; c != nil {
+				// Projects are tags on Vault items: they name, they grant nothing.
+				for _, p := range c.Projects {
+					if ok, err := q.ProjectTagged(ctx, p, c.Organisations); err != nil {
+						return "", "", err
+					} else if !ok {
+						return "", "", errConflict(fmt.Sprintf("project %q is not a tag on any Vault item of %s: tag an item with it in the Vault first, or refuse this proposal", p, strings.Join(c.Organisations, ", ")))
+					}
+				}
+			}
 		}
-		return canon.WorkloadParams(wlPrincipalRecord(x))
+		params, err = canon.WorkloadParams(wlPrincipalRecord(x))
+		return params, "", err
+	case action == canon.WorkloadAutomaticOn:
+		x, err := q.WLPrincipalByID(ctx, id)
+		if err != nil {
+			return "", "", errNotFound()
+		}
+		if x.P.Role != api.WorkloadLauncher || x.P.Status != api.WorkloadActive {
+			return "", "", errConflict("only an active launcher can be made automatic: reload")
+		}
+		if err := hostLive(x.Host); err != nil {
+			return "", "", err
+		}
+		if auto == nil {
+			return "", "", errBad("automatic-on needs the automatic subset")
+		}
+		a := *auto
+		if err := normAutomatic(&a, x.P.Ceiling); err != nil {
+			return "", "", err
+		}
+		params, err = canon.WorkloadParams(wlAutomaticRecord(x, a))
+		return params, "", err
 	}
 	x, err := q.WLGrantByID(ctx, id)
 	if err != nil {
-		return "", errNotFound()
+		return "", "", errNotFound()
 	}
 	if x.G.Status != api.StatusPending || now.UnixMilli() >= x.G.Deadline {
-		return "", gone
+		return "", x.OrgID, gone
 	}
 	if action == canon.WorkloadGrantApprove {
 		l, err := q.WLPrincipalByID(ctx, x.G.LauncherID)
 		if err != nil {
-			return "", err
+			return "", x.OrgID, err
 		}
 		w, err := q.WLWorkloadByID(ctx, x.G.Workload)
 		if err != nil {
-			return "", err
+			return "", x.OrgID, err
 		}
 		if l.P.Status != api.WorkloadActive || w.W.Ended != 0 {
-			return "", errConflict("the launcher was revoked or the workload ended: deny this request")
+			return "", x.OrgID, errConflict("the launcher was revoked or the workload ended: deny this request")
 		}
 		g := x.G
 		if err := wlGrantFits(ctx, q, l.P.Ceiling, x.Host, x.OrgID, g.Organisation, g.Project, g.Audience, g.Resource, g.Operation, g.TTLSeconds, g.MaxUses); err != nil {
-			return "", errConflict("the grant no longer fits the launcher's ceiling or its host's admission: deny this request")
+			return "", x.OrgID, errConflict("the grant no longer fits the launcher's ceiling or its host's admission: deny this request")
 		}
 	}
-	return canon.WorkloadParams(wlGrantRecord(x))
+	params, err = canon.WorkloadParams(wlGrantRecord(x))
+	return params, x.OrgID, err
 }
 
-// wlChallenge is POST /api/ui/workloads/challenge {action, id}.
+// wlChallenge is POST /api/ui/workloads/challenge {action, id, automatic?}.
 func (s *Server) wlChallenge(w http.ResponseWriter, r *http.Request, sess string) {
-	var in struct {
-		Action string `json:"action"`
-		ID     string `json:"id"`
-	}
+	var in api.WorkloadChallengeIn
 	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -898,13 +1168,22 @@ func (s *Server) wlChallenge(w http.ResponseWriter, r *http.Request, sess string
 		return
 	}
 	switch in.Action {
-	case canon.WorkloadPrincipalApprove, canon.WorkloadPrincipalDeny, canon.WorkloadGrantApprove, canon.WorkloadGrantDeny:
+	case canon.WorkloadPrincipalApprove, canon.WorkloadPrincipalDeny, canon.WorkloadGrantApprove, canon.WorkloadGrantDeny, canon.WorkloadAutomaticOn:
 	default:
 		s.writeErr(w, r, errBad("unknown workload action"))
 		return
 	}
+	if (in.Automatic != nil) != (in.Action == canon.WorkloadAutomaticOn) {
+		s.writeErr(w, r, errBad("automatic goes with automatic-on, and only there"))
+		return
+	}
 	ctx := r.Context()
-	params, err := s.wlDecision(ctx, s.store.Q(), in.Action, in.ID)
+	q := s.store.Q()
+	params, orgID, err := s.wlDecision(ctx, q, in.Action, in.ID, in.Automatic)
+	// Who may decide, before anything is signed and before saying why it cannot be.
+	if _, aerr := s.wlSessionDecider(ctx, q, sess, orgID); aerr != nil {
+		err = aerr
+	}
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -927,7 +1206,7 @@ func (s *Server) wlChallenge(w http.ResponseWriter, r *http.Request, sess string
 	}
 	c := &store.Challenge{ID: ids.New(), Purpose: "action", ObjectType: canon.ObjectWorkload, ObjectID: in.ID, Canonical: text,
 		SessionHash: sess, CreatedAt: now, ExpiresAt: now.Add(ChallengeTTL)}
-	if err := s.store.Q().InsertChallenge(ctx, c); err != nil {
+	if err := q.InsertChallenge(ctx, c); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -958,29 +1237,60 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 	settle(false)
 	action, id := sg.Action.Action, sg.ID
 	approve := action == canon.WorkloadPrincipalApprove || action == canon.WorkloadGrantApprove
+	if action == canon.WorkloadAutomaticOn && in.Note != "" {
+		s.writeErr(w, r, errBad("a reason goes only with a refusal"))
+		return
+	}
 	var out any
 	var summary string
 	err = s.store.Tx(ctx, func(q *store.Q) error {
 		now := s.now()
-		if s.seal != nil {
-			if err := s.sealOwner(ctx, q, sess, pk); err != nil {
-				return err
+		var auto *api.WorkloadAutomatic
+		if action == canon.WorkloadAutomaticOn {
+			var rec api.WorkloadAutomaticRecord
+			if err := json.Unmarshal([]byte(sg.Params), &rec); err != nil {
+				return errBad("invalid automatic record")
 			}
-		} else if _, err := q.GlobalOwner(ctx, sess, pk, now); err != nil {
-			return errForbidden("owner session and credential required")
+			auto = &rec.Automatic
 		}
-		params, err := s.wlDecision(ctx, q, action, id)
+		params, orgID, err := s.wlDecision(ctx, q, action, id, auto)
+		who, aerr := s.wlDecider(ctx, q, sess, pk, orgID)
+		if aerr != nil {
+			return aerr
+		}
 		if err != nil {
 			return err
 		}
 		if params != sg.Params {
 			return errConflict("what you signed is no longer what waits for a decision: reload and review again")
 		}
-		if err := s.noteTx(ctx, q, noteWorkload, id, in.Note, !approve); err != nil {
-			return err
+		if action != canon.WorkloadAutomaticOn {
+			if err := s.noteTx(ctx, q, noteWorkload, id, in.Note, !approve); err != nil {
+				return err
+			}
 		}
-		detail := fmt.Sprintf("signer=%d nonce=%s params=%s", pk, sg.Nonce, sg.Params)
-		if canon.IsWorkloadPrincipal(action) {
+		detail := fmt.Sprintf("signer=%d as=%s nonce=%s params=%s", pk, who, sg.Nonce, sg.Params)
+		switch {
+		case action == canon.WorkloadAutomaticOn:
+			// A database a 0.23.0 broker made has no automatic-approval tables until the next
+			// principal call; the owner's tap must not depend on one.
+			if err := q.EnsureWorkloads(ctx); err != nil {
+				return err
+			}
+			if err := q.SetWLAutomatic(ctx, ids.New(), id, *auto, pk, who, now); err != nil {
+				return err
+			}
+			x, err := q.WLPrincipalByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			if err := wlWithAutomatic(ctx, q, &x.P, now); err != nil {
+				return err
+			}
+			out = x.P
+			summary = fmt.Sprintf("made some grants of workload launcher %s on %s automatic for %ds (at most %d an hour)", x.P.Name, x.P.Host, auto.DurationSeconds, auto.MaxGrantsPerHour)
+			return q.Audit(ctx, now, "owner", "workload_automatic_on", "workload_principal:"+id, detail+" until="+wlTime(now.UnixMilli()+int64(auto.DurationSeconds)*1000))
+		case canon.IsWorkloadPrincipal(action):
 			status := api.WorkloadActive
 			if !approve {
 				status = api.StatusDenied
@@ -1009,7 +1319,7 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 		if approve {
 			detail += " not_after=" + wlTime(x.G.NotAfter)
 		}
-		return q.Audit(ctx, now, "owner", "workload_"+strings.ReplaceAll(action, "-", "_"), "workload_grant:"+id, detail)
+		return q.Audit(ctx, now, who, "workload_"+strings.ReplaceAll(action, "-", "_"), "workload_grant:"+id, detail)
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1021,8 +1331,10 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 }
 
 // wlRevoke is POST /api/ui/workloads/revoke {what, id}: it only takes access away, so the
-// session is enough (as turning fleet upgrades off).
-func (s *Server) wlRevoke(w http.ResponseWriter, r *http.Request, _ string) {
+// session is enough (as turning fleet upgrades off). A grant or a workload may be ended by the
+// owner or an approver of its organisation; a principal, and a launcher's automatic approval
+// (what "automatic", id the launcher's), only by the owner.
+func (s *Server) wlRevoke(w http.ResponseWriter, r *http.Request, sess string) {
 	var in api.WorkloadRevokeIn
 	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
@@ -1039,31 +1351,57 @@ func (s *Server) wlRevoke(w http.ResponseWriter, r *http.Request, _ string) {
 			return err
 		}
 		now := s.now()
-		var err error
+		nothing := errConflict("nothing live to revoke (already ended, or unknown): reload")
+		orgID := ""
 		switch in.What {
 		case "grant":
-			err = q.RevokeWLGrant(ctx, in.ID, "revoked by the owner", now)
-			what = "workload grant " + ref(in.ID)
+			g, err := q.WLGrantByID(ctx, in.ID)
+			if err != nil {
+				return nothing
+			}
+			orgID = g.OrgID
 		case "workload":
-			err = q.EndWLWorkload(ctx, in.ID, "ended by the owner", now)
-			what = "workload " + ref(in.ID) + " and its grants"
+			x, err := q.WLWorkloadByID(ctx, in.ID)
+			if err != nil {
+				return nothing
+			}
+			orgID = x.OrgID
+		case "principal", "automatic":
+		default:
+			return errBad("what is grant, workload, principal or automatic")
+		}
+		who, err := s.wlSessionDecider(ctx, q, sess, orgID)
+		if err != nil {
+			return err
+		}
+		action, object := "workload_revoke", ""
+		switch in.What {
+		case "grant":
+			err = q.RevokeWLGrant(ctx, in.ID, "revoked by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
+			what, object = "workload grant "+ref(in.ID), "workload_grant:"+in.ID
+		case "workload":
+			err = q.EndWLWorkload(ctx, in.ID, "ended by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
+			what, object = "workload "+ref(in.ID)+" and its grants", "workload:"+in.ID
 		case "principal":
 			err = q.RevokeWLPrincipal(ctx, in.ID, now)
-			what = "workload principal " + ref(in.ID)
-		default:
-			return errBad("what is grant, workload or principal")
+			what, object = "workload principal "+ref(in.ID), "workload_principal:"+in.ID
+		case "automatic":
+			var on bool
+			if on, err = q.EndWLAutomatic(ctx, in.ID, "turned off by the owner", now); err == nil && !on {
+				err = store.ErrConflict
+			}
+			action, what, object = "workload_automatic_off", "the automatic approval of workload launcher "+ref(in.ID), "workload_principal:"+in.ID
 		}
 		if err != nil {
 			return conflictOr(err, "nothing live to revoke (already ended, or unknown): reload")
 		}
-		object := map[string]string{"grant": "workload_grant:", "workload": "workload:", "principal": "workload_principal:"}[in.What] + in.ID
-		return q.Audit(ctx, now, "owner", "workload_revoke", object, "by=owner session")
+		return q.Audit(ctx, now, who, action, object, "by="+who+" session")
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
 	s.bcast.notify()
-	s.notify.Send("aqmas: revoked "+what, "aqmas: the owner revoked "+what, s.cfg.PublicBaseURL)
-	s.wlView(w, r, "")
+	s.notify.Send("aqmas: revoked "+what, "aqmas: revoked "+what, s.cfg.PublicBaseURL)
+	s.wlView(w, r, sess)
 }

@@ -183,6 +183,8 @@ export interface VaultState {
   descriptions?: import("./describe").DescribeItem[];
   /** Pending description proposals, newest first (absent before 0.18.0). */
   describe_proposals?: import("./describe").DescribeProposal[];
+  /** Project tags by set ID, each list sorted; items without tags are absent (0.24.0). */
+  tags?: Record<string, string[]>;
   /** Live "don't ask again" rules for SSH logins with a key (absent before 0.24.0). */
   ssh_standing?: SSHStanding[];
 }
