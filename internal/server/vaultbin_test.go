@@ -374,6 +374,7 @@ func TestVaultPurge(t *testing.T) {
 			`SELECT count(*) FROM env_revisions WHERE set_id=?`, `SELECT count(*) FROM buckets WHERE ref=?`, `SELECT count(*) FROM secret_sets WHERE set_id=?`,
 			`SELECT count(*) FROM signer_keys WHERE set_id=?`, `SELECT count(*) FROM credential_sets WHERE id=?`, `SELECT count(*) FROM deleted_sets WHERE set_id=?`,
 			`SELECT count(*) FROM env_releases WHERE set_id=?`, `SELECT count(*) FROM sign_requests WHERE set_id=?`, `SELECT count(*) FROM env_standing WHERE set_id=?`,
+			`SELECT count(*) FROM item_tags WHERE set_id=?`,
 		} {
 			n += v.count(q, set)
 		}
@@ -387,6 +388,9 @@ func TestVaultPurge(t *testing.T) {
 	rel, st := v.ask(v.agent, "client-a/paas/tailnet", "process")
 	mustStatus(t, "request", st, 200)
 	v.deliverWith(v.agent, rel, 3600)
+	// A project tag (decision 261215-160000-01) goes with the item: it must not keep the
+	// purged row alive as a tombstone.
+	mustStatus(t, "tag", v.web("POST", "/api/ui/seal/vault/tags", api.ItemTagIn{SetID: first, Add: "proj-a"}, nil), 200)
 	v.delete(first, "tailnet", "Tailnet API key", "secret", 1, "")
 	digest := v.binState().Deleted[0].Digest
 
@@ -399,6 +403,9 @@ func TestVaultPurge(t *testing.T) {
 	}
 	if inFiles() {
 		t.Fatal("the purged secret's sealed record is still in the store files")
+	}
+	if v.audited("vault_purge", "tombstone=kept") {
+		t.Fatal("a tagged item's purge kept a tombstone")
 	}
 	if !v.audited("vault_purge", "client-a/paas/tailnet kind=secret digest="+digest) {
 		t.Fatal("purge not audited with path, kind and digest")

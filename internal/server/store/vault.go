@@ -473,6 +473,13 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 	}, set); err != nil {
 		return p, err
 	}
+	// Project tags (0.24.0, tags.go) name the set too; the table is absent on a broker that
+	// never started sealed with it.
+	if q.hasTags(ctx) {
+		if _, err = q.q.ExecContext(ctx, `DELETE FROM item_tags WHERE set_id=?`, set); err != nil {
+			return p, err
+		}
+	}
 	for _, stmt := range []string{
 		`DELETE FROM env_drafts WHERE set_id=?`,
 		`DELETE FROM env_proposals WHERE set_id=?`,
