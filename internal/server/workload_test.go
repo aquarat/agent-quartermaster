@@ -217,6 +217,13 @@ func (v *vaultEnv) wlPrincipal(c *http.Client, in api.WorkloadPrincipalIn) *work
 	if card.Status != api.StatusPending || card.KeyFingerprint != workload.Fingerprint(key.Public().(ed25519.PublicKey)) || card.Reason != in.Reason {
 		v.t.Fatalf("principal card: %+v", card)
 	}
+	// A launcher's projects are project tags on Vault items of its organisations (0.24.0):
+	// tag the test organisation's item with each.
+	if in.Ceiling != nil {
+		for _, pr := range in.Ceiling.Projects {
+			v.wlTag(vSet, pr)
+		}
+	}
 	_, st := v.wlTap(canon.WorkloadPrincipalApprove, p.ID, "", principalCard(card))
 	mustStatus(v.t, "approve principal", st, 200)
 	got, err := cl.Principal(v.t.Context(), p.ID, 0)

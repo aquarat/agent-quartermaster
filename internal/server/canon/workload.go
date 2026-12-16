@@ -10,9 +10,10 @@ import (
 
 // ObjectWorkload is an owner decision about workload grants (docs/WORKLOADS.md): v1, key
 // "params" = the compact JSON of api.WorkloadPrincipalRecord (principal-approve,
-// principal-deny; id the principal's ID) or api.WorkloadGrantRecord (grant-approve,
-// grant-deny; id the grant's ID). Whether the record matches the store is checked at the
-// challenge and again inside the transaction that applies it.
+// principal-deny; id the principal's ID), api.WorkloadGrantRecord (grant-approve, grant-deny;
+// id the grant's ID) or api.WorkloadAutomaticRecord (automatic-on; id the launcher's ID,
+// decision 261215-160000-01). Whether the record matches the store is checked at the challenge
+// and again inside the transaction that applies it.
 const ObjectWorkload = "workload"
 
 // Workload actions.
@@ -21,19 +22,27 @@ const (
 	WorkloadPrincipalDeny    = "principal-deny"
 	WorkloadGrantApprove     = "grant-approve"
 	WorkloadGrantDeny        = "grant-deny"
+	// WorkloadAutomaticOn signs the subset of a launcher's ceiling whose grants are approved
+	// without a tap. Turning it off only takes access away and needs no signature.
+	WorkloadAutomaticOn = "automatic-on"
 )
 
 func init() {
 	objectKeys[ObjectWorkload] = []string{"params"}
-	objectActions[ObjectWorkload] = []string{WorkloadPrincipalApprove, WorkloadPrincipalDeny, WorkloadGrantApprove, WorkloadGrantDeny}
+	objectActions[ObjectWorkload] = []string{WorkloadPrincipalApprove, WorkloadPrincipalDeny, WorkloadGrantApprove, WorkloadGrantDeny, WorkloadAutomaticOn}
 }
 
 // WorkloadParamsMax bounds a workload decision's params (the page refuses longer ones too).
 const WorkloadParamsMax = 8 << 10
 
-// IsWorkloadPrincipal reports whether a workload action decides a principal (else a grant).
+// IsWorkloadPrincipal reports whether a workload action decides a principal.
 func IsWorkloadPrincipal(action string) bool {
 	return action == WorkloadPrincipalApprove || action == WorkloadPrincipalDeny
+}
+
+// IsWorkloadGrant reports whether a workload action decides a grant.
+func IsWorkloadGrant(action string) bool {
+	return action == WorkloadGrantApprove || action == WorkloadGrantDeny
 }
 
 // validateWorkload checks the shape a workload decision can have without the store: params is
@@ -44,7 +53,8 @@ func validateWorkload(a Action) error {
 	}
 	var rec any
 	var id string
-	if IsWorkloadPrincipal(a.Action) {
+	switch {
+	case IsWorkloadPrincipal(a.Action):
 		var p api.WorkloadPrincipalRecord
 		if err := strictDecode(a.Params, &p); err != nil {
 			return errors.New("invalid workload principal record")
@@ -53,7 +63,18 @@ func validateWorkload(a Action) error {
 			return errors.New("invalid workload principal record")
 		}
 		rec, id = p, p.Principal
-	} else {
+	case a.Action == WorkloadAutomaticOn:
+		var r api.WorkloadAutomaticRecord
+		if err := strictDecode(a.Params, &r); err != nil {
+			return errors.New("invalid workload automatic record")
+		}
+		x := r.Automatic
+		if x.DurationSeconds <= 0 || x.MaxGrantsPerHour <= 0 || x.MaxTTLSeconds <= 0 || x.MaxUses <= 0 || len(x.Audiences) == 0 || len(x.Operations) == 0 ||
+			len(x.Organisations) == 0 || len(x.Projects) == 0 || len(x.Resources) == 0 {
+			return errors.New("invalid workload automatic record")
+		}
+		rec, id = r, r.Principal
+	default:
 		var g api.WorkloadGrantRecord
 		if err := strictDecode(a.Params, &g); err != nil {
 			return errors.New("invalid workload grant record")

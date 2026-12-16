@@ -217,6 +217,7 @@ func (s *Server) vaultRoutes(m *http.ServeMux) {
 	s.forgejoWebRoutes(m)
 	s.cloudflareWebRoutes(m)
 	s.cloudflareItemRoutes(m)
+	s.sealedEndpoint(m, "POST /api/ui/seal/vault/tags", s.vaultTag)
 	for path, fn := range map[string]capHandler{"GET /api/ui/seal/vault/state": s.vaultState, "GET /api/ui/seal/vault/history": s.vaultHistory, "POST /api/ui/seal/vault/challenge": s.vaultChallenge, "POST /api/ui/seal/vault/finish": s.vaultFinish} {
 		s.sealedEndpoint(m, path, fn)
 	}
@@ -318,6 +319,8 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		Proposals    []describeOwnerProposal `json:"describe_proposals"`
 		// Deletion requests (itemdelete.go): hosts asking to delete a whole item.
 		ItemDeletions []api.ItemDeletionOwner `json:"item_deletions"`
+		// Project tags (0.24.0, itemtags.go), by set ID; items without tags are absent.
+		Tags map[string][]string `json:"tags"`
 	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
@@ -379,6 +382,9 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 			out.Deleted = append(out.Deleted, newDeletedView(d))
 		}
 		if out.Descriptions, out.Proposals, err = s.describeOwnerState(ctx, q); err != nil {
+			return err
+		}
+		if out.Tags, err = q.ItemTags(ctx); err != nil {
 			return err
 		}
 		out.Requests, err = q.OwnerSignRequests(ctx)

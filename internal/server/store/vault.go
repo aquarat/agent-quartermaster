@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS deleted_sets(set_id TEXT PRIMARY KEY REFERENCES crede
 	if err = s.InitItemDeletions(ctx); err != nil {
 		return err
 	}
+	if err = s.InitItemTags(ctx); err != nil {
+		return err
+	}
 	return s.InitDescriptions(ctx)
 }
 

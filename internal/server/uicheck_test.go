@@ -92,7 +92,7 @@ func uiCheck(t *testing.T, cr challengeResp) map[string]any {
 	actions["fleet"] = []string{"set"}
 	// Workload grants (web/src/canonical.ts object "workload", docs/WORKLOADS.md).
 	allowed["workload"] = append(slices.Clone(common), "params")
-	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny"}
+	actions["workload"] = []string{"principal-approve", "principal-deny", "grant-approve", "grant-deny", "automatic-on"}
 	al, ok := allowed[obj]
 	if kind, _ := v["kind"].(string); kind == "cloudflare" {
 		if al, ok = cfAllowed[obj]; !ok {
