@@ -496,6 +496,33 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+### Unreleased
+
+**Rolling back from the second workload increment to 0.23.0** (decision `261215-160000-01`,
+[WORKLOADS.md](WORKLOADS.md)). Nothing needs preparation for the rollback to start; three
+additive tables stay and are ignored by 0.23.0: `wl_automatic` and `wl_auto_grants` (automatic
+approval) and `item_tags` (project tags on Vault items). The schema version is unchanged and no
+existing table or trigger changed. What changes back:
+
+- **Automatic approval stops.** 0.23.0 does not read `wl_automatic`: every grant request waits
+  for the owner's tap again. Grants approved automatically before the rollback are ordinary
+  approved rows (passkey 0) and stay usable until they end; 0.23.0's panel lists and revokes
+  them like any grant (without the "automatic" mark). Turn automatic approval off first if
+  that matters for when you return: an automatic approval still on (not past its end) is in
+  force again after returning.
+- **Grants longer than 8 hours** approved before the rollback run to their end (0.23.0 checks a
+  grant's own end, not the limit). A ceiling approved with more than 8 hours keeps working in
+  0.23.0 too (it compares a request with the ceiling); only new proposals are held to 8 hours.
+- **Organisation approvers**: 0.23.0 lets only the owner decide workload cards, and shows any
+  session the whole panel.
+- **Project tags** are not shown or edited, and 0.23.0 approves a launcher whatever its
+  projects.
+- **`aqmas workload` and the MCP tools** need `GET /v2/workloads` only for `status`, which gets
+  404 on 0.23.0 (the other subcommands use 0.23.0's routes and keep working). Key files in
+  `~/.config/aqmas/workload` are unaffected.
+
+### Rolling back from released versions
+
 **Rolling back from 0.23.0 (Apple alerts) to 0.22.0.** By hand (decision
 `261213-205557-01`): remove the `[apns]` table from the broker's configuration first, and
 restart once on the new release to check it starts without it. 0.22.0 refuses a configuration
