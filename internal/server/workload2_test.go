@@ -5,6 +5,7 @@ package server
 import (
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -573,10 +574,64 @@ func TestWorkloadListAndOlderTables(t *testing.T) {
 	_, card := v.wlPending(g.ID)
 	_, st := v.wlTap(canon.WorkloadGrantApprove, g.ID, "", grantCard(card))
 	mustStatus(t, "approve on older tables", st, 200)
+	// The owner turns automatic approval on before any principal call made the tables.
+	sub := api.WorkloadAutomatic{Organisations: []string{"client-a"}, Projects: []string{"p"}, Audiences: []string{wlAudience}, Resources: []string{"r"}, Operations: []string{"op"},
+		MaxTTLSeconds: 60, MaxUses: 1, MaxGrantsPerHour: 5, DurationSeconds: 3600}
+	mustStatus(t, "automatic on, on older tables", v.wlAutomaticOn(l.ID, sub, sub, v.auth), 200)
 	if _, err := l.List(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !v.s.store.Q().HasTable(ctx, "wl_auto_grants") {
 		t.Fatal("not recreated by the next principal call")
+	}
+	if g, err := l.RequestGrant(ctx, wl.ID, api.WorkloadGrantIn{Audience: wlAudience, Resource: "r", Operation: "op", TTLSeconds: 60, MaxUses: 1, Reason: "x"}); err != nil || g.Status != api.StatusApproved {
+		t.Fatalf("automatic grant: %+v %v", g, err)
+	}
+
+	// Revoking the host revokes its launchers (trigger wl_end_host), which ends their
+	// automatic approval although the trigger leaves its row alone.
+	mustStatus(t, "revoke host", revokeHostByName(v, "workload"), 200)
+	if _, err := v.s.store.Q().LiveWLAutomatic(ctx, l.ID, v.clock.Now()); err == nil {
+		t.Fatal("a revoked host's launcher is still automatic")
+	}
+}
+
+// The hourly cap holds under concurrent requests: it is counted and spent in the immediate
+// transaction that approves.
+func TestWorkloadAutomaticCapConcurrent(t *testing.T) {
+	v := newVault(t)
+	ctx := t.Context()
+	ceiling := &api.WorkloadCeiling{Organisations: []string{"client-a"}, Projects: []string{"p"}, Audiences: []string{wlAudience}, Resources: []string{"r"},
+		Operations: []string{"op"}, MaxTTLSeconds: 600, MaxUses: 2}
+	l := v.wlPrincipal(v.agent, api.WorkloadPrincipalIn{Role: api.WorkloadLauncher, Name: "harness", Ceiling: ceiling, Reason: "jobs"})
+	const limit, tries = 3, 8
+	sub := api.WorkloadAutomatic{Organisations: []string{"client-a"}, Projects: []string{"p"}, Audiences: []string{wlAudience}, Resources: []string{"r"}, Operations: []string{"op"},
+		MaxTTLSeconds: 600, MaxUses: 2, MaxGrantsPerHour: limit, DurationSeconds: 3600}
+	mustStatus(t, "automatic on", v.wlAutomaticOn(l.ID, sub, sub, v.auth), 200)
+	wl, err := l.CreateWorkload(ctx, "client-a", "p", "x", newKey(t))
+	requireNoError(t, err)
+	var wg sync.WaitGroup
+	got := make([]api.WorkloadGrant, tries)
+	errs := make([]error, tries)
+	for i := range tries {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], errs[i] = l.RequestGrant(ctx, wl.ID, api.WorkloadGrantIn{Audience: wlAudience, Resource: "r", Operation: "op", TTLSeconds: 60, MaxUses: 1, Reason: "x"})
+		}()
+	}
+	wg.Wait()
+	approved, pending := 0, 0
+	for i := range tries {
+		requireNoError(t, errs[i])
+		switch got[i].Status {
+		case api.StatusApproved:
+			approved++
+		case api.StatusPending:
+			pending++
+		}
+	}
+	if approved != limit || pending != tries-limit || v.auditCount("workload_grant_auto") != limit {
+		t.Fatalf("%d approved, %d pending, %d audited automatic", approved, pending, v.auditCount("workload_grant_auto"))
 	}
 }

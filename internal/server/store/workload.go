@@ -412,7 +412,9 @@ func (q *Q) LiveWLAutomatic(ctx context.Context, launcher string, now time.Time)
 	if !q.hasAuto(ctx) {
 		return WLAutomatic{}, ErrNotFound
 	}
-	x, err := scanWLAutomatic(q.q.QueryRowContext(ctx, `SELECT `+wlAutomaticCols+` WHERE launcher=? AND ended=0 AND until>?`, launcher, ms(now)))
+	// Only for a launcher that is still active: a host's revocation (trigger wl_end_host) revokes
+	// its principals without touching this table.
+	x, err := scanWLAutomatic(q.q.QueryRowContext(ctx, `SELECT `+wlAutomaticCols+` WHERE launcher=? AND ended=0 AND until>? AND EXISTS(SELECT 1 FROM wl_principals p WHERE p.id=wl_automatic.launcher AND p.status='active' AND p.role='launcher')`, launcher, ms(now)))
 	if err != nil {
 		return x, err
 	}

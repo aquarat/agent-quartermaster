@@ -1272,6 +1272,11 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 		detail := fmt.Sprintf("signer=%d as=%s nonce=%s params=%s", pk, who, sg.Nonce, sg.Params)
 		switch {
 		case action == canon.WorkloadAutomaticOn:
+			// A database a 0.23.0 broker made has no automatic-approval tables until the next
+			// principal call; the owner's tap must not depend on one.
+			if err := q.EnsureWorkloads(ctx); err != nil {
+				return err
+			}
 			if err := q.SetWLAutomatic(ctx, ids.New(), id, *auto, pk, who, now); err != nil {
 				return err
 			}
