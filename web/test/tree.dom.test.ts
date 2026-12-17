@@ -75,6 +75,45 @@ describe("tree canonical text", () => {
     }
   });
 
+  test("every action of Stage 1 is a record the page signs; only a creation replaces nothing (null)", () => {
+    const all: TreeRequest = {
+      ...write,
+      writes: [
+        { action: "vault:policy", new: false, old: true, path: "catalogue/acme/vault/allow_reveal", revision: 2 },
+        { action: "vault:standing-cap", new: 600, old: 3600, path: "catalogue/acme/services/app/prod/standing_cap_seconds", revision: 3 },
+        { action: "vault:ssh-key-handout", new: false, old: true, path: "catalogue/acme/services/app/key/handout", revision: 1 },
+        { action: "vault:github-bounds", new: false, old: true, path: "catalogue/acme/services/app/gh/bounds/levels/write", revision: 1 },
+        { action: "vault:forgejo-bounds", new: false, old: true, path: "catalogue/acme/services/app/fj/bounds/issues", revision: 1 },
+        { action: "window-policy:replace", new: 600, old: 1200, path: "catalogue/acme/windows/max_seconds", revision: 1 },
+        { action: "grant:revoke", new: true, old: false, path: "approvals/grants/01JDDDDDDDDDDDDDDDDDDDDDDD/revoked", revision: 0 },
+        { action: "standing:revoke", new: true, old: false, path: "approvals/standing/01JEEEEEEEEEEEEEEEEEEEEEEE/revoked", revision: 0 },
+        { action: "workload_grant:revoke", new: true, old: false, path: "approvals/workload_grants/01JFFFFFFFFFFFFFFFFFFFFFFF/revoked", revision: 0 },
+        { action: "workload:end", new: true, old: false, path: "approvals/workloads/01JGGGGGGGGGGGGGGGGGGGGGGG/revoked", revision: 0 },
+        { action: "workload_principal:revoke", new: true, old: false, path: "approvals/workload_principals/01JHHHHHHHHHHHHHHHHHHHHHHH/revoked", revision: 0 },
+        { action: "seal-control:close-all", new: true, old: false, path: "seal/buckets/close-all", revision: 0 },
+        { action: "service:create", new: "billing", old: null, path: "catalogue/acme/services/billing/title", revision: 2 },
+        { action: "credential_set:create", new: "invoices", old: null, path: "catalogue/acme/services/billing/invoices/title", revision: 2 },
+      ],
+    };
+    const params = writeParams(all);
+    // Go's encoding of a creation (canon tree_test.go): old is null, not omitted.
+    expect(params).toContain(`{"action":"service:create","new":"billing","old":null,"path":"catalogue/acme/services/billing/title","revision":2}`);
+    const d = describeAction(parseCanonical(canonicalText("write-approve", write.id, params)));
+    const rows = Object.fromEntries(d.fields);
+    expect(rows["catalogue/acme/services/billing/title"]).toBe(`null → "billing" (revision 2, service:create)`);
+    expect(rows["seal/buckets/close-all"]).toBe("false → true (revision 0, seal-control:close-all)");
+    expect(d.warnings.join(" ")).toContain("CLOSES EVERY OPEN BUCKET");
+    const c0 = all.writes![0]!;
+    for (const bad of [
+      { ...c0, old: null }, // only a creation replaces nothing
+      { ...c0, new: null }, // nothing is written as null
+      { ...all.writes![12]!, old: "billing", new: "other" }, // a creation renames nothing
+      { ...c0, action: "vault:reveal" },
+    ]) {
+      expect(() => parseTreeParams(writeParams({ ...write, writes: [bad] }), "write-approve", write.id)).toThrow();
+    }
+  });
+
   test("lengths the owner may choose", () => {
     expect(grantChoices(1800)).toEqual([1800, 900, 300]);
     expect(ruleChoices(1800, 86400)).toEqual([0, 3600, 14400, 28800, 86400]);

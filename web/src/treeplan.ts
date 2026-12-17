@@ -6,8 +6,9 @@ import { duration } from "./format";
 // ---- the server's answers (internal/api/tree.go) ----
 
 export interface TreeChange {
-  action: string; // fleet:off | org_policy:replace
+  action: string; // one of TREE_WRITE_ACTIONS
   new: unknown;
+  /** null only for an action that creates something (TREE_CREATES). */
   old: unknown;
   path: string;
   revision: number;
@@ -50,14 +51,36 @@ export type TreeAction = (typeof TREE_ACTIONS)[number];
 export const TREE_WRITE_ACTIONS: Record<string, string> = {
   "fleet:off": "Turns automatic fleet CLI upgrades off for every host.",
   "org_policy:replace": "Replaces the organisation's policy: this ENDS ITS LIVE GRANTS AND \"DON'T ASK AGAIN\" RULES, also the ones that would still fit.",
+  "vault:policy": "Turns the organisation's Reveal off: your browser can no longer show its stored values (agents never could).",
+  "vault:standing-cap": "Lowers the item's longest \"don't ask again\": the item's live \"DON'T ASK AGAIN\" RULES END.",
+  "vault:ssh-key-handout": "Stops the SSH key's private key from being handed out to hosts.",
+  "vault:github-bounds": "Narrows the GitHub item's bounds: a new revision, which ENDS THE ITEM'S GRANTS, \"DON'T ASK AGAIN\" RULES AND PENDING REQUESTS.",
+  "vault:forgejo-bounds": "Narrows the Forgejo item's bounds: a new revision, which ENDS THE ITEM'S GRANTS, \"DON'T ASK AGAIN\" RULES AND PENDING REQUESTS.",
+  "window-policy:replace": "Replaces the organisation's approval window settings: windows off, or shorter.",
+  "grant:revoke": "Revokes the host's grant now, and the \"don't ask again\" rule that came with it. An SSH certificate already issued stays valid until it expires.",
+  "standing:revoke": "Ends the host's \"don't ask again\" rule now.",
+  "workload_grant:revoke": "Revokes the workload's grant now.",
+  "workload:end": "Ends the workload now, and its grants.",
+  "workload_principal:revoke": "Revokes the workload principal: a launcher's workloads and their grants end, and it can start no more.",
+  "seal-control:close-all": "CLOSES EVERY OPEN BUCKET now: every later approval needs your tap again, and every \"don't ask again\" rule waits for one.",
+  "service:create": "Creates an empty application service with this name, titled as shown.",
+  "credential_set:create": "Creates an empty env set with this name, titled as shown: it holds nothing until you commit values in the Vault.",
 };
+
+/** The actions that create something: their old value is null (nothing there yet). */
+export const TREE_CREATES = ["service:create", "credential_set:create"];
+
+/** A change's old value as the card shows it: "nothing yet" for what a write creates. */
+export function oldText(c: TreeChange): string {
+  return c.old === null ? "nothing yet" : (valueText(c.old) ?? "?");
+}
 
 const READ_KEYS = ["address", "enrollment", "host", "path", "request", "standing_seconds", "ttl_seconds"];
 const WRITE_KEYS = ["address", "enrollment", "host", "request", "writes"];
 const CHANGE_KEYS = ["action", "new", "old", "path", "revision"];
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const ROOTS = ["approvals", "audit", "catalogue", "fleet", "hosts"];
+const ROOTS = ["approvals", "audit", "catalogue", "fleet", "hosts", "seal"];
 const VALUE = /^(true|false|-?(0|[1-9][0-9]{0,17})|"[a-z][a-z0-9-]{0,31}")$/;
 const MAX_READ = 86400;
 const MAX_RULE = 86400;
@@ -153,8 +176,10 @@ export function parseTreeParams(params: unknown, action: string, id: string): Pa
     if (!validPath(path) || seen.has(path)) throw Error("change: a path is invalid or repeated");
     seen.add(path);
     if (!Object.hasOwn(TREE_WRITE_ACTIONS, action)) throw Error(`change: unknown action ${JSON.stringify(action)}`);
-    const o2 = valueText(c["old"]), n2 = valueText(c["new"]);
+    const creates = TREE_CREATES.includes(action);
+    const o2 = creates && c["old"] === null ? "null" : valueText(c["old"]), n2 = valueText(c["new"]);
     if (o2 === null || n2 === null || o2 === n2) throw Error(`change ${path}: old and new must be different plain values`);
+    if ((o2 === "null") !== creates) throw Error(`change ${path}: only a creation replaces nothing`);
     return { action, new: c["new"], old: c["old"], path, revision: whole(c, "revision", "change", 0, Number.MAX_SAFE_INTEGER) };
   });
   const r = { kind: "write" as const, host: str(o, "host", "write"), enrollment: str(o, "enrollment", "write"), address: str(o, "address", "write"), writes };
@@ -184,7 +209,7 @@ export function describeTree(params: unknown, action: string, id: string): { hea
   const n = d.writes.length;
   const parts: Array<string | { value: string }> = [approve ? "Apply " : "Refuse ", `${n} change${n === 1 ? "" : "s"} proposed by `, { value: d.host }, approve ? ", all or none." : "."];
   const rows: Array<[string, string]> = [["Host", `${d.host} (enrolment ${d.enrollment}, from ${d.address})`]];
-  for (const c of d.writes) rows.push([c.path, `${valueText(c.old)} → ${valueText(c.new)} (revision ${c.revision}, ${c.action})`]);
+  for (const c of d.writes) rows.push([c.path, `${c.old === null ? "null" : valueText(c.old)} → ${valueText(c.new)} (revision ${c.revision}, ${c.action})`]);
   const warnings: string[] = [];
   if (approve) {
     for (const a of new Set(d.writes.map((c) => c.action))) warnings.push(TREE_WRITE_ACTIONS[a]!);

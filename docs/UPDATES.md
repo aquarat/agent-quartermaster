@@ -574,7 +574,11 @@ The notes, change by change:
   live read grants and "don't ask again" rules for reads stop working while rolled back;
   requests waiting at the rollback are not shown and lapse, and a challenge prepared before is
   refused (0.23.0 does not know the `tree` object). Writes already applied stay applied: they
-  were ordinary `fleet_upgrade_off` and `org_policy_replace` changes. 0.23.0 has no panel to
+  were ordinary changes of their own actions (`fleet_upgrade_off`, `org_policy_replace`, the
+  Vault's `policy`, `standing-cap`, `ssh-key-handout`, `github-bounds`, `forgejo-bounds`,
+  `window_policy`, revocations, Close all, empty services and env sets), each audited as such;
+  an empty service or env set a batch created is an ordinary one on 0.23.0, deleted in the
+  Vault like any other. 0.23.0 has no panel to
   end a read grant, so end the ones that must not outlive the rollback first (Hosts → Agents
   reading and changing aqmas → End); a grant left is usable again after returning, until its
   own end, and a "don't ask again" rule left is paused (as after any restart) until the owner

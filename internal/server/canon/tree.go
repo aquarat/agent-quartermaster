@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"regexp"
+	"slices"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/treepath"
@@ -29,7 +30,32 @@ const (
 const (
 	TreeActionFleetOff  = "fleet:off"
 	TreeActionOrgPolicy = "org_policy:replace"
+	// Stage 1, second increment (2026-12-17).
+	TreeActionAllowReveal   = "vault:policy"              // an organisation's allow_reveal off
+	TreeActionStandingCap   = "vault:standing-cap"        // an env set's, secret's or SSH key's "don't ask again" limit lower
+	TreeActionHandout       = "vault:ssh-key-handout"     // an SSH key's hand-out off
+	TreeActionGitHubBounds  = "vault:github-bounds"       // a GitHub item's bounds narrower
+	TreeActionForgejoBounds = "vault:forgejo-bounds"      // a Forgejo item's bounds narrower
+	TreeActionWindows       = "window-policy:replace"     // an organisation's approval windows off or shorter
+	TreeActionGrantRevoke   = "grant:revoke"              // one of the host's grants
+	TreeActionStandingEnd   = "standing:revoke"           // one of the host's "don't ask again" rules
+	TreeActionWLGrant       = "workload_grant:revoke"     // a grant of one of the host's workloads
+	TreeActionWLEnd         = "workload:end"              // one of the host's workloads, and its grants
+	TreeActionWLPrincipal   = "workload_principal:revoke" // one of the host's workload principals
+	TreeActionCloseAll      = "seal-control:close-all"    // close every bucket
+	TreeActionServiceCreate = "service:create"            // an empty application service
+	TreeActionSetCreate     = "credential_set:create"     // an empty env set
 )
+
+// TreeActions are every action a tree write may map to.
+var TreeActions = []string{TreeActionFleetOff, TreeActionOrgPolicy, TreeActionAllowReveal, TreeActionStandingCap, TreeActionHandout, TreeActionGitHubBounds,
+	TreeActionForgejoBounds, TreeActionWindows, TreeActionGrantRevoke, TreeActionStandingEnd, TreeActionWLGrant, TreeActionWLEnd, TreeActionWLPrincipal,
+	TreeActionCloseAll, TreeActionServiceCreate, TreeActionSetCreate}
+
+// TreeCreates reports whether a tree action creates something (its old value is null).
+func TreeCreates(action string) bool {
+	return action == TreeActionServiceCreate || action == TreeActionSetCreate
+}
 
 func init() {
 	objectKeys[ObjectTree] = []string{"params"}
@@ -89,17 +115,18 @@ func validateTree(a Action) error {
 }
 
 // ValidTreeChange checks one change's form: a canonical path, a known action, canonical old
-// and new values that differ, a revision.
+// and new values that differ, a revision. The old value is null exactly when the action
+// creates something.
 func ValidTreeChange(w api.TreeChange) error {
 	if _, err := treepath.Parse(w.Path); err != nil {
 		return err
 	}
-	if w.Action != TreeActionFleetOff && w.Action != TreeActionOrgPolicy || w.Revision < 0 {
+	if !slices.Contains(TreeActions, w.Action) || w.Revision < 0 {
 		return errors.New("unknown tree action")
 	}
-	o, err1 := treepath.Value(w.Old)
+	o, err1 := treepath.OldValue(w.Old)
 	n, err2 := treepath.Value(w.New)
-	if err1 != nil || err2 != nil || !bytes.Equal(o, w.Old) || !bytes.Equal(n, w.New) || bytes.Equal(o, n) {
+	if err1 != nil || err2 != nil || !bytes.Equal(o, w.Old) || !bytes.Equal(n, w.New) || bytes.Equal(o, n) || bytes.Equal(o, treepath.Absent) != TreeCreates(w.Action) {
 		return errors.New("invalid tree value")
 	}
 	return nil

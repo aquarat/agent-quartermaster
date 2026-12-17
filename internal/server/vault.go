@@ -890,7 +890,7 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if t.Kind != "env-set" && t.Kind != "secret" && t.Kind != "ssh-key" {
 			return "", nil, errBad("only env sets, secrets and SSH keys have a don't-ask-again limit")
 		}
-		if c.StandingCap == nil || *c.StandingCap < 0 || *c.StandingCap > envset.StandingCapMax || *c.StandingCap%60 != 0 {
+		if c.StandingCap == nil || !validStandingCap(*c.StandingCap) {
 			return "", nil, errBad("the limit is between 0 (off) and 24 hours, in whole minutes")
 		}
 		if *c.StandingCap == t.StandingCap {
@@ -1068,6 +1068,78 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		facts["attempt_id"] = c.Attempt
 	}
 	return meta, facts, err
+}
+
+// validStandingCap is the Vault's check of a set's "longest don't ask again" (action
+// standing-cap): 0 (off) to the most the owner can allow, in whole minutes. The tree's
+// proposals check with it too (treewrite.go).
+func validStandingCap(n int) bool {
+	return n >= 0 && n <= envset.StandingCapMax && n%60 == 0
+}
+
+// applyVaultPolicy applies the Vault action "policy" (an organisation's allow_reveal) inside
+// the caller's transaction.
+func (s *Server) applyVaultPolicy(ctx context.Context, q *store.Q, id string, allow bool) (object, detail, note string, err error) {
+	o, err := q.VaultOrg(ctx, id)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err = q.SetOrgVault(ctx, o.ID, allow); err != nil {
+		return "", "", "", err
+	}
+	return "org:" + o.ID, fmt.Sprintf("org=%s allow_reveal=%t", o.Slug, allow), fmt.Sprintf("Reveal policy for %s set to %t", o.Slug, allow), nil
+}
+
+// applyStandingCap applies the Vault action "standing-cap" inside the caller's transaction:
+// the new limit, and the end of the rules made under the old one.
+func (s *Server) applyStandingCap(ctx context.Context, q *store.Q, id string, limit int, now time.Time) (object, detail, note string, err error) {
+	t, err := q.VaultSet(ctx, id)
+	if err != nil {
+		return "", "", "", err
+	}
+	if t.Kind == "ssh-key" {
+		// An SSH key's limit, and its rules end with the old one (sshstanding.go).
+		if err = q.SetSSHStandingCap(ctx, t.SetID, limit); err != nil {
+			return "", "", "", err
+		}
+		if err = s.endSSHStanding(ctx, q, now, t.SetID); err != nil {
+			return "", "", "", err
+		}
+		path := t.Path()
+		return "set:" + t.SetID, fmt.Sprintf("%s standing_cap=%d was=%d", path, limit, t.StandingCap), fmt.Sprintf("Don't-ask-again limit of %s set to %d s", path, limit), nil
+	}
+	if err = q.SetStandingCap(ctx, t.SetID, limit); err != nil {
+		return "", "", "", err
+	}
+	// The rules made under the old limit end with it.
+	rules, err := q.ActiveEnvStanding(ctx, 0, t.SetID, now)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err = q.RevokeSetStanding(ctx, t.SetID, now); err != nil {
+		return "", "", "", err
+	}
+	ended := make([]string, len(rules))
+	for i, st := range rules {
+		ended[i] = st.ID
+	}
+	if err = s.revokeUnder(ctx, q, ended...); err != nil {
+		return "", "", "", err
+	}
+	path := t.OrgSlug + "/" + t.ServiceSlug + "/" + t.SetSlug
+	return "set:" + t.SetID, fmt.Sprintf("%s standing_cap=%d was=%d", path, limit, t.StandingCap), fmt.Sprintf("Don't-ask-again limit of %s set to %d s", path, limit), nil
+}
+
+// applySSHHandout applies the Vault action "ssh-key-handout" inside the caller's transaction.
+func (s *Server) applySSHHandout(ctx context.Context, q *store.Q, id string, on bool) (object, detail, note string, err error) {
+	t, err := q.VaultSet(ctx, id)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err = q.SetSSHHandout(ctx, t.SetID, on); err != nil {
+		return "", "", "", err
+	}
+	return "set:" + t.SetID, fmt.Sprintf("%s handout=%t was=%t fingerprint=%s", t.Path(), on, t.Handout, setFingerprint(t)), fmt.Sprintf("Hand-out of SSH key %s set to %t", t.Path(), on), nil
 }
 
 // namesAfter is the key list an edit leaves behind (names only).
@@ -1342,14 +1414,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 		now := s.now()
 		switch m.Action {
 		case "policy":
-			o, err := q.VaultOrg(ctx, m.ID)
-			if err != nil {
+			if auditObject, detail, note, err = s.applyVaultPolicy(ctx, q, m.ID, *f.AllowReveal); err != nil {
 				return err
 			}
-			if err = q.SetOrgVault(ctx, o.ID, *f.AllowReveal); err != nil {
-				return err
-			}
-			auditObject, detail, note = "org:"+o.ID, fmt.Sprintf("org=%s allow_reveal=%t", o.Slug, *f.AllowReveal), fmt.Sprintf("Reveal policy for %s set to %t", o.Slug, *f.AllowReveal)
 		case "rename":
 			t, err := q.VaultSet(ctx, m.ID)
 			if err != nil {
@@ -1551,42 +1618,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			out = map[string]any{"set_id": t.SetID, "path": path, "env_name": f.EnvName}
 			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s revision=1 env=%s commitment=%s", path, f.EnvName, p.commit), fmt.Sprintf("Created secret %s", path)
 		case "standing-cap":
-			t, err := q.VaultSet(ctx, m.ID)
-			if err != nil {
+			if auditObject, detail, note, err = s.applyStandingCap(ctx, q, m.ID, *f.StandingCap, now); err != nil {
 				return err
 			}
-			if t.Kind == "ssh-key" {
-				// An SSH key's limit, and its rules end with the old one (sshstanding.go).
-				if err = q.SetSSHStandingCap(ctx, t.SetID, *f.StandingCap); err != nil {
-					return err
-				}
-				if err = s.endSSHStanding(ctx, q, now, t.SetID); err != nil {
-					return err
-				}
-				path := t.Path()
-				auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s standing_cap=%d was=%d", path, *f.StandingCap, t.StandingCap), fmt.Sprintf("Don't-ask-again limit of %s set to %d s", path, *f.StandingCap)
-				break
-			}
-			if err = q.SetStandingCap(ctx, t.SetID, *f.StandingCap); err != nil {
-				return err
-			}
-			// The rules made under the old limit end with it.
-			rules, err := q.ActiveEnvStanding(ctx, 0, t.SetID, now)
-			if err != nil {
-				return err
-			}
-			if err = q.RevokeSetStanding(ctx, t.SetID, now); err != nil {
-				return err
-			}
-			ended := make([]string, len(rules))
-			for i, st := range rules {
-				ended[i] = st.ID
-			}
-			if err = s.revokeUnder(ctx, q, ended...); err != nil {
-				return err
-			}
-			path := t.OrgSlug + "/" + t.ServiceSlug + "/" + t.SetSlug
-			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s standing_cap=%d was=%d", path, *f.StandingCap, t.StandingCap), fmt.Sprintf("Don't-ask-again limit of %s set to %d s", path, *f.StandingCap)
 		case "secret-convert":
 			t, err := q.VaultSet(ctx, m.ID)
 			if err != nil {
@@ -1605,14 +1639,9 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 				return err
 			}
 		case "ssh-key-handout":
-			t, err := q.VaultSet(ctx, m.ID)
-			if err != nil {
+			if auditObject, detail, note, err = s.applySSHHandout(ctx, q, m.ID, *f.Handout); err != nil {
 				return err
 			}
-			if err = q.SetSSHHandout(ctx, t.SetID, *f.Handout); err != nil {
-				return err
-			}
-			auditObject, detail, note = "set:"+t.SetID, fmt.Sprintf("%s handout=%t was=%t fingerprint=%s", t.Path(), *f.Handout, t.Handout, setFingerprint(t)), fmt.Sprintf("Hand-out of SSH key %s set to %t", t.Path(), *f.Handout)
 		case "delete":
 			if out, auditObject, detail, note, evict, err = s.applyDelete(ctx, q, pk, m.ID, now); err != nil {
 				return err

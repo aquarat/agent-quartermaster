@@ -29,7 +29,7 @@ func TestParseRefusesTricks(t *testing.T) {
 			t.Errorf("Parse(%q) accepted", s)
 		}
 	}
-	good := []string{"fleet", "fleet/hosts/web-01", "catalogue/client-a/policy/default_seconds", "approvals/tree/01ARZ3NDEKTSV4RRFFQ69G5FAV", "catalogue/acme/rules/web/api/scopes/cf.read/auto", "audit"}
+	good := []string{"fleet", "fleet/hosts/web-01", "catalogue/client-a/policy/default_seconds", "approvals/tree/01ARZ3NDEKTSV4RRFFQ69G5FAV", "catalogue/acme/rules/web/api/scopes/cf.read/auto", "audit", "seal/buckets/close-all"}
 	for _, s := range good {
 		p, err := Parse(s)
 		if err != nil || p.String() != s {
@@ -58,5 +58,22 @@ func TestMatch(t *testing.T) {
 	p, _ := Parse("catalogue/acme/policy/default_seconds")
 	if !p.Match("catalogue/*/policy/default_seconds") || p.Match("catalogue/*/policy") || p.Match("catalogue/*/policy/*/x") || p.Match("fleet/*/policy/default_seconds") {
 		t.Error("Match")
+	}
+}
+
+func TestOldValue(t *testing.T) {
+	for in, want := range map[string]string{"null": "null", " null ": "null", "true": "true", "12": "12", `"off"`: `"off"`} {
+		if got, err := OldValue([]byte(in)); err != nil || string(got) != want {
+			t.Errorf("OldValue(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"nil", "NULL", `"null x"`, "[]", "{}"} {
+		if _, err := OldValue([]byte(in)); err == nil {
+			t.Errorf("OldValue(%q) accepted", in)
+		}
+	}
+	// A new value is never null.
+	if _, err := Value([]byte("null")); err == nil {
+		t.Error("Value accepts null")
 	}
 }

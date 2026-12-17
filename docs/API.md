@@ -4458,10 +4458,13 @@ organisations (404 otherwise, and during a migration).
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
-  whole number or a lowercase word. 403 for a path that is not writable or a change that does
-  not narrow; 404 for a path the host cannot see; 409 when `old` is not the current value or the
-  value is already the one asked for; 400 when the organisation's policy would not be valid.
-  Announced (push kind `tree-write`). There is no rule for writes.
+  whole number or a lowercase word (`old` is `null` for what a write creates). The writable
+  paths are listed in [TREE.md](TREE.md) "What can be written". 403 for a path that is not
+  writable, a change that does not narrow, or a creation of something that exists; 404 for a
+  path the host cannot see; 409 when `old` is not the current value or the value is already
+  the one asked for; 400 when a number is below the path's floor or not a whole minute, or
+  when the organisation's policy, its approval windows or an item's bounds would not be valid
+  after the batch. Announced (push kind `tree-write`). There is no rule for writes.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live
   read grants. `GET /v2/tree/requests/{id}[?wait=25]` → `TreeRequest` (long-poll while pending;
   another host's request is 404). Statuses: `pending`, `approved` (read), `applied` (write),
@@ -4503,14 +4506,27 @@ alphabetical order, no HTML escaping) whose `request` equals `id`:
   ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 86400, always 0 for a
   refusal (which signs the length that was asked).
 * `write-approve`, `write-deny`: `{address, enrollment, host, request, writes}`; each write
-  `{action, new, old, path, revision}` with `action` `fleet:off` or `org_policy:replace`, `old`
-  and `new` canonical values that differ, paths distinct.
+  `{action, new, old, path, revision}` with `action` one of `fleet:off`, `org_policy:replace`,
+  `vault:policy`, `vault:standing-cap`, `vault:ssh-key-handout`, `vault:github-bounds`,
+  `vault:forgejo-bounds`, `window-policy:replace`, `grant:revoke`, `standing:revoke`,
+  `workload_grant:revoke`, `workload:end`, `workload_principal:revoke`,
+  `seal-control:close-all`, `service:create`, `credential_set:create`; `old` and `new`
+  canonical values that differ, `old` `null` exactly for `service:create` and
+  `credential_set:create` (never `new`), paths distinct.
 
 The page builds the record from the card (`web/src/treeplan.ts`) and refuses to sign another;
 the reason is on the card, never in the record. An approved write applies each change through
-its action: `fleet:off` as `POST /api/ui/fleet/off` at the signed revision; the changes to one
-organisation as one `org_policy:replace` built from the current policy and rules, parsed as
-canonical v2 text and checked and written by the catalogue's own code (audit `via=tree:ID`).
+its action's own code, in one transaction (TREE.md "One path, one action"): `fleet:off` as
+`POST /api/ui/fleet/off` at the signed revision; the changes to one organisation's policy as one
+`org_policy:replace` built from the current policy and rules, parsed as canonical v2 text and
+checked and written by the catalogue's own code; Vault settings through the Vault action's own
+review and apply (`policy`, `standing-cap`, `ssh-key-handout`, `github-bounds`,
+`forgejo-bounds`; one bounds change per item); approval windows through the window policy's
+own check (one per organisation); revocations as the owner's revoke actions; creations as
+`service:create` and `credential_set:create` (the new item's ID is the first 16 bytes of
+SHA-256 of `"aqmas tree create\x00" + request + "\x00" + path`, in hex). Close all is audited in
+the transaction and done when it has committed. Each applied action keeps its own audit entry,
+with `via=tree:ID`.
 
 ## Audit and notices
 

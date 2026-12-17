@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/release"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/treepath"
@@ -39,6 +42,18 @@ var treeFields = []string{
 	"approvals/standing/*/kind", "approvals/standing/*/target", "approvals/standing/*/login_user", "approvals/standing/*/scope", "approvals/standing/*/max_ttl_seconds", "approvals/standing/*/expires",
 	"approvals/tree/*/path", "approvals/tree/*/until", "approvals/tree/*/standing_until",
 	"audit",
+	// Stage 1, second increment (2026-12-17).
+	"catalogue/*/vault/allow_reveal",
+	"catalogue/*/windows/enabled", "catalogue/*/windows/max_seconds", "catalogue/*/windows/idle_seconds", "catalogue/*/windows/revision",
+	"catalogue/*/services/*/*/standing_cap_seconds", "catalogue/*/services/*/*/handout",
+	"catalogue/*/services/*/*/bounds/repositories", "catalogue/*/services/*/*/bounds/levels/*", "catalogue/*/services/*/*/bounds/caps/*",
+	"catalogue/*/services/*/*/bounds/wildcards", "catalogue/*/services/*/*/bounds/issues", "catalogue/*/services/*/*/bounds/max_repositories",
+	"catalogue/*/services/*/*/bounds/default_ttl_seconds", "catalogue/*/services/*/*/bounds/max_ttl_seconds", "catalogue/*/services/*/*/bounds/standing_cap_seconds",
+	"approvals/grants/*/revoked", "approvals/standing/*/revoked",
+	"approvals/workloads/*/launcher", "approvals/workloads/*/organisation", "approvals/workloads/*/project", "approvals/workloads/*/label", "approvals/workloads/*/created", "approvals/workloads/*/revoked",
+	"approvals/workload_grants/*/workload", "approvals/workload_grants/*/audience", "approvals/workload_grants/*/resource", "approvals/workload_grants/*/not_after", "approvals/workload_grants/*/revoked",
+	"approvals/workload_principals/*/role", "approvals/workload_principals/*/name", "approvals/workload_principals/*/revoked",
+	"seal/buckets/close-all",
 }
 
 // treeScope is what one host may see, worked out once per read from the store as it is now.
@@ -140,15 +155,50 @@ type treeAuditOpts struct {
 // treeRoot builds one top-level branch for the scope ("" for a branch this broker does not
 // have, as fleet without fleet upgrades).
 func (s *Server) treeRoot(ctx context.Context, q *store.Q, sc *treeScope, root string, ao treeAuditOpts) (*api.TreeNode, error) {
+	n, err := s.treeRootOf(ctx, q, sc, root, ao)
+	if n != nil {
+		treeMarkWritable(root, n)
+	}
+	return n, err
+}
+
+// treeMarkWritable marks every value an agent may propose to change: exactly the paths that
+// match the write allowlist (treewrite.go), except those that only create something that is
+// not there yet.
+func treeMarkWritable(path string, n *api.TreeNode) {
+	if n.Value != nil {
+		if p, err := treepath.Parse(path); err == nil {
+			if w, err := treeWritableFor(p); err == nil && w.dir != treeCreate {
+				n.Writable = true
+			}
+		}
+	}
+	for k, c := range n.Children {
+		treeMarkWritable(path+"/"+k, c)
+	}
+}
+
+func (s *Server) treeRootOf(ctx context.Context, q *store.Q, sc *treeScope, root string, ao treeAuditOpts) (*api.TreeNode, error) {
 	switch root {
 	case "fleet":
 		return s.treeFleet(ctx, q, sc)
 	case "hosts":
 		return s.treeHosts(ctx, q, sc)
 	case "catalogue":
-		return s.treeCatalogue(sc), nil
+		return s.treeCatalogue(ctx, q, sc)
 	case "approvals":
 		return s.treeApprovals(ctx, q, sc)
+	case "seal":
+		// Close all: the one seal action an agent may propose. It reads false (nothing is
+		// pending) whatever is open: how many buckets are open is not this host's to know.
+		if s.seal == nil {
+			return nil, nil
+		}
+		b := treeBranch()
+		tput(b, "close-all", treeLeaf(false))
+		out := treeBranch()
+		tput(out, "buckets", b)
+		return out, nil
 	case "audit":
 		limit := ao.limit
 		if limit <= 0 {
@@ -281,7 +331,7 @@ func (s *Server) treeHosts(ctx context.Context, q *store.Q, sc *treeScope) (*api
 	return out, nil
 }
 
-func (s *Server) treeCatalogue(sc *treeScope) *api.TreeNode {
+func (s *Server) treeCatalogue(ctx context.Context, q *store.Q, sc *treeScope) (*api.TreeNode, error) {
 	out := treeBranch()
 	for _, o := range sc.orgs {
 		n := treeBranch()
@@ -294,6 +344,29 @@ func (s *Server) treeCatalogue(sc *treeScope) *api.TreeNode {
 			tput(pol, k, treeLeaf(v))
 		}
 		tput(n, "policy", pol)
+		if s.seal != nil {
+			// The Vault's reveal switch and the approval windows: organisation settings, shown
+			// as the policy is.
+			vo, err := q.VaultOrg(ctx, o.ID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				v := treeBranch()
+				tput(v, "allow_reveal", treeLeaf(vo.AllowReveal))
+				tput(n, "vault", v)
+			}
+			ws, rev, err := windowSettingsOf(ctx, q, o.ID)
+			if err != nil {
+				return nil, err
+			}
+			w := treeBranch()
+			tput(w, "enabled", treeLeaf(ws.Enabled))
+			tput(w, "max_seconds", treeLeaf(ws.Absolute))
+			tput(w, "idle_seconds", treeLeaf(ws.Idle))
+			tput(w, "revision", treeLeaf(rev))
+			tput(n, "windows", w)
+		}
 		// Item names and per-item rules only where the owner lets hosts list the
 		// organisation's items (discovery), as GET /v2/catalogue.
 		if p.Discovery {
@@ -308,6 +381,9 @@ func (s *Server) treeCatalogue(sc *treeScope) *api.TreeNode {
 					tput(set, "kind", treeLeaf(x.Kind))
 					tput(set, "revision", treeLeaf(x.Revision))
 					tput(set, "archived", treeLeaf(x.Archived))
+					if err := s.treeItemSettings(ctx, q, x, set); err != nil {
+						return nil, err
+					}
 					tput(sv, x.Slug, set)
 					where[x.ID] = [2]string{v.Slug, x.Slug}
 				}
@@ -319,9 +395,9 @@ func (s *Server) treeCatalogue(sc *treeScope) *api.TreeNode {
 					continue
 				}
 				leaf := treeBranch()
-				tput(leaf, "auto", treeWritableLeaf(r.Auto))
-				tput(leaf, "standing", treeWritableLeaf(r.Standing))
-				tput(leaf, "relax_proxy_duration", treeWritableLeaf(r.Relax))
+				tput(leaf, "auto", treeLeaf(r.Auto))
+				tput(leaf, "standing", treeLeaf(r.Standing))
+				tput(leaf, "relax_proxy_duration", treeLeaf(r.Relax))
 				sv := rules.Children[at[0]]
 				if sv == nil {
 					sv = treeBranch()
@@ -348,25 +424,101 @@ func (s *Server) treeCatalogue(sc *treeScope) *api.TreeNode {
 			tput(n, "services", svcs)
 			tput(n, "rules", rules)
 		}
-		treeMarkWritable(n, "policy")
 		tput(out, o.Slug, n)
 	}
-	return out
+	return out, nil
 }
 
-func treeWritableLeaf(v bool) *api.TreeNode { return &api.TreeNode{Value: v, Writable: true} }
-
-// treeMarkWritable marks the policy fields an agent may propose to narrow (treewrite.go).
-func treeMarkWritable(org *api.TreeNode, branch string) {
-	b := org.Children[branch]
-	if b == nil {
-		return
+// treeItemSettings adds an item's own settings that an agent may propose to narrow: the
+// "don't ask again" limit of env sets, secrets and SSH keys, an SSH key's hand-out, and a
+// GitHub or Forgejo item's bounds. Each field is named here, from the typed row.
+func (s *Server) treeItemSettings(ctx context.Context, q *store.Q, x api.CatalogueSet, set *api.TreeNode) error {
+	if s.seal == nil || x.Archived {
+		return nil
 	}
-	for k, c := range b.Children {
-		if treePolicyNarrowing[k] != "" {
-			c.Writable = true
+	switch x.Kind { // the catalogue calls GitHub and Forgejo items "signer" sets
+	case "env-set", "secret", "ssh-key", "signer", api.KindGitHub, api.KindForgejo:
+	default:
+		return nil
+	}
+	t, err := q.VaultSet(ctx, x.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch t.Kind {
+	case "env-set", "secret":
+		tput(set, "standing_cap_seconds", treeLeaf(t.StandingCap))
+	case "ssh-key":
+		tput(set, "standing_cap_seconds", treeLeaf(t.StandingCap))
+		tput(set, "handout", treeLeaf(t.Handout))
+	case api.KindGitHub:
+		g, err := q.GitHubItem(ctx, t.SetID)
+		if err != nil {
+			return err
 		}
+		tput(set, "bounds", treeBoundsNode(treeBoundsOfGH(g.Bounds)))
+	case api.KindForgejo:
+		g, err := q.ForgejoItem(ctx, t.SetID)
+		if err != nil {
+			return err
+		}
+		tput(set, "bounds", treeBoundsNode(treeBoundsOfFJ(g.Bounds)))
 	}
+	return nil
+}
+
+// treeBounds is what the tree shows of a GitHub or Forgejo item's bounds, field by field.
+type treeBounds struct {
+	Repositories []string
+	Levels       []string
+	Caps         []string
+	Wildcards    bool
+	MaxRepos     int
+	DefaultTTL   int
+	MaxTTL       int
+	StandingCap  int
+	Issues       *bool // Forgejo only
+}
+
+func treeBoundsOfGH(b ghaccess.Bounds) treeBounds {
+	return treeBounds{slices.Clone(b.Repositories), slices.Clone(b.Levels), slices.Clone(b.Caps), b.Wildcards, b.MaxRepositories, b.DefaultTTL, b.MaxTTL, b.StandingCap, nil}
+}
+
+func treeBoundsOfFJ(b fjaccess.Bounds) treeBounds {
+	issues := b.Issues
+	return treeBounds{slices.Clone(b.Repositories), slices.Clone(b.Levels), slices.Clone(b.Caps), b.Wildcards, b.MaxRepositories, b.DefaultTTL, b.MaxTTL, b.StandingCap, &issues}
+}
+
+// treeBoundsNode: the levels and capabilities the item offers (each true), the switches and
+// limits, and the repository patterns as one read-only list.
+func treeBoundsNode(b treeBounds) *api.TreeNode {
+	n := treeBranch()
+	repos := b.Repositories
+	if repos == nil {
+		repos = []string{}
+	}
+	tput(n, "repositories", treeLeaf(repos))
+	levels, caps := treeBranch(), treeBranch()
+	for _, l := range b.Levels {
+		tput(levels, l, treeLeaf(true))
+	}
+	for _, c := range b.Caps {
+		tput(caps, c, treeLeaf(true))
+	}
+	tput(n, "levels", levels)
+	tput(n, "caps", caps)
+	tput(n, "wildcards", treeLeaf(b.Wildcards))
+	tput(n, "max_repositories", treeLeaf(b.MaxRepos))
+	tput(n, "default_ttl_seconds", treeLeaf(b.DefaultTTL))
+	tput(n, "max_ttl_seconds", treeLeaf(b.MaxTTL))
+	tput(n, "standing_cap_seconds", treeLeaf(b.StandingCap))
+	if b.Issues != nil {
+		tput(n, "issues", treeLeaf(*b.Issues))
+	}
+	return n
 }
 
 func (s *Server) treeApprovals(ctx context.Context, q *store.Q, sc *treeScope) (*api.TreeNode, error) {
@@ -388,6 +540,7 @@ func (s *Server) treeApprovals(ctx context.Context, q *store.Q, sc *treeScope) (
 			notAfter = "until revoked"
 		}
 		tput(n, "not_after", treeLeaf(notAfter))
+		tput(n, "revoked", treeLeaf(false)) // an agent may propose revoking it (true)
 		tput(grants, g.ID, n)
 	}
 	tput(out, "grants", grants)
@@ -404,9 +557,13 @@ func (s *Server) treeApprovals(ctx context.Context, q *store.Q, sc *treeScope) (
 		tput(n, "scope", treeLeaf(r.Scope))
 		tput(n, "max_ttl_seconds", treeLeaf(r.MaxTTL))
 		tput(n, "expires", treeLeaf(treeTime(&r.ExpiresAt)))
+		tput(n, "revoked", treeLeaf(false))
 		tput(standing, r.ID, n)
 	}
 	tput(out, "standing", standing)
+	if err := s.treeWorkloads(ctx, q, sc, out); err != nil {
+		return nil, err
+	}
 	tree := treeBranch()
 	ts, err := q.TreeOfHost(ctx, sc.h.ID, sc.now)
 	if err != nil {
@@ -424,4 +581,73 @@ func (s *Server) treeApprovals(ctx context.Context, q *store.Q, sc *treeScope) (
 	}
 	tput(out, "tree", tree)
 	return out, nil
+}
+
+// treeWorkloads adds the host's own active workload principals, the workloads its launchers
+// run and their live grants (docs/WORKLOADS.md), each with "revoked" (false) that an agent may
+// propose to set. Pending principals and grant requests are decisions, not settings: they
+// are not here.
+func (s *Server) treeWorkloads(ctx context.Context, q *store.Q, sc *treeScope, out *api.TreeNode) error {
+	if !q.HasWorkloads(ctx) {
+		return nil
+	}
+	ps, err := q.LiveWLPrincipals(ctx, sc.now)
+	if err != nil {
+		return err
+	}
+	mine := map[string]bool{}
+	principals := treeBranch()
+	for _, x := range ps {
+		if x.Host != sc.h.ID {
+			continue
+		}
+		mine[x.P.ID] = true
+		if x.P.Status != api.WorkloadActive {
+			continue
+		}
+		n := treeBranch()
+		tput(n, "role", treeLeaf(x.P.Role))
+		tput(n, "name", treeLeaf(x.P.Name))
+		tput(n, "revoked", treeLeaf(false))
+		tput(principals, x.P.ID, n)
+	}
+	ws, err := q.ActiveWLWorkloads(ctx)
+	if err != nil {
+		return err
+	}
+	workloads := treeBranch()
+	for _, x := range ws {
+		if !mine[x.W.LauncherID] {
+			continue
+		}
+		n := treeBranch()
+		tput(n, "launcher", treeLeaf(x.W.Launcher))
+		tput(n, "organisation", treeLeaf(x.W.Organisation))
+		tput(n, "project", treeLeaf(x.W.Project))
+		tput(n, "label", treeLeaf(x.W.Label))
+		tput(n, "created", treeLeaf(treeMS(x.W.Created)))
+		tput(n, "revoked", treeLeaf(false))
+		tput(workloads, x.W.ID, n)
+	}
+	gs, err := q.LiveWLGrants(ctx, sc.now)
+	if err != nil {
+		return err
+	}
+	grants := treeBranch()
+	for _, x := range gs {
+		if x.Host != sc.h.ID || x.G.Status != api.StatusApproved {
+			continue
+		}
+		n := treeBranch()
+		tput(n, "workload", treeLeaf(x.G.Workload))
+		tput(n, "audience", treeLeaf(x.G.Audience))
+		tput(n, "resource", treeLeaf(x.G.Resource))
+		tput(n, "not_after", treeLeaf(treeMS(x.G.NotAfter)))
+		tput(n, "revoked", treeLeaf(false))
+		tput(grants, x.G.ID, n)
+	}
+	tput(out, "workload_principals", principals)
+	tput(out, "workloads", workloads)
+	tput(out, "workload_grants", grants)
+	return nil
 }

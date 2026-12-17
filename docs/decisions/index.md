@@ -52,7 +52,12 @@ those decisions in their "owner decisions" sections.
   the owner chooses the grant's length and "don't ask again" for reads (at most a day). Writes
   are an allowlist of narrowing changes, each applied by one existing canonical action
   (`fleet:off`, `org_policy:replace`) in one transaction, all or none, compare and swap against
-  the values on the card. The roadmap's four open questions are built the cautious way.
+  the values on the card. The roadmap's four open questions are built the cautious way. Second
+  increment (2026-12-17): reveal, approval windows, item limits, hand-out and GitHub/Forgejo
+  bounds narrowing through the Vault's and the windows' own code, revoking the host's own
+  grants, rules and workloads, Close all, and empty services and env sets (old value `null`);
+  descriptions, Cloudflare item narrowing, vetting narrowing and repository patterns deferred,
+  with the reasons.
 
 ## Workload grants (Forgejo #16)
 
