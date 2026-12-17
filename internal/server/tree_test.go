@@ -351,11 +351,12 @@ func TestTreeNoSecretsAndBoundary(t *testing.T) {
 			if !slices.ContainsFunc(treeFields, func(f string) bool { return pp.Match(f) }) {
 				t.Errorf("%s: %s carries a value but is not on the allowlist", host, p)
 			}
-			// Writable nodes are exactly the writable allowlist.
-			_, werr := treeWritableFor(pp)
+			// Writable nodes are exactly the writable allowlist (less the paths that only
+			// create what is not there yet: an existing title is never rewritten).
+			w, werr := treeWritableFor(pp)
 			n, _ := v.s.treeNodeAt(ctx, v.s.store.Q(), sc, pp, treeAuditOpts{})
-			if n != nil && n.Writable != (werr == nil) {
-				t.Errorf("%s: %s writable=%v but the write allowlist says %v", host, p, n.Writable, werr == nil)
+			if want := werr == nil && w.dir != treeCreate; n != nil && n.Writable != want {
+				t.Errorf("%s: %s writable=%v but the write allowlist says %v", host, p, n.Writable, want)
 			}
 		}
 		text := whole.String()

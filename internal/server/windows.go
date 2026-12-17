@@ -174,7 +174,7 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 		if err != nil {
 			return nil, err
 		}
-		x := windowProfile{Org: o.ID, Title: o.Title, Personal: personal, Revision: rev, Generation: epoch, PolicyRev: o.Revision, Eligible: []windowRule{}, Settings: windowSettings{Enabled: personal, Absolute: 600, Idle: 120, Sets: []string{}}}
+		x := windowProfile{Org: o.ID, Title: o.Title, Personal: personal, Revision: rev, Generation: epoch, PolicyRev: o.Revision, Eligible: []windowRule{}, Settings: defaultWindowSettings(personal)}
 		for _, svc := range o.Services {
 			for _, set := range svc.Sets {
 				if set.Archived {
@@ -220,6 +220,51 @@ func (s *Server) windowProfiles(ctx context.Context, q *store.Q, sess string, pk
 	}
 	return out, nil
 }
+
+// defaultWindowSettings are an organisation's window settings before the owner saves any: on
+// for the personal catalogue, 10 minutes, 2 minutes idle.
+func defaultWindowSettings(personal bool) windowSettings {
+	return windowSettings{Enabled: personal, Absolute: 600, Idle: 120, Sets: []string{}}
+}
+
+// windowSettingsOf is an organisation's saved window settings (the defaults before any), as
+// the tree reads them (no owner session). Only the switch and the lengths are meant: the sets
+// are neither defaulted nor checked for eligibility here, so a write starts from the owner's
+// profile (windowProfiles), never from this.
+func windowSettingsOf(ctx context.Context, q *store.Q, org string) (windowSettings, int, error) {
+	rev, personal, p, err := q.WindowConfig(ctx, org)
+	if err != nil {
+		return windowSettings{}, 0, err
+	}
+	x := defaultWindowSettings(personal)
+	if rev > 0 && json.Unmarshal([]byte(p), &x) != nil {
+		return x, rev, errConflict("invalid window policy")
+	}
+	return x, rev, nil
+}
+
+// windowPolicyQ applies a window policy inside the caller's transaction: the settings are
+// checked against the organisation's profile (validSettings) and saved at its revision, as
+// the owner's page does (windowPolicyFinish). old, when not empty, is the profile the change
+// was reviewed against and must still be current.
+func (s *Server) windowPolicyQ(ctx context.Context, q *store.Q, sess string, pk int64, org, old string, cfg windowSettings, detail string) error {
+	p, err := s.profile(ctx, q, sess, pk, org)
+	if err != nil {
+		return err
+	}
+	if cur, _ := reviewJSON(p); old != "" && cur != old || !validSettings(p, cfg) {
+		return errConflict("window policy changed")
+	}
+	text, err := reviewJSON(cfg)
+	if err != nil {
+		return err
+	}
+	if err = q.SetWindowConfig(ctx, org, p.Revision, text); err != nil {
+		return err
+	}
+	return q.Audit(ctx, s.now(), "owner", "window_policy", "organisation:"+org, detail)
+}
+
 func (s *Server) profile(ctx context.Context, q *store.Q, sess string, pk int64, org string) (windowProfile, error) {
 	profiles, err := s.windowProfiles(ctx, q, sess, pk)
 	if err == nil {
@@ -290,18 +335,13 @@ func (s *Server) windowPolicyFinish(ctx context.Context, r *http.Request, sess s
 	}
 	var cfg windowSettings
 	err = s.store.Tx(ctx, func(q *store.Q) error {
-		p, err := s.profile(ctx, q, sess, pk, m.ID)
-		if err != nil {
-			return err
-		}
-		old, _ := reviewJSON(p)
-		if old != m.Old || json.Unmarshal([]byte(m.New), &cfg) != nil || !validSettings(p, cfg) {
+		if m.Old == "" || json.Unmarshal([]byte(m.New), &cfg) != nil {
 			return errConflict("window policy changed")
 		}
-		if err = q.SetWindowConfig(ctx, m.ID, p.Revision, m.New); err != nil {
-			return err
+		if again, _ := reviewJSON(cfg); again != m.New {
+			return errConflict("window policy changed")
 		}
-		return q.Audit(ctx, s.now(), "owner", "window_policy", "organisation:"+m.ID, c.Canonical)
+		return s.windowPolicyQ(ctx, q, sess, pk, m.ID, m.Old, cfg, c.Canonical)
 	})
 	return api.OK{OK: true}, err
 }

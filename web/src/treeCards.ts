@@ -13,7 +13,7 @@ import { askedAt, type QueueItem } from "./queue";
 import type { KindDeps, QueueKind } from "./queueKinds";
 import { reasonField } from "./reason";
 import { completeTree, grantChoices, prepareTree, ruleChoices } from "./tree";
-import { TREE_WRITE_ACTIONS, valueText, type TreeAction, type TreeRequest, type TreeView } from "./treeplan";
+import { TREE_WRITE_ACTIONS, oldText, valueText, type TreeAction, type TreeRequest, type TreeView } from "./treeplan";
 import { sinceEl, untilEl } from "./workloadCards";
 
 /** The owner's grant length and "don't ask again" choice per read request, kept across the
@@ -167,7 +167,7 @@ export function treeWriteCard(r: TreeRequest, deps: KindDeps): HTMLElement {
         h(
           "tbody",
           null,
-          writes.map((w) => h("tr", { "data-path": w.path }, h("td", null, h("bdi", null, vt(w.path))), h("td", null, vt(valueText(w.old) ?? "?")), h("td", null, h("strong", null, vt(valueText(w.new) ?? "?"))))),
+          writes.map((w) => h("tr", { "data-path": w.path }, h("td", null, h("bdi", null, vt(w.path))), h("td", null, vt(oldText(w))), h("td", null, h("strong", null, vt(valueText(w.new) ?? "?"))))),
         ),
       ),
       h("p", { class: "muted" }, "If any setting is no longer the value shown under Now when you tap, nothing is applied."),

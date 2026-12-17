@@ -79,6 +79,9 @@ func TestTreeWriteCanonical(t *testing.T) {
 		func(r *api.TreeWriteRecord) { r.Writes[1].Path = r.Writes[0].Path },
 		func(r *api.TreeWriteRecord) { r.Writes[1].Path = "catalogue/acme/policy/../x" },
 		func(r *api.TreeWriteRecord) { r.Host = "Web 01" },
+		func(r *api.TreeWriteRecord) { r.Writes[1].Old = json.RawMessage(`null`) },    // only a creation replaces nothing
+		func(r *api.TreeWriteRecord) { r.Writes[1].New = json.RawMessage(`null`) },    // nothing is written as null
+		func(r *api.TreeWriteRecord) { r.Writes[1].Action = TreeActionServiceCreate }, // a creation replaces nothing
 	} {
 		r := w
 		r.Writes = append([]api.TreeChange(nil), w.Writes...)
@@ -87,5 +90,34 @@ func TestTreeWriteCanonical(t *testing.T) {
 		if _, err := Build(Action{Object: ObjectTree, Action: TreeWriteApprove, ID: treeID, Params: p}, NewNonce(), time.Now()); err == nil {
 			t.Errorf("bad write record %d accepted", i)
 		}
+	}
+	// Every action of the second increment, a creation with a null old value among them.
+	all := api.TreeWriteRecord{Address: "192.0.2.7", Enrollment: "E", Host: "web-01", Request: treeID}
+	for i, a := range TreeActions {
+		c := api.TreeChange{Action: a, New: json.RawMessage(`false`), Old: json.RawMessage(`true`), Path: "catalogue/acme/x" + string(rune('a'+i)), Revision: i}
+		if TreeCreates(a) {
+			c.New, c.Old = json.RawMessage(`"billing"`), json.RawMessage(`null`)
+		}
+		all.Writes = append(all.Writes, c)
+	}
+	p, _ := TreeParams(all)
+	if _, err := Build(Action{Object: ObjectTree, Action: TreeWriteApprove, ID: treeID, Params: p}, NewNonce(), time.Now()); err != nil {
+		t.Fatalf("every action: %v", err)
+	}
+	if !strings.Contains(p, `"new":"billing","old":null`) {
+		t.Fatalf("a creation's old value: %s", p)
+	}
+	// The same change the page's test encodes (web/test/tree.dom.test.ts), byte for byte.
+	one, _ := TreeParams(api.TreeChange{Action: TreeActionServiceCreate, New: json.RawMessage(`"billing"`), Old: json.RawMessage(`null`), Path: "catalogue/acme/services/billing/title", Revision: 2})
+	if want := `{"action":"service:create","new":"billing","old":null,"path":"catalogue/acme/services/billing/title","revision":2}`; one != want {
+		t.Fatalf("creation\n got %s\nwant %s", one, want)
+	}
+	// A creation stored and read back (json.RawMessage null) is the same record.
+	var back api.TreeWriteRecord
+	if err := json.Unmarshal([]byte(p), &back); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := TreeParams(back); again != p {
+		t.Fatalf("round trip\n got %s\nwant %s", again, p)
 	}
 }

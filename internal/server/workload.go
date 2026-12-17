@@ -1330,6 +1330,62 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// wlRevokeQ ends a workload grant, a workload (and its grants), a principal, or a launcher's
+// automatic approval inside the caller's transaction, for the owner or (grants and
+// workloads) the organisation's approver whose session this is. how says how it was decided
+// ("session", or the tree batch that carried it); it returns what ended, in words.
+func (s *Server) wlRevokeQ(ctx context.Context, q *store.Q, sess, what, id, how string) (string, error) {
+	if err := q.EnsureWorkloads(ctx); err != nil {
+		return "", err
+	}
+	now := s.now()
+	nothing := errConflict("nothing live to revoke (already ended, or unknown): reload")
+	orgID := ""
+	switch what {
+	case "grant":
+		g, err := q.WLGrantByID(ctx, id)
+		if err != nil {
+			return "", nothing
+		}
+		orgID = g.OrgID
+	case "workload":
+		x, err := q.WLWorkloadByID(ctx, id)
+		if err != nil {
+			return "", nothing
+		}
+		orgID = x.OrgID
+	case "principal", "automatic":
+	default:
+		return "", errBad("what is grant, workload, principal or automatic")
+	}
+	who, err := s.wlSessionDecider(ctx, q, sess, orgID)
+	if err != nil {
+		return "", err
+	}
+	action, object, words := "workload_revoke", "", ""
+	switch what {
+	case "grant":
+		err = q.RevokeWLGrant(ctx, id, "revoked by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
+		words, object = "workload grant "+ref(id), "workload_grant:"+id
+	case "workload":
+		err = q.EndWLWorkload(ctx, id, "ended by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
+		words, object = "workload "+ref(id)+" and its grants", "workload:"+id
+	case "principal":
+		err = q.RevokeWLPrincipal(ctx, id, now)
+		words, object = "workload principal "+ref(id), "workload_principal:"+id
+	case "automatic":
+		var on bool
+		if on, err = q.EndWLAutomatic(ctx, id, "turned off by the owner", now); err == nil && !on {
+			err = store.ErrConflict
+		}
+		action, words, object = "workload_automatic_off", "the automatic approval of workload launcher "+ref(id), "workload_principal:"+id
+	}
+	if err != nil {
+		return "", conflictOr(err, "nothing live to revoke (already ended, or unknown): reload")
+	}
+	return words, q.Audit(ctx, now, who, action, object, "by="+who+" "+how)
+}
+
 // wlRevoke is POST /api/ui/workloads/revoke {what, id}: it only takes access away, so the
 // session is enough (as turning fleet upgrades off). A grant or a workload may be ended by the
 // owner or an approver of its organisation; a principal, and a launcher's automatic approval
@@ -1347,55 +1403,9 @@ func (s *Server) wlRevoke(w http.ResponseWriter, r *http.Request, sess string) {
 	ctx := r.Context()
 	var what string
 	err := s.store.Tx(ctx, func(q *store.Q) error {
-		if err := q.EnsureWorkloads(ctx); err != nil {
-			return err
-		}
-		now := s.now()
-		nothing := errConflict("nothing live to revoke (already ended, or unknown): reload")
-		orgID := ""
-		switch in.What {
-		case "grant":
-			g, err := q.WLGrantByID(ctx, in.ID)
-			if err != nil {
-				return nothing
-			}
-			orgID = g.OrgID
-		case "workload":
-			x, err := q.WLWorkloadByID(ctx, in.ID)
-			if err != nil {
-				return nothing
-			}
-			orgID = x.OrgID
-		case "principal", "automatic":
-		default:
-			return errBad("what is grant, workload, principal or automatic")
-		}
-		who, err := s.wlSessionDecider(ctx, q, sess, orgID)
-		if err != nil {
-			return err
-		}
-		action, object := "workload_revoke", ""
-		switch in.What {
-		case "grant":
-			err = q.RevokeWLGrant(ctx, in.ID, "revoked by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
-			what, object = "workload grant "+ref(in.ID), "workload_grant:"+in.ID
-		case "workload":
-			err = q.EndWLWorkload(ctx, in.ID, "ended by the "+map[bool]string{true: "owner", false: "organisation's approver"}[who == "owner"], now)
-			what, object = "workload "+ref(in.ID)+" and its grants", "workload:"+in.ID
-		case "principal":
-			err = q.RevokeWLPrincipal(ctx, in.ID, now)
-			what, object = "workload principal "+ref(in.ID), "workload_principal:"+in.ID
-		case "automatic":
-			var on bool
-			if on, err = q.EndWLAutomatic(ctx, in.ID, "turned off by the owner", now); err == nil && !on {
-				err = store.ErrConflict
-			}
-			action, what, object = "workload_automatic_off", "the automatic approval of workload launcher "+ref(in.ID), "workload_principal:"+in.ID
-		}
-		if err != nil {
-			return conflictOr(err, "nothing live to revoke (already ended, or unknown): reload")
-		}
-		return q.Audit(ctx, now, who, action, object, "by="+who+" session")
+		var err error
+		what, err = s.wlRevokeQ(ctx, q, sess, in.What, in.ID, "session")
+		return err
 	})
 	if err != nil {
 		s.writeErr(w, r, err)

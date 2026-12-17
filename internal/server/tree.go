@@ -714,7 +714,9 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 	}
 	var out store.TreeReq
 	var summary string
+	var after []func() // what an applied batch does once it has committed
 	err = s.store.Tx(ctx, func(q *store.Q) error {
+		after = nil
 		now := s.now()
 		if s.seal != nil {
 			if err := s.sealOwner(ctx, q, sess, pk); err != nil {
@@ -756,7 +758,8 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 		} else {
 			status := api.StatusDenied
 			if approve {
-				if err := s.treeApply(ctx, q, sess, pk, sg, t); err != nil {
+				var err error
+				if after, err = s.treeApply(ctx, q, sess, pk, sg, t); err != nil {
 					return err
 				}
 				status = api.StatusApplied
@@ -783,7 +786,10 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 		return
 	}
 	if out.R.Status == api.StatusApplied {
-		s.reconcileHolds(ctx) // a policy replacement ends rules and releases: their holds go
+		for _, f := range after {
+			f() // Close all, and deleting revoked Cloudflare tokens upstream: only once committed
+		}
+		s.reconcileHolds(ctx) // a policy replacement, a revocation or a lower limit ends rules and releases: their holds go
 	}
 	if out.R.Kind == api.TreeRead && out.R.Status == api.StatusApproved && out.R.StandingUntil > 0 {
 		s.tree.arm(out.R.ID) // the owner's tap arms the rule in this process

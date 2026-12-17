@@ -9,7 +9,7 @@ import { challengeCommitsTo, describe, mismatches, parseCanonical, type Canonica
 import { h, replace, type Child } from "./dom";
 import { CHALLENGE_LIFETIME_MS, FlowError, explainError } from "./flows";
 import { ago, countdown, duration, visibleText as vt } from "./format";
-import { TREE_WRITE_ACTIONS, readParams, valueText, writeParams, type TreeAction, type TreeRequest, type TreeView } from "./treeplan";
+import { TREE_WRITE_ACTIONS, oldText, readParams, valueText, writeParams, type TreeAction, type TreeRequest, type TreeView } from "./treeplan";
 import { decodeRequestOptions, encodeAssertion, unwrapPublicKey, type Authenticator } from "./webauthn";
 
 export interface PreparedTree {
@@ -297,7 +297,7 @@ export class TreePanel {
         h(
           "tbody",
           null,
-          writes.map((w) => h("tr", { "data-path": w.path }, h("td", null, h("bdi", null, vt(w.path))), h("td", null, vt(valueText(w.old) ?? "?")), h("td", null, h("strong", null, vt(valueText(w.new) ?? "?"))))),
+          writes.map((w) => h("tr", { "data-path": w.path }, h("td", null, h("bdi", null, vt(w.path))), h("td", null, vt(oldText(w))), h("td", null, h("strong", null, vt(valueText(w.new) ?? "?"))))),
         ),
       ),
       actions.map((a) => h("p", { class: "warn" }, TREE_WRITE_ACTIONS[a] ?? a)),

@@ -24,12 +24,12 @@ const (
 )
 
 // Roots are the top-level branches; every path starts with one.
-var Roots = []string{"approvals", "audit", "catalogue", "fleet", "hosts"}
+var Roots = []string{"approvals", "audit", "catalogue", "fleet", "hosts", "seal"}
 
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // ErrInvalid is the answer to any path that is not in canonical form.
-var ErrInvalid = errors.New(`a tree path is 1 to 10 segments joined by "/" (each a letter or digit, then letters, digits, ".", "_" or "-"), starting with approvals, audit, catalogue, fleet or hosts`)
+var ErrInvalid = errors.New(`a tree path is 1 to 10 segments joined by "/" (each a letter or digit, then letters, digits, ".", "_" or "-"), starting with approvals, audit, catalogue, fleet, hosts or seal`)
 
 // Path is a parsed, canonical path.
 type Path []string
@@ -102,6 +102,18 @@ func Value(raw []byte) ([]byte, error) {
 		return []byte(s), nil
 	}
 	return nil, ErrValue
+}
+
+// Absent is the old value of a write that creates what is not there yet (an empty service or
+// set): JSON null. It is never a new value.
+var Absent = []byte("null")
+
+// OldValue is Value, or Absent for null: the value a write replaces.
+func OldValue(raw []byte) ([]byte, error) {
+	if strings.TrimSpace(string(raw)) == "null" {
+		return Absent, nil
+	}
+	return Value(raw)
 }
 
 // Match reports whether p matches pattern, whose "*" segments match exactly one segment.

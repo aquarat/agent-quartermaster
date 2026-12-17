@@ -864,11 +864,25 @@ aqmas tree propose catalogue/acme/policy/default_seconds=900 catalogue/acme/poli
   organisation's `default_seconds`, `soft_cap_seconds`, `standing_default_seconds` and
   `standing_soft_cap_seconds` lower; `indefinite` and `standing_indefinite` false;
   `deny_get` true; a rule's `auto`, `standing` and `relax_proxy_duration` false
-  (`catalogue/ORG/rules/SERVICE/SET[/scopes/SCOPE]/...`). `aqmas tree get` marks these
-  `(writable)`. Anything else is refused before the owner is asked: raising a limit,
-  turning anything on, grants and "don't ask again" rules, hosts and admissions, secrets.
+  (`catalogue/ORG/rules/SERVICE/SET[/scopes/SCOPE]/...`); `catalogue/ORG/vault/allow_reveal`
+  false; `catalogue/ORG/windows/enabled` false, `max_seconds` or `idle_seconds` lower; an
+  item's `standing_cap_seconds` lower (whole minutes), an SSH key's `handout` false, a GitHub
+  or Forgejo item's `bounds/levels/write`, `bounds/caps/CAP`, `bounds/wildcards`,
+  `bounds/issues` false and its `bounds` numbers lower; `revoked` true on this host's own
+  grants, rules, workloads, workload grants and principals (`approvals/...`);
+  `seal/buckets/close-all` true (closes every bucket: everything waits for a tap again).
+  `aqmas tree get` marks these `(writable)`. Anything else is refused before the owner is
+  asked: raising a limit, turning anything on, creating or changing grants and "don't ask
+  again" rules, hosts and admissions, renaming anything, secrets.
+- One addition gives nothing: where an organisation lets hosts list its items, a title where
+  nothing is yet creates an empty application service or env set, for example
+  `aqmas tree propose catalogue/acme/services/billing/title=billing
+  catalogue/acme/services/billing/invoices/title=invoices --why "..."`. It holds nothing
+  until the owner commits values (propose them with `aqmas set put` or `aqmas set import`).
 - Any policy change replaces the organisation's policy, which **ends its live grants and
-  "don't ask again" rules**, also the ones that still fit; the card says so.
+  "don't ask again" rules**, also the ones that still fit; a bounds change ends the item's
+  grants, rules and pending requests; a lower limit ends the item's rules. The card says so.
+- Descriptions are not written through the tree: propose them with `aqmas describe PATH --why "..."`.
 - If any value changed before the owner taps, nothing is applied and the batch is `stale`
   (exit 1): read again and propose again. Exit 0 applied, 3 refused, 4 expired.
 - There is no "don't ask again" for changes, and no read grant is needed to propose one.

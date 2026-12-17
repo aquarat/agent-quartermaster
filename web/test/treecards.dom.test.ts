@@ -210,6 +210,34 @@ describe("Approvals: tree cards", () => {
     expect(t.view.pending.some((x) => x.id === w.id)).toBe(false);
   });
 
+  test("the rest of Stage 1: revocations, limits, bounds, windows, Close all and creations, each with what it does", async () => {
+    const w = writeRequest();
+    w.writes = [
+      { action: "grant:revoke", new: true, old: false, path: "approvals/grants/01JDDDDDDDDDDDDDDDDDDDDDDD/revoked", revision: 0 },
+      { action: "vault:standing-cap", new: 600, old: 3600, path: "catalogue/client-a/services/paas/staging/standing_cap_seconds", revision: 4 },
+      { action: "vault:github-bounds", new: false, old: true, path: "catalogue/client-a/services/paas/gh/bounds/caps/admin", revision: 1 },
+      { action: "window-policy:replace", new: false, old: true, path: "catalogue/client-a/windows/enabled", revision: 2 },
+      { action: "seal-control:close-all", new: true, old: false, path: "seal/buckets/close-all", revision: 0 },
+      { action: "credential_set:create", new: "invoices", old: null, path: "catalogue/client-a/services/billing/invoices/title", revision: 1 },
+    ];
+    t.view.pending.push(w);
+    await polled();
+    await until(() => !!cardOf(w.id));
+    const card = cardOf(w.id)!;
+    const rows = Object.fromEntries([...card.querySelectorAll<HTMLElement>("tr[data-path]")].map((tr) => [tr.dataset["path"], [...tr.querySelectorAll("td")].slice(1).map((td) => td.textContent)]));
+    expect(rows["catalogue/client-a/services/billing/invoices/title"]).toEqual(["nothing yet", '"invoices"']);
+    expect(rows["seal/buckets/close-all"]).toEqual(["false", "true"]);
+    for (const words of ["Revokes the host's grant now", "Lowers the item's longest", "ENDS THE ITEM'S GRANTS", "approval window settings", "CLOSES EVERY OPEN BUCKET", "Creates an empty env set"]) {
+      expect(card.textContent).toContain(words);
+    }
+    act(card, "approve").click();
+    await until(() => !!card.querySelector(".tree-card-review > .actions"));
+    expect(card.querySelector(".tree-card-review")!.textContent).toContain("null → \"invoices\" (revision 1, credential_set:create)");
+    act(card, "confirm").click();
+    await until(() => !card.isConnected);
+    expect(m.store.applied.at(-1)!.action).toBe("write-approve");
+  });
+
   test("a challenge for anything but the card's record is not signed, and the error holds nothing", async () => {
     const w = writeRequest();
     t.view.pending.push(w);
