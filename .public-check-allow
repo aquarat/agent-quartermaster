@@ -11,3 +11,7 @@ path:private-ip internal/server/targetproposals_test.go
 match:private-ip 169\.254\.169\.254
 # Fake tokens of the Forgejo tests (sentinels the tests look for in responses; not secrets).
 line:secret-assignment "token": fj(Bot|Admin)Token
+# Linear's public GraphQL schema, vendored for the Linear proxy's classifier (field and type names).
+path:secret-assignment internal/server/linscope/schema/schema.graphql
+# The data tree's tests name created items by their audit object ("credential_set:" + ID).
+line:secret-assignment "credential_set:"\+treeNewID
