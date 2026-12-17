@@ -244,15 +244,104 @@ func sortedKeys(m map[string]bool) string {
 	return strings.Join(k, ", ")
 }
 
-// guardRulesetProtected checks rules written (new or changed; for a changed rule prior holds
-// its before-snapshot version by id) and rules removed, in phase.
-func guardRulesetProtected(phase string, written []map[string]any, prior map[string]map[string]any, removed []map[string]any, protected []string) []*finding {
+// ---- pairing a written rule with its earlier version (decision 261217-112314-01) ----
+
+// ruleRef is a rule's ref; a rule created without one has its id as its ref (Cloudflare's
+// default).
+func ruleRef(r map[string]any) string {
+	if s := str(r["ref"]); s != "" {
+		return s
+	}
+	return str(r["id"])
+}
+
+// pairRules pairs each rule of a whole-ruleset body (entrypoint PUT, ruleset PUT by id) with
+// the rule of the before-snapshot it continues: by id when the body rule has one, else by ref
+// (OpenTofu sends refs, never rule ids; Cloudflare keeps the id of the rule whose ref is
+// repeated). It is strict wherever Cloudflare's choice is not certain, so that no rule is
+// judged as a change of a rule it does not continue:
+//   - a body rule with an id and a ref pairs only when both name the same earlier rule;
+//   - an id or ref no earlier rule has, or one two earlier rules share, pairs with nothing;
+//   - an earlier rule that two or more body rules name (two equal refs, or a ref and the
+//     same rule's id) pairs with none of them: which of them Cloudflare would apply to it is
+//     not certain, so every claimant is new and the earlier rule is removed.
+//
+// olds[i] is the earlier version of rules[i] (nil: a new rule); removed are the earlier
+// rules no body rule pairs with, in their order.
+func pairRules(rules, before []map[string]any) (olds, removed []map[string]any) {
+	byID, byRef := map[string]int{}, map[string]int{}
+	index := func(m map[string]int, k string, i int) {
+		if k == "" {
+			return
+		}
+		if _, dup := m[k]; dup {
+			m[k] = -1
+			return
+		}
+		m[k] = i
+	}
+	for i, b := range before {
+		index(byID, str(b["id"]), i)
+		index(byRef, ruleRef(b), i)
+	}
+	claims := make([]int, len(before)) // how many body rules name each earlier rule
+	pick := make([]int, len(rules))    // the earlier rule each body rule names, or -1
+	for i, r := range rules {
+		pick[i] = -1
+		id, ref := str(r["id"]), str(r["ref"])
+		j, ok := -1, false
+		switch {
+		case id != "":
+			j, ok = byID[id]
+			if ok && j >= 0 && ref != "" && ruleRef(before[j]) != ref {
+				ok = false
+			}
+		case ref != "":
+			j, ok = byRef[ref]
+		}
+		if ok && j >= 0 {
+			pick[i] = j
+			claims[j]++
+		}
+	}
+	olds = make([]map[string]any, len(rules))
+	for i, j := range pick {
+		if j >= 0 && claims[j] == 1 {
+			olds[i] = before[j]
+		}
+	}
+	for j, b := range before {
+		if claims[j] != 1 {
+			removed = append(removed, b)
+		}
+	}
+	return olds, removed
+}
+
+// ruleName names a rule in a refusal: its id (or its earlier version's), else its ref, else
+// its place in the body.
+func ruleName(r, old map[string]any, i int) string {
+	for _, m := range []map[string]any{r, old} {
+		if s := str(m["id"]); s != "" {
+			return asciiOnly(s)
+		}
+	}
+	if s := str(r["ref"]); s != "" {
+		return "ref " + asciiOnly(s)
+	}
+	return fmt.Sprintf("#%d", i+1)
+}
+
+// guardRulesetProtected checks the rules written (new or changed; olds[i] is the earlier
+// version of written[i], paired by pairRules, nil for a new rule) and the rules removed, in
+// phase.
+func guardRulesetProtected(phase string, written, olds, removed []map[string]any, protected []string) []*finding {
 	if len(protected) == 0 || rulesetUncheckedPhases[phase] {
 		return nil
 	}
 	var fs []*finding
-	for _, r := range written {
-		old := prior[str(r["id"])]
+	for i, r := range written {
+		old := olds[i]
 		if old != nil && sameRule(r, old) {
 			continue // unchanged: not re-checked
 		}
@@ -263,6 +352,7 @@ func guardRulesetProtected(phase string, written []map[string]any, prior map[str
 			}
 			continue
 		}
+		name := ruleName(r, old, i)
 		pc := exprCovers(str(old["expression"]), protected)
 		newly, kept, dropped := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for p := range nc {
@@ -279,15 +369,15 @@ func guardRulesetProtected(phase string, written []map[string]any, prior map[str
 		}
 		switch {
 		case len(newly) > 0:
-			fs = append(fs, refuseG(GRulesetProtected, "the changed rule %s would newly match the protected hostname %s", asciiOnly(str(r["id"])), sortedKeys(newly)))
+			fs = append(fs, refuseG(GRulesetProtected, "the changed rule %s would newly match the protected hostname %s", name, sortedKeys(newly)))
 		case len(kept) > 0 && (str(r["action"]) != str(old["action"]) || !reflect.DeepEqual(r["action_parameters"], old["action_parameters"]) || (ruleEnabled(r) && !ruleEnabled(old))):
-			fs = append(fs, refuseG(GRulesetProtected, "rule %s matches the protected hostname %s: its action, action_parameters and enabled state may not change", asciiOnly(str(r["id"])), sortedKeys(kept)))
+			fs = append(fs, refuseG(GRulesetProtected, "rule %s matches the protected hostname %s: its action, action_parameters and enabled state may not change", name, sortedKeys(kept)))
 		}
 		if protectivePhases[phase] && len(pc) > 0 && ruleEnabled(old) && !ruleEnabled(r) {
-			fs = append(fs, refuseG(GRulesetProtectedRemoval, "disabling rule %s drops coverage of the protected hostname %s (it likely protects it)", asciiOnly(str(r["id"])), sortedKeys(pc)))
+			fs = append(fs, refuseG(GRulesetProtectedRemoval, "disabling rule %s drops coverage of the protected hostname %s (it likely protects it)", name, sortedKeys(pc)))
 		}
 		if len(dropped) > 0 && protectivePhases[phase] {
-			fs = append(fs, refuseG(GRulesetProtectedRemoval, "rule %s would stop covering the protected hostname %s (it likely protects it)", asciiOnly(str(r["id"])), sortedKeys(dropped)))
+			fs = append(fs, refuseG(GRulesetProtectedRemoval, "rule %s would stop covering the protected hostname %s (it likely protects it)", name, sortedKeys(dropped)))
 		}
 	}
 	if protectivePhases[phase] {
@@ -300,60 +390,333 @@ func guardRulesetProtected(phase string, written []map[string]any, prior map[str
 	return fs
 }
 
-// rulesetWrite collects, for one ruleset write, the phase, the rules written, the prior
-// versions by id and the rules removed.
-func rulesetWrite(method, snapshot string, vars map[string]string, body, before any) (phase string, written []map[string]any, prior map[string]map[string]any, removed []map[string]any) {
+// rulesetWrite collects, for one ruleset write, the phase, the rules written with their
+// earlier versions (olds, parallel to written; nil for a new rule) and the rules removed.
+func rulesetWrite(method, snapshot string, vars map[string]string, body, before any) (phase string, written, olds, removed []map[string]any) {
 	b := obj(before)
 	phase = str(b["phase"])
 	if vars["phase"] != "" {
 		phase = vars["phase"]
 	}
-	prior = map[string]map[string]any{}
+	var prior []map[string]any
+	byID := map[string]map[string]any{}
 	for _, r := range arr(b["rules"]) {
-		if m := obj(r); m != nil && str(m["id"]) != "" {
-			prior[str(m["id"])] = m
+		if m := obj(r); m != nil {
+			prior = append(prior, m)
+			if id := str(m["id"]); id != "" {
+				byID[id] = m
+			}
 		}
 	}
 	ruleID := vars["id2"] // .../rulesets/{id}/rules/{id}
 	switch {
 	case method == "PUT", method == "POST" && snapshot == cfscope.SnapRulesetEntrypoint: // entrypoint, whole ruleset, or a phase's first ruleset
-		seen := map[string]bool{}
 		for _, r := range arr(obj(body)["rules"]) {
 			m := obj(r)
 			if m == nil {
 				m = map[string]any{}
 			}
-			seen[str(m["id"])] = true
 			written = append(written, m)
 		}
-		for id, r := range prior {
-			if !seen[id] {
-				removed = append(removed, r)
-			}
-		}
+		olds, removed = pairRules(written, prior)
 	case method == "POST":
 		m := map[string]any{}
 		for k, v := range obj(body) {
 			m[k] = v
 		}
 		delete(m, "id") // a new rule; an id in the body names nothing existing
-		written = append(written, m)
+		written, olds = append(written, m), append(olds, nil)
 	case method == "PATCH" && ruleID != "":
 		m := map[string]any{}
-		for k, v := range prior[ruleID] {
+		for k, v := range byID[ruleID] {
 			m[k] = v
 		}
 		for k, v := range obj(body) {
 			m[k] = v
 		}
 		m["id"] = ruleID
-		written = append(written, m)
+		written, olds = append(written, m), append(olds, byID[ruleID])
 	case method == "DELETE" && ruleID != "":
-		if r := prior[ruleID]; r != nil {
+		if r := byID[ruleID]; r != nil {
 			removed = append(removed, r)
 		}
 	}
 	return
+}
+
+// ---- where a rule's action sends requests (decision 261217-112314-01) ----
+
+// actionField reads a string at path in a rule's action_parameters. present: a key on the
+// way spells the step, in any case. judged=false when the value can't be read as Cloudflare
+// may read it (a key spelled in another case, which Cloudflare may still accept; no object on
+// the way; no string at the end): such a value counts as naming every protected hostname.
+func actionField(m map[string]any, path ...string) (v string, present, judged bool) {
+	var cur any = m
+	for i, step := range path {
+		o, isObj := cur.(map[string]any)
+		if !isObj {
+			return "", cur != nil, false
+		}
+		found := false
+		for k, val := range o {
+			if k == step {
+				cur, found = val, true
+				continue
+			}
+			if foldKey(k) == foldKey(step) {
+				return "", true, false
+			}
+		}
+		if !found {
+			return "", false, true
+		}
+		if i == len(path)-1 {
+			s, isStr := cur.(string)
+			return s, true, isStr
+		}
+	}
+	return "", false, true
+}
+
+// urlHost is the host a redirect target URL sends visitors to: "" when it keeps the request's
+// host (a path). complete=false: the URL is the start of a longer string (concat's first
+// argument), so its host counts only when a '/', '?' or '#' ends it. ok=false when aqmasd
+// can't tell (no scheme, a '\', control characters, "${...}" in the host, ...).
+func urlHost(s string, complete bool) (string, bool) {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f || s[i] == '\\' {
+			return "", false
+		}
+	}
+	var rest string
+	switch {
+	case strings.HasPrefix(s, "//"):
+		rest = s[2:]
+	case strings.Contains(s, "://"):
+		scheme, r, _ := strings.Cut(s, "://")
+		if scheme == "" {
+			return "", false
+		}
+		for i := 0; i < len(scheme); i++ {
+			if c := scheme[i] | 0x20; c < 'a' || c > 'z' {
+				return "", false
+			}
+		}
+		rest = r
+	case strings.HasPrefix(s, "/") && (complete || len(s) > 1):
+		return "", true // a path on the request's own host
+	default:
+		return "", false
+	}
+	i := strings.IndexAny(rest, "/?#")
+	if i < 0 {
+		if !complete {
+			return "", false
+		}
+		i = len(rest)
+	}
+	h := rest[:i]
+	if h == "" || strings.Contains(h, "${") {
+		return "", false
+	}
+	return h, true
+}
+
+// splitArgs splits a function's argument tokens at top-level commas.
+func splitArgs(toks []exprTok) ([][]exprTok, bool) {
+	var out [][]exprTok
+	depth, start := 0, 0
+	for i, t := range toks {
+		if t.str {
+			continue
+		}
+		switch t.s {
+		case "(", "{", "[":
+			depth++
+		case ")", "}", "]":
+			depth--
+		case ",":
+			if depth == 0 {
+				out = append(out, toks[start:i])
+				start = i + 1
+			}
+		}
+		if depth < 0 {
+			return nil, false
+		}
+	}
+	if depth != 0 {
+		return nil, false
+	}
+	return append(out, toks[start:]), true
+}
+
+// exprHost is the host a redirect target expression sends visitors to ("" for the request's
+// own host). Only these forms are judged; anything else is ok=false:
+//   - a string literal URL;
+//   - concat("<scheme>://<host>/...", ...): the leading string arguments fix the host (they
+//     may be split: concat("https://", "<host>", "/...", ...));
+//   - concat("<scheme>://<host>", http.request.uri.path or http.request.uri, ...): the path
+//     ends the host (Cloudflare's own example of a redirect to another host);
+//   - concat("https://", http.host[, "/..." ...]) and concat("/<path>", ...): the request's host;
+//   - wildcard_replace(http.request.full_uri, "<pattern>", "<URL>"[, flags]): the URL's host
+//     (without a match it returns the request's own URL);
+//   - lower(...) or upper(...) of one of these.
+func exprHost(e string) (string, bool) {
+	toks, ok := exprTokens(e)
+	if !ok {
+		return "", false
+	}
+	return tokHost(toks)
+}
+
+func tokHost(t []exprTok) (string, bool) {
+	if len(t) == 1 && t[0].str {
+		return urlHost(t[0].s, true)
+	}
+	if len(t) < 3 || t[0].str || t[1].str || t[1].s != "(" || t[len(t)-1].str || t[len(t)-1].s != ")" {
+		return "", false
+	}
+	args, ok := splitArgs(t[2 : len(t)-1])
+	if !ok {
+		return "", false
+	}
+	lit := func(a []exprTok) (string, bool) {
+		if len(a) == 1 && a[0].str {
+			return a[0].s, true
+		}
+		return "", false
+	}
+	word := func(a []exprTok, w string) bool { return len(a) == 1 && !a[0].str && a[0].s == w }
+	switch t[0].s {
+	case "lower", "upper":
+		if len(args) != 1 {
+			return "", false
+		}
+		h, ok := tokHost(args[0])
+		return strings.ToLower(h), ok
+	case "concat":
+		// The leading string literals, joined, are the start of the URL.
+		n, first := 0, ""
+		for ; n < len(args); n++ {
+			s, isLit := lit(args[n])
+			if !isLit {
+				break
+			}
+			first += s
+		}
+		if n == 0 {
+			return "", false
+		}
+		if n == len(args) {
+			return urlHost(first, true)
+		}
+		if h, ok := urlHost(first, false); ok {
+			return h, true
+		}
+		// concat("https://www.example.com", http.request.uri.path), Cloudflare's own example:
+		// the path (or path and query) begins with '/', which ends the host. A host must be
+		// there: "/" followed by a path starting "/" would make "//host".
+		if word(args[n], "http.request.uri.path") || word(args[n], "http.request.uri") {
+			if h, ok := urlHost(first, true); ok && h != "" {
+				return h, true
+			}
+			return "", false
+		}
+		if n == 1 && (first == "https://" || first == "http://") && word(args[1], "http.host") {
+			if len(args) == 2 {
+				return "", true
+			}
+			if next, ok := lit(args[2]); ok && next != "" && strings.IndexByte("/?#", next[0]) >= 0 {
+				return "", true
+			}
+		}
+	case "wildcard_replace":
+		if (len(args) != 3 && len(args) != 4) || !word(args[0], "http.request.full_uri") {
+			return "", false
+		}
+		if repl, ok := lit(args[2]); ok {
+			return urlHost(repl, true)
+		}
+	}
+	return "", false
+}
+
+// guardRulesetTargets refuses a new or changed rule (olds as for guardRulesetProtected) whose
+// action sends a zone's requests or visitors to a protected hostname, compared as the
+// hostname guard compares (exact, or a wildcard on either side; a value aqmasd can't judge
+// counts as a match):
+//   - route (origin rules, http_request_origin): host_header, origin.host and sni.value;
+//   - redirect (http_request_dynamic_redirect): from_value.target_url.value and .expression
+//     (exprHost); from_list (Bulk Redirects' lists) can't be judged.
+//
+// Every protected hostname counts, in every zone: a target can name any host.
+func guardRulesetTargets(written, olds []map[string]any, protected []string) []*finding {
+	if len(protected) == 0 {
+		return nil
+	}
+	var fs []*finding
+	for i, r := range written {
+		if olds[i] != nil && sameRule(r, olds[i]) {
+			continue // unchanged: not re-checked
+		}
+		name := ruleName(r, olds[i], i)
+		ap := obj(r["action_parameters"])
+		switch strings.ToLower(str(r["action"])) {
+		case "route":
+			if r["action_parameters"] != nil && ap == nil {
+				fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot judge its action_parameters (not an object)", name))
+				continue
+			}
+			for _, f := range [][]string{{"host_header"}, {"origin", "host"}, {"sni", "value"}} {
+				v, present, judged := actionField(ap, f...)
+				what := strings.Join(f, ".")
+				switch {
+				case !present:
+				case !judged:
+					fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot judge its %s (it must be a plain hostname under exactly that key)", name, what))
+				default:
+					if p, hit := protectedHit(v, protected); hit {
+						fs = append(fs, refuseG(GRulesetProtected, "rule %s would send requests to the protected hostname %s (its %s)", name, asciiOnly(p), what))
+					}
+				}
+			}
+		case "redirect":
+			if r["action_parameters"] != nil && ap == nil {
+				fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot judge its action_parameters (not an object)", name))
+				continue
+			}
+			if _, present, _ := actionField(ap, "from_list"); present {
+				fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot tell where a redirect from a list (from_list) sends visitors; use from_value", name))
+				continue
+			}
+			for _, k := range []string{"value", "expression"} {
+				v, present, judged := actionField(ap, "from_value", "target_url", k)
+				if !present {
+					continue
+				}
+				h, ok := "", judged
+				switch {
+				case ok && k == "value":
+					h, ok = urlHost(v, true)
+				case ok:
+					h, ok = exprHost(v)
+				}
+				if !ok {
+					fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot tell where its redirect target (target_url.%s) sends visitors; it judges a URL with a fixed host, concat(\"https://<host>/...\", ...), concat(\"https://<host>\", http.request.uri.path), concat(\"https://\", http.host, \"/...\") and wildcard_replace(http.request.full_uri, \"...\", \"https://<host>/...\")", name, k))
+					continue
+				}
+				if h == "" {
+					continue // the request's own host: the rule's expression decides which hosts
+				}
+				if p, hit := protectedHit(h, protected); hit {
+					fs = append(fs, refuseG(GRulesetProtected, "rule %s would redirect visitors to the protected hostname %s", name, asciiOnly(p)))
+				}
+			}
+		}
+	}
+	return fs
 }
 
 // ---- creating a phase's first zone ruleset (docs/CLOUDFLARE.md 2.1) ----
@@ -369,7 +732,7 @@ func isRulesetCreate(rt cfscope.Route, call cfscope.Call) bool {
 // "zone" is refused as the deny-list refused every creation before, also for cf.admin. Without
 // cf.admin the phase must be one cf.rulesets may change, and the grant's phase when it names
 // one (as the {phase} of the entrypoint PUT).
-func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved) (string, *refusal) {
+func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved, zoneName string) (string, *refusal) {
 	b := obj(body)
 	if kind, _ := b["kind"].(string); kind != "zone" {
 		return "", refuse(http.StatusForbidden, api.CFErrDenied, `only a zone's entrypoint ruleset (kind "zone") can be created through aqmas`)
@@ -383,7 +746,11 @@ func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved) (string, *r
 			rf := refuse(http.StatusForbidden, api.CFErrNoGrant, err.Error())
 			rf.needs = api.CFScopeAdmin
 			if slices.Contains(cfscope.AllowedPhases, ph) {
-				rf.needs = api.CFScopeRulesets + " " + cfscope.CanonicalParams(map[string]string{api.CFParamZone: res.Params[api.CFParamZone], api.CFParamPhase: ph})
+				zone := res.Params[api.CFParamZone]
+				if zone == "" {
+					zone = zoneName // a cf.read dry run: the configured zone's name
+				}
+				rf.needs = api.CFScopeRulesets + " " + cfscope.CanonicalParams(map[string]string{api.CFParamZone: zone, api.CFParamPhase: ph})
 			}
 			return "", rf
 		}

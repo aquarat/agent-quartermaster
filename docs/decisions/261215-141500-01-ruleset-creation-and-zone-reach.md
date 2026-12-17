@@ -1,5 +1,8 @@
 # Ruleset creation through cf.rulesets; zone rules compared only with protected names they can reach
 
+Follow-up: the owner answered questions 1 to 3 below (issue #24, comment 339); what was built
+is `261217-112314-01-ruleset-refs-dry-runs-targets.md`.
+
 - Date: 2026-12-15
 - Decided by: a contributor (AI agent), working on Forgejo issue #24 ("cf.rulesets: OpenTofu
   can't create a zone's first ruleset (POST is on the deny-list; the protected-hostname guard

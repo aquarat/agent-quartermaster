@@ -88,6 +88,7 @@ type rdef struct {
 	whenKey  string // route exists only when the grant's param whenKey == whenVal
 	whenVal  string
 	redact   []string // Route.Redact
+	dry      bool     // route exists only for a dry run: the raw query is exactly api.CFDryRunQuery
 }
 
 type opt func(*rdef)
@@ -95,6 +96,8 @@ type opt func(*rdef)
 var (
 	optU = func(r *rdef) { r.upload = true }
 	optJ = func(r *rdef) { r.jwt = true }
+	// optDry: the route matches only a dry run (Route.DryRunOnly).
+	optDry = func(r *rdef) { r.dry = true }
 )
 
 func optS(t string) opt       { return func(r *rdef) { r.snapshot = t } }
@@ -221,6 +224,15 @@ var scopeRoutes = map[string][]rdef{
 		rt("GET", "/zones/{zone}/ssl/certificate_packs/{id}", optR(RedactDCV)),
 		rt("GET", "/zones/{zone}/custom_hostnames", optR(RedactDCV)),
 		rt("GET", "/zones/{zone}/custom_hostnames/{id}", optR(RedactDCV)),
+		// Ruleset writes as dry runs (`?dry_run=true` exactly; OpenTofu's plan): Cloudflare's
+		// API reference documents dry_run on each of these four ("Validates the request without
+		// persisting changes"), so nothing is written. They are still writes to aqmasd: the
+		// cf.rulesets checks, guard rails, snapshots and audit apply (docs/CLOUDFLARE.md 2.1;
+		// decision 261217-112314-01). extra_deny on cf.read turns them off.
+		rt("PUT", "/zones/{zone}/rulesets/phases/{phase}/entrypoint", optSG(SnapRulesetEntrypoint, GuardRuleset), optDry),
+		rt("POST", "/zones/{zone}/rulesets", optSG(SnapRulesetEntrypoint, GuardRuleset), optDry),
+		rt("POST", "/zones/{zone}/rulesets/{id}/rules", optSG(SnapRuleset, GuardRuleset), optDry),
+		rt("PUT", "/zones/{zone}/rulesets/{id}", optSG(SnapRuleset, GuardRuleset), optDry),
 	),
 
 	api.CFScopeReadPrivate: gets(

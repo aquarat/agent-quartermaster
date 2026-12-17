@@ -338,6 +338,15 @@ default effort, and prices optional or automatic.
   records in its own zone (a DNS-only record can hand its requests to this zone); the owner's
   questions (OpenTofu updates and
   `ruleset-keep-rules`, dry runs, origin-rule targets).
+- `261217-112314-01-ruleset-refs-dry-runs-targets.md` (Forgejo #24, the owner's answers): every
+  ruleset guard pairs a written rule with its earlier version by id, else by `ref` (strictly:
+  conflicting or shared ids and refs, and a rule two body rules claim, pair with nothing), so
+  OpenTofu's updates pass `ruleset-keep-rules` and a reused ref gains nothing; dry runs stay writes and
+  are marked in audit rows, pushes, logs and `aqmas cf env`, with an alarm when a ruleset
+  dry run changed the ruleset; cf.read may send the four ruleset PUT/POST routes with exactly
+  `?dry_run=true` (Cloudflare documents the flag on each); `ruleset-protected-hostname` also
+  refuses origin rules (`host_header`, `origin.host`, `sni.value`) and redirect targets
+  naming a protected hostname, judging only plain forms of dynamic targets.
 
 ## Env names (Forgejo #2, #3)
 

@@ -665,6 +665,11 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
   token is deleted at Cloudflare too.
 - `held` (exit 3): the owner has to look at the item (its configuration, its token or its
   guard rails changed). Stop and tell the owner; asking again does not help.
+- **OpenTofu or Terraform on zone rules**: `tofu plan` sends each ruleset change as a dry run
+  (`?dry_run=true`: Cloudflare checks it and changes nothing). `cf.read` is enough for those,
+  under the same checks as the change; `tofu apply` needs `cf.rulesets`. `aqmas cf env` marks
+  them `(dry run)` in what it prints. Give every rule a `ref` in the configuration: aqmas
+  knows a changed rule from a replaced one by its `ref`, and refuses an update that drops one.
 - "Cloudflare access is not enabled" or `not_found` for every path means the owner has not set
   an item up where this host is admitted: tell them (Vault → Add item → Cloudflare). A change
   the owner makes to an item ends that item's grants (and, for its account's guard rails,

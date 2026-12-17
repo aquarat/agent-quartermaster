@@ -513,22 +513,12 @@ func dnsWarnings(rec map[string]any) []string {
 
 // ---- rulesets ----
 
-// guardRulesetKeepRules: an entrypoint PUT keeps every rule id the ruleset had.
-func guardRulesetKeepRules(body, before any) *finding {
-	keep := map[string]bool{}
-	for _, r := range arr(obj(body)["rules"]) {
-		if id := str(obj(r)["id"]); id != "" {
-			keep[id] = true
-		}
-	}
-	var dropped []string
-	for _, r := range arr(obj(before)["rules"]) {
-		if id := str(obj(r)["id"]); id != "" && !keep[id] {
-			dropped = append(dropped, id)
-		}
-	}
-	if len(dropped) > 0 {
-		return refuseG(GRulesetKeepRules, "the PUT drops %d existing rule(s): add rules, never replace a ruleset", len(dropped))
+// guardRulesetKeepRules: a whole-ruleset PUT keeps every rule the ruleset had. A rule is kept
+// when a rule of the body repeats its id or its ref (its id when it was created without one),
+// paired as pairRules pairs them; removed are the rules nothing kept.
+func guardRulesetKeepRules(removed []map[string]any) *finding {
+	if len(removed) > 0 {
+		return refuseG(GRulesetKeepRules, "the PUT drops %d existing rule(s): add rules, never replace a ruleset (a rule is kept when the body repeats its id or its ref)", len(removed))
 	}
 	return nil
 }

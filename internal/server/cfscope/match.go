@@ -184,6 +184,9 @@ func (c *Catalogue) matchRoute(rd *rdef, call Call, mode mmode, scope string, r 
 	if !slices.Contains(rd.methods, call.Method) {
 		return nil, false
 	}
+	if rd.dry && call.Query != api.CFDryRunQuery {
+		return nil, false
+	}
 	if mode == mGrant && rd.whenKey != "" && r.Params[rd.whenKey] != rd.whenVal {
 		return nil, false
 	}
@@ -231,7 +234,7 @@ func (c *Catalogue) matchRoute(rd *rdef, call Call, mode mmode, scope string, r 
 
 func (rd *rdef) route(scope string, call Call, vars map[string]string) Route {
 	return Route{Scope: scope, Template: call.Method + " " + rd.tmpl, Vars: vars, Write: IsWrite(call.Method),
-		Snapshot: rd.snapshot, Guard: rd.guard, Upload: rd.upload, JWTPassthrough: rd.jwt, Redact: rd.redact}
+		Snapshot: rd.snapshot, Guard: rd.guard, Upload: rd.upload, JWTPassthrough: rd.jwt, Redact: rd.redact, DryRunOnly: rd.dry}
 }
 
 // annotate finds the first route of any other scope matching the call's method and template
@@ -270,6 +273,7 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 		if rd, vars, ok := c.annotate(call); ok {
 			rt := rd.route(api.CFScopeAdmin, call, vars)
 			rt.Redact = nil // route redactions are for the scope that names them (cf.read's DCV values)
+			rt.DryRunOnly = false
 			return rt, true
 		}
 		for _, s := range call.Segments {

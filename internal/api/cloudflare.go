@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/describe"
@@ -25,7 +27,7 @@ const (
 // defined in code (server internal/server/cfscope and web/src) so the approval UI can always
 // describe what it signs; aqmasd's config may only narrow them (docs/CLOUDFLARE.md section 6).
 const (
-	CFScopeRead           = "cf.read"            // allow-listed GETs; auto-approvable
+	CFScopeRead           = "cf.read"            // allow-listed GETs and ruleset dry runs; auto-approvable
 	CFScopeReadPrivate    = "cf.read.private"    // personal-data reads; never auto
 	CFScopeDNSEdit        = "cf.dns.edit"        // zone, optional name glob
 	CFScopeTunnelConfig   = "cf.tunnel.config"   // tunnel
@@ -95,6 +97,38 @@ const (
 	// to it. aqmasd sets it on every answer the proxy gives for an item, refusals included.
 	CFItemHeader = "X-Aqmas-Item"
 )
+
+// CFDryRunQuery is the exact query string with which cf.read may send a ruleset write as a
+// dry run (docs/CLOUDFLARE.md 2.1): Cloudflare validates it and writes nothing.
+const CFDryRunQuery = "dry_run=true"
+
+// CFDryRun reports whether a raw query string asks Cloudflare for a dry run, read as Cloudflare
+// would read it: after percent-decoding, a dry_run parameter is present and every value of it
+// is "true" (Cloudflare accepts only true and false). A parameter that spells dry_run in any
+// other way (Dry_Run, dry%5Frun) or does not decode makes it no dry run, so that a real write
+// is never marked as one. Such a call is still treated as a write (scope, guard rails,
+// snapshots, audit); it is only marked.
+func CFDryRun(rawQuery string) bool {
+	n := 0
+	for _, kv := range strings.Split(rawQuery, "&") {
+		rk, rv, _ := strings.Cut(kv, "=")
+		k, err := url.QueryUnescape(rk)
+		if err != nil {
+			return false
+		}
+		if !strings.EqualFold(k, "dry_run") {
+			continue
+		}
+		if rk != "dry_run" {
+			return false
+		}
+		if v, err := url.QueryUnescape(rv); err != nil || v != "true" {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
 
 // Proxy refusal codes (CFErrorHeader; also errors[0].message prefix "aqmas <code>: ").
 const (
