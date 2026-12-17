@@ -126,30 +126,70 @@ func TestNewCredentialsExactCallOnly(t *testing.T) {
 			t.Errorf("%s not exact-call only", p)
 		}
 	}
+}
+
+// No route of a named scope is on the new credential list: a named scope would lose it. Both
+// directions: every spelling of every route (each literal alternative, "a|b"), and every call
+// an entry covers (each method, the path and below) looked up among all named routes.
+func TestNewCredentialsNotInNamedScopes(t *testing.T) {
+	c := mustCat(t, matchCfg())
 	fill := map[string]string{"acct": tAcct, "zone": tZone, "tunnel": tTunnel, "db": tDB, "dbname": "app-db", "phase": "http_ratelimit"}
+	var spell func(segs []tseg, acc []string, out *[]string)
+	spell = func(segs []tseg, acc []string, out *[]string) {
+		if len(segs) == 0 {
+			*out = append(*out, "/"+strings.Join(acc, "/"))
+			return
+		}
+		s := segs[0]
+		switch {
+		case s.lits != nil:
+			for _, l := range s.lits {
+				spell(segs[1:], append(acc[:len(acc):len(acc)], l), out)
+			}
+		case s.rest:
+			spell(segs[1:], append(acc[:len(acc):len(acc)], "k"), out)
+		default:
+			v := fill[s.ph]
+			if v == "" {
+				v = "abc"
+			}
+			spell(segs[1:], append(acc[:len(acc):len(acc)], v), out)
+		}
+	}
+	n := 0
 	for scope, rs := range scopeRoutes {
 		for _, rd := range rs {
-			var segs []string
-			for _, s := range rd.segs {
-				switch {
-				case s.lits != nil:
-					segs = append(segs, s.lits[0])
-				case s.rest:
-					segs = append(segs, "k")
-				default:
-					v := fill[s.ph]
-					if v == "" {
-						v = "abc"
+			var paths []string
+			spell(rd.segs, nil, &paths)
+			for _, p := range paths {
+				for _, m := range rd.methods {
+					n++
+					cl := call(m, p)
+					for _, e := range builtinCredentials {
+						if e.matches(cl.Method, decodedLower(cl.Segments)) {
+							t.Errorf("%s route %s %s (%s) is on the new credential list (%s)", scope, m, rd.tmpl, p, e.text())
+						}
 					}
-					segs = append(segs, v)
 				}
 			}
-			for _, m := range rd.methods {
-				cl := call(m, "/"+strings.Join(segs, "/"))
-				for _, e := range builtinCredentials {
-					if e.matches(cl.Method, decodedLower(cl.Segments)) {
-						t.Errorf("%s route %s %s is on the new credential list (%s)", scope, m, rd.tmpl, e.text())
-					}
+		}
+	}
+	if n < 200 {
+		t.Fatalf("only %d route spellings checked", n)
+	}
+	for _, e := range builtinCredentials {
+		base := sample(e.denyEntry)
+		if strings.HasPrefix(base.Path, "/zones/x1") {
+			base = call(base.Method, "/zones/"+tZone+strings.TrimPrefix(base.Path, "/zones/x1"))
+		}
+		for _, m := range CallMethods {
+			for _, suffix := range []string{"", "/k1", "/k1/k2"} {
+				cl := call(m, base.Path+suffix)
+				if !e.matches(cl.Method, decodedLower(cl.Segments)) {
+					continue
+				}
+				if rd, _, ok := c.annotate(cl); ok {
+					t.Errorf("%s %s (entry %s) is a named scope's route %s", m, cl.Path, e.text(), rd.tmpl)
 				}
 			}
 		}
