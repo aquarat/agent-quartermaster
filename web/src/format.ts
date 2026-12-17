@@ -71,7 +71,8 @@ export function auditLabel(action: string): string {
 
 export const TTL_PRESETS = [900, 1800, 3600, 14400, 28800];
 /** "Don't ask again" on an SSH or Cloudflare card, in hours: the same 1, 6 and 24 hour steps as
- * every other kind (issue #23), up to the binding's class maximum (24 h at most). */
+ * every other kind (issue #23), up to the binding's class maximum (which the card adds as a
+ * step of its own when it is longer, e.g. 720 h for an owner device). */
 export const STANDING_PRESETS = [0, 1, 6, 24];
 
 /** TTL choices for an item: presets up to ttl_max, plus the requested value (clamped) if it

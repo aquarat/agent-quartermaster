@@ -129,6 +129,9 @@ export interface Api {
   /** Hosts → Workloads (docs/WORKLOADS.md): launchers, resources and workload grants. */
   workloads?(): Promise<import('./workloadplan').WorkloadView>;
   workloadsPost?<T>(path: 'challenge' | 'decide' | 'revoke', body: unknown): Promise<T>;
+  /** Approvals → automatic approvals of policies, with their time limits (issue #23). */
+  autoApprovals?(): Promise<import('./autoapprovalplan').AutoApprovalView>;
+  autoApprovalsPost?<T>(path: 'challenge' | 'renew' | 'off', body: unknown): Promise<T>;
   /** Hosts → agents reading and changing aqmas (docs/TREE.md). */
   tree?(): Promise<import('./treeplan').TreeView>;
   treePost?<T>(path: 'challenge' | 'decide' | 'revoke', body: unknown): Promise<T>;
@@ -231,6 +234,8 @@ export function createApi(opts: ApiOptions = {}): Api {
     fleetPost: (path, body) => call('POST', `/api/ui/fleet/${path}`, body),
     workloads: () => call('GET','/api/ui/workloads'),
     workloadsPost: (path, body) => call('POST', `/api/ui/workloads/${path}`, body),
+    autoApprovals: () => call('GET','/api/ui/auto-approvals'),
+    autoApprovalsPost: (path, body) => call('POST', `/api/ui/auto-approvals/${path}`, body),
     tree: () => call('GET','/api/ui/tree'),
     treePost: (path, body) => call('POST', `/api/ui/tree/${path}`, body),
     updates: () => call('GET','/api/ui/updates'),

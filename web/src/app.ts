@@ -98,6 +98,8 @@ import { Tray } from './tray';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
 import { targetProposalCard, webTargetsPanel, type OwnerTargets } from './targetProposals';
 import { kindBusy, kindContext, kindItems, kindWaiting, loadKinds, type KindDeps } from './queueKinds';
+import { autoApprovalList } from './autoApprovals';
+import type { AutoApprovalView } from './autoapprovalplan';
 import { orgKeyStep, orgRequestCard, orgRequestPlaceholder, orgRequestSettingsPanel, scopeStateOf, settingsDraft, type CardDraft, type OrgRequest, type ScopeDeps, type SettingsDraft, type SettingsView } from './orgRequests';
 
 const route = () => parseRoute(location.hash);
@@ -254,13 +256,14 @@ export function approveChoices(p: PendingItem, where: "card" | "sheet" = "card")
         "fieldset",
         { class: "chips" },
         h("legend", null, standLegend),
-        [...new Set([...STANDING_PRESETS, Math.min(p.max_standing_hours ?? 8, 24)])].filter((n) => n <= Math.min(p.max_standing_hours ?? 8, 24)).sort((a, b) => a - b).map((n) =>
+        [...new Set([...STANDING_PRESETS, p.max_standing_hours ?? 8])].filter((n) => n <= (p.max_standing_hours ?? 8)).sort((a, b) => a - b).map((n) =>
           h("label", { class: "chip" }, h("input", { type: "radio", name: name("standing"), value: String(n), checked: n === 0 }), h("span", null, n === 0 ? "No" : `for ${hours(n)}`)),
         ),
       );
   if (p.scoped_facts?.offers_indefinite) ttlSet.append(h("label", null, h("input", { type: "radio", name: name("ttl"), value: "-1" }), " Indefinite — until revoked"));
   const standard = Number(p.scoped_facts?.standing_default ?? 0);
   if (standard > 0 && standard <= (p.max_standing_hours ?? 0) * 3600) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "default" }), ` Policy default: ${duration(standard)}`));
+  if (p.scoped_facts?.offers_standing_indefinite) standSet?.append(h("label", null, h("input", { type: "radio", name: name("standing"), value: "-1" }), " Indefinite standing — until revoked"));
   return {
     el: h("div", { class: "approve-choices" }, ttlSet, standSet),
     read: () => {
@@ -405,6 +408,8 @@ export class App {
   private targetsView?: OwnerTargets;
   /** The views of the Approvals page's external kinds (queueKinds.ts), by kind. */
   private kindViews = new Map<string, unknown>();
+  /** Automatic approvals of policies and their time limits (undefined: this broker has none). */
+  private autoView?: AutoApprovalView;
   /** Their broker-wide settings (undefined: this broker has none). */
   private orgReqSettings?: SettingsView;
   /** What the owner typed on "Create and admit" cards, by request ID, kept across redraws. */
@@ -534,6 +539,8 @@ export class App {
       this.targetsView=s.catalogue_enabled&&this.api.targets?await this.api.targets().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):undefined;
       // Kinds with a route of their own (workloads, ...): on Approvals like any other request.
       this.kindViews=await loadKinds(this.api,s);
+      // Automatic approvals of policies (404: a broker before their time limits).
+      this.autoView=requested==='approvals'&&s.catalogue_enabled&&this.api.autoApprovals?await this.api.autoApprovals().catch((e)=>{if(e instanceof ApiError&&e.status===404)return undefined;throw e;}):this.autoView;
       if(this.tab.id()&&!this.seal?.active_windows?.some(w=>w.id===this.tab.id()))this.tab.forget();
       this.migration=s.migration;
       if(requested==='vault') this.vaultCF=await this.loadVaultCF();
@@ -943,7 +950,7 @@ export class App {
           "main",
           { class: "sections" },
           h("div", { class: "col col-queue" }, section("pending", "Waiting for you"), this.notifyOffer().el, section("decided", "Approved")),
-          h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles")),
+          h("div", { class: "col col-access" }, section("grants", "Active access", "tiles"), section("standing", "Auto-approvals", "tiles"), section("auto", "Automatic approvals", "tiles")),
         );
         break;
       case "activity":
@@ -1334,6 +1341,10 @@ export class App {
       false,
       touching,
     );
+    // Automatic approvals of policies (issue #23): held as they are while a Renew or Turn off
+    // is open in a row.
+    const auto = this.autoView;
+    this.section("auto", auto ?? null, () => (auto ? autoApprovalList(auto, this.kindDeps()) : []), !auto, touching || !!this.root.querySelector("#sec-auto .auto-slot > .actions, #sec-auto .auto-slot > p.muted"), auto?.items.filter((x) => x.live).length ?? 0);
     this.updateStatus();
     this.tick();
     if (this.focusId) {

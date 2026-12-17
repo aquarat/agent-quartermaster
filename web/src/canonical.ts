@@ -27,6 +27,7 @@ import { parseTemplatesPlan, templatePlanRows } from "./execplan";
 import { describeOrgRequest, describeOrgRequestSettings, parseOrgRequestPlan, parseOrgRequestSettingsPlan } from "./orgplan";
 import { WORKLOAD_ACTIONS, describeWorkload, parseWorkloadParams } from "./workloadplan";
 import { TREE_ACTIONS, describeTree, parseTreeParams } from "./treeplan";
+import { AUTO_APPROVAL_ACTIONS, describeAutoApproval, parseAutoApprovalParams } from "./autoapprovalplan";
 
 export interface Canonical {
   principal?: string; replaces_id?: string;
@@ -83,6 +84,9 @@ const ALLOWED_KEYS: Record<string, string[]> = {
   // aqmas's own data tree (docs/TREE.md): id a read request's or a write batch's ID, params
   // the record the card shows (web/src/treeplan.ts).
   tree: [...COMMON_KEYS, "params"],
+  // Renewing a policy automatic approval (issue #23): id the setting's ID, params the record
+  // the Approvals page shows (web/src/autoapprovalplan.ts).
+  auto_approval: [...COMMON_KEYS, "params"],
 };
 // kind "cloudflare" (API.md 5.4): a different, exact key set for request/standing/grant.
 const CF_KEYS: Record<string, string[]> = {
@@ -123,6 +127,7 @@ const ALLOWED_ACTIONS: Record<string, string[]> = {
   fleet: ["set"],
   workload: [...WORKLOAD_ACTIONS],
   tree: [...TREE_ACTIONS],
+  auto_approval: [...AUTO_APPROVAL_ACTIONS],
 };
 export const catalogueVerbs={organisation:['create'],service:['create'],credential_set:['create'],org_policy:['replace'],org_host:['admit','remove']};
 for(const [k,v] of Object.entries(catalogueVerbs)){ALLOWED_KEYS[k]=[...COMMON_KEYS,'plan'];ALLOWED_ACTIONS[k]=v;}
@@ -308,6 +313,14 @@ export function parseCanonical(text: string): Canonical {
     if (c.v !== 1) throw new CanonicalError("a tree decision requires canonical v1");
     try {
       parseTreeParams(c.params, c.action, c.id);
+    } catch (e) {
+      throw new CanonicalError((e as Error).message);
+    }
+  }
+  if (c.object === "auto_approval") {
+    if (c.v !== 1) throw new CanonicalError("an automatic approval renewal requires canonical v1");
+    try {
+      parseAutoApprovalParams(c.params, c.action, c.id);
     } catch (e) {
       throw new CanonicalError((e as Error).message);
     }
@@ -681,6 +694,11 @@ export function mismatches(c: Canonical, e: Expectation): string[] {
     cmp("v", c.v, 1);
     cmp("params", c.params, e.params ?? "");
   }
+  if (e.object === "auto_approval" || c.object === "auto_approval") {
+    // Exactly the setting the Approvals page shows (autoapprovalplan.ts autoApprovalParams).
+    cmp("v", c.v, 1);
+    cmp("params", c.params, e.params ?? "");
+  }
   cmp("requesting_host", c.requesting_host, e.requesting_host);
   cmp("kind", c.kind, e.kind);
   cmp("target", c.target, e.target);
@@ -952,6 +970,10 @@ export function describe(c: Canonical): Description {
   }
   if (c.object === "tree") {
     const d = describeTree(c.params, c.action, c.id);
+    return { headline: d.headline, headlineParts: d.parts, warnings: d.warnings, fields: d.rows };
+  }
+  if (c.object === "auto_approval") {
+    const d = describeAutoApproval(c.params, c.action, c.id);
     return { headline: d.headline, headlineParts: d.parts, warnings: d.warnings, fields: d.rows };
   }
   if (c.kind === "exec") return describeExec(c);

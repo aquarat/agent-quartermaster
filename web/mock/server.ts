@@ -50,6 +50,7 @@ import { ulid } from "./ulid";
 import { MockWorkloads } from "./workloads";
 import { MockTree } from "./tree";
 import type { TreeAction } from "../src/treeplan";
+import { autoApprovalParams, type AutoApprovalView } from "../src/autoapprovalplan";
 
 const b64url = (b: Uint8Array | Buffer) => Buffer.from(b).toString("base64url");
 const fromB64url = (s: string) => {
@@ -297,6 +298,8 @@ export class MockStore {
   configReview!: MockConfigReview;
   targets!: MockTargets;
   workloads = new MockWorkloads();
+  /** Automatic approvals of policies and their time limits (issue #23): none at first. */
+  autoApprovals: AutoApprovalView = { items: [], seconds: 86400 };
   /** Hosts → agents reading and changing aqmas (and their cards on Approvals). */
   tree = new MockTree();
   /** Hosts → aqmas on each host: the owner's fleet upgrade order. */
@@ -1207,6 +1210,38 @@ export function startMock(opts: MockOptions = {}) {
       store.fleet = { mode: "follow", version: target, setAt: new Date().toISOString(), revision: store.fleet.revision + 1 };
       store.audit("owner", "fleet_upgrade_set", "fleet:cli", `follow ${target}`);
       return json(view());
+    }
+    // Automatic approvals of policies and their time limits (issue #23): Renew is a passkey
+    // tap over the setting's record, Turn off needs the session only.
+    if (/^\/api\/ui\/auto-approvals(\/(challenge|renew|off))?$/.test(p)) {
+      needSession();
+      const v = store.autoApprovals;
+      if (!isPost) return json(v);
+      const find = (id: unknown) => v.items.find((x) => x.id === id) ?? (() => { throw new HttpError(409, "conflict", "no such automatic approval is on in its policy any more: reload"); })();
+      if (p.endsWith("/off")) {
+        const x = find(body.id);
+        if (!x.live) throw new HttpError(409, "conflict", "this automatic approval is not on (it lapsed or was turned off): reload");
+        Object.assign(x, { live: false, off: true });
+        store.audit("owner", "auto_approval_off", `auto_approval:${x.id}`, x.what);
+        return json({ ok: true });
+      }
+      if (p.endsWith("/challenge")) {
+        const x = find(body.id);
+        const canonical = { v: 1, action: "renew", object: "auto_approval", id: x.id, params: autoApprovalParams(x, v.seconds), nonce: rid(32), issued_at: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
+        const text = canonicalJSON(canonical);
+        const { id: cid, rec } = issue("action", { canonical, canonicalText: text, sessionBound: session }, createHash("sha256").update(text, "utf8").digest());
+        return json({ challenge_id: cid, canonical: text, public_key: requestOptions(req, rec.challenge, true) });
+      }
+      const rec = take(body.challenge_id, "action");
+      if (rec.sessionBound !== session) throw new HttpError(403, "forbidden", "challenge belongs to another session");
+      if (rec.canonical?.object !== "auto_approval") throw new HttpError(400, "bad_request", "challenge is for a different object");
+      checkCredential(body.assertion, rec, "webauthn.get");
+      const x = find(rec.canonical.id);
+      const now = Date.now();
+      Object.assign(x, { live: true, off: false, armed_at: now, armed_by: "renew", expires_at: now + v.seconds * 1000 });
+      store.applied.push({ object: "auto_approval", action: "renew", canonical: rec.canonical });
+      store.audit("owner", "auto_approval_renew", `auto_approval:${x.id}`, x.what);
+      return json({ ok: true });
     }
     // Hosts → Workloads (docs/WORKLOADS.md).
     if (/^\/api\/ui\/workloads(\/(challenge|decide|revoke))?$/.test(p)) {
