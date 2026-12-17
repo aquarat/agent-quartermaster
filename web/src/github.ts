@@ -81,7 +81,6 @@ export interface GHChoice {
 }
 export type GHDecision = "github-approve" | "github-deny" | "github-revoke" | "github-standing-revoke";
 
-export const STANDING_CHOICES = [3600, 21600, 86400] as const;
 
 // ---- tokens ----
 

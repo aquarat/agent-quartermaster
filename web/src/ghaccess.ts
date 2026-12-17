@@ -49,7 +49,8 @@ export const DEFAULT_TTL_SECONDS = 3600;
 export const MAX_REPOSITORIES = 100;
 export const DEFAULT_MAX_REPOS = 10;
 export const MAX_PATTERNS = 100;
-export const MAX_STANDING_SECONDS = 86400;
+/** The most a bounds limit can be ([ttl] rule_max_hours at its highest); the page offers no more than the broker's ceiling, which the broker checks. */
+export const MAX_STANDING_SECONDS = 720 * 3600;
 export const TOKEN_EXPIRY_WARN_DAYS = 10;
 
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})\/[a-z0-9._-]{1,100}$/;
@@ -180,7 +181,7 @@ export function boundsProblem(b: Bounds, workflows: boolean): string | null {
   if (!int(b.max_repositories) || b.max_repositories < 1 || b.max_repositories > MAX_REPOSITORIES) return `max_repositories is 1 to ${MAX_REPOSITORIES}`;
   if (!int(b.max_ttl_seconds) || b.max_ttl_seconds < MIN_TTL_SECONDS || b.max_ttl_seconds > MAX_TTL_SECONDS || b.max_ttl_seconds % 60 !== 0) return "max_ttl_seconds is 60 to 28800, in whole minutes";
   if (!int(b.default_ttl_seconds) || b.default_ttl_seconds < MIN_TTL_SECONDS || b.default_ttl_seconds > b.max_ttl_seconds || b.default_ttl_seconds % 60 !== 0) return "default_ttl_seconds is 60 to max_ttl_seconds, in whole minutes";
-  if (!int(b.standing_cap_seconds) || b.standing_cap_seconds < 0 || b.standing_cap_seconds > MAX_STANDING_SECONDS || b.standing_cap_seconds % 60 !== 0) return "standing_cap_seconds is 0 to 86400, in whole minutes";
+  if (!int(b.standing_cap_seconds) || b.standing_cap_seconds < 0 || b.standing_cap_seconds > MAX_STANDING_SECONDS || b.standing_cap_seconds % 60 !== 0) return "standing_cap_seconds is 0 to 2592000, in whole minutes";
   return null;
 }
 

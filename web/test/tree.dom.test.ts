@@ -44,7 +44,7 @@ describe("tree canonical text", () => {
     expect(params).not.toContain("macOS"); // the reason is not signed
     for (const bad of [
       readParams({ ...read, path: "fleet/../audit" }, 900, 0),
-      readParams(read, 900, 86401),
+      readParams(read, 900, 720 * 3600 + 60),
       readParams(read, 0, 0),
       JSON.stringify({ ...JSON.parse(params), reason: "x" }),
       JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(params)).reverse())),

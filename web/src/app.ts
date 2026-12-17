@@ -86,7 +86,7 @@ import { itemDeleteItems } from './itemDelete';
 import { describeProposalCard } from './describePage';
 import { descriptionsKey, setDescriptions } from './describe';
 import { BastionPanel, bastionCard, bastionChoice, bastionSummary, decisionLines, queuedTaskCard, rootConfirmBlock, syncRootBanner } from './bastion';
-import type { VaultState } from './vault';
+import { ruleMaxSeconds, type VaultState } from './vault';
 import { VaultView, type VaultViewHost } from './vaultView';
 import type { VaultCF } from './vaultItems';
 import { buildItems } from './vaultItems';
@@ -364,6 +364,7 @@ export class App {
       propose: (t, c) => this.sheet.openCatalogue(t, c),
       createScope: (scope, review) => createScope(this.api, this.auth, this.seal!, this.state?.passkeys ?? [], scope, review, () => this.changed(), this.browser),
       readinessNote: () => this.readinessNote(),
+      ruleMax: () => ruleMaxSeconds(this.vaultState),
     };
   }
   private tray?: Tray;

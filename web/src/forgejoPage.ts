@@ -9,18 +9,18 @@ import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import { ago, absoluteTime, countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type Bounds, CAPABILITIES, HIGH_RISK_MAX_SECONDS, LEVELS, MAX_REPOSITORIES, accessHighRisk, botNameProblem, boundsProblem, defaultBounds, isHighRisk, isWildcard, levelRank, lookupCap, normalise, sortedSet, validPattern } from "./fjaccess";
-import { type FJChoice, type FJDecision, type FJIssueDecision, type ForgejoCreated, type SealedToken, STANDING_CHOICES, TOKEN_BAD, catalogueMismatch, choiceProblem, describeBounds, footerNamesHost, forgejoBounds, forgejoCheck, forgejoCreate, forgejoDecision, forgejoIssueDecision, forgejoRecheck, forgejoToken, issueLink, issueShownProblem, normaliseBaseURL, tokenProblem } from "./forgejo";
+import { type FJChoice, type FJDecision, type FJIssueDecision, type ForgejoCreated, type SealedToken, TOKEN_BAD, catalogueMismatch, choiceProblem, describeBounds, footerNamesHost, forgejoBounds, forgejoCheck, forgejoCreate, forgejoDecision, forgejoIssueDecision, forgejoRecheck, forgejoToken, issueLink, issueShownProblem, normaliseBaseURL, tokenProblem } from "./forgejo";
 import { askedAt, type QueueItem } from "./queue";
 import { readyCeremony } from "./readyCard";
 import { type SealView } from "./sealPanel";
 import type { FJCheck, FJIssue, FJItemView, FJOwnerIssue, FJOwnerRequest, FJRecheck } from "./types";
-import { type VaultSet, type VaultState, newSetId } from "./vault";
-import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, copyButton, slugify, type VaultHost } from "./vaultPage";
+import { type VaultSet, type VaultState, limitOptions, newSetId, ruleSteps, ruleWords } from "./vault";
+import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, copyButton, hostRuleMax, slugify, type VaultHost } from "./vaultPage";
 
 const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string }) => `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
 const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
 const heading = (o: string, s: string, i: string) => h("h3", { class: "vault-scope" }, h("bdi", null, vt(o)), " › ", h("bdi", null, vt(s)), " › ", h("bdi", null, vt(i)));
-const words = (s: number) => (s === 0 ? "off" : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
+const words = (s: number) => ruleWords(s);
 const utf8 = new TextEncoder();
 const when = (t: number) => h("time", { "data-since": String(t), datetime: new Date(t).toISOString(), title: absoluteTime(t) }, ago(t));
 
@@ -78,7 +78,7 @@ export function botCommands(name: string): string {
 // ---- the bounds editor ----
 
 /** Inputs for every bound; read() gives the bounds or the reason they are refused. */
-export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; read(): Bounds | string } {
+export function boundsEditor(initial: Bounds, idp: string, most: number): { el: HTMLElement; read(): Bounds | string } {
   const repos = h("textarea", { class: "mono", id: `${idp}-repos`, spellcheck: "false", autocomplete: "off", "aria-label": "Repository patterns" });
   repos.rows = 3;
   repos.value = initial.repositories.join("\n");
@@ -106,7 +106,7 @@ export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; r
   const regURL = h("input", { type: "text", class: "text mono", id: `${idp}-registry`, spellcheck: "false", autocomplete: "off", placeholder: "https://forge.example.com:8443" });
   regURL.value = initial.registry_url ?? "";
   const standing = h("select", { class: "text", id: `${idp}-standing` });
-  for (const s of sortedSet([0, ...STANDING_CHOICES, initial.standing_cap_seconds].map(String)).map(Number).sort((a, b) => a - b)) standing.append(h("option", { value: String(s) }, words(s)));
+  for (const s of limitOptions(most, initial.standing_cap_seconds)) standing.append(h("option", { value: String(s) }, words(s)));
   standing.value = String(initial.standing_cap_seconds);
   const el = h(
     "div",
@@ -334,7 +334,7 @@ export function newForgejo(host: VaultHost, seal: SealView, { org, service }: Pl
       next3.disabled = r.blocks;
       if (r.blocks) return;
       sealed = s;
-      editor = boundsEditor(defaultBounds(), "fjn");
+      editor = boundsEditor(defaultBounds(), "fjn", hostRuleMax(host));
       replace(boundsBox, editor.el);
       if (!title.value) {
         title.value = "Forgejo";
@@ -549,7 +549,7 @@ export function forgejoView(host: VaultHost, seal: SealView, set: VaultSet, forg
     h("h4", null, "Use it on a host"),
     cmds.map((c) => h("div", { class: "command" }, h("pre", null, h("code", null, vt(c))), copyButton(() => c))),
   ]);
-  const ed = boundsEditor(g.bounds, `fjb-${set.set_id}`);
+  const ed = boundsEditor(g.bounds, `fjb-${set.set_id}`, hostRuleMax(host));
   const error = h("p", { class: "error", role: "alert" });
   const save = btn("Review bounds…", "approve small", () => {
     const nb = ed.read();
@@ -679,7 +679,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
   const draw = () => {
     const c = choice();
     const hi = accessHighRisk(c);
-    const offer = hi ? [] : STANDING_CHOICES.filter((s) => s <= req.standing_cap_seconds);
+    const offer = hi ? [] : ruleSteps(req.standing_cap_seconds);
     const was = st.value;
     replace(st, h("option", { value: "0" }, "just this once"), offer.map((s) => h("option", { value: String(s) }, words(s))));
     st.value = offer.map(String).includes(was) ? was : "0";

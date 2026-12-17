@@ -10,6 +10,7 @@ import { h, replace, type Child } from "./dom";
 import { CHALLENGE_LIFETIME_MS, FlowError, explainError } from "./flows";
 import { ago, countdown, duration, visibleText as vt } from "./format";
 import { TREE_WRITE_ACTIONS, oldText, readParams, valueText, writeParams, type TreeAction, type TreeRequest, type TreeView } from "./treeplan";
+import { ruleSteps } from "./vault";
 import { decodeRequestOptions, encodeAssertion, unwrapPublicKey, type Authenticator } from "./webauthn";
 
 export interface PreparedTree {
@@ -88,9 +89,11 @@ export function grantChoices(asked: number): number[] {
   return [...new Set([asked, ...[3600, 1800, 900, 300].filter((s) => s < asked)])];
 }
 
-/** "Don't ask again" lengths the owner may pick for a grant of ttl: none, or at least ttl and at most max. */
+/** "Don't ask again" lengths the owner may pick for a grant of ttl: none, or at least ttl and at
+ * most max (the view's max_rule_seconds, the broker's ceiling): 1, 4, 8 and 24 hours, then 3,
+ * 7 and 30 days and max itself only where max allows them. */
 export function ruleChoices(ttl: number, max: number): number[] {
-  return [0, ...[3600, 4 * 3600, 8 * 3600, 86400].filter((s) => s >= ttl && s <= max)];
+  return [0, ...ruleSteps(max, [3600, 4 * 3600, 8 * 3600, 86400]).filter((s) => s >= ttl)];
 }
 
 export interface TreeHooks {

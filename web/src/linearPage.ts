@@ -8,18 +8,18 @@ import { approvalCard, fact, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import { ago, absoluteTime, countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type Bounds, type Team, CAPABILITIES, HIGH_RISK_MAX_SECONDS, LEVELS, LEVEL_TITLES, accessHighRisk, boundsProblem, defaultBounds, isHighRisk, lookupCap, sortedSet } from "./linaccess";
-import { type LinChoice, type LinDecision, type LinearCreated, type SealedKey, KEY_BAD, STANDING_CHOICES, catalogueMismatch, choiceProblem, describeBounds, keyProblem, keyWarning, levelsUpTo, linearBounds, linearCheck, linearCreate, linearDecision, linearKey, linearRecheck, teamDiff, teamsText } from "./linear";
+import { type LinChoice, type LinDecision, type LinearCreated, type SealedKey, KEY_BAD, catalogueMismatch, choiceProblem, describeBounds, keyProblem, keyWarning, levelsUpTo, linearBounds, linearCheck, linearCreate, linearDecision, linearKey, linearRecheck, teamDiff, teamsText } from "./linear";
 import { askedAt, type QueueItem } from "./queue";
 import { readyCeremony } from "./readyCard";
 import { type SealView } from "./sealPanel";
 import type { LinCheck, LinItemView, LinOwnerRequest, LinRecheck } from "./types";
-import { type VaultSet, type VaultState, newSetId } from "./vault";
-import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, copyButton, slugify, type VaultHost } from "./vaultPage";
+import { type VaultSet, type VaultState, limitOptions, newSetId, ruleSteps, ruleWords } from "./vault";
+import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, copyButton, hostRuleMax, slugify, type VaultHost } from "./vaultPage";
 
 const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string }) => `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
 const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
 const heading = (o: string, s: string, i: string) => h("h3", { class: "vault-scope" }, h("bdi", null, vt(o)), " › ", h("bdi", null, vt(s)), " › ", h("bdi", null, vt(i)));
-const words = (s: number) => (s === 0 ? "off" : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
+const words = (s: number) => ruleWords(s);
 const when = (t: number) => h("time", { "data-since": String(t), datetime: new Date(t).toISOString(), title: absoluteTime(t) }, ago(t));
 
 /** One capability as the card names it: its name and the page's own description. */
@@ -56,7 +56,7 @@ function passwordInput(id: string): HTMLInputElement {
 // ---- the bounds editor ----
 
 /** Inputs for every bound; read() gives the bounds or the reason they are refused. */
-export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; read(): Bounds | string } {
+export function boundsEditor(initial: Bounds, idp: string, most: number): { el: HTMLElement; read(): Bounds | string } {
   const levels = h("select", { class: "text", id: `${idp}-levels` }, LEVELS.map((l, i) => h("option", { value: String(i + 1) }, LEVELS.slice(0, i + 1).join(", "))));
   levels.value = String(Math.max(1, initial.levels.length));
   const caps = new Map<string, HTMLInputElement>();
@@ -74,7 +74,7 @@ export function boundsEditor(initial: Bounds, idp: string): { el: HTMLElement; r
   const defMin = num("defttl", initial.default_ttl_seconds / 60, "Default minutes");
   const maxMin = num("maxttl", initial.max_ttl_seconds / 60, "Longest minutes (at most 480)");
   const standing = h("select", { class: "text", id: `${idp}-standing` });
-  for (const s of sortedSet([0, ...STANDING_CHOICES, initial.standing_cap_seconds].map(String)).map(Number).sort((a, b) => a - b)) standing.append(h("option", { value: String(s) }, words(s)));
+  for (const s of limitOptions(most, initial.standing_cap_seconds)) standing.append(h("option", { value: String(s) }, words(s)));
   standing.value = String(initial.standing_cap_seconds);
   const el = h(
     "div",
@@ -256,7 +256,7 @@ export function newLinear(host: VaultHost, seal: SealView, { org, service }: Pla
       next.disabled = r.blocks;
       if (r.blocks) return;
       sealed = s;
-      editor = boundsEditor(defaultBounds(), "linn");
+      editor = boundsEditor(defaultBounds(), "linn", hostRuleMax(host));
       replace(boundsBox, editor.el);
       if (!title.value) {
         title.value = "Linear";
@@ -477,7 +477,7 @@ export function linearView(host: VaultHost, seal: SealView, set: VaultSet, forge
     h("h4", null, "Use it on a host"),
     cmds.map((c) => h("div", { class: "command" }, h("pre", null, h("code", null, vt(c))), copyButton(() => c))),
   ]);
-  const ed = boundsEditor(g.bounds, `linb-${set.set_id}`);
+  const ed = boundsEditor(g.bounds, `linb-${set.set_id}`, hostRuleMax(host));
   const error = h("p", { class: "error", role: "alert" });
   const save = btn("Review bounds…", "approve small", () => {
     const nb = ed.read();
@@ -613,7 +613,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: LinO
   const draw = () => {
     const c = choice();
     const hi = accessHighRisk(c);
-    const offer = hi ? [] : STANDING_CHOICES.filter((s) => s <= req.standing_cap_seconds);
+    const offer = hi ? [] : ruleSteps(req.standing_cap_seconds);
     const was = st.value;
     replace(st, h("option", { value: "0" }, "just this once"), offer.map((s) => h("option", { value: String(s) }, words(s))));
     st.value = offer.map(String).includes(was) ? was : "0";

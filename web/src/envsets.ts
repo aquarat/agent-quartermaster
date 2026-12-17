@@ -11,6 +11,7 @@ import { countdown, newestFirst, visibleText } from "./format";
 import { askedAt, type QueueItem } from "./queue";
 import { readyCeremony } from "./readyCard";
 import { blockReason, blockedNames, credentialShaped, deliverable, resolveReview, validName, type NameReview, type Outcome } from "./envnames";
+import { ruleSteps } from "./vault";
 export interface Binding {
   path: string;
   title: string;
@@ -158,9 +159,11 @@ export function standingWords(seconds: number, host: string, path: string, mode:
   const how = mode === "get" ? "aqmas get" : mode === "process" ? "aqmas run" : mode === "file" ? "aqmas checkout" : "aqmas checkout-shell";
   return `For the next ${hoursWords(seconds)}, ${host} gets ${path} whenever it asks with ${how}, without asking you. Each delivery is logged. It ends early if the value changes, the host or policy changes, or you revoke it here.`;
 }
-/** The "don't ask again" durations a card may offer: the usual steps up to the set's limit. */
+/** The "don't ask again" durations a card may offer: the usual steps up to the set's limit,
+ * which the broker sends within its ceiling ([ttl] rule_max_hours): 3, 7 and 30 days only
+ * where both allow them. */
 export function standingChoices(cap: number): number[] {
-  return [3600, 21600, 86400].filter((s) => s <= cap);
+  return ruleSteps(cap);
 }
 const bindingKeys = [
   "path",

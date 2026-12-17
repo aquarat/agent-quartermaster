@@ -35,7 +35,6 @@ export interface FJChoice {
 export type FJDecision = "forgejo-approve" | "forgejo-deny" | "forgejo-revoke" | "forgejo-standing-revoke";
 export type FJIssueDecision = "forgejo-issue-approve" | "forgejo-issue-deny";
 
-export const STANDING_CHOICES = [3600, 21600, 86400] as const;
 
 // ---- the item ----
 

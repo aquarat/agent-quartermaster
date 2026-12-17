@@ -716,12 +716,36 @@ export async function vaultPolicy(api: Api, v: SealView, org: VaultOrg, allowRev
 
 /** The steps of "don't ask again" the pages offer, in seconds. */
 export const STANDING_STEPS = [3600, 21600, 86400] as const;
+/** The longer steps, offered only where the broker's ceiling ([ttl] rule_max_hours, the vault
+ * state's rule_max_seconds) and the item's limit allow them: 3, 7 and 30 days. */
+export const LONG_STANDING_STEPS = [3 * 86400, 7 * 86400, 30 * 86400] as const;
+/** The most any broker allows ([ttl] rule_max_hours at its highest, 720 hours). */
+export const RULE_MAX_CEILING = 720 * 3600;
 export const STANDING_CAP_DEFAULT = 3600;
 export const standingCap = (s: { standing_cap_seconds?: number }) => s.standing_cap_seconds ?? STANDING_CAP_DEFAULT;
 
-/** The most a set's "longest don't-ask-again" may be: up to the broker's ceiling for a key
- * (`ruleMax`, the vault state's rule_max_seconds), 24 hours at most for env sets and secrets. */
-export const standingCapMost = (set: Pick<VaultSet, "kind">, ruleMax: number) => (set.kind === "ssh-key" || set.kind === "signer" ? ruleMax : Math.min(86400, ruleMax));
+/** The "don't ask again" steps up to cap, in seconds: 1, 6 and 24 hours, 3, 7 and 30 days, and
+ * cap itself when it is longer than a day and not a step. `short` replaces the steps up to a
+ * day (the data tree offers 1, 4, 8 and 24 hours). */
+export function ruleSteps(cap: number, short: readonly number[] = STANDING_STEPS): number[] {
+  const out: number[] = [...short, ...LONG_STANDING_STEPS].filter((s) => s <= cap);
+  if (cap > 86400 && !out.includes(cap)) out.push(cap);
+  return out;
+}
+
+/** A limit in words for the pages' selects: off, minutes, hours up to a day, whole days beyond. */
+export const ruleWords = (s: number, off = "off") =>
+  s === 0 ? off : s > 86400 && s % 86400 === 0 ? `${s / 86400} days` : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`;
+
+/** The options of an item's "longest don't ask again" select: off, the steps up to `most` (the
+ * broker's ceiling), and the current limit, which the broker keeps even above a ceiling
+ * lowered since. */
+export const limitOptions = (most: number, current: number) => [...new Set([0, ...ruleSteps(most), current])].sort((a, b) => a - b);
+
+/** The most a set's "longest don't-ask-again" may be: the broker's ceiling (`ruleMax`, the
+ * vault state's rule_max_seconds), for keys, env sets and secrets alike (decision
+ * 261217-163555-01). */
+export const standingCapMost = (_set: Pick<VaultSet, "kind">, ruleMax: number) => ruleMax;
 
 /** The set's "longest don't-ask-again": how long one approval may cover later requests.
  * `ruleMax` is the vault state's rule_max_seconds (ruleMaxSeconds). */

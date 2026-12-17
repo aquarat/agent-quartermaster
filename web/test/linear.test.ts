@@ -35,7 +35,7 @@ describe("vocabulary (internal/linaccess)", () => {
     const lim = (n: string) => Number(new RegExp(`\\b${n}\\s*=\\s*(\\d[\\d *]*)`).exec(go)![1]!.split("*").reduce((a, b) => a * Number(b.trim()), 1));
     expect([lin.HIGH_RISK_MAX_SECONDS, lin.MAX_TTL_SECONDS, lin.MIN_TTL_SECONDS, lin.DEFAULT_TTL_SECONDS, lin.MAX_STANDING_SECONDS]).toEqual(["HighRiskMaxSeconds", "MaxTTLSeconds", "MinTTLSeconds", "DefaultTTLSeconds", "MaxStandingSeconds"].map(lim));
   });
-  test("bounds: the defaults validate; levels are a prefix; don't ask again 0-24 h", () => {
+  test("bounds: the defaults validate; levels are a prefix; don't ask again 0-720 h (the broker checks its ceiling)", () => {
     const b = lin.defaultBounds();
     expect(lin.boundsProblem(b)).toBeNull();
     expect(b.standing_cap_seconds).toBe(0);
@@ -43,7 +43,10 @@ describe("vocabulary (internal/linaccess)", () => {
     expect(lin.boundsProblem({ ...b, levels: ["comment"] })).not.toBeNull();
     expect(lin.boundsProblem({ ...b, levels: ["read", "comment"] })).toBeNull();
     expect(lin.boundsProblem({ ...b, standing_cap_seconds: 86400 })).toBeNull();
-    expect(lin.boundsProblem({ ...b, standing_cap_seconds: 86460 })).toContain("standing");
+    expect(lin.boundsProblem({ ...b, standing_cap_seconds: 86460 })).toBeNull();
+    expect(lin.boundsProblem({ ...b, standing_cap_seconds: 720 * 3600 })).toBeNull();
+    expect(lin.boundsProblem({ ...b, standing_cap_seconds: 720 * 3600 + 60 })).toContain("standing");
+    expect(lin.boundsProblem({ ...b, standing_cap_seconds: 86430 })).toContain("standing");
     expect(lin.admitsProblem({ ...b, levels: ["read"] }, { level: "comment", caps: [] })).toContain("level comment");
     expect(lin.admitsProblem({ ...b, caps: ["files"] }, { level: "read", caps: ["delete"] })).toContain("delete");
     expect(lin.within({ level: "read", caps: ["files"] }, { level: "comment", caps: ["files", "move"] })).toBe(true);

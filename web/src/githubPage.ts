@@ -10,17 +10,17 @@ import { type Child, append, h, replace } from "./dom";
 import { ago, absoluteTime, countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type Bounds, CAPABILITIES, CAP_WORKFLOWS, HIGH_RISK_MAX_SECONDS, LEVELS, MAX_REPOSITORIES, accessHighRisk, boundsProblem, defaultBounds, isHighRisk, isWildcard, levelRank, lookupCap, normalise, sortedSet, validPattern } from "./ghaccess";
 import { type Finding, GITHUB_TOKENS, RECOMMENDED_SCOPES, WORKFLOW_SCOPE, capsLacking, covers, expiryShort, mainTokenURL, missingScopes, pairFindings, scopeDrift, tokenFindings, tokenShape, workflowTokenURL } from "./ghscopes";
-import { type GHChoice, type GHDecision, type GHOwnerRequest, type GHRecheck, type GHTokenRecord, type GitHubCreated, type SealedTokens, STANDING_CHOICES, catalogueMismatch, choiceProblem, describeBounds, githubBounds, githubCheck, githubCreate, githubDecision, githubRecheck, githubReplace, workflowCapable } from "./github";
+import { type GHChoice, type GHDecision, type GHOwnerRequest, type GHRecheck, type GHTokenRecord, type GitHubCreated, type SealedTokens, catalogueMismatch, choiceProblem, describeBounds, githubBounds, githubCheck, githubCreate, githubDecision, githubRecheck, githubReplace, workflowCapable } from "./github";
 import { type SealView } from "./sealPanel";
 import { askedAt, type QueueItem } from "./queue";
 import { readyCeremony } from "./readyCard";
-import { type VaultSet, type VaultState, newSetId } from "./vault";
-import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, slugify, type VaultHost } from "./vaultPage";
+import { type VaultSet, type VaultState, limitOptions, newSetId, ruleSteps, ruleWords } from "./vault";
+import { type Place, SLUG_RE, TITLE_RE, btn, ceremony, hostRuleMax, slugify, type VaultHost } from "./vaultPage";
 
 const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string }) => `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
 const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
 const heading = (o: string, s: string, i: string) => h("h3", { class: "vault-scope" }, h("bdi", null, vt(o)), " › ", h("bdi", null, vt(s)), " › ", h("bdi", null, vt(i)));
-const words = (s: number) => (s === 0 ? "off" : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
+const words = (s: number) => ruleWords(s);
 
 /** One capability as the card names it: its name and the page's own description. */
 function capLine(name: string): HTMLElement {
@@ -81,7 +81,7 @@ function watchShape(input: HTMLInputElement, out: HTMLElement, changed: (ok: boo
 
 /** Inputs for every bound; read() gives the bounds or the reason they are refused. `lacking`
  * marks the capabilities the token cannot serve (its missing scopes): GitHub would refuse them. */
-export function boundsEditor(initial: Bounds, workflows: boolean, idp: string, lacking?: Map<string, string[]>): { el: HTMLElement; read(): Bounds | string } {
+export function boundsEditor(initial: Bounds, workflows: boolean, idp: string, most: number, lacking?: Map<string, string[]>): { el: HTMLElement; read(): Bounds | string } {
   const repos = h("textarea", { class: "mono", id: `${idp}-repos`, spellcheck: "false", autocomplete: "off", "aria-label": "Repository patterns" });
   repos.rows = 3;
   repos.value = initial.repositories.join("\n");
@@ -110,7 +110,7 @@ export function boundsEditor(initial: Bounds, workflows: boolean, idp: string, l
   const defMin = num("defttl", initial.default_ttl_seconds / 60, "Default minutes");
   const maxMin = num("maxttl", initial.max_ttl_seconds / 60, "Longest minutes (at most 480)");
   const standing = h("select", { class: "text", id: `${idp}-standing` });
-  for (const s of sortedSet([0, ...STANDING_CHOICES, initial.standing_cap_seconds].map(String)).map(Number).sort((a, b) => a - b)) standing.append(h("option", { value: String(s) }, words(s)));
+  for (const s of limitOptions(most, initial.standing_cap_seconds)) standing.append(h("option", { value: String(s) }, words(s)));
   standing.value = String(initial.standing_cap_seconds);
   const el = h(
     "div",
@@ -330,7 +330,7 @@ export function newGitHub(host: VaultHost, seal: SealView, { org, service }: Pla
       if (r.blocks) return;
       sealed = s;
       const workflows = workflowCapable(s.check.main, s.check.workflow);
-      editor = boundsEditor(defaultBounds(workflows), workflows, "ghn", capsLacking(s.check.main.scopes));
+      editor = boundsEditor(defaultBounds(workflows), workflows, "ghn", hostRuleMax(host), capsLacking(s.check.main.scopes));
       replace(boundsBox, editor.el);
       if (!title.value) {
         title.value = "GitHub";
@@ -638,7 +638,7 @@ export function githubView(host: VaultHost, seal: SealView, set: VaultSet, forge
     h("div", { class: "command" }, h("pre", null, h("code", null, cmd))),
   ]);
   // Edit the bounds.
-  const ed = b ? boundsEditor(b, workflows, `ghb-${set.set_id}`, set.main ? capsLacking(set.main.scopes) : undefined) : undefined;
+  const ed = b ? boundsEditor(b, workflows, `ghb-${set.set_id}`, hostRuleMax(host), set.main ? capsLacking(set.main.scopes) : undefined) : undefined;
   const error = h("p", { class: "error", role: "alert" });
   const save = btn("Review bounds…", "approve small", () => {
     const nb = ed!.read();
@@ -756,7 +756,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
   const draw = () => {
     const c = choice();
     const hi = accessHighRisk(c);
-    const offer = hi ? [] : STANDING_CHOICES.filter((s) => s <= req.standing_cap_seconds);
+    const offer = hi ? [] : ruleSteps(req.standing_cap_seconds);
     const was = st.value;
     replace(st, h("option", { value: "0" }, "just this once"), offer.map((s) => h("option", { value: String(s) }, words(s))));
     st.value = offer.map(String).includes(was) ? was : "0";

@@ -23,8 +23,6 @@ export interface LinChoice {
 }
 export type LinDecision = "linear-approve" | "linear-deny" | "linear-revoke" | "linear-standing-revoke";
 
-/** "Don't ask again" lengths a card offers, up to the item's limit. */
-export const STANDING_CHOICES = [3600, 21600, 86400] as const;
 
 // ---- the item ----
 

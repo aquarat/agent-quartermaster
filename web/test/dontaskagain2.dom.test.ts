@@ -116,8 +116,8 @@ describe("signing with a key: don't ask again on the card", () => {
 
   test("offered up to the key's limit, never while it or the broker's hourly cap is off", async () => {
     const { signItems } = await import("../src/vaultPage");
-    const options = (cap: number, perHour?: number) => {
-      const card = signItems(host, seal, state(cap, perHour, [req()]))[0]!.card() as HTMLElement;
+    const options = (cap: number, perHour?: number, ruleMax = 86400) => {
+      const card = signItems(host, seal, state(cap, perHour, [req()], [], ruleMax))[0]!.card() as HTMLElement;
       const sel = card.querySelector<HTMLSelectElement>("select.sign-standing");
       return sel ? [...sel.options].map((o) => Number(o.value)) : [];
     };
@@ -128,7 +128,11 @@ describe("signing with a key: don't ask again on the card", () => {
     expect(options(21600, 30)).toEqual([0, 3600, 21600]);
     expect(options(86400, 30)).toEqual([0, 3600, 21600, 86400]);
     // A key may allow longer than 24 hours when the broker's ceiling does.
-    expect(options(720 * 3600, 30)).toEqual([0, 3600, 21600, 86400, 720 * 3600]);
+    expect(options(720 * 3600, 30, 720 * 3600)).toEqual([0, 3600, 21600, 86400, 3 * 86400, 7 * 86400, 30 * 86400]);
+    // Never more than the broker accepts: a limit above a ceiling lowered since is offered up to the ceiling.
+    expect(options(720 * 3600, 30)).toEqual([0, 3600, 21600, 86400]);
+    // A limit that is not a step is offered itself; the steps beyond a day stop below it.
+    expect(options(48 * 3600, 30, 720 * 3600)).toEqual([0, 3600, 21600, 86400, 48 * 3600]);
   });
 
   test("a chosen rule says plainly that the host can have anything signed", async () => {
@@ -167,7 +171,7 @@ describe("signing with a key: don't ask again on the card", () => {
     const forms = new VaultForms(host);
     forms.bind(state(0, 30, [], [], 720 * 3600), seal);
     const box = forms.standingLine(set(0));
-    expect([...box.querySelectorAll("option")].map((o) => Number(o.getAttribute("value")))).toEqual([0, 3600, 21600, 86400, 720 * 3600]);
+    expect([...box.querySelectorAll("option")].map((o) => Number(o.getAttribute("value")))).toEqual([0, 3600, 21600, 86400, 3 * 86400, 7 * 86400, 30 * 86400]);
     expect(box.textContent).toContain("ANYTHING signed with this key");
     expect(box.textContent).toContain("up to 30 signatures an hour");
     expect(box.textContent).toContain("keep it off for a release key");

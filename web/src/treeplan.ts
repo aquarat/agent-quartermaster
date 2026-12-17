@@ -91,7 +91,8 @@ const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ROOTS = ["approvals", "audit", "catalogue", "fleet", "hosts", "seal"];
 const VALUE = /^(true|false|-?(0|[1-9][0-9]{0,17})|"[a-z][a-z0-9-]{0,31}")$/;
 const MAX_READ = 86400;
-const MAX_RULE = 86400;
+/** The most a read rule can be ([ttl] rule_max_hours at its highest; api.TreeMaxRuleSeconds). */
+const MAX_RULE = 720 * 3600;
 
 /** Go's encoding/json without HTML escaping still escapes U+2028 and U+2029. */
 function goJSON(v: unknown): string {

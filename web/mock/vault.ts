@@ -1249,9 +1249,9 @@ export class MockVault {
       case "standing-cap": {
         const s = setOf(c.id);
         const n = c.standing_cap_seconds;
-        // A key's limit goes up to the broker's ceiling and is off by default (issue #23).
+        // A limit goes up to the broker's ceiling for every kind; a key's is off by default (issue #23).
         const key = s.kind === "signer" || s.kind === "ssh-key";
-        const most = key ? MOCK_RULE_MAX : Math.min(86400, MOCK_RULE_MAX);
+        const most = MOCK_RULE_MAX;
         const old = key ? (this.caps.get(s.set_id) ?? 0) : this.cap(s.set_id);
         if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > most || n % 60 !== 0) return fail(400, "bad_request", `the limit is between 0 (off) and ${most / 3600} hours, in whole minutes`);
         if (n === old) fail(409, "conflict", "the limit already has that value; reload");

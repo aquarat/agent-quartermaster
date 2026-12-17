@@ -30,7 +30,9 @@ import {
   type SignRequest,
   type SignerResult,
   type SshKeyResult,
-  STANDING_STEPS,
+  limitOptions,
+  ruleSteps,
+  ruleWords,
   ruleMaxSeconds,
   signingPerHour,
   standingCapMost,
@@ -84,7 +86,13 @@ export interface VaultHost {
   changed(): void;
   /** Open the catalogue sheet (create organisation, service or empty set). */
   propose?(target: ActionTarget, choice: ActionChoice): void;
+  /** The broker's "don't ask again" ceiling in seconds ([ttl] rule_max_hours; the vault state's
+   * rule_max_seconds): the most an item's limit may be set to. */
+  ruleMax?(): number;
 }
+
+/** The ceiling an item's limit may be set to on this page (24 hours when the host gives none). */
+export const hostRuleMax = (host: VaultHost) => host.ruleMax?.() ?? 86400;
 
 export const pathOf = (s: { org_slug: string; service_slug: string; set_slug: string }) => `${s.org_slug}/${s.service_slug}/${s.set_slug}`;
 const message = (e: unknown) => vt(e instanceof Error ? e.message : String(e));
@@ -266,7 +274,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
   const count = h("input", { type: "number", class: "text num", id: `sg-max-${req.id}`, inputmode: "numeric" });
   const blunt = h("p", { class: handout ? "bad" : "warn" });
   // "Don't ask again" (issue #23): SSH logins only, up to the key's own limit (off by default).
-  const cap = handout ? 0 : (set.standing_cap_seconds ?? 0);
+  const cap = handout ? 0 : Math.min(set.standing_cap_seconds ?? 0, ruleMaxSeconds(state));
   const again = againSelect("ssh-standing", req.id, cap);
   const choice = () => (handout ? { ttl: 0, max: 1, standing: 0 } : { ttl: Math.round(Number(minutes.value) * 60), max: Math.round(Number(count.value)), standing: Number(again.value) });
   const grantText = (c: { ttl: number; max: number; standing: number }) =>
@@ -346,13 +354,8 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
   return card;
 }
 
-/** The "don't ask again" steps a key's limit allows, in seconds: 1, 6 and 24 hours, and the
- * limit itself when it is longer (a key may allow up to the broker's rule_max_seconds). */
-export function ruleSteps(cap: number): number[] {
-  const out: number[] = STANDING_STEPS.filter((s) => s <= cap);
-  if (cap > 86400) out.push(cap);
-  return out;
-}
+/** The "don't ask again" steps a limit allows (vault.ts ruleSteps). */
+export { ruleSteps };
 
 /** "Next time": just this once, or a "don't ask again" rule up to the key's limit. */
 function againSelect(cls: string, id: string, cap: number): HTMLSelectElement {
@@ -452,7 +455,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
   // "Don't ask again" for signing (the signing rule, issue #23): only when the key's own limit
   // is on (off by default) and the broker sets an hourly cap on what a rule signs.
   const perHour = signingPerHour(state);
-  const cap = perHour > 0 ? (set.standing_cap_seconds ?? 0) : 0;
+  const cap = perHour > 0 ? Math.min(set.standing_cap_seconds ?? 0, ruleMaxSeconds(state)) : 0;
   const again = againSelect("sign-standing", req.id, cap);
   const choice = () => {
     const standing = cap > 0 ? Number(again.value) : 0;
@@ -1009,13 +1012,12 @@ export class VaultForms {
     const ssh = set.kind === "ssh-key";
     const signer = set.kind === "signer";
     const ruleMax = ruleMaxSeconds(this.state);
-    // A key may allow up to the broker's ceiling (rule_max_seconds); env sets and secrets 24 h.
+    // Up to the broker's ceiling (rule_max_seconds), for keys, env sets and secrets alike.
     const most = standingCapMost(set, ruleMax);
     const now = ssh || signer ? (set.standing_cap_seconds ?? 0) : standingCap(set);
-    const words = (s: number) => (s === 0 ? "Off" : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
+    const words = (s: number) => ruleWords(s, "Off");
     const pick = h("select", { class: "text", id: `standing-cap-${set.set_id}`, "aria-label": "Longest don't ask again" });
-    const steps = [0, ...STANDING_STEPS.filter((s) => s <= most), now, ...(most > 86400 ? [most] : [])];
-    for (const s of [...new Set(steps)].sort((a, b) => a - b)) pick.append(h("option", { value: String(s) }, words(s)));
+    for (const s of limitOptions(most, now)) pick.append(h("option", { value: String(s) }, words(s)));
     pick.value = String(now);
     const go = btn("Change…", "small", () => {
       const next = Number(pick.value);
