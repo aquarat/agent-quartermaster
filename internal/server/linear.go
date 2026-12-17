@@ -45,8 +45,10 @@ type linState struct {
 	mu       sync.Mutex
 	rate     map[int64]*ghRate     // per host, per minute
 	budget   map[string]*linBudget // per grant, per hour
-	hour     map[int64]*linHour    // per host, a rolling hour across all its grants and items
-	capAudit map[int64]*linAuditWindow
+	// hour and capAudit are per host name, not per hosts row: an enrolment that replaces a host
+	// takes its name (only one active host has it) and so its count too.
+	hour     map[string]*linHour // per host, a rolling hour across all its grants and items
+	capAudit map[string]*linAuditWindow
 	inflight map[int64]int
 	checkAt  map[string]time.Time // per item: the last "Check again"
 }
@@ -87,7 +89,7 @@ func (s *Server) setupLinear(o Options) {
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.lin.client = &cc
 	s.lin.rate, s.lin.budget, s.lin.inflight, s.lin.checkAt = map[int64]*ghRate{}, map[string]*linBudget{}, map[int64]int{}, map[string]time.Time{}
-	s.lin.hour, s.lin.capAudit = map[int64]*linHour{}, map[int64]*linAuditWindow{}
+	s.lin.hour, s.lin.capAudit = map[string]*linHour{}, map[string]*linAuditWindow{}
 }
 
 func linBindingEqual(a, b api.LinBinding) bool {
@@ -139,7 +141,7 @@ func (s *Server) linearAgentRoutes(m *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		u := s.linHostUsage(h.ID)
+		u := s.linHostUsage(h.Name)
 		out := api.LinGrantList{Grants: []api.LinRequest{}, HostUsage: &u}
 		for _, v := range rs {
 			if v.Peer == peerIP(r) && linBindingEqual(v.Binding, b) {
@@ -637,7 +639,7 @@ func (s *Server) handleLinProxy(w http.ResponseWriter, r *http.Request) {
 		linFail(w, http.StatusForbidden, "no_grant", "the grant does not cover this call ("+need.Operation+"); ask for a grant with "+missing, missing)
 		return
 	}
-	if e := s.linGrantRate(h.ID, g.Grant, need); e != nil {
+	if e := s.linGrantRate(h.ID, h.Name, g.Grant, need); e != nil {
 		if e.limit != "" {
 			s.linAuditCap(ctx, h, g, e)
 		}
@@ -839,7 +841,9 @@ func (s *Server) linHostCaps() (calls, points int) {
 }
 
 // linHourOf is host's rolling hour, pruned (s.lin.mu held). nil: nothing in the last hour.
-func (s *Server) linHourOf(host int64, now time.Time, create bool) *linHour {
+// Before it adds a host, it drops the hours and audit windows of hosts that have gone quiet,
+// so the maps hold only hosts that called Linear in the last hour.
+func (s *Server) linHourOf(host string, now time.Time, create bool) *linHour {
 	h := s.lin.hour[host]
 	if h != nil {
 		h.prune(now)
@@ -849,6 +853,16 @@ func (s *Server) linHourOf(host int64, now time.Time, create bool) *linHour {
 		}
 	}
 	if h == nil && create {
+		for k, x := range s.lin.hour {
+			if x.prune(now); len(x.steps) == 0 {
+				delete(s.lin.hour, k)
+			}
+		}
+		for k, w := range s.lin.capAudit {
+			if w.suppressed == 0 && now.Sub(w.start) >= time.Minute {
+				delete(s.lin.capAudit, k)
+			}
+		}
 		h = &linHour{}
 		s.lin.hour[host] = h
 	}
@@ -857,7 +871,7 @@ func (s *Server) linHourOf(host int64, now time.Time, create bool) *linHour {
 
 // linHostUsage is host's Linear use in the last hour and the caps, for the owner's page and
 // `aqmas linear show`.
-func (s *Server) linHostUsage(host int64) api.LinHostUsage {
+func (s *Server) linHostUsage(host string) api.LinHostUsage {
 	callCap, pointCap := s.linHostCaps()
 	u := api.LinHostUsage{CallsCap: callCap, PointsCap: pointCap}
 	s.lin.mu.Lock()
@@ -880,7 +894,9 @@ func linHostCapErr(h *linHour, now time.Time, callCap, pointCap, need int) *linR
 	if calls >= callCap {
 		return &linRateErr{retry: retry, limit: "host_calls_per_hour", msg: fmt.Sprintf("this host has made %d Linear calls in the last hour, its cap of %d across all its grants and items (host_calls_per_hour in the broker's [linear] configuration); a new grant does not reset it. Calls are accepted again from %s", calls, callCap, when)}
 	}
-	return &linRateErr{retry: retry, limit: "host_points_per_hour", msg: fmt.Sprintf("this host's Linear calls in the last hour add up to %d estimated complexity points, and this one (%d) would pass its cap of %d across all its grants and items (host_points_per_hour in the broker's [linear] configuration); a new grant does not reset it. A call this size is accepted again from %s; smaller ones may pass sooner", points, need, pointCap, when)}
+	// The call's own estimate is left out of the message (it would make every call's refusal
+	// distinct, and the CLI prints each distinct one): the retry time already depends on it.
+	return &linRateErr{retry: retry, limit: "host_points_per_hour", msg: fmt.Sprintf("this host's Linear calls in the last hour add up to %d estimated complexity points, and this call would pass its cap of %d across all its grants and items (host_points_per_hour in the broker's [linear] configuration); a new grant does not reset it. A call this size is accepted again from %s; smaller ones may pass sooner", points, pointCap, when)}
 }
 
 // linAuditWindow throttles the audit of one host's refusals at its hourly caps: a runaway loop
@@ -895,10 +911,10 @@ type linAuditWindow struct {
 func (s *Server) linAuditCap(ctx context.Context, h *store.Host, g store.LinReq, e *linRateErr) {
 	now := s.now()
 	s.lin.mu.Lock()
-	w := s.lin.capAudit[h.ID]
+	w := s.lin.capAudit[h.Name]
 	if w == nil {
 		w = &linAuditWindow{start: now}
-		s.lin.capAudit[h.ID] = w
+		s.lin.capAudit[h.Name] = w
 	}
 	if d := now.Sub(w.start); d >= time.Minute || d < 0 {
 		w.start, w.audited = now, false
@@ -926,8 +942,8 @@ func (s *Server) linAuditCap(ctx context.Context, h *store.Host, g store.LinReq,
 }
 
 // linGrantRate spends a call, its writes and its estimated points: from the host's rolling
-// hour (all its grants and items), its minute and the grant's hour.
-func (s *Server) linGrantRate(host int64, grant string, need linaccess.Need) *linRateErr {
+// hour (all its grants and items, by name), its minute and the grant's hour.
+func (s *Server) linGrantRate(host int64, name, grant string, need linaccess.Need) *linRateErr {
 	s.lin.mu.Lock()
 	defer s.lin.mu.Unlock()
 	now := time.Now()
@@ -939,7 +955,7 @@ func (s *Server) linGrantRate(host int64, grant string, need linaccess.Need) *li
 	// The host's hour first: no grant, new or old, resets it.
 	at := s.now()
 	callCap, pointCap := s.linHostCaps()
-	hr := s.linHourOf(host, at, true)
+	hr := s.linHourOf(name, at, true)
 	if calls, points := hr.sum(); calls >= callCap || points+need.Points > pointCap {
 		return linHostCapErr(hr, at, callCap, pointCap, need.Points)
 	}

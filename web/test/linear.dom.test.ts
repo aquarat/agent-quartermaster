@@ -266,4 +266,20 @@ describe("Linear in a DOM", () => {
     r.status = "denied";
     box.remove();
   });
+
+  test("a host within one call's largest estimate of its points cap is shown in amber", async () => {
+    const id = m.store.vault.lin.addRequest(PATH, { level: "read" });
+    const r = m.store.vault.lin.requests.find((x) => x.id === id)!;
+    r.host_usage = { calls: 200, points: 1_495_000, calls_cap: 1000, points_cap: 1_500_000 };
+    await refresh();
+    await settled();
+    const box = await cards();
+    const line = box.querySelector<HTMLElement>(`[data-id="${id}"] .lin-host-usage`)!;
+    expect(line.classList.contains("warn")).toBe(true);
+    expect(line.textContent).toBe(
+      "build-1 made 200 of at most 1,000 Linear calls (1,495,000 of 1,500,000 estimated points) in the last hour, all its grants together. It is near its hourly cap of points: calls that would pass it are refused until part of the hour has passed.",
+    );
+    r.status = "denied";
+    box.remove();
+  });
 });

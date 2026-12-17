@@ -12,8 +12,8 @@ linear_scenario() {
   owner linear-create "$item" "$LIN_KEY_FILE" >"$w/item.json" 2>"$w/create.err" || { cat "$w/create.err"; fail 'creating the Linear item'; }
   bun -e 'const i=await Bun.file(process.argv[1]).json(); if(i.path!==process.argv[2]||i.check.viewer_name!=="Interop Owner"||i.check.workspace!=="Interop Co"||i.check.teams.map(t=>t.key).join()!=="ENG,OPS")process.exit(1)' "$w/item.json" "$item" || fail "created item: $(cat "$w/item.json")"
   "$AQMAS" linear show >"$w/show.out" 2>&1 || fail "aqmas linear show: $(cat "$w/show.out")"
-  grep -q 'Interop Owner' "$w/show.out" && grep -q 'ENG (Engineering)' "$w/show.out" && grep -q "$item" "$w/show.out" || fail "aqmas linear show: $(cat "$w/show.out")"
-  ok 'Linear item: the page sealed the key, the broker checked it with Linear (identity, workspace, teams); aqmas linear show finds the only item'
+  grep -q 'Interop Owner' "$w/show.out" && grep -q 'ENG (Engineering)' "$w/show.out" && grep -q "$item" "$w/show.out" && grep -Eq '^this host +[0-9]+ of 1000 calls' "$w/show.out" || fail "aqmas linear show: $(cat "$w/show.out")"
+  ok 'Linear item: the page sealed the key, the broker checked it with Linear (identity, workspace, teams); aqmas linear show finds the only item and this host'\''s use of its hourly cap'
 
   # A read at comment level: one approval; the child sees only the endpoint and the placeholder.
   "$AQMAS" linear --access comment --why 'interop: read and answer ENG-1' -- sh -c "$gql"' && printf "\n%s %s\n" "$LINEAR_GRAPHQL_ENDPOINT" "$LINEAR_API_KEY"' sh '{"query":"query Me { viewer { id name } }","operationName":"Me"}' </dev/null >"$w/read.out" 2>"$w/read.err" & pid=$!

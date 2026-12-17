@@ -15,6 +15,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/linscope"
 )
 
@@ -658,5 +659,38 @@ func TestLinearHourRetry(t *testing.T) {
 	h.prune(time.Date(2026, 12, 17, 11, 10, 0, 0, time.UTC))
 	if c, p := h.sum(); c != 2 || p != 101 {
 		t.Fatalf("after prune %d %d", c, p)
+	}
+}
+
+// TestLinearHourByHostName: the hour is counted by host name, so an enrolment that replaces a
+// host (a new hosts row with the same name) does not start it again; hosts that have gone
+// quiet for an hour are dropped from memory when another host starts counting.
+func TestLinearHourByHostName(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
+	s := &Server{cfg: &config.Config{Linear: config.Linear{HostCallsPerHour: 2}}, now: clk.Now}
+	s.lin.rate, s.lin.budget, s.lin.hour, s.lin.capAudit = map[int64]*ghRate{}, map[string]*linBudget{}, map[string]*linHour{}, map[string]*linAuditWindow{}
+	need := linaccess.Need{Points: 10}
+	for i := range 2 {
+		if e := s.linGrantRate(1, "build-1", "g1", need); e != nil {
+			t.Fatalf("call %d: %s", i, e.msg)
+		}
+	}
+	// The replacement enrolment: another hosts row, the same name, a new grant.
+	if e := s.linGrantRate(2, "build-1", "g2", need); e == nil || e.limit != "host_calls_per_hour" {
+		t.Fatalf("a replacement enrolment started the hour again: %+v", e)
+	}
+	if e := s.linGrantRate(3, "build-2", "g3", need); e != nil {
+		t.Fatalf("another host: %s", e.msg)
+	}
+	if u := s.linHostUsage("build-1"); u.Calls != 2 || u.Points != 20 || u.CallsCap != 2 {
+		t.Fatalf("usage %+v", u)
+	}
+	s.lin.capAudit["build-1"] = &linAuditWindow{start: clk.Now(), audited: true}
+	clk.Advance(2 * time.Hour)
+	if e := s.linGrantRate(4, "build-3", "g4", need); e != nil {
+		t.Fatalf("a third host: %s", e.msg)
+	}
+	if len(s.lin.hour) != 1 || s.lin.hour["build-3"] == nil || len(s.lin.capAudit) != 0 {
+		t.Fatalf("quiet hosts kept: %d hours, %d audit windows", len(s.lin.hour), len(s.lin.capAudit))
 	}
 }

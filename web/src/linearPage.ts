@@ -494,6 +494,9 @@ export function linearView(host: VaultHost, seal: SealView, set: VaultSet, forge
 
 // ---- grant requests, grants and rules ----
 
+/** linaccess.MaxComplexity: the largest estimate one Linear call may have. */
+const LIN_MAX_CALL_POINTS = 9000;
+
 /** The host's Linear use in the last hour, all its grants and items together, against the
  * broker's per-host caps: a "don't ask again" rule gives it new grants without a tap, so this,
  * not one grant's count, says how much it is calling. */
@@ -501,13 +504,20 @@ export function hostUsageLine(req: LinOwnerRequest): HTMLElement | null {
   const u = req.host_usage;
   if (!u) return null;
   const n = (x: number) => x.toLocaleString("en-GB");
-  const full = u.calls >= u.calls_cap || u.points >= u.points_cap;
+  const callsFull = u.calls >= u.calls_cap;
+  // A call is refused when its estimate would pass the points cap, so a host within one call's
+  // largest estimate of it is already refused its larger calls.
+  const pointsNear = u.points_cap - u.points < LIN_MAX_CALL_POINTS;
   return h(
     "p",
-    { class: (full ? "warn" : "muted") + " lin-host-usage" },
+    { class: (callsFull || pointsNear ? "warn" : "muted") + " lin-host-usage" },
     vt(req.host),
     ` made ${n(u.calls)} of at most ${n(u.calls_cap)} Linear calls (${n(u.points)} of ${n(u.points_cap)} estimated points) in the last hour, all its grants together.`,
-    full ? " It is at its hourly cap: its calls are refused until part of the hour has passed." : "",
+    callsFull
+      ? " It is at its hourly cap: its calls are refused until part of the hour has passed."
+      : pointsNear
+        ? " It is near its hourly cap of points: calls that would pass it are refused until part of the hour has passed."
+        : "",
   );
 }
 

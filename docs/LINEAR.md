@@ -145,8 +145,9 @@ of at most 16 MiB.
 
 **The per-host hourly cap** (owner, 2026-12-17). A "don't ask again" rule approves a new grant
 without a tap, and each grant has its own budget, so a grant's budget alone does not bound a
-host. Every call aqmasd forwards to Linear is therefore also counted against the host (its
-enrolment), **across all its grants and all Linear items**, in a rolling hour counted in
+host. Every call aqmasd forwards to Linear is therefore also counted against the host (by
+its name: an enrolment that replaces a host keeps its count), **across all its grants and all
+Linear items**, in a rolling hour counted in
 one-minute steps: by default at most **1,000 calls and 1,500,000 estimated complexity points**
 (40% and 50% of what Linear allows the owner's keys an hour). A call that would pass either
 cap is refused before it reaches Linear, whichever grant it uses: 429 `rate_limited`, with a
@@ -154,9 +155,8 @@ message naming the cap and the minute (UTC) from which a call is accepted again,
 in `Retry-After` and in the error's `retry_after_seconds` and `retry_at`, and the cap in its
 `limit` (§3). Refused calls (not forwarded) do not count against it; the minute limits above
 bound them. The refusal is audited (`linear_call_refused`, naming the cap and the retry time),
-at most once a minute per host; the entry after a quiet minute says how many were not
-(`suppressed=N`). The count lives in aqmasd's memory, as the other rates do: a restart starts
-it again.
+at most once a minute per host; the next entry says how many were not (`suppressed=N`). The
+count lives in aqmasd's memory, as the other rates do: a restart starts it again.
 
 The caps are the broker's configuration, not an item's bounds:
 
@@ -173,7 +173,8 @@ part of the configuration fingerprint (like `[vetting]`): a change takes effect 
 restart of aqmasd and needs no configuration review. A configuration proposal may change it
 (the owner approves every line). The owner sees each host's count on its Linear grant cards
 under Approvals ("build-1 made 312 of at most 1,000 Linear calls … in the last hour, all its
-grants together", in amber at the cap), also on a new request from a host that called Linear
+grants together", in amber at the cap of calls, or within one call's largest estimate of the
+cap of points), also on a new request from a host that called Linear
 this hour; the host sees it in `aqmas linear show`.
 
 The longest "don't ask again" an item offers is the item's own bound, `standing_cap_seconds`

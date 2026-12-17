@@ -712,13 +712,13 @@ func (s *Server) linOwnerList(ctx context.Context, q *store.Q) ([]api.LinOwnerRe
 		return nil, err
 	}
 	out := []api.LinOwnerRequest{}
-	usage := map[int64]api.LinHostUsage{}
+	usage := map[string]api.LinHostUsage{}
 	for _, v := range rs {
 		g := items[v.Binding.Set]
-		u, ok := usage[v.HostID]
+		u, ok := usage[v.Binding.Host]
 		if !ok {
-			u = s.linHostUsage(v.HostID)
-			usage[v.HostID] = u
+			u = s.linHostUsage(v.Binding.Host)
+			usage[v.Binding.Host] = u
 		}
 		caps := v.Ask.Caps
 		if caps == nil {
