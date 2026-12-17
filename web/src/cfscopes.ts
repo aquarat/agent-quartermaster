@@ -290,8 +290,8 @@ const SCOPES: CFScopeDesc[] = [
     token: false,
     params: [],
     phrase: () => ["use the WHOLE Cloudflare account (break-glass: everything except the deny-list)"],
-    can: ["Any Cloudflare API call on any zone, tunnel, Worker or app, including ones aqmas does not know.", "Override guard rails per call (each override is audited and pushed)."],
-    cannot: ["Anything on your deny-list, or a call only a card of its own can grant: API tokens, account members, tunnel run tokens and other credentials, and writes the guard rails do not check.", "Reach other accounts.", "Last longer than 1 hour, or be auto-approved."],
+    can: ["Any Cloudflare API call on any zone, tunnel, Worker or app, including ones aqmas does not know.", "Write without aqmas's guard rails, unless your configuration keeps them for cf.admin (then it can override the overridable ones per call). Every write is audited, snapshotted and pushed.", "Write in shapes the guard rails do not check (DNS batch, page rules, custom hostnames, ...), unless you keep those for a card of their own."],
+    cannot: ["Anything on your deny-list, or a call only a card of its own can grant: API tokens, account members, tunnel run tokens and other credentials, and GraphQL queries.", "Reach other accounts.", "Last longer than 1 hour, or be auto-approved."],
   },
   {
     // One exact call (Forgejo #25; Go: cfscope.callBuiltin, kept beside the pinned catalogue).

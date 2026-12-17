@@ -1792,7 +1792,7 @@ export class App {
       warnings: [
         admin ? h("p", { class: "breakglass", role: "note" }, "BREAK-GLASS: full Cloudflare access for 1 hour, everything except the deny-list. Approve only if you asked for it yourself.") : null,
         // One exact call (Forgejo #25): the server's notes below say what it creates or returns.
-        cf?.scope === "cf.call" ? h("p", { class: "breakglass", role: "note" }, "ONE CALL: exactly this method and path, for up to 1 hour. A credential it creates or returns (an API token, a tunnel token, keys, a secret) keeps working after the grant ends: aqmas cannot revoke it.") : null,
+        cf?.scope === "cf.call" ? h("p", { class: "breakglass", role: "note" }, `ONE CALL: exactly this method and path, for up to ${overridesOf(cf.scope_params) ? "15 minutes" : "1 hour"}. A credential it creates or returns (an API token, a tunnel token, keys, a secret) keeps working after the grant ends: aqmas cannot revoke it.`) : null,
         // Each guard rail it passes, in the page's own words.
         cf?.scope === "cf.call" ? overridesOf(cf.scope_params).split("+").filter(Boolean).map((g) => h("p", { class: "breakglass cf-guard-pass", role: "note" }, "PASSES GUARD RAIL ", h("span", { class: "mono" }, vt(g)), `: it protects ${CF_GUARDS[g] ?? "(this page does not know this guard rail)"}.`)) : null,
         cf?.scope === "cf.call" && !token ? (cf.notes ?? []).map((n) => h("p", { class: "warn cf-call-note" }, h("span", { class: "muted" }, "The broker says: "), vt(n))) : null,

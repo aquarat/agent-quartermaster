@@ -1242,12 +1242,12 @@ function describeCloudflare(c: Canonical): Description {
   }
   if (breakGlass && c.action === "approve") {
     warnings.push(
-      "BREAK-GLASS: full Cloudflare access for up to 1 hour. Every API call on every zone, tunnel and app except your deny-list and the calls only a card of their own can grant (API tokens, members, tunnel run tokens), and guard rails can be overridden per call. Approve only if you asked for this yourself.",
+      "BREAK-GLASS: full Cloudflare access for up to 1 hour. Every API call on every zone, tunnel and app except your deny-list and the calls only a card of their own can grant (API tokens, members, tunnel run tokens), and aqmas's guard rails do not apply unless your configuration keeps them for cf.admin. Approve only if you asked for this yourself.",
     );
   }
   if (c.scope === "cf.call" && c.action === "approve") {
     warnings.push(
-      `ONE CALL: exactly ${params["method"] ?? "?"} ${params["path"] ?? "?"} (any query string), as often as the agent likes for up to 1 hour. If it creates or returns a credential (an API token, a tunnel token, R2 keys, a service token, a secret), that credential keeps working after the grant ends: aqmas cannot revoke it, only Cloudflare can. Approve only if you know what the call does.`,
+      `ONE CALL: exactly ${params["method"] ?? "?"} ${params["path"] ?? "?"} (any query string), as often as the agent likes for up to ${params["override"] ? "15 minutes" : "1 hour"}. If it creates or returns a credential (an API token, a tunnel token, R2 keys, a service token, a secret), that credential keeps working after the grant ends: aqmas cannot revoke it, only Cloudflare can. Approve only if you know what the call does.`,
     );
     for (const g of (params["override"] ?? "").split("+").filter(Boolean)) {
       warnings.push(`GUARD RAIL PASSED for this call: ${g}. It protects: ${CF_GUARDS[g] ?? "?"}. Pass it only if you mean this call to do exactly that.`);

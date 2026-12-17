@@ -178,6 +178,9 @@ describe("cf.call: one exact call (Forgejo #25)", () => {
     const w = d.warnings.join(" ");
     expect(w).toContain("GUARD RAIL PASSED for this call: access-protected-hostname. It protects: the protected hostnames (the identity provider's, at least) never get an Access app");
     expect(w).toContain("GUARD RAIL PASSED for this call: redacted-write.");
+    // Such a grant lasts at most 15 minutes, and the card says so (not "1 hour").
+    expect(w).toContain("as often as the agent likes for up to 15 minutes.");
+    expect(describeAction(parse(call)).warnings.join(" ")).toContain("as often as the agent likes for up to 1 hour.");
     expect(() => parse({ ...call, scope_params: "method=POST;override=no-such-guard;path=/x" })).toThrow(/no description of guard rail/);
   });
   test("the page's guard rails are the Go table's (cfscope.Guards)", async () => {
@@ -185,6 +188,9 @@ describe("cf.call: one exact call (Forgejo #25)", () => {
     const names = [...go.matchAll(/^\t\{"([a-z-]+)", "/gm)].map((m) => m[1]!);
     expect(names.length).toBeGreaterThan(20);
     expect(Object.keys(CF_GUARDS).sort()).toEqual([...names].sort());
+    // And what each protects, word for word (the owner reads the page's words on the card).
+    const goText = Object.fromEntries([...go.matchAll(/^\t\{"([a-z-]+)", "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]));
+    for (const [g, text] of Object.entries(CF_GUARDS)) expect([g, text]).toEqual([g, goText[g]!]);
   });
   test("an unusual path is flagged", () => {
     expect(describeAction(parse({ ...call, scope_params: "method=GET;path=/zones/a b" })).warnings.join(" ")).toMatch(/Path value contains unusual characters/);
@@ -247,6 +253,13 @@ describe("cloudflare describe()", () => {
     expect(d.risk).toBe("admin");
     expect(d.warnings[0]).toMatch(/^BREAK-GLASS: full Cloudflare access for up to 1 hour/);
     expect(d.warnings[0]).toMatch(/except your deny-list and the calls only a card of their own can grant/);
+    // Round 2 of #25: cf.admin runs without guard rails by default; the card must not say it
+    // only overrides them per call, nor that it cannot make the shapes they do not check.
+    expect(d.warnings[0]).toMatch(/guard rails do not apply unless your configuration keeps them for cf.admin/);
+    expect(d.warnings[0]).not.toMatch(/overridden per call/);
+    const admin = cfScope("cf.admin")!;
+    expect(admin.cannot.join(" ")).not.toMatch(/guard rails do not check/);
+    expect(admin.can.join(" ")).toMatch(/Write without aqmas's guard rails, unless your configuration keeps them/);
     // A deny of it is not loud.
     expect(describeAction(parse({ ...req, action: "deny", scope: "cf.admin", scope_params: "", ttl_seconds: 0 })).warnings).toEqual([]);
   });

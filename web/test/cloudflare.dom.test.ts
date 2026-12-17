@@ -210,6 +210,7 @@ describe("Cloudflare cards", () => {
   test("cf.call that passes a guard rail: the card names the guard and what it protects", () => {
     const c = card(passCall.id);
     expect(c.classList.contains("high")).toBe(true);
+    expect(c.textContent).toContain("ONE CALL: exactly this method and path, for up to 15 minutes.");
     expect(c.querySelector(".cf-guard-pass")!.textContent).toBe("PASSES GUARD RAIL access-protected-hostname: it protects the protected hostnames (the identity provider's, at least) never get an Access app, which would break every login.");
   });
 

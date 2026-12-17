@@ -15,7 +15,10 @@ const ACCT = "0123456789abcdef0123456789abcdef";
 const lists = (legacy: boolean): CFDenyLists => ({
   legacy_preset: legacy,
   preset: [{ entry: "* /user/tokens (and below)", reason: "API tokens" }],
-  exact_call_only: [{ entry: "POST /user/tokens", reason: "a new API token", kind: "credential" }],
+  exact_call_only: [
+    { entry: "POST /user/tokens", reason: "a new API token", kind: "credential" },
+    { entry: "POST /zones/*/dns_records/batch", reason: "a DNS batch write", kind: "unguarded" },
+  ],
 });
 
 describe("the deny-list on the Cloudflare page", () => {
@@ -71,8 +74,13 @@ describe("the deny-list on the Cloudflare page", () => {
     expect(c.deny_preset).toBe("off");
     expect(c.exact_call_only).toEqual(["POST /zones/{zone}/logpush"]);
     expect(c.no_builtin_exact_call_only).toBe(true);
-    // The two built-in lists are shown, closed.
-    expect([...el.querySelectorAll("details.cf-list summary")].map((s) => s.textContent)).toEqual(["The preset's entries (1)", "Built-in: only on a card of their own (1)"]);
+    // The built-in lists are shown, closed; the writes the guard rails do not check apart, since
+    // they need a card of their own only when kept for one (exact_call_only_shapes).
+    expect([...el.querySelectorAll("details.cf-list summary")].map((s) => s.textContent)).toEqual([
+      "The preset's entries (1)",
+      "Built-in: only on a card of their own (1)",
+      "Built-in: writes the guard rails do not check (on a card of their own only when kept below) (1)",
+    ]);
     // Guard rails (round 2 of #25): off for cf.admin and requestable unless set here.
     expect("admin_guard_rails" in c || "guards_not_requestable" in c).toBe(false);
     el.querySelector<HTMLInputElement>("#cf-admin-guard-rails")!.checked = true;
