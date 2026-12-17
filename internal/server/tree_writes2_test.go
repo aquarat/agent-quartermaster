@@ -392,6 +392,9 @@ func TestTreeWritesCloseAllAndCreate(t *testing.T) {
 		treeW("catalogue/client-a/services/paas/title", `"renamed"`), 403, "exists",
 		treeW("catalogue/client-a/services/paas/staging/title", `"renamed"`), 403, "exists",
 		treeW("catalogue/client-a/services/paas/title2/title", `true`), 400, "title",
+		// The title is the name (owner, 2026-12-17): name a1, title production is refused.
+		treeW("catalogue/client-a/services/paas/a1/title", `"production"`), 400, `set it to \"a1\"`,
+		treeW("catalogue/client-a/services/billing/title", `"invoicing"`), 400, `set it to \"billing\"`,
 		treeW("catalogue/client-a/services/paas/title/title", `"x"`), 400, "and not",
 		treeW("catalogue/client-a/services/nowhere/app/title", `"app"`), 404, "",
 		treeW("catalogue/client-b/services/billing/new/title", `"new"`), 404, "",

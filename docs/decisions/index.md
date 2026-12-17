@@ -66,7 +66,8 @@ those decisions in their "owner decisions" sections.
   bounds narrowing through the Vault's and the windows' own code, revoking the host's own
   grants, rules and workloads, Close all, and empty services and env sets (old value `null`);
   descriptions, Cloudflare item narrowing, vetting narrowing and repository patterns deferred,
-  with the reasons.
+  with the reasons. Amended after 0.24.0: an empty service or env set created through the tree
+  is titled with its name (anything else is `400`).
 
 ## Workload grants (Forgejo #16)
 

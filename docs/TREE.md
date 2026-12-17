@@ -28,7 +28,7 @@ fleet upgrades off (`fleet/autoupgrade=off`).
 | `catalogue/ORG/policy/...` | `default_seconds`, `soft_cap_seconds`, `indefinite`, `standing_default_seconds`, `standing_soft_cap_seconds`, `standing_indefinite`, `discovery`, `deny_get` | numbers lower; `indefinite`, `standing_indefinite` false; `deny_get` true |
 | `catalogue/ORG/vault/allow_reveal` | Whether the owner's browser may reveal the organisation's stored values (Vault) | false only |
 | `catalogue/ORG/windows/{enabled,max_seconds,idle_seconds,revision}` | The organisation's approval windows ([BUCKETS.md](BUCKETS.md)) | `enabled` false; `max_seconds` lower (at least 300), `idle_seconds` lower (at least 15) |
-| `catalogue/ORG/services/SERVICE/title`, `.../SET/{title,kind,revision,archived}` | Item names (only where listing is on) | a title only where there is nothing yet: it creates an empty application service or env set |
+| `catalogue/ORG/services/SERVICE/title`, `.../SET/{title,kind,revision,archived}` | Item names (only where listing is on) | a title only where there is nothing yet, and only the item's own name (`.../billing/title` = `"billing"`): it creates an empty application service or env set; any other title is refused (`400`) |
 | `catalogue/ORG/services/SERVICE/SET/standing_cap_seconds` | An env set's, secret's or SSH key's longest "don't ask again" (only where listing is on) | lower, in whole minutes |
 | `catalogue/ORG/services/SERVICE/SET/handout` | Whether an SSH key's private key may be handed out | false only |
 | `catalogue/ORG/services/SERVICE/SET/bounds/...` | A GitHub or Forgejo item's bounds: `repositories` (a list), `levels/LEVEL` and `caps/CAP` (each offered one, `true`), `wildcards`, `issues` (Forgejo), `max_repositories`, `default_ttl_seconds`, `max_ttl_seconds`, `standing_cap_seconds` | `levels/write`, `caps/CAP`, `wildcards`, `issues` false; numbers lower; `repositories`, `levels/read` no |
@@ -166,7 +166,10 @@ Before a card exists, every change is checked:
    switch from `true` to `false` (`deny_get`, `revoked` and `close-all` from `false` to
    `true`: each takes access away), `fleet/autoupgrade` to `off`, and a title where there is
    nothing yet (an empty service or env set: it holds nothing until the owner commits a value;
-   an existing title is never rewritten, `403`). An unchanged value is refused too.
+   an existing title is never rewritten, `403`). The title is the new item's name, the path's
+   segment before `title` (`.../services/billing/invoices/title` takes `"invoices"`);
+   anything else is `400`, so the card cannot show one name and create an item titled
+   another. The owner retitles it in the Vault. An unchanged value is refused too.
 4. **Old value.** The broker records the current value and the revision of what it belongs to
    (the organisation's revision for its policy, rules, reveal switch and creations; the
    windows' own revision; the item's revision for its limit, hand-out and bounds; the fleet
@@ -209,7 +212,7 @@ page:
 | `approvals/grants/ID/revoked`, `approvals/standing/ID/revoked` | `grant:revoke`, `standing:revoke` | The canonical revoke action is built from the store (`buildActionQ`), its text built and parsed, and applied by `applyQ`, as the page's decide does; a revoked Cloudflare token grant's child token is deleted upstream once the transaction has committed (`afterGrantRevoke`) |
 | `approvals/workload_grants/ID/revoked`, `approvals/workloads/ID/revoked`, `approvals/workload_principals/ID/revoked` | `workload_grant:revoke`, `workload:end`, `workload_principal:revoke` | `wlRevokeQ`, the code behind the Workloads page's revoke (`POST /api/ui/workloads/revoke`) |
 | `seal/buckets/close-all` | `seal-control:close-all` | Audited (`seal_close_all`) in the transaction; `closeAll`, as the seal control's Close all, once it has committed (it is in memory only) |
-| `catalogue/ORG/services/SERVICE/title`, `catalogue/ORG/services/SERVICE/SET/title` | `service:create`, `credential_set:create` | The catalogue change the page signs (an application service; an empty env set, revision 0), built from the catalogue as it is now: slug from the path, title the value, ID derived from the batch and the path; canonical v2 text built and parsed; `catalogueApplyQ` (`validateChange`) writes it |
+| `catalogue/ORG/services/SERVICE/title`, `catalogue/ORG/services/SERVICE/SET/title` | `service:create`, `credential_set:create` | The catalogue change the page signs (an application service; an empty env set, revision 0), built from the catalogue as it is now: slug from the path, title the value, which must equal the slug (`canon.TreeCreateTitle`, checked at the proposal, in the signed record of an approval and again at the tap), ID derived from the batch and the path; canonical v2 text built and parsed; `catalogueApplyQ` (`validateChange`) writes it |
 
 Every applied action keeps its own audit entry (`vault_policy`, `vault_standing_cap`,
 `window_policy`, `grant_revoke`, `workload_revoke`, `service_create`, ...), with

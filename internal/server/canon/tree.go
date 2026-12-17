@@ -2,9 +2,11 @@ package canon
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/treepath"
@@ -57,6 +59,18 @@ func TreeCreates(action string) bool {
 	return action == TreeActionServiceCreate || action == TreeActionSetCreate
 }
 
+// TreeCreateTitle is the only value a creation at path may write: the new item's name (the
+// path's segment before "title") as a JSON string. An empty service or env set made through
+// the tree is titled with its name (owner, 2026-12-17); the owner renames it in the Vault.
+func TreeCreateTitle(path string) []byte {
+	segs := strings.Split(path, "/")
+	if len(segs) < 2 {
+		return nil
+	}
+	b, _ := json.Marshal(segs[len(segs)-2])
+	return b
+}
+
 func init() {
 	objectKeys[ObjectTree] = []string{"params"}
 	objectActions[ObjectTree] = []string{TreeReadApprove, TreeReadDeny, TreeWriteApprove, TreeWriteDeny}
@@ -102,6 +116,11 @@ func validateTree(a Action) error {
 		for _, w := range r.Writes {
 			if err := ValidTreeChange(w); err != nil || seen[w.Path] {
 				return errors.New("invalid tree write record")
+			}
+			// An approval creates nothing titled other than its name; a refusal of a batch
+			// proposed before that rule stays possible.
+			if a.Action == TreeWriteApprove && TreeCreates(w.Action) && !bytes.Equal(w.New, TreeCreateTitle(w.Path)) {
+				return errors.New("invalid tree write record: a new item's title is its name")
 			}
 			seen[w.Path] = true
 		}

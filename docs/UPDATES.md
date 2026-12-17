@@ -496,6 +496,14 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Unreleased: rolling back the next release to 0.24.0.** The automatic rollback right after an
+install is unaffected. Going further back, to 0.23.0, also needs the 0.24.0 notes below. Each
+change's note:
+
+- **An item created through the data tree is titled with its name (decision
+  `261215-150000-02`, item 12).** Nothing is stored differently. 0.24.0 accepts a creation
+  whose title differs from its name again; items created meanwhile are ordinary ones.
+
 **Rolling back from 0.24.0 to 0.23.0.** The automatic rollback right after an
 install is unaffected. By hand, the short list first; each change's note follows.
 

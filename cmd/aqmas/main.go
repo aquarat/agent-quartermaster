@@ -94,8 +94,9 @@ Usage:
       windows enabled=false or shorter; an item's standing_cap_seconds lower, handout=false,
       bounds narrower (levels/write, caps/CAP, wildcards, issues false; numbers lower);
       approvals/.../ID/revoked=true (this host's grants, rules, workloads);
-      seal/buckets/close-all=true; and a TITLE where nothing is yet, which creates an empty
-      service (services/SVC/title) or env set (services/SVC/SET/title). docs/TREE.md lists
+      seal/buckets/close-all=true; and a title where nothing is yet, which creates an empty
+      service (services/SVC/title=SVC) or env set (services/SVC/SET/title=SET): the title
+      is the item's name, anything else is refused. docs/TREE.md lists
       every path. Exit 0 applied, 1 stale (a value changed first: read again), 3 refused,
       4 expired.
   aqmas tree show [ID] [--json]   this host's pending tree requests and live read grants

@@ -63,12 +63,20 @@ export const TREE_WRITE_ACTIONS: Record<string, string> = {
   "workload:end": "Ends the workload now, and its grants.",
   "workload_principal:revoke": "Revokes the workload principal: a launcher's workloads and their grants end, and it can start no more.",
   "seal-control:close-all": "CLOSES EVERY OPEN BUCKET now: every later approval needs your tap again, and every \"don't ask again\" rule waits for one.",
-  "service:create": "Creates an empty application service with this name, titled as shown.",
-  "credential_set:create": "Creates an empty env set with this name, titled as shown: it holds nothing until you commit values in the Vault.",
+  "service:create": "Creates an empty application service with this name as its title.",
+  "credential_set:create": "Creates an empty env set with this name as its title: it holds nothing until you commit values in the Vault.",
 };
 
 /** The actions that create something: their old value is null (nothing there yet). */
 export const TREE_CREATES = ["service:create", "credential_set:create"];
+
+/** The only value a creation at path may write (canon.TreeCreateTitle): the new item's name,
+ * the path's segment before "title", as JSON. An item made through the tree is titled with
+ * its name (owner, 2026-12-17). */
+export function createTitle(path: string): string {
+  const segs = path.split("/");
+  return JSON.stringify(segs[segs.length - 2] ?? "");
+}
 
 /** A change's old value as the card shows it: "nothing yet" for what a write creates. */
 export function oldText(c: TreeChange): string {
@@ -169,6 +177,7 @@ export function parseTreeParams(params: unknown, action: string, id: string): Pa
   const list = o["writes"];
   if (!Array.isArray(list) || list.length < 1 || list.length > 16) throw Error("write: 1 to 16 changes");
   const seen = new Set<string>();
+  const approve = action === "write-approve";
   const writes = list.map((x): TreeChange => {
     const c = exactKeys(x, CHANGE_KEYS, "change");
     const path = str(c, "path", "change");
@@ -180,6 +189,9 @@ export function parseTreeParams(params: unknown, action: string, id: string): Pa
     const o2 = creates && c["old"] === null ? "null" : valueText(c["old"]), n2 = valueText(c["new"]);
     if (o2 === null || n2 === null || o2 === n2) throw Error(`change ${path}: old and new must be different plain values`);
     if ((o2 === "null") !== creates) throw Error(`change ${path}: only a creation replaces nothing`);
+    // An approval creates nothing titled other than its name (canon.TreeCreateTitle); a
+    // refusal of a batch proposed before that rule stays possible.
+    if (creates && approve && n2 !== createTitle(path)) throw Error(`change ${path}: a new item's title is its name, ${createTitle(path)}`);
     return { action, new: c["new"], old: c["old"], path, revision: whole(c, "revision", "change", 0, Number.MAX_SAFE_INTEGER) };
   });
   const r = { kind: "write" as const, host: str(o, "host", "write"), enrollment: str(o, "enrollment", "write"), address: str(o, "address", "write"), writes };

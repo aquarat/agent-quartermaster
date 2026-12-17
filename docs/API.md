@@ -4521,7 +4521,8 @@ organisations (404 otherwise, and during a migration).
   paths are listed in [TREE.md](TREE.md) "What can be written". 403 for a path that is not
   writable, a change that does not narrow, or a creation of something that exists; 404 for a
   path the host cannot see; 409 when `old` is not the current value or the value is already
-  the one asked for; 400 when a number is below the path's floor or not a whole minute, or
+  the one asked for; 400 when a number is below the path's floor or not a whole minute, when
+  a creation's title is not the new item's name (the path's segment before `title`), or
   when the organisation's policy, its approval windows or an item's bounds would not be valid
   after the batch. Announced (push kind `tree-write`). There is no rule for writes.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live

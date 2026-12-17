@@ -8,7 +8,7 @@ import type { Api } from "../src/api";
 import { encode } from "../src/b64url";
 import { CanonicalError, describe as describeAction, parseCanonical } from "../src/canonical";
 import { TreePanel, grantChoices, prepareTree, ruleChoices } from "../src/tree";
-import { parseTreeParams, readParams, writeParams, type TreeRequest, type TreeView } from "../src/treeplan";
+import { createTitle, parseTreeParams, readParams, writeParams, type TreeRequest, type TreeView } from "../src/treeplan";
 import { fakeAuth } from "./helpers";
 
 const ID = "01JBBBBBBBBBBBBBBBBBBBBBBB";
@@ -112,6 +112,18 @@ describe("tree canonical text", () => {
     ]) {
       expect(() => parseTreeParams(writeParams({ ...write, writes: [bad] }), "write-approve", write.id)).toThrow();
     }
+  });
+
+  test("a new item's title is its name (canon.TreeCreateTitle)", () => {
+    const one = (path: string, title: string, action: string) => writeParams({ ...write, writes: [{ action, new: title, old: null, path, revision: 1 }] });
+    expect(createTitle("catalogue/acme/services/billing/a1/title")).toBe(`"a1"`);
+    expect(createTitle("catalogue/acme/services/billing/title")).toBe(`"billing"`);
+    // name a1, title production: refused on an approval, a refusal still possible.
+    const named = one("catalogue/acme/services/billing/a1/title", "production", "credential_set:create");
+    expect(() => parseTreeParams(named, "write-approve", write.id)).toThrow(/title is its name/);
+    expect(parseTreeParams(named, "write-deny", write.id).kind).toBe("write");
+    expect(() => parseTreeParams(one("catalogue/acme/services/billing/title", "invoicing", "service:create"), "write-approve", write.id)).toThrow(/title is its name/);
+    expect(parseTreeParams(one("catalogue/acme/services/billing/a1/title", "a1", "credential_set:create"), "write-approve", write.id).kind).toBe("write");
   });
 
   test("lengths the owner may choose", () => {

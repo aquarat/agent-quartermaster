@@ -95,8 +95,11 @@ func TestTreeWriteCanonical(t *testing.T) {
 	all := api.TreeWriteRecord{Address: "192.0.2.7", Enrollment: "E", Host: "web-01", Request: treeID}
 	for i, a := range TreeActions {
 		c := api.TreeChange{Action: a, New: json.RawMessage(`false`), Old: json.RawMessage(`true`), Path: "catalogue/acme/x" + string(rune('a'+i)), Revision: i}
-		if TreeCreates(a) {
-			c.New, c.Old = json.RawMessage(`"billing"`), json.RawMessage(`null`)
+		if a == TreeActionServiceCreate {
+			c.New, c.Old, c.Path = json.RawMessage(`"billing"`), json.RawMessage(`null`), "catalogue/acme/services/billing/title"
+		}
+		if a == TreeActionSetCreate {
+			c.New, c.Old, c.Path = json.RawMessage(`"invoices"`), json.RawMessage(`null`), "catalogue/acme/services/billing/invoices/title"
 		}
 		all.Writes = append(all.Writes, c)
 	}
@@ -119,5 +122,37 @@ func TestTreeWriteCanonical(t *testing.T) {
 	}
 	if again, _ := TreeParams(back); again != p {
 		t.Fatalf("round trip\n got %s\nwant %s", again, p)
+	}
+}
+
+// An approval never creates an item titled other than its name (owner, 2026-12-17); a refusal
+// of such a batch (proposed before the rule) still verifies, so the owner can clear the card.
+func TestTreeCreateTitleIsName(t *testing.T) {
+	for _, c := range []struct {
+		path, title string
+		ok          bool
+	}{
+		{"catalogue/acme/services/billing/title", `"billing"`, true},
+		{"catalogue/acme/services/billing/a1/title", `"a1"`, true},
+		{"catalogue/acme/services/billing/a1/title", `"production"`, false},
+		{"catalogue/acme/services/billing/title", `"invoices"`, false},
+	} {
+		action := TreeActionSetCreate
+		if strings.Count(c.path, "/") == 4 {
+			action = TreeActionServiceCreate
+		}
+		rec := api.TreeWriteRecord{Address: "192.0.2.7", Enrollment: "E", Host: "web-01", Request: treeID,
+			Writes: []api.TreeChange{{Action: action, New: json.RawMessage(c.title), Old: json.RawMessage(`null`), Path: c.path, Revision: 1}}}
+		p, _ := TreeParams(rec)
+		_, err := Build(Action{Object: ObjectTree, Action: TreeWriteApprove, ID: treeID, Params: p}, NewNonce(), time.Now())
+		if (err == nil) != c.ok {
+			t.Fatalf("%s = %s: approve err %v, want ok %v", c.path, c.title, err, c.ok)
+		}
+		if _, err := Build(Action{Object: ObjectTree, Action: TreeWriteDeny, ID: treeID, Params: p}, NewNonce(), time.Now()); err != nil {
+			t.Fatalf("%s = %s: a refusal must verify: %v", c.path, c.title, err)
+		}
+	}
+	if got := string(TreeCreateTitle("catalogue/acme/services/billing/a1/title")); got != `"a1"` {
+		t.Fatalf("TreeCreateTitle: %s", got)
 	}
 }

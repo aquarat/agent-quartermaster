@@ -884,8 +884,10 @@ aqmas tree propose catalogue/acme/policy/default_seconds=900 catalogue/acme/poli
 - One addition gives nothing: where an organisation lets hosts list its items, a title where
   nothing is yet creates an empty application service or env set, for example
   `aqmas tree propose catalogue/acme/services/billing/title=billing
-  catalogue/acme/services/billing/invoices/title=invoices --why "..."`. It holds nothing
-  until the owner commits values (propose them with `aqmas set put` or `aqmas set import`).
+  catalogue/acme/services/billing/invoices/title=invoices --why "..."`. The title is the
+  item's name (the path's segment before `title`); any other title is refused. It holds
+  nothing until the owner commits values (propose them with `aqmas set put` or `aqmas set
+  import`).
 - Any policy change replaces the organisation's policy, which **ends its live grants and
   "don't ask again" rules**, also the ones that still fit; a bounds change ends the item's
   grants, rules and pending requests; a lower limit ends the item's rules. The card says so.

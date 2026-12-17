@@ -47,7 +47,7 @@ const (
 	treeOff    = "off"    // a switch from true to false
 	treeOn     = "on"     // a switch from false to true (it takes access away: deny_get, revoked, close-all)
 	treeWord   = "word:"  // a fixed word, from any other
-	treeCreate = "create" // from nothing (null) to the new item's title, a lowercase word
+	treeCreate = "create" // from nothing (null) to the new item's title, which is its name
 )
 
 // treeBoundsAction stands for the bounds action of the item's kind: vault:github-bounds or
@@ -211,8 +211,11 @@ func treeNarrows(w treeWritable, path string, old, nw []byte) error {
 		if !bytes.Equal(old, treepath.Absent) {
 			return errForbidden(path + " exists: agents may only create an empty service or env set that is not there yet (nothing is renamed through the tree)")
 		}
-		if len(nw) < 2 || nw[0] != '"' {
-			return errBad(path + " takes the new item's title, a lowercase word")
+		// The new item's title is its name (owner, 2026-12-17): the path names it, so a card
+		// cannot show one name and create an item titled another; the owner retitles it in
+		// the Vault.
+		if want := canon.TreeCreateTitle(path); !bytes.Equal(nw, want) {
+			return errBad(fmt.Sprintf("%s takes the new item's name as its title: set it to %s (an item created through the tree is titled with its name; the owner can retitle it in the Vault)", path, want))
 		}
 	default:
 		return errForbidden(path + " is not writable")
