@@ -87,7 +87,7 @@ func mcpTools() []mcpTool {
 				"timeout_seconds":          propTimeout,
 				"approval_timeout_seconds": propApprove,
 			}), call: mcpRun},
-		{Name: "aqmas_sign", Description: "Have aqmas sign files or a SHA-256 digest with a signing key that never leaves it (like `aqmas sign`). Files are hashed on this host; the owner approves the names, sizes and digests. For files, FILE.sig is written next to each and the paths are reported; for a digest, the signature is returned as hex." + blocks,
+		{Name: "aqmas_sign", Description: "Have aqmas sign files or a SHA-256 digest with a signing key that never leaves it (like `aqmas sign`). Files are hashed on this host; the owner approves the names, sizes and digests. For files, FILE.sig is written next to each and the paths are reported; for a digest, the signature is returned as hex. If the owner chose \"don't ask again\" for the key, a request is signed without waiting, up to a number of signatures an hour; only the owner sets that." + blocks,
 			InputSchema: schema([]string{"path", "why"}, map[string]any{
 				"path":                     prop("string", "organisation/service/key of a signer (see aqmas_list_credentials)."),
 				"why":                      propWhy,

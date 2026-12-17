@@ -187,13 +187,6 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 		return nil, errBad("missing source address")
 	}
 	now := s.now()
-	n, err := s.allPending(ctx, q, h.ID, now)
-	if err != nil {
-		return nil, err
-	}
-	if n >= MaxPendingPerHost {
-		return nil, &apiErr{429, "rate_limited", "too many pending requests"}
-	}
 	// Cancelled and decided requests count too: each one notifies the owner.
 	pending := secs(s.cfg.TTL.PendingExpirySeconds)
 	if recent, err := q.SignRecent(ctx, h.ID, now.Add(pending-time.Hour)); err != nil {
@@ -202,6 +195,20 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 		return nil, &apiErr{429, "rate_limited", "too many signing requests this hour; use a time-boxed grant (--ttl) for a run of signatures"}
 	}
 	out := signer.Request{Binding: b, ID: ids.New(), Peer: peer, Reason: in.Reason, Items: in.Items, TTL: in.TTL, Max: in.Max, Deadline: now.Add(pending).UnixMilli(), Status: "pending"}
+	// A "don't ask again" rule signs a single-use request without a tap (sshstanding.go). The
+	// pending limit is about cards waiting for the owner, so it is checked only without one.
+	if ok, err := s.sshByRule(ctx, q, h, &out, now); err != nil {
+		return nil, err
+	} else if ok {
+		return out, nil
+	}
+	n, err := s.allPending(ctx, q, h.ID, now)
+	if err != nil {
+		return nil, err
+	}
+	if n >= MaxPendingPerHost {
+		return nil, &apiErr{429, "rate_limited", "too many pending requests"}
+	}
 	if err = q.NewSignRequest(ctx, h.ID, out); err != nil {
 		return nil, err
 	}

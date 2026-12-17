@@ -460,6 +460,12 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 			req.TTLRequested = ttl
 			auto = l.Auto && ttl > 0 && ttl <= l.Soft
 			standing = l.Standing && ttl > 0
+			// A scope marked automatic approves only within its time limit (autoapproval.go).
+			if auto {
+				if auto, err = s.autoLive(ctx, q, cfAutoSetting(b.SetID, req.Scope, b.OrgID), now); err != nil {
+					return err
+				}
+			}
 		} else if in.Indefinite {
 			return errBad("indefinite requires activated organisation policy")
 		}

@@ -10,34 +10,49 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/signer"
 )
 
-// "Don't ask again" for SSH logins with a key that stays in aqmas (issue #23; docs/SSH-KEYS.md
-// "Don't ask again"). The owner may add a rule to the approval of a login request, up to the
-// key's own limit (off by default) and never beyond 24 hours. While it lives, the same host
-// from the same address asking for the same key at the same binding gets a login grant no
-// longer and no larger than the approved one, without a tap, as long as the key's bucket is
-// open: after a restart the first such request is a card again, and its tap re-arms the rule.
-// A hand-out (the private key leaves aqmas) and a signing key never carry a rule.
+// "Don't ask again" for keys that stay in aqmas (issue #23; docs/SSH-KEYS.md and
+// docs/SIGNING.md "Don't ask again"). The owner may add a rule to the approval of a request,
+// up to the key's own limit (off by default) and the configured ceiling ([ttl]
+// rule_max_hours):
+//
+//   - SSH logins with an SSH key: the same host from the same address asking for the same
+//     key at the same binding gets a login grant no longer and no larger than the approved
+//     one, MaxSSHStandingPerHour grants an hour at most;
+//   - signing with a signing key (the "oracle" rule, owner's answer of 2026-12-17): the same
+//     host from the same address gets its single-use requests signed, whatever they contain,
+//     up to the rule's hourly cap on signatures ([ttl] signing_rule_per_hour when it was
+//     made). A time-boxed request (--ttl) still asks.
+//
+// Both work only while the key's bucket is open: after a restart or Close all the first such
+// request is a card again, and its tap re-arms the key's rules. A hand-out (the private key
+// leaves aqmas) never carries a rule.
 
 // MaxSSHStandingPerHour bounds the login grants one rule approves in an hour (each host's
 // requests for keys are also bounded, signer.MaxRequestsPerHour).
 const MaxSSHStandingPerHour = 20
 
 func sshStandingHold(rule string, until time.Time) bucketHold {
-	return bucketHold{Kind: "standing", Ref: "sshstanding:" + rule, Reason: "SSH key don't-ask-again rule", Many: "%d SSH key don't-ask-again rules", Until: untilOf(until)}
+	return bucketHold{Kind: "standing", Ref: "sshstanding:" + rule, Reason: "key don't-ask-again rule", Many: "%d key don't-ask-again rules", Until: untilOf(until)}
+}
+
+// ruleCovers reports whether a request is of the kind a key rule may approve: logins with an
+// SSH key, or a single-use signing request.
+func ruleCovers(r signer.Request) bool {
+	return r.Use == signer.UseSSHAgent || r.Use == "" && r.TTL == 0
 }
 
 // sshStandingFor finds the live rule that approves r without a tap, with the key's bucket
 // row; nil when none does (no rule, another address or binding, the key's limit off, or
 // the bucket closed).
 func (s *Server) sshStandingFor(ctx context.Context, q *store.Q, host int64, r signer.Request) (*store.SSHStanding, store.BucketRow, error) {
-	if r.Use != signer.UseSSHAgent || !s.sealServing() {
+	if !ruleCovers(r) || !s.sealServing() {
 		return nil, store.BucketRow{}, nil
 	}
 	rules, err := q.ActiveSSHStanding(ctx, host, r.Set, s.now())
 	if err != nil || len(rules) == 0 {
 		return nil, store.BucketRow{}, err
 	}
-	if limit, err := q.SSHStandingCap(ctx, r.Set); err != nil || limit == 0 {
+	if limit, err := q.KeyStandingCap(ctx, r.Set); err != nil || limit == 0 {
 		return nil, store.BucketRow{}, err
 	}
 	row, err := s.setRow(ctx, q, "signer", r.Set)
@@ -45,37 +60,53 @@ func (s *Server) sshStandingFor(ctx context.Context, q *store.Q, host int64, r s
 		return nil, store.BucketRow{}, nil
 	}
 	for _, st := range rules {
-		if st.HostID == host && st.Peer == r.Peer && signBindingEqual(st.Binding, r.Binding) {
+		if st.HostID == host && st.Peer == r.Peer && signBindingEqual(st.Binding, r.Binding) && (st.Kind == store.KeyRuleSSHLogin) == (r.Use == signer.UseSSHAgent) {
 			return &st, row, nil
 		}
 	}
 	return nil, store.BucketRow{}, nil
 }
 
-// sshByRule approves a login request under a rule, if one applies: the grant is the request's,
-// capped at what the owner approved. It reports whether it did.
+// sshByRule approves a request under a rule, if one applies: an SSH login grant is the
+// request's, capped at what the owner approved; a signing request is signed exactly as asked,
+// once. It reports whether it did. Over a signing rule's hourly cap the request is a card.
 func (s *Server) sshByRule(ctx context.Context, q *store.Q, h *store.Host, out *signer.Request, now time.Time) (bool, error) {
 	st, row, err := s.sshStandingFor(ctx, q, h.ID, *out)
 	if err != nil || st == nil {
 		return false, err
 	}
 	// A rule replaces the owner's tap, not every limit.
-	recent, err := q.SSHStandingRecent(ctx, st.ID, now.Add(secs(s.cfg.TTL.PendingExpirySeconds)-time.Hour))
+	grants, signatures, err := q.SSHStandingRecent(ctx, st.ID, now.Add(secs(s.cfg.TTL.PendingExpirySeconds)-time.Hour))
 	if err != nil {
 		return false, err
 	}
-	if recent >= MaxSSHStandingPerHour {
-		return false, &apiErr{429, "rate_limited", fmt.Sprintf("this don't-ask-again rule has approved %d login grants in the last hour, its limit: wait, or ask the owner", recent)}
+	action, until := "ssh_auto_approve", now
+	switch st.Kind {
+	case store.KeyRuleSSHLogin:
+		if grants >= MaxSSHStandingPerHour {
+			return false, &apiErr{429, "rate_limited", fmt.Sprintf("this don't-ask-again rule has approved %d login grants in the last hour, its limit: wait, or ask the owner", grants)}
+		}
+		out.TTL, out.Max = min(out.TTL, st.MaxTTL), min(out.Max, st.MaxSignatures)
+		until = now.Add(secs(out.TTL))
+	default:
+		if signatures+len(out.Items) > st.PerHour || len(out.Items) > st.MaxSignatures {
+			// The owner decides this one: it goes on the Approvals page as usual.
+			return false, q.Audit(ctx, now, "system", "sign_rule_over_cap", "standing:"+st.ID, fmt.Sprintf("%s host=%s signatures_in_hour=%d asked=%d per_hour=%d", out.Path, h.Name, signatures, len(out.Items), st.PerHour))
+		}
+		action, until = "sign_auto_approve", now.Add(signer.CollectSeconds*time.Second)
 	}
-	out.TTL, out.Max = min(out.TTL, st.MaxTTL), min(out.Max, st.MaxSignatures)
-	out.Grant, out.Until = ids.New(), now.Add(secs(out.TTL)).UnixMilli()
+	out.Grant, out.Until = ids.New(), until.UnixMilli()
 	if err = q.ApproveSignBy(ctx, h.ID, *out, st.ID); err != nil {
 		return false, err
 	}
-	if err = q.Audit(ctx, now, "system", "ssh_auto_approve", "request:"+out.ID, fmt.Sprintf("%s scheme=%s use=%s rule=%s host=%s ttl=%d max=%d address=%s", out.Path, out.Scheme, out.Use, st.ID, h.Name, out.TTL, out.Max, out.Peer)); err != nil {
+	detail := fmt.Sprintf("%s scheme=%s use=%s rule=%s host=%s ttl=%d max=%d address=%s", out.Path, out.Scheme, out.Use, st.ID, h.Name, out.TTL, out.Max, out.Peer)
+	if st.Kind == store.KeyRuleSign {
+		detail = fmt.Sprintf("%s scheme=%s rule=%s host=%s items=%s signatures_in_hour=%d/%d address=%s", out.Path, out.Scheme, st.ID, h.Name, itemDigests(out.Items), signatures+len(out.Items), st.PerHour, out.Peer)
+	}
+	if err = q.Audit(ctx, now, "system", action, "request:"+out.ID, detail); err != nil {
 		return false, err
 	}
-	hold := signHold(out.ID, time.UnixMilli(out.Until))
+	hold := signHold(out.ID, until)
 	s.afterCommit(ctx, func() {
 		s.seal.pool.hold(bucketSealID(row), hold)
 		s.bcast.notify()
@@ -87,17 +118,19 @@ func (s *Server) sshByRule(ctx context.Context, q *store.Q, h *store.Host, out *
 }
 
 // checkSSHStandingChoice checks the owner's "don't ask again" on a sign-approve: SSH logins
-// only (never a hand-out, never a signing key), a timed grant, whole minutes from one minute
-// to the key's limit, and never beyond the 24-hour ceiling.
-func checkSSHStandingChoice(v signer.Request, t store.VaultTarget, c vaultChoice) error {
+// with an SSH key (a timed grant) or signing with a signing key, never a hand-out; whole
+// minutes from one minute to the key's limit, and never beyond the configured ceiling.
+func (s *Server) checkSSHStandingChoice(v signer.Request, t store.VaultTarget, c vaultChoice) error {
 	if c.StandingSeconds == 0 {
 		return nil
 	}
-	if v.Use != signer.UseSSHAgent || t.Kind != "ssh-key" {
-		return errBad("never “don't ask again” for this request: only SSH logins with a key that stays in aqmas may have one")
+	login := v.Use == signer.UseSSHAgent && t.Kind == "ssh-key"
+	sign := v.Use == "" && t.Kind == "signer"
+	if !login && !sign {
+		return errBad("never “don't ask again” for this request: only SSH logins and signing with a key that stays in aqmas may have one")
 	}
-	if c.TTL <= 0 || c.StandingSeconds < 60 || c.StandingSeconds%60 != 0 || c.StandingSeconds > t.StandingCap || !standingWithinCeiling(c.StandingSeconds) {
-		return errBad("“don't ask again” is off for this SSH key, or longer than its limit")
+	if login && c.TTL <= 0 || c.StandingSeconds < 60 || c.StandingSeconds%60 != 0 || c.StandingSeconds > t.StandingCap || !s.standingWithinCeiling(c.StandingSeconds) {
+		return errBad("“don't ask again” is off for this key, or longer than its limit")
 	}
 	return nil
 }
@@ -110,7 +143,7 @@ func (s *Server) sshStandingNeeds(ctx context.Context, q *store.Q, v signer.Requ
 	if c.StandingSeconds > 0 {
 		out = append(out, sshStandingHold(v.ID, now.Add(secs(c.StandingSeconds))))
 	}
-	if v.Use != signer.UseSSHAgent {
+	if v.Use == signer.UseSSHHandout {
 		return out, nil
 	}
 	rules, err := q.ActiveSSHStanding(ctx, 0, v.Set, now)
@@ -119,22 +152,28 @@ func (s *Server) sshStandingNeeds(ctx context.Context, q *store.Q, v signer.Requ
 	}
 	for _, st := range rules {
 		h := sshStandingHold(st.ID, time.UnixMilli(st.Expires))
-		h.Reason, h.Many = "re-arms SSH key don't-ask-again rule "+ref(st.ID), "re-arms %d SSH key don't-ask-again rules"
+		h.Reason, h.Many = "re-arms key don't-ask-again rule "+ref(st.ID), "re-arms %d key don't-ask-again rules"
 		out = append(out, h)
 	}
 	return out, nil
 }
 
-// makeSSHStanding records the rule of an approval, under the request's ID.
-func (s *Server) makeSSHStanding(ctx context.Context, q *store.Q, host int64, v signer.Request, ttl, max, seconds int, now time.Time) error {
+// makeSSHStanding records the rule of an approval, under the request's ID. A signing rule
+// covers single-use requests of up to signer.MaxItems artifacts, each collected within
+// signer.CollectSeconds, at most perHour signatures an hour.
+func (s *Server) makeSSHStanding(ctx context.Context, q *store.Q, host int64, v signer.Request, ttl, max, seconds, perHour int, now time.Time) error {
 	if seconds == 0 {
 		return nil
 	}
 	st := store.SSHStanding{ID: v.ID, HostID: host, Binding: v.Binding, Peer: v.Peer, MaxTTL: ttl, MaxSignatures: max, Created: now.UnixMilli(), Expires: now.Add(secs(seconds)).UnixMilli()}
+	action := "ssh_standing_create"
+	if v.Use == "" {
+		st.MaxTTL, st.MaxSignatures, st.PerHour, action = signer.CollectSeconds, signer.MaxItems, perHour, "sign_standing_create"
+	}
 	if err := q.NewSSHStanding(ctx, st); err != nil {
 		return err
 	}
-	return q.Audit(ctx, now, "owner", "ssh_standing_create", "standing:"+v.ID, fmt.Sprintf("%s host=%s address=%s max_ttl=%d max=%d seconds=%d", v.Path, v.Host, v.Peer, ttl, max, seconds))
+	return q.Audit(ctx, now, "owner", action, "standing:"+v.ID, fmt.Sprintf("%s host=%s address=%s max_ttl=%d max=%d per_hour=%d seconds=%d", v.Path, v.Host, v.Peer, st.MaxTTL, st.MaxSignatures, st.PerHour, seconds))
 }
 
 // reviewSSHStandingRevoke is the signed text of ending a rule: the rule as it is.
@@ -150,17 +189,20 @@ func (s *Server) reviewSSHStandingRevoke(ctx context.Context, q *store.Q, owner 
 		return nil, err
 	}
 	t, err := q.VaultSet(ctx, st.Set)
-	if err != nil || t.Kind != "ssh-key" {
-		return nil, errConflict("the SSH key is no longer available")
+	if err != nil || t.Kind != "ssh-key" && t.Kind != "signer" {
+		return nil, errConflict("the key is no longer available")
 	}
 	m := targetFields(t)
 	m["rule_id"], m["host"], m["enrollment"], m["address"] = st.ID, st.Host, st.Enrollment, st.Peer
 	m["max_ttl_seconds"], m["max_signatures"], m["expires_at"] = st.MaxTTL, st.MaxSignatures, st.Expires
+	if st.Kind == store.KeyRuleSign {
+		m["signatures_per_hour"] = st.PerHour
+	}
 	return m, nil
 }
 
-// endSSHStanding ends rules (or every rule of a key) and the login grants they approved, and
-// drops their holds.
+// endSSHStanding ends rules (or every rule of a key) and the grants they approved, and drops
+// their holds.
 func (s *Server) endSSHStanding(ctx context.Context, q *store.Q, now time.Time, set string, rules ...string) error {
 	grants, err := q.EndSSHStanding(ctx, now, set, rules...)
 	if err != nil {

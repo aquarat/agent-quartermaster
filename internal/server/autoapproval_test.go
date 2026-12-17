@@ -1,0 +1,201 @@
+package server
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+)
+
+func (e *env) autoView() api.AutoApprovalView {
+	e.t.Helper()
+	var v api.AutoApprovalView
+	mustStatus(e.t, "automatic approvals", e.webDo("GET", "/api/ui/auto-approvals", nil, &v), 200)
+	return v
+}
+
+// autoRenew signs the renewal of one setting, checking the record it signs.
+func (e *env) autoRenew(it api.AutoApproval, seconds int) int {
+	e.t.Helper()
+	var cr challengeResp
+	if st := e.webDo("POST", "/api/ui/auto-approvals/challenge", api.AutoApprovalIn{ID: it.ID}, &cr); st != 200 {
+		return st
+	}
+	sg, err := canon.Parse(cr.Canonical)
+	requireNoError(e.t, err)
+	var rec api.AutoApprovalRecord
+	requireNoError(e.t, json.Unmarshal([]byte(sg.Params), &rec))
+	if sg.Object != canon.ObjectAutoApproval || sg.Action.Action != canon.AutoApprovalRenew || sg.ID != it.ID ||
+		rec != (api.AutoApprovalRecord{Kind: it.Kind, Key: it.Key, OrgID: it.OrgID, Organisation: it.Organisation, What: it.What, Seconds: seconds}) {
+		e.t.Fatalf("the renewal signs something else: %s", cr.Canonical)
+	}
+	return e.decide("/api/ui/auto-approvals", "renew", cr, nil)
+}
+
+// Policy automatic approvals lapse (the owner's answer on issue #23, 2026-12-17): an exec
+// template whose approval is auto approves for [ttl] auto_approval_hours after the tap that
+// made it so, then its requests are cards again until the owner renews it (a tap) or turns it
+// on again in its policy; the owner can turn it off without a tap. Before it lapses the owner
+// is told, and the lapse is audited.
+func TestAutoApprovalLapsesAndRenews(t *testing.T) {
+	x := newExecEnv(t)
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("4", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	ask := func() api.RequestCreated {
+		t.Helper()
+		rc, _, st := x.ask("db-1", "alice", []string{"uptime"}, nil)
+		mustStatus(t, "ask", st, 201)
+		return rc
+	}
+	if ask().Status != api.StatusApproved {
+		t.Fatal("a new auto template did not approve")
+	}
+	now := x.clock.Now()
+	v := x.autoView()
+	if len(v.Items) != 1 || v.Seconds != 86400 {
+		t.Fatalf("view: %+v", v)
+	}
+	it := v.Items[0]
+	if it.Kind != api.AutoKindExec || it.What != "exec template uptime" || !it.Live || it.ArmedBy != "policy" || it.ExpiresAt != now.Add(24*time.Hour).UnixMilli() || it.ID != api.AutoApprovalID(it.Kind, it.Key) {
+		t.Fatalf("item: %+v", it)
+	}
+	// Shortly before the end the owner is told, once; after it the lapse is audited, once.
+	x.clock.Advance(23*time.Hour + 30*time.Minute)
+	x.s.autoApprovalSweep(t.Context())
+	x.s.autoApprovalSweep(t.Context())
+	var noticed int
+	requireNoError(t, x.s.store.DB().QueryRow(`SELECT noticed FROM auto_approvals`).Scan(&noticed))
+	if noticed != 1 || x.audited("auto_approval_lapsed") != 0 {
+		t.Fatalf("before the end: noticed %d", noticed)
+	}
+	if ask().Status != api.StatusApproved {
+		t.Fatal("lapsed before its time")
+	}
+	x.clock.Advance(31 * time.Minute)
+	rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	var item api.PendingItem
+	x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item)
+	if rc.Status != api.StatusPending || item.Exec == nil || !strings.Contains(item.Exec.TemplateNote, "lapsed") {
+		t.Fatalf("after the time limit: %s %+v", rc.Status, item.Exec)
+	}
+	x.s.autoApprovalSweep(t.Context())
+	x.s.autoApprovalSweep(t.Context())
+	if x.audited("auto_approval_lapsed") != 1 {
+		t.Fatal("the lapse was not audited once")
+	}
+	if it = x.autoView().Items[0]; it.Live || it.Off {
+		t.Fatalf("lapsed: %+v", it)
+	}
+
+	// Renew: a tap over the setting and its time; it approves again for the full time.
+	mustStatus(t, "renew", x.autoRenew(it, 86400), 200)
+	if ask().Status != api.StatusApproved || x.audited("auto_approval_renew") != 1 {
+		t.Fatal("not on again after renewing")
+	}
+	if it = x.autoView().Items[0]; !it.Live || it.ArmedBy != "renew" || it.ExpiresAt != x.clock.Now().Add(24*time.Hour).UnixMilli() {
+		t.Fatalf("renewed: %+v", it)
+	}
+	// Off, without a tap: it stops at once; the policy is unchanged; Renew turns it on again.
+	mustStatus(t, "off", x.webDo("POST", "/api/ui/auto-approvals/off", api.AutoApprovalIn{ID: it.ID}, nil), 200)
+	if ask().Status != api.StatusPending || x.audited("auto_approval_off") != 1 {
+		t.Fatal("still approving after it was turned off")
+	}
+	if it = x.autoView().Items[0]; it.Live || !it.Off {
+		t.Fatalf("off: %+v", it)
+	}
+	if st := x.webDo("POST", "/api/ui/auto-approvals/off", api.AutoApprovalIn{ID: it.ID}, nil); st != 409 {
+		t.Fatalf("off twice: %d", st)
+	}
+	// The time is the configuration's ([ttl] auto_approval_hours), signed in the renewal.
+	x.s.cfg.TTL.AutoApprovalHours = 2
+	mustStatus(t, "renew for 2 h", x.autoRenew(it, 7200), 200)
+	if it = x.autoView().Items[0]; !it.Live || it.ExpiresAt != x.clock.Now().Add(2*time.Hour).UnixMilli() {
+		t.Fatalf("renewed for 2 h: %+v", it)
+	}
+	x.s.cfg.TTL.AutoApprovalHours = 0
+	// Turned off in its policy and on again: a new time limit from that tap.
+	tp.Approval = "tap"
+	mustStatus(t, "templates: tap", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	if n := len(x.autoView().Items); n != 0 {
+		t.Fatalf("%d automatic approvals with none on", n)
+	}
+	x.clock.Advance(time.Hour)
+	tp.Approval = "auto"
+	mustStatus(t, "templates: auto", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	if it = x.autoView().Items[0]; !it.Live || it.ArmedBy != "policy" || it.ExpiresAt != x.clock.Now().Add(24*time.Hour).UnixMilli() {
+		t.Fatalf("on again: %+v", it)
+	}
+	// Renewing something that is not on is refused.
+	if st := x.webDo("POST", "/api/ui/auto-approvals/challenge", api.AutoApprovalIn{ID: strings.Repeat("0", 32)}, nil); st != 409 {
+		t.Fatalf("renewing nothing: %d", st)
+	}
+}
+
+// At the upgrade to 0.24.0 an automatic approval that is already on gets the full time from
+// the first start, not an immediate lapse; a later restart changes nothing.
+func TestAutoApprovalGraceAtUpgrade(t *testing.T) {
+	x := newExecEnv(t)
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("5", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	// As a store a 0.23.0 broker kept: the template is on, there is no time limit at all.
+	_, err := x.s.store.DB().Exec(`DROP TABLE auto_approvals`)
+	requireNoError(t, err)
+	x.clock.Advance(240 * time.Hour) // made long ago
+	x.restart(&syncBuffer{})
+	start := x.clock.Now()
+	v := x.autoView()
+	if len(v.Items) != 1 || !v.Items[0].Live || v.Items[0].ArmedBy != "upgrade" || v.Items[0].ExpiresAt != start.Add(24*time.Hour).UnixMilli() {
+		t.Fatalf("at upgrade: %+v", v)
+	}
+	if x.audited("auto_approval_armed") < 2 {
+		t.Fatal("the time limit at upgrade was not audited")
+	}
+	x.clock.Advance(time.Hour)
+	x.restart(&syncBuffer{})
+	if it := x.autoView().Items[0]; it.ExpiresAt != start.Add(24*time.Hour).UnixMilli() {
+		t.Fatalf("a restart moved the time limit: %+v", it)
+	}
+	x.clock.Advance(24 * time.Hour)
+	x.restart(&syncBuffer{})
+	if it := x.autoView().Items[0]; it.Live {
+		t.Fatalf("a restart renewed a lapsed automatic approval: %+v", it)
+	}
+}
+
+// A Cloudflare scope marked automatic (cf.read on an item) lapses and renews the same way.
+func TestAutoApprovalCloudflareScope(t *testing.T) {
+	c := threeItems(t)
+	ask := func() string {
+		t.Helper()
+		rc, st := c.request(c.agent, pathA, api.CFScopeRead, nil)
+		mustStatus(t, "cf.read", st, 201)
+		return rc.Status
+	}
+	if got := ask(); got != api.StatusApproved {
+		t.Fatalf("cf.read on a new item: %s", got)
+	}
+	var it api.AutoApproval
+	for _, x := range c.autoView().Items {
+		if x.Kind == api.AutoKindCloudflare && x.Key == cfItemA+"/"+api.CFScopeRead {
+			it = x
+		}
+	}
+	if !it.Live || it.What != api.CFScopeRead+" on "+pathA || it.Organisation != "client-a" {
+		t.Fatalf("item A's cf.read: %+v", it)
+	}
+	c.clock.Advance(24*time.Hour + time.Minute)
+	if got := ask(); got != api.StatusPending {
+		t.Fatalf("cf.read after its time limit: %s", got)
+	}
+	mustStatus(t, "renew", c.autoRenew(it, 86400), 200)
+	if got := ask(); got != api.StatusApproved {
+		t.Fatalf("cf.read after renewing: %s", got)
+	}
+}

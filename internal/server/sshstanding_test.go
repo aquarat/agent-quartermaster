@@ -87,11 +87,11 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 	}
 	r, st := v.sshApproveStanding(f, req, 300, 3, 3600)
 	mustStatus(t, "challenge with a rule", st, 200)
-	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "SSH key don't-ask-again rule") {
+	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "key don't-ask-again rule") {
 		t.Fatalf("the tap does not say it keeps the key open for the rule: %+v", r.Open)
 	}
 	mustStatus(t, "approve with a rule", v.tap(r, nil), 200)
-	if !v.audited("ssh_standing_create", f.path+" host=workload address=127.0.0.1 max_ttl=300 max=3 seconds=3600") {
+	if !v.audited("ssh_standing_create", f.path+" host=workload address=127.0.0.1 max_ttl=300 max=3 per_hour=0 seconds=3600") {
 		t.Fatal("rule not audited")
 	}
 
@@ -145,7 +145,7 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 	if !slices.ContainsFunc(uses, func(u api.ItemUse) bool { return u.What == "ssh-login" && u.Kind == "rule" && u.Host == "workload" }) {
 		t.Fatalf("the rule is not among the key's uses: %+v", uses)
 	}
-	// Never a rule on a hand-out (break-glass) or on a signing key (a tap every time).
+	// Never a rule on a hand-out (break-glass), nor on a signing key whose own limit is off.
 	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "sign-approve", "id": hand.ID, "ttl_seconds": 0, "max_signatures": 1, "standing_seconds": 3600}, nil); st != 400 {
 		t.Fatalf("a rule on a hand-out: %d", st)
 	}
@@ -154,7 +154,7 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 	sreq, st := v.askSign(v.agent, sig, 600, 5, signItemFor(sc, "a.bin", []byte("a")))
 	mustStatus(t, "signing request", st, 200)
 	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "sign-approve", "id": sreq.ID, "ttl_seconds": 600, "max_signatures": 5, "standing_seconds": 3600}, nil); st != 400 {
-		t.Fatalf("a rule on a signing key: %d", st)
+		t.Fatalf("a rule on a signing key with its limit off: %d", st)
 	}
 	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "sign-deny", "id": other.ID, "standing_seconds": 3600}, nil); st != 400 {
 		t.Fatalf("a rule on a denial: %d", st)
@@ -169,7 +169,7 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 	}
 	r, st = v.sshDecision(f, closed, "sign-approve", 300, 3)
 	mustStatus(t, "re-arming challenge", st, 200)
-	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "re-arms SSH key don't-ask-again rule") {
+	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "re-arms key don't-ask-again rule") {
 		t.Fatalf("the tap does not say it re-arms the rule: %+v", r.Open)
 	}
 	mustStatus(t, "re-arming tap", v.tap(r, nil), 200)
@@ -228,7 +228,7 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 		t.Fatal("a rule approved after its key's limit was turned off")
 	}
 
-	// The store refuses a rule beyond the 24-hour ceiling, whoever asks.
+	// The store refuses a rule beyond the configured ceiling (24 hours by default), whoever asks.
 	now := v.clock.Now()
 	err = v.s.store.Q().NewSSHStanding(t.Context(), store.SSHStanding{ID: "x", HostID: 1, Binding: req.Binding, Peer: "127.0.0.1", MaxTTL: 60, MaxSignatures: 1, Created: now.UnixMilli(), Expires: now.Add(24*time.Hour + time.Second).UnixMilli()})
 	if !errors.Is(err, store.ErrStandingCeiling) {

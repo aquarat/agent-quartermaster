@@ -204,30 +204,37 @@ func TestSameFileIgnoresLive(t *testing.T) {
 	}
 }
 
-// Every "don't ask again" rule lasts 24 hours at most (issue #23): an older configuration
-// with a longer limit still starts, used as 24 hours, with a warning naming a key the file
-// sets; the values stay as written, so the configuration's pinned fingerprint does not move.
-func TestStandingHoursCeiling(t *testing.T) {
+// The ceilings are settings again (the owner's answer on issue #23, 2026-12-17): limits above
+// 24 hours are used as written, and the [ttl] keys new in 0.24.0 have defaults, ranges and no
+// effect on the JSON form (the configuration fingerprint) while unset.
+func TestStandingCeilingSettings(t *testing.T) {
 	c, err := Parse([]byte(example))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TTL.ForHost("owner").MaxStandingHours != 24 || c.TTL.ForHost("agent").MaxStandingHours != 24 || len(c.Warnings()) != 0 {
-		t.Fatalf("defaults: %+v %v", c.TTL, c.Warnings())
+	if c.TTL.ForHost("owner").MaxStandingHours != 720 || c.TTL.ForHost("agent").MaxStandingHours != 24 {
+		t.Fatalf("defaults: %+v", c.TTL)
 	}
-	c, err = Parse([]byte(strings.Replace(example, "max_seconds = 14400", "max_seconds = 14400\nowner_max_standing_hours = 720\nmax_standing_hours = 48", 1)))
+	if c.TTL.RuleMaxSeconds() != 24*3600 || c.TTL.SigningPerHour() != DefaultSigningRulePerHour || c.TTL.AutoApprovalSeconds() != 24*3600 {
+		t.Fatalf("new defaults: %+v", c.TTL)
+	}
+	b, _ := json.Marshal(c.TTL)
+	for _, k := range []string{"RuleMaxHours", "SigningRulePerHour", "AutoApprovalHours"} {
+		if strings.Contains(string(b), k) {
+			t.Fatalf("an unset %s is in the fingerprinted form: %s", k, b)
+		}
+	}
+	set := "max_seconds = 14400\nowner_max_standing_hours = 720\nmax_standing_hours = 48\nrule_max_hours = 72\nsigning_rule_per_hour = 100\nauto_approval_hours = 8"
+	c, err = Parse([]byte(strings.Replace(example, "max_seconds = 14400", set, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TTL.OwnerMaxStandingHours != 720 || c.TTL.MaxStandingHours != 48 || c.TTL.ForHost("owner").MaxStandingHours != 24 || c.TTL.ForHost("agent").MaxStandingHours != 24 {
-		t.Fatalf("not as written, or not used as 24: %+v", c.TTL)
+	if c.TTL.ForHost("owner").MaxStandingHours != 720 || c.TTL.ForHost("agent").MaxStandingHours != 48 || c.TTL.RuleMaxSeconds() != 72*3600 || c.TTL.SigningPerHour() != 100 || c.TTL.AutoApprovalSeconds() != 8*3600 || c.TTL.StandingMaxSeconds() != 720*3600 {
+		t.Fatalf("not as written: %+v", c.TTL)
 	}
-	if w := c.Warnings(); len(w) != 2 || !strings.Contains(w[0], "max_standing_hours = 48") || !strings.Contains(w[1], "owner_max_standing_hours = 720") {
-		t.Fatalf("warnings %q", w)
-	}
-	for _, class := range []string{"agent", "owner"} {
-		if h := (TTL{MaxStandingHours: 100, OwnerMaxStandingHours: 720}).ForHost(class).MaxStandingHours; h != 24 {
-			t.Fatalf("%s: ForHost %d", class, h)
+	for _, bad := range []string{"rule_max_hours = 721", "rule_max_hours = -1", "signing_rule_per_hour = 1001", "auto_approval_hours = 721"} {
+		if _, err := Parse([]byte(strings.Replace(example, "max_seconds = 14400", "max_seconds = 14400\n"+bad, 1))); err == nil {
+			t.Errorf("%s accepted", bad)
 		}
 	}
 }

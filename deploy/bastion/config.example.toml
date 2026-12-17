@@ -21,9 +21,12 @@ max_seconds               = 28800  # 8 h
 min_seconds               = 60
 pending_expiry_seconds    = 600    # undecided requests expire after 10 min
 enrollment_expiry_seconds = 3600
-max_standing_hours        = 24     # "don't ask again" for at most N hours (24 at most)
+max_standing_hours        = 24     # SSH and exec "don't ask again" for at most N hours
 owner_max_seconds         = 86400  # SSH only; target caps still apply
-owner_max_standing_hours  = 24     # owner devices; 24 at most (a larger value is used as 24)
+owner_max_standing_hours  = 720    # the same on owner devices (30 days)
+# rule_max_hours          = 24     # every other kind's "don't ask again" (SSH keys, signing, ...)
+# signing_rule_per_hour   = 30     # signatures one signing "don't ask again" rule allows an hour
+# auto_approval_hours     = 24     # a policy automatic approval lapses after N hours until renewed
 
 [ntfy]
 # Random topic name; leave empty to disable ntfy notices (docs/NOTIFICATIONS.md). Once the store

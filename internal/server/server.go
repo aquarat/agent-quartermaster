@@ -257,9 +257,8 @@ func New(o Options) (*Server, error) {
 		cfg: cfg, log: o.Logger, now: o.Now, store: st, pki: p, wa: wa, rpID: rpID, ownerID: ownerID, maintenance: o.Maintenance,
 		notify: &notify.Notifier{TopicURL: cfg.Ntfy.TopicURL, Client: o.HTTPClient, Log: o.Logger},
 	}
-	for _, w := range cfg.Warnings() {
-		s.log.Warn("config: " + w)
-	}
+	// The store checks every rule against the configured ceilings as the last line (issue #23).
+	st.SetLimits(s.storeLimits)
 	s.setupGitHub(o)
 	s.setupForgejo(o)
 	s.setupLinear(o)
@@ -360,7 +359,9 @@ func New(o Options) (*Server, error) {
 		}
 	}
 	if !o.Maintenance && !o.SealSetup && !o.Recovery && mode != modeMigration {
-		s.endLongStanding(context.Background()) // issue #23: no rule beyond 24 hours
+		// Policy automatic approvals that have no time limit yet (those made before 0.24.0)
+		// get the configured one from now, not an immediate lapse (autoapproval.go).
+		s.armExistingAutoApprovals(context.Background())
 	}
 	return s, nil
 }
@@ -521,6 +522,7 @@ func (s *Server) sweeper(ctx context.Context) {
 				} else if n > 0 {
 					s.bcast.notify()
 				}
+				s.autoApprovalSweep(ctx) // automatic approvals near or past their time limit (autoapproval.go)
 				if n, err := q.SweepTargetProposals(ctx, s.now()); err != nil {
 					s.log.Warn("SSH target proposal sweep failed", "error", err)
 				} else if n > 0 {

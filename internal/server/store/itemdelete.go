@@ -173,7 +173,7 @@ func (q *Q) SweepItemDeletions(ctx context.Context, now time.Time) error {
 func (q *Q) ItemUses(ctx context.Context, set string, now time.Time) ([]api.ItemUse, error) {
 	out := []api.ItemUse{}
 	err := q.rows(ctx, `SELECT CASE coalesce(r."use",'') WHEN 'ssh-agent' THEN 'ssh-login' WHEN 'ssh-handout' THEN 'ssh-handout' ELSE 'signing' END,'grant',coalesce(h.name,''),r.until_ms FROM sign_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.until_ms>?2
-UNION ALL SELECT 'ssh-login','rule',coalesce(h.name,''),r.expires FROM sign_standing r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.revoked_at IS NULL AND r.expires>?2
+UNION ALL SELECT CASE WHEN EXISTS(SELECT 1 FROM ssh_keys k WHERE k.set_id=r.set_id) THEN 'ssh-login' ELSE 'signing' END,'rule',coalesce(h.name,''),r.expires FROM sign_standing r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.revoked_at IS NULL AND r.expires>?2
 UNION ALL SELECT 'github','grant',coalesce(h.name,''),r.until_ms FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.until_ms>?2
 UNION ALL SELECT 'github','rule',coalesce(h.name,''),r.standing_until FROM gh_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.standing_until>?2
 UNION ALL SELECT 'forgejo','grant',coalesce(h.name,''),r.until_ms FROM fj_requests r LEFT JOIN hosts h ON h.id=r.host WHERE r.set_id=?1 AND r.status='approved' AND r.until_ms>?2

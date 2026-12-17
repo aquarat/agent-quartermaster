@@ -136,7 +136,7 @@ func treeReason(s string) error {
 
 // treeRuleMax is the longest "don't ask again" the owner may give a host's reads.
 func (s *Server) treeRuleMax(class string) int {
-	return min(api.TreeMaxRuleSeconds, s.cfg.TTL.ForHost(class).MaxStandingHours*3600)
+	return min(api.TreeMaxRuleSeconds, s.ruleMaxSeconds(), s.cfg.TTL.ForHost(class).MaxStandingHours*3600)
 }
 
 // treeReadMax is the longest read grant a host may ask for.
@@ -582,7 +582,7 @@ func (s *Server) treeDecision(ctx context.Context, q *store.Q, action, id string
 		if ttl <= 0 || ttl > t.R.TTLSeconds {
 			return "", t, errBad(fmt.Sprintf("the grant lasts 1 to %d seconds (what the host asked for)", t.R.TTLSeconds))
 		}
-		if standing < 0 || standing > s.treeRuleMax(h.Class) || !standingWithinCeiling(standing) {
+		if standing < 0 || standing > s.treeRuleMax(h.Class) || !s.standingWithinCeiling(standing) {
 			return "", t, errBad(fmt.Sprintf("\"don't ask again\" lasts at most %d seconds", s.treeRuleMax(h.Class)))
 		}
 		if standing > 0 && standing < ttl {

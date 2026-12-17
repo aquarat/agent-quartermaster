@@ -15,6 +15,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
 	"github.com/aquarat/agent-quartermaster/internal/server/config"
 	"github.com/aquarat/agent-quartermaster/internal/server/organisations"
@@ -99,7 +100,7 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 	//   cloudflare restricted ........ TestCFStandingRefusedAndAdminCap (cloudflare_test.go)
 	//                                  and the catalogue check just below
 	//   bastion ...................... TestBastionInspect, TestBastionRootAllowlistAndCap
-	//   sign, ssh-handout ............ TestSSHKeyDontAskAgain (sshstanding_test.go)
+	//   ssh-handout .................. TestSSHKeyDontAskAgain (sshstanding_test.go)
 	//   github high-risk ............. TestGitHubProxy (github_test.go); Forgejo shares the
 	//                                  check (forgejo_vault.go, a.HighRisk())
 	//   linear high-risk ............. TestLinearItemGrantsAndProxy (linear_test.go)
@@ -123,25 +124,29 @@ func keys[V any](m map[string]V) []string {
 	return out
 }
 
-// One ceiling: every limit and every check of a "don't ask again" is 24 hours, and nothing is
-// "until revoked" any more, whatever a stored policy says.
-func TestOneStandingCeiling(t *testing.T) {
+// The ceilings are the configuration's (the owner's answer on issue #23, 2026-12-17): owner
+// devices keep their 30 days, Cloudflare rules "until revoked" where the policy offers them,
+// and every other kind has [ttl] rule_max_hours, 24 hours unless set. The per-item limits whose
+// format holds them stop at 24 hours whatever the setting.
+func TestConfiguredStandingCeilings(t *testing.T) {
 	for name, v := range map[string]int{
-		"config hours":        config.MaxStandingHoursCeiling * 3600,
-		"env sets":            envset.StandingCapMax,
-		"GitHub":              ghaccess.MaxStandingSeconds,
-		"Forgejo":             fjaccess.MaxStandingSeconds,
-		"Linear":              linaccess.MaxStandingSeconds,
-		"tree reads":          api.TreeMaxRuleSeconds,
-		"agent class default": config.Defaults().TTL.ForHost(api.ClassAgent).MaxStandingHours * 3600,
-		"owner class default": config.Defaults().TTL.ForHost(api.ClassOwner).MaxStandingHours * 3600,
+		"env sets":   envset.StandingCapMax,
+		"GitHub":     ghaccess.MaxStandingSeconds,
+		"Forgejo":    fjaccess.MaxStandingSeconds,
+		"Linear":     linaccess.MaxStandingSeconds,
+		"tree reads": api.TreeMaxRuleSeconds,
+		"default":    config.Defaults().TTL.RuleMaxSeconds(),
+		"agent":      config.Defaults().TTL.ForHost(api.ClassAgent).MaxStandingHours * 3600,
 	} {
 		if v != api.MaxStandingSeconds {
 			t.Errorf("%s: %d", name, v)
 		}
 	}
+	if h := config.Defaults().TTL.ForHost(api.ClassOwner).MaxStandingHours; h != 720 {
+		t.Errorf("owner devices: %d hours", h)
+	}
 	if initialPolicy.StandingIndefinite {
-		t.Error("a new organisation offers rules until revoked")
+		t.Error("a new organisation offers rules until revoked before the owner says so")
 	}
 	cfg := config.Defaults()
 	cat, err := cfscope.NewCatalogue(&cfg.Cloudflare)
@@ -152,24 +157,54 @@ func TestOneStandingCeiling(t *testing.T) {
 	s.cf.rt.Store(&cfRuntime{conf: &cfg.Cloudflare, cat: cat})
 	old := initialPolicy
 	old.StandingIndefinite = true // as organisations made before 0.24.0 have it
-	for _, class := range []string{api.ClassAgent, api.ClassOwner} {
+	for class, hours := range map[string]int{api.ClassAgent: 24, api.ClassOwner: 720} {
 		b := organisations.Resource{Class: class, Kind: "cloudflare-proxy", PolicyRevision: 2}
 		l, err := s.resourceLimits(b, api.CatalogueRule{Scope: api.CFScopeDNSEdit, Standing: true}, old)
-		if err != nil || !l.Standing || l.StandingForever || l.StandingMax != 24 {
+		if err != nil || !l.Standing || !l.StandingForever || l.StandingMax != hours {
 			t.Errorf("%s: %+v %v", class, l, err)
 		}
+		l, err = s.resourceLimits(b, api.CatalogueRule{Scope: api.CFScopeDNSEdit, Standing: true}, initialPolicy)
+		if err != nil || l.StandingForever {
+			t.Errorf("%s: a policy without it offers until revoked: %+v %v", class, l, err)
+		}
 	}
-	for name, ok := range map[string]bool{"0": standingWithinCeiling(0), "24 h": standingWithinCeiling(86400), "24 h 1 s": !standingWithinCeiling(86401), "negative": !standingWithinCeiling(-1)} {
+	for name, ok := range map[string]bool{"0": s.standingWithinCeiling(0), "24 h": s.standingWithinCeiling(86400), "24 h 1 s": !s.standingWithinCeiling(86401), "negative": !s.standingWithinCeiling(-1)} {
 		if !ok {
 			t.Errorf("standingWithinCeiling %s", name)
 		}
 	}
+	cfg.TTL.RuleMaxHours = 48
+	if !s.standingWithinCeiling(48*3600) || s.standingWithinCeiling(48*3600+1) {
+		t.Error("rule_max_hours = 48 is not the ceiling")
+	}
+	cfg.TTL.RuleMaxHours = 6
+	if s.standingWithinCeiling(6*3600+60) || s.treeRuleMax(api.ClassOwner) != 6*3600 {
+		t.Error("rule_max_hours = 6 does not lower the ceiling")
+	}
+	// An SSH, exec or Cloudflare rule against the host class's hours; until revoked only where
+	// the policy offers it.
+	for name, c := range map[string]struct {
+		a       canon.Action
+		max     int
+		forever bool
+		ok      bool
+	}{
+		"720 h on an owner device": {canon.Action{StandingHours: 720}, 720, false, true},
+		"721 h":                    {canon.Action{StandingHours: 721}, 720, false, false},
+		"25 h in seconds":          {canon.Action{StandingSeconds: 25 * 3600}, 24, false, false},
+		"until revoked, offered":   {canon.Action{StandingIndefinite: true}, 24, true, true},
+		"until revoked, not":       {canon.Action{StandingIndefinite: true}, 24, false, false},
+	} {
+		if err := actionWithinCeiling(c.a, c.max, c.forever); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
 
-// Rules made before the ceiling: at start-up a rule "until revoked" ends and a longer finite
-// one ends 24 hours from then, each audited; a rule within the ceiling is untouched, and a
-// second pass changes nothing. The store refuses a new rule beyond it.
-func TestLongStandingEndsAtStart(t *testing.T) {
+// Rules made before 0.24.0 are kept as they are at start-up (nothing ends or shortens them),
+// and the store accepts what the configuration allows and no more: 720 hours for an SSH rule
+// (owner devices), "until revoked" for Cloudflare only.
+func TestLongStandingKeptAtStart(t *testing.T) {
 	e := newEnv(t)
 	e.setupOwner()
 	e.enrollHost("builder")
@@ -178,44 +213,40 @@ func TestLongStandingEndsAtStart(t *testing.T) {
 	requireNoError(t, db.QueryRow(`SELECT id FROM hosts WHERE name='builder'`).Scan(&host))
 	now := e.clock.Now()
 	ms := func(d time.Duration) int64 { return now.Add(d).UnixMilli() }
-	for id, until := range map[string]int64{"forever": untilRevoked.UnixMilli(), "month": ms(720 * time.Hour), "hour": ms(time.Hour)} {
+	want := map[string]int64{"forever": untilRevoked.UnixMilli(), "month": ms(720 * time.Hour), "hour": ms(time.Hour)}
+	for id, until := range want {
 		_, err := db.Exec(`INSERT INTO standing(id,host_id,host_name,kind,target_host,login_user,max_ttl,created_at,expires_at,source_request_id) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, host, "builder", "ssh", "db-1", "alice", 600, now.UnixMilli(), until, "req-"+id)
 		requireNoError(t, err)
 	}
-	e.s.endLongStanding(t.Context())
-	row := func(id string) (expires int64, revoked bool) {
+	e.restart(&syncBuffer{})
+	for id, until := range want {
+		var exp int64
 		var r *int64
-		requireNoError(t, db.QueryRow(`SELECT expires_at,revoked_at FROM standing WHERE id=?`, id).Scan(&expires, &r))
-		return expires, r != nil
+		requireNoError(t, db.QueryRow(`SELECT expires_at,revoked_at FROM standing WHERE id=?`, id).Scan(&exp, &r))
+		if exp != until || r != nil {
+			t.Fatalf("%s: expires %d (want %d), revoked %v", id, exp, until, r)
+		}
 	}
-	if _, revoked := row("forever"); !revoked {
-		t.Fatal("a rule until revoked survived the upgrade")
-	}
-	if exp, revoked := row("month"); revoked || exp != ms(24*time.Hour) {
-		t.Fatalf("a 720 h rule: expires %d (want %d), revoked %t", exp, ms(24*time.Hour), revoked)
-	}
-	if exp, revoked := row("hour"); revoked || exp != ms(time.Hour) {
-		t.Fatal("a rule within the ceiling was changed")
-	}
-	var n int
-	requireNoError(t, db.QueryRow(`SELECT count(*) FROM audit WHERE action IN ('standing_ended','standing_shortened')`).Scan(&n))
-	if n != 2 {
-		t.Fatalf("%d audit rows", n)
-	}
-	e.s.endLongStanding(t.Context())
-	requireNoError(t, db.QueryRow(`SELECT count(*) FROM audit WHERE action IN ('standing_ended','standing_shortened')`).Scan(&n))
-	if n != 2 {
-		t.Fatal("a second pass changed something")
-	}
-	st := &store.Standing{ID: "new", HostID: host, HostName: "builder", Kind: "ssh", MaxTTL: 600, CreatedAt: now, ExpiresAt: now.Add(24*time.Hour + time.Second), SourceRequestID: "x"}
-	if err := e.s.store.Q().InsertStanding(t.Context(), st); !errors.Is(err, store.ErrStandingCeiling) {
-		t.Fatalf("a rule of 24 h 1 s: %v", err)
+	q := e.s.store.Q()
+	for name, c := range map[string]struct {
+		kind  string
+		until time.Time
+		ok    bool
+	}{
+		"ssh 720 h":                {"ssh", now.Add(720 * time.Hour), true},
+		"ssh 720 h 1 s":            {"ssh", now.Add(720*time.Hour + time.Second), false},
+		"ssh until revoked":        {"ssh", untilRevoked, false},
+		"cloudflare until revoked": {"cloudflare", untilRevoked, true},
+	} {
+		st := &store.Standing{ID: "new-" + strings.ReplaceAll(name, " ", "-"), HostID: host, HostName: "builder", Kind: c.kind, MaxTTL: 600, CreatedAt: now, ExpiresAt: c.until, SourceRequestID: "x"}
+		if err := q.InsertStanding(t.Context(), st); (err == nil) != c.ok || err != nil && !errors.Is(err, store.ErrStandingCeiling) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
-// Linear and tree rules: the store refuses one beyond the ceiling, and at start-up a tree read
-// rule made longer (before the ceiling) ends 24 hours from then. (A Linear rule's start-up
-// check is in TestLinearItemGrantsAndProxy, which has a real one.)
+// Linear and tree rules: the store refuses one beyond the configured ceiling, and follows the
+// configuration when it changes.
 func TestLinearAndTreeRulesWithinCeiling(t *testing.T) {
 	e := newEnv(t)
 	e.setupOwner()
@@ -231,26 +262,16 @@ func TestLinearAndTreeRulesWithinCeiling(t *testing.T) {
 	if err := q.DecideTreeRead(ctx, "x", true, 60, over, 1, now); !errors.Is(err, store.ErrStandingCeiling) {
 		t.Fatalf("a tree rule of 24 h 1 s: %v", err)
 	}
-	db := e.s.store.DB()
-	var host int64
-	requireNoError(t, db.QueryRow(`SELECT id FROM hosts WHERE name='builder'`).Scan(&host))
-	_, err := db.Exec(`INSERT INTO tree_requests(id,kind,host,host_name,enrollment,peer,path,writes,ttl,reason,status,created,deadline,until_ms,standing_until) VALUES('long','read',?,'builder','e','127.0.0.1','/hosts','[]',60,'r','approved',?,?,?,?)`,
-		host, now.UnixMilli(), now.UnixMilli(), now.Add(time.Minute).UnixMilli(), now.Add(720*time.Hour).UnixMilli())
-	requireNoError(t, err)
-	e.s.endLongStanding(ctx)
-	var until int64
-	requireNoError(t, db.QueryRow(`SELECT standing_until FROM tree_requests WHERE id='long'`).Scan(&until))
-	if want := now.Add(24 * time.Hour).UnixMilli(); until != want {
-		t.Fatalf("a 720 h tree rule ends %d, want %d", until, want)
+	e.s.cfg.TTL.RuleMaxHours = 48 // as a reviewed configuration would set it
+	if err := e.s.store.Q().DecideLin(ctx, "x", "approved", "g", linaccess.Access{}, 60, now.Add(time.Minute).UnixMilli(), over); errors.Is(err, store.ErrStandingCeiling) {
+		t.Fatalf("rule_max_hours = 48: %v", err)
 	}
 }
 
-// A policy replacement that offers auto-approval "until revoked" is refused; the same
-// replacement with it off is fine (the page always signs it off).
-func TestPolicyNeverOffersStandingUntilRevoked(t *testing.T) {
+// A policy replacement may offer auto-approval "until revoked" again (issue #23, the owner's
+// answer of 2026-12-17), and turn it off.
+func TestPolicyOffersStandingUntilRevokedAgain(t *testing.T) {
 	v := newVault(t)
-	if st := v.setPolicy("client-a", func(p *api.DurationPolicy) { p.StandingIndefinite = true; p.Discovery = true }); st != 400 {
-		t.Fatalf("standing_indefinite on: %d", st)
-	}
-	mustStatus(t, "standing_indefinite off", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.Discovery = true }), 200)
+	mustStatus(t, "standing_indefinite on", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.StandingIndefinite = true; p.Discovery = true }), 200)
+	mustStatus(t, "standing_indefinite off", v.setPolicy("client-a", func(p *api.DurationPolicy) { p.StandingIndefinite = false }), 200)
 }

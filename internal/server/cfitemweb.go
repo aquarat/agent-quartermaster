@@ -1017,6 +1017,10 @@ func (s *Server) cfItemApply(ctx context.Context, r *http.Request, sess string, 
 				if err := q.PutCFItemPolicies(ctx, pl.p.SetID, pl.p.OrgID, s.cfItemPolicies(pl.newConf, pl.p.Auto)); err != nil {
 					return err
 				}
+				// A scope made automatic gets its time limit from this tap (autoapproval.go).
+				if err := s.syncAutoApprovals(ctx, q, "policy", now); err != nil {
+					return err
+				}
 			}
 			for _, row := range pl.rows {
 				sig, err := sign(cfItemMessage(row.set, row.org, row.service, row.account, row.n, row.prev, row.sha()))

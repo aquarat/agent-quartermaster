@@ -201,6 +201,8 @@ Usage:
       and SHA-256 digests, the key never leaves aqmas. Writes FILE.sig (or --out,
       --format raw|hex|base64, --force); stdin and --digest print hex. --ttl asks
       for a signing grant reused by later calls; "aqmas sign PATH --end" ends it.
+      Under the owner's "don't ask again" for the key, a request without --ttl is
+      signed without waiting (up to a number of signatures an hour).
   aqmas signer ORG/SERVICE/KEY [--pem]   the key's scheme and public key
   aqmas ssh-agent ORG/SERVICE/KEY --why REASON [--ttl 10m] [--count N] -- COMMAND...
       Run COMMAND (git, ssh, scp, rsync -e ssh ...) with an SSH key that stays in aqmas:
