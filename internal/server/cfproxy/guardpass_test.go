@@ -78,6 +78,20 @@ func TestAdminWithoutGuardRails(t *testing.T) {
 	if got := r.Header().Get(api.CFNeedsScopeHeader); got != "cf.call method=POST;override=access-protected-hostname;path="+apps {
 		t.Fatalf("hint %q", got)
 	}
+	// A name no card can pass (the scope limit ruleset-phase; a guard the operator made
+	// non-requestable) gets the earlier wording, with no card to ask for: one would be refused.
+	r = hr.call("POST", apps, protectedApp, gh("A", api.CFOverrideHeader, GRulesetPhase))
+	expect(t, r, 400, api.CFErrBadRequest)
+	if got, msg := r.Header().Get(api.CFNeedsScopeHeader), errMessage(r); got != "" || !strings.Contains(msg, "guard ruleset-phase can never be overridden") || strings.Contains(msg, "cf.call") {
+		t.Fatalf("hint %q, message %q", got, msg)
+	}
+	hl := newHarness(t, adminRails, func(c *config.Cloudflare) { c.GuardsNotRequestable = []string{GAccessProtected} })
+	hl.grant("A", api.CFScopeAdmin, nil)
+	r = hl.call("POST", apps, protectedApp, gh("A", api.CFOverrideHeader, GAccessProtected))
+	expect(t, r, 400, api.CFErrBadRequest)
+	if got, msg := r.Header().Get(api.CFNeedsScopeHeader), errMessage(r); got != "" || !strings.Contains(msg, "guard access-protected-hostname can never be overridden") || strings.Contains(msg, "cf.call") {
+		t.Fatalf("locked guard: hint %q, message %q", got, msg)
+	}
 }
 
 // A cf.call grant whose card named a guard rail passes it for that call, and only it.

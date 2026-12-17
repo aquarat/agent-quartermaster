@@ -446,8 +446,9 @@ func (p *Proxy) candidates(ctx context.Context, c Caller, ids []string, now time
 // parseOverrides reads X-Aqmas-Override: for cf.admin, the overridable guards (any known guard
 // when railsOff: cf.admin runs none, so the header changes nothing); for a cf.call grant, only
 // guards the grant itself passes (its card named them; the header changes nothing then). Any
-// other grant: refused.
-func parseOverrides(h string, admin, railsOff bool, granted map[string]bool) (map[string]bool, *refusal) {
+// other grant: refused. requestable says whether a card may pass a guard (the catalogue's
+// GuardRequestable): only then does a refusal send the agent to ask for one.
+func parseOverrides(h string, admin, railsOff bool, granted map[string]bool, requestable func(string) bool) (map[string]bool, *refusal) {
 	if strings.TrimSpace(h) == "" {
 		return nil, nil
 	}
@@ -470,6 +471,11 @@ func parseOverrides(h string, admin, railsOff bool, granted map[string]bool) (ma
 		if _, known := cfscope.Guard(n); known && railsOff {
 			out[n] = true
 			continue
+		}
+		if neverOverridable[n] && !requestable(n) {
+			// A scope limit (ruleset-phase) or a guard the operator made non-requestable: no
+			// card can pass it either, so none is suggested.
+			return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, "guard "+n+" can never be overridden")
 		}
 		if neverOverridable[n] {
 			rf := refuse(http.StatusBadRequest, api.CFErrBadRequest, "guard "+n+" cannot be passed with "+api.CFOverrideHeader+": ask for this call with it passed, on a card of its own (cf.call override="+n+")")
@@ -604,7 +610,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		return
 	}
 	admin := chosen.res.Scope.Name == api.CFScopeAdmin
-	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin, admin && !p.cat.AdminGuardRails(), cfscope.CallOverrides(chosen.res))
+	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin, admin && !p.cat.AdminGuardRails(), cfscope.CallOverrides(chosen.res), p.cat.GuardRequestable)
 	if rf != nil {
 		if rf.guard != "" {
 			rf.needs = p.cat.OverrideHint(call, rf.guard, nil)

@@ -947,7 +947,8 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   (CLOUDFLARE.md 3.2).
 - Overrides: `X-Aqmas-Override: <guard>[,...]` with a `cf.admin` grant, naming overridable
   guards when the item sets `admin_guard_rails` (a never-overridable one then answers 400 with
-  the card to ask for in `X-Aqmas-Needs-Scope`); without it `cf.admin` runs no guard rail at
+  the card to ask for in `X-Aqmas-Needs-Scope`, or without one when no card can pass it:
+  `ruleset-phase`, or a guard `guards_not_requestable` lists); without it `cf.admin` runs no guard rail at
   all, and any known guard is accepted and changes nothing. With a `cf.call` grant it may name only guards the grant passes (it
   changes nothing); with any other grant the header is refused (400).
 
