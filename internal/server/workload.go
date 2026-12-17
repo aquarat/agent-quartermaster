@@ -1330,10 +1330,6 @@ func (s *Server) wlDecide(w http.ResponseWriter, r *http.Request, sess string) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// wlRevoke is POST /api/ui/workloads/revoke {what, id}: it only takes access away, so the
-// session is enough (as turning fleet upgrades off). A grant or a workload may be ended by the
-// owner or an approver of its organisation; a principal, and a launcher's automatic approval
-// (what "automatic", id the launcher's), only by the owner.
 // wlRevokeQ ends a workload grant, a workload (and its grants), a principal, or a launcher's
 // automatic approval inside the caller's transaction, for the owner or (grants and
 // workloads) the organisation's approver whose session this is. how says how it was decided
@@ -1390,6 +1386,10 @@ func (s *Server) wlRevokeQ(ctx context.Context, q *store.Q, sess, what, id, how 
 	return words, q.Audit(ctx, now, who, action, object, "by="+who+" "+how)
 }
 
+// wlRevoke is POST /api/ui/workloads/revoke {what, id}: it only takes access away, so the
+// session is enough (as turning fleet upgrades off). A grant or a workload may be ended by the
+// owner or an approver of its organisation; a principal, and a launcher's automatic approval
+// (what "automatic", id the launcher's), only by the owner.
 func (s *Server) wlRevoke(w http.ResponseWriter, r *http.Request, sess string) {
 	var in api.WorkloadRevokeIn
 	if err := decode(r, &in); err != nil {

@@ -228,7 +228,9 @@ func defaultWindowSettings(personal bool) windowSettings {
 }
 
 // windowSettingsOf is an organisation's saved window settings (the defaults before any), as
-// the tree reads them (no owner session; the sets are not read).
+// the tree reads them (no owner session). Only the switch and the lengths are meant: the sets
+// are neither defaulted nor checked for eligibility here, so a write starts from the owner's
+// profile (windowProfiles), never from this.
 func windowSettingsOf(ctx context.Context, q *store.Q, org string) (windowSettings, int, error) {
 	rev, personal, p, err := q.WindowConfig(ctx, org)
 	if err != nil {

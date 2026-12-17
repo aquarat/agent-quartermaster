@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
@@ -424,6 +425,13 @@ func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in
 			return nil, errBad(fmt.Sprintf("catalogue/%s/windows: after these writes a window lasts 300 to 3600 seconds and the idle limit 15 seconds to the window's length; lower idle_seconds too", org))
 		}
 	}
+	for _, c := range out {
+		// The Vault's own check of the limit (a value kept from before a ceiling was lowered
+		// may only be lowered to one the action accepts).
+		if n, _ := strconv.Atoi(string(c.New)); c.Action == canon.TreeActionStandingCap && !validStandingCap(n) {
+			return nil, errBad(fmt.Sprintf("%s: the limit is between 0 (off) and %d seconds, in whole minutes", c.Path, envset.StandingCapMax))
+		}
+	}
 	for at, cs := range treeBoundsEdits(out) {
 		if _, err := s.treeBoundsAfter(ctx, q, sc, at, cs); err != nil {
 			var stale *treeStale
@@ -787,13 +795,20 @@ func (s *Server) treeApply(ctx context.Context, q *store.Q, sess string, pk int6
 			byOrg, orgs := treeGroup(cs, 1)
 			for _, slug := range orgs {
 				org := sc.org(slug)
-				cur, _, err := windowSettingsOf(ctx, q, org.ID)
+				// The settings as the owner's page shows them (its profile): the sets a window
+				// covers are the eligible ones saved, or before any save every eligible one of
+				// the personal catalogue. Only the written fields change.
+				p, err := s.profile(ctx, q, sess, pk, org.ID)
+				if err != nil {
+					return nil, treeActionErr("catalogue/"+slug+"/windows", err)
+				}
+				old, err := reviewJSON(p)
 				if err != nil {
 					return nil, err
 				}
-				cfg := treeWindowApply(cur, byOrg[slug])
+				cfg := treeWindowApply(p.Settings, byOrg[slug])
 				n := nonce()
-				if err := s.windowPolicyQ(ctx, q, sess, pk, org.ID, "", cfg, fmt.Sprintf("passkey=%d nonce=%s %s via=%s", pk, n, treeChangesText(byOrg[slug]), via)); err != nil {
+				if err := s.windowPolicyQ(ctx, q, sess, pk, org.ID, old, cfg, fmt.Sprintf("passkey=%d nonce=%s %s via=%s", pk, n, treeChangesText(byOrg[slug]), via)); err != nil {
 					return nil, treeActionErr("catalogue/"+slug+"/windows", err)
 				}
 			}

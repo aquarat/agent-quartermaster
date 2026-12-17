@@ -14,6 +14,7 @@ import (
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 	"github.com/aquarat/agent-quartermaster/internal/signer"
 )
@@ -430,5 +431,40 @@ func TestTreeWritesCloseAllAndCreate(t *testing.T) {
 	}
 	if s := v.treeStatus(v.agent, c.ID); s.Status != api.StatusStale {
 		t.Fatalf("stale creation status: %+v", s)
+	}
+}
+
+// A window write starts from the settings the owner's page shows (the profile), not the bare
+// stored row: before the owner saves any, the personal catalogue's window covers every
+// eligible set, and lowering its length through the tree must keep them.
+func TestTreeWritesWindowsKeepSets(t *testing.T) {
+	v := treeVault(t)
+	ctx := t.Context()
+	q := v.s.store.Q()
+	pk, err := q.SessionPasskeyID(ctx, ids.Hash(v.sess))
+	requireNoError(t, err)
+	personal := func() windowProfile {
+		ps, err := v.s.windowProfiles(ctx, q, ids.Hash(v.sess), pk)
+		requireNoError(t, err)
+		for _, p := range ps {
+			if p.Personal {
+				return p
+			}
+		}
+		t.Fatal("no personal profile")
+		return windowProfile{}
+	}
+	before := personal()
+	if !before.Settings.Enabled || len(before.Settings.Sets) == 0 || before.Revision != 0 {
+		t.Fatalf("personal defaults: %+v", before)
+	}
+	all := v.treeRead("catalogue/personal/windows")
+	if fmt.Sprint(all["catalogue/personal/windows/max_seconds"], all["catalogue/personal/windows/revision"]) != "600 0" {
+		t.Fatalf("windows read: %v", all)
+	}
+	v.treeApplyAll(treeW("catalogue/personal/windows/max_seconds", `300`))
+	after := personal()
+	if after.Settings.Absolute != 300 || !after.Settings.Enabled || !slices.Equal(after.Settings.Sets, before.Settings.Sets) {
+		t.Fatalf("windows after: %+v, before %+v", after.Settings, before.Settings)
 	}
 }
