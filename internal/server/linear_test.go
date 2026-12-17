@@ -229,22 +229,6 @@ func TestLinearItemGrantsAndProxy(t *testing.T) {
 		t.Fatalf("grant %+v", got)
 	}
 	grant := got.Grant.ID
-	// A Linear rule made longer than 24 hours (as before the ceiling) is shortened at start-up.
-	{
-		db := v.s.store.DB()
-		var before int64
-		requireNoError(t, db.QueryRow(`SELECT standing_until FROM lin_requests WHERE id=?`, req.ID).Scan(&before))
-		_, err := db.Exec(`UPDATE lin_requests SET standing_until=? WHERE id=?`, v.s.now().Add(720*time.Hour).UnixMilli(), req.ID)
-		requireNoError(t, err)
-		v.s.endLongStanding(t.Context())
-		var after int64
-		requireNoError(t, db.QueryRow(`SELECT standing_until FROM lin_requests WHERE id=?`, req.ID).Scan(&after))
-		if want := v.s.now().Add(24 * time.Hour).UnixMilli(); after != want || !v.audited("standing_shortened", "table=lin_requests") {
-			t.Fatalf("a 720 h Linear rule: ends %d, want %d", after, want)
-		}
-		_, err = db.Exec(`UPDATE lin_requests SET standing_until=? WHERE id=?`, before, req.ID)
-		requireNoError(t, err)
-	}
 
 	// Check again asks Linear (the grant holds the bucket open); no tap.
 	var rc api.LinRecheck

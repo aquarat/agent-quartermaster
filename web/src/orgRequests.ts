@@ -11,7 +11,7 @@
 import { h, type Child } from "./dom";
 import type { ActionChoice, ActionTarget } from "./flows";
 import { visibleText as vt } from "./format";
-import { NEW_ORG_POLICY, POLICY_WORDS, admissionProposal, withoutForever, planString, policyWire, type CatHost, type Catalogue, type Duration, type Org, type Policy } from "./catalogue";
+import { NEW_ORG_POLICY, POLICY_WORDS, admissionProposal, planString, policyWire, type CatHost, type Catalogue, type Duration, type Org, type Policy } from "./catalogue";
 import { newSetId } from "./vault";
 import { approvalCard, reasonBox } from "./card";
 import { ORG_REQUEST_SETTINGS_ID, type OrgRequestSettings, type OrgScopeKey } from "./orgplan";
@@ -200,7 +200,7 @@ export function titleSkeleton(t: string): string {
 function createForm(cat: Catalogue, r: OrgRequest, error: HTMLElement, template?: Policy, drafts?: Map<string, CardDraft>) {
   let d = drafts?.get(r.id);
   if (!d) {
-    d = { title: r.title || r.slug, policy: withoutForever(template ?? NEW_ORG_POLICY) };
+    d = { title: r.title || r.slug, policy: { ...(template ?? NEW_ORG_POLICY) } };
     drafts?.set(r.id, d);
   }
   const draft = d;
@@ -394,7 +394,7 @@ export type SettingsDraft = { revision: number; names: boolean; use: boolean; po
 
 export function settingsDraft(cur: SettingsView, old?: SettingsDraft): SettingsDraft {
   if (old && old.revision === cur.revision) return old;
-  return { revision: cur.revision, names: cur.hosts_see_org_names, use: !!cur.default_policy, policy: withoutForever(cur.default_policy ?? NEW_ORG_POLICY), open: old?.open ?? false };
+  return { revision: cur.revision, names: cur.hosts_see_org_names, use: !!cur.default_policy, policy: { ...(cur.default_policy ?? NEW_ORG_POLICY) }, open: old?.open ?? false };
 }
 
 export function orgRequestSettingsPanel(cat: Catalogue, cur: SettingsView, sign: Sign, draft: SettingsDraft = settingsDraft(cur)): HTMLElement {

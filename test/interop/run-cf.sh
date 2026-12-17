@@ -437,14 +437,10 @@ owner revoke-grant "$GID" >/dev/null
 if cfapi GET /zones --grant "$GID" > /dev/null 2>&1; then fail 'revoked indefinite grant allowed'; fi
 if "$AQMAS" cf request cf.admin --ttl indefinite --why 'must refuse' </dev/null >"$T/admin-denied.out" 2>&1; then fail 'indefinite sensitive scope'; fi
 "$AQMAS" cf request cf.dns.edit zone=example.com --ttl 15m --why 'explicit standing window' --json >"$T/standing.out" 2>"$T/standing.err" &
-RPID=$!; RID=$(owner wait cloudflare interop-host 20)
-# "Don't ask again" lasts 24 hours at most (issue #23): never until revoked, never 25 hours.
-if owner approve "$RID" 900 indefinite >/dev/null 2>"$T/standing-refused.err"; then fail 'standing until revoked approved'; fi
-if owner approve "$RID" 900 25 >/dev/null 2>>"$T/standing-refused.err"; then fail 'standing beyond 24 hours approved'; fi
-owner approve "$RID" 900 24 >/dev/null 2>"$T/standing-owner.err"; wait "$RPID"
-grep -q '"standing_hours":24' "$T/standing-owner.err" && grep -q '"standing_indefinite":false' "$T/standing-owner.err" && grep -q '"offers_standing_indefinite":false' "$T/standing-owner.err" || fail 'standing exception missing from signed decision'
-owner state | bun -e 'const s=(await Bun.stdin.json()).standing;if(!s.some(x=>x.kind==="cloudflare"&&!x.indefinite)||s.some(x=>x.indefinite)) process.exit(1)' || fail 'standing duration missing from active list'
-ok 'stale policy refused, explicit indefinite scope approval, sensitive cap, immediate revoke, standing 24 h at most'
+RPID=$!; RID=$(owner wait cloudflare interop-host 20); owner approve "$RID" 900 indefinite >/dev/null 2>"$T/standing-owner.err"; wait "$RPID"
+grep -q '"standing_indefinite":true' "$T/standing-owner.err" && grep -q '"standing_beyond_soft_cap":true' "$T/standing-owner.err" || fail 'standing exception missing from signed decision'
+owner state | bun -e 'if(!(await Bun.stdin.json()).standing.some(x=>x.indefinite)) process.exit(1)' || fail 'standing duration missing from active list'
+ok 'stale policy refused, explicit indefinite scope approval, sensitive cap and immediate revoke'
 
 source "$ROOT/test/interop/seal.sh"
 seal_cutover

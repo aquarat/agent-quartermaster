@@ -1,68 +1,54 @@
 package server
 
 import (
-	"context"
-	"errors"
-	"fmt"
-
-	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
-// "Don't ask again" for up to 24 hours (issue #23, decision 261215-150000-01). Every rule of
-// every kind lasts api.MaxStandingSeconds at most; nothing is "until revoked". The kinds that
-// may never carry a rule (break-glass) and those where one makes no sense (one-off content)
-// are listed in standingKinds below, which the shared test walks.
+// "Don't ask again" ceilings (issue #23; decisions 261215-150000-01 and 261217-120000-01).
+// Every rule of every kind lasts at most the configured ceiling of its kind:
+//   - SSH and exec rules: [ttl] max_standing_hours, or owner_max_standing_hours on an owner
+//     device (720 by default);
+//   - Cloudflare rules: the same hours, or "until revoked" where the organisation's policy
+//     offers it (standing_indefinite);
+//   - every other kind: [ttl] rule_max_hours (24 by default).
+//
+// Rules made before 0.24.0 are kept as they were. The kinds that may never carry a rule
+// (break-glass) and those where one makes no sense (one-off content) are listed in
+// standingKinds below, which the shared test walks.
 
-// standingWithinCeiling is the check each place that creates a rule makes first.
-func standingWithinCeiling(seconds int) bool {
-	return seconds >= 0 && seconds <= api.MaxStandingSeconds
+// ruleMaxSeconds is the ceiling of every kind without a setting of its own: SSH keys, signing
+// keys, env sets and secrets, GitHub, Forgejo, Linear and tree reads.
+func (s *Server) ruleMaxSeconds() int { return s.cfg.TTL.RuleMaxSeconds() }
+
+// standingWithinCeiling is the check each place that creates a rule of such a kind makes
+// first.
+func (s *Server) standingWithinCeiling(seconds int) bool {
+	return seconds >= 0 && seconds <= s.ruleMaxSeconds()
 }
 
-// actionWithinCeiling checks a signed SSH, exec or Cloudflare approval's rule: never "until
-// revoked", never longer than 24 hours. The choice was checked at the challenge; this is the
-// check where the rule is made.
-func actionWithinCeiling(a canon.Action) error {
-	if a.StandingIndefinite || a.StandingHours < 0 || a.StandingHours > api.MaxStandingSeconds/3600 || !standingWithinCeiling(a.StandingHours*3600+a.StandingSeconds) {
-		return errConflict("a don't-ask-again rule lasts 24 hours at most")
+// storeLimits are the ceilings the store checks as the last line.
+func (s *Server) storeLimits() store.Limits {
+	t := s.cfg.TTL
+	return store.Limits{RuleMaxSeconds: t.RuleMaxSeconds(), StandingMaxSeconds: t.StandingMaxSeconds()}
+}
+
+// actionWithinCeiling checks a signed SSH, exec or Cloudflare approval's rule against the host
+// class's configured hours, and "until revoked" only where forever says the organisation's
+// policy offers it (Cloudflare). The choice was checked at the challenge; this is the check
+// where the rule is made.
+func actionWithinCeiling(a canon.Action, maxHours int, forever bool) error {
+	if a.StandingIndefinite && (!forever || a.StandingHours != 0 || a.StandingSeconds != 0) || a.StandingHours < 0 || a.StandingSeconds < 0 ||
+		a.StandingHours > maxHours || a.StandingHours*3600+a.StandingSeconds > maxHours*3600 {
+		return errConflict("signed standing_hours outside policy")
 	}
 	return nil
 }
 
-// endLongStanding applies the ceiling to rules made before it, once at start-up, and audits
-// each one it changes. It only removes access; a failure is logged and serving goes on (every
-// new rule is within the ceiling regardless).
-func (s *Server) endLongStanding(ctx context.Context) {
-	now := s.now()
-	err := s.store.Tx(ctx, func(q *store.Q) error {
-		changed, err := q.EndLongStanding(ctx, now)
-		if err != nil {
-			return err
-		}
-		for _, c := range changed {
-			action, detail := "standing_shortened", fmt.Sprintf("table=%s ends %s: no don't-ask-again rule lasts longer than 24 hours", c.Table, now.Add(secs(api.MaxStandingSeconds)).UTC().Format("2006-01-02T15:04:05Z"))
-			if c.Ended {
-				action, detail = "standing_ended", fmt.Sprintf("table=%s: a rule until revoked ended at upgrade; no don't-ask-again rule lasts longer than 24 hours", c.Table)
-			}
-			if err := q.Audit(ctx, now, "system", action, "standing:"+c.ID, detail); err != nil {
-				return err
-			}
-		}
-		if len(changed) > 0 {
-			s.log.Warn("don't ask again: rules beyond the 24-hour ceiling were ended or shortened", "count", len(changed))
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, context.Canceled) {
-		s.log.Error("don't ask again: rules beyond the 24-hour ceiling could not be checked", "error", err)
-	}
-}
-
 // Whether a kind of request may carry a "don't ask again" rule.
 const (
-	// standingRule: the owner may add a rule on the card, up to 24 hours, within the
-	// item's limit or the organisation's rule.
+	// standingRule: the owner may add a rule on the card, up to the kind's configured
+	// ceiling, within the item's limit or the organisation's rule.
 	standingRule = "rule"
 	// standingBreakGlass: never a rule, refused by the broker whatever the page sends.
 	standingBreakGlass = "break-glass"
@@ -90,7 +76,7 @@ var standingKinds = map[string]string{
 	"POST /v2/env/requests":                   standingRule, // the set's limit, 1 h by default
 	"POST /v2/env/groups":                     standingRule, // every member's own rule
 	"POST /v2/env/proposals":                  standingOneOff,
-	"POST /v2/sign/requests":                  standingBreakGlass, // the owner's choice (#23 question 2): a tap every time
+	"POST /v2/sign/requests":                  standingRule,       // single-use requests, the key's limit (off by default), an hourly cap on signatures (owner, 2026-12-17)
 	"POST /v2/ssh/requests ssh-agent":         standingRule,       // the key's limit, off by default
 	"POST /v2/ssh/requests ssh-handout":       standingBreakGlass, // the private key leaves aqmas
 	"POST /v2/github/requests":                standingRule,       // not with a high-risk capability
@@ -108,6 +94,6 @@ var standingKinds = map[string]string{
 	"POST /v2/items/deletions":                standingOneOff,
 	"POST /v2/workload/principals":            standingOneOff,
 	// A workload grant's "don't ask again" is its launcher's automatic approval (issue #16,
-	// decision 261215-160000-01): a signed subset of the ceiling, for at most 24 hours.
+	// decision 261215-160000-01): a signed subset of the ceiling, on for a limited time.
 	"POST /v2/workloads/{id}/grants": standingRule,
 }

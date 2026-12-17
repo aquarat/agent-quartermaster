@@ -70,21 +70,30 @@ type Config struct {
 
 	// live, when set (Live), is the target list lookups answer from in a serving broker.
 	live *LiveTargets
-	// warnings are what Validate changed or found suspicious (Warnings).
-	warnings []string
 }
 
-// MaxStandingHoursCeiling is the longest any "don't ask again" rule may last, for every host
-// class and every kind of request (decision 261215-150000-01, issue #23). A configuration that
-// asks for more is not refused, so an upgrade always starts: TTL.ForHost clamps the value the
-// broker uses, and Parse warns about a key set above it. The values stay as the file has them,
-// so the configuration's pinned fingerprint (the personal catalogue's) does not change at
-// upgrade and no configuration review is needed for it.
-const MaxStandingHoursCeiling = 24
-
-// Warnings lists what Parse found valid but not applied as written (a standing limit above
-// the ceiling). The broker logs them at start-up.
-func (c *Config) Warnings() []string { return c.warnings }
+// Defaults of the [ttl] keys that are new in 0.24.0 (issue #23, decision 261217-120000-01).
+// Each is left out of the configuration's JSON form while unset, so the pinned fingerprint of
+// a configuration without it does not change at upgrade; setting one is a configuration change
+// the owner reviews, as for every [ttl] key.
+const (
+	// DefaultRuleMaxHours is the longest "don't ask again" rule of every kind that has no
+	// setting of its own: SSH keys, signing keys, env sets and secrets, GitHub, Forgejo,
+	// Linear and tree reads. SSH and exec rules have max_standing_hours and
+	// owner_max_standing_hours; Cloudflare rules have their organisation's policy.
+	DefaultRuleMaxHours = 24
+	// MaxRuleMaxHours bounds rule_max_hours: 30 days, what owner devices have by default.
+	MaxRuleMaxHours = 720
+	// DefaultSigningRulePerHour is how many signatures one signing rule approves in an hour.
+	DefaultSigningRulePerHour = 30
+	// MaxSigningRulePerHour bounds signing_rule_per_hour.
+	MaxSigningRulePerHour = 1000
+	// DefaultAutoApprovalHours is how long a policy automatic approval stays on after the
+	// owner's tap (or after the upgrade that brought the limit) before it lapses.
+	DefaultAutoApprovalHours = 24
+	// MaxAutoApprovalHours bounds auto_approval_hours.
+	MaxAutoApprovalHours = 720
+)
 
 // Linear is the [linear] table. A value of 0 (or a key left out) means the built-in default;
 // there is no "off".
@@ -206,6 +215,42 @@ type TTL struct {
 	PendingExpirySeconds    int `toml:"pending_expiry_seconds"`    // 600: undecided requests expire
 	EnrollmentExpirySeconds int `toml:"enrollment_expiry_seconds"` // 3600: undecided enrollments expire
 	MaxStandingHours        int `toml:"max_standing_hours"`        // 24
+	// RuleMaxHours: the longest "don't ask again" of every kind without a setting of its own
+	// (RuleMaxSeconds); 0 is DefaultRuleMaxHours.
+	RuleMaxHours int `toml:"rule_max_hours" json:",omitempty"`
+	// SigningRulePerHour: signatures one signing rule approves in an hour (SigningPerHour); 0
+	// is DefaultSigningRulePerHour.
+	SigningRulePerHour int `toml:"signing_rule_per_hour" json:",omitempty"`
+	// AutoApprovalHours: how long a policy automatic approval stays on after a tap
+	// (AutoApprovalSeconds); 0 is DefaultAutoApprovalHours.
+	AutoApprovalHours int `toml:"auto_approval_hours" json:",omitempty"`
+}
+
+// RuleMaxSeconds is the longest "don't ask again" rule of every kind without a setting of its
+// own, in seconds.
+func (p TTL) RuleMaxSeconds() int { return orDefault(p.RuleMaxHours, DefaultRuleMaxHours) * 3600 }
+
+// SigningPerHour is how many signatures one signing rule approves in an hour.
+func (p TTL) SigningPerHour() int {
+	return orDefault(p.SigningRulePerHour, DefaultSigningRulePerHour)
+}
+
+// AutoApprovalSeconds is how long a policy automatic approval stays on after a tap.
+func (p TTL) AutoApprovalSeconds() int {
+	return orDefault(p.AutoApprovalHours, DefaultAutoApprovalHours) * 3600
+}
+
+// StandingMaxSeconds is the longest finite SSH, exec or Cloudflare rule any host class may
+// have: the store's last check of the standing table.
+func (p TTL) StandingMaxSeconds() int {
+	return max(p.MaxStandingHours, p.OwnerMaxStandingHours) * 3600
+}
+
+func orDefault(v, def int) int {
+	if v == 0 {
+		return def
+	}
+	return v
 }
 
 // APNS is an optional, owner-provisioned Apple push provider.
@@ -424,16 +469,6 @@ func Parse(b []byte) (*Config, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	// Only a key the file sets: the built-in owner-device default (720, kept so the pinned
-	// fingerprint of a configuration without the key stays the same) is clamped silently.
-	for _, f := range []struct {
-		key string
-		v   int
-	}{{"max_standing_hours", c.TTL.MaxStandingHours}, {"owner_max_standing_hours", c.TTL.OwnerMaxStandingHours}} {
-		if md.IsDefined("ttl", f.key) && f.v > MaxStandingHoursCeiling {
-			c.warnings = append(c.warnings, fmt.Sprintf("[ttl] %s = %d is above the %d-hour ceiling of every \"don't ask again\" rule: the broker uses %d (set it to %d or less to silence this)", f.key, f.v, MaxStandingHoursCeiling, MaxStandingHoursCeiling, MaxStandingHoursCeiling))
-		}
-	}
 	return c, nil
 }
 
@@ -446,7 +481,7 @@ func Defaults() *Config {
 		OwnerName:      "owner",
 		ClientCertDays: 730,
 		TTL: TTL{
-			OwnerMaxSeconds: 86400, OwnerMaxStandingHours: 720, // used as 24 (ForHost)
+			OwnerMaxSeconds: 86400, OwnerMaxStandingHours: 720,
 			DefaultSeconds:          1800,
 			MaxSeconds:              28800,
 			MinSeconds:              60,
@@ -488,6 +523,14 @@ func (c *Config) Validate() error {
 	}
 	if t.PendingExpirySeconds <= 0 || t.EnrollmentExpirySeconds <= 0 || t.MaxStandingHours < 0 {
 		return fmt.Errorf("config: ttl expiry values must be positive")
+	}
+	for _, k := range []struct {
+		key    string
+		v, max int
+	}{{"rule_max_hours", t.RuleMaxHours, MaxRuleMaxHours}, {"signing_rule_per_hour", t.SigningRulePerHour, MaxSigningRulePerHour}, {"auto_approval_hours", t.AutoApprovalHours, MaxAutoApprovalHours}} {
+		if k.v < 0 || k.v > k.max {
+			return fmt.Errorf("config: [ttl] %s is 1 to %d", k.key, k.max)
+		}
 	}
 	if c.ClientCertDays <= 0 {
 		return fmt.Errorf("config: client_cert_days must be positive")
@@ -682,7 +725,6 @@ func (p TTL) ForHost(class string) TTL {
 		p.MaxSeconds = p.OwnerMaxSeconds
 		p.MaxStandingHours = p.OwnerMaxStandingHours
 	}
-	p.MaxStandingHours = min(p.MaxStandingHours, MaxStandingHoursCeiling)
 	return p
 }
 

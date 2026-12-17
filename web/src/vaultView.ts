@@ -462,15 +462,16 @@ export class VaultView {
       const more: Child[] = [this.forms.policyLine(org)];
       const keyed = it.set.kind === "signer" || it.set.kind === "ssh-key" || it.set.kind === "github" || it.set.kind === "forgejo" || it.set.kind === "linear";
       if (!keyed) more.push(this.forms.standingLine(it.set), this.forms.convertLine(it.set));
-      // SSH logins with a key that stays in aqmas may have "don't ask again" too (issue #23).
-      if (it.set.kind === "ssh-key") more.push(this.forms.standingLine(it.set));
+      // Keys that stay in aqmas (SSH logins, signing) may have "don't ask again" too (issue #23).
+      const keyRule = it.set.kind === "ssh-key" || it.set.kind === "signer";
+      if (keyRule) more.push(this.forms.standingLine(it.set));
       // One-use tickets for `aqmas set import|put|unset` from an owner device (docs/API.md).
       const o = this.catalogue?.organisations.find((x) => x.id === it.orgId);
       const svc = o?.services.find((v) => v.id === it.serviceId);
       const set = svc?.sets.find((s) => s.id === it.id);
       if (it.set.kind === "env-set" && o && svc && set && o.hosts.some((x) => x.active && x.class === "owner-device"))
         more.push(h("h4", null, "Edit from your own machine instead"), h("p", { class: "hint muted" }, "A one-use ticket lets ", h("span", { class: "mono" }, "aqmas set import|put|unset"), " on an owner device stage the change; you then approve it on the Approvals tab."), envPanel(this.host.api, this.host.auth, this.seal!, { drafts: [], releases: [] }, { owner_id: this.catalogue!.owner_id, organisations: [{ ...o, services: [{ ...svc, sets: [set] }] }] }, () => this.host.changed()));
-      out.push(h("details", { class: "card vault-more" }, h("summary", null, "More: reveal policy", !keyed || it.set.kind === "ssh-key" ? ", don't ask again" : "", it.set.kind === "env-set" ? ", CLI tickets" : ""), more));
+      out.push(h("details", { class: "card vault-more" }, h("summary", null, "More: reveal policy", !keyed || keyRule ? ", don't ask again" : "", it.set.kind === "env-set" ? ", CLI tickets" : ""), more));
     }
     if (it.set && DELETABLE.includes(it.set.kind)) out.push(this.forms.deleteLine(it.set, () => (location.hash = vaultHash(DELETED))));
     return out;

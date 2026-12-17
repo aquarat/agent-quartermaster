@@ -251,9 +251,10 @@ describe("agent interface, secrets and don't-ask-again in a DOM", () => {
     await settled();
     // The line is drawn again from the new limit (a stale one would sign the old value).
     expect(page.el.querySelector<HTMLSelectElement>(".vault-standing select")!.value).toBe("21600");
-    // A signing key has signing grants instead: no such line.
+    // A signing key has its own limit (the signing rule, issue #23): off until the owner sets it.
     select("personal/firmware/release-key");
-    expect(page.el.querySelector(".vault-standing")).toBeNull();
+    expect(page.el.querySelector<HTMLSelectElement>(".vault-standing select")!.value).toBe("0");
+    expect(page.el.querySelector(".vault-standing")!.textContent).toContain("ANYTHING signed with this key");
   });
 
   test("an env set with exactly one key offers Convert to secret", async () => {

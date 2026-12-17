@@ -11,7 +11,7 @@ import type { MockBuckets } from "./buckets";
 import { MockCFItems, cfCompare } from "./cfitems";
 import { groupMetadata, sentNames, type EnvGroup, type EnvProposal } from "../src/envsets";
 import { blockReason, renameStored, resolveReview, type NameReview } from "../src/envnames";
-import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, entryFromWire, isFile, sshCommentProblem, type DeletedSet, type Edit, type Entry, type SignItem, type SignRequest, type VaultOrg, type VaultSet } from "../src/vault";
+import { BIN_SECONDS, canonicalJSON, editChanges, editCommitment, entryFromWire, isFile, sshCommentProblem, type DeletedSet, type Edit, type Entry, type SignItem, type SignRequest, type SSHStanding, type VaultOrg, type VaultSet } from "../src/vault";
 import { type Bounds, CAPABILITIES, accessHighRisk, accessProblem, boundsProblem, boundsRecord, levelRank, sortedSet } from "../src/ghaccess";
 import { type GHCheck, type GHOwnerRequest, type GHTokenRecord, NO_TOKEN, workflowCapable } from "../src/github";
 import { type Description, type DescribeItem, type DescribeProposal, type ItemDescription, describeMetadataObject, descriptionProblem, normal, sameDescription } from "../src/describe";
@@ -29,6 +29,9 @@ const sha256 = (b: string | Uint8Array) => createHash("sha256").update(b).digest
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const ab = (b: Uint8Array) => new Uint8Array(b).buffer as ArrayBuffer;
 const nowISO = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+/** The broker's defaults of [ttl] rule_max_hours and signing_rule_per_hour (0.24.0). */
+const MOCK_RULE_MAX = 86400;
+const MOCK_SIGNING_PER_HOUR = 30;
 const id32 = (seed: string) => sha256("mock-id:" + seed).subarray(0, 16).toString("hex");
 
 export interface VaultDeps {
@@ -224,6 +227,8 @@ export class MockVault {
   /** Env and secret releases hosts asked for, and the "don't ask again" rules. */
   releases: Record<string, unknown>[] = [];
   standing: Record<string, unknown>[] = [];
+  /** "Don't ask again" rules of keys: SSH logins and signing (issue #23). */
+  keyRules: SSHStanding[] = [];
 
   /** A host asks for a set (as `aqmas run` or `aqmas get` would): a pending release. */
   addRelease(path: string, mode: string, host = "build-1", reason = "list devices for the inventory report", only?: string[]): string {
@@ -965,7 +970,7 @@ export class MockVault {
       organisations: this.orgs,
       sets: this.sets.map((s) => {
         const files = this.fileViews(s.set_id);
-        return { ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? 0 : s.kind === "github" ? s.bounds!.standing_cap_seconds : s.kind === "forgejo" ? s.forgejo!.bounds.standing_cap_seconds : s.kind === "linear" ? s.linear!.bounds.standing_cap_seconds : this.cap(s.set_id), ...(files.length ? { files } : {}) };
+        return { ...s, allow_reveal: this.orgs.find((o) => o.id === s.org_id)!.allow_reveal, standing_cap_seconds: s.kind === "signer" || s.kind === "ssh-key" ? (this.caps.get(s.set_id) ?? 0) : s.kind === "github" ? s.bounds!.standing_cap_seconds : s.kind === "forgejo" ? s.forgejo!.bounds.standing_cap_seconds : s.kind === "linear" ? s.linear!.bounds.standing_cap_seconds : this.cap(s.set_id), ...(files.length ? { files } : {}) };
       }),
       deleted: this.deleted.map((d) => this.binnedView(d)),
       requests: this.requests.filter((r) => r.status === "pending" || r.status === "approved"),
@@ -977,6 +982,10 @@ export class MockVault {
       descriptions: this.describeItems(),
       describe_proposals: this.pendingDescribe().sort((a, b) => (a.id < b.id ? 1 : -1)),
       tags: Object.fromEntries([...this.tags].filter(([, t]) => t.length > 0)),
+      // The broker's defaults of [ttl] rule_max_hours and signing_rule_per_hour (0.24.0).
+      rule_max_seconds: MOCK_RULE_MAX,
+      signing_rule_per_hour: MOCK_SIGNING_PER_HOUR,
+      ssh_standing: this.keyRules.filter((x) => x.expires_at > Date.now()),
     };
   }
 
@@ -1240,10 +1249,24 @@ export class MockVault {
       case "standing-cap": {
         const s = setOf(c.id);
         const n = c.standing_cap_seconds;
-        if (s.kind === "signer" || s.kind === "ssh-key") fail(400, "bad_request", "only env sets and secrets have a don't-ask-again limit");
-        if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 86400 || n % 60 !== 0) return fail(400, "bad_request", "the limit is between 0 (off) and 24 hours, in whole minutes");
-        if (n === this.cap(s.set_id)) fail(409, "conflict", "the limit already has that value; reload");
-        return { meta: { ...this.target(s), old_standing_cap_seconds: this.cap(s.set_id), standing_cap_seconds: n }, facts };
+        // A key's limit goes up to the broker's ceiling and is off by default (issue #23).
+        const key = s.kind === "signer" || s.kind === "ssh-key";
+        const most = key ? MOCK_RULE_MAX : Math.min(86400, MOCK_RULE_MAX);
+        const old = key ? (this.caps.get(s.set_id) ?? 0) : this.cap(s.set_id);
+        if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > most || n % 60 !== 0) return fail(400, "bad_request", `the limit is between 0 (off) and ${most / 3600} hours, in whole minutes`);
+        if (n === old) fail(409, "conflict", "the limit already has that value; reload");
+        return { meta: { ...this.target(s), old_standing_cap_seconds: old, standing_cap_seconds: n }, facts };
+      }
+      case "ssh-standing-revoke": {
+        const st = this.keyRules.find((x) => x.id === c.id && x.expires_at > Date.now()) ?? fail(404, "not_found", "not found");
+        const s = setOf(st.set);
+        return {
+          meta: {
+            ...this.target(s), rule_id: st.id, host: st.host, enrollment: st.enrollment, address: st.address, max_ttl_seconds: st.max_ttl_seconds, max_signatures: st.max_signatures, expires_at: st.expires_at,
+            ...(st.kind === "sign" ? { signatures_per_hour: st.signatures_per_hour ?? 0 } : {}),
+          },
+          facts,
+        };
       }
       case "sign-approve":
       case "sign-deny":
@@ -1258,6 +1281,13 @@ export class MockVault {
           if (r.use === "ssh-handout" && !s.handout) fail(409, "conflict", "this key may no longer be handed out; deny the request");
           if (!single && !timed) fail(400, "bad_request", "duration or count exceeds the request");
         } else if (ttl !== 0 || max !== 0) fail(400, "bad_request", "unexpected duration");
+        // "Don't ask again" (issue #23): SSH logins, or signing with a signing key, up to the key's limit.
+        const standing = Number(c.standing_seconds ?? 0);
+        if (standing !== 0) {
+          const login = r.use === "ssh-agent" && s.kind === "ssh-key", sign = !r.use && s.kind === "signer";
+          if (c.action !== "sign-approve" || (!login && !sign)) fail(400, "bad_request", "never “don't ask again” for this request");
+          if ((login && ttl <= 0) || !Number.isSafeInteger(standing) || standing < 60 || standing % 60 !== 0 || standing > (this.caps.get(s.set_id) ?? 0) || standing > MOCK_RULE_MAX) fail(400, "bad_request", "“don't ask again” is off for this key, or longer than its limit");
+        }
         return {
           meta: {
             ...this.target(s), request_id: r.id, host: r.host, enrollment: r.enrollment, address: r.address, scheme: r.scheme, fingerprint: r.use ? sshPub(r.scheme, Buffer.from(r.public_key, "base64"), "x").fingerprint : hex(sha256(Buffer.from(r.public_key, "base64"))),
@@ -1265,6 +1295,8 @@ export class MockVault {
             requested_ttl_seconds: r.ttl_seconds, requested_max_signatures: r.max_signatures, ttl_seconds: ttl, max_signatures: max,
             admission_generation: r.admission_generation, policy_revision: r.policy_revision, service_revision: r.service_revision, soft_cap_seconds: r.soft_cap_seconds, beyond_soft_cap: ttl > r.soft_cap_seconds,
             ...(r.use ? { use: r.use } : {}),
+            ...(standing > 0 ? { standing_seconds: standing } : {}),
+            ...(standing > 0 && !r.use ? { standing_signatures_per_hour: MOCK_SIGNING_PER_HOUR } : {}),
           },
           facts,
         };
@@ -1726,7 +1758,14 @@ export class MockVault {
           const s = this.sets.find((x) => x.set_id === c.id)!;
           this.caps.set(s.set_id, signed.standing_cap_seconds as number);
           this.standing = this.standing.filter((x) => x.set !== s.set_id);
+          this.keyRules = this.keyRules.filter((x) => x.set !== s.set_id);
           this.note(s.set_id, "vault_standing_cap", `${s.org_slug}/${s.service_slug}/${s.set_slug} standing_cap=${signed.standing_cap_seconds}`);
+          return { ok: true };
+        }
+        case "ssh-standing-revoke": {
+          const st = this.keyRules.find((x) => x.id === c.id);
+          this.keyRules = this.keyRules.filter((x) => x.id !== c.id);
+          if (st) this.deps.audit("vault_ssh_standing_revoke", "standing:" + st.id, `${st.path} host=${st.host} address=${st.address} kind=${st.kind}`);
           return { ok: true };
         }
         case "ssh-key-create": {
@@ -1809,6 +1848,16 @@ export class MockVault {
           if (c.action === "sign-approve") {
             const ttl = signed.ttl_seconds as number;
             Object.assign(r, { status: "approved", grant_id: "01MOCKGRANT" + r.id.slice(-6), ttl_seconds: ttl, max_signatures: signed.max_signatures, not_after: Date.now() + (ttl > 0 ? ttl : 600) * 1000 });
+            const st = Number(signed.standing_seconds ?? 0);
+            if (st > 0) {
+              const sign = !r.use;
+              this.keyRules.push({
+                id: r.id, kind: sign ? "sign" : "ssh-login", set: r.set, path: r.path, host: r.host, enrollment: r.enrollment, address: r.address,
+                max_ttl_seconds: sign ? 600 : ttl, max_signatures: sign ? 16 : (signed.max_signatures as number), created_at: Date.now(), expires_at: Date.now() + st * 1000, uses: 0,
+                ...(sign ? { signatures_per_hour: signed.standing_signatures_per_hour as number } : {}),
+              });
+              this.deps.audit(sign ? "sign_standing_create" : "ssh_standing_create", "standing:" + r.id, `${r.path} host=${r.host} seconds=${st}`);
+            }
           } else r.status = c.action === "sign-deny" ? "denied" : "revoked";
           this.deps.audit("vault_" + String(c.action).replace("-", "_"), "request:" + r.id, `${r.path} host=${r.host}`);
           return { ok: true };

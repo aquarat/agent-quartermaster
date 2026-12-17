@@ -70,7 +70,8 @@ in the activity log. The key cannot be copied and stops being usable the moment 
 ends, the key is deleted or the host's admission ends.
 
 **"Don't ask again" (0.24.0, issue #23).** Each SSH key has a "longest don't ask again",
-**off** unless you set it (Vault → the key → More: off, 1, 6 or 24 hours; a passkey tap).
+**off** unless you set it (Vault → the key → More: off, 1, 6 or 24 hours, up to `[ttl]
+rule_max_hours`, 24 unless set; a passkey tap).
 With a limit set, the approval card for SSH logins offers "Next time: just this once, or
 don't ask again for 1, 6 or 24 hours", up to that limit. With a rule:
 
@@ -81,13 +82,14 @@ don't ask again for 1, 6 or 24 hours", up to that limit. With a rule:
   request is a card again; approving it re-arms the key's live rules (the tap says so);
 * at most 20 grants an hour from one rule (and the host's 30 requests for keys an hour);
 * each automatic approval is in the activity log (`ssh_auto_approve`, naming the rule);
-* the rule lasts what you chose, 24 hours at most, and ends earlier when you revoke it
+* the rule lasts what you chose, at most the key's limit, and ends earlier when you revoke it
   (Approvals → the rule → Revoke, a tap: the login grants it approved end too), when you
   change the key's limit, or when the key, the host's admission or the organisation's
   policy changes.
 
-A hand-out never has a rule: it is break-glass (below). Signing keys have none either: every
-signing request is a tap, or a time-boxed grant you approved (docs/SIGNING.md).
+A hand-out never has a rule: it is break-glass (below). Signing keys have a rule of their own,
+for single-use signing requests with an hourly cap on signatures ([SIGNING.md](SIGNING.md)
+"Don't ask again").
 
 **The key is handed out (only for a key that "may be handed out"):**
 

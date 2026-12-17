@@ -118,7 +118,7 @@ func (t VaultTarget) Path() string { return t.OrgSlug + "/" + t.ServiceSlug + "/
 
 // vaultCols selects one application set. A binned set is read with the slug it
 // had (deleted_sets keeps it; the row itself carries a tombstone slug).
-const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0),coalesce(y.standing_cap,0),EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
+const vaultCols = `o.id,o.slug,o.title,v.id,v.slug,v.title,s.id,coalesce(d.slug,s.slug),s.title,s.revision,v.revision,o.revision,coalesce(r.names,'[]'),coalesce((SELECT allow_reveal FROM org_vault x WHERE x.org_id=o.id),1),coalesce(k.scheme,''),k.public_key,coalesce(k.origin,''),coalesce(k.created,0),coalesce(k.signatures,0),z.set_id IS NOT NULL,coalesce(z.note,''),coalesce(z.url,''),coalesce((SELECT cap_seconds FROM set_standing c WHERE c.set_id=s.id),3600),y.set_id IS NOT NULL,coalesce(y.comment,''),coalesce(y.handout,0),coalesce((SELECT cap_seconds FROM key_standing c WHERE c.set_id=s.id),0),EXISTS(SELECT 1 FROM cf_items c WHERE c.set_id=s.id) FROM organisations o JOIN services v ON v.org_id=o.id JOIN credential_sets s ON s.service_id=v.id LEFT JOIN signer_keys k ON k.set_id=s.id LEFT JOIN secret_sets z ON z.set_id=s.id LEFT JOIN ssh_keys y ON y.set_id=s.id LEFT JOIN deleted_sets d ON d.set_id=s.id LEFT JOIN env_revisions r ON r.set_id=s.id AND r.revision=s.revision AND r.wrap IS NOT NULL WHERE NOT o.archived AND NOT v.archived AND v.provider='application' AND s.kind='env-set'`
 
 // vaultLive and vaultBinned complete vaultCols: the sets in use, and the bin.
 const (
@@ -145,9 +145,10 @@ func scanVault(row interface{ Scan(...any) error }) (t VaultTarget, err error) {
 	} else if t.Scheme == LinearScheme {
 		t.Kind, t.StandingCap = api.KindLinear, 0
 	} else if t.Scheme != "" {
-		t.Kind, t.StandingCap = "signer", 0
+		// A key's limit is off (0) unless the owner set it (key_standing).
+		t.Kind, t.StandingCap = "signer", sshCap
 		if sshKey {
-			t.Kind, t.StandingCap = "ssh-key", sshCap // off (0) unless the owner set it
+			t.Kind = "ssh-key"
 		}
 	} else if secret {
 		t.Kind = "secret"
@@ -499,6 +500,7 @@ func (q *Q) PurgeSet(ctx context.Context, set string) (PurgeInfo, error) {
 		`DELETE FROM set_standing WHERE set_id=?`,
 		`DELETE FROM sign_requests WHERE set_id=?`,
 		`DELETE FROM sign_standing WHERE set_id=?`,
+		`DELETE FROM key_standing WHERE set_id=?`,
 		`DELETE FROM gh_requests WHERE set_id=?`,
 		`DELETE FROM github_items WHERE set_id=?`,
 		`DELETE FROM github_expiry_notices WHERE set_id=?`,

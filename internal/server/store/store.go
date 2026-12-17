@@ -27,6 +27,7 @@ var ErrConflict = errors.New("conflict")
 type Store struct {
 	db     *sql.DB
 	scoped bool
+	limits func() Limits // the configured ceilings of rules (SetLimits); nil: DefaultLimits
 }
 
 // querier is satisfied by *sql.DB and *sql.Tx.
@@ -40,6 +41,7 @@ type querier interface {
 type Q struct {
 	q      querier
 	scoped bool
+	limits func() Limits
 }
 
 // Open opens (creating if needed) the database at path and applies migrations.
@@ -206,7 +208,7 @@ func fixPasskeyNames(ctx context.Context, tx *sql.Tx) error {
 }
 
 // Q returns a querier on the database (do not use inside Tx callbacks).
-func (s *Store) Q() *Q { return &Q{s.db, s.scoped} }
+func (s *Store) Q() *Q { return &Q{s.db, s.scoped, s.limits} }
 
 // Tx runs fn in an IMMEDIATE transaction. Inside fn, use only the given *Q.
 func (s *Store) Tx(ctx context.Context, fn func(q *Q) error) error {
@@ -214,7 +216,7 @@ func (s *Store) Tx(ctx context.Context, fn func(q *Q) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Q{tx, s.scoped}); err != nil {
+	if err := fn(&Q{tx, s.scoped, s.limits}); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -983,8 +985,10 @@ func scanStanding(sc interface{ Scan(...any) error }) (*Standing, error) {
 
 // InsertStanding stores a standing approval.
 func (q *Q) InsertStanding(ctx context.Context, s *Standing) error {
-	if err := standingWithin(ms(s.CreatedAt), ms(s.ExpiresAt)); err != nil {
-		return err
+	// The longest finite rule any host class may have; "until revoked" only for Cloudflare,
+	// where the organisation's policy offers it (the broker checks the policy).
+	if forever := s.ExpiresAt.Year() == 9999; forever && s.Kind != "cloudflare" || !forever && ms(s.ExpiresAt)-ms(s.CreatedAt) > int64(q.ceilings().StandingMaxSeconds)*1000 {
+		return ErrStandingCeiling
 	}
 	_, err := q.q.ExecContext(ctx, `INSERT INTO standing(id, host_id, host_name, kind, target_host, login_user, max_ttl, created_at, expires_at, source_request_id, peer_address,
 			scope, scope_params, mode)

@@ -41,7 +41,16 @@ those decisions in their "owner decisions" sections.
   and whether it may carry a rule; a new per-key rule for SSH logins (off by default, 20
   grants an hour, re-armed by a tap after a restart, Revoke on Approvals); never for signing,
   a hand-out or other break-glass. The owner's three questions on the issue are open; the
-  record says how each was read meanwhile.
+  record says how each was read meanwhile. Superseded in part by:
+- `261217-120000-01-dont-ask-again-owner-answers.md`: the owner's answers. Rules are kept
+  and offered again (owner devices' 720 h, Cloudflare "until revoked" where the policy says
+  so; no start-up pass; a tree policy write keeps `standing_indefinite`); every check reads
+  its kind's configured ceiling, with `[ttl] rule_max_hours` (24) for the kinds without one of
+  their own; a "don't ask again" rule for signing (per key, off by default, single-use
+  requests, `[ttl] signing_rule_per_hour` signatures an hour, paused by a restart, Revoke);
+  policy automatic approvals (Cloudflare scopes, exec templates) lapse after `[ttl]
+  auto_approval_hours` (24) until renewed with a tap, with the limit kept outside the signed
+  policy and the full time from the upgrade for those already on.
 
 ## aqmas's own data tree (Forgejo #22)
 

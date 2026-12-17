@@ -18,11 +18,10 @@ import (
 
 var catalogueID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var catalogueTitle = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$`)
-var initialPolicy = api.DurationPolicy{Default: 3600, Soft: 86400, Indefinite: true, StandingDefault: 3600, StandingSoft: 86400}
 
-// errStandingIndefinite refuses a policy that offers rules "until revoked" (issue #23): every
-// "don't ask again" lasts 24 hours at most. Stored policies that still say so are read as off.
-var errStandingIndefinite = errBad("auto-approval “until revoked” is no longer offered: a don't-ask-again rule lasts 24 hours at most (turn standing_indefinite off)")
+// initialPolicy is a new organisation's: no Cloudflare rule "until revoked" until the owner's
+// policy offers one (standing_indefinite, issue #23).
+var initialPolicy = api.DurationPolicy{Default: 3600, Soft: 86400, Indefinite: true, StandingDefault: 3600, StandingSoft: 86400}
 
 func (s *Server) ownerCatalogue(ctx context.Context, q *store.Q, sess string, pk int64) (api.Catalogue, error) {
 	var empty api.Catalogue
@@ -245,9 +244,6 @@ func (s *Server) validateChange(cat api.Catalogue, obj, action, id string, c api
 			if p.Default < s.cfg.TTL.MinSeconds || p.Default > p.Soft || p.Soft > 315360000 || p.StandingDefault < 0 || p.StandingDefault > p.StandingSoft || p.StandingSoft > 315360000 {
 				return errBad("invalid policy duration")
 			}
-			if p.StandingIndefinite {
-				return errStandingIndefinite
-			}
 			if len(*c.Rules) != len(org.Rules) {
 				return bad
 			}
@@ -333,6 +329,11 @@ func (s *Server) catalogueApplyQ(ctx context.Context, q *store.Q, sess string, p
 		}
 	}
 	if err := q.MarkPolicySchema(ctx); err != nil {
+		return err
+	}
+	// A scope turned automatic gets its time limit from this tap; one turned off forgets it
+	// (autoapproval.go).
+	if err := s.syncAutoApprovals(ctx, q, "policy", s.now()); err != nil {
 		return err
 	}
 	detail := fmt.Sprintf("signer=%d nonce=%s change=%s", pk, sg.Nonce, sg.Plan)

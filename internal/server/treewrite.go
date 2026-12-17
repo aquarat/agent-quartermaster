@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
-	"github.com/aquarat/agent-quartermaster/internal/envset"
 	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
@@ -428,8 +427,10 @@ func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in
 	for _, c := range out {
 		// The Vault's own check of the limit (a value kept from before a ceiling was lowered
 		// may only be lowered to one the action accepts).
-		if n, _ := strconv.Atoi(string(c.New)); c.Action == canon.TreeActionStandingCap && !validStandingCap(n) {
-			return nil, errBad(fmt.Sprintf("%s: the limit is between 0 (off) and %d seconds, in whole minutes", c.Path, envset.StandingCapMax))
+		// The write only lowers the current value, so the widest kind's ceiling is enough here;
+		// an env set's current value is already within its own.
+		if n, _ := strconv.Atoi(string(c.New)); c.Action == canon.TreeActionStandingCap && !validStandingCap(n, s.ruleMaxSeconds()) {
+			return nil, errBad(fmt.Sprintf("%s: the limit is between 0 (off) and %d seconds, in whole minutes", c.Path, s.ruleMaxSeconds()))
 		}
 	}
 	for at, cs := range treeBoundsEdits(out) {
@@ -1004,11 +1005,6 @@ func (s *Server) treeApplyPolicy(ctx context.Context, q *store.Q, sess string, p
 		return &treeStale{"catalogue/" + slug + " is no longer there"}
 	}
 	pol := org.Policy
-	// A rule never lasts "until revoked" since issue #23, whatever an organisation made before
-	// it stores: the replacement turns the old switch off, as the page's form does with every
-	// policy it signs (the broker refuses one that offers it). It removes nothing: no rule
-	// "until revoked" is made or kept whatever the switch says.
-	pol.StandingIndefinite = false
 	rules := slices.Clone(org.Rules)
 	if rules == nil {
 		rules = []api.CatalogueRule{}

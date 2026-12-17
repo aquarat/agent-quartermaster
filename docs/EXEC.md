@@ -145,8 +145,9 @@ exact text it points at (and the words they point into marked); the flags of §5
 matching template ("matches template NAME", and why it did not decide);
 "Output goes to HOST. The certificate is valid for one minute and the target's aqmas runs this
 command once."; the reason, marked unverified; and, for the ordinary tier, "Don't ask again for
-exactly this command" (1, 6 or 24 hours within the host class's limit, 24 hours at most since
-0.24.0; before, 1, 4 or 8 hours).
+exactly this command" (1, 6 or 24 hours, and the host class's limit when it is longer, within
+that limit: `[ttl] max_standing_hours`, or `owner_max_standing_hours` on an owner device; before
+0.24.0, 1, 4 or 8 hours).
 
 Signed: canonical v2, kind `exec`: the SSH key set and scope binding (with `cert_profile`
 `source-address;force-command`) plus `argv`, `cwd`, `env`, `stdin_bytes`, `stdin_sha256`,

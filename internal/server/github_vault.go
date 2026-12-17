@@ -300,7 +300,7 @@ func (s *Server) reviewGitHub(ctx context.Context, q *store.Q, sess string, owne
 			if ttl < ghaccess.MinTTLSeconds || ttl > maxTTL {
 				return nil, errBad(fmt.Sprintf("the TTL is 60 to %d seconds", maxTTL))
 			}
-			if standing != 0 && (a.HighRisk() || standing < 60 || standing > g.Bounds.StandingCap || !standingWithinCeiling(standing) || standing%60 != 0) {
+			if standing != 0 && (a.HighRisk() || standing < 60 || standing > g.Bounds.StandingCap || !s.standingWithinCeiling(standing) || standing%60 != 0) {
 				return nil, errBad("don't ask again is not available for this request at that length")
 			}
 		case "github-deny":
@@ -498,6 +498,8 @@ type vaultFinishFields struct {
 	Level           string           `json:"level"`
 	Caps            []string         `json:"caps"`
 	StandingSeconds int              `json:"standing_seconds"`
+	// StandingPerHour is a signing rule's signed hourly cap on signatures (sign-approve).
+	StandingPerHour int `json:"standing_signatures_per_hour"`
 }
 
 // ghChoice rebuilds a github-* choice from signed metadata.

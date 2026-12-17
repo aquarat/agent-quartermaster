@@ -448,7 +448,7 @@ func (s *Server) groupReview(ctx context.Context, q *store.Q, sess string, pk in
 			return "", none, nil, errBad("duration exceeds request")
 		}
 		if in.Standing != 0 {
-			if in.Standing < 60 || !standingWithinCeiling(in.Standing) || in.TTL <= 0 {
+			if in.Standing < 60 || !s.standingWithinCeiling(in.Standing) || in.TTL <= 0 {
 				return "", none, nil, errBad("don't-ask-again goes with a timed approval")
 			}
 			for _, b := range chosen {

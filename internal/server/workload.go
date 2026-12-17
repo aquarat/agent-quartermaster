@@ -37,8 +37,10 @@ const (
 	WorkloadMaxTTLSeconds = 24 * 3600   // the longest grant a ceiling may allow (8 h until 0.24.0)
 	WorkloadMinTTLSeconds = 60
 	WorkloadMaxUses       = 100000 // the most uses a ceiling may allow per grant
-	// WorkloadMaxAutoSeconds is the longest an automatic approval stays on after the owner's tap:
-	// the owner's "don't ask again for up to 24 hours" (decision 261215-160000-01).
+	// WorkloadMaxAutoSeconds is the longest an automatic approval stays on after the owner's tap
+	// by default: the owner's "don't ask again for up to 24 hours" (decision 261215-160000-01).
+	// [ttl] auto_approval_hours changes it, as for every policy automatic approval (decision
+	// 261217-120000-01).
 	WorkloadMaxAutoSeconds = 24 * 3600
 	// WorkloadMaxAutoPerHour bounds the hourly cap the owner may sign for automatic grants.
 	WorkloadMaxAutoPerHour     = 600
@@ -298,7 +300,7 @@ func normCeiling(c *api.WorkloadCeiling) error {
 // normAutomatic checks the subset of a launcher's ceiling the owner chose to make automatic:
 // every list non-empty and inside the ceiling's (put in canonical order), the limits within the
 // ceiling's, the hourly cap and the duration within the broker's.
-func normAutomatic(a *api.WorkloadAutomatic, c *api.WorkloadCeiling) error {
+func normAutomatic(a *api.WorkloadAutomatic, c *api.WorkloadCeiling, maxAuto int) error {
 	if c == nil {
 		return errBad("only a launcher can be made automatic")
 	}
@@ -334,8 +336,8 @@ func normAutomatic(a *api.WorkloadAutomatic, c *api.WorkloadCeiling) error {
 	if a.MaxGrantsPerHour < 1 || a.MaxGrantsPerHour > WorkloadMaxAutoPerHour {
 		return errBad(fmt.Sprintf("the hourly cap on automatic grants is 1 to %d", WorkloadMaxAutoPerHour))
 	}
-	if a.DurationSeconds < WorkloadMinTTLSeconds || a.DurationSeconds > WorkloadMaxAutoSeconds {
-		return errBad(fmt.Sprintf("an automatic approval stays on %d seconds to 24 hours", WorkloadMinTTLSeconds))
+	if a.DurationSeconds < WorkloadMinTTLSeconds || a.DurationSeconds > maxAuto {
+		return errBad(fmt.Sprintf("an automatic approval stays on %d seconds to %d hours", WorkloadMinTTLSeconds, maxAuto/3600))
 	}
 	return nil
 }
@@ -1122,7 +1124,7 @@ func (s *Server) wlDecision(ctx context.Context, q *store.Q, action, id string, 
 			return "", "", errBad("automatic-on needs the automatic subset")
 		}
 		a := *auto
-		if err := normAutomatic(&a, x.P.Ceiling); err != nil {
+		if err := normAutomatic(&a, x.P.Ceiling, s.cfg.TTL.AutoApprovalSeconds()); err != nil {
 			return "", "", err
 		}
 		params, err = canon.WorkloadParams(wlAutomaticRecord(x, a))

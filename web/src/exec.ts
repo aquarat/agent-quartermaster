@@ -186,8 +186,10 @@ export function standingChoices(p: PendingItem): number[] {
   const x = p.exec;
   if (!f || !x || !f["offers_standing"] || isHigh(x.exec_flags ?? []) || x.tier === "high" || p.risk === "high") return [];
   const cap = Number(f["max_standing_hours"] ?? 0) * 3600;
-  // The same 1, 6 and 24 hour steps as every other kind (issue #23); 24 h at most.
-  const out = [0, 3600, 6 * 3600, 24 * 3600].filter((s) => s <= Math.min(cap, 86400));
+  // The same 1, 6 and 24 hour steps as every other kind (issue #23), and the class maximum
+  // when it is longer (an owner device may have up to 30 days).
+  const out = [0, 3600, 6 * 3600, 24 * 3600].filter((s) => s <= cap);
+  if (cap > 86400) out.push(cap);
   const def = Number(f["standing_default"] ?? 0);
   if (def > 0 && def <= cap && !out.includes(def)) out.push(def);
   return out.sort((a, b) => a - b);

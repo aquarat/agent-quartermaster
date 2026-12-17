@@ -340,11 +340,16 @@ func (s *Server) vaultState(ctx context.Context, r *http.Request, sess string) (
 		Proposals    []describeOwnerProposal `json:"describe_proposals"`
 		// Deletion requests (itemdelete.go): hosts asking to delete a whole item.
 		ItemDeletions []api.ItemDeletionOwner `json:"item_deletions"`
-		// "Don't ask again" rules for SSH logins with a key (sshstanding.go).
+		// "Don't ask again" rules for SSH logins and signing with a key (sshstanding.go).
 		SSHStanding []store.SSHStanding `json:"ssh_standing"`
+		// RuleMaxSeconds (0.24.0) is the longest "don't ask again" an SSH key or a signing key
+		// may allow ([ttl] rule_max_hours); SigningPerHour the signatures a new signing rule
+		// approves in an hour ([ttl] signing_rule_per_hour).
+		RuleMaxSeconds int `json:"rule_max_seconds"`
+		SigningPerHour int `json:"signing_rule_per_hour"`
 		// Project tags (0.24.0, itemtags.go), by set ID; items without tags are absent.
 		Tags map[string][]string `json:"tags"`
-	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, Linear: []api.LinOwnerRequest{}, LinearCaps: linaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}}
+	}{Schemes: signer.All(), SSHTypes: signer.SSHKeyTypes(), Sets: []vaultSetView{}, Deleted: []deletedView{}, Bin: int(store.BinTTL / time.Second), GitHub: []api.GHOwnerRequest{}, Caps: ghaccess.Capabilities, Forgejo: []api.FJOwnerRequest{}, ForgejoIssues: []api.FJOwnerIssue{}, FJCaps: fjaccess.Capabilities, Linear: []api.LinOwnerRequest{}, LinearCaps: linaccess.Capabilities, ItemDeletions: []api.ItemDeletionOwner{}, RuleMaxSeconds: s.ruleMaxSeconds(), SigningPerHour: s.cfg.TTL.SigningPerHour()}
 	// The bin never shows an item whose seven days are over.
 	s.purgeDue(ctx)
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -887,11 +892,12 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		if err = owner(t.OrgID); err != nil {
 			return "", nil, err
 		}
-		if t.Kind != "env-set" && t.Kind != "secret" && t.Kind != "ssh-key" {
-			return "", nil, errBad("only env sets, secrets and SSH keys have a don't-ask-again limit")
+		if t.Kind != "env-set" && t.Kind != "secret" && t.Kind != "ssh-key" && t.Kind != "signer" {
+			return "", nil, errBad("only env sets, secrets, SSH keys and signing keys have a don't-ask-again limit")
 		}
-		if c.StandingCap == nil || !validStandingCap(*c.StandingCap) {
-			return "", nil, errBad("the limit is between 0 (off) and 24 hours, in whole minutes")
+		most := s.standingCapMost(t.Kind)
+		if c.StandingCap == nil || !validStandingCap(*c.StandingCap, most) {
+			return "", nil, errBad(fmt.Sprintf("the limit is between 0 (off) and %d hours, in whole minutes", most/3600))
 		}
 		if *c.StandingCap == t.StandingCap {
 			return "", nil, errConflict("the limit already has that value; reload")
@@ -1033,7 +1039,7 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 			if !single && !timed {
 				return "", nil, errBad("duration or count exceeds the request")
 			}
-			if err = checkSSHStandingChoice(v, t, c); err != nil {
+			if err = s.checkSSHStandingChoice(v, t, c); err != nil {
 				return "", nil, err
 			}
 		} else if c.TTL != 0 || c.Max != 0 || c.StandingSeconds != 0 {
@@ -1053,8 +1059,11 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		}
 		m["requested_ttl_seconds"], m["requested_max_signatures"], m["ttl_seconds"], m["max_signatures"] = v.TTL, v.Max, c.TTL, c.Max
 		m["admission_generation"], m["policy_revision"], m["service_revision"], m["soft_cap_seconds"], m["beyond_soft_cap"] = v.Generation, v.PolicyRevision, v.ServiceRevision, v.Soft, c.TTL > v.Soft
-		if c.StandingSeconds > 0 { // SSH logins only (checkSSHStandingChoice); absent otherwise
+		if c.StandingSeconds > 0 { // SSH logins and signing only (checkSSHStandingChoice); absent otherwise
 			m["standing_seconds"] = c.StandingSeconds
+			if v.Use == "" { // a signing rule: single-use requests, this many signatures an hour
+				m["standing_signatures_per_hour"] = s.cfg.TTL.SigningPerHour()
+			}
 		}
 	case "ssh-standing-revoke":
 		if m, err = s.reviewSSHStandingRevoke(ctx, q, owner, c); err != nil {
@@ -1071,10 +1080,20 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 }
 
 // validStandingCap is the Vault's check of a set's "longest don't ask again" (action
-// standing-cap): 0 (off) to the most the owner can allow, in whole minutes. The tree's
+// standing-cap): 0 (off) to the most the owner can allow (standingCapMost), in whole minutes. The tree's
 // proposals check with it too (treewrite.go).
-func validStandingCap(n int) bool {
-	return n >= 0 && n <= envset.StandingCapMax && n%60 == 0
+func validStandingCap(n, most int) bool {
+	return n >= 0 && n <= most && n%60 == 0
+}
+
+// standingCapMost is the longest limit the owner can set for a kind of item: a key's goes up
+// to the configured ceiling ([ttl] rule_max_hours); an env set's or a secret's stops at 24
+// hours (the table that keeps it), or the ceiling when that is lower.
+func (s *Server) standingCapMost(kind string) int {
+	if kind == "ssh-key" || kind == "signer" {
+		return s.ruleMaxSeconds()
+	}
+	return min(envset.StandingCapMax, s.ruleMaxSeconds())
 }
 
 // applyVaultPolicy applies the Vault action "policy" (an organisation's allow_reveal) inside
@@ -1097,9 +1116,9 @@ func (s *Server) applyStandingCap(ctx context.Context, q *store.Q, id string, li
 	if err != nil {
 		return "", "", "", err
 	}
-	if t.Kind == "ssh-key" {
-		// An SSH key's limit, and its rules end with the old one (sshstanding.go).
-		if err = q.SetSSHStandingCap(ctx, t.SetID, limit); err != nil {
+	if t.Kind == "ssh-key" || t.Kind == "signer" {
+		// A key's limit, and its rules end with the old one (sshstanding.go).
+		if err = q.SetKeyStandingCap(ctx, t.SetID, limit); err != nil {
 			return "", "", "", err
 		}
 		if err = s.endSSHStanding(ctx, q, now, t.SetID); err != nil {
@@ -1702,7 +1721,7 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if err = q.DecideSign(ctx, m.ID, "approved", ids.New(), f.TTL, f.Max, until.UnixMilli()); err != nil {
 				return err
 			}
-			if err = s.makeSSHStanding(ctx, q, host, v, f.TTL, f.Max, gf.StandingSeconds, now); err != nil {
+			if err = s.makeSSHStanding(ctx, q, host, v, f.TTL, f.Max, gf.StandingSeconds, gf.StandingPerHour, now); err != nil {
 				return err
 			}
 			auditObject, detail, note = "request:"+m.ID, fmt.Sprintf("%s host=%s ttl=%d max=%d items=%s", v.Path, v.Host, f.TTL, f.Max, itemDigests(v.Items)), fmt.Sprintf("Approved signing with %s for %s", v.Path, v.Host)
@@ -1720,7 +1739,7 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if err = s.endSSHStanding(ctx, q, now, "", st.ID); err != nil {
 				return err
 			}
-			auditObject, detail, note = "standing:"+st.ID, fmt.Sprintf("%s host=%s address=%s", st.Path, st.Host, st.Peer), fmt.Sprintf("Stopped don't ask again for SSH key %s on %s", st.Path, st.Host)
+			auditObject, detail, note = "standing:"+st.ID, fmt.Sprintf("%s host=%s address=%s kind=%s", st.Path, st.Host, st.Peer, st.Kind), fmt.Sprintf("Stopped don't ask again for key %s on %s", st.Path, st.Host)
 		case "sign-deny", "sign-revoke":
 			v, _, err := q.SignRequest(ctx, m.ID, false)
 			if err != nil {

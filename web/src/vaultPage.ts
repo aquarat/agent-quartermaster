@@ -31,6 +31,9 @@ import {
   type SignerResult,
   type SshKeyResult,
   STANDING_STEPS,
+  ruleMaxSeconds,
+  signingPerHour,
+  standingCapMost,
   sshCommentProblem,
   sshDefaultComment,
   vaultDelete,
@@ -263,9 +266,8 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
   const count = h("input", { type: "number", class: "text num", id: `sg-max-${req.id}`, inputmode: "numeric" });
   const blunt = h("p", { class: handout ? "bad" : "warn" });
   // "Don't ask again" (issue #23): SSH logins only, up to the key's own limit (off by default).
-  const cap = handout ? 0 : Math.min(set.standing_cap_seconds ?? 0, 86400);
-  const again = h("select", { class: "text ssh-standing", id: `sg-again-${req.id}` }, h("option", { value: "0" }, "Just this once"));
-  for (const s of STANDING_STEPS.filter((s) => s <= cap)) again.append(h("option", { value: String(s) }, `Don't ask again for ${duration(s)}`));
+  const cap = handout ? 0 : (set.standing_cap_seconds ?? 0);
+  const again = againSelect("ssh-standing", req.id, cap);
   const choice = () => (handout ? { ttl: 0, max: 1, standing: 0 } : { ttl: Math.round(Number(minutes.value) * 60), max: Math.round(Number(count.value)), standing: Number(again.value) });
   const grantText = (c: { ttl: number; max: number; standing: number }) =>
     handout
@@ -344,6 +346,27 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
   return card;
 }
 
+/** The "don't ask again" steps a key's limit allows, in seconds: 1, 6 and 24 hours, and the
+ * limit itself when it is longer (a key may allow up to the broker's rule_max_seconds). */
+export function ruleSteps(cap: number): number[] {
+  const out: number[] = STANDING_STEPS.filter((s) => s <= cap);
+  if (cap > 86400) out.push(cap);
+  return out;
+}
+
+/** "Next time": just this once, or a "don't ask again" rule up to the key's limit. */
+function againSelect(cls: string, id: string, cap: number): HTMLSelectElement {
+  const again = h("select", { class: `text ${cls}`, id: `sg-again-${id}` }, h("option", { value: "0" }, "Just this once"));
+  for (const s of ruleSteps(cap)) again.append(h("option", { value: String(s) }, `Don't ask again for ${duration(s)}`));
+  return again;
+}
+
+/** The most artifacts one request a signing rule approves may carry (the broker's). */
+export const MAX_RULE_ARTIFACTS = 16;
+
+/** What a signing rule allows, in the owner's words (issue #23). */
+export const anythingSigned = (perHour: number) => `The host can have anything signed with this key, up to ${perHour} signatures an hour, until the rule ends.`;
+
 function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRequest): HTMLElement {
   if (req.use !== undefined) return sshCard(host, seal, state, req);
   const set = state.sets.find((s) => s.set_id === req.set);
@@ -407,9 +430,10 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
         h(
           "p",
           { class: timed ? "warn" : "muted" },
-          timed
-            ? `${req.used} of ${req.max_signatures} signatures used. Until it ends, this host can have anything signed with this key. Ends in `
-            : "Approved for exactly these artifacts, once. Waiting for the host to collect; ends in ",
+          (req.rule ? "Approved without asking you, by a “don't ask again” rule. " : "") +
+            (timed
+              ? `${req.used} of ${req.max_signatures} signatures used. Until it ends, this host can have anything signed with this key. Ends in `
+              : "Approved for exactly these artifacts, once. Waiting for the host to collect; ends in "),
           left,
           ".",
         ),
@@ -425,18 +449,28 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
   const count = h("input", { type: "number", class: "text num", id: `sg-max-${req.id}`, inputmode: "numeric" });
   const once = h("input", { type: "checkbox", id: `sg-once-${req.id}` });
   const blunt = h("p", { class: "warn" });
+  // "Don't ask again" for signing (the signing rule, issue #23): only when the key's own limit
+  // is on (off by default) and the broker sets an hourly cap on what a rule signs.
+  const perHour = signingPerHour(state);
+  const cap = perHour > 0 ? (set.standing_cap_seconds ?? 0) : 0;
+  const again = againSelect("sign-standing", req.id, cap);
   const choice = () => {
-    if (!timed || once.checked) return { ttl: 0, max: req.items.length };
-    return { ttl: Math.round(Number(minutes.value) * 60), max: Math.round(Number(count.value)) };
+    const standing = cap > 0 ? Number(again.value) : 0;
+    if (!timed || once.checked) return { ttl: 0, max: req.items.length, standing };
+    return { ttl: Math.round(Number(minutes.value) * 60), max: Math.round(Number(count.value)), standing };
   };
-  const grantText = (c: { ttl: number; max: number }) =>
-    c.ttl === 0
+  const ruleText = (standing: number) =>
+    standing > 0
+      ? ` DON'T ASK AGAIN for ${duration(standing)}: later single-use signing requests from ${req.host} at ${req.address} are signed without asking you, WHATEVER THEY CONTAIN (at most ${MAX_RULE_ARTIFACTS} artifacts a request). ${anythingSigned(perHour)} A time-boxed request (--ttl) still asks. You can stop it on Approvals.`
+      : "";
+  const grantText = (c: { ttl: number; max: number; standing: number }) =>
+    (c.ttl === 0
       ? `Single use: aqmas signs exactly ${req.items.length === 1 ? "this artifact" : "these artifacts"}, once, and nothing else.`
-      : `Time-boxed: up to ${c.max} signatures over ANYTHING this host submits for ${duration(c.ttl)}, not only the artifacts above. Each one is logged.${c.ttl > req.soft_cap_seconds ? " BEYOND SOFT CAP." : ""}`;
+      : `Time-boxed: up to ${c.max} signatures over ANYTHING this host submits for ${duration(c.ttl)}, not only the artifacts above. Each one is logged.${c.ttl > req.soft_cap_seconds ? " BEYOND SOFT CAP." : ""}`) + ruleText(c.standing);
   const describe = () => {
     const c = choice();
     minutes.disabled = count.disabled = once.checked;
-    blunt.className = c.ttl === 0 ? "muted" : "warn";
+    blunt.className = c.ttl === 0 && c.standing === 0 ? "muted" : "warn";
     blunt.textContent = grantText(c);
   };
   const controls: Child[] = [];
@@ -459,12 +493,19 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       ),
     );
   }
+  if (cap > 0) {
+    again.addEventListener("change", describe);
+    controls.push(
+      h("div", { class: "sign-limits" }, h("label", { for: again.id }, "Next time ", again)),
+      h("p", { class: "hint muted" }, "After a broker restart or Close all, a rule waits until your next tap on this key. A change of the key, the host's admission or the organisation's policy ends it."),
+    );
+  }
   describe();
   controls.push(blunt);
   let card: HTMLElement;
   const actionsOf = () => card.querySelector<HTMLElement>(".actions")!;
   const decide = (action: "sign-approve" | "sign-deny") => {
-    const c = action === "sign-approve" ? choice() : { ttl: 0, max: 0 };
+    const c = action === "sign-approve" ? choice() : { ttl: 0, max: 0, standing: 0 };
     if (action === "sign-approve" && c.ttl !== 0 && !(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) {
       replace(slot, h("p", { class: "error", role: "alert" }, "Choose limits within what was asked for."));
       return;
@@ -477,8 +518,8 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       host.auth,
       action === "sign-approve" ? "Approve with passkey" : "Deny with passkey",
       action === "sign-approve" ? "approve" : "deny",
-      () => vaultSignDecision(host.api, seal, set, req, action, c.ttl, c.max, location.hostname),
-      () => [h("p", { class: action === "sign-approve" && c.ttl !== 0 ? "warn" : "muted" }, vt(text))],
+      () => vaultSignDecision(host.api, seal, set, req, action, c.ttl, c.max, location.hostname, c.standing, perHour),
+      () => [h("p", { class: action === "sign-approve" && (c.ttl !== 0 || c.standing > 0) ? "warn" : "muted" }, vt(text))],
       () => host.changed(),
       () => (actionsOf().hidden = false),
       card,
@@ -493,12 +534,12 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     prepare: async () => {
       const c = choice();
       if (c.ttl !== 0 && !(c.ttl >= 60 && c.ttl <= req.ttl_seconds && c.max >= 1 && c.max <= req.max_signatures)) throw Error("Choose limits within what was asked for");
-      return vaultSignDecision(host.api, seal, set, req, "sign-approve", c.ttl, c.max, location.hostname);
+      return vaultSignDecision(host.api, seal, set, req, "sign-approve", c.ttl, c.max, location.hostname, c.standing, perHour);
     },
     done: () => host.changed(),
   });
-  if (timed)
-    for (const el of [minutes, count, once])
+  if (timed || cap > 0)
+    for (const el of [minutes, count, once, again])
       for (const ev of ["input", "change"])
         el.addEventListener(ev, () => {
           card.setAttribute("data-chosen", "");
@@ -521,25 +562,32 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
 export function signItems(host: VaultHost, seal: SealView, state: VaultState): QueueItem[] {
   return [
     ...state.requests.map((r) => ({ id: r.id, at: askedAt(r.id), waiting: r.status === "pending", data: r, card: () => signCard(host, seal, state, r) })),
-    // "Don't ask again" rules for SSH logins (issue #23): a rule's ID is its request's.
+    // "Don't ask again" rules for SSH logins and signing (issue #23): a rule's ID is its request's.
     ...(state.ssh_standing ?? []).map((st) => ({ id: "sshrule-" + st.id, at: askedAt(st.id), waiting: false, data: st, card: () => sshRuleCard(host, seal, state, st) })),
   ];
 }
 
-/** A live "don't ask again" rule for SSH logins with a key, with Revoke (a tap). */
+/** A live "don't ask again" rule for SSH logins or signing with a key, with Revoke (a tap). */
 function sshRuleCard(host: VaultHost, seal: SealView, state: VaultState, st: SSHStanding): HTMLElement {
   const set = state.sets.find((s) => s.set_id === st.set);
+  const sign = st.kind === "sign";
   const slot = h("div", { class: "vault-slot" });
+  const until = new Date(st.expires_at).toLocaleString("en-GB");
+  const used = `used ${st.uses} time${st.uses === 1 ? "" : "s"} so far`;
   const card = h(
     "article",
-    { class: "card ssh-rule", "data-rule": st.id },
+    { class: `card ssh-rule${sign ? " sign-rule" : ""}`, "data-rule": st.id },
     h("h3", null, vt(`${st.path} · ${st.host} · don't ask again`)),
     h(
       "p",
-      { class: "muted" },
-      vt(`SSH logins with this key for ${st.host} from ${st.address}: up to ${st.max_signatures} login${st.max_signatures === 1 ? "" : "s"} for ${duration(st.max_ttl_seconds)} each time, without asking you, until ${new Date(st.expires_at).toLocaleString("en-GB")}; used ${st.uses} time${st.uses === 1 ? "" : "s"} so far.`),
+      { class: sign ? "warn" : "muted" },
+      vt(
+        sign
+          ? `Signing with this key for ${st.host} from ${st.address}: single-use requests of up to ${st.max_signatures} artifact${st.max_signatures === 1 ? "" : "s"}, whatever they contain, up to ${st.signatures_per_hour ?? 0} signatures an hour, without asking you, until ${until}; ${used}.`
+          : `SSH logins with this key for ${st.host} from ${st.address}: up to ${st.max_signatures} login${st.max_signatures === 1 ? "" : "s"} for ${duration(st.max_ttl_seconds)} each time, without asking you, until ${until}; ${used}.`,
+      ),
     ),
-    set && set.kind === "ssh-key"
+    set && set.kind === (sign ? "signer" : "ssh-key")
       ? h(
           "div",
           { class: "actions" },
@@ -547,7 +595,7 @@ function sshRuleCard(host: VaultHost, seal: SealView, state: VaultState, st: SSH
             ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSSHStandingRevoke(host.api, seal, set, st, location.hostname), (d) => [h("p", null, vt(d))], () => host.changed()),
           ),
         )
-      : h("p", { class: "error" }, "This page does not know that SSH key. Reload."),
+      : h("p", { class: "error" }, sign ? "This page does not know that signing key. Reload." : "This page does not know that SSH key. Reload."),
     slot,
   );
   return card;
@@ -959,10 +1007,15 @@ export class VaultForms {
   standingLine(set: VaultSet): HTMLElement {
     const slot = h("div", { class: "vault-slot" });
     const ssh = set.kind === "ssh-key";
-    const now = ssh ? (set.standing_cap_seconds ?? 0) : standingCap(set);
+    const signer = set.kind === "signer";
+    const ruleMax = ruleMaxSeconds(this.state);
+    // A key may allow up to the broker's ceiling (rule_max_seconds); env sets and secrets 24 h.
+    const most = standingCapMost(set, ruleMax);
+    const now = ssh || signer ? (set.standing_cap_seconds ?? 0) : standingCap(set);
     const words = (s: number) => (s === 0 ? "Off" : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? "" : "s"}` : `${Math.round(s / 60)} minutes`);
     const pick = h("select", { class: "text", id: `standing-cap-${set.set_id}`, "aria-label": "Longest don't ask again" });
-    for (const s of [...new Set([0, ...STANDING_STEPS, now])].sort((a, b) => a - b)) pick.append(h("option", { value: String(s) }, words(s)));
+    const steps = [0, ...STANDING_STEPS.filter((s) => s <= most), now, ...(most > 86400 ? [most] : [])];
+    for (const s of [...new Set(steps)].sort((a, b) => a - b)) pick.append(h("option", { value: String(s) }, words(s)));
     pick.value = String(now);
     const go = btn("Change…", "small", () => {
       const next = Number(pick.value);
@@ -971,14 +1024,16 @@ export class VaultForms {
         this.host.auth,
         "Change with passkey",
         next > now ? "approve" : "deny",
-        () => vaultStandingCap(this.host.api, this.seal!, set, next, location.hostname),
+        () => vaultStandingCap(this.host.api, this.seal!, set, next, location.hostname, ruleMax),
         () => [
           h(
             "p",
             null,
             next === 0
               ? "Every request for this item will ask you. "
-              : `When you approve a request for this item you may choose “don't ask again” for up to ${words(next).toLowerCase()}: the same host then gets it again without asking you until that time is over. `,
+              : signer
+                ? `When you approve a signing request for this key you may choose “don't ask again” for up to ${words(next).toLowerCase()}: the same host from the same address then has ANYTHING signed with this key without asking you, up to ${signingPerHour(this.state)} signatures an hour, until that time is over. `
+                : `When you approve a request for this item you may choose “don't ask again” for up to ${words(next).toLowerCase()}: the same host then gets it again without asking you until that time is over. `,
             "Rules made under the old limit end now.",
           ),
         ],
@@ -996,7 +1051,9 @@ export class VaultForms {
       h(
         "p",
         { class: "hint muted" },
-        ssh
+        signer
+          ? `How long one approval of a signing request may cover later single-use requests from the same host and address: while the rule lives, the host can have ANYTHING signed with this key without asking you, up to ${signingPerHour(this.state)} signatures an hour and ${MAX_RULE_ARTIFACTS} artifacts a request. A time-boxed request (--ttl) still asks. Off by default: keep it off for a release key or any key whose signature matters. You still choose it on each approval; nothing is automatic until you do.`
+          : ssh
           ? "How long one approval of SSH logins may cover later requests from the same host and address for this key, each for no more logins and no longer than you approved (20 grants an hour at most). Off by default: keep it off for a key that opens anything that would hurt if a host misused it. A hand-out of the private key always asks. You still choose it on each approval; nothing is automatic until you do."
           : "How long one approval may cover later requests from the same host for the same value. Keep it short or off for anything that would hurt if a host misused it; a low-risk key can have up to 24 hours. You still choose it on each approval; nothing is automatic until you do.",
       ),

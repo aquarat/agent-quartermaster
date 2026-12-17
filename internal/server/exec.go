@@ -308,16 +308,29 @@ func (s *Server) execTemplateMatch(ctx context.Context, q *store.Q, b organisati
 		return nil, nil, "", err
 	}
 	t, _ := s.cfg.Target(b.SetSlug)
-	var autos, taps []api.ExecTemplate
+	var autos, taps, lapsed []api.ExecTemplate
 	for _, x := range list {
 		if !execspec.Match(x, b.SetID, user, spec) {
 			continue
 		}
 		if x.Approval == execspec.ApprovalAuto && !t.HighRisk {
+			// An auto template approves only within its time limit (autoapproval.go).
+			live, err := s.autoLive(ctx, q, execAutoSetting(b.OrgID, x), now)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if !live {
+				lapsed = append(lapsed, x)
+				continue
+			}
 			autos = append(autos, x)
 		} else {
 			taps = append(taps, x)
 		}
+	}
+	if len(autos) == 0 && len(lapsed) > 0 {
+		first := &matchedTemplate{lapsed[0], rev}
+		return nil, first, "matches template " + first.Name + "; its automatic approval lapsed (renew it on the Approvals page)", nil
 	}
 	if len(autos) > 0 {
 		first := &matchedTemplate{autos[0], rev}
@@ -540,7 +553,12 @@ func (s *Server) applyExecApprove(ctx context.Context, q *store.Q, r *store.Requ
 	if a.StandingSeconds == 0 {
 		return nil
 	}
-	if err := actionWithinCeiling(a); err != nil {
+	// The host class's configured hours (owner devices have their own).
+	h, err := q.GetHost(ctx, r.HostID)
+	if err != nil {
+		return errConflict("the requesting host's identity was revoked")
+	}
+	if err := actionWithinCeiling(a, s.cfg.TTL.ForHost(h.Class).MaxStandingHours, false); err != nil {
 		return err
 	}
 	st := &store.Standing{ID: ids.New(), HostID: r.HostID, HostName: r.HostName, Kind: api.KindExec, TargetHost: r.TargetHost, LoginUser: r.LoginUser,
@@ -672,14 +690,18 @@ func execAutoHold(org string, rev int) bucketHold {
 	return bucketHold{Kind: "auto", Ref: fmt.Sprintf("execauto:%s@%d", org, rev), Reason: "re-arms exec templates until restart"}
 }
 
-// execAutoLive: the hold's revision is current and still has an auto template.
+// execAutoLive: the hold's revision is current and still has an auto template whose time
+// limit has not run out or been turned off (autoapproval.go).
 func (s *Server) execAutoLive(ctx context.Context, q *store.Q, id string) bool {
 	org, rev, _ := strings.Cut(id, "@")
 	l, cur, err := q.ExecTemplates(ctx, org)
 	if err != nil || fmt.Sprint(cur) != rev {
 		return false
 	}
-	return slices.ContainsFunc(l, func(t api.ExecTemplate) bool { return t.Approval == execspec.ApprovalAuto })
+	now := s.now()
+	return slices.ContainsFunc(l, func(t api.ExecTemplate) bool {
+		return t.Approval == execspec.ApprovalAuto && s.autoInForce(ctx, q, api.AutoKindExec, org+"/"+t.ID, now)
+	})
 }
 
 // execAutoHoldFor returns the hold an approval of r re-arms, if its organisation has auto
@@ -841,6 +863,10 @@ func (s *Server) execTemplatesApply(ctx context.Context, sess string, pk int64, 
 		}
 		sum := sha256.Sum256([]byte(sg.Plan))
 		if err := q.PutExecTemplates(ctx, sg.ID, c.ResultRevision, c.New, hex.EncodeToString(sum[:]), s.now()); err != nil {
+			return err
+		}
+		// A template turned automatic gets its time limit from this tap (autoapproval.go).
+		if err := s.syncAutoApprovals(ctx, q, "policy", s.now()); err != nil {
 			return err
 		}
 		names := []string{}

@@ -505,10 +505,12 @@ install is unaffected. By hand, the short list first; each change's note follows
   grants (Hosts → Agents reading and changing aqmas → End) and Forgejo registry grants.
 - Turn off automatic workload approvals (Hosts → Workloads → Turn off) if they should not be
   in force again after returning.
-- To keep the 24-hour ceiling of "don't ask again" across the rollback, set
-  `owner_max_standing_hours` and `max_standing_hours` to 24 or less first.
 - **Remove the `[linear]` table** (`host_calls_per_hour`, `host_points_per_hour`) from
   `/etc/aqmas/config.toml` if you added one: 0.23.0 refuses unknown keys and would not start.
+- Remove `rule_max_hours`, `signing_rule_per_hour` and `auto_approval_hours` from `[ttl]`:
+  0.23.0 refuses keys it does not know.
+- Turn off in their policy the automatic approvals (Cloudflare scopes, auto exec templates)
+  that must not run without a time limit: 0.23.0 has none.
 
 The notes, change by change:
 
@@ -563,28 +565,37 @@ The notes, change by change:
   hosts' `aqmas linear` gets 404 from the broker and stops with an error. Revoke the key in
   Linear (Settings → Account → Security & access) if it should not outlive the rollback;
   deleting the item does not revoke it at Linear.
-- **"Don't ask again" for up to 24 hours (issue #23, decision `261215-150000-01`).** **What
-  the upgrade ended stays ended:** at its first start the new release ends every "don't ask
-  again" rule that was "until revoked" (Cloudflare) and shortens every rule that ran on for
-  more than 24 hours (owner devices, up to 720 hours) to 24 hours from then, each audited
-  (`standing_ended`, `standing_shortened`); the same pass covers Linear and tree rules, which
-  are made within the ceiling anyway. A rollback does not bring them back; the owner makes them
-  again on 0.23.0 if wanted (and the next upgrade ends them again). Otherwise nothing needs
-  preparation:
-  - The table `sign_standing`, its triggers (`sign_standing_end_admission`, `_end_policy`,
-    `_end_set`) and the columns `ssh_keys.standing_cap` and `sign_requests.rule` stay; 0.23.0
-    ignores them. SSH-key rules stop approving while rolled back (requests are cards again);
-    login grants they approved run to their own end. After returning, rules still within their
-    time work again. A purge on 0.23.0 of an SSH key that has a row in `sign_standing` keeps
-    the emptied row as a tombstone, as for item deletions below.
-  - The configuration is not rewritten: with `owner_max_standing_hours` (default 720) or
-    `max_standing_hours` above 24, 0.23.0 offers the longer rules again. Set both to 24 or
-    less to keep the ceiling across a rollback (a changed `[ttl]` is a configuration review,
-    as always).
-  - Organisation policies are not rewritten at the upgrade: one stored with
-    `standing_indefinite: true` offers rules "until revoked" again on 0.23.0. A policy saved
-    on the new release (on its page, or by a tree write batch) has it off, as have new
-    organisations.
+- **"Don't ask again" (issue #23, decisions `261215-150000-01` and `261217-120000-01`).**
+  Nothing the upgrade does needs undoing: no rule is ended or shortened at the upgrade (an
+  earlier build of this release did that; the owner chose to keep the long rules), and stored
+  policies and configurations are not rewritten. What changes while rolled back:
+  - **Configuration.** 0.23.0 refuses the new `[ttl]` keys `rule_max_hours`,
+    `signing_rule_per_hour` and `auto_approval_hours`: remove them from the file first. If the
+    owner had reviewed a configuration with them, 0.23.0 cannot read that pin back (it does
+    not know the keys, so the pin's fingerprint does not verify): it holds every SSH target
+    and Cloudflare until the owner reviews the configuration in Settings (one tap), and that
+    review revises every item of the configuration, which ends their grants and "don't ask
+    again" rules. To avoid that, leave the keys unset on 0.24.0 if a rollback is likely.
+    `owner_max_standing_hours`, `max_standing_hours` and
+    `standing_indefinite` mean on 0.23.0 what they mean on this release.
+  - **Key rules (SSH logins and signing).** The tables `sign_standing` and `key_standing`, the
+    triggers `sign_standing_end_admission`, `_end_policy`, `_end_set`, and the columns
+    `sign_requests.rule` and `sign_standing.per_hour` stay; 0.23.0 ignores them, so neither
+    SSH logins nor signing are approved by a rule while rolled back (every request is a card)
+    and grants they approved run to their own end. After returning, rules still within their
+    time are paused until a tap on the key re-arms them, as after any restart; Revoke them on
+    Approvals before the rollback if they should not come back. A purge on 0.23.0 of a key
+    that has rows in these tables keeps the emptied rows as tombstones, as for item deletions
+    below. A pre-release build of this release kept an SSH key's limit in
+    `ssh_keys.standing_cap`; that column, where it exists, stays and is no longer read.
+  - **Automatic approvals.** The table `auto_approvals` stays and 0.23.0 ignores it: while
+    rolled back, Cloudflare scopes marked automatic and auto exec templates approve with **no
+    time limit**, as they did on 0.23.0. Turn off the ones that must not run unattended in
+    their policy before rolling back. After returning, each keeps the limit it had (a lapsed
+    one stays lapsed until renewed); one turned on for the first time under 0.23.0 gets the
+    full time from the first start; one turned off and on again under 0.23.0 keeps its old
+    limit and may need Renew. A renewal challenge prepared before the rollback is refused
+    (0.23.0 does not know the `auto_approval` object).
 - **aqmas's own data tree (issue #22, decision `261215-150000-02`, [TREE.md](TREE.md)).** No
   preparation is needed for safety. The table `tree_requests` and its trigger `tree_end_host`
   (on `hosts`) stay; 0.23.0 ignores the table and the trigger writes only to it. 0.23.0 has no

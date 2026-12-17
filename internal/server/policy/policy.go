@@ -39,9 +39,8 @@ func ApproverTTL(requested, chosen int, t config.TTL) (int, error) {
 
 // StandingHours validates the approver's "approve similar requests for N hours".
 func StandingHours(h int, t config.TTL) error {
-	m := min(t.MaxStandingHours, config.MaxStandingHoursCeiling)
-	if h < 0 || h > m {
-		return fmt.Errorf("standing_hours must be between 0 and %d", m)
+	if h < 0 || h > t.MaxStandingHours {
+		return fmt.Errorf("standing_hours must be between 0 and %d", t.MaxStandingHours)
 	}
 	return nil
 }

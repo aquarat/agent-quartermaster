@@ -4,7 +4,7 @@
 type Shape = string | { [key:string]: Shape };
 const named={id:'s',slug:'s',title:'s'};
 const target={Aliases:'[s]',Name:'s',Address:'s',Port:'n',Users:'[s]',HostKey:'s',PrincipalOverride:'s',ForgejoUser:'s',MaxTTLSeconds:'n',HighRisk:'b','SourceAddress?':'b','ExecHelper?':'s','ExecCAFile?':'s','ExecStateDir?':'s','ExecHelperUserOwned?':'b'};
-const ttl={OwnerMaxSeconds:'n',OwnerMaxStandingHours:'n',DefaultSeconds:'n',MaxSeconds:'n',MinSeconds:'n',PendingExpirySeconds:'n',EnrollmentExpirySeconds:'n',MaxStandingHours:'n'};
+const ttl={OwnerMaxSeconds:'n',OwnerMaxStandingHours:'n',DefaultSeconds:'n',MaxSeconds:'n',MinSeconds:'n',PendingExpirySeconds:'n',EnrollmentExpirySeconds:'n',MaxStandingHours:'n','RuleMaxHours?':'n','SigningRulePerHour?':'n','AutoApprovalHours?':'n'};
 const cf={Enabled:'b',APIBase:'s',AllowInsecureAPIBase:'b',AccountID:'s',ProxyTokenCredential:'s',ProxyTokenFile:'s',MinterTokenCredential:'s',MinterTokenFile:'s',TokenIPCondition:'[s]',SnapshotDir:'s',SnapshotRetentionDays:'n',RatePerMinute:'n',WriteRatePerMinute:'n',MaxBodyBytes:'n',UploadMaxBodyBytes:'n',ProtectedAccessHostnames:'[s]',TraefikOrigin:'s',TraefikPlainOrigins:'[s]',ProtectedDNSNames:'[s]',EmailForwardAllow:'[s]',WorkerBindings:'[worker]',Zones:'[cfObj]',Tunnels:'[cfObj]',D1Databases:'[cfObj]',Scopes:'overrides'};
 const defs: Record<string,Shape>={
  service:{...named,sets:'[set]'},set:{...named,kind:'s','ssh_target?':target},worker:{Script:'s',PagesProject:'s',Allow:'[s]'},cfObj:{Name:'s',ID:'s'},override:{Disabled:'b',MaxTTLSeconds:'n',DefaultTTL:'n',NoAutoApprove:'b',NoStanding:'b',NoTokenMode:'b',ExtraDeny:'[s]'},
