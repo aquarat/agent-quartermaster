@@ -40,7 +40,7 @@ import (
 type vaultEnv struct {
 	*env
 	logs       *syncBuffer
-	seen       bytes.Buffer // every response body, web and agent
+	seen       syncBuffer // every response body, web and agent (long polls write it from goroutines)
 	org        string
 	service    string
 	set        string
@@ -62,6 +62,20 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// Bytes is a copy of what was written so far.
+func (s *syncBuffer) Bytes() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.b.Bytes())
+}
+func (s *syncBuffer) WriteString(x string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.WriteString(x)
+}
+func (s *syncBuffer) Len() int { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Len() }
+func (s *syncBuffer) Reset()   { s.mu.Lock(); defer s.mu.Unlock(); s.b.Reset() }
 
 const (
 	vOrg, vService, vSet = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
