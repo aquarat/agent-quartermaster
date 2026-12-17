@@ -553,9 +553,12 @@ The notes, change by change:
   policies and configurations are not rewritten. What changes while rolled back:
   - **Configuration.** 0.23.0 refuses the new `[ttl]` keys `rule_max_hours`,
     `signing_rule_per_hour` and `auto_approval_hours`: remove them from the file first. If the
-    owner had reviewed a configuration with them, 0.23.0 then sees a configuration that
-    differs from its pin and holds SSH targets and Cloudflare until the owner reviews it in
-    Settings (one tap). `owner_max_standing_hours`, `max_standing_hours` and
+    owner had reviewed a configuration with them, 0.23.0 cannot read that pin back (it does
+    not know the keys, so the pin's fingerprint does not verify): it holds every SSH target
+    and Cloudflare until the owner reviews the configuration in Settings (one tap), and that
+    review revises every item of the configuration, which ends their grants and "don't ask
+    again" rules. To avoid that, leave the keys unset on 0.24.0 if a rollback is likely.
+    `owner_max_standing_hours`, `max_standing_hours` and
     `standing_indefinite` mean on 0.23.0 what they mean on this release.
   - **Key rules (SSH logins and signing).** The tables `sign_standing` and `key_standing`, the
     triggers `sign_standing_end_admission`, `_end_policy`, `_end_set`, and the columns
