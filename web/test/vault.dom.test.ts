@@ -16,6 +16,8 @@ const m = startMock({ port: 0, distDir: null, vault: true });
 const win = new Window({ url: m.url + "/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
+// Reloads the page starts after a change; teardown waits for them before the mock stops.
+const bg: Promise<unknown>[] = [];
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
 const EVIL = '<img src=x onerror="window.pwned=1"><script>window.pwned=1</script>';
 
@@ -64,13 +66,14 @@ describe("Vault tab in a DOM", () => {
     await completeLogin(api, auth, await prepareLogin(api));
     const mod = await import("../src/vaultPage");
     cards = mod.signCards;
-    host = { api, auth, changed: () => void reload() };
+    host = { api, auth, changed: () => void bg.push(reload()) };
     page = new (await import("../src/vaultView")).VaultView(host);
     (win.document.body as unknown as HTMLElement).append(page.el);
     seal = await api.sealStatus!();
     await reload();
   });
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.allSettled(bg);
     m.stop();
     for (const k of GLOBALS) G[k] = saved[k];
   });

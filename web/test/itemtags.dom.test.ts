@@ -17,6 +17,8 @@ const m = startMock({ port: 0, distDir: null, vault: true });
 const win = new Window({ url: m.url + "/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
+// Reloads the page starts after a change; teardown waits for them before the mock stops.
+const bg: Promise<unknown>[] = [];
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
 
 async function until(cond: () => boolean, ms = 3000): Promise<void> {
@@ -54,12 +56,13 @@ describe("Project tags in a DOM", () => {
     await completeLogin(api, auth, await prepareLogin(api));
     const real = auth.get.bind(auth);
     auth.get = (o) => (gets++, real(o));
-    const host: VaultHost = { api, auth, changed: () => void reload() };
+    const host: VaultHost = { api, auth, changed: () => void bg.push(reload()) };
     page = new (await import("../src/vaultView")).VaultView(host);
     (win.document.body as unknown as HTMLElement).append(page.el);
     await reload();
   });
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.allSettled(bg);
     m.stop();
     for (const k of GLOBALS) G[k] = saved[k];
   });

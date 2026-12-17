@@ -19,6 +19,8 @@ const m = startMock({ port: 0, distDir: null, vault: true });
 const win = new Window({ url: m.url + "/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
+// Reloads the page starts after a change; teardown waits for them before the mock stops.
+const bg: Promise<unknown>[] = [];
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator"];
 const TLS = "client-a/certs/tls";
 const KEY_BYTES = [0x30, 0x82, 0x01, 0x00, 0x00, 0xff, 0xfe, 0x0a, ...new TextEncoder().encode("mock key material, not a real key")];
@@ -49,6 +51,7 @@ describe("only, files and file entries on the page", () => {
     seal = await api.sealStatus!();
   });
   afterAll(async () => {
+    await Promise.allSettled(bg);
     await win.happyDOM.abort();
     win.close();
     m.stop();
@@ -203,7 +206,7 @@ describe("only, files and file entries on the page", () => {
       input.dispatchEvent(new win.Event("change") as unknown as Event);
     };
     beforeAll(async () => {
-      const host: VaultHost = { api, auth, changed: () => void reload() };
+      const host: VaultHost = { api, auth, changed: () => void bg.push(reload()) };
       page = new (await import("../src/vaultView")).VaultView(host);
       (win.document.body as unknown as HTMLElement).append(page.el);
       await reload();

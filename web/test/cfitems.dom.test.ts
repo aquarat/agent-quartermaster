@@ -25,6 +25,8 @@ const m = startMock({ port: 0, distDir: null, vault: true });
 const win = new Window({ url: m.url + "/" });
 const G = globalThis as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
+// Reloads the page starts after a change; teardown waits for them before the mock stops.
+const bg: Promise<unknown>[] = [];
 const GLOBALS = ["window", "document", "location", "HTMLElement", "Node", "Event", "navigator", "URL"];
 const FRESH = "cf-fresh-token-0123456789abcdef";
 const cfm = m.store.vault.cfItems;
@@ -88,12 +90,13 @@ describe("Cloudflare items in a DOM", () => {
       G[k] = k === "window" ? win : (win as unknown as Record<string, unknown>)[k];
     }
     await completeLogin(api, auth, await prepareLogin(api));
-    const host: VaultHost = { api, auth, changed: () => void reload(), propose: () => {} };
+    const host: VaultHost = { api, auth, changed: () => void bg.push(reload()), propose: () => {} };
     page = new (await import("../src/vaultView")).VaultView(host);
     (win.document.body as unknown as HTMLElement).append(page.el);
     await reload();
   });
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.allSettled(bg);
     page.clearSecrets();
     m.stop();
     for (const k of GLOBALS) G[k] = saved[k];
