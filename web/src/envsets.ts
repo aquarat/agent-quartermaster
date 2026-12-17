@@ -153,7 +153,8 @@ export function modeWords(mode: string, host: string, names: string[]): string {
       return `Shell: ${what} exported into a shell on ${host} (aqmas checkout-shell).`;
   }
 }
-export const hoursWords = (seconds: number) => (seconds % 3600 === 0 ? `${seconds / 3600} hour${seconds === 3600 ? "" : "s"}` : `${Math.round(seconds / 60)} minutes`);
+export const hoursWords = (seconds: number) =>
+  seconds > 86400 && seconds % 86400 === 0 ? `${seconds / 86400} days` : seconds % 3600 === 0 ? `${seconds / 3600} hour${seconds === 3600 ? "" : "s"}` : `${Math.round(seconds / 60)} minutes`;
 /** The plain meaning of a "don't ask again" choice. */
 export function standingWords(seconds: number, host: string, path: string, mode: string): string {
   const how = mode === "get" ? "aqmas get" : mode === "process" ? "aqmas run" : mode === "file" ? "aqmas checkout" : "aqmas checkout-shell";

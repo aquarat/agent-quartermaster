@@ -51,7 +51,9 @@ describe("the steps", () => {
   });
 
   test("env set cards: the set's limit, as the broker sends it within its ceiling", async () => {
-    const { standingChoices } = await import("../src/envsets");
+    const { standingChoices, hoursWords } = await import("../src/envsets");
+    // The card names the long steps in days, as the item pages do.
+    expect([H, 6 * H, D, 3 * D, 30 * D, 25 * H, 90 * 60].map(hoursWords)).toEqual(["1 hour", "6 hours", "24 hours", "3 days", "30 days", "25 hours", "90 minutes"]);
     expect(standingChoices(D)).toEqual([H, 6 * H, D]);
     expect(standingChoices(7 * D)).toEqual([H, 6 * H, D, 3 * D, 7 * D]);
     expect(standingChoices(30 * D)).toEqual([H, 6 * H, D, 3 * D, 7 * D, 30 * D]);
