@@ -262,7 +262,9 @@ func ruleRef(r map[string]any) string {
 // judged as a change of a rule it does not continue:
 //   - a body rule with an id and a ref pairs only when both name the same earlier rule;
 //   - an id or ref no earlier rule has, or one two earlier rules share, pairs with nothing;
-//   - an earlier rule pairs with at most one body rule (the first that names it).
+//   - an earlier rule that two or more body rules name (two equal refs, or a ref and the
+//     same rule's id) pairs with none of them: which of them Cloudflare would apply to it is
+//     not certain, so every claimant is new and the earlier rule is removed.
 //
 // olds[i] is the earlier version of rules[i] (nil: a new rule); removed are the earlier
 // rules no body rule pairs with, in their order.
@@ -282,9 +284,10 @@ func pairRules(rules, before []map[string]any) (olds, removed []map[string]any) 
 		index(byID, str(b["id"]), i)
 		index(byRef, ruleRef(b), i)
 	}
-	used := make([]bool, len(before))
-	olds = make([]map[string]any, len(rules))
+	claims := make([]int, len(before)) // how many body rules name each earlier rule
+	pick := make([]int, len(rules))    // the earlier rule each body rule names, or -1
 	for i, r := range rules {
+		pick[i] = -1
 		id, ref := str(r["id"]), str(r["ref"])
 		j, ok := -1, false
 		switch {
@@ -296,13 +299,19 @@ func pairRules(rules, before []map[string]any) (olds, removed []map[string]any) 
 		case ref != "":
 			j, ok = byRef[ref]
 		}
-		if ok && j >= 0 && !used[j] {
-			used[j] = true
+		if ok && j >= 0 {
+			pick[i] = j
+			claims[j]++
+		}
+	}
+	olds = make([]map[string]any, len(rules))
+	for i, j := range pick {
+		if j >= 0 && claims[j] == 1 {
 			olds[i] = before[j]
 		}
 	}
 	for j, b := range before {
-		if !used[j] {
+		if claims[j] != 1 {
 			removed = append(removed, b)
 		}
 	}
@@ -546,7 +555,10 @@ func splitArgs(toks []exprTok) ([][]exprTok, bool) {
 // exprHost is the host a redirect target expression sends visitors to ("" for the request's
 // own host). Only these forms are judged; anything else is ok=false:
 //   - a string literal URL;
-//   - concat("<scheme>://<host>/...", ...): the first argument fixes the host;
+//   - concat("<scheme>://<host>/...", ...): the leading string arguments fix the host (they
+//     may be split: concat("https://", "<host>", "/...", ...));
+//   - concat("<scheme>://<host>", http.request.uri.path or http.request.uri, ...): the path
+//     ends the host (Cloudflare's own example of a redirect to another host);
 //   - concat("https://", http.host[, "/..." ...]) and concat("/<path>", ...): the request's host;
 //   - wildcard_replace(http.request.full_uri, "<pattern>", "<URL>"[, flags]): the URL's host
 //     (without a match it returns the request's own URL);
@@ -585,17 +597,34 @@ func tokHost(t []exprTok) (string, bool) {
 		h, ok := tokHost(args[0])
 		return strings.ToLower(h), ok
 	case "concat":
-		first, isLit := lit(args[0])
-		if !isLit {
+		// The leading string literals, joined, are the start of the URL.
+		n, first := 0, ""
+		for ; n < len(args); n++ {
+			s, isLit := lit(args[n])
+			if !isLit {
+				break
+			}
+			first += s
+		}
+		if n == 0 {
 			return "", false
 		}
-		if len(args) == 1 {
+		if n == len(args) {
 			return urlHost(first, true)
 		}
 		if h, ok := urlHost(first, false); ok {
 			return h, true
 		}
-		if (first == "https://" || first == "http://") && word(args[1], "http.host") {
+		// concat("https://www.example.com", http.request.uri.path), Cloudflare's own example:
+		// the path (or path and query) begins with '/', which ends the host. A host must be
+		// there: "/" followed by a path starting "/" would make "//host".
+		if word(args[n], "http.request.uri.path") || word(args[n], "http.request.uri") {
+			if h, ok := urlHost(first, true); ok && h != "" {
+				return h, true
+			}
+			return "", false
+		}
+		if n == 1 && (first == "https://" || first == "http://") && word(args[1], "http.host") {
 			if len(args) == 2 {
 				return "", true
 			}
@@ -675,7 +704,7 @@ func guardRulesetTargets(written, olds []map[string]any, protected []string) []*
 					h, ok = exprHost(v)
 				}
 				if !ok {
-					fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot tell where its redirect target (target_url.%s) sends visitors; it judges a URL with a fixed host, concat(\"https://<host>/...\", ...), concat(\"https://\", http.host, \"/...\") and wildcard_replace(http.request.full_uri, \"...\", \"https://<host>/...\")", name, k))
+					fs = append(fs, refuseG(GRulesetProtected, "rule %s: aqmas cannot tell where its redirect target (target_url.%s) sends visitors; it judges a URL with a fixed host, concat(\"https://<host>/...\", ...), concat(\"https://<host>\", http.request.uri.path), concat(\"https://\", http.host, \"/...\") and wildcard_replace(http.request.full_uri, \"...\", \"https://<host>/...\")", name, k))
 					continue
 				}
 				if h == "" {

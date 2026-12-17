@@ -157,6 +157,10 @@ func TestCFDryRun(t *testing.T) {
 		"dry_run=true": true, "per_page=5&dry_run=true": true, "dry_run=true&dry_run=true": true,
 		"": false, "dry_run=false": false, "dry_run=true&dry_run=false": false, "dry_run=TRUE": false,
 		"dry_run": false, "xdry_run=true": false, "dry_run=true1": false,
+		// Read as Cloudflare reads it (decoded): a real write is never marked as a dry run.
+		"dry_run=%74rue": true, "dry_run=true&dry%5Frun=false": false, "dry_run=true&dry%5frun=true": false,
+		"dry_run=true&Dry_Run=false": false, "dry_run=true&DRY_RUN=true": false, "dry_run=true+": false,
+		"dry_run=true&dry_run=%zz": false, "%zz=1&dry_run=true": false, "dry_run=true&": true,
 	} {
 		if got := api.CFDryRun(q); got != want {
 			t.Errorf("%q: %v", q, got)

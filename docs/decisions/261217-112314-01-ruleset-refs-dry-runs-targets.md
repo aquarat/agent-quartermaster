@@ -31,7 +31,10 @@ certain:
 
 - a body rule whose `id` and `ref` name different earlier rules pairs with nothing;
 - an `id` or `ref` no earlier rule has, or a ref two earlier rules share, pairs with nothing;
-- an earlier rule pairs with at most one body rule, the first that names it.
+- an earlier rule that two or more body rules name pairs with none of them (review on
+  `issue-24-followups-review`: pairing the first claimant let a body keep a protective rule
+  "unchanged" by its ref while a second rule carrying its id, which Cloudflare might apply to
+  it, moved it to another host).
 
 An unpaired body rule is new; an unpaired earlier rule is removed (keep-rules, and the removal
 guard in the protective phases).
@@ -41,8 +44,8 @@ already gave: an agent can read every id with a GET. A rule paired with a rule t
 protected hostname may not newly cover one, change its action, parameters or enabled state,
 or (in the protective phases) stop covering one, whichever way it was paired. What pairing by
 ref could add is a second claimant: two body rules naming the same earlier rule (two equal
-refs, or a ref and the same rule's id). Only the first is paired; the second is a new rule and
-may not match a protected hostname at all. A ref on a different rule's id, or a ref that names
+refs, or a ref and the same rule's id). None of them is paired: each is a new rule and may not
+match a protected hostname at all, and the earlier rule counts as dropped. A ref on a different rule's id, or a ref that names
 a rule whose own ref is something else, pairs with nothing. `ref` (and `expression`, `action`,
 `action_parameters`, `enabled`, which the guards read and which were missing) join the strict
 JSON field list, so `Ref` is refused rather than read differently by Cloudflare. Tests:
@@ -53,7 +56,10 @@ JSON field list, so `Ref` is refused rather than read differently by Cloudflare.
 Provider 5.25 and later sends the same POST or PUT with `?dry_run=true` while planning.
 aqmasd keeps treating these as writes (scope, guard rails, snapshots, audit, push), so a dry
 run gets the answer the real write would get. A call is a dry run when its query has a
-`dry_run` parameter and every value of it is `true` (`api.CFDryRun`). It is marked:
+`dry_run` parameter and every value of it is `true` once percent-decoded, as Cloudflare reads
+it (`api.CFDryRun`); a key that decodes or folds to `dry_run` without being spelled exactly so
+(`dry%5Frun`, `Dry_Run`) makes it no dry run, so that a cf.rulesets holder can't mark a real
+write as one (`dry_run=true&dry%5Frun=false`). It is marked:
 
 - the `cf_write` and `cf_refused` audit details show the path with its query and `(dry run)`;
 - the push ends `(dry run)`; the log line has `query` and `dry_run`;
@@ -63,7 +69,9 @@ aqmasd also compares the ruleset's before- and after-snapshots of every ruleset 
 `version`, else the rules; for a creation, that the entrypoint is still missing). If they
 differ, Cloudflare did not honour the flag, or another client changed the ruleset meanwhile:
 the answer carries a warning, the audit row `dry_run_changed`, and a push `DRY RUN CHANGED IT`
-goes out. Skipping the push and snapshots for dry runs (comment 327's possible follow-up) was
+goes out. When there is no after-snapshot to compare, the audit row says
+`dry_run_unconfirmed` and the push `(dry run, unconfirmed: compare the snapshots)`, so the
+owner, not only the agent, hears that it could not be checked. Skipping the push and snapshots for dry runs (comment 327's possible follow-up) was
 not done: the owner asked to keep them.
 
 ## 3. Dry runs under cf.read
@@ -114,7 +122,10 @@ be judged counts), against every protected hostname, in every zone:
   does not cover because header maps elsewhere may use it), counts as a match.
 - `redirect` (`http_request_dynamic_redirect`, which cf.rulesets may write):
   `from_value.target_url.value` and `.expression`. A dynamic target is judged only in a few
-  forms (a literal URL; `concat` whose first argument fixes the host; `concat("https://",
+  forms (a literal URL; `concat` whose leading string arguments fix the host, or end with it
+  before `http.request.uri.path` or `http.request.uri`, which begin with `/`: Cloudflare's own
+  examples `concat("https://www.example.com", http.request.uri.path)` and `concat("https://",
+  "www.example.com", http.request.uri.path)` were refused at first; `concat("https://",
   http.host, "/…")` and `concat("/…", …)`, the request's own host; `wildcard_replace(
   http.request.full_uri, …, "<URL>")`; `lower`/`upper` of these); anything else is refused.
   Cloudflare's own example `concat("https://", ip.src.country, ".example.com")` is a reason:

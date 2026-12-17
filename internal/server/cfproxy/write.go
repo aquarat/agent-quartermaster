@@ -460,10 +460,12 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 
 	// A dry run of a ruleset write must leave the ruleset as it was: if the snapshots differ,
 	// Cloudflare did not honour dry_run (or another client changed the ruleset meanwhile).
-	dryChanged := false
+	// Without an after-snapshot it can't be told: the owner hears so too (audit, push).
+	dryChanged, dryUnconfirmed := false, false
 	if dry && ok2xx && (route.Snapshot == cfscope.SnapRuleset || route.Snapshot == cfscope.SnapRulesetEntrypoint) {
 		switch changed, known := dryRunChanged(before, beforeMissing, after); {
 		case !known:
+			dryUnconfirmed = true
 			warnings = append(warnings, "dry run: aqmas could not confirm that the ruleset is unchanged")
 		case changed:
 			dryChanged = true
@@ -487,8 +489,11 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		objName = spec.key
 	}
 	detail := fmt.Sprintf("%s %s status=%d before=%s after=%s warnings=%d", call.Method, callTarget(call), resp.StatusCode, dash(beforeID), dash(afterID), len(warnings))
-	if dryChanged {
+	switch {
+	case dryChanged:
 		detail += " dry_run_changed"
+	case dryUnconfirmed:
+		detail += " dry_run_unconfirmed"
 	}
 	if len(applied) > 0 {
 		detail += " overrides=" + strings.Join(applied, ",")
@@ -513,6 +518,8 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		switch {
 		case dryChanged:
 			text += " DRY RUN CHANGED IT"
+		case dryUnconfirmed:
+			text += " (dry run, unconfirmed: compare the snapshots)"
 		case dry:
 			text += " (dry run)"
 		}

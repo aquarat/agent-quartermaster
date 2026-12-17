@@ -35,7 +35,8 @@ func TestPairRules(t *testing.T) {
 		{"an id is not a ref once a ref is set", []map[string]any{{"ref": "x1"}}, []string{""}, []string{"x1", "y1", "d1", "d2"}},
 		{"unknown id, known ref", []map[string]any{{"id": "zz", "ref": "xff"}}, []string{""}, []string{"x1", "y1", "d1", "d2"}},
 		{"a ref two rules share", []map[string]any{{"ref": "dup"}}, []string{""}, []string{"x1", "y1", "d1", "d2"}},
-		{"one earlier rule, two claims", []map[string]any{{"ref": "xff"}, {"id": "x1"}, {"ref": "xff"}}, []string{"x1", "", ""}, []string{"y1", "d1", "d2"}},
+		{"one earlier rule, two claims", []map[string]any{{"ref": "xff"}, {"id": "x1"}, {"ref": "xff"}, {"id": "y1"}}, []string{"", "", "", "y1"}, []string{"x1", "d1", "d2"}},
+		{"a ref and the same rule's id", []map[string]any{{"ref": "xff"}, {"id": "x1"}}, []string{"", ""}, []string{"x1", "y1", "d1", "d2"}},
 		{"new rules", []map[string]any{{"ref": "new"}, {}}, []string{"", ""}, []string{"x1", "y1", "d1", "d2"}},
 	} {
 		olds, removed := pairRules(c.body, before)
@@ -231,18 +232,27 @@ func TestRulesetRefSmuggling(t *testing.T) {
 	// The protected rule, paired by ref, changing its action parameters: refused as by id.
 	expectGuard(t, put("RT", nil, rule("ref", "xff", "action_parameters", evil), otherByRef), GRulesetProtected)
 	expectGuard(t, put("RT", nil, rule("id", "x1", "ref", "xff", "action_parameters", evil), otherByRef), GRulesetProtected)
-	// A second rule claiming the same ref (or the id of the one already paired) is new: a new
-	// rule may not match the protected hostname.
+	// Two rules claiming the same earlier rule (the same ref, or its ref and its id): neither
+	// is paired, as Cloudflare might apply either to it. Both are new (a new rule may not match
+	// the protected hostname) and the earlier rule counts as dropped.
+	keep := map[string]string{api.CFOverrideHeader: GRulesetKeepRules + "," + GRulesetProtectedRemoval}
 	for _, dup := range []map[string]any{rule("ref", "xff", "action_parameters", evil), rule("id", "x1", "action_parameters", evil)} {
-		r := put("RT", nil, rule("ref", "xff"), otherByRef, dup)
+		expectGuard(t, put("RT", nil, rule("ref", "xff"), otherByRef, dup), GRulesetKeepRules)
+		r := put("A", keep, rule("ref", "xff"), otherByRef, dup)
 		expectGuard(t, r, GRulesetProtected)
 		if !strings.Contains(r.Body.String(), "a new rule could match the protected hostname id.example.com") {
 			t.Fatalf("%s", r.Body)
 		}
 	}
+	// The unchanged protective rule by ref, and the same rule's id on a rule for another host:
+	// if Cloudflare applied the second to the rule, it would stop covering the protected
+	// hostname. Neither is paired, so the drop is seen (this used to pass as "unchanged"), and
+	// the rule by ref is new: even cf.admin overriding the overridable guards is refused.
+	moved := rule("id", "x1", "expression", `http.host eq "b.example.com"`)
+	expectGuard(t, put("RT", nil, rule("ref", "xff"), otherByRef, moved), GRulesetKeepRules)
+	expectGuard(t, put("A", keep, rule("ref", "xff"), otherByRef, moved), GRulesetProtected)
 	// An id and a ref naming different rules: new (and both earlier rules are dropped);
 	// cf.admin overriding keep-rules still meets the never-overridable guard.
-	keep := map[string]string{api.CFOverrideHeader: GRulesetKeepRules + "," + GRulesetProtectedRemoval}
 	expectGuard(t, put("RT", nil, rule("id", "y1", "ref", "xff")), GRulesetKeepRules)
 	expectGuard(t, put("A", keep, rule("id", "y1", "ref", "xff", "action_parameters", evil)), GRulesetProtected)
 	// Once a rule has a ref, its id is not a ref: a rule naming "x1" as its ref is new.
@@ -289,6 +299,41 @@ func TestRulesetDryRunChangedAlarm(t *testing.T) {
 	}
 	if p := h.pushes[len(h.pushes)-1]; !strings.Contains(p, "DRY RUN CHANGED IT") {
 		t.Fatalf("push %q", p)
+	}
+	// The after-snapshot fails: it can't be told, and the owner hears so as well as the agent.
+	gets := 0
+	h.cf.on("GET "+rs, func(w http.ResponseWriter, r *http.Request) {
+		gets++
+		if gets > 1 {
+			cfJSON(w, 500, nil)
+			return
+		}
+		cfJSON(w, 200, map[string]any{"id": "rsr", "phase": "http_request_dynamic_redirect", "version": version, "rules": []any{}})
+	})
+	h.cf.on("PUT "+rs, func(w http.ResponseWriter, r *http.Request) { cfJSON(w, 200, nil) })
+	r = h.call("PUT", rs+"?dry_run=true", body, g("R"))
+	expect(t, r, 200, "")
+	if ws := strings.Join(r.Header().Values(api.CFWarningHeader), "|"); !strings.Contains(ws, "could not confirm") {
+		t.Fatalf("warnings %q", ws)
+	}
+	if w := h.grants.last("cf_write"); !strings.Contains(w.Detail, "dry_run_unconfirmed") || strings.Contains(w.Detail, "dry_run_changed") {
+		t.Fatalf("audit %+v", w)
+	}
+	if p := h.pushes[len(h.pushes)-1]; !strings.Contains(p, "(dry run, unconfirmed") {
+		t.Fatalf("push %q", p)
+	}
+	// A real write (no dry_run, or one Cloudflare would not read as a dry run) is not compared
+	// and not marked.
+	for _, q := range []string{"", "?dry_run=true&dry%5Frun=false"} {
+		gets = 0
+		r = h.call("PUT", rs+q, body, g("R"))
+		expect(t, r, 200, "")
+		if w := h.grants.last("cf_write"); strings.Contains(w.Detail, "dry run") || strings.Contains(w.Detail, "dry_run_") {
+			t.Fatalf("%q: audit %+v", q, w)
+		}
+		if p := h.pushes[len(h.pushes)-1]; strings.Contains(p, "dry run") {
+			t.Fatalf("%q: push %q", q, p)
+		}
 	}
 }
 
@@ -337,7 +382,37 @@ func TestRulesetDryRunUnderRead(t *testing.T) {
 	if got := r.Header().Get(api.CFNeedsScopeHeader); got != api.CFScopeRead {
 		t.Fatalf("hint %q", got)
 	}
+	// What reached upstream for the allowed dry runs: exactly the query aqmasd checked.
+	for _, rq := range h.cf.requests() {
+		if rq.Method != "GET" && !strings.HasSuffix(rq.URI, "?dry_run=true") {
+			t.Fatalf("forwarded %s %s", rq.Method, rq.URI)
+		}
+	}
 	n := h.cf.count("PUT", z)
+	// Spellings, separators, encodings and path tricks: refused (400 or 403), never forwarded.
+	for _, uri := range []string{
+		ep + "?dry_run=true&dry_run=false", ep + "?dry_run=false&dry_run=true", ep + "?Dry_Run=true",
+		ep + "?%64ry_run=true", ep + "?dry%5frun=true", ep + "?dry_run=true;x=1", ep + "?dry_run=true;dry_run=false",
+		ep + "?dry_run=", ep + "?dry_run=true&", ep + "?&dry_run=true", ep + "?dry_run=true#x", ep + "?dry_run=true+",
+		ep + "?dry_run=+true", ep + "?dry_run=true%26x=1", ep + "?dry_run=true%20", ep + "?dry_run=true ", ep + "?dry_run=true&waf_migration=pending",
+		"/zones/" + zoneA + "//rulesets/phases/http_request_dynamic_redirect/entrypoint?dry_run=true",
+		ep + "/?dry_run=true", z + "/phases/x/../http_request_dynamic_redirect/entrypoint?dry_run=true",
+		z + "/phases%2Fhttp_request_dynamic_redirect/entrypoint?dry_run=true", z + "/PHASES/http_request_dynamic_redirect/entrypoint?dry_run=true",
+		z + "/rsr/rules/r1?dry_run=true", z + "/rsr/rules?dry_run=true&dry_run=true",
+	} {
+		for _, m := range []string{"PUT", "POST"} {
+			r := h.call(m, uri, safe, g("READ"))
+			if r.Code != 400 && r.Code != 403 {
+				t.Fatalf("%s %s: %d %s", m, uri, r.Code, r.Body)
+			}
+		}
+	}
+	// Method-override headers: refused before anything else.
+	r = h.call("POST", ep+"?dry_run=true", safe, map[string]string{api.CFGrantHeader: "READ", "X-HTTP-Method-Override": "PATCH"})
+	expect(t, r, 400, api.CFErrBadRequest)
+	if h.cf.count("PUT", z) != n || h.cf.count("POST", z) != 1 {
+		t.Fatalf("a refused call was forwarded: %+v", h.cf.requests())
+	}
 	// extra_deny on cf.read turns it off.
 	h2 := newHarness(t, func(c *config.Cloudflare) {
 		c.Scopes["cf.read"] = config.CFScopeOverride{ExtraDeny: []string{"PUT /zones/*/rulesets", "POST /zones/*/rulesets"}}
@@ -358,7 +433,16 @@ func TestRedirectTargetHost(t *testing.T) {
 	}{
 		{`"https://id.example.com/login"`, "id.example.com", true},
 		{`concat("https://id.example.com/", http.request.uri.path)`, "id.example.com", true},
-		{`concat("https://app.example.org", http.request.uri.path)`, "", false},
+		{`concat("https://app.example.org", http.request.uri.path)`, "app.example.org", true},
+		{`concat("https://","www.example.org",http.request.uri.path)`, "www.example.org", true},
+		{`concat("https://", "id.example.com", http.request.uri)`, "id.example.com", true},
+		{`concat("https://", "id.example", ".com/", http.request.uri.path)`, "id.example.com", true},
+		{`concat("https://", "app.example.org")`, "app.example.org", true},
+		{`concat("https://app.example.org", http.request.uri.query)`, "", false},
+		{`concat("https://app.example.org", http.host)`, "", false},
+		{`concat("https://", http.request.uri.path)`, "", false},
+		{`concat("https:", "//", "id.example.com", http.request.uri.path)`, "id.example.com", true},
+		{`concat("https://", "", http.host, "/x")`, "", false},
 		{`concat("https://app.example.org?x=", http.request.uri.path)`, "app.example.org", true},
 		{`concat("https://", http.host, "/new", http.request.uri.path)`, "", true},
 		{`concat("https://", http.host)`, "", true},
@@ -450,6 +534,7 @@ func TestRulesetProtectedTargets(t *testing.T) {
 		{"value": "https://x.internal.example.com/"},
 		{"value": "id.example.com/login"},
 		{"expression": `concat("https://id.example.com/", http.request.uri.path)`},
+		{"expression": `concat("https://", "ID.example.com", http.request.uri.path)`},
 		{"expression": `lower(concat("https://", ip.src.country, ".example.com"))`},
 		{"expression": `wildcard_replace(http.request.full_uri, "https://*.example.org/*", "https://${1}.example.com/${2}")`},
 	} {
@@ -461,6 +546,8 @@ func TestRulesetProtectedTargets(t *testing.T) {
 		{"value": "https://app.example.org/new"},
 		{"value": "/new"},
 		{"expression": `concat("https://", http.host, "/new", http.request.uri.path)`},
+		{"expression": `concat("https://www.example.org", http.request.uri.path)`}, // Cloudflare's example
+		{"expression": `concat("https://","www.example.org",http.request.uri.path)`},
 		{"expression": `wildcard_replace(http.request.full_uri, "https://app.example.org/*", "https://www.example.org/${1}")`},
 	} {
 		expect(t, putRedir(redir(tu)), 200, "")

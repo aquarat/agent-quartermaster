@@ -169,7 +169,9 @@ so a dry run gets the answer the real write would get. The rule PATCH and DELETE
 them, nor any other write. aqmasd compares the ruleset's before- and after-snapshots of every
 ruleset dry run (any scope): if they differ, Cloudflare did not honour the flag (or another
 client changed the ruleset meanwhile), and the answer carries a warning, the audit row
-`dry_run_changed` and the push `DRY RUN CHANGED IT`. To turn these off: `[cloudflare.scopes."cf.read"]
+`dry_run_changed` and the push `DRY RUN CHANGED IT`; if there is no after-snapshot to compare,
+the audit row says `dry_run_unconfirmed` and the push `(dry run, unconfirmed: …)`. A ruleset
+changed by another client in the same moment raises the same alarm. To turn these off: `[cloudflare.scopes."cf.read"]
 extra_deny = ["PUT /zones/*/rulesets", "POST /zones/*/rulesets"]`.
 
 **`cf.read.private`** (GET): `/accounts/{acct}/access/logs/access_requests`,
@@ -482,11 +484,13 @@ by `ref` with the earlier rule of that `ref` (a rule created without a `ref` has
 `ref`), which is how Cloudflare keeps rule ids when OpenTofu sends refs only. Where Cloudflare's
 choice is not certain, the pairing is strict: a body rule whose `id` and `ref` name different
 earlier rules, whose `id` or `ref` no earlier rule has, or whose `ref` two earlier rules share,
-pairs with nothing; an earlier rule pairs with at most one body rule (the first that names it).
+pairs with nothing; an earlier rule that two or more body rules name (two equal refs, or its
+ref and its id) pairs with none of them, since which one Cloudflare would apply is not certain.
 An unpaired body rule is judged as new; an unpaired earlier rule as removed. So a body that
-repeats a ref, or names a protective rule's ref on a different rule, gains nothing: the
-second claimant is a new rule (it may not match a protected hostname at all), and a rule
-paired with a protected rule may change only what an id-paired change could. `ref` is
+repeats a ref, or names a protective rule's ref on a different rule, gains nothing: every
+claimant is a new rule (it may not match a protected hostname at all), the earlier rule counts
+as dropped, and a rule paired with a protected rule may change only what an id-paired change
+could. `ref` is
 read under strict JSON (a second spelling such as `Ref` is refused).
 
 **Rule targets** (`ruleset-protected-hostname`, decision `261217-112314-01`): a new or changed
@@ -501,7 +505,10 @@ any host. Checked:
   `from_value.target_url.value` (a URL: its host; a path `/…` keeps the request's host; no
   scheme, a `\` or control characters: can't be judged) and `from_value.target_url.expression`,
   judged only in these forms: a string literal URL; `concat("<scheme>://<host>/…", …)` (a `/`,
-  `?` or `#` must end the host in the first argument); `concat("https://", http.host, "/…", …)`
+  `?` or `#` must end the host in the leading string arguments, which may be split as in
+  `concat("https://", "<host>", "/…")`); `concat("<scheme>://<host>", http.request.uri.path, …)`
+  (or `http.request.uri`: the path ends the host; Cloudflare's own example of a redirect to
+  another host); `concat("https://", http.host, "/…", …)`
   and `concat("/<path>", …)` (the request's own host, which the rule's expression already
   decides); `wildcard_replace(http.request.full_uri, "<pattern>", "<URL>"[, flags])` (the
   replacement's host, which may not contain `${…}`); `lower(…)`/`upper(…)` of these. Any other
@@ -631,13 +638,16 @@ again.
 6. Audit row `cf_write` (actor `host:<name>`, object `grant:<id>`, detail: method, path and
    query, status, `before=<id> after=<id>`, warnings count, overrides, for tunnel PUTs a
    hostname diff `+a ~b -c`), and an ntfy push `aqmas: <host> <METHOD> <object> [ref <grant
-   ref>]`. A **dry run** (a `dry_run` query parameter, every value `true`: Cloudflare checks the
-   call and writes nothing) goes through every step as a write and is marked: the audit
+   ref>]`. A **dry run** (a `dry_run` query parameter, spelled exactly so, every value `true`
+   once percent-decoded, as Cloudflare reads it: Cloudflare checks the call and writes nothing;
+   any other spelling such as `Dry_Run` or `dry%5Frun` makes the call no dry run, so a real
+   write is never marked as one) goes through every step as a write and is marked: the audit
    detail reads `PUT /zones/…?dry_run=true (dry run) status=…` (also on `cf_refused` rows), the
    push ends `(dry run)`, the log line has `dry_run=true`, and `aqmas cf env` prints the call
    with its query and `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
    is flagged `dry_run_changed` in the audit row, with a warning and the push
-   `… DRY RUN CHANGED IT`.
+   `… DRY RUN CHANGED IT`; one without an after-snapshot to compare, `dry_run_unconfirmed` and
+   the push `… (dry run, unconfirmed: compare the snapshots)`.
    Refusals: audit `cf_refused` with code and guard (deny-list, guard rails, override misuse,
    scope enforcement, and `no_grant` on writes; `no_grant` on reads, `bad_path`, 405 and 429
    are only logged). Writes are audited whatever Cloudflare answered; the push goes out on 2xx
