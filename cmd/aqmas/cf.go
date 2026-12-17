@@ -23,7 +23,10 @@ Usage:
       The scope catalogue of the item, and the zone/tunnel/D1 names parameters may use.
   aqmas cf request PATH SCOPE [key=value...] [--mode proxy|token] [--ttl 2h] [--why TEXT] [--json]
       Request a grant and wait for the owner's decision (cf.read and cf.cache.purge are
-      auto-approved). Prints the grant id and validity.
+      auto-approved). Prints the grant id and validity. A call no scope covers is asked for
+      as itself: SCOPE cf.call with method=METHOD path=/the/path (exactly that call, at most
+      1 hour, always a card of its own); calls that create or return a credential (API tokens,
+      tunnel tokens, R2 keys, ...) can only be asked for that way, never under cf.admin.
   aqmas cf api PATH METHOD APIPATH [--data @FILE|@-|TEXT] [-H 'Name: value'] [--grant ID]...
                [--override GUARD] [--raw] [--why TEXT]
       One call through the proxy. APIPATH is relative to /client/v4 (a full
@@ -50,7 +53,9 @@ Usage:
 
 Exit codes: 0 ok (cf env/curl/token: the command's own), 1 error or upstream non-2xx,
 2 usage, 3 denied / aqmas refusal (no_grant, denied, guard_rail, mixed_items, held),
-4 expired, 5 server unreachable, 130 cancelled.
+4 expired, 5 server unreachable, 130 cancelled. no_grant: no grant covers the call; ask
+with the command printed. denied: the owner's deny-list has the call (the message names
+the entry); no grant can make it, so stop and tell the owner.
 `
 
 // flag kinds for parseArgs.

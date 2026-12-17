@@ -62,7 +62,11 @@ func (s *Server) cfItemsView(ctx context.Context, r *http.Request, sess string) 
 	out.Available = true
 	if cat, err := cfscope.NewCatalogue(&config.Cloudflare{}); err == nil {
 		out.Scopes = cat.API().Scopes
+		if c := cat.API().Call; c != nil {
+			out.Scopes = append(out.Scopes, *c) // cf.call's limits are edited beside the scopes'
+		}
 	}
+	out.Lists = s.cfDenyLists()
 	pAcct, _ := s.personalRails()
 	if pAcct != "" {
 		out.PersonalAccount, out.PersonalPath = pAcct, s.cfItemPath(ctx, q, s.cfSetID())

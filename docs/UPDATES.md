@@ -502,7 +502,12 @@ hand, the short list first; each change's note follows.
 
 - If `[ttl] rule_max_hours` is above 24: lower to 24 hours first every GitHub, Forgejo and
   Linear item's "longest don't ask again" that is longer (Vault → the item → bounds), if its
-  bounds must stay editable after the rollback. Nothing else needs doing first.
+  bounds must stay editable after the rollback.
+- If a Cloudflare configuration sets `deny`, `deny_preset`, `exact_call_only` or
+  `no_builtin_exact_call_only`: take them out first (Configure on the item's page; in the
+  configuration file delete the lines, which 0.24.0 refuses as unknown keys). Copy each `deny`
+  entry that must stay refused into the extra deny entries of every scope (0.24.0 reads those).
+  Nothing else needs doing first.
 
 The notes, change by change:
 
@@ -527,6 +532,34 @@ The notes, change by change:
   - **Tree reads.** A read rule longer than 24 hours made under this release is honoured by
     0.24.0 until its end; 0.24.0's page and canonical check offer and accept 24 hours at most
     for new ones. 0.23.0 has no data tree.
+- **Cloudflare: no built-in deny-list; agents may ask for any call (Forgejo #25, decision
+  `261217-213025-01`).**
+  - **At the upgrade nothing is lost silently.** The former built-in deny-list is now a preset
+    (`deny_preset`). A broker upgraded from an earlier release keeps it on for every
+    Cloudflare configuration that does not set `deny_preset`: the first start of this release
+    records, once, that the database was already in use (table `cf_deny_legacy`: one row,
+    legacy when the audit log already had rows). Each item's Cloudflare page then shows the old
+    list once, with **Keep it as the preset** (`deny_preset = "on"`) and **Turn it off**
+    (`"off"`), one tap each; for the configuration file, set `deny_preset` there. Either
+    choice is a configuration change, so it ends that item's grants, rules and requests as
+    every Configure does. A broker installed with this release starts with an empty list.
+  - **What changes once the preset is off**: `cf.admin` (a tap, one hour) may make the calls
+    the list refused, except the exact-call-only ones (CLOUDFLARE.md 2.2: calls that create or
+    return a credential usable outside aqmas, and writes the guard rails do not check), which
+    only a `cf.call` grant for that exact call may make, on a red card of its own. The named
+    scopes cover nothing new. Guard rails are unchanged.
+  - **New**: `cf.call` (one exact call), the owner's `deny` entries, `exact_call_only`,
+    `no_builtin_exact_call_only`. Refusals say which kind they are (`no_grant`: "no grant
+    covers it: ask with …"; `denied`: "the owner's deny-list has this: entry …"). The
+    catalogue's scope list and every pinned fingerprint are unchanged (`cf.call` is answered
+    beside it, as `call`); configurations without the new keys keep their form.
+  - **Rolling back** to 0.24.0 brings the built-in list back for every item, `cf.admin`
+    included, whatever `deny_preset` said. 0.24.0 does not read the new keys: an item's
+    configuration chain still verifies but its `deny` entries are ignored, and the personal
+    item's pin with them can differ from what 0.24.0 derives, and Cloudflare then waits for a review in
+    Settings → Configuration (hence the short list). `cf.call` grants stop working, and
+    pending `cf.call` requests can no longer be approved. The table `cf_deny_legacy` stays and
+    is ignored; back on this release, it still says the broker was upgraded.
 - **An item created through the data tree is titled with its name (decision
   `261215-150000-02`, item 12).** Nothing is stored differently. 0.24.0 accepts a creation
   whose title differs from its name again; items created meanwhile are ordinary ones.

@@ -11,6 +11,19 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Cloudflare: request anything (Forgejo #25)
+
+- `261217-213025-01-cloudflare-request-anything.md`: no built-in deny-list; the owner's `deny`
+  (and each scope's `extra_deny`) refuses under every grant, `cf.admin` included, naming the
+  entry; the former list is a preset (`deny_preset`), kept on by a once-recorded marker
+  (`cf_deny_legacy`) on brokers upgraded from an earlier release until the owner keeps it or
+  turns it off (the page asks once), off on new ones; `cf.call` asks for one exact call
+  (beside the pinned catalogue, red card, at most 1 h, never automatic or standing, no
+  overrides); calls that create or return a credential, and shapes the guard rails do not
+  check, only by `cf.call` (configurable: `exact_call_only`, `no_builtin_exact_call_only`);
+  named scopes keep their reach; `no_grant` and `denied` say which they are; guard rails and
+  the other kinds' built-in refusals unchanged and listed, with the owner's questions.
+
 ## cf.read zone snapshot (Forgejo #19)
 
 - `261215-133527-01-cf-read-zone-snapshot.md`: cf.read GETs DNSSEC, URL normalisation, tiered

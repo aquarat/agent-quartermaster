@@ -656,6 +656,26 @@ aqmas cf end acme/cloudflare/main                  # done: end this host's grant
 A Cloudflare token stays in aqmas; calls go through its proxy under a scope and guard rails.
 `aqmas cf help` has the rest.
 
+- **You may ask for any call.** aqmas has no deny-list of its own: only the calls the owner
+  listed are refused outright. A refusal says which kind it is:
+  - `no_grant` (exit 3): no grant you offered covers the call. aqmas prints the request that
+    would: a scope, `cf.admin` (break-glass, one hour), or the call itself. Ask with it if the
+    task needs it, with a specific `--why`.
+  - `denied` (exit 3): "the owner's deny-list has this: entry ...". No grant can make the
+    call, not even `cf.admin`. **Stop** and tell the owner; do not ask for a grant.
+- **A call no scope covers, as itself**: `aqmas cf request PATH cf.call method=POST
+  path=/accounts/<id>/r2/temp-access-credentials --why "..."`. The owner sees exactly that
+  method and path on a red card; the grant allows only that call (any query string) for up to
+  an hour, is never approved without a tap and never "don't ask again". Prefer it to `cf.admin`
+  when you need one or two calls.
+- Some calls can be granted **only that way**, never under `cf.admin` or a scope: those that
+  create or return a credential usable outside aqmas (API tokens, tunnel run tokens, Access
+  service tokens, Turnstile secrets, temporary R2 keys, D1 export links, origin
+  certificates), and writes in a shape the guard rails do not check (DNS batch or import,
+  page rules, custom hostnames, deleting a whole ruleset, ...). The owner may list more. A
+  credential you get that way keeps working after the grant ends; say in `--why` what it is
+  for and how long it is needed, and tell the owner when you are done with it.
+
 - **Always give the item's path** (`org/service/name`) as the first argument of every
   `aqmas cf` command (or `--item PATH`). Find it once with `aqmas cf items` or `aqmas ls`, then
   remember it: an organisation may hold several Cloudflare items (several accounts), two
@@ -1003,7 +1023,11 @@ Messages you may see:
   unset it or use `--env`.
 - `rate_limited`: too many pending requests. Wait for the owner; do not add more.
 - `no_grant` (`aqmas tree get`): no live read grant of this host covers that path; ask with
-  `aqmas tree request PATH --why "..."`.
+  `aqmas tree request PATH --why "..."`. From the Cloudflare proxy: no grant you offered covers
+  the call; ask with the request aqmas prints (Cloudflare above).
+- `denied` from the Cloudflare proxy: the owner's deny-list has the call, and the message
+  names the entry (or the call is for another account). No grant can make it: stop and tell
+  the owner.
 - `scope_missing`: the organisation has no encryption key yet, so nothing can be stored in
   it. The owner creates it (approval page: Security → Buckets → Create, or Create its key… on
   the organisation's card) and taps Test; then run the command again. Exit 1.

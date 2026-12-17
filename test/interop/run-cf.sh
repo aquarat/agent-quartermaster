@@ -9,7 +9,7 @@
 #   WRANGLER_BIN=.../wrangler.js test/interop/run-cf.sh   # use an installed wrangler
 #   KEEP=1 test/interop/run-cf.sh          # keep the temp dir
 #
-# Proves: auto-approval of cf.read (no card); the deny-list (also against path tricks sent
+# Proves: auto-approval of cf.read (no card); the owner's deny-list (also against path tricks sent
 # straight to the proxy with curl); scope enforcement + the needs-scope hint; a ruleset dry
 # run under cf.read (nothing written; without dry_run it needs cf.rulesets); tunnel config
 # snapshot-before-PUT (and after), snapshot list/get; the tunnel guard rails (originServerName,
@@ -101,6 +101,8 @@ token_ip_condition = ["127.0.0.1/32"]
 protected_access_hostnames = ["id.example.com"]
 traefik_origin = "https://192.0.2.50:9443"
 traefik_plain_origins = ["http://192.0.2.50", "http://192.0.2.50:80"]
+# The owner's deny-list (Forgejo #25): no built-in list on a new installation.
+deny = ["GET /user/tokens"]
 
 [[cloudflare.zones]]
 name = "example.com"
@@ -154,9 +156,9 @@ cfapi() { "$AQMAS" cf api "$@" </dev/null; }
 jget() { bun -e "const j = JSON.parse(await Bun.stdin.text()); const v = ($1); console.log(typeof v === 'string' ? v : JSON.stringify(v))"; }
 
 # --- catalogue ---
-"$AQMAS" cf scopes --json | bun -e 'const c = await Bun.stdin.json(); if (c.scopes.length !== 17 || c.account_id !== process.argv[1] || c.tunnels[0].name !== "home") process.exit(1)' $ACCT ||
+"$AQMAS" cf scopes --json | bun -e 'const c = await Bun.stdin.json(); if (c.scopes.length !== 17 || c.call?.name !== "cf.call" || c.account_id !== process.argv[1] || c.tunnels[0].name !== "home") process.exit(1)' $ACCT ||
 	fail "catalogue"
-ok "aqmas cf scopes: 17 scopes, account, zone/tunnel/D1 names"
+ok "aqmas cf scopes: 17 scopes and cf.call beside them, account, zone/tunnel/D1 names"
 
 # --- cf.read: auto-approved, no card ---
 cfapi GET /zones --why "interop read" >"$T/zones.json" 2>"$T/zones.err" || { cat "$T/zones.err"; fail "GET /zones"; }
@@ -171,7 +173,7 @@ ok "GET /zones auto-approved cf.read (grant $READ_GID), upstream saw the parent 
 # --- deny-list and path tricks (straight to the proxy, mTLS) ---
 RC=0
 cfapi GET /user/tokens >/dev/null 2>"$T/deny.err" || RC=$?
-((RC == 3)) && grep -q denied "$T/deny.err" || { cat "$T/deny.err"; fail "GET /user/tokens: exit $RC"; }
+((RC == 3)) && grep -q 'deny-list has this: entry .GET /user/tokens.' "$T/deny.err" || { cat "$T/deny.err"; fail "GET /user/tokens: exit $RC"; }
 KEY=$(sed -n 's/^client_key *= *"\(.*\)"/\1/p' "$T/client/config/config.toml")
 CRT=$(sed -n 's/^client_cert *= *"\(.*\)"/\1/p' "$T/client/config/config.toml")
 SCA=$(sed -n 's/^server_ca *= *"\(.*\)"/\1/p' "$T/client/config/config.toml")
@@ -317,6 +319,28 @@ RC=0
 cfapi GET /user/tokens --grant "$ADM_GID" >/dev/null 2>&1 || RC=$?
 ((RC == 3)) || fail "cf.admin reached /user/tokens"
 ok "cf.admin (card approved 30 min): overrides tunnel-traefik-sni; cannot override the id. guard or reach /user/tokens; override refused for other grants"
+
+# --- one exact call (cf.call, Forgejo #25): a tunnel run token only on a card of its own ---
+TOKP="/accounts/$ACCT/cfd_tunnel/$TUN/token"
+RC=0
+cfapi GET "$TOKP" --grant "$ADM_GID" >/dev/null 2>"$T/call0.err" || RC=$?
+((RC == 3)) && grep -q "aqmas cf request cf.call method=GET path=$TOKP" "$T/call0.err" || { cat "$T/call0.err"; fail "cf.admin on a tunnel run token (exit $RC)"; }
+"$AQMAS" cf request cf.call method=GET path="$TOKP" --ttl 10m --why "interop one call" </dev/null >/dev/null 2>"$T/call-req.err" &
+RPID=$!
+approve_next cf.call 600 >/dev/null
+wait $RPID || { cat "$T/call-req.err"; fail "cf request cf.call"; }
+grep -q "method=GET;path=$TOKP" "$T/owner-cf.call.err" || fail "cf.call canonical"
+CALL_GID=$("$AQMAS" list --json | bun -e 'const j = await Bun.stdin.json(); console.log(j.grants.find((g) => g.scope === "cf.call").id)')
+fakeclear
+RC=0
+cfapi GET "$TOKP" --grant "$CALL_GID" >/dev/null 2>"$T/call1.err" || RC=$?
+((RC != 3)) || { cat "$T/call1.err"; fail "the cf.call grant was refused"; }
+fakereq | bun -e 'const r = await Bun.stdin.json(); if (!r.some((x) => x.method === "GET" && x.path === "/client/v4" + process.argv[1])) process.exit(1)' "$TOKP" ||
+	fail "the granted call did not reach fakecf"
+RC=0
+cfapi GET "/accounts/$ACCT/cfd_tunnel/$TUN/configurations" --grant "$CALL_GID" >/dev/null 2>&1 || RC=$?
+((RC == 3)) || fail "cf.call made another call"
+ok "cf.call: a tunnel run token only on its own card (cf.admin: exit 3 and the cf.call request to make); the granted call reached fakecf, no other"
 
 # --- the host ends its cf.admin grant itself: no card, refused at once ---
 "$AQMAS" cf end --grant "$ADM_GID" </dev/null >"$T/end.out" 2>"$T/end.err" || { cat "$T/end.err"; fail "aqmas cf end"; }

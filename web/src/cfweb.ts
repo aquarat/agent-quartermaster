@@ -38,6 +38,26 @@ export interface CFWebConfig {
   traefik_plain_origins: string[];
   email_forward_allow: string[];
   scopes: Record<string, CFWebScope>;
+  /** The owner's deny-list and the exact-call-only list (Forgejo #25): absent when empty, as
+   * the broker's canonical form leaves them out. deny_preset: "on", "off" or absent (not set). */
+  deny?: string[];
+  deny_preset?: string;
+  exact_call_only?: string[];
+  no_builtin_exact_call_only?: boolean;
+}
+/** One entry of a built-in list (api.CFListEntry). */
+export interface CFListEntry {
+  entry: string;
+  reason: string;
+  kind?: string;
+}
+/** What the page shows beside a configuration's deny-list settings (api.CFDenyLists). */
+export interface CFDenyLists {
+  /** The broker was upgraded from a release with a built-in deny-list: a configuration that
+   * does not set deny_preset keeps the preset until the owner chooses. */
+  legacy_preset: boolean;
+  preset: CFListEntry[];
+  exact_call_only: CFListEntry[];
 }
 export interface CFTokenFacts {
   kind: string;
@@ -81,6 +101,8 @@ export interface CFWebView {
   /** At start the configuration pin was older than the one the broker applied last: Cloudflare
    * is held until the owner confirms (action "confirm") or re-applies it. */
   rollback?: CFRollback;
+  /** The built-in lists the deny-list settings refer to (a broker before 0.25.0 leaves it out). */
+  lists?: CFDenyLists;
 }
 export interface CFRollback {
   anchor_repins: number;
@@ -277,8 +299,25 @@ export function normalConfig(c: CFWebConfig): CFWebConfig {
     traefik_plain_origins: sortedSet(c.traefik_plain_origins, false),
     email_forward_allow: sortedSet(c.email_forward_allow, true),
     scopes,
+    ...denyFields(c),
   };
 }
+
+/** The deny-list fields of the canonical form: only those that are set (normalCFWeb). */
+function denyFields(c: CFWebConfig): Partial<CFWebConfig> {
+  const out: Partial<CFWebConfig> = {};
+  const deny = sortedSet(c.deny, false);
+  if (deny.length) out.deny = deny;
+  const preset = (c.deny_preset ?? "").trim();
+  if (preset) out.deny_preset = preset;
+  const exact = sortedSet(c.exact_call_only, false);
+  if (exact.length) out.exact_call_only = exact;
+  if (c.no_builtin_exact_call_only) out.no_builtin_exact_call_only = true;
+  return out;
+}
+
+/** Whether the preset (the former built-in deny-list) applies to a configuration. */
+export const presetApplies = (c: CFWebConfig, lists: CFDenyLists | undefined) => c.deny_preset === "on" || (!c.deny_preset && !!lists?.legacy_preset);
 export const sameConfig = (a: CFWebConfig | null | undefined, b: CFWebConfig | null | undefined) => (a && b ? canonicalJSON(a) === canonicalJSON(b) : a === b);
 
 /** A configuration name for a discovered object (lower case, the characters the broker

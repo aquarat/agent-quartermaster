@@ -1,7 +1,8 @@
 // Package cfscope is the Cloudflare scope catalogue (docs/CLOUDFLARE.md section 2): the
 // built-in scopes, their parameters, risk, approval policy, child-token templates and route
-// tables (method + path templates), the deny-list that always wins (section 3), parameter
-// validation and the canonical scope_params form.
+// tables (method + path templates), the owner's deny-list that always wins and the
+// exact-call-only list (section 3, 2.2), parameter validation and the canonical scope_params
+// form.
 //
 // CONTRACT (milestone 2 lead): the exported API below is what internal/server (core) and
 // internal/server/cfproxy build against. The cf-proxy workstream owns this package and fills
@@ -65,8 +66,12 @@ type Resolved struct {
 // Catalogue is the built-in scope table narrowed by config (catalogue.go).
 type Catalogue struct {
 	cfg    *config.Cloudflare
-	scopes map[string]*Scope
+	scopes map[string]*Scope // cf.call included when offered (it is not in order)
 	order  []string
+	// The owner's lists (ownerlist.go, exact.go): deny and exact_call_only parsed, and whether
+	// the preset applies.
+	deny, exactOnly []ownerEntry
+	preset          bool
 }
 
 // Call is one proxied API call, already normalised by cfproxy (docs/CLOUDFLARE.md section 3.1):

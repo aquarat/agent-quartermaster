@@ -245,8 +245,8 @@ func TestRulesetCreate(t *testing.T) {
 	if posts() != 2 {
 		t.Fatalf("%d posts", posts())
 	}
-	// Ruleset deletion stays on the deny-list.
-	expect(t, h.call("DELETE", base+"/new-http_request_dynamic_redirect", nil, g("A")), 403, api.CFErrDenied)
+	// Deleting a ruleset needs a grant for that exact call, never cf.admin.
+	expect(t, h.call("DELETE", base+"/new-http_request_dynamic_redirect", nil, g("A")), 403, api.CFErrNoGrant)
 }
 
 // Issue #24: a zone's rules are compared with the protected hostnames at or below the zone's

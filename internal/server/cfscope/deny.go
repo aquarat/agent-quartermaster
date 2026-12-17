@@ -7,13 +7,43 @@ import (
 	"strings"
 )
 
-// Deny is the deny-list verdict for a call (docs/CLOUDFLARE.md section 3).
+// The owner's deny-list (docs/CLOUDFLARE.md section 3, Forgejo #25, decision
+// 261217-213025-01). aqmas has no deny-list of its own: what the item's configuration lists
+// (deny, and extra_deny per scope) is refused under every grant, cf.admin included. The former
+// built-in list is a preset the configuration turns on (deny_preset = "on"); it is on by
+// default only on a broker upgraded from an earlier release. Everything else can be requested:
+// a call no named scope covers is asked for as cf.admin or as itself (cf.call, exact.go).
+
+// Where a refusal comes from (Deny.Source).
+const (
+	DenyAccount = "account" // the item's account boundary (not a list entry)
+	DenyOwner   = "owner"   // an entry of the configuration's deny
+	DenyPreset  = "preset"  // an entry of the preset (deny_preset = "on", or kept at an upgrade)
+)
+
+// Deny is the deny-list verdict for a call.
 type Deny struct {
 	Denied bool
 	Reason string // safe to show
-	// Push: the call is in one of the first four groups (tokens, members/user, tunnel
+	// Push: the call is in one of the preset's first four groups (tokens, members/user, tunnel
 	// secrets, tunnel lifecycle): the refusal is pushed, not only audited.
 	Push bool
+	// Entry is the list entry that refused the call, as configured (an owner's entry) or in
+	// the preset's own form; "" for the account boundary.
+	Entry  string
+	Source string // DenyAccount, DenyOwner, DenyPreset
+}
+
+// Message is the refusal's text (errors[0].message after "aqmas denied: "). It says that the
+// owner's list refuses the call, and which entry, so that an agent stops rather than asks.
+func (d Deny) Message() string {
+	switch d.Source {
+	case DenyAccount:
+		return "not this item's Cloudflare account (" + d.Reason + "); no grant reaches another account"
+	case DenyPreset:
+		return fmt.Sprintf("the owner's deny-list has this: preset entry %q (%s); no grant can make this call", d.Entry, d.Reason)
+	}
+	return fmt.Sprintf("the owner's deny-list has this: entry %q; no grant can make this call", d.Entry)
 }
 
 type denyEntry struct {
@@ -32,6 +62,24 @@ func de(methods, path string, below, push bool, reason string) denyEntry {
 	return denyEntry{methods: ms, pat: strings.Split(strings.TrimPrefix(path, "/"), "/"), below: below, push: push, reason: reason}
 }
 
+// text is the entry as the docs and the page show it: "METHOD /path", "*" for any method or
+// segment, "!GET" for any method but GET, "(and below)" when it covers the paths below too.
+func (e denyEntry) text() string {
+	m := "*"
+	if e.methods != nil {
+		m = strings.Join(e.methods, "|")
+	}
+	t := m + " /" + strings.Join(e.pat, "/")
+	if e.below {
+		t += " (and below)"
+	}
+	return t
+}
+
+func (e denyEntry) matches(method string, segs []string) bool {
+	return methodIn(e.methods, method) && patMatch(e.pat, segs, e.below)
+}
+
 const (
 	below = true
 	exact = false
@@ -39,7 +87,10 @@ const (
 	quiet = false
 )
 
-var denyList = []denyEntry{
+// presetList is aqmas's former built-in deny-list (releases before 0.25.0), kept as a preset
+// that the configuration turns on (deny_preset = "on"). Never change an entry's meaning: an
+// owner who kept the preset kept exactly these.
+var presetList = []denyEntry{
 	// Tokens and account takeover.
 	de("*", "/user/tokens", below, push, "API tokens"),
 	de("*", "/accounts/*/tokens", below, push, "API tokens"),
@@ -169,91 +220,4 @@ func patMatch(pat, segs []string, below bool) bool {
 		}
 	}
 	return true
-}
-
-// CheckDeny applies the built-in deny-list (not extra_deny, which is per scope).
-func (c *Catalogue) CheckDeny(call Call) Deny {
-	if isSynthetic(call.Method, call.Path) {
-		return Deny{}
-	}
-	segs := decodedLower(call.Segments)
-	if len(segs) >= 2 && segs[0] == "accounts" && call.Segments[1] != c.cfg.AccountID {
-		return Deny{true, "an account other than the configured one", false}
-	}
-	for _, e := range denyList {
-		if methodIn(e.methods, call.Method) && patMatch(e.pat, segs, e.below) {
-			return Deny{true, e.reason, e.push}
-		}
-	}
-	return Deny{}
-}
-
-// Denied reports whether the call is on the deny-list (section 3), which no scope, not even
-// cf.admin, can pass. The reason is safe to show.
-func (c *Catalogue) Denied(call Call) (bool, string) {
-	d := c.CheckDeny(call)
-	return d.Denied, d.Reason
-}
-
-type extraDeny struct {
-	method string // "*" = any
-	pat    []string
-}
-
-// parseExtraDeny parses "METHOD /path/template" ("*" = any method or segment, "{x}" = any
-// segment). An entry matches its path and everything below it.
-func parseExtraDeny(s string) (extraDeny, error) {
-	m, p, ok := strings.Cut(strings.TrimSpace(s), " ")
-	p = strings.TrimSpace(p)
-	if !ok || m == "" || !strings.HasPrefix(p, "/") || len(p) < 2 {
-		return extraDeny{}, fmt.Errorf("extra_deny entry %q: want \"METHOD /path\"", s)
-	}
-	m = strings.ToUpper(m)
-	switch m {
-	case "*", "GET", "POST", "PUT", "PATCH", "DELETE":
-	default:
-		return extraDeny{}, fmt.Errorf("extra_deny entry %q: bad method", s)
-	}
-	parts := strings.Split(strings.Trim(p, "/"), "/")
-	for i, x := range parts {
-		if x == "" {
-			return extraDeny{}, fmt.Errorf("extra_deny entry %q: empty segment", s)
-		}
-		if strings.HasPrefix(x, "{") && strings.HasSuffix(x, "}") {
-			x = "*"
-		}
-		parts[i] = strings.ToLower(x)
-	}
-	return extraDeny{method: m, pat: parts}, nil
-}
-
-// ValidateExtraDeny checks every scope's extra_deny entries (start-up error otherwise).
-func (c *Catalogue) ValidateExtraDeny() error {
-	for name, o := range c.cfg.Scopes {
-		for _, e := range o.ExtraDeny {
-			if _, err := parseExtraDeny(e); err != nil {
-				return fmt.Errorf("config: cloudflare.scopes.%q: %v", name, err)
-			}
-		}
-	}
-	return nil
-}
-
-// ExtraDenied reports whether the scope's config extra_deny refuses the call.
-func (c *Catalogue) ExtraDenied(scope string, call Call) bool {
-	o, ok := c.cfg.Scopes[scope]
-	if !ok || len(o.ExtraDeny) == 0 {
-		return false
-	}
-	segs := decodedLower(call.Segments)
-	for _, s := range o.ExtraDeny {
-		e, err := parseExtraDeny(s)
-		if err != nil {
-			return true // fail closed (NewCatalogue rejects these at start)
-		}
-		if (e.method == "*" || e.method == call.Method) && patMatch(e.pat, segs, true) {
-			return true
-		}
-	}
-	return false
 }

@@ -28,7 +28,7 @@ audit row, a push notification and a revertable snapshot.
   without a path the broker uses the host's only item. A request, its grant, its "approve
   similar" rule, its approval window and the auto-approval cap all belong to one item; the
   proxy serves one item per call, with that item's token, account and names.
-- A request of kind `cloudflare` names a **scope** from the built-in catalogue (section 2),
+- A request of kind `cloudflare` names a **scope** from the built-in catalogue (section 2; or one exact call, `cf.call`, §2.2: an agent may ask for any call, and only the owner's deny-list, §3, refuses one outright),
   its **parameters** (zone, tunnel, script, ...) and a **mode**:
   - `proxy` (default): no secret is returned. The host calls
     `https://<bastion>:8443/cf/client/v4/<cloudflare path>` with its mTLS client certificate and
@@ -50,7 +50,7 @@ audit row, a push notification and a revertable snapshot.
   `scope`, `scope_params`, `mode`, `ip_condition`; API.md 5.4). `cf.read` and `cf.cache.purge`
   in proxy mode are **auto-approved** (config can turn that off). "Approve similar for N hours" (standing
   approvals) exists per scope, proxy mode only, matching host + address + scope + exact
-  scope_params. Never for `cf.admin` or `cf.read.private`, never for token mode.
+  scope_params. Never for `cf.admin`, `cf.read.private` or `cf.call`, never for token mode.
 - A proxy grant is usable only from the **address the request came from** (as M1 binds SSH
   certificates with `source-address`).
 
@@ -79,10 +79,11 @@ Every write scope also includes the GETs of the objects it writes, so one grant 
 | `cf.r2.objects` | `bucket`, `access`=read\|write | M | no | yes | 1h / 8h | acct: Workers R2 Storage Read or Write |
 | `cf.email` | `zone` | H | no | no | 1h / 8h | – |
 | `cf.admin` | – | A | never | never | 1h / 1h | – |
+| `cf.call` (§2.2) | `method`, `path` | A | never | never | 15m / 1h | – |
 
 Deferred (not in M2): `cf.token.ci:{repo}` (minting long-lived CI deploy tokens into a CI
 secret store); `cf.access.service-tokens` (the response carries `client_secret`; rare, done
-by the owner in the dashboard; the proxy denies service-token creation, section 3).
+by the owner in the dashboard; creating one needs a `cf.call` grant for that call, §2.2).
 
 ### 2.1 Route tables
 
@@ -314,9 +315,83 @@ literals and ids compared case-insensitively, unconfigured objects allowed), tha
 snapshot type and guard rails apply; guard rails can be overridden per call with
 `X-Aqmas-Override: <guard>[,<guard>]` (section 4), except the never-overridable ones. A path
 with a percent-encoded segment is accepted only when it matches such a route with `{key...}`
-at that position.
+at that position. It never makes a call on the exact-call-only list (§2.2).
 
-## 3. Deny-list (always wins, also for `cf.admin`)
+### 2.2 One exact call (`cf.call`) and the exact-call-only list
+
+Forgejo #25, decision `261217-213025-01`. **An agent may ask for any call.** A call no named
+scope covers is asked for as `cf.admin` (break-glass, everything for an hour) or as itself:
+`cf.call` with `method` (GET, POST, PUT, PATCH or DELETE) and `path` (the Cloudflare path
+below `/client/v4`, as it is called: letters, digits and `. _ : @ + -` between slashes, no
+percent-encoding, no query, at most 253 characters), e.g. `aqmas cf request acme/cloudflare/main
+cf.call method=POST path=/accounts/<id>/r2/temp-access-credentials --why "..."`.
+
+- The grant allows exactly that method and path, byte for byte, with any query string, as
+  often as the agent likes until it ends. It never allows another method, another spelling or a
+  path below it.
+- Risk `admin`: a red card naming the call. Never auto-approved, never "approve similar" or
+  "don't ask again", never in a Batch, never token mode, never "until revoked"; at most 1 hour
+  (15 minutes by default). It has no rule in an organisation's policy. The configuration may
+  narrow it (`[cloudflare.scopes."cf.call"]`: `disabled`, `max_ttl_seconds`,
+  `default_ttl_seconds`, `extra_deny`).
+- The owner's deny-list (§3) applies: a request for a denied call is refused at once, naming
+  the entry. Guard rails and snapshots apply as for `cf.admin` (the route the call would have
+  under a named scope gives them); none can be overridden (`X-Aqmas-Override` is refused). An
+  unconfigured zone is reached only when it belongs to the item's account, as for `cf.admin`.
+- `cf.call` is offered beside the catalogue, not in it: `GET /v1/cf/catalogue` answers it as
+  `call` (a broker before 0.25.0 leaves it out), because the scope list is in every
+  installation's pinned configuration fingerprint.
+
+**Exact-call only.** Some calls only a `cf.call` grant for that call may make: never
+`cf.admin`, never a named scope, so never an automatic or a standing approval. The card for
+such a call says why. The built-in list (`cfscope.ExactCallOnly`; every entry was on the former
+built-in deny-list):
+
+- **Calls that create or return a credential usable outside aqmas** (the card says what it
+  allows, and that ending the grant does not revoke it; only Cloudflare can): `POST
+  /user/tokens`, `POST /accounts/*/tokens`, any write under `/user/tokens/*` and
+  `/accounts/*/tokens/*` (roll, change, delete a token, aqmas's own included); non-GET under
+  `/accounts/*/members`, `/memberships` and `/user`; `/accounts/*/cfd_tunnel/*/token`,
+  `…/management`, `/accounts/*/warp_connector/*/token`, `/accounts/*/tunnels/*/token`; `POST
+  /accounts/*/cfd_tunnel`, `PUT|PATCH /accounts/*/cfd_tunnel/*` (a tunnel's secret); `POST
+  /accounts/*/access/service_tokens`, `…/service_tokens/*/rotate|refresh`; `GET
+  /accounts/*/challenges/widgets/*` and `…/rotate_secret` (Turnstile secrets); `POST
+  /accounts/*/r2/temp-access-credentials`; `/accounts/*/d1/database/*/export` (a download
+  link); `POST /certificates` (origin certificates).
+- **Writes the guard rails do not check in that shape**: the "other shapes" group of §3's
+  preset (zone-level Access, DNS batch/import/bulk writes, partial Access app writes, legacy
+  tunnels and WARP connectors, `PUT|PATCH /zones/*`, per-hostname TLS settings, page rules,
+  Snippets, legacy Worker filters, load balancers, Spectrum, custom hostnames, `DELETE
+  /zones/*/rulesets/*`, the legacy Workers services and Workers APIs, Worker custom domains by
+  id).
+
+`exact_call_only` (§6) adds entries in the deny-list's form; `no_builtin_exact_call_only = true`
+leaves the built-in list out. A refusal of such a call under another grant is `no_grant` with
+`X-Aqmas-Needs-Scope: cf.call method=…;path=…`.
+
+## 3. The owner's deny-list (always wins, also for `cf.admin`)
+
+aqmas has no deny-list of its own (Forgejo #25). What the item's configuration lists is refused
+with 403 `denied` under every grant, `cf.admin` and `cf.call` included, and the message names
+the entry: `aqmas denied: the owner's deny-list has this: entry "POST /zones/{zone}/rulesets";
+no grant can make this call`. Agents stop on `denied`; on `no_grant` ("no grant covers it: ask
+with …") they may ask. The list is:
+
+- `deny`: `"METHOD /path/template"` entries (`*` or `{x}` for any method or segment; an entry
+  covers its path and everything below it; invalid entries are a start-up error) for every grant
+  of the item. Empty by default.
+- `[cloudflare.scopes."<scope>"].extra_deny`, in the same form, for that scope's grants only.
+- **The preset** (`deny_preset = "on"`): aqmas's former built-in deny-list, below, refused as
+  before (the message says `preset entry "…" (reason)`). Not set, it is off on a broker
+  installed with 0.25.0 or later and **on** on one upgraded from an earlier release, until the
+  owner chooses (the Cloudflare page asks once, listing it, with Keep and Turn off; for a
+  configuration in the file, set `deny_preset` there). `"off"` turns it off.
+
+Whatever the list says, a call for another account than the item's is refused (`denied`, the
+item's boundary, not an entry), and the synthetic GETs (3.2) are never refused. Taking a call
+off the list makes it requestable, not allowed: it still needs a grant. The named scopes keep
+the reach their descriptions give them: none covers a call of the preset, on or off; such a
+call is asked for as `cf.admin` or `cf.call` (exact-call only: §2.2).
 
 Per item: `/accounts/X` for any account other than the item's is denied. `cf.admin` reaches a
 zone the item does not name only once the broker has asked Cloudflare, with that item's
@@ -324,7 +399,8 @@ token, that the zone belongs to the item's account (`GET /zones/{id}`, remembere
 item); otherwise 403 `denied`. `GET /zones` is forwarded with `account.id` set to the item's
 account (a user token's zones can belong to other accounts).
 
-Refused with 403 `denied` (and an audit row, and a push for the first four groups):
+**The preset** (the list before 0.25.0, unchanged), with an audit row for each refusal and a
+push for the first four groups:
 
 - `/user/tokens` and below (except `GET /user/tokens/verify`, answered by aqmasd, 3.2);
   `/accounts/*/tokens` and below. (Token values, account takeover.)
@@ -362,11 +438,7 @@ Refused with 403 `denied` (and an audit row, and a push for the first four group
   cf.rulesets route with S:ruleset and `ruleset-keep-rules`; `POST /zones/{zone}/rulesets` is
   one too, for a phase's first zone ruleset only, section 2.1: any other ruleset creation is
   still 403 `denied`, also for `cf.admin`.)
-- Anything in `[cloudflare.scopes."<scope>"].extra_deny` (`"METHOD /path/template"`, `*` or
-  `{x}` for any method or segment; an entry covers its path and everything below it; invalid
-  entries are a start-up error) for that scope.
-
-Deny matching compares percent-decoded, lower-cased segments (`/User/%74okens` is denied),
+Deny matching (the owner's entries, the preset and the exact-call-only list) compares percent-decoded, lower-cased segments (`/User/%74okens` is denied),
 except that `/accounts/{acct}` must be the configured id byte for byte. The synthetic GETs
 (3.2) are never denied.
 
@@ -626,7 +698,7 @@ again.
 
 ### 4.1 Writes: order of operations
 
-1. Normalise (3.1), deny-list (3), pick the grant (first offered grant whose scope matches),
+1. Normalise (3.1), the owner's deny-list (3), pick the grant (first offered grant whose scope matches),
    rate limit (per host: `rate_per_minute`, writes `write_rate_per_minute`; 429 + `Retry-After`;
    JWT asset uploads count only towards `rate_per_minute`).
 2. Read the body (bounded), parse it if the route has guard rails.
@@ -750,6 +822,11 @@ protected_access_hostnames = ["id.example.com"]   # e.g. the identity provider; 
 # traefik_origin = "https://192.0.2.10:443"
 # traefik_plain_origins = ["http://192.0.2.10", "http://192.0.2.10:80"]
 # email_forward_allow = ["owner@example.net"]
+# The owner's deny-list (§3) and the exact-call-only list (§2.2); all empty by default:
+# deny = ["POST /zones/{zone}/rulesets"]          # refused under every grant, cf.admin included
+# deny_preset = "on"                              # the former built-in list too ("off": not it)
+# exact_call_only = ["POST /zones/{zone}/logpush"] # only a cf.call grant for that call
+# no_builtin_exact_call_only = true               # leave the built-in exact-call-only list out
 
 [[cloudflare.zones]]
 name = "example.com"
@@ -892,12 +969,16 @@ broker keeps its parent tokens as root-owned files (§6), never in its database.
    as such: what it did list is offered, and the rest can be added by ID. Every scope is
    offered as before. "All by default" applies to what agents may *name*, not to what needs
    no tap: only `cf.read` and `cf.cache.purge` can be approved without one (step 5, §8.2),
-   `cf.admin` keeps its limits, and the deny-list (§3) applies to everything.
+   `cf.admin` keeps its limits, and the owner's deny-list (§3) applies to everything.
 4. **Guard rails, bindings, limits**: protected hostnames (the approval page's own hostname is
    proposed), the reverse-proxy origins, email forwarding addresses, Worker and Pages data
    bindings (one line each: `worker NAME: d1:app-db r2:assets`), and scope limits that only
    narrow (turn a scope off, no auto-approval, no "approve similar", a shorter longest grant,
-   extra deny entries). The broker checks it all with the file's own rules; the web can set
+   extra deny entries), and the deny-list (§3: the owner's entries, the preset Not set, On or
+   Off, with its entries listed) and the exact-call-only list (§2.2: more entries, or the
+   built-in list left out). On a broker upgraded from a release before 0.25.0 the item's page
+   asks once, while the configuration does not set the preset, whether to keep the former
+   built-in list (one tap either way). The broker checks it all with the file's own rules; the web can set
    nothing the file could not. `api_base`, snapshot settings, rate and body limits keep their
    defaults; token mode (minter) is not available (it is off under organisations).
 5. **One tap.** The card shows the text the passkey signs: the token's facts, the account, the

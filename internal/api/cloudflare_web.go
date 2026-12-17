@@ -42,6 +42,31 @@ type CFWebConfig struct {
 	TraefikPlainOrigins      []string              `json:"traefik_plain_origins"`
 	EmailForwardAllow        []string              `json:"email_forward_allow"`
 	Scopes                   map[string]CFWebScope `json:"scopes"`
+	// The owner's deny-list and the exact-call-only list (Forgejo #25, docs/CLOUDFLARE.md 3
+	// and 2.2): left out when empty, so that configurations stored before they existed keep
+	// their canonical form. DenyPreset: "" (not set), "on" or "off".
+	Deny                   []string `json:"deny,omitempty"`
+	DenyPreset             string   `json:"deny_preset,omitempty"`
+	ExactCallOnly          []string `json:"exact_call_only,omitempty"`
+	NoBuiltinExactCallOnly bool     `json:"no_builtin_exact_call_only,omitempty"`
+}
+
+// CFDenyLists is what the page shows beside a configuration's deny-list (Forgejo #25).
+type CFDenyLists struct {
+	// LegacyPreset: this broker was upgraded from a release with a built-in deny-list, so a
+	// configuration that does not set deny_preset keeps the preset until the owner chooses.
+	LegacyPreset bool `json:"legacy_preset"`
+	// Preset: the former built-in deny-list's entries; ExactCallOnly: the built-in
+	// exact-call-only entries (Kind credential or unguarded).
+	Preset        []CFListEntry `json:"preset"`
+	ExactCallOnly []CFListEntry `json:"exact_call_only"`
+}
+
+// CFListEntry is one entry of a built-in list, in the form the docs show.
+type CFListEntry struct {
+	Entry  string `json:"entry"`
+	Reason string `json:"reason"`
+	Kind   string `json:"kind,omitempty"`
 }
 
 // CFTokenFacts is what Cloudflare said about a token; never the token.
@@ -92,6 +117,9 @@ type CFWebView struct {
 	// last (its anchor outside the database); Cloudflare is held until the owner confirms
 	// (action "confirm") or re-applies the configuration.
 	Rollback *CFRollback `json:"rollback,omitempty"`
+	// Lists: the built-in lists the deny-list settings refer to (a broker before 0.25.0
+	// leaves it out).
+	Lists *CFDenyLists `json:"lists,omitempty"`
 }
 
 // CFRollback is a configuration pin found behind its anchor at start.

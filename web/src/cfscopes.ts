@@ -291,7 +291,22 @@ const SCOPES: CFScopeDesc[] = [
     params: [],
     phrase: () => ["use the WHOLE Cloudflare account (break-glass: everything except the deny-list)"],
     can: ["Any Cloudflare API call on any zone, tunnel, Worker or app, including ones aqmas does not know.", "Override guard rails per call (each override is audited and pushed)."],
-    cannot: ["Anything on the deny-list: API tokens, account members, tunnel run tokens, billing, certificates, other accounts.", "Last longer than 1 hour, or be auto-approved."],
+    cannot: ["Anything on your deny-list, or a call only a card of its own can grant: API tokens, account members, tunnel run tokens and other credentials, and writes the guard rails do not check.", "Reach other accounts.", "Last longer than 1 hour, or be auto-approved."],
+  },
+  {
+    // One exact call (Forgejo #25; Go: cfscope.callBuiltin, kept beside the pinned catalogue).
+    name: "cf.call",
+    risk: "admin",
+    maxTTL: 1 * HOUR,
+    standing: false,
+    token: false,
+    params: [
+      { key: "method", label: "Method", required: true, values: ["DELETE", "GET", "PATCH", "POST", "PUT"] },
+      { key: "path", label: "Path", required: true, shape: /^(\/[A-Za-z0-9._:@+-]+)+$/ },
+    ],
+    phrase: (p) => ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"])],
+    can: ["Make exactly this call (with any query string), as often as the agent likes until the grant ends.", "Make a call no other scope covers, including one that creates or returns a credential."],
+    cannot: ["Make any other call, or this one with another method or below this path.", "Override a guard rail, or pass your deny-list.", "Last longer than 1 hour, be auto-approved or approved again without asking."],
   },
 ];
 

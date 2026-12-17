@@ -123,6 +123,9 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	ctx := r.Context()
 	gid := cd.g.ID
 	admin := cd.res.Scope.Name == api.CFScopeAdmin
+	// unscoped: the grant names no scope limits to enforce (cf.admin, or cf.call for exactly
+	// this call); only cf.admin may override a guard rail.
+	unscoped := admin || cd.res.Scope.Name == api.CFScopeCall
 	refuseW := func(rf *refusal, audit bool) { p.refused(ctx, w, c, call, gid, rf, audit, false) }
 	// A dry run (?dry_run=true: Cloudflare validates and writes nothing) is still a write here:
 	// the same scope checks, guard rails, snapshots and audit, so it gets the real write's
@@ -154,7 +157,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		scanner *markerScanner
 		fwdHdr  = r.Header
 	)
-	bindingsCheck := !admin && (route.Guard == cfscope.GuardWorkersBindings || route.Guard == cfscope.GuardPagesBindings || route.Guard == cfscope.GuardPagesDeploy)
+	bindingsCheck := !unscoped && (route.Guard == cfscope.GuardWorkersBindings || route.Guard == cfscope.GuardPagesBindings || route.Guard == cfscope.GuardPagesDeploy)
 	// Routes whose JSON body a guard rail or scope check reads: strict JSON (jsoncheck.go).
 	strict := (route.Guard != "" && route.Guard != cfscope.GuardWorkersBindings && route.Guard != cfscope.GuardPagesDeploy) || route.Snapshot == cfscope.SnapDNSName || bindingsCheck
 	if route.Upload && !bindingsCheck {
@@ -256,7 +259,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	// body (checked here, before anything is read upstream) and it must be the phase's first.
 	create := isRulesetCreate(route, call)
 	if create {
-		ph, rf := rulesetCreatePhase(parsed, admin, cd.res, p.cat.ZoneName(route.Vars["zone"]))
+		ph, rf := rulesetCreatePhase(parsed, unscoped, cd.res, p.cat.ZoneName(route.Vars["zone"]))
 		if rf != nil {
 			refuseW(rf, true)
 			return
@@ -304,14 +307,14 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		refuseW(rulesetExists(route.Vars["phase"], before.result), true)
 		return
 	}
-	g := &guardCtx{call: call, route: route, host: c, admin: admin, res: cd.res, body: parsed, parts: parts, zoneName: zoneName}
+	g := &guardCtx{call: call, route: route, host: c, admin: unscoped, res: cd.res, body: parsed, parts: parts, zoneName: zoneName}
 	if before != nil {
 		g.before = before.result
 	}
 
-	// 4. Scope enforcement (not for cf.admin), then guard rails.
+	// 4. Scope enforcement (not for cf.admin or cf.call), then guard rails.
 	readOnlyD1 := false
-	if !admin {
+	if !unscoped {
 		if hint, err := p.enforce(g); err != nil {
 			rf := refuse(http.StatusForbidden, api.CFErrNoGrant, err.Error())
 			rf.needs = hint

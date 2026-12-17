@@ -178,8 +178,9 @@ func TestGrantSelection(t *testing.T) {
 	}
 }
 
+// The preset (the former built-in deny-list, deny_preset = "on") through the proxy.
 func TestDenyListThroughProxy(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, func(c *config.Cloudflare) { c.DenyPreset = config.DenyPresetOn })
 	h.grant("A", api.CFScopeAdmin, nil)
 	for _, c := range []struct {
 		m, p string
@@ -243,8 +244,8 @@ func TestSynthetic(t *testing.T) {
 	if n := len(h.cf.requests()); n != 0 {
 		t.Fatalf("synthetic went upstream %d times", n)
 	}
-	// Other methods on those paths are denied.
-	expect(t, h.call("POST", "/user/tokens/verify", nil, g("R")), 403, api.CFErrDenied)
+	// Other methods on those paths are not synthetic: no grant covers them.
+	expect(t, h.call("POST", "/user/tokens/verify", nil, g("R")), 403, api.CFErrNoGrant)
 }
 
 func TestRateLimits(t *testing.T) {

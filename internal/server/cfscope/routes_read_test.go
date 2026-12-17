@@ -65,8 +65,10 @@ func TestReadZoneSnapshotRoutes(t *testing.T) {
 			t.Errorf("admin GET %s: %+v %v", tc.path, m, ok)
 		}
 	}
-	// The deny-list still refuses every write on certificate packs, custom hostnames (the
+	// The preset still refuses every write on certificate packs, custom hostnames (the
 	// fallback origin included) and page rules, also for cf.admin.
+	c = mustCat(t, presetCfg())
+	admin = grant(t, c, api.CFScopeAdmin, nil)
 	for _, d := range []struct{ m, p string }{
 		{"POST", "/ssl/certificate_packs/order"},
 		{"PATCH", "/ssl/certificate_packs/" + pack},

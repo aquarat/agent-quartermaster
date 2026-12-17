@@ -19,6 +19,8 @@ type CFItemsView struct {
 	PersonalPath    string `json:"personal_path"`
 	// Scopes are the built-in scopes (the editor's defaults, as in CFWebView).
 	Scopes []CFScopeInfo `json:"scopes"`
+	// Lists: the built-in lists the deny-list settings refer to (as in CFWebView).
+	Lists *CFDenyLists `json:"lists,omitempty"`
 }
 
 // CFItemOrg is an organisation an item may be made in.

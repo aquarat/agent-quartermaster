@@ -40,6 +40,8 @@ const (
 	pNameGlob
 	pAccessR2
 	pAccessD1
+	pMethod // cf.call
+	pPath   // cf.call
 )
 
 type paramSpec struct {
@@ -188,6 +190,7 @@ func NewCatalogue(cfg *config.Cloudflare) (*Catalogue, error) {
 	for _, b := range builtins {
 		known[b.scope.Name] = true
 	}
+	known[api.CFScopeCall] = true
 	for name := range cfg.Scopes {
 		if !known[name] {
 			return nil, fmt.Errorf("config: cloudflare.scopes.%q: unknown scope", name)
@@ -231,9 +234,27 @@ func NewCatalogue(cfg *config.Cloudflare) (*Catalogue, error) {
 		c.scopes[sc.Name] = &sc
 		c.order = append(c.order, sc.Name)
 	}
+	if o := cfg.Scopes[api.CFScopeCall]; !o.Disabled {
+		// One exact call: never auto, never standing, never a child token, at most 1 h; config
+		// may lower its TTLs or turn it off. It is not in c.order (the pinned scope list).
+		sc := callBuiltin.scope
+		sc.Params = paramInfos(callBuiltin.params, cfg)
+		if o.MaxTTLSeconds > 0 {
+			if o.MaxTTLSeconds > sc.MaxTTL {
+				return nil, fmt.Errorf("config: cloudflare.scopes.%q.max_ttl_seconds %d exceeds the built-in maximum %d", sc.Name, o.MaxTTLSeconds, sc.MaxTTL)
+			}
+			sc.MaxTTL = o.MaxTTLSeconds
+		}
+		if o.DefaultTTL > 0 {
+			sc.DefaultTTL = o.DefaultTTL
+		}
+		sc.DefaultTTL = min(sc.DefaultTTL, sc.MaxTTL)
+		c.scopes[sc.Name] = &sc
+	}
 	if err := c.ValidateExtraDeny(); err != nil {
 		return nil, err
 	}
+	c.preset = cfg.DenyPreset == config.DenyPresetOn
 	return c, nil
 }
 
@@ -242,6 +263,9 @@ func builtinFor(name string) *builtin {
 		if builtins[i].scope.Name == name {
 			return &builtins[i]
 		}
+	}
+	if name == api.CFScopeCall {
+		return &callBuiltin
 	}
 	return nil
 }
@@ -269,6 +293,8 @@ func paramInfos(ps []paramSpec, cfg *config.Cloudflare) []api.CFParamInfo {
 			pi.Values = []string{"read", "write"}
 		case pAccessD1:
 			pi.Values = []string{"read", "migrate"}
+		case pMethod:
+			pi.Values = slices.Clone(CallMethods)
 		}
 		out = append(out, pi)
 	}
@@ -339,6 +365,11 @@ func (c *Catalogue) Resolve(req api.CloudflareRequest) (*Resolved, error) {
 		base := strings.TrimPrefix(g, "*.")
 		if base != z && !strings.HasSuffix(base, "."+z) {
 			return nil, fmt.Errorf("scope %s: name %q is not inside zone %q", sc.Name, g, z)
+		}
+	}
+	if sc.Name == api.CFScopeCall {
+		if err := c.resolveCall(r); err != nil {
+			return nil, fmt.Errorf("scope %s: %v", sc.Name, err)
 		}
 	}
 	r.ScopeParams = CanonicalParams(r.Params)
@@ -438,6 +469,15 @@ func (c *Catalogue) checkParam(p paramSpec, v string) (norm, id string, err erro
 		if v != "read" && v != "migrate" {
 			return "", "", fmt.Errorf(`access must be "read" or "migrate"`)
 		}
+	case pMethod:
+		v = strings.ToUpper(v)
+		if !slices.Contains(CallMethods, v) {
+			return "", "", fmt.Errorf("method must be one of %s", strings.Join(CallMethods, ", "))
+		}
+	case pPath:
+		if err := checkCallPath(v); err != nil {
+			return "", "", err
+		}
 	}
 	return v, "", nil
 }
@@ -514,6 +554,10 @@ func (c *Catalogue) API() api.CFCatalogue {
 		out.Scopes = append(out.Scopes, api.CFScopeInfo{Name: sc.Name, Title: sc.Title, Description: sc.Description, Params: sc.Params,
 			Risk: sc.Risk, AutoApprove: sc.AutoApprove, StandingAllowed: sc.StandingAllowed, Modes: c.Modes(sc.Name),
 			DefaultTTL: sc.DefaultTTL, MaxTTL: sc.MaxTTL})
+	}
+	if sc, ok := c.scopes[api.CFScopeCall]; ok {
+		out.Call = &api.CFScopeInfo{Name: sc.Name, Title: sc.Title, Description: sc.Description, Params: sc.Params,
+			Risk: sc.Risk, Modes: c.Modes(sc.Name), DefaultTTL: sc.DefaultTTL, MaxTTL: sc.MaxTTL}
 	}
 	return out
 }

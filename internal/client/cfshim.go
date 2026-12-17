@@ -307,11 +307,16 @@ func (s *Shim) report(method, cfPath, query string, resp *http.Response) {
 		if seen {
 			return
 		}
-		if cmd := NeedsScopeCommandFor(s.item, info.NeedsScope); cmd != "" {
+		switch cmd := NeedsScopeCommandFor(s.item, info.NeedsScope); {
+		case cmd == "":
+			s.e.logf("cf env: no grant allows %s %s, and nothing on this item can grant it", method, p)
+		case info.NeedsScope == api.CFScopeAdmin && CFCallCommand(s.item, method, cfPath) != "":
+			s.e.logf("cf env: no grant allows %s %s; request one with: %s (or, for this one call only: %s)", method, p, cmd, CFCallCommand(s.item, method, cfPath))
+		default:
 			s.e.logf("cf env: no grant allows %s %s; request one with: %s", method, p, cmd)
-		} else {
-			s.e.logf("cf env: no grant allows %s %s (no scope but cf.admin would)", method, p)
 		}
+	case info.Error == api.CFErrDenied:
+		s.e.logf("cf env: %s %s refused outright by aqmasd (the owner's deny-list, or another account): no grant can make it; stop and tell the owner", method, p)
 	case info.Error == api.CFErrMixedItems:
 		s.e.logf("cf env: %s %s refused by aqmasd: the grants offered belong to another Cloudflare item (%s)", method, p, NameTheItem)
 	case info.Error != "":

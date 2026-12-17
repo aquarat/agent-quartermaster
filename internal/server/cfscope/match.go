@@ -257,7 +257,10 @@ func (c *Catalogue) annotate(call Call) (*rdef, map[string]string, bool) {
 }
 
 // Match returns the first route of the grant's scope (with its resolved parameters) that
-// allows the call, or ok=false. Deny-listed and extra_deny'd calls never match.
+// allows the call, or ok=false. Calls the owner's deny-list or the scope's extra_deny refuses
+// never match; a call on the exact-call-only list matches only a cf.call grant for it; a named
+// scope never matches a call of the preset, on or off (the named scopes keep the reach their
+// descriptions give them).
 func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if r == nil || r.Scope == nil {
 		return Route{}, false
@@ -266,7 +269,16 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if _, ok := c.scopes[scope]; !ok {
 		return Route{}, false
 	}
-	if c.CheckDeny(call).Denied || isSynthetic(call.Method, call.Path) || c.ExtraDenied(scope, call) {
+	if c.CheckDeny(call).Denied || isSynthetic(call.Method, call.Path) {
+		return Route{}, false
+	}
+	if _, ok := c.ExtraDenied(scope, call); ok {
+		return Route{}, false
+	}
+	if scope == api.CFScopeCall {
+		return c.matchCall(r, call)
+	}
+	if _, ok := c.ExactCallOnly(call); ok {
 		return Route{}, false
 	}
 	if scope == api.CFScopeAdmin {
@@ -283,6 +295,9 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 		}
 		return Route{Scope: api.CFScopeAdmin, Template: call.Method + " " + call.Path, Vars: map[string]string{}, Write: IsWrite(call.Method)}, true
 	}
+	if inPreset(call) {
+		return Route{}, false
+	}
 	rs := scopeRoutes[scope]
 	for i := range rs {
 		if vars, ok := c.matchRoute(&rs[i], call, mGrant, scope, r); ok {
@@ -295,7 +310,9 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 var riskOrder = map[string]int{api.CFRiskLow: 0, api.CFRiskMedium: 1, api.CFRiskHigh: 2, api.CFRiskAdmin: 3}
 
 // NeedsScope returns the narrowest scope (and canonical params) that would allow the call,
-// for the X-Aqmas-Needs-Scope hint: "" when none does, "cf.admin" when only that does.
+// for the X-Aqmas-Needs-Scope hint: "" when the owner's deny-list refuses it (or nothing can
+// name it), "cf.admin" when only that does, and the call itself (cf.call with its method and
+// path) for a call on the exact-call-only list or one cf.admin cannot make.
 func (c *Catalogue) NeedsScope(call Call) string { return c.NeedsScopeFor(call, nil) }
 
 // NeedsScopeFor is NeedsScope taking the caller's offered grants into account: a parameter
@@ -304,6 +321,9 @@ func (c *Catalogue) NeedsScope(call Call) string { return c.NeedsScopeFor(call, 
 func (c *Catalogue) NeedsScopeFor(call Call, held []*Resolved) string {
 	if c.CheckDeny(call).Denied || isSynthetic(call.Method, call.Path) {
 		return ""
+	}
+	if _, ok := c.ExactCallOnly(call); ok {
+		return c.callHint(call)
 	}
 	scopes := c.Scopes()
 	slices.SortStableFunc(scopes, func(a, b *Scope) int { return riskOrder[a.Risk] - riskOrder[b.Risk] })
@@ -332,7 +352,7 @@ func (c *Catalogue) NeedsScopeFor(call Call, held []*Resolved) string {
 			return api.CFScopeAdmin
 		}
 	}
-	return ""
+	return c.callHint(call)
 }
 
 // hintParams derives a scope's parameters from the path variables (and held grants).

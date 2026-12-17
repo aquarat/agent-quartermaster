@@ -5,7 +5,7 @@
 // check, Cloudflare's prefilled links naming one account, the account's shared guard rails, the
 // words the Vault searches. Drawing is in cfItemsPage.ts.
 import type { Api } from "./api";
-import type { CFDiscovery, CFEndCounts, CFNamed, CFScopeDefault, CFStoredToken, CFTokenCheck, CFTokenFacts, CFWebConfig, CFWebView } from "./cfweb";
+import type { CFDenyLists, CFDiscovery, CFEndCounts, CFNamed, CFScopeDefault, CFStoredToken, CFTokenCheck, CFTokenFacts, CFWebConfig, CFWebView } from "./cfweb";
 import { PERMISSIONS, normalConfig, sameConfig } from "./cfweb";
 import { checkTap } from "./review";
 import type { SealView } from "./sealPanel";
@@ -66,6 +66,8 @@ export interface CFItemsView {
   personal_account: string;
   personal_path: string;
   scopes: CFScopeDefault[];
+  /** The built-in lists the deny-list settings refer to (as in CFWebView). */
+  lists?: CFDenyLists;
 }
 export interface CFItemChange {
   action: "setup" | "configure" | "token-replace" | "remove" | "lookup" | "confirm";

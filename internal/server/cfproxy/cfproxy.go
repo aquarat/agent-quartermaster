@@ -546,7 +546,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		return
 	}
 	if d := p.cat.CheckDeny(call); d.Denied {
-		p.refused(ctx, w, c, call, "", refuse(http.StatusForbidden, api.CFErrDenied, "on aqmas's deny-list ("+d.Reason+"); no grant can do this"), true, d.Push)
+		p.refused(ctx, w, c, call, "", refuse(http.StatusForbidden, api.CFErrDenied, d.Message()), true, d.Push)
 		return
 	}
 	var chosen *candidate
@@ -559,8 +559,8 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 	}
 	if chosen == nil {
 		for _, cd := range cands {
-			if p.cat.ExtraDenied(cd.res.Scope.Name, call) {
-				p.refused(ctx, w, c, call, cd.g.ID, refuse(http.StatusForbidden, api.CFErrDenied, "denied by aqmasd's config for scope "+cd.res.Scope.Name), true, false)
+			if e, ok := p.cat.ExtraDenied(cd.res.Scope.Name, call); ok {
+				p.refused(ctx, w, c, call, cd.g.ID, refuse(http.StatusForbidden, api.CFErrDenied, cfscope.ExtraDenyMessage(cd.res.Scope.Name, e)), true, false)
 				return
 			}
 		}
@@ -568,10 +568,21 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		for _, cd := range cands {
 			held = append(held, cd.res)
 		}
+		// "No grant covers this, ask with ...": the agent may ask (a denied call above says
+		// the owner's deny-list has it, and the agent stops).
 		rf := refuse(http.StatusForbidden, api.CFErrNoGrant, "no offered grant allows "+call.Method+" "+call.Path)
 		rf.needs = p.cat.NeedsScopeFor(call, held)
-		if rf.needs != "" {
-			rf.msg += " (request: " + rf.needs + ")"
+		switch {
+		case rf.needs == api.CFScopeAdmin:
+			rf.msg += "; no grant covers it: ask with " + rf.needs
+			if one := p.cat.CallHint(call); one != "" {
+				rf.msg += ", or for this call alone with " + one
+			}
+		case rf.needs != "":
+			rf.msg += "; no grant covers it: ask with " + rf.needs
+			if x, ok := p.cat.ExactCallOnly(call); ok {
+				rf.msg += " (" + x.Why() + ")"
+			}
 		}
 		p.refused(ctx, w, c, call, "", rf, cfscope.IsWrite(call.Method), false)
 		return
@@ -582,10 +593,10 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)
 		return
 	}
-	if admin {
-		// cf.admin reaches zones the item does not name, but only zones of the item's own
-		// account: a user token may reach other accounts' zones (decision 261205-093808-01
-		// item 8).
+	if admin || chosen.res.Scope.Name == api.CFScopeCall {
+		// cf.admin (and a cf.call grant) reaches zones the item does not name, but only zones
+		// of the item's own account: a user token may reach other accounts' zones (decision
+		// 261205-093808-01 item 8).
 		if segs := cfscope.SplitPath(call.Path); len(segs) >= 2 && strings.EqualFold(segs[0], "zones") {
 			if rf := p.checkZoneOwned(ctx, strings.ToLower(segs[1])); rf != nil {
 				p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)

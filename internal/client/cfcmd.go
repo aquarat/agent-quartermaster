@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -168,7 +169,11 @@ func (e *Env) CFScopes(ctx context.Context, item string, asJSON bool) error {
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "SCOPE\tPARAMS\tRISK\tAUTO\tSTANDING\tMODES\tTTL\tTITLE")
-	for _, s := range cat.Scopes {
+	scopes := cat.Scopes
+	if cat.Call != nil {
+		scopes = append(slices.Clone(scopes), *cat.Call) // one exact call (a broker from 0.25.0)
+	}
+	for _, s := range scopes {
 		var ps []string
 		for _, p := range s.Params {
 			k := sanitize(p.Key)
@@ -196,6 +201,9 @@ func (e *Env) CFScopes(ctx context.Context, item string, asJSON bool) error {
 		path = sanitize(cat.Item) + " SCOPE"
 	}
 	fmt.Fprintf(w, "\nRequest with: aqmas cf request %s key=value... --why \"...\"  (? = optional parameter)\n", path)
+	if cat.Call != nil {
+		fmt.Fprintf(w, "A call no scope covers, as itself: aqmas cf request %s method=METHOD path=/the/path --why \"...\"\n", strings.Replace(path, "SCOPE", api.CFScopeCall, 1))
+	}
 	return nil
 }
 
@@ -469,12 +477,8 @@ func (e *Env) CFAPI(ctx context.Context, o CFAPIOptions) error {
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return nil
 	}
-	if info.Error == api.CFErrNoGrant {
-		if cmd := NeedsScopeCommandFor(o.Item, info.NeedsScope); cmd != "" {
-			e.logf("no grant allows %s %s; request one with:\n  %s", method, sanitize(path), cmd)
-		} else {
-			e.logf("no grant allows %s %s, and no scope except cf.admin would", method, sanitize(path))
-		}
+	if note := CFRefusalNote(o.Item, method, path, info); note != "" {
+		e.logf("%s", note)
 	}
 	if info.Error == api.CFErrMixedItems {
 		e.logf("the grants offered belong to another Cloudflare item: %s", NameTheItem)

@@ -224,7 +224,9 @@ func TestCaseFoldedKeys(t *testing.T) {
 
 func TestAdminUnannotatedDenied(t *testing.T) {
 	h := newHarness(t)
+	hp := newHarness(t, func(c *config.Cloudflare) { c.DenyPreset = config.DenyPresetOn })
 	h.grant("A", api.CFScopeAdmin, nil)
+	hp.grant("A", api.CFScopeAdmin, nil)
 	z := "/zones/" + zoneA
 	for _, c := range [][2]string{
 		{"POST", z + "/access/apps"},
@@ -246,9 +248,20 @@ func TestAdminUnannotatedDenied(t *testing.T) {
 		{"PUT", "/accounts/" + acct + "/workers/domains/records/d1"},
 		{"POST", "/accounts/" + acct + "/tunnels"},
 	} {
-		expect(t, h.call(c[0], c[1], `{}`, g("A")), 403, api.CFErrDenied)
+		// Without the preset: only a grant for that exact call (POST .../rulesets is the
+		// ruleset creation route, whose body check refuses kind other than "zone").
+		r := h.call(c[0], c[1], `{}`, g("A"))
+		if c[0] == "POST" && c[1] == z+"/rulesets" {
+			expect(t, r, 403, api.CFErrDenied)
+		} else {
+			expect(t, r, 403, api.CFErrNoGrant)
+			if want := "cf.call method=" + c[0] + ";path=" + c[1]; r.Header().Get(api.CFNeedsScopeHeader) != want {
+				t.Errorf("%s %s: hint %q", c[0], c[1], r.Header().Get(api.CFNeedsScopeHeader))
+			}
+		}
+		expect(t, hp.call(c[0], c[1], `{}`, g("A")), 403, api.CFErrDenied)
 	}
-	if n := len(h.cf.requests()); n != 0 {
+	if n := len(h.cf.requests()) + len(hp.cf.requests()); n != 0 {
 		t.Fatalf("%d upstream calls", n)
 	}
 	// Replacing a ruleset by id is guarded like the entrypoint.

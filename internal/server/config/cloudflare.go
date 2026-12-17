@@ -75,6 +75,22 @@ type Cloudflare struct {
 	// are a config error. Nothing here can widen a scope (docs/CLOUDFLARE.md section 6).
 	Scopes map[string]CFScopeOverride `toml:"scopes"`
 
+	// The owner's deny-list (Forgejo #25, decision 261217-213025-01, docs/CLOUDFLARE.md
+	// section 3). Deny: "METHOD /path/template" entries no grant of this item may make, not
+	// even cf.admin or a grant for that exact call (an entry covers its path and everything
+	// below it). DenyPreset: "on" adds aqmas's former built-in list (cfscope.Preset), "off"
+	// leaves it out; "" (not set) leaves it out on a broker installed with this release and
+	// keeps it on one upgraded from an earlier release, until the owner chooses.
+	Deny       []string `toml:"deny" json:",omitempty"`
+	DenyPreset string   `toml:"deny_preset" json:",omitempty"`
+	// Calls only a grant for that exact call (cf.call) may make: never cf.admin, a named
+	// scope, an automatic or a standing approval. The built-in list (cfscope.ExactCallOnly:
+	// calls that create or return a credential usable outside aqmas, and shapes the guard rails
+	// do not check) applies unless NoBuiltinExactCallOnly; ExactCallOnly adds
+	// "METHOD /path/template" entries (path and below).
+	ExactCallOnly          []string `toml:"exact_call_only" json:",omitempty"`
+	NoBuiltinExactCallOnly bool     `toml:"no_builtin_exact_call_only" json:",omitempty"`
+
 	// Source is "" for a section read from the configuration file and SourceWeb for one the
 	// owner set on the approval page (decision 261203-141315-01): that one lives in the
 	// configuration pin, never in the file (no TOML key), and has no token source of its own
@@ -85,6 +101,12 @@ type Cloudflare struct {
 
 // SourceWeb marks a [cloudflare] section managed on the approval page.
 const SourceWeb = "web"
+
+// Values of Cloudflare.DenyPreset.
+const (
+	DenyPresetOn  = "on"
+	DenyPresetOff = "off"
+)
 
 // Validate applies the defaults and checks the section: the rules config.Load applies to
 // the file, and for a web-managed section (Source == SourceWeb) that it names no token
@@ -287,6 +309,11 @@ func (c *Cloudflare) validate() error {
 				}
 			}
 		}
+	}
+	switch c.DenyPreset {
+	case "", DenyPresetOn, DenyPresetOff:
+	default:
+		return fmt.Errorf("config: cloudflare.deny_preset must be %q or %q", DenyPresetOn, DenyPresetOff)
 	}
 	for name, o := range c.Scopes {
 		if o.MaxTTLSeconds < 0 || o.DefaultTTL < 0 {

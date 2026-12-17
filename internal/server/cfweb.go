@@ -185,6 +185,10 @@ func normalCFWeb(in api.CFWebConfig) api.CFWebConfig {
 		TraefikPlainOrigins:      cfSortedSet(in.TraefikPlainOrigins, false),
 		EmailForwardAllow:        cfSortedSet(in.EmailForwardAllow, true),
 		Scopes:                   map[string]api.CFWebScope{},
+		Deny:                     cfSortedSet(in.Deny, false),
+		DenyPreset:               strings.TrimSpace(in.DenyPreset),
+		ExactCallOnly:            cfSortedSet(in.ExactCallOnly, false),
+		NoBuiltinExactCallOnly:   in.NoBuiltinExactCallOnly,
 	}
 	for _, b := range in.WorkerBindings {
 		out.WorkerBindings = append(out.WorkerBindings, api.CFWebBindings{Script: strings.TrimSpace(b.Script), PagesProject: strings.TrimSpace(b.PagesProject), Allow: cfSortedSet(b.Allow, false)})
@@ -214,7 +218,8 @@ func cfWebEqual(a, b api.CFWebConfig) bool {
 // cfWebFrom is the web form of a [cloudflare] section (what the page shows, also for the file).
 func cfWebFrom(c *config.Cloudflare) *api.CFWebConfig {
 	w := api.CFWebConfig{AccountID: c.AccountID, ProtectedAccessHostnames: c.ProtectedAccessHostnames, ProtectedDNSNames: c.ProtectedDNSNames,
-		TraefikOrigin: c.TraefikOrigin, TraefikPlainOrigins: c.TraefikPlainOrigins, EmailForwardAllow: c.EmailForwardAllow, Scopes: map[string]api.CFWebScope{}}
+		TraefikOrigin: c.TraefikOrigin, TraefikPlainOrigins: c.TraefikPlainOrigins, EmailForwardAllow: c.EmailForwardAllow, Scopes: map[string]api.CFWebScope{},
+		Deny: c.Deny, DenyPreset: c.DenyPreset, ExactCallOnly: c.ExactCallOnly, NoBuiltinExactCallOnly: c.NoBuiltinExactCallOnly}
 	for _, o := range c.Zones {
 		w.Zones = append(w.Zones, api.CFNamed{Name: o.Name, ID: o.ID})
 	}
@@ -276,6 +281,11 @@ func (s *Server) cfConfFromWeb(w api.CFWebConfig) (*config.Cloudflare, error) {
 	}
 	c.ProtectedAccessHostnames, c.ProtectedDNSNames = nonEmpty(w.ProtectedAccessHostnames), nonEmpty(w.ProtectedDNSNames)
 	c.TraefikPlainOrigins, c.EmailForwardAllow = nonEmpty(w.TraefikPlainOrigins), nonEmpty(w.EmailForwardAllow)
+	if len(w.Deny) > 100 || len(w.ExactCallOnly) > 100 {
+		return nil, errBad("too many deny-list or exact-call-only entries")
+	}
+	c.Deny, c.ExactCallOnly = nonEmpty(w.Deny), nonEmpty(w.ExactCallOnly)
+	c.DenyPreset, c.NoBuiltinExactCallOnly = w.DenyPreset, w.NoBuiltinExactCallOnly
 	for _, o := range w.Zones {
 		c.Zones = append(c.Zones, config.CFObject{Name: o.Name, ID: o.ID})
 	}
@@ -602,6 +612,18 @@ func (s *Server) cloudflareWebRoutes(m *http.ServeMux) {
 	s.sealedEndpoint(m, "POST /api/ui/cloudflare/finish", s.cfFinish)
 }
 
+// cfDenyLists is what the page shows beside a configuration's deny-list settings.
+func (s *Server) cfDenyLists() *api.CFDenyLists {
+	out := &api.CFDenyLists{LegacyPreset: s.cfLegacyPreset(), Preset: []api.CFListEntry{}, ExactCallOnly: []api.CFListEntry{}}
+	for _, e := range cfscope.Preset() {
+		out.Preset = append(out.Preset, api.CFListEntry{Entry: e.Entry, Reason: e.Reason})
+	}
+	for _, e := range cfscope.BuiltinExactOnly() {
+		out.ExactCallOnly = append(out.ExactCallOnly, api.CFListEntry{Entry: e.Entry, Reason: e.What, Kind: e.Kind})
+	}
+	return out
+}
+
 // cfView is GET /api/ui/cloudflare (the owner's session).
 func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error) {
 	rt := s.cfr()
@@ -648,7 +670,11 @@ func (s *Server) cfView(ctx context.Context, sess string) (*api.CFWebView, error
 	}
 	if cat, err := cfscope.NewCatalogue(&config.Cloudflare{}); err == nil {
 		v.Scopes = cat.API().Scopes
+		if c := cat.API().Call; c != nil {
+			v.Scopes = append(v.Scopes, *c) // cf.call's limits are edited beside the scopes'
+		}
 	}
+	v.Lists = s.cfDenyLists()
 	tokRow, tokOK, err := q.CFTokenRow(ctx)
 	if err != nil {
 		return nil, err

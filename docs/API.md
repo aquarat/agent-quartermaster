@@ -790,8 +790,10 @@ item?}, reason, ttl_seconds, requester}`.
   words). `POST /v1/requests`, `GET /v1/requests/{id}`, its cancel and `GET /v1/grants` need an
   admission to some organisation; SSH and exec requests still need the personal organisation's.
 
-- `scope`: a catalogue name (`cf.read`, `cf.dns.edit`, ... `cf.admin`); unknown or disabled
-  -> 400. `params`: exactly the scope's keys (`zone`, `tunnel`, `script`, `project`, `db`,
+- `scope`: a catalogue name (`cf.read`, `cf.dns.edit`, ... `cf.admin`), or `cf.call` with
+  `params {method, path}` for one exact call (CLOUDFLARE.md 2.2: never automatic, never
+  standing, proxy only, at most 3600 s; a call the owner's deny-list refuses answers 400 naming
+  the entry); unknown or disabled -> 400. `params`: exactly the scope's keys (`zone`, `tunnel`, `script`, `project`, `db`,
   `bucket`, `access`, `phase`, `name`), required ones present; zone/tunnel/db are **names**
   configured in aqmasd. `mode`: `proxy` (default) or `token` (only scopes with a token
   template, and only when aqmasd has a minter token and `token_ip_condition`).
@@ -862,8 +864,10 @@ own item's account and `item` its path.
   cloudflare: CFItemInfo}`.
 - `GET /v1/cf/catalogue[?item=PATH]` -> `CFCatalogue {item, account_id, zones[], tunnels[], d1_databases[],
   scopes: [CFScopeInfo {name, title, description, params[{key, required, values?}], risk,
-  auto_approve, standing_allowed, modes[], default_ttl_seconds, max_ttl_seconds}]}`. Any
-  enrolled host. 404 when Cloudflare is not enabled.
+  auto_approve, standing_allowed, modes[], default_ttl_seconds, max_ttl_seconds}], call?:
+  CFScopeInfo}`. `call` describes `cf.call` (one exact call, CLOUDFLARE.md 2.2) when the item
+  offers it; it is kept out of `scopes`, whose form the configuration pin fingerprints (a broker
+  before 0.25.0 leaves it out). Any enrolled host. 404 when Cloudflare is not enabled.
 - `GET /v1/cf/snapshots?object=<object key>&type=<type>&grant=<id>&limit=<n>` ->
   `CFSnapshotList {snapshots: [CFSnapshot]}` newest first, without `content` (limit default
   50, max 500).
@@ -927,8 +931,12 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   `X-Aqmas-Warning`.
 - aqmasd's own refusals are Cloudflare-shaped so tools print them:
   `{"success":false,"errors":[{"code":10403,"message":"aqmas <code>: <text>"}],"messages":[],"result":null}`
-  with `X-Aqmas-Error: <code>`: `no_grant` (403; with `X-Aqmas-Needs-Scope: <scope>
-  <scope_params>` when a scope would allow the call), `denied` (403, deny-list), `guard_rail`
+  with `X-Aqmas-Error: <code>`: `no_grant` (403: no offered grant covers the call, "no grant
+  covers it: ask with …"; with `X-Aqmas-Needs-Scope: <scope> <scope_params>` when a grant
+  could: a named scope, `cf.admin`, or `cf.call method=…;path=…` for a call only a grant for
+  that call may make), `denied` (403: the owner's deny-list has the call, "the owner's
+  deny-list has this: entry \"…\"" or "preset entry \"…\" (reason)", or another account; no
+  grant can make it), `guard_rail`
   (403, or 409 for a stale tunnel config), `bad_path`/`bad_request` (400), 405, 413,
   `rate_limited` (429, `Retry-After`), `upstream` (502).
 - Synthetic: `GET /user/tokens/verify`, `GET /user`, `GET /memberships`, `GET /accounts`
@@ -1024,16 +1032,23 @@ types: `internal/api/cloudflare_web.go`.
 - `GET /api/ui/cloudflare` → `CFWebView {available, reason?, mode: off|file|web, organisation,
   path, set_id, pinned_sha256, review_waiting, restart_required, config: CFWebConfig|null,
   token: CFStoredToken|null, bucket_open, warnings[], scopes: CFScopeInfo[] (built-in, no
-  overrides), token_revision, rollback?: {anchor_repins, anchor_sha256, repins, pinned_sha256,
-  reason}}`. `token` is present whenever the `cf-proxy` bucket holds a
+  overrides; `cf.call` last), token_revision, rollback?: {anchor_repins, anchor_sha256, repins,
+  pinned_sha256, reason}, lists?: CFDenyLists {legacy_preset, preset[], exact_call_only[]}}`.
+  `lists` (0.25.0): the preset's entries and the built-in exact-call-only entries as `{entry,
+  reason, kind?}`, and `legacy_preset`, true on a broker upgraded from a release with a
+  built-in deny-list (a configuration that does not set `deny_preset` keeps the preset there).
+  `GET /api/ui/cloudflare/items` carries the same `lists`. `token` is present whenever the `cf-proxy` bucket holds a
   record; `known: false` for one sealed at seal-import that no Look up has checked yet.
 - `CFWebConfig {account_id, zones[], tunnels[], d1_databases[] ({name,id}), worker_bindings[]
   ({script, pages_project, allow[]}), protected_access_hostnames[], protected_dns_names[],
   traefik_origin, traefik_plain_origins[], email_forward_allow[], scopes: {name:
-  {disabled, max_ttl_seconds, default_ttl_seconds, no_auto_approve, no_standing, extra_deny[]}}}`
+  {disabled, max_ttl_seconds, default_ttl_seconds, no_auto_approve, no_standing, extra_deny[]}},
+  deny?[], deny_preset?, exact_call_only?[], no_builtin_exact_call_only?}`
   in one canonical form: lists sorted (objects by name, bindings by script then project),
   hostnames and addresses lower case without a trailing dot and without duplicates, scope
-  entries with nothing set dropped, every list present. The broker's `normalCFWeb` is the
+  entries with nothing set dropped, every list present except the four deny-list fields
+  (0.25.0), which are left out when empty or false, so that configurations stored before them
+  keep their form. The broker's `normalCFWeb` is the
   rule; `web/src/cfweb.ts normalConfig` mirrors it.
 - `POST /api/ui/cloudflare/token/check {attempt_id, enc, ciphertext}`: the pasted token
   `{"token": "..."}` sealed to a Vault attempt (`POST /api/ui/seal/vault/attempt`, purpose

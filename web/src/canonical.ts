@@ -1237,7 +1237,12 @@ function describeCloudflare(c: Canonical): Description {
   }
   if (breakGlass && c.action === "approve") {
     warnings.push(
-      "BREAK-GLASS: full Cloudflare access for up to 1 hour. Every API call on every zone, tunnel and app except the deny-list (API tokens, members, tunnel run tokens), and guard rails can be overridden per call. Approve only if you asked for this yourself.",
+      "BREAK-GLASS: full Cloudflare access for up to 1 hour. Every API call on every zone, tunnel and app except your deny-list and the calls only a card of their own can grant (API tokens, members, tunnel run tokens), and guard rails can be overridden per call. Approve only if you asked for this yourself.",
+    );
+  }
+  if (c.scope === "cf.call" && c.action === "approve") {
+    warnings.push(
+      `ONE CALL: exactly ${params["method"] ?? "?"} ${params["path"] ?? "?"} (any query string), as often as the agent likes for up to 1 hour. If it creates or returns a credential (an API token, a tunnel token, R2 keys, a service token, a secret), that credential keeps working after the grant ends: aqmas cannot revoke it, only Cloudflare can. Approve only if you know what the call does.`,
     );
   }
   if (token && c.action === "approve") {

@@ -78,11 +78,12 @@ func TestReadDCVRedaction(t *testing.T) {
 			t.Fatalf("admin missing %s: %s", s, r.Body)
 		}
 	}
-	// Writes stay refused: no route under cf.read, and the deny-list for everyone.
+	// Writes stay refused: no route under cf.read, and custom hostnames only for a grant of
+	// that exact call (the guard rails do not read them), not cf.admin.
 	n := len(h.cf.requests())
 	expect(t, h.call("PATCH", z+"/dnssec", map[string]any{"status": "disabled"}, g("R")), 403, api.CFErrNoGrant)
-	expect(t, h.call("POST", z+"/custom_hostnames", map[string]any{"hostname": "x.example.net"}, g("R")), 403, api.CFErrDenied)
-	expect(t, h.call("PATCH", z+"/ssl/certificate_packs/pack1", map[string]any{}, g("A")), 403, api.CFErrDenied)
+	expect(t, h.call("POST", z+"/custom_hostnames", map[string]any{"hostname": "x.example.net"}, g("A")), 403, api.CFErrNoGrant)
+	expect(t, h.call("PATCH", z+"/ssl/certificate_packs/pack1", map[string]any{}, g("R")), 403, api.CFErrNoGrant)
 	// An unconfigured zone is not cf.read's.
 	expect(t, h.call("GET", "/zones/cccccccccccccccccccccccccccccccc/dnssec", nil, g("R")), 403, api.CFErrNoGrant)
 	if len(h.cf.requests()) != n {

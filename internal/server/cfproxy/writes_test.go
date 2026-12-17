@@ -482,7 +482,8 @@ func TestD1(t *testing.T) {
 	if pushes != 0 {
 		t.Fatalf("read-only queries pushed %d", pushes)
 	}
-	expect(t, h.call("POST", "/accounts/"+acct+"/d1/database/"+dbTT+"/export", map[string]any{}, g("MG")), 403, api.CFErrDenied)
+	// An export (a download link that works without aqmas) needs a grant for that exact call.
+	expect(t, h.call("POST", "/accounts/"+acct+"/d1/database/"+dbTT+"/export", map[string]any{}, g("MG")), 403, api.CFErrNoGrant)
 }
 
 func TestWorkersScopeChecks(t *testing.T) {

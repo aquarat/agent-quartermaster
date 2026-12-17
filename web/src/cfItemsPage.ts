@@ -11,7 +11,7 @@
 // password input and is cleared as soon as it is sealed.
 import { type Child, h, replace } from "./dom";
 import { absoluteTime, ago, visibleText as vt } from "./format";
-import { type CFDiscovery, type CFWebConfig, type CFWebView, DANGEROUS_WORDS, emptyConfig, expiryNote } from "./cfweb";
+import { type CFDiscovery, type CFWebConfig, type CFWebView, DANGEROUS_WORDS, emptyConfig, expiryNote, normalConfig } from "./cfweb";
 import {
   type CFItemApplied,
   type CFItemChange,
@@ -32,7 +32,7 @@ import {
   railsOf,
   withRails,
 } from "./cfitems";
-import { type ConfigEditor, type OfferHow, configEditor, configSummary, lookupNote, permissionsBox, probesList } from "./cloudflarePage";
+import { type ConfigEditor, type OfferHow, configEditor, configSummary, lookupNote, permissionsBox, presetNotice, probesList } from "./cloudflarePage";
 import { vaultHash } from "./nav";
 import type { SealView } from "./sealPanel";
 import { newSetId } from "./vault";
@@ -380,8 +380,8 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFI
       const d = await host.api.cloudflareItemsPost!<CFDiscovery>("discover", { set_id: setId, attempt_id: pasted.attempt_id, account_id: account });
       const rails = accountRails(view, personal, account);
       editor = rails
-        ? configEditor(account, withRails(emptyConfig(account), rails.rails), view.scopes, "", { railsLocked: [h("p", { class: "bad" }, "Shared with ", rails.from.map((p, i) => [i ? ", " : "", path(p)]), ": read-only here."), h("p", { class: "hint muted" }, rails.personal ? "They are the personal item's guard rails; change them on its page." : "Change them with Configure… on one of those items; that ends the grants of every item on the account.")] })
-        : configEditor(account, null, view.scopes, new URL(location.href).hostname);
+        ? configEditor(account, withRails(emptyConfig(account), rails.rails), view.scopes, "", { lists: view.lists, railsLocked: [h("p", { class: "bad" }, "Shared with ", rails.from.map((p, i) => [i ? ", " : "", path(p)]), ": read-only here."), h("p", { class: "hint muted" }, rails.personal ? "They are the personal item's guard rails; change them on its page." : "Change them with Configure… on one of those items; that ends the grants of every item on the account.")] })
+        : configEditor(account, null, view.scopes, new URL(location.href).hostname, { lists: view.lists });
       editor.discovered(d, "setup");
       replace(found, h("h5", null, "What the token can read"), probesList(d));
       replace(editorSlot, editor.el);
@@ -571,12 +571,13 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
   );
   let found: CFDiscovery | undefined;
   let editor: ConfigEditor | undefined;
+  // On the personal item's account the rails are its, read-only here, whatever this item's
+  // chain holds.
+  const initialConfig = () => (x.rails_from && x.config && personal?.config && personal.config.account_id === x.config.account_id ? withRails(x.config, railsOf(personal.config)) : x.config);
   const openConfigure = (how: OfferHow) => {
     const others = x.shared_with.filter((p) => p !== x.rails_from);
-    // On the personal item's account the rails are its, read-only here, whatever this item's
-    // chain holds.
-    const initial = x.rails_from && x.config && personal?.config && personal.config.account_id === x.config.account_id ? withRails(x.config, railsOf(personal.config)) : x.config;
-    editor = configEditor(x.account_id, initial, view.scopes, "", x.rails_from ? { railsLocked: [h("p", null, "The personal item's (", path(x.rails_from), "): read-only here.")] } : others.length ? { railsNote: h("div", { class: "cf-shared-note bad", role: "note" }, h("p", null, h("strong", null, "Shared by every item on this account. "), "If you change them, these items get the same guard rails and their grants, rules, pending requests and open windows end too:"), itemList(view, others)) } : {});
+    const initial = initialConfig();
+    editor = configEditor(x.account_id, initial, view.scopes, "", { lists: view.lists, ...(x.rails_from ? { railsLocked: [h("p", null, "The personal item's (", path(x.rails_from), "): read-only here.")] } : others.length ? { railsNote: h("div", { class: "cf-shared-note bad", role: "note" }, h("p", null, h("strong", null, "Shared by every item on this account. "), "If you change them, these items get the same guard rails and their grants, rules, pending requests and open windows end too:"), itemList(view, others)) } : {}) });
     if (found) editor.discovered(found, how);
     const error = h("p", { class: "error", role: "alert" });
     const form = h("div", { class: "cf-configure" });
@@ -614,6 +615,12 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
   configure.hidden = !x.config || ["anchor", "chain", "token"].includes(x.held_kind) || (x.held_kind === "rails" && !!x.rails_from);
   replaceBtn.hidden = x.held_kind === "anchor" || x.held_kind === "chain";
   lookup.hidden = x.held_kind === "chain" || !t;
+  const choosePreset = configure.hidden
+    ? undefined
+    : (val: "on" | "off") => {
+        const cfg = normalConfig({ ...initialConfig()!, deny_preset: val });
+        itemCeremony(host, seal, slot, val === "on" ? "Keep the preset with passkey" : "Turn the preset off with passkey", "approve", rc, () => ({ action: "configure", set_id: x.set_id, chain_sha256: x.chain_sha256, token_revision: x.token_revision, config: cfg }), done);
+      };
   const use = `aqmas cf request ${x.path} cf.read --why "…"`;
 
   replace(
@@ -622,6 +629,7 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, view: CFIt
     h("p", { class: "muted" }, path(x.path), " in ", h("bdi", null, vt(orgTitleOf(view, x.path))), ". Never handed out: agents use it through aqmas's proxy, as ", mono(use), "."),
     heldBox,
     expiry ? h("p", { class: "warn" }, expiry) : null,
+    presetNotice(view.lists, x.config, choosePreset),
     x.warnings.map((w) => h("p", { class: "hint warn" }, vt(w))),
     facts,
     h("div", { class: "actions start cf-item-actions" }, lookup, configure, replaceBtn, remove),

@@ -314,7 +314,8 @@ func GuideJSON() GuideSummary {
 			"5": "server unreachable or TLS failure: report it, do not look for another way in", "130": "cancelled",
 		},
 		Errors: map[string]string{
-			"no_grant":               "aqmas tree get: no live read grant of this host covers the path (403); ask with aqmas tree request PATH --why TEXT",
+			"no_grant":               "aqmas tree get: no live read grant of this host covers the path (403); ask with aqmas tree request PATH --why TEXT. Cloudflare: no grant covers the call; ask with the command aqmas prints (a scope, or cf.call method=METHOD path=PATH for that call alone)",
+			"denied":                 "Cloudflare: the owner's deny-list has the call (the message names the entry); no grant can make it: stop and tell the owner, do not ask for a grant",
 			"not_admitted":           "the host is enrolled but the owner has not admitted it to an organisation; ask with aqmas org request ORG --why TEXT (or aqmas org create ORG --why TEXT for a new one); the owner decides",
 			"not_found":              "no such path or target for this host (a deleted item looks the same); check with aqmas ls / aqmas targets or ask the owner; for a path whose organisation this host is not admitted to (aqmas org ls) the answer is the same",
 			"locked":                 "the credential's bucket is closed; the owner needs one more tap, the command keeps waiting",

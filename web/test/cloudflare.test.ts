@@ -155,6 +155,28 @@ describe("cloudflare canonical: key sets", () => {
   });
 });
 
+describe("cf.call: one exact call (Forgejo #25)", () => {
+  const call = { ...req, scope: "cf.call", scope_params: "method=POST;path=/user/tokens", ttl_seconds: 900 };
+  test("a red card naming the call, saying a credential outlives the grant", () => {
+    const d = describeAction(parse(call));
+    expect(d.headline).toBe("Approve Cloudflare for agenthost: make exactly one Cloudflare API call, POST /user/tokens for 15 min, through the aqmas proxy (no secret leaves aqmas).");
+    expect(d.risk).toBe("admin");
+    expect(d.warnings.join(" ")).toMatch(/ONE CALL: exactly POST \/user\/tokens/);
+    expect(d.warnings.join(" ")).toMatch(/keeps working after the grant ends: aqmas cannot revoke it/);
+    expect(d.details!.map(partsText)).toEqual(["Method: POST", "Path: /user/tokens", "Mode: through the aqmas proxy"]);
+  });
+  test("never longer than an hour, never don't ask again, never a token, method from the closed set", () => {
+    expect(() => parse({ ...call, ttl_seconds: 7200 })).toThrow(/at most 1 hour/);
+    expect(() => parse({ ...call, standing_hours: 1 })).toThrow(/never allows auto-approval/);
+    expect(() => parse({ ...call, mode: "token", ip_condition: "203.0.113.7/32" })).toThrow(/no token mode/);
+    expect(() => parse({ ...call, scope_params: "method=HEAD;path=/user/tokens" })).toThrow(/method must be one of/);
+    expect(() => parse({ ...call, scope_params: "method=GET" })).toThrow(/needs parameter path/);
+  });
+  test("an unusual path is flagged", () => {
+    expect(describeAction(parse({ ...call, scope_params: "method=GET;path=/zones/a b" })).warnings.join(" ")).toMatch(/Path value contains unusual characters/);
+  });
+});
+
 describe("cloudflare describe()", () => {
   const head = (scope: string, scope_params = "", extra: Record<string, unknown> = {}) =>
     describeAction(parse({ ...req, scope, scope_params, ttl_seconds: 3600, ...extra })).headline;
@@ -210,7 +232,7 @@ describe("cloudflare describe()", () => {
     expect(d.breakGlass).toBe(true);
     expect(d.risk).toBe("admin");
     expect(d.warnings[0]).toMatch(/^BREAK-GLASS: full Cloudflare access for up to 1 hour/);
-    expect(d.warnings[0]).toMatch(/except the deny-list/);
+    expect(d.warnings[0]).toMatch(/except your deny-list and the calls only a card of their own can grant/);
     // A deny of it is not loud.
     expect(describeAction(parse({ ...req, action: "deny", scope: "cf.admin", scope_params: "", ttl_seconds: 0 })).warnings).toEqual([]);
   });
@@ -279,18 +301,19 @@ describe("cloudflare describe()", () => {
 });
 
 describe("cfscopes.ts matches the Go catalogue", () => {
-  test("same 17 scope names, risk, standing, max TTL, token mode and parameter keys", async () => {
+  test("same 18 scope names (cf.call beside the catalogue), risk, standing, max TTL, token mode and parameter keys", async () => {
     const root = join(import.meta.dir, "..", "..");
     const apiGo = await readFile(join(root, "internal/api/cloudflare.go"), "utf8");
     const catGo = await readFile(join(root, "internal/server/cfscope/catalogue.go"), "utf8");
     const consts = new Map<string, string>();
     for (const m of apiGo.matchAll(/^\s*(CF(?:Scope|Param|Risk)\w+)\s*=\s*"([^"]+)"/gm)) consts.set(m[1]!, m[2]!);
     const goNames = [...consts].filter(([k]) => k.startsWith("CFScope")).map(([, v]) => v);
-    expect(goNames.length).toBe(17);
+    expect(goNames.length).toBe(18);
     expect(cfScopeNames().sort()).toEqual([...goNames].sort());
 
-    const blocks = catGo.split("{scope: Scope{Name: api.").slice(1);
-    expect(blocks.length).toBe(17);
+    const exactGo = await readFile(join(root, "internal/server/cfscope/exact.go"), "utf8");
+    const blocks = [...catGo.split("{scope: Scope{Name: api.").slice(1), ...exactGo.split("\tscope: Scope{Name: api.").slice(1)];
+    expect(blocks.length).toBe(18);
     const ttl = (e: string) => {
       const t = e.trim();
       if (t === "AdminMaxTTL" || t === "hour") return 3600;

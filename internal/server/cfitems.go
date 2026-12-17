@@ -483,6 +483,7 @@ func (s *Server) buildCFItemRT(x *cfItem) (*cfRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
+	cat.SetLegacyPreset(s.cfLegacyPreset())
 	snapDir := s.cfg.Cloudflare.SnapshotDir
 	if snapDir == "" {
 		snapDir = filepath.Join(s.cfg.DataDir, "cf-snapshots")
@@ -936,6 +937,7 @@ func (s *Server) cfCatalogueRT(set string) *cfRuntime {
 	if err != nil {
 		return &cfRuntime{conf: conf, item: set}
 	}
+	cat.SetLegacyPreset(s.cfLegacyPreset())
 	return &cfRuntime{conf: conf, cat: cat, item: set}
 }
 

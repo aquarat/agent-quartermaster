@@ -269,6 +269,42 @@ func describeCFGrant(scope, params, mode string) string {
 	return s
 }
 
+// cfCallPathRE is a path cf.call can name (the broker's own check, cfscope.checkCallPath).
+var cfCallPathRE = regexp.MustCompile(`^(/[A-Za-z0-9._:@+-]+)+$`)
+
+// CFCallCommand is the request for exactly one call (cf.call, Forgejo #25), or "" when the
+// path cannot be named that way.
+func CFCallCommand(item, method, path string) string {
+	if len(path) > 253 || !cfCallPathRE.MatchString(path) {
+		return ""
+	}
+	return NeedsScopeCommandFor(item, api.CFScopeCall+" "+api.CFParamMethod+"="+method+";"+api.CFParamPath+"="+path)
+}
+
+// CFRefusalNote says what an agent does after a proxy refusal of method path (stderr): ask
+// with the command the hint names (no_grant), or stop (denied: the owner's deny-list has it,
+// and no grant can make the call). "" for other answers.
+func CFRefusalNote(item, method, path string, info CFInfo) string {
+	switch info.Error {
+	case api.CFErrNoGrant:
+		cmd := NeedsScopeCommandFor(item, info.NeedsScope)
+		switch {
+		case cmd == "":
+			return fmt.Sprintf("no grant allows %s %s, and nothing on this item can grant it", method, sanitize(path))
+		case info.NeedsScope == api.CFScopeAdmin:
+			out := fmt.Sprintf("no grant allows %s %s; request one with:\n  %s", method, sanitize(path), cmd)
+			if one := CFCallCommand(item, method, path); one != "" {
+				out += "\nor, for this one call only (the owner sees exactly it):\n  " + one
+			}
+			return out
+		}
+		return fmt.Sprintf("no grant allows %s %s; request one with:\n  %s", method, sanitize(path), cmd)
+	case api.CFErrDenied:
+		return fmt.Sprintf("%s %s is refused outright (the owner's deny-list, another account, or a rule no grant passes): no grant can make it. Stop and tell the owner; do not ask for a grant", method, sanitize(path))
+	}
+	return ""
+}
+
 // NeedsScopeCommand renders the X-Aqmas-Needs-Scope hint ("cf.dns.edit name=x;zone=y") as a
 // ready command line.
 func NeedsScopeCommand(needs string) string { return NeedsScopeCommandFor("", needs) }

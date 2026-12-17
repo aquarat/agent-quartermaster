@@ -44,6 +44,17 @@ const (
 	CFScopeR2Objects      = "cf.r2.objects"      // bucket, access read|write
 	CFScopeEmail          = "cf.email"           // zone (routing rules) + account addresses/sending
 	CFScopeAdmin          = "cf.admin"           // break-glass, 1 h, never auto, never standing
+	// CFScopeCall is one exact call (method and path, any query), for a call no named scope
+	// covers and the only grant for a call the item lists as exact-call only (Forgejo #25,
+	// docs/CLOUDFLARE.md 2.2). 1 h at most, never auto, never standing, proxy only. It is
+	// offered beside the catalogue (CFCatalogue.Call), not in its scope list.
+	CFScopeCall = "cf.call"
+)
+
+// Parameters of cf.call.
+const (
+	CFParamMethod = "method" // GET, POST, PUT, PATCH or DELETE
+	CFParamPath   = "path"   // the Cloudflare path below /client/v4, exactly as it is called
 )
 
 // Scope parameter keys (CloudflareRequest.Params). Which keys a scope takes, and which are
@@ -88,8 +99,9 @@ const (
 	CFErrorHeader = "X-Aqmas-Error"
 	// CFNeedsScopeHeader (response, CFErrNoGrant): the scope (and parameters, in canonical
 	// scope_params form) that would allow the call, e.g. "cf.dns.edit zone=example.com",
-	// so the CLI can tell the agent what to request. Absent when no scope (other than
-	// cf.admin) allows it; "cf.admin" when only the break-glass scope does.
+	// so the CLI can tell the agent what to request. "cf.admin" when only the break-glass
+	// scope does; the call itself ("cf.call method=POST;path=/...") when only a grant for that
+	// exact call may make it (Forgejo #25); absent when nothing can.
 	CFNeedsScopeHeader = "X-Aqmas-Needs-Scope"
 	// CFItemHeader (request and response, decision 261205-093808-01 item 8): the path of the
 	// Cloudflare item ("org/service/name") the call is for. In a request it is optional (the
@@ -132,8 +144,8 @@ func CFDryRun(rawQuery string) bool {
 
 // Proxy refusal codes (CFErrorHeader; also errors[0].message prefix "aqmas <code>: ").
 const (
-	CFErrNoGrant     = "no_grant"     // 403: no offered grant allows this method+path
-	CFErrDenied      = "denied"       // 403: on the deny-list (no scope can do it)
+	CFErrNoGrant     = "no_grant"     // 403: no offered grant allows this method+path: ask (X-Aqmas-Needs-Scope)
+	CFErrDenied      = "denied"       // 403: the owner's deny-list has it (the message names the entry), or another account: no grant can do it
 	CFErrGuardRail   = "guard_rail"   // 403 (409 for version conflicts): a guard rail refused the write
 	CFErrBadPath     = "bad_path"     // 400: path or query not in the accepted form
 	CFErrBadRequest  = "bad_request"  // 400: e.g. method-override header, body too large/unparseable
@@ -231,6 +243,10 @@ type CFCatalogue struct {
 	Tunnels     []CFNamedID   `json:"tunnels"`
 	D1Databases []CFNamedID   `json:"d1_databases"`
 	Scopes      []CFScopeInfo `json:"scopes"`
+	// Call describes cf.call (one exact call) when this item offers it. It is kept out of
+	// Scopes, whose form the configuration pin fingerprints; a broker before 0.25.0 leaves it
+	// out.
+	Call *CFScopeInfo `json:"call,omitempty"`
 }
 
 // CFNamedID maps a configured name to the Cloudflare id.

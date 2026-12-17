@@ -8,6 +8,8 @@ import { absoluteTime, ago, visibleText as vt } from "./format";
 import {
   type CFAction,
   type CFApplied,
+  type CFDenyLists,
+  type CFListEntry,
   type CFDiscovery,
   type CFNamed,
   type CFObjects,
@@ -51,6 +53,28 @@ const area = (id: string, values: readonly string[], placeholder: string) => {
   return t;
 };
 const field = (label: string, el: HTMLElement, hint?: string) => h("div", { class: "field" }, h("label", { for: el.id }, label), el, hint ? h("p", { class: "hint muted" }, hint) : null);
+/** The question at the upgrade (Forgejo #25): a broker upgraded from a release with a built-in
+ * deny-list keeps it as a preset until the owner keeps it (deny_preset "on") or turns it off.
+ * choose is undefined where the page cannot change the configuration (the file's). */
+export function presetNotice(lists: CFDenyLists | undefined, c: CFWebConfig | null, choose?: (v: "on" | "off") => void): HTMLElement | null {
+  if (!lists?.legacy_preset || !c || c.deny_preset) return null;
+  return h(
+    "div",
+    { class: "card warn cf-preset-notice", role: "note" },
+    h("p", null, h("strong", null, "aqmas no longer refuses Cloudflare calls on a list of its own. "), "Agents may ask for any call and you decide on the card; only the calls you list are refused outright. This item still refuses the former built-in list below, kept as a preset because this broker was upgraded: keep it, or turn it off. Either way, calls that create or return a credential (API tokens, tunnel tokens, R2 keys, ...) can only be granted on a card of their own, never under cf.admin."),
+    listBox("The former built-in list", lists.preset, true),
+    choose
+      ? h("div", { class: "actions start" }, btn("Keep it as the preset…", "approve small", () => choose("on")), btn("Turn it off…", "deny small", () => choose("off")))
+      : h("p", { class: "hint" }, "This configuration is in the configuration file: add deny_preset = \"on\" (keep) or \"off\" to [cloudflare] and review the change in Settings → Configuration."),
+  );
+}
+/** A built-in list (the preset, the exact-call-only calls) as a closed list of entries. */
+export const listBox = (title: string, xs: CFListEntry[] | undefined, open = false): HTMLElement | null => {
+  if (!xs?.length) return null;
+  const d = h("details", { class: "cf-list" }, h("summary", null, `${title} (${xs.length})`), h("ul", { class: "mono small" }, xs.map((x) => h("li", null, vt(x.entry), h("span", { class: "muted" }, " · ", vt(x.reason))))));
+  d.open = open;
+  return d;
+};
 
 // ---- the token: what to make on Cloudflare ----
 
@@ -152,7 +176,7 @@ export interface ConfigEditor {
 }
 
 /** Everything of the configuration but the account (that comes with the token). */
-export function configEditor(account: string, initial: CFWebConfig | null, scopes: CFScopeDefault[], approvalHost: string, opts: { railsLocked?: Child; railsNote?: Child } = {}): ConfigEditor {
+export function configEditor(account: string, initial: CFWebConfig | null, scopes: CFScopeDefault[], approvalHost: string, opts: { railsLocked?: Child; railsNote?: Child; lists?: CFDenyLists } = {}): ConfigEditor {
   const c = initial ?? { ...emptyConfig(account), protected_access_hostnames: approvalHost ? [approvalHost] : [] };
   const el = h("div", { class: "cf-editor" });
   const zones = objectsBox("cf-zones", "zone", c.zones);
@@ -191,6 +215,24 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
       read: () => ({ name: s.name, o: { disabled: dis.checked, max_ttl_seconds: (Number(max.value) || 0) * 60, default_ttl_seconds: o?.default_ttl_seconds ?? 0, no_auto_approve: noAuto.checked, no_standing: noStand.checked, extra_deny: deny.value.split(",").map((x) => x.trim()).filter(Boolean) } }),
     };
   });
+  // The owner's deny-list (Forgejo #25): empty unless set here; the former built-in list is a
+  // preset; the exact-call-only list says what only a card for that exact call can grant.
+  const deny = area("cf-deny", c.deny ?? [], "POST /zones/{zone}/rulesets");
+  const preset = h("select", { id: "cf-deny-preset" });
+  const legacy = !!opts.lists?.legacy_preset;
+  for (const [value, label] of [
+    ["", legacy ? "Not set: on, kept from before 0.25.0 until you choose" : "Not set: off"],
+    ["on", "On: refuse the preset's calls too"],
+    ["off", "Off"],
+  ] as const) {
+    const o = h("option", null, label);
+    o.value = value;
+    preset.append(o);
+  }
+  preset.value = c.deny_preset ?? "";
+  const exact = area("cf-exact", c.exact_call_only ?? [], "POST /zones/{zone}/logpush");
+  const noBuiltin = h("input", { type: "checkbox", id: "cf-no-builtin-exact" });
+  noBuiltin.checked = !!c.no_builtin_exact_call_only;
   append(el, [
     h("h5", null, "What agents may name"),
     h("p", { class: "hint muted" }, "Everything the token reaches is offered, ticked: the token is the list of what agents may ask for. Agents use these names in parameters such as zone=, tunnel= and db=; an unticked one can only be reached with cf.admin. Untick a tunnel agents should not edit routinely. A zone the token gains later is not added by itself: Look up shows it, and you add it here (one tap)."),
@@ -208,6 +250,14 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
     field("Addresses email routing may forward to (one per line)", email),
     h("h5", null, "Data bindings of Workers and Pages projects"),
     field("One line per Worker or Pages project: “worker NAME: kind:value …” or “pages NAME: …”", bindings, "Kinds: d1 (a configured D1 name), r2, kv (namespace ID), service, queue, durable_object, hyperdrive, vectorize, analytics_engine, secrets_store, dispatch_namespace, mtls, workflow, pipeline, send_email. Without a line, deploys that bind data are refused."),
+    h("h5", null, "Deny-list"),
+    h("p", { class: "hint muted" }, "Agents may ask for any call: one no scope covers is asked for as itself (cf.call), on a red card naming it. Only what you list here is refused outright, under every grant, cf.admin included, and the refusal names the entry. One “METHOD /path” per line (* for any method, {x} for any segment); an entry covers its path and everything below it."),
+    field("Refused outright (one per line)", deny),
+    field("The preset (aqmas's former built-in deny-list)", preset, legacy ? "This broker was upgraded from a release that had the list built in, so it stays on until you choose." : undefined),
+    listBox("The preset's entries", opts.lists?.preset),
+    field("Only on a card of their own (one per line)", exact, "Calls only a grant for that exact call (cf.call) may make: never cf.admin, a scope, an automatic or a “don't ask again” approval. The built-in list below (calls that create or return a credential, and writes the guard rails do not check) applies too, unless you leave it out."),
+    h("label", null, noBuiltin, " Leave out the built-in list of calls that need a card of their own"),
+    listBox("Built-in: only on a card of their own", opts.lists?.exact_call_only),
     h("h5", null, "Scope limits (narrowing only)"),
     h("table", { class: "cf-scope-table" }, h("thead", null, h("tr", null, h("th", null, "Scope"), h("th", null, "Off"), h("th", null, "No auto"), h("th", null, "No “approve similar”"), h("th", null, "Longest grant (min)"), h("th", null, "Extra deny"))), h("tbody", null, scopeRows.map((r) => r.tr))),
   ]);
@@ -238,6 +288,10 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
         traefik_plain_origins: lines(plain),
         email_forward_allow: lines(email),
         scopes: sc,
+        deny: lines(deny),
+        deny_preset: preset.value,
+        exact_call_only: lines(exact),
+        no_builtin_exact_call_only: noBuiltin.checked,
       });
     },
     discovered(d: CFDiscovery, how: OfferHow) {
@@ -421,7 +475,7 @@ function drawSetup(root: HTMLElement, host: VaultHost, seal: SealView, view: CFW
     go(3);
     try {
       const d = await host.api.cloudflarePost!<CFDiscovery>("discover", { attempt_id: pasted.attempt_id, account_id: account });
-      editor = configEditor(account, null, view.scopes, new URL(location.href).hostname);
+      editor = configEditor(account, null, view.scopes, new URL(location.href).hostname, { lists: view.lists });
       editor.discovered(d, "setup");
       replace(found, h("h5", null, "What the token can read"), probesList(d));
       replace(editorSlot, editor.el);
@@ -489,6 +543,10 @@ export function configSummary(c: CFWebConfig): HTMLElement {
     h("dd", null, vt(list(c.worker_bindings.map((b) => `${b.script || b.pages_project}: ${b.allow.join(" ") || "none"}`)))),
     h("dt", null, "Scope limits"),
     h("dd", null, vt(list(scopeLines))),
+    h("dt", null, "Deny-list"),
+    h("dd", null, vt(list(c.deny ?? [])), c.deny_preset ? ` · preset ${c.deny_preset}` : " · preset not set"),
+    h("dt", null, "Own card only"),
+    h("dd", null, vt(list(c.exact_call_only ?? [])), c.no_builtin_exact_call_only ? " · built-in list left out" : " · and the built-in list"),
   );
 }
 
@@ -516,7 +574,7 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
   let found: CFDiscovery | undefined;
   let editor: ConfigEditor | undefined;
   const openConfigure = (how: OfferHow) => {
-    editor = configEditor(v.config!.account_id, v.config, v.scopes, "");
+    editor = configEditor(v.config!.account_id, v.config, v.scopes, "", { lists: v.lists });
     if (found) editor.discovered(found, how);
     const error = h("p", { class: "error", role: "alert" });
     replace(
@@ -541,6 +599,13 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
   const remove = btn("Remove Cloudflare…", "deny small", () => changeCeremony(host, seal, v, slot, "Remove with passkey", "remove", () => ({ action: "remove", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision }), undefined, () => (host.changed(), reload())));
   const file = v.mode === "file";
   configure.hidden = remove.hidden = v.mode !== "web" || !!v.rollback;
+  const choosePreset =
+    v.mode === "web" && !v.rollback && v.config
+      ? (val: "on" | "off") => {
+          const cfg = normalConfig({ ...v.config!, deny_preset: val });
+          changeCeremony(host, seal, v, slot, val === "on" ? "Keep the preset with passkey" : "Turn the preset off with passkey", "configure", () => ({ action: "configure", pinned_sha256: v.pinned_sha256, token_revision: v.token_revision, config: cfg }), undefined, () => (host.changed(), reload()));
+        }
+      : undefined;
   // While a rollback holds Cloudflare the only change is the confirmation (then Configure).
   replaceBtn.hidden = !!v.rollback;
   replace(
@@ -553,6 +618,7 @@ function drawItem(root: HTMLElement, host: VaultHost, seal: SealView, v: CFWebVi
     v.review_waiting ? h("p", { class: "warn" }, "A configuration change waits in Settings → Configuration: changes here wait for it.") : null,
     v.rollback ? rollbackBox(host, seal, v, slot, reload) : null,
     expiry ? h("p", { class: "warn" }, expiry) : null,
+    presetNotice(v.lists, v.config, choosePreset),
     v.warnings.map((w) => h("p", { class: "hint warn" }, vt(w))),
     tokenFacts,
     v.config ? configSummary(v.config) : null,

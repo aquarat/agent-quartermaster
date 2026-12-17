@@ -158,8 +158,16 @@ func TestMatchRestAndWhen(t *testing.T) {
 	}
 }
 
+// presetCfg is matchCfg with the preset (aqmas's former built-in deny-list) on.
+func presetCfg() *config.Cloudflare {
+	c := matchCfg()
+	c.DenyPreset = config.DenyPresetOn
+	return c
+}
+
+// The preset refuses what the built-in deny-list refused before 0.25.0 (Forgejo #25).
 func TestDenyList(t *testing.T) {
-	c := mustCat(t, matchCfg())
+	c := mustCat(t, presetCfg())
 	admin := grant(t, c, api.CFScopeAdmin, nil)
 	a := "/accounts/" + tAcct
 	denied := []struct {
@@ -279,7 +287,7 @@ func TestAdminAnnotations(t *testing.T) {
 	if _, ok := c.Match(admin, call("DELETE", "/zones/"+tZone+"/dns_records/x1")); ok {
 		t.Fatal("extra_deny ignored")
 	}
-	if !c.ExtraDenied("cf.admin", call("DELETE", "/zones/"+tZone+"/dns_records/x1")) {
+	if e, ok := c.ExtraDenied("cf.admin", call("DELETE", "/zones/"+tZone+"/dns_records/x1")); !ok || e != "DELETE /zones/{zone}/dns_records" {
 		t.Fatal("ExtraDenied")
 	}
 	dns := grant(t, c, api.CFScopeDNSEdit, map[string]string{"zone": "example.com"})
@@ -313,7 +321,8 @@ func TestNeedsScopeNarrowest(t *testing.T) {
 		"PUT /zones/" + tZone + "/rulesets/phases/http_request_sbfm/entrypoint": "cf.admin",
 		"PUT /accounts/" + tAcct + "/access/organizations":                      "cf.access.idp-org",
 		"DELETE /zones/" + tZone + "/email/routing/rules/abc":                   "cf.email zone=example.com",
-		"POST /accounts/" + tAcct + "/workers/scripts/hello/tails":              "",
+		"POST /accounts/" + tAcct + "/workers/scripts/hello/tails":              "cf.admin",
+		"POST /accounts/" + tAcct + "/r2/temp-access-credentials":               "cf.call method=POST;path=/accounts/" + tAcct + "/r2/temp-access-credentials",
 	}
 	for k, want := range cases {
 		m, p, _ := strings.Cut(k, " ")
@@ -404,11 +413,21 @@ func TestRulesetCreateRoute(t *testing.T) {
 	if got := c.NeedsScope(create); got != "cf.rulesets zone=example.com" {
 		t.Fatalf("hint %q", got)
 	}
+	// Deleting a ruleset: only a grant for that exact call (the preset refuses it outright).
 	del := call("DELETE", "/zones/"+tZone+"/rulesets/abc")
-	if dv := c.CheckDeny(del); !dv.Denied {
-		t.Fatal("ruleset deletion not denied")
+	if dv := c.CheckDeny(del); dv.Denied {
+		t.Fatal("ruleset deletion denied without the preset")
+	}
+	if x, ok := c.ExactCallOnly(del); !ok || x.Kind != ExactUnguarded {
+		t.Fatalf("ruleset deletion is not exact-call only: %+v", x)
 	}
 	if _, ok := c.Match(admin, del); ok {
 		t.Fatal("admin deleted a ruleset")
+	}
+	if got := c.NeedsScope(del); got != "cf.call method=DELETE;path=/zones/"+tZone+"/rulesets/abc" {
+		t.Fatalf("hint %q", got)
+	}
+	if dv := mustCat(t, presetCfg()).CheckDeny(del); !dv.Denied || dv.Source != DenyPreset {
+		t.Fatal("ruleset deletion not denied by the preset")
 	}
 }

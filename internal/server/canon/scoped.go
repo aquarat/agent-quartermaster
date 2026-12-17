@@ -153,7 +153,7 @@ func validateV2(a Action, nonce string) error {
 	if a.SoftCap <= 0 || a.HardCap <= 0 || a.StandingDefault < 0 || a.StandingDefault > a.StandingSoftCap || a.BeyondSoft != (a.Indefinite || a.TTLSeconds > a.SoftCap) || a.StandingBeyondSoft != (a.StandingIndefinite || a.StandingHours > a.StandingSoftCap/3600 || a.StandingSeconds > a.StandingSoftCap) {
 		return errors.New("invalid duration risk binding")
 	}
-	if a.Indefinite && (a.Kind != KindCloudflare || a.Scope == api.CFScopeAdmin || a.Scope == api.CFScopeReadPrivate || !a.OffersIndefinite || a.TTLSeconds != 0) || a.StandingIndefinite && (!a.OffersStanding || !a.OffersStandingIndefinite || a.StandingHours != 0) {
+	if a.Indefinite && (a.Kind != KindCloudflare || a.Scope == api.CFScopeAdmin || a.Scope == api.CFScopeReadPrivate || a.Scope == api.CFScopeCall || !a.OffersIndefinite || a.TTLSeconds != 0) || a.StandingIndefinite && (!a.OffersStanding || !a.OffersStandingIndefinite || a.StandingHours != 0) {
 		return errors.New("ineligible indefinite choice")
 	}
 	return nil

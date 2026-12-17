@@ -1,7 +1,7 @@
 // Cloudflare from the web: the configuration's canonical form (the broker's normalCFWeb), the
 // prefilled Cloudflare links, the simple checks, and the text the page expects before a tap.
 import { describe, expect, test } from "bun:test";
-import { ENDS_ALL, ENDS_NOTHING, PERMISSIONS, configName, configProblem, emptyConfig, expectedText, expiryNote, normalConfig, sameConfig, tokenTemplateURL, type CFPreview } from "../src/cfweb";
+import { ENDS_ALL, ENDS_NOTHING, PERMISSIONS, configName, configProblem, emptyConfig, expectedText, expiryNote, normalConfig, presetApplies, sameConfig, tokenTemplateURL, type CFPreview } from "../src/cfweb";
 import { canonicalJSON } from "../src/vault";
 
 const ACCT = "0123456789abcdef0123456789abcdef";
@@ -24,6 +24,26 @@ describe("the configuration's canonical form", () => {
     expect(Object.keys(n.scopes)).toEqual(["cf.email"]);
     expect(n.scopes["cf.email"]!.extra_deny).toEqual(["POST /zones/{x}"]);
     expect(sameConfig(normalConfig(n), n)).toBe(true);
+  });
+  test("the deny-list fields are left out when empty, sorted when set (Forgejo #25, as normalCFWeb)", () => {
+    const empty = normalConfig({ ...emptyConfig(ACCT), deny: [" "], deny_preset: "", exact_call_only: [], no_builtin_exact_call_only: false });
+    expect(Object.keys(empty)).not.toContain("deny");
+    expect(canonicalJSON(empty)).toBe(canonicalJSON(normalConfig(emptyConfig(ACCT))));
+    const set = normalConfig({ ...emptyConfig(ACCT), deny: ["POST /zones", "GET /user/tokens", "POST /zones"], deny_preset: " off ", exact_call_only: ["POST /zones/{zone}/logpush"], no_builtin_exact_call_only: true });
+    expect(set.deny).toEqual(["GET /user/tokens", "POST /zones"]);
+    expect(set.deny_preset).toBe("off");
+    expect(set.exact_call_only).toEqual(["POST /zones/{zone}/logpush"]);
+    expect(set.no_builtin_exact_call_only).toBe(true);
+    expect(sameConfig(normalConfig(set), set)).toBe(true);
+  });
+  test("whether the preset applies", () => {
+    const c = emptyConfig(ACCT);
+    const lists = (legacy: boolean) => ({ legacy_preset: legacy, preset: [], exact_call_only: [] });
+    expect(presetApplies(c, lists(false))).toBe(false);
+    expect(presetApplies(c, lists(true))).toBe(true);
+    expect(presetApplies({ ...c, deny_preset: "off" }, lists(true))).toBe(false);
+    expect(presetApplies({ ...c, deny_preset: "on" }, lists(false))).toBe(true);
+    expect(presetApplies(c, undefined)).toBe(false);
   });
   test("configuration names for discovered objects", () => {
     expect(configName("Home_Tunnel")).toBe("home-tunnel");

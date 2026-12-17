@@ -111,6 +111,14 @@ func (s *Server) cfr() *cfRuntime {
 // cfConf is the Cloudflare configuration being served: the file's, or the web-managed one.
 func (s *Server) cfConf() *config.Cloudflare { return s.cfr().conf }
 
+// cfLegacyPreset says whether a Cloudflare configuration that does not set deny_preset keeps
+// the former built-in deny-list (the preset): only on a broker upgraded from a release that
+// had it built in (store.CFDenyLegacy; decision 261217-213025-01). It fails closed.
+func (s *Server) cfLegacyPreset() bool {
+	v, err := s.store.Q().CFDenyLegacy(context.Background())
+	return v || err != nil
+}
+
 // setupCloudflare loads the parent tokens and builds the catalogue, proxy and minter. Any
 // failure is fatal: aqmasd does not start with a half-configured Cloudflare section.
 func (s *Server) setupCloudflare(o Options) error {
@@ -132,6 +140,7 @@ func (s *Server) buildCF(cf *config.Cloudflare, start bool) (*cfRuntime, error) 
 	if err != nil {
 		return nil, err
 	}
+	cat.SetLegacyPreset(s.cfLegacyPreset())
 	var proxyTok string
 	var provider func(context.Context) (string, error)
 	if s.seal != nil {

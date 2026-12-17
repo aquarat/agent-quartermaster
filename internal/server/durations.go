@@ -28,9 +28,13 @@ func (s *Server) limits(ctx context.Context, q *store.Q, b organisations.Resourc
 	if err != nil {
 		return limits{}, err
 	}
-	r, err := q.ScopeRule(ctx, b.SetID, scope, b.PolicyRevision)
-	if err != nil {
-		return limits{}, err
+	// cf.call (one exact call) has no rule of its own in an organisation's policy: never
+	// automatic, never "don't ask again", never relaxed (decision 261217-213025-01).
+	r := api.CatalogueRule{Set: b.SetID, Scope: scope}
+	if b.Kind != "cloudflare-proxy" || scope != api.CFScopeCall {
+		if r, err = q.ScopeRule(ctx, b.SetID, scope, b.PolicyRevision); err != nil {
+			return limits{}, err
+		}
 	}
 	return s.resourceLimits(b, r, p)
 }
@@ -67,7 +71,7 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 		}
 		l.Hard = min(s.cfg.TTL.MaxSeconds, sc.MaxTTL)
 		switch scope {
-		case api.CFScopeAdmin:
+		case api.CFScopeAdmin, api.CFScopeCall:
 			l.Hard = min(l.Hard, 3600)
 		case api.CFScopeReadPrivate:
 			l.Hard = min(l.Hard, 7200)
@@ -78,9 +82,12 @@ func (s *Server) resourceLimits(b organisations.Resource, r api.CatalogueRule, p
 			// from the start (decision 261205-093808-01 item 4), within the scope's limits.
 			l.DefaultTTL = p.Default
 		}
+		if scope == api.CFScopeCall {
+			l.DefaultTTL = min(sc.DefaultTTL, l.Hard)
+		}
 		l.Auto = r.Auto && sc.AutoApprove
 		l.Standing = r.Standing && sc.StandingAllowed
-		if r.Relax && scope != api.CFScopeAdmin && scope != api.CFScopeReadPrivate {
+		if r.Relax && scope != api.CFScopeAdmin && scope != api.CFScopeReadPrivate && scope != api.CFScopeCall {
 			l.Hard = maxFinite
 			l.Forever = p.Indefinite
 			if cap := rt.conf.Scopes[scope].MaxTTLSeconds; cap > 0 {

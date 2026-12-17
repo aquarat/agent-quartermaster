@@ -30,6 +30,11 @@ describe("Cloudflare cards", () => {
   // Extra items the tests need, added before the first render.
   const tokenStanding = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.pages", { project: "shopfront" }, "token"), standing_allowed: true });
   const unknown = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), scope: "cf.mystery", title: "Mystery" });
+  // One exact call (Forgejo #25), with the note the broker puts on a credential call.
+  const oneCall = m.store.spawnCloudflare(
+    { ...mockPendingCloudflare("cf.call", { method: "POST", path: "/user/tokens" }), risk: "admin", notes: ["This call creates or returns a credential that works outside aqmas: a new API token. Ending the grant does not revoke it; only Cloudflare can (delete or roll it there)."] },
+    { ttl_requested: 900, ttl_max: 3600 },
+  );
   // Two items whose titles are the same in two organisations: only the signed slugs tell them apart.
   const facts = (org: string, account: string) => ({ org_id: "1".repeat(32), org_slug: org, org_title: "Acme", service_id: "2".repeat(32), service_slug: "cloudflare", service_title: "Cloudflare", set_id: "3".repeat(32), set_slug: "main", set_title: "Main", account_id: account, resource_ids: "", ip_condition: "" });
   const twinA = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), item: "client-a/cloudflare/main", account_id: "a".repeat(32), account_name: "Acme Ltd", token_digest: "0011223344556677" }, { scoped_facts: facts("client-a", "a".repeat(32)) });
@@ -186,6 +191,18 @@ describe("Cloudflare cards", () => {
     const el = await openApprove("01JDEMO0CF0TUNNEL00000010");
     expect([...el.querySelectorAll(".cf-details li")].map((l) => l.textContent)).toEqual(["Tunnel: main", "Mode: through the aqmas proxy"]);
     dialog().close();
+  });
+
+  test("cf.call: a red card naming the call, with the broker's note, and no don't ask again", async () => {
+    const c = card(oneCall.id);
+    expect(c.classList.contains("high")).toBe(true);
+    expect(c.querySelector(".breakglass")!.textContent).toMatch(/^ONE CALL: exactly this method and path/);
+    expect(c.querySelector(".cf-call-note")!.textContent).toContain("Ending the grant does not revoke it");
+    const facts = [...c.querySelectorAll(".facts dt")].map((d) => [d.textContent, d.nextElementSibling!.textContent]);
+    expect(facts).toContainEqual(["Method", "POST"]);
+    expect(facts).toContainEqual(["Path", "/user/tokens"]);
+    const dlg = await openApprove(oneCall.id);
+    expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
   });
 
   test("an unknown scope: Approve is disabled and the card says why", () => {
