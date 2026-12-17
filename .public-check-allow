@@ -15,3 +15,5 @@ line:secret-assignment "token": fj(Bot|Admin)Token
 path:secret-assignment internal/server/linscope/schema/schema.graphql
 # The data tree's tests name created items by their audit object ("credential_set:" + ID).
 line:secret-assignment "credential_set:"\+treeNewID
+# A fake Tailscale key the "don't ask again" ceiling tests store and look for (a sentinel, not a secret).
+match:secret-tailscale-key tskey-long-rule-sentinel
