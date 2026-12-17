@@ -5,7 +5,7 @@
   the long rules and still offer them; offer "don't ask again" for signing (the "oracle" rule);
   one per-item control, as built; policy automatic approvals lapse after a configurable time;
   a contributor (AI agent) for the choices below
-- Status: on branch `issue-23-followups`, not released
+- Status: released in 0.24.0
 - Supersedes in part: `261215-150000-01-dont-ask-again-24h.md` (the 24-hour ceiling for every
   kind, the start-up pass, the refusal of `standing_indefinite`, "no rule for signing")
 - Changes: `docs/SIGNING.md` and `docs/SSH-KEYS.md` "Don't ask again"; `docs/API.md` (TTL

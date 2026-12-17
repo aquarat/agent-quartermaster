@@ -3,7 +3,7 @@
 - Date: 2026-12-15
 - Decided by: a contributor (AI agent), building Forgejo issue #19, which left the
   domain-validation question to the build
-- Status: on branch `issue-19-cf-read-routes`, not released
+- Status: released in 0.24.0
 - Changes: `docs/CLOUDFLARE.md` §2.1 (cf.read routes, R annotation), §3.3 (route redactions),
   §8 (proxy parent permissions); the approval page's permission checklist
 

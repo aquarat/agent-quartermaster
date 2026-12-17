@@ -4,7 +4,7 @@
 - Decided by: the owner (Forgejo #24, comment 339: "The recommendations are fine, please
   proceed with those suggested fixes", answering comments 327 and 330), and a contributor (AI
   agent) for the details below.
-- Status: built on branch `issue-24-followups`
+- Status: released in 0.24.0
 - Follows: `261215-141500-01-ruleset-creation-and-zone-reach.md`, whose open questions 1 to 3
   this answers. Its question 4 (SSL and Certificates Read on the proxy parent) was settled by
   `261215-133527-01`.

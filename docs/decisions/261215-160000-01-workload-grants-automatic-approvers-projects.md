@@ -4,7 +4,7 @@
 - Decided by: the owner (answers on Forgejo issue #16, 2026-12-15, to the questions of
   `261213-235700-01`), built by a contributor (AI agent); the readings and safeguards below
   are the contributor's, and question 1 at the end is the owner's
-- Status: built on branch `issue-16-increment-2`, for independent review before merge
+- Status: released in 0.24.0
 - Builds on: `261213-235700-01-workload-grants.md` (the first increment, 0.23.0), whose
   question list now points here
 - Changes: [WORKLOADS.md](../WORKLOADS.md) §1-3, 5-8; API.md "Workload grants"; the guide

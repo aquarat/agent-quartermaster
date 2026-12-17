@@ -8,7 +8,7 @@
   ability for the user to deselect some of those domains/zones/scopes/grants, but this is an
   unlikely scenario."); a contributor (AI agent) for the form. The questions below were put to
   the owner on #21. This change builds the recommended option of each.
-- Status: built on branch `issue-21-cf-item-defaults`
+- Status: released in 0.24.0
 - Changes: `docs/CLOUDFLARE.md` §1, §8.1, §8.2; `docs/API.md` §5.8 (`CFDiscovery`)
 
 ## What changes

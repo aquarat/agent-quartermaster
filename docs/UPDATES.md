@@ -496,7 +496,7 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
-**Unreleased: rolling back the next release to 0.23.0.** The automatic rollback right after an
+**Rolling back from 0.24.0 to 0.23.0.** The automatic rollback right after an
 install is unaffected. By hand, the short list first; each change's note follows.
 
 - Delete every Linear item (Vault → the item → Delete), and revoke its key in Linear if it

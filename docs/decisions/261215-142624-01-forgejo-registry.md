@@ -5,7 +5,7 @@
   pull container images (docker credential helper or /v2/ proxy)"). The owner was asked three
   design questions on the issue. The answers built here are the recommended ones, and each is
   easy to change.
-- Status: first version on branch `issue-18-fj-registry`
+- Status: released in 0.24.0
 - Changes: `docs/FORGEJO.md` §6, `docs/API.md` "Forgejo", `docs/AGENTS.md`; the `registry`
   capability, `registry` owners on grants and `registry_url` in the bounds (`fjaccess`);
   `ANY /fj/v2/{path}` on the agent API; `aqmas fj registry`

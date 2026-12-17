@@ -8,7 +8,7 @@ is `261217-112314-01-ruleset-refs-dry-runs-targets.md`.
   can't create a zone's first ruleset (POST is on the deny-list; the protected-hostname guard
   ignores the zone)"). The owner's open questions are at the end; until they are answered, the
   cautious option is built.
-- Status: built on branch `issue-24-cf-rulesets`
+- Status: released in 0.24.0
 - Changes: `cf.rulesets` gains `POST /zones/{zone}/rulesets`, which leaves the deny-list;
   `ruleset-protected-hostname` and `ruleset-protected-removal` compare a zone's rules only with
   the protected hostnames the zone's rules can reach, when aqmasd can confirm that.
