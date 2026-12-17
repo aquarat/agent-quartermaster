@@ -507,6 +507,10 @@ hand, the short list first; each change's note follows.
   `no_builtin_exact_call_only`: take them out first (Configure on the item's page; in the
   configuration file delete the lines, which 0.24.0 refuses as unknown keys). Copy each `deny`
   entry that must stay refused into the extra deny entries of every scope (0.24.0 reads those).
+- If a Cloudflare configuration has scope limits for `cf.call` (`[cloudflare.scopes."cf.call"]`
+  in the file, or a `cf.call` row of the item's scope limits on its page): take them out first.
+  0.24.0 refuses an unknown scope there: with such a personal configuration aqmasd does not
+  start, and another item is held ("its configuration cannot be served").
   Nothing else needs doing first.
 
 The notes, change by change:
@@ -548,8 +552,9 @@ The notes, change by change:
     return a credential usable outside aqmas, and writes the guard rails do not check), which
     only a `cf.call` grant for that exact call may make, on a red card of its own. The named
     scopes cover nothing new. Guard rails are unchanged.
-  - **New**: `cf.call` (one exact call), the owner's `deny` entries, `exact_call_only`,
-    `no_builtin_exact_call_only`. Refusals say which kind they are (`no_grant`: "no grant
+  - **New**: `cf.call` (one exact call; it also honours `cf.admin`'s `extra_deny`, so an
+    existing entry there keeps the call from every break-glass grant), the owner's `deny`
+    entries, `exact_call_only`, `no_builtin_exact_call_only`. Refusals say which kind they are (`no_grant`: "no grant
     covers it: ask with …"; `denied`: "the owner's deny-list has this: entry …"). The
     catalogue's scope list and every pinned fingerprint are unchanged (`cf.call` is answered
     beside it, as `call`); configurations without the new keys keep their form.

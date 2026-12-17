@@ -321,7 +321,7 @@ func TestNeedsScopeNarrowest(t *testing.T) {
 		"PUT /zones/" + tZone + "/rulesets/phases/http_request_sbfm/entrypoint": "cf.admin",
 		"PUT /accounts/" + tAcct + "/access/organizations":                      "cf.access.idp-org",
 		"DELETE /zones/" + tZone + "/email/routing/rules/abc":                   "cf.email zone=example.com",
-		"POST /accounts/" + tAcct + "/workers/scripts/hello/tails":              "cf.admin",
+		"POST /accounts/" + tAcct + "/workers/scripts/hello/tails":              "cf.call method=POST;path=/accounts/" + tAcct + "/workers/scripts/hello/tails",
 		"POST /accounts/" + tAcct + "/r2/temp-access-credentials":               "cf.call method=POST;path=/accounts/" + tAcct + "/r2/temp-access-credentials",
 	}
 	for k, want := range cases {

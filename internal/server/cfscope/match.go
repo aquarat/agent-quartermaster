@@ -272,7 +272,7 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if c.CheckDeny(call).Denied || isSynthetic(call.Method, call.Path) {
 		return Route{}, false
 	}
-	if _, ok := c.ExtraDenied(scope, call); ok {
+	if _, ok := c.GrantExtraDenied(scope, call); ok {
 		return Route{}, false
 	}
 	if scope == api.CFScopeCall {

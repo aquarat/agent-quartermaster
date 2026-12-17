@@ -95,7 +95,8 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 	//   ssh high-risk ................ TestNoStandingForHighRisk (review_fixes_test.go)
 	//   exec high .................... TestExecHighTier (exec_test.go)
 	//   cloudflare restricted ........ TestCFStandingRefusedAndAdminCap (cloudflare_test.go)
-	//                                  and the catalogue check just below
+	//                                  and TestCFItemsCallRequestedApprovedMade (cf.call,
+	//                                  cfcall_test.go), and the catalogue check just below
 	//   bastion ...................... TestBastionInspect, TestBastionRootAllowlistAndCap
 	//   ssh-handout .................. TestSSHKeyDontAskAgain (sshstanding_test.go)
 	//   github high-risk ............. TestGitHubProxy (github_test.go); Forgejo shares the
@@ -106,7 +107,7 @@ func TestEveryRequestKindDecidesStanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{api.CFScopeAdmin, api.CFScopeReadPrivate, api.CFScopeAccessIdPOrg, api.CFScopeEmail} {
+	for _, s := range []string{api.CFScopeAdmin, api.CFScopeCall, api.CFScopeReadPrivate, api.CFScopeAccessIdPOrg, api.CFScopeEmail} {
 		if sc, ok := cat.Lookup(s); ok && sc.StandingAllowed {
 			t.Errorf("%s allows a don't-ask-again rule", s)
 		}

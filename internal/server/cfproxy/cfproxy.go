@@ -559,8 +559,8 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 	}
 	if chosen == nil {
 		for _, cd := range cands {
-			if e, ok := p.cat.ExtraDenied(cd.res.Scope.Name, call); ok {
-				p.refused(ctx, w, c, call, cd.g.ID, refuse(http.StatusForbidden, api.CFErrDenied, cfscope.ExtraDenyMessage(cd.res.Scope.Name, e)), true, false)
+			if msg, ok := p.cat.GrantExtraDenied(cd.res.Scope.Name, call); ok {
+				p.refused(ctx, w, c, call, cd.g.ID, refuse(http.StatusForbidden, api.CFErrDenied, msg), true, false)
 				return
 			}
 		}

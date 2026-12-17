@@ -335,7 +335,8 @@ cf.call method=POST path=/accounts/<id>/r2/temp-access-credentials --why "..."`.
   narrow it (`[cloudflare.scopes."cf.call"]`: `disabled`, `max_ttl_seconds`,
   `default_ttl_seconds`, `extra_deny`).
 - The owner's deny-list (§3) applies: a request for a denied call is refused at once, naming
-  the entry. Guard rails and snapshots apply as for `cf.admin` (the route the call would have
+  the entry. So does `cf.admin`'s `extra_deny` besides `cf.call`'s own: what the owner keeps
+  from the break-glass scope, a grant for one call does not make either. Guard rails and snapshots apply as for `cf.admin` (the route the call would have
   under a named scope gives them); none can be overridden (`X-Aqmas-Override` is refused). An
   unconfigured zone is reached only when it belongs to the item's account, as for `cf.admin`.
 - `cf.call` is offered beside the catalogue, not in it: `GET /v1/cf/catalogue` answers it as
@@ -354,19 +355,23 @@ built-in deny-list):
   `/accounts/*/members`, `/memberships` and `/user`; `/accounts/*/cfd_tunnel/*/token`,
   `…/management`, `/accounts/*/warp_connector/*/token`, `/accounts/*/tunnels/*/token`; `POST
   /accounts/*/cfd_tunnel`, `PUT|PATCH /accounts/*/cfd_tunnel/*` (a tunnel's secret); `POST
-  /accounts/*/access/service_tokens`, `…/service_tokens/*/rotate|refresh`; `GET
-  /accounts/*/challenges/widgets/*` and `…/rotate_secret` (Turnstile secrets); `POST
-  /accounts/*/r2/temp-access-credentials`; `/accounts/*/d1/database/*/export` (a download
-  link); `POST /certificates` (origin certificates).
+  /accounts/*/access/service_tokens`, `…/service_tokens/*/rotate|refresh`, and the same under
+  `/zones/*/access/service_tokens`; `GET /accounts/*/challenges/widgets/*` and
+  `…/rotate_secret` (Turnstile secrets); `POST /accounts/*/r2/temp-access-credentials`;
+  `/accounts/*/d1/database/*/export` (a download link); `POST /certificates` (origin
+  certificates); `/accounts/*/workers/scripts/*/tails` and `/accounts/*/workers/tails` and below
+  (a live-log URL that streams the Worker's requests, headers included, to whoever holds it).
 - **Writes the guard rails do not check in that shape**: the "other shapes" group of §3's
   preset (zone-level Access, DNS batch/import/bulk writes, partial Access app writes, legacy
   tunnels and WARP connectors, `PUT|PATCH /zones/*`, per-hostname TLS settings, page rules,
   Snippets, legacy Worker filters, load balancers, Spectrum, custom hostnames, `DELETE
   /zones/*/rulesets/*`, the legacy Workers services and Workers APIs, Worker custom domains by
-  id).
+  id), and `/graphql`: a GraphQL query names the zones and accounts it reads in its body, so the
+  item's account boundary does not check it (a user parent token may reach other accounts).
 
 `exact_call_only` (§6) adds entries in the deny-list's form; `no_builtin_exact_call_only = true`
-leaves the built-in list out. A refusal of such a call under another grant is `no_grant` with
+leaves the built-in list out (the `cf.call` card still says what a call on it creates or
+returns). A refusal of such a call under another grant is `no_grant` with
 `X-Aqmas-Needs-Scope: cf.call method=…;path=…`.
 
 ## 3. The owner's deny-list (always wins, also for `cf.admin`)
@@ -379,8 +384,12 @@ with …") they may ask. The list is:
 
 - `deny`: `"METHOD /path/template"` entries (`*` or `{x}` for any method or segment; an entry
   covers its path and everything below it; invalid entries are a start-up error) for every grant
-  of the item. Empty by default.
-- `[cloudflare.scopes."<scope>"].extra_deny`, in the same form, for that scope's grants only.
+  of the item. Empty by default. The path is the one below `/client/v4`, without it; an entry
+  with a query, percent-encoding, a space or `*` inside a segment is refused, as it could
+  never match a call (the same for `exact_call_only` and `cf.call`'s `extra_deny`; other
+  scopes' `extra_deny` keeps its older, looser check).
+- `[cloudflare.scopes."<scope>"].extra_deny`, in the same form, for that scope's grants only
+  (and `cf.admin`'s for `cf.call` grants too, §2.2).
 - **The preset** (`deny_preset = "on"`): aqmas's former built-in deny-list, below, refused as
   before (the message says `preset entry "…" (reason)`). Not set, it is off on a broker
   installed with 0.25.0 or later and **on** on one upgraded from an earlier release, until the
@@ -774,6 +783,8 @@ content back through the proxy with the matching write scope (it is snapshotted 
 
 - Only for scopes with a template (section 2), never auto-approved, never standing; needs
   `minter_token_*` and `token_ip_condition` in the config.
+- A child token does not pass through the proxy: the owner's deny-list (§3), the exact-call-only
+  list (§2.2) and the guard rails do not apply to it. Its permission groups are its limit.
 - The canonical text signs `mode: "token"` and `ip_condition`; the card shows the template's
   permissions in plain words and its notes (e.g. "can deploy ANY Worker on the account").
 - **Minted on delivery**: on the first `GET /v1/requests/{id}` after approval aqmasd marks the

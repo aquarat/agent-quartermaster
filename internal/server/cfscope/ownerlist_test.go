@@ -285,3 +285,124 @@ func TestBuiltinExactOnlyWasDenied(t *testing.T) {
 		t.Fatalf("%+v", Preset()[0])
 	}
 }
+
+// An owner's entry that no call can have (copied with /client/v4, a query, percent-encoding)
+// would refuse nothing while the owner relies on it: deny, exact_call_only and cf.call's
+// extra_deny refuse it at start. Other scopes' extra_deny, older than the check, still start.
+func TestOwnerEntryMustBeAbleToMatch(t *testing.T) {
+	for _, bad := range []string{
+		"GET /client/v4/user/tokens",
+		"GET /zones/{zone}/settings?x=1",
+		"GET /user/%74okens",
+		"GET /user/tokens extra",
+		"GET /zones/foo*",
+		"GET /zones/#x",
+	} {
+		cfg := matchCfg()
+		cfg.Deny = []string{bad}
+		if _, err := NewCatalogue(cfg); err == nil {
+			t.Errorf("deny %q accepted", bad)
+		}
+		cfg = matchCfg()
+		cfg.ExactCallOnly = []string{bad}
+		if _, err := NewCatalogue(cfg); err == nil {
+			t.Errorf("exact_call_only %q accepted", bad)
+		}
+		cfg = matchCfg()
+		cfg.Scopes[api.CFScopeCall] = config.CFScopeOverride{ExtraDeny: []string{bad}}
+		if _, err := NewCatalogue(cfg); err == nil {
+			t.Errorf("cf.call extra_deny %q accepted", bad)
+		}
+	}
+	cfg := matchCfg()
+	cfg.Deny = []string{"GET /zones/{zone_id}/dns_records", "* /accounts/*/workers/scripts/{script_name}/content", "DELETE /zones/{zone}/rulesets/{ruleset_id}"}
+	cfg.Scopes[api.CFScopeDNSEdit] = config.CFScopeOverride{ExtraDeny: []string{"GET /zones/x?y"}}
+	c := mustCat(t, cfg)
+	if dv := c.CheckDeny(call("GET", "/zones/"+tZone+"/dns_records/abc")); !dv.Denied || dv.Entry != "GET /zones/{zone_id}/dns_records" {
+		t.Fatalf("%+v", dv)
+	}
+}
+
+// What a call creates or returns is a fact about the call: the cf.call card says it also when
+// the owner's exact_call_only lists the call, and when the built-in list is left out.
+func TestCallCardNamesTheCredential(t *testing.T) {
+	const credential = "Ending the grant does not revoke it"
+	notes := func(c *Catalogue, method, path string) string {
+		return strings.Join(callGrant(t, c, method, path).Notes, " ")
+	}
+	cfg := matchCfg()
+	cfg.NoBuiltinExactCallOnly = true
+	if n := notes(mustCat(t, cfg), "POST", "/user/tokens"); !strings.Contains(n, credential) || !strings.Contains(n, "a new API token") {
+		t.Errorf("no_builtin_exact_call_only: %q", n)
+	}
+	cfg = matchCfg()
+	cfg.ExactCallOnly = []string{"POST /user"}
+	if n := notes(mustCat(t, cfg), "POST", "/user/tokens"); !strings.Contains(n, credential) || !strings.Contains(n, `entry "POST /user"`) {
+		t.Errorf("owner's entry: %q", n)
+	}
+	c := mustCat(t, matchCfg())
+	if n := notes(c, "POST", "/zones/"+tZone+"/access/service_tokens"); !strings.Contains(n, credential) || !strings.Contains(n, "zone-level Access service token") {
+		t.Errorf("zone-level service token: %q", n)
+	}
+	if n := notes(c, "GET", "/zones/"+tZone+"/settings"); strings.Contains(n, credential) {
+		t.Errorf("an ordinary call: %q", n)
+	}
+}
+
+// What the owner's extra_deny keeps from cf.admin, a grant for that exact call does not make
+// either: an owner who wrote it before cf.call existed is not widened by the upgrade.
+func TestCallHonoursAdminExtraDeny(t *testing.T) {
+	del := "/zones/" + tZone + "/dns_records/abc"
+	g := callGrant(t, mustCat(t, matchCfg()), "DELETE", del)
+	cfg := matchCfg()
+	cfg.Scopes[api.CFScopeAdmin] = config.CFScopeOverride{ExtraDeny: []string{"DELETE /zones/{zone}/dns_records"}}
+	c := mustCat(t, cfg)
+	if _, ok := c.Match(g, call("DELETE", del)); ok {
+		t.Fatal("cf.call made what cf.admin's extra_deny lists")
+	}
+	if msg, ok := c.GrantExtraDenied(api.CFScopeCall, call("DELETE", del)); !ok || !strings.Contains(msg, `scope cf.admin has this: entry "DELETE /zones/{zone}/dns_records"`) {
+		t.Fatalf("%v %q", ok, msg)
+	}
+	if _, err := c.Resolve(api.CloudflareRequest{Scope: api.CFScopeCall, Params: map[string]string{"method": "DELETE", "path": del}}); err == nil || !strings.Contains(err.Error(), "cf.admin") {
+		t.Fatalf("cf.call requested for it: %v", err)
+	}
+	if h := c.NeedsScope(call("DELETE", del)); strings.HasPrefix(h, api.CFScopeCall) || h == api.CFScopeAdmin {
+		t.Fatalf("hint %q", h)
+	}
+	// Another method, and a named scope's own grant, are untouched.
+	if _, ok := c.GrantExtraDenied(api.CFScopeCall, call("PUT", del)); ok {
+		t.Fatal("PUT refused")
+	}
+	if _, ok := c.GrantExtraDenied(api.CFScopeDNSEdit, call("DELETE", del)); ok {
+		t.Fatal("cf.dns.edit refused by cf.admin's list")
+	}
+}
+
+// With the preset off, cf.admin makes neither a Worker tail (its URL streams live requests to
+// whoever holds it) nor a GraphQL query (it may name any account the parent token reaches):
+// only a grant for that exact call does, on a card that says so.
+func TestTailsAndGraphQLExactCallOnly(t *testing.T) {
+	c := mustCat(t, matchCfg())
+	admin := grant(t, c, api.CFScopeAdmin, nil)
+	for _, cl := range []Call{
+		call("POST", "/accounts/"+tAcct+"/workers/scripts/shop/tails"),
+		call("GET", "/accounts/"+tAcct+"/workers/scripts/shop/tails"),
+		call("DELETE", "/accounts/"+tAcct+"/workers/scripts/shop/tails/abc"),
+		call("POST", "/accounts/"+tAcct+"/workers/tails"),
+		call("POST", "/graphql"),
+		call("POST", "/zones/"+tZone+"/access/service_tokens/abc/rotate"),
+	} {
+		if _, ok := c.Match(admin, cl); ok {
+			t.Errorf("cf.admin made %s %s", cl.Method, cl.Path)
+		}
+		if h, want := c.NeedsScope(cl), "cf.call method="+cl.Method+";path="+cl.Path; h != want {
+			t.Errorf("%s %s: hint %q", cl.Method, cl.Path, h)
+		}
+		if m, ok := c.Match(callGrant(t, c, cl.Method, cl.Path), cl); !ok || m.Scope != api.CFScopeCall {
+			t.Errorf("cf.call cannot make %s %s", cl.Method, cl.Path)
+		}
+	}
+	if n := strings.Join(callGrant(t, c, "POST", "/graphql").Notes, " "); !strings.Contains(n, "account boundary does not check the query") {
+		t.Errorf("graphql card: %q", n)
+	}
+}

@@ -671,8 +671,9 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - Some calls can be granted **only that way**, never under `cf.admin` or a scope: those that
   create or return a credential usable outside aqmas (API tokens, tunnel run tokens, Access
   service tokens, Turnstile secrets, temporary R2 keys, D1 export links, origin
-  certificates), and writes in a shape the guard rails do not check (DNS batch or import,
-  page rules, custom hostnames, deleting a whole ruleset, ...). The owner may list more. A
+  certificates, Worker live-log URLs), writes in a shape the guard rails do not check (DNS
+  batch or import, page rules, custom hostnames, deleting a whole ruleset, ...) and GraphQL
+  queries (they can read other accounts). The owner may list more. A
   credential you get that way keeps working after the grant ends; say in `--why` what it is
   for and how long it is needed, and tell the owner when you are done with it.
 

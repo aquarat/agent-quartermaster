@@ -92,11 +92,20 @@ var builtinExactOnly = []exactEntry{
 	ex(cred, "POST", "/accounts/*/access/service_tokens", exact, "an Access service token (client id and secret) that passes Access from anywhere until it is revoked or expires"),
 	ex(cred, "*", "/accounts/*/access/service_tokens/*/rotate", below, "a new secret for an Access service token"),
 	ex(cred, "*", "/accounts/*/access/service_tokens/*/refresh", below, "a longer life for an Access service token"),
+	// The same at zone level (before the zone-level Access entry below, so that the card names
+	// the credential).
+	ex(cred, "POST", "/zones/*/access/service_tokens", exact, "a zone-level Access service token (client id and secret) that passes Access from anywhere until it is revoked or expires"),
+	ex(cred, "!GET", "/zones/*/access/service_tokens/*/rotate", below, "a new secret for a zone-level Access service token"),
+	ex(cred, "!GET", "/zones/*/access/service_tokens/*/refresh", below, "a longer life for a zone-level Access service token"),
 	ex(cred, "GET", "/accounts/*/challenges/widgets/*", exact, "a Turnstile widget's secret key"),
 	ex(cred, "*", "/accounts/*/challenges/widgets/*/rotate_secret", below, "a new Turnstile secret key"),
 	ex(cred, "POST", "/accounts/*/r2/temp-access-credentials", below, "temporary R2 access keys, usable with any S3 client until they expire"),
 	ex(cred, "*", "/accounts/*/d1/database/*/export", below, "a download link for the whole database that works without aqmas until it expires"),
 	ex(cred, "POST", "/certificates", below, "an origin certificate, valid for years, for the key whoever asked holds"),
+	// A tail's URL streams the Worker's live requests (headers included) to whoever holds it,
+	// with no other credential.
+	ex(cred, "*", "/accounts/*/workers/scripts/*/tails", below, "a live-log (tail) URL: whoever holds it can watch the Worker's requests, headers included, without aqmas until the tail expires"),
+	ex(cred, "*", "/accounts/*/workers/tails", below, "a live-log (tail) URL: whoever holds it can watch the Workers' requests, headers included, without aqmas until the tail expires"),
 	// Shapes that write what a guarded route owns, or hostname-bearing objects the guard rails
 	// do not read.
 	ex(ung, "!GET", "/zones/*/access", below, "zone-level Access apps (the guard rails check the account-level ones)"),
@@ -118,6 +127,9 @@ var builtinExactOnly = []exactEntry{
 	ex(ung, "!GET", "/accounts/*/workers/services", below, "Workers written through the legacy services API (the bindings and hostname checks read the scripts API)"),
 	ex(ung, "!GET", "/accounts/*/workers/workers", below, "Workers written through the Workers API (the bindings and hostname checks read the scripts API)"),
 	ex(ung, "PUT|PATCH|POST", "/accounts/*/workers/domains/*", below, "a Worker custom domain written by id (the protected-hostname check reads the domain route)"),
+	// A GraphQL query names the zones and accounts it reads in its body: the item's account
+	// boundary (paths under /accounts and /zones) does not check it.
+	ex(ung, "*", "/graphql", below, "a GraphQL analytics query, which may read any zone or account the parent token reaches (the item's account boundary does not check the query)"),
 }
 
 // BuiltinExactOnly lists the built-in exact-call-only entries, as the docs and the page show them.
@@ -132,17 +144,34 @@ func BuiltinExactOnly() []ExactOnly {
 // ExactCallOnly reports whether the call may be made only under a grant for that exact call
 // (cf.call), and why.
 func (c *Catalogue) ExactCallOnly(call Call) (ExactOnly, bool) {
+	if x, ok := c.ownerExactOnly(call); ok {
+		return x, true
+	}
+	if !c.cfg.NoBuiltinExactCallOnly {
+		return builtinExact(call)
+	}
+	return ExactOnly{}, false
+}
+
+// ownerExactOnly is the configuration's exact_call_only entry that covers the call, if any.
+func (c *Catalogue) ownerExactOnly(call Call) (ExactOnly, bool) {
 	segs := decodedLower(call.Segments)
 	for i, e := range c.exactOnly {
 		if e.matches(call.Method, segs) {
 			return ExactOnly{Kind: ExactOwner, What: "listed in the configuration", Entry: c.cfg.ExactCallOnly[i]}, true
 		}
 	}
-	if !c.cfg.NoBuiltinExactCallOnly {
-		for _, e := range builtinExactOnly {
-			if e.matches(call.Method, segs) {
-				return ExactOnly{Kind: e.kind, What: e.reason, Entry: e.text()}, true
-			}
+	return ExactOnly{}, false
+}
+
+// builtinExact is the built-in entry that covers the call, whether or not the configuration
+// leaves the built-in list out: what a call creates or returns is a fact about the call, and
+// the card says it either way.
+func builtinExact(call Call) (ExactOnly, bool) {
+	segs := decodedLower(call.Segments)
+	for _, e := range builtinExactOnly {
+		if e.matches(call.Method, segs) {
+			return ExactOnly{Kind: e.kind, What: e.reason, Entry: e.text()}, true
 		}
 	}
 	return ExactOnly{}, false
@@ -190,11 +219,16 @@ func (c *Catalogue) resolveCall(r *Resolved) error {
 	if d := c.CheckDeny(cl); d.Denied {
 		return fmt.Errorf("%s", d.Message())
 	}
-	if e, ok := c.ExtraDenied(api.CFScopeCall, cl); ok {
-		return fmt.Errorf("%s", ExtraDenyMessage(api.CFScopeCall, e))
+	if msg, ok := c.GrantExtraDenied(api.CFScopeCall, cl); ok {
+		return fmt.Errorf("%s", msg)
 	}
 	r.Notes = append(r.Notes, "Only "+m+" "+p+" (with any query string), as often as the agent likes until the grant ends. Guard rails still apply and none can be overridden.")
-	if x, ok := c.ExactCallOnly(cl); ok {
+	// The built-in note (a credential that outlives the grant, a shape the guard rails do not
+	// check) also when the owner's entry lists the call or the built-in list is left out.
+	if x, ok := builtinExact(cl); ok {
+		r.Notes = append(r.Notes, x.Note())
+	}
+	if x, ok := c.ownerExactOnly(cl); ok {
 		r.Notes = append(r.Notes, x.Note())
 	}
 	return nil

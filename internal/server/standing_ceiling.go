@@ -95,7 +95,7 @@ var standingKinds = map[string]string{
 	"POST /v1/requests exec":                  standingRule,       // the ordinary tier, exactly this command
 	"POST /v1/requests exec high":             standingBreakGlass, // exec.go: OffersStanding false
 	"POST /v1/requests cloudflare proxy":      standingRule,       // scopes with StandingAllowed only
-	"POST /v1/requests cloudflare restricted": standingBreakGlass, // cf.admin, cf.read.private, cf.access.idp-org, cf.email
+	"POST /v1/requests cloudflare restricted": standingBreakGlass, // cf.admin, cf.call, cf.read.private, cf.access.idp-org, cf.email
 	"POST /v1/requests cloudflare token":      standingBreakGlass, // the token leaves aqmas
 	"POST /v1/bastion/requests":               standingBreakGlass, // inspect and root sessions, bastion exec
 	"POST /v1/setup-requests":                 standingBreakGlass, // maintenance tasks, configuration proposals (config-apply) too: a pinned passkey signs each one

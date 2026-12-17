@@ -35,16 +35,22 @@
    `cf.admin`, a named scope, an automatic or a standing approval:
    - calls that create or return a credential usable outside aqmas (the owner's first point:
      API tokens and their changes, account members, the user's own settings, tunnel run and
-     management tokens, a tunnel's secret, Access service tokens, Turnstile secrets, temporary
-     R2 credentials, D1 export links, origin certificates). The card says what the credential
-     allows and that ending the grant does not revoke it;
+     management tokens, a tunnel's secret, Access service tokens at account and zone level,
+     Turnstile secrets, temporary R2 credentials, D1 export links, origin certificates, Worker
+     live-log (tail) URLs). The card says what the credential allows and that ending the grant
+     does not revoke it, also when the configuration leaves the built-in list out or lists the
+     call itself;
    - writes the guard rails do not check in that shape (the preset's "other shapes" group:
      DNS batch/import/bulk, zone-level Access, partial Access app writes, legacy tunnels and
      WARP connectors, zone pause/plan, per-hostname TLS, page rules, Snippets, legacy Worker
      filters, load balancers, Spectrum, custom hostnames, deleting a whole ruleset, the legacy
-     Workers APIs, Worker custom domains by id).
+     Workers APIs, Worker custom domains by id), and GraphQL queries, which name the accounts
+     they read in the body, where the item's account boundary cannot check them.
    The classification is configuration too, with this cautious default: `exact_call_only` adds
-   entries, `no_builtin_exact_call_only = true` leaves the built-in list out.
+   entries, `no_builtin_exact_call_only = true` leaves the built-in list out. An entry of
+   `deny` or `exact_call_only` that no call could match (with `/client/v4`, a query,
+   percent-encoding) is a configuration error, so that the owner never relies on an entry
+   that refuses nothing.
 
 ## Why these choices
 
@@ -62,7 +68,9 @@
   and snapshots are those of the route the call would have under a named scope (as for
   `cf.admin`), and none can be overridden: the owner approved one call, not a way around a
   rail. Scope limits (D1 read-only, bindings, the ruleset phase list) are not applied: the
-  owner saw the exact call.
+  owner saw the exact call. A `cf.call` grant honours `cf.admin`'s `extra_deny` as well as its
+  own: an owner who kept a call from `cf.admin` before `cf.call` existed meant no break-glass
+  grant to make it, and the upgrade must not widen that.
 - **The guard-rail shapes are exact-call only, not merely off the list.** Without the preset,
   `cf.admin` could make a DNS batch write or a custom hostname for a protected name, which the
   never-overridable guards (`protected-hostname`, `access-protected`, …) exist to stop. The
