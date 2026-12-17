@@ -347,7 +347,7 @@ export function helpPage(c: HelpConfig) {
       })(),
       h("h3", null, "Linear"),
       command('aqmas linear --access comment --why "…" -- linear issue comment add ENG-123 --body "…"'),
-      p("aqmas linear runs the linear command with Linear's API reached through aqmas; your personal API key stays in aqmas, and everything agents do acts as you. Which teams agents reach is set in Linear, on the key: one key per set of teams, one item each. Each grant names a level (read, comment or write) and capabilities you approve. It needs a Linear item: Vault → Add item → Linear says how to make the key, checks it and takes one tap."),
+      p("aqmas linear runs the linear command with Linear's API reached through aqmas; your personal API key stays in aqmas, and everything agents do acts as you. Which teams agents reach is set in Linear, on the key: one key per set of teams, one item each. Each grant names a level (read, comment or write) and capabilities you approve. By default each host may make at most 1,000 Linear calls (and 1,500,000 estimated complexity points) an hour across all its grants, even those a “don't ask again” rule approved; [linear] in the broker's configuration changes it, and each grant card shows how much of it its host used. It needs a Linear item: Vault → Add item → Linear says how to make the key, checks it and takes one tap."),
       (() => {
         const a = h("a", { class: "btn small" }, "Set up Linear…");
         a.href = "#/vault/new-linear";

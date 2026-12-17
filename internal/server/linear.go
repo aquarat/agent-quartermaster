@@ -872,7 +872,11 @@ func (s *Server) linHostUsage(host int64) api.LinHostUsage {
 func linHostCapErr(h *linHour, now time.Time, callCap, pointCap, need int) *linRateErr {
 	calls, points := h.sum()
 	retry := h.retryAt(now, callCap, pointCap, need)
-	when := fmt.Sprintf("%s UTC (in about %d minutes)", retry.UTC().Format("15:04"), max(1, int((retry.Sub(now)+time.Minute-1)/time.Minute)))
+	mins := max(1, int((retry.Sub(now)+time.Minute-1)/time.Minute))
+	when := fmt.Sprintf("%s UTC (in about %d minutes)", retry.UTC().Format("15:04"), mins)
+	if mins == 1 {
+		when = retry.UTC().Format("15:04") + " UTC (in about a minute)"
+	}
 	if calls >= callCap {
 		return &linRateErr{retry: retry, limit: "host_calls_per_hour", msg: fmt.Sprintf("this host has made %d Linear calls in the last hour, its cap of %d across all its grants and items (host_calls_per_hour in the broker's [linear] configuration); a new grant does not reset it. Calls are accepted again from %s", calls, callCap, when)}
 	}
