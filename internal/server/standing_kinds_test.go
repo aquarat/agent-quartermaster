@@ -219,6 +219,7 @@ func TestLongStandingKeptAtStart(t *testing.T) {
 		requireNoError(t, err)
 	}
 	e.restart(&syncBuffer{})
+	db = e.s.store.DB()
 	for id, until := range want {
 		var exp int64
 		var r *int64

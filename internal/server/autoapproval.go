@@ -121,8 +121,8 @@ func (s *Server) armAuto(ctx context.Context, q *store.Q, x autoSetting, by stri
 
 // armExistingAutoApprovals runs at every start of a serving broker: the settings that are on
 // and have no time limit yet (all of them at the upgrade to 0.24.0, or any turned on by a
-// 0.23.0 broker after a rollback) get the full time from now. A failure is logged; such a
-// setting then approves nothing until it has a limit (autoLive arms it at its first use).
+// 0.23.0 broker after a rollback) get the full time from now. A failure is logged; autoLive
+// then arms such a setting at its first use.
 func (s *Server) armExistingAutoApprovals(ctx context.Context) {
 	if !s.store.Q().Scoped() {
 		return

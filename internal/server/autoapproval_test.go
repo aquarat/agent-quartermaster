@@ -66,6 +66,7 @@ func TestAutoApprovalLapsesAndRenews(t *testing.T) {
 	}
 	// Shortly before the end the owner is told, once; after it the lapse is audited, once.
 	x.clock.Advance(23*time.Hour + 30*time.Minute)
+	x.login() // the session is eight hours long
 	x.s.autoApprovalSweep(t.Context())
 	x.s.autoApprovalSweep(t.Context())
 	var noticed int
@@ -149,6 +150,7 @@ func TestAutoApprovalGraceAtUpgrade(t *testing.T) {
 	requireNoError(t, err)
 	x.clock.Advance(240 * time.Hour) // made long ago
 	x.restart(&syncBuffer{})
+	x.login()
 	start := x.clock.Now()
 	v := x.autoView()
 	if len(v.Items) != 1 || !v.Items[0].Live || v.Items[0].ArmedBy != "upgrade" || v.Items[0].ExpiresAt != start.Add(24*time.Hour).UnixMilli() {
@@ -164,6 +166,7 @@ func TestAutoApprovalGraceAtUpgrade(t *testing.T) {
 	}
 	x.clock.Advance(24 * time.Hour)
 	x.restart(&syncBuffer{})
+	x.login()
 	if it := x.autoView().Items[0]; it.Live {
 		t.Fatalf("a restart renewed a lapsed automatic approval: %+v", it)
 	}
@@ -178,8 +181,11 @@ func TestAutoApprovalCloudflareScope(t *testing.T) {
 		mustStatus(t, "cf.read", st, 201)
 		return rc.Status
 	}
+	// The first request opens the item (a tap re-arms its automatic scopes after the setup);
+	// from then on cf.read needs none.
+	c.grant(c.agent, pathA, api.CFScopeRead, nil)
 	if got := ask(); got != api.StatusApproved {
-		t.Fatalf("cf.read on a new item: %s", got)
+		t.Fatalf("cf.read on an open item: %s", got)
 	}
 	var it api.AutoApproval
 	for _, x := range c.autoView().Items {
@@ -191,6 +197,7 @@ func TestAutoApprovalCloudflareScope(t *testing.T) {
 		t.Fatalf("item A's cf.read: %+v", it)
 	}
 	c.clock.Advance(24*time.Hour + time.Minute)
+	c.login()
 	if got := ask(); got != api.StatusPending {
 		t.Fatalf("cf.read after its time limit: %s", got)
 	}

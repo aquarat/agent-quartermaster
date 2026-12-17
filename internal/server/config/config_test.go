@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/aquarat/agent-quartermaster/internal/api"
 )
 
 const example = `
@@ -212,7 +214,7 @@ func TestStandingCeilingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TTL.ForHost("owner").MaxStandingHours != 720 || c.TTL.ForHost("agent").MaxStandingHours != 24 {
+	if c.TTL.ForHost(api.ClassOwner).MaxStandingHours != 720 || c.TTL.ForHost(api.ClassAgent).MaxStandingHours != 24 {
 		t.Fatalf("defaults: %+v", c.TTL)
 	}
 	if c.TTL.RuleMaxSeconds() != 24*3600 || c.TTL.SigningPerHour() != DefaultSigningRulePerHour || c.TTL.AutoApprovalSeconds() != 24*3600 {
@@ -229,7 +231,7 @@ func TestStandingCeilingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TTL.ForHost("owner").MaxStandingHours != 720 || c.TTL.ForHost("agent").MaxStandingHours != 48 || c.TTL.RuleMaxSeconds() != 72*3600 || c.TTL.SigningPerHour() != 100 || c.TTL.AutoApprovalSeconds() != 8*3600 || c.TTL.StandingMaxSeconds() != 720*3600 {
+	if c.TTL.ForHost(api.ClassOwner).MaxStandingHours != 720 || c.TTL.ForHost(api.ClassAgent).MaxStandingHours != 48 || c.TTL.RuleMaxSeconds() != 72*3600 || c.TTL.SigningPerHour() != 100 || c.TTL.AutoApprovalSeconds() != 8*3600 || c.TTL.StandingMaxSeconds() != 720*3600 {
 		t.Fatalf("not as written: %+v", c.TTL)
 	}
 	for _, bad := range []string{"rule_max_hours = 721", "rule_max_hours = -1", "signing_rule_per_hour = 1001", "auto_approval_hours = 721"} {

@@ -82,13 +82,13 @@ func TestSigningDontAskAgain(t *testing.T) {
 	if _, st := v.signApproveStanding(f, req, 0, 1, 25200, 30); st != 400 {
 		t.Fatalf("beyond the key's limit: %d", st)
 	}
-	r, st := v.signApproveStanding(f, req, 0, 1, 3600, 30)
+	r, st := v.signApproveStanding(f, req, 0, 1, 21600, 30)
 	mustStatus(t, "challenge with a rule", st, 200)
 	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "key don't-ask-again rule") {
 		t.Fatalf("the tap does not say it keeps the key open for the rule: %+v", r.Open)
 	}
 	mustStatus(t, "approve with a rule", v.tap(r, nil), 200)
-	if !v.audited("sign_standing_create", f.path+" host=workload address=127.0.0.1 max_ttl=600 max=16 per_hour=30 seconds=3600") {
+	if !v.audited("sign_standing_create", f.path+" host=workload address=127.0.0.1 max_ttl=600 max=16 per_hour=30 seconds=21600") {
 		t.Fatal("rule not audited")
 	}
 	rules := v.sshRules()
