@@ -378,11 +378,6 @@ func (s *Server) treeApplyPolicy(ctx context.Context, q *store.Q, sess string, p
 		return &treeStale{"catalogue/" + slug + " is no longer there"}
 	}
 	pol := org.Policy
-	// A rule never lasts "until revoked" since issue #23, whatever an organisation made before
-	// it stores: the replacement turns the old switch off, as the page's form does with every
-	// policy it signs (the broker refuses one that offers it). It removes nothing: no rule
-	// "until revoked" is made or kept whatever the switch says.
-	pol.StandingIndefinite = false
 	rules := slices.Clone(org.Rules)
 	if rules == nil {
 		rules = []api.CatalogueRule{}
