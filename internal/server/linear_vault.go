@@ -712,8 +712,14 @@ func (s *Server) linOwnerList(ctx context.Context, q *store.Q) ([]api.LinOwnerRe
 		return nil, err
 	}
 	out := []api.LinOwnerRequest{}
+	usage := map[string]api.LinHostUsage{}
 	for _, v := range rs {
 		g := items[v.Binding.Set]
+		u, ok := usage[v.Binding.Host]
+		if !ok {
+			u = s.linHostUsage(v.Binding.Host)
+			usage[v.Binding.Host] = u
+		}
 		caps := v.Ask.Caps
 		if caps == nil {
 			caps = []string{}
@@ -721,7 +727,7 @@ func (s *Server) linOwnerList(ctx context.Context, q *store.Q) ([]api.LinOwnerRe
 		o := api.LinOwnerRequest{ID: v.ID, Ref: ref(v.ID), Kind: api.KindLinear, Status: v.Status, Path: v.Binding.Path, SetID: v.Binding.Set, Host: v.Binding.Host, Address: v.Peer, Reason: v.Reason,
 			Enrollment: v.Binding.Enrollment, Class: v.Binding.Class, AdmissionGeneration: v.Binding.AdmissionGeneration, PolicyRevision: v.Binding.PolicyRevision, ServiceRevision: v.Binding.ServiceRevision,
 			ViewerID: v.Binding.ViewerID, ViewerName: v.Binding.ViewerName, Workspace: v.Binding.Workspace, CreatedAt: v.Created, ExpiresAt: v.Deadline, Level: v.Ask.Level, Caps: caps, TTLSeconds: v.TTL,
-			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule}
+			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule, HostUsage: u}
 		if v.Status == "approved" {
 			gc := v.Granted.Caps
 			if gc == nil {

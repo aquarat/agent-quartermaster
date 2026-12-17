@@ -146,6 +146,14 @@ principal       = "alice@forgejo"  # register this exact string in Forgejo
 max_ttl_seconds = 3600
 # source_address = false           # default true; see above before turning it off
 
+# Linear (docs/LINEAR.md §2.5): what one host may send to Linear in a rolling hour, across all
+# its grants and items (a "don't ask again" rule makes new grants without a tap, each with its
+# own budget). Past either cap its calls are refused (429) until enough of the hour has passed.
+# Left out or 0: the defaults below. Not part of the configuration fingerprint; read at start.
+# [linear]
+# host_calls_per_hour  = 1000      # 1 to 100000
+# host_points_per_hour = 1500000   # estimated complexity points, 9000 to 100000000
+
 # LLM vetting, shadow votes for study only (docs/LLM-VETTING.md): the broker hands each request
 # to the separate vetting service (`aqmasd vet serve`, deploy/bastion/aqmas-vet.service) on this
 # socket. The votes never decide anything. Unset or "": nothing is built or sent.

@@ -239,3 +239,25 @@ func TestFingerprintCoversSourceAddress(t *testing.T) {
 		t.Fatal("source_address = false did not change the fingerprint")
 	}
 }
+
+// [linear] (per-host Linear caps) is not part of the pinned fingerprint: changing a number
+// needs no configuration review, which would revise every set and end every grant.
+func TestFingerprintLeavesOutLinear(t *testing.T) {
+	_, cfg, _ := fixture(t)
+	print := func() string {
+		t.Helper()
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		h, err := organisations.ConfigFingerprint(cfg, []byte("handle"), "SHA256:ssh", "tls")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := print()
+	cfg.Linear.HostCallsPerHour, cfg.Linear.HostPointsPerHour = 50, 20000
+	if print() != base {
+		t.Fatal("[linear] changed the fingerprint")
+	}
+}

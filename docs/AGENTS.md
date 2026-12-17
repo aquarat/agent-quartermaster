@@ -287,7 +287,7 @@ The owner sees every changed line on a red card and approves it with a passkey; 
 root runner then checks the file again, writes it and restarts aqmas (open buckets close).
 Changes to SSH targets, `[ttl]` or Cloudflare are then held until the owner approves them once
 more in Settings → Configuration. Only `[[targets]]`, `[ttl]`, the Cloudflare zones, tunnels,
-guard rails and scopes, and `agent_api_url` may
+guard rails and scopes, the per-host Linear caps (`[linear]`), and `agent_api_url` may
 change: the seal, update sources, bastion, Access, notifications, addresses, data directory
 and token files are refused (they are trust anchors; the owner changes them on the machine).
 A proposal against an older version than the file on the machine is refused: show it again
@@ -791,6 +791,13 @@ owner approved and adds the key on the bastion. `curl` works too: POST JSON to
   at most an hour).
 - One approval is a grant (`--ttl`, default an hour). Later `aqmas linear` runs on this host
   that ask for no more reuse it without a tap and without `--why`.
+- **This host has an hourly cap on Linear calls**, across all its grants and items (by default
+  1,000 calls and 1,500,000 estimated complexity points in any hour; the owner sets it, and
+  `aqmas linear show` prints how much of it this host used). Past it, calls fail with HTTP 429
+  and `aqmas rate_limited: ...`, which says when calls are accepted again (also in
+  `Retry-After` and the error's `retry_after_seconds`); aqmas prints it on stderr. A new grant
+  does not reset it: wait until then, or do the rest of the task with fewer calls (narrower
+  queries, smaller pages), and never loop on a refused call.
 - A call the grant does not cover fails with a GraphQL error `aqmas no_grant: ...`, and aqmas
   prints on stderr the flags that would allow it (`a grant with --access write would allow
   it`). Run the command again with those flags and an honest `--why` if it is really needed.

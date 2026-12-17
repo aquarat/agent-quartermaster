@@ -108,6 +108,19 @@ const (
 	MaxMutationFields   = 10        // root fields of one mutation
 )
 
+// Per-host caps in a rolling hour, across all of one host's grants and items: the broker's
+// [linear] host_calls_per_hour and host_points_per_hour (docs/LINEAR.md §2.5). Each grant has
+// its own budget above, and a "don't ask again" rule approves new grants without a tap; these
+// keep one host from spending more than a share of the owner's Linear quota however many
+// grants it holds. The defaults are 40% and 50% of what Linear allows the owner's keys an
+// hour, so one host running away leaves the rest for the others.
+const (
+	DefaultHostCallsPerHour  = 1000
+	DefaultHostPointsPerHour = 1_500_000
+	MaxHostCallsPerHour      = 100_000
+	MaxHostPointsPerHour     = 100_000_000
+)
+
 // SortedSet sorts, de-duplicates and returns a non-nil copy.
 func SortedSet(in []string) []string {
 	out := slices.Clone(in)

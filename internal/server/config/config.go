@@ -22,6 +22,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
+	"github.com/aquarat/agent-quartermaster/internal/linaccess"
 	"github.com/aquarat/agent-quartermaster/internal/sshtarget"
 )
 
@@ -59,6 +60,13 @@ type Config struct {
 	// vetting service for shadow votes (docs/LLM-VETTING.md). It never changes a decision. It is
 	// not part of the personal catalogue's configuration fingerprint.
 	Vetting Vetting `toml:"vetting"`
+	// Linear holds the broker-wide limits of Linear access (docs/LINEAR.md §2.5): how many
+	// calls, and how many estimated complexity points, one host may send to Linear in a rolling
+	// hour, across all its grants and items. Absent or 0: the defaults. Like [vetting] it is not
+	// part of the personal catalogue's configuration fingerprint: pinned, every change of a
+	// number would be a configuration review that revises every set and ends every grant
+	// (decision 261215-140000-02, "A per-host hourly cap").
+	Linear Linear `toml:"linear"`
 
 	// live, when set (Live), is the target list lookups answer from in a serving broker.
 	live *LiveTargets
@@ -77,6 +85,30 @@ const MaxStandingHoursCeiling = 24
 // Warnings lists what Parse found valid but not applied as written (a standing limit above
 // the ceiling). The broker logs them at start-up.
 func (c *Config) Warnings() []string { return c.warnings }
+
+// Linear is the [linear] table. A value of 0 (or a key left out) means the built-in default;
+// there is no "off".
+type Linear struct {
+	HostCallsPerHour  int `toml:"host_calls_per_hour"`  // default 1000
+	HostPointsPerHour int `toml:"host_points_per_hour"` // default 1,500,000
+}
+
+// normalize fills in the defaults and checks the ranges.
+func (l *Linear) normalize() error {
+	if l.HostCallsPerHour == 0 {
+		l.HostCallsPerHour = linaccess.DefaultHostCallsPerHour
+	}
+	if l.HostPointsPerHour == 0 {
+		l.HostPointsPerHour = linaccess.DefaultHostPointsPerHour
+	}
+	if l.HostCallsPerHour < 1 || l.HostCallsPerHour > linaccess.MaxHostCallsPerHour {
+		return fmt.Errorf("config: linear.host_calls_per_hour is 1 to %d (0 or left out: %d)", linaccess.MaxHostCallsPerHour, linaccess.DefaultHostCallsPerHour)
+	}
+	if l.HostPointsPerHour < linaccess.MaxComplexity || l.HostPointsPerHour > linaccess.MaxHostPointsPerHour {
+		return fmt.Errorf("config: linear.host_points_per_hour is %d (the largest estimate one call may have) to %d (0 or left out: %d)", linaccess.MaxComplexity, linaccess.MaxHostPointsPerHour, linaccess.DefaultHostPointsPerHour)
+	}
+	return nil
+}
 
 // Vetting configures the broker's side of LLM vetting (shadow mode).
 type Vetting struct {
@@ -478,6 +510,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: access.team_domain and access.aud must be set together")
 	}
 	if err := c.Cloudflare.validate(); err != nil {
+		return err
+	}
+	if err := c.Linear.normalize(); err != nil {
 		return err
 	}
 	if c.Access.TeamDomain != "" && strings.ContainsAny(c.Access.TeamDomain, "/:") {

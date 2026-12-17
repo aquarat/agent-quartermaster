@@ -494,6 +494,33 @@ export function linearView(host: VaultHost, seal: SealView, set: VaultSet, forge
 
 // ---- grant requests, grants and rules ----
 
+/** linaccess.MaxComplexity: the largest estimate one Linear call may have. */
+const LIN_MAX_CALL_POINTS = 9000;
+
+/** The host's Linear use in the last hour, all its grants and items together, against the
+ * broker's per-host caps: a "don't ask again" rule gives it new grants without a tap, so this,
+ * not one grant's count, says how much it is calling. */
+export function hostUsageLine(req: LinOwnerRequest): HTMLElement | null {
+  const u = req.host_usage;
+  if (!u) return null;
+  const n = (x: number) => x.toLocaleString("en-GB");
+  const callsFull = u.calls >= u.calls_cap;
+  // A call is refused when its estimate would pass the points cap, so a host within one call's
+  // largest estimate of it is already refused its larger calls.
+  const pointsNear = u.points_cap - u.points < LIN_MAX_CALL_POINTS;
+  return h(
+    "p",
+    { class: (callsFull || pointsNear ? "warn" : "muted") + " lin-host-usage" },
+    vt(req.host),
+    ` made ${n(u.calls)} of at most ${n(u.calls_cap)} Linear calls (${n(u.points)} of ${n(u.points_cap)} estimated points) in the last hour, all its grants together.`,
+    callsFull
+      ? " It is at its hourly cap: its calls are refused until part of the hour has passed."
+      : pointsNear
+        ? " It is near its hourly cap of points: calls that would pass it are refused until part of the hour has passed."
+        : "",
+  );
+}
+
 const actsAs = (req: LinOwnerRequest) =>
   h("p", { class: "target gh-acts lin-acts" }, "Calls act as ", h("strong", null, "you"), " (", vt(req.viewer_name), ") in the Linear workspace ", h("bdi", null, vt(req.workspace)), ": everything shows your name. The key reaches only the teams below.");
 
@@ -552,6 +579,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: LinO
       more: [
         ...more,
         h("p", { class: "muted" }, `${req.calls} call${req.calls === 1 ? "" : "s"}, ${req.writes} write${req.writes === 1 ? "" : "s"} so far.`, req.rule ? " Approved by a “don't ask again” rule." : ""),
+        hostUsageLine(req),
         req.standing_until ? h("p", { class: "warn" }, "“Don't ask again” for this host until ", new Date(req.standing_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), ".") : null,
       ],
       reason: reasonBox(req.reason),
@@ -628,7 +656,8 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: LinO
     what,
     warnings,
     facts,
-    more,
+    // A host already calling Linear this hour: how much, before it gets one more grant.
+    more: [...more, req.host_usage?.calls ? hostUsageLine(req) : null],
     reason: reasonBox(req.reason),
     controls: [
       h(

@@ -263,8 +263,11 @@ Usage:
       --cap adds account, files, projects, cycles, move, or high-risk delete, labels,
       team-admin, initiatives (red card, at most 1h). A covering open grant is reused
       without asking; refused calls are printed with the flags that would allow them.
-      File downloads from uploads.linear.app are not proxied.
-  aqmas linear show | end [--item PATH]   the item, its teams, bounds and grants | end the grants
+      A host has an hourly cap on Linear calls across all its grants (the owner sets it;
+      1000 calls by default): past it calls fail with rate_limited and the time to retry,
+      and a new grant does not help. File downloads from uploads.linear.app are not proxied.
+  aqmas linear show | end [--item PATH]   the item, its teams, bounds, this host's use this
+                                          hour and its grants | end the grants
   aqmas workload propose launcher NAME --org ORG --project P --audience A --resource R
          --operation OP [--max-ttl 1h] [--max-uses 100] --why "..." [--json]
   aqmas workload propose resource NAME --audience A --why "..." [--json]

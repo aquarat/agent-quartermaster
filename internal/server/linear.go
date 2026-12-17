@@ -45,6 +45,10 @@ type linState struct {
 	mu       sync.Mutex
 	rate     map[int64]*ghRate     // per host, per minute
 	budget   map[string]*linBudget // per grant, per hour
+	// hour and capAudit are per host name, not per hosts row: an enrolment that replaces a host
+	// takes its name (only one active host has it) and so its count too.
+	hour     map[string]*linHour // per host, a rolling hour across all its grants and items
+	capAudit map[string]*linAuditWindow
 	inflight map[int64]int
 	checkAt  map[string]time.Time // per item: the last "Check again"
 }
@@ -85,6 +89,7 @@ func (s *Server) setupLinear(o Options) {
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.lin.client = &cc
 	s.lin.rate, s.lin.budget, s.lin.inflight, s.lin.checkAt = map[int64]*ghRate{}, map[string]*linBudget{}, map[int64]int{}, map[string]time.Time{}
+	s.lin.hour, s.lin.capAudit = map[string]*linHour{}, map[string]*linAuditWindow{}
 }
 
 func linBindingEqual(a, b api.LinBinding) bool {
@@ -136,7 +141,8 @@ func (s *Server) linearAgentRoutes(m *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		out := api.LinGrantList{Grants: []api.LinRequest{}}
+		u := s.linHostUsage(h.Name)
+		out := api.LinGrantList{Grants: []api.LinRequest{}, HostUsage: &u}
 		for _, v := range rs {
 			if v.Peer == peerIP(r) && linBindingEqual(v.Binding, b) {
 				out.Grants = append(out.Grants, s.linView(v))
@@ -489,12 +495,38 @@ func linFail(w http.ResponseWriter, status int, code, msg, needs string) {
 		w.Header().Set("Retry-After", "60")
 	}
 	ext := map[string]any{"code": "AQMAS_" + strings.ToUpper(code)}
+	if status == http.StatusTooManyRequests {
+		ext["retry_after_seconds"] = 60
+	}
 	if needs != "" {
 		ext["needs"] = needs
 	}
 	body, _ := json.Marshal(map[string]any{"errors": []any{map[string]any{"message": "aqmas " + code + ": " + msg, "extensions": ext}}})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
+	w.Write(body)
+}
+
+// linFailRate answers a call refused by a rate: 429 rate_limited, with Retry-After and, in the
+// error's extensions, when to retry (retry_after_seconds, retry_at) and which per-host cap
+// refused it (limit). The message names the time to the minute, so the CLI, which prints each
+// distinct refusal once, prints it at most once a minute.
+func linFailRate(w http.ResponseWriter, e *linRateErr, now time.Time) {
+	wait := 60
+	ext := map[string]any{"code": "AQMAS_RATE_LIMITED"}
+	if !e.retry.IsZero() {
+		wait = max(1, int((e.retry.Sub(now)+time.Second-1)/time.Second))
+		ext["retry_at"] = e.retry.UTC().Format(time.RFC3339)
+	}
+	ext["retry_after_seconds"] = wait
+	if e.limit != "" {
+		ext["limit"] = e.limit
+	}
+	body, _ := json.Marshal(map[string]any{"errors": []any{map[string]any{"message": "aqmas rate_limited: " + e.msg, "extensions": ext}}})
+	w.Header().Set(api.HeaderLinError, "rate_limited")
+	w.Header().Set("Retry-After", fmt.Sprint(wait))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusTooManyRequests)
 	w.Write(body)
 }
 
@@ -607,8 +639,11 @@ func (s *Server) handleLinProxy(w http.ResponseWriter, r *http.Request) {
 		linFail(w, http.StatusForbidden, "no_grant", "the grant does not cover this call ("+need.Operation+"); ask for a grant with "+missing, missing)
 		return
 	}
-	if ok, why := s.linGrantRate(h.ID, g.Grant, need); !ok {
-		linFail(w, http.StatusTooManyRequests, "rate_limited", why, "")
+	if e := s.linGrantRate(h.ID, h.Name, g.Grant, need); e != nil {
+		if e.limit != "" {
+			s.linAuditCap(ctx, h, g, e)
+		}
+		linFailRate(w, e, s.now())
 		return
 	}
 	key, err := s.linKey(ctx, g.Binding.Set)
@@ -733,8 +768,182 @@ func (s *Server) linHostRate(host int64) (bool, string) {
 	return true, ""
 }
 
-// linGrantRate spends a call, its writes and its estimated points.
-func (s *Server) linGrantRate(host int64, grant string, need linaccess.Need) (bool, string) {
+// linRateErr is a call a rate refused (429).
+type linRateErr struct {
+	msg   string
+	retry time.Time // when to try again; zero: in a minute
+	limit string    // the per-host cap that refused it ([linear] key), "" for the other rates
+}
+
+// linHour is what one host sent to Linear in the last hour, in one-minute steps, oldest first.
+// It lives in memory, as the other rates do: a restart of aqmasd starts it again.
+type linHour struct {
+	steps []linStep
+}
+
+type linStep struct {
+	at            time.Time // the start of the minute
+	calls, points int
+}
+
+// prune drops the steps an hour old or more.
+func (h *linHour) prune(now time.Time) {
+	i := 0
+	for i < len(h.steps) && !now.Before(h.steps[i].at.Add(time.Hour)) {
+		i++
+	}
+	h.steps = h.steps[i:]
+}
+
+func (h *linHour) sum() (calls, points int) {
+	for _, st := range h.steps {
+		calls += st.calls
+		points += st.points
+	}
+	return calls, points
+}
+
+func (h *linHour) add(now time.Time, points int) {
+	at := now.Truncate(time.Minute)
+	if n := len(h.steps); n > 0 && !at.After(h.steps[n-1].at) {
+		h.steps[n-1].calls++
+		h.steps[n-1].points += points
+		return
+	}
+	h.steps = append(h.steps, linStep{at: at, calls: 1, points: points})
+}
+
+// retryAt is the first time a call of need points fits under both caps, as the oldest steps
+// leave the hour.
+func (h *linHour) retryAt(now time.Time, callCap, pointCap, need int) time.Time {
+	calls, points := h.sum()
+	for _, st := range h.steps {
+		calls -= st.calls
+		points -= st.points
+		if calls < callCap && points+need <= pointCap {
+			return st.at.Add(time.Hour)
+		}
+	}
+	return now.Add(time.Hour) // not reached: need is at most the points cap
+}
+
+// linHostCaps are the [linear] per-host caps (defaults when the configuration was not
+// validated, as in some tests).
+func (s *Server) linHostCaps() (calls, points int) {
+	calls, points = s.cfg.Linear.HostCallsPerHour, s.cfg.Linear.HostPointsPerHour
+	if calls <= 0 {
+		calls = linaccess.DefaultHostCallsPerHour
+	}
+	if points <= 0 {
+		points = linaccess.DefaultHostPointsPerHour
+	}
+	return calls, points
+}
+
+// linHourOf is host's rolling hour, pruned (s.lin.mu held). nil: nothing in the last hour.
+// Before it adds a host, it drops the hours and audit windows of hosts that have gone quiet,
+// so the maps hold only hosts that called Linear in the last hour.
+func (s *Server) linHourOf(host string, now time.Time, create bool) *linHour {
+	h := s.lin.hour[host]
+	if h != nil {
+		h.prune(now)
+		if len(h.steps) == 0 && !create {
+			delete(s.lin.hour, host)
+			return nil
+		}
+	}
+	if h == nil && create {
+		for k, x := range s.lin.hour {
+			if x.prune(now); len(x.steps) == 0 {
+				delete(s.lin.hour, k)
+			}
+		}
+		for k, w := range s.lin.capAudit {
+			if w.suppressed == 0 && now.Sub(w.start) >= time.Minute {
+				delete(s.lin.capAudit, k)
+			}
+		}
+		h = &linHour{}
+		s.lin.hour[host] = h
+	}
+	return h
+}
+
+// linHostUsage is host's Linear use in the last hour and the caps, for the owner's page and
+// `aqmas linear show`.
+func (s *Server) linHostUsage(host string) api.LinHostUsage {
+	callCap, pointCap := s.linHostCaps()
+	u := api.LinHostUsage{CallsCap: callCap, PointsCap: pointCap}
+	s.lin.mu.Lock()
+	defer s.lin.mu.Unlock()
+	if h := s.linHourOf(host, s.now(), false); h != nil {
+		u.Calls, u.Points = h.sum()
+	}
+	return u
+}
+
+// linHostCapErr is the refusal of a call past a per-host cap.
+func linHostCapErr(h *linHour, now time.Time, callCap, pointCap, need int) *linRateErr {
+	calls, points := h.sum()
+	retry := h.retryAt(now, callCap, pointCap, need)
+	mins := max(1, int((retry.Sub(now)+time.Minute-1)/time.Minute))
+	when := fmt.Sprintf("%s UTC (in about %d minutes)", retry.UTC().Format("15:04"), mins)
+	if mins == 1 {
+		when = retry.UTC().Format("15:04") + " UTC (in about a minute)"
+	}
+	if calls >= callCap {
+		return &linRateErr{retry: retry, limit: "host_calls_per_hour", msg: fmt.Sprintf("this host has made %d Linear calls in the last hour, its cap of %d across all its grants and items (host_calls_per_hour in the broker's [linear] configuration); a new grant does not reset it. Calls are accepted again from %s", calls, callCap, when)}
+	}
+	// The call's own estimate is left out of the message (it would make every call's refusal
+	// distinct, and the CLI prints each distinct one): the retry time already depends on it.
+	return &linRateErr{retry: retry, limit: "host_points_per_hour", msg: fmt.Sprintf("this host's Linear calls in the last hour add up to %d estimated complexity points, and this call would pass its cap of %d across all its grants and items (host_points_per_hour in the broker's [linear] configuration); a new grant does not reset it. A call this size is accepted again from %s; smaller ones may pass sooner", points, pointCap, when)}
+}
+
+// linAuditWindow throttles the audit of one host's refusals at its hourly caps: a runaway loop
+// is refused at up to MaxProxyPerMinute calls a minute, so only the first refusal of each minute
+// is audited, with the number left unaudited before it (suppressed=N), as for workload checks.
+type linAuditWindow struct {
+	start      time.Time
+	audited    bool
+	suppressed int
+}
+
+func (s *Server) linAuditCap(ctx context.Context, h *store.Host, g store.LinReq, e *linRateErr) {
+	now := s.now()
+	s.lin.mu.Lock()
+	w := s.lin.capAudit[h.Name]
+	if w == nil {
+		w = &linAuditWindow{start: now}
+		s.lin.capAudit[h.Name] = w
+	}
+	if d := now.Sub(w.start); d >= time.Minute || d < 0 {
+		w.start, w.audited = now, false
+	}
+	if w.audited {
+		w.suppressed++
+		s.lin.mu.Unlock()
+		return
+	}
+	w.audited = true
+	n := w.suppressed
+	w.suppressed = 0
+	s.lin.mu.Unlock()
+	callCap, pointCap := s.linHostCaps()
+	detail := fmt.Sprintf("%s %s: host_calls_per_hour=%d host_points_per_hour=%d retry_at=%s", g.Binding.Path, e.limit, callCap, pointCap, e.retry.UTC().Format(time.RFC3339))
+	if n > 0 {
+		detail += fmt.Sprintf(" suppressed=%d", n)
+	}
+	bg := context.WithoutCancel(ctx)
+	if err := s.store.Tx(bg, func(q *store.Q) error {
+		return q.Audit(bg, now, "host:"+h.Name, "linear_call_refused", "grant:"+g.Grant, detail)
+	}); err != nil {
+		s.log.Warn("linear proxy: audit failed", "error", err)
+	}
+}
+
+// linGrantRate spends a call, its writes and its estimated points: from the host's rolling
+// hour (all its grants and items, by name), its minute and the grant's hour.
+func (s *Server) linGrantRate(host int64, name, grant string, need linaccess.Need) *linRateErr {
 	s.lin.mu.Lock()
 	defer s.lin.mu.Unlock()
 	now := time.Now()
@@ -743,8 +952,15 @@ func (s *Server) linGrantRate(host int64, grant string, need linaccess.Need) (bo
 	if need.Write {
 		writes = need.Mutations
 	}
+	// The host's hour first: no grant, new or old, resets it.
+	at := s.now()
+	callCap, pointCap := s.linHostCaps()
+	hr := s.linHourOf(name, at, true)
+	if calls, points := hr.sum(); calls >= callCap || points+need.Points > pointCap {
+		return linHostCapErr(hr, at, callCap, pointCap, need.Points)
+	}
 	if writes > 0 && r.writes+writes > linaccess.MaxWritesPerMinute {
-		return false, "too many Linear writes a minute from this host"
+		return &linRateErr{msg: "too many Linear writes a minute from this host"}
 	}
 	b := s.lin.budget[grant]
 	if b == nil || now.Sub(b.start) >= time.Hour {
@@ -759,15 +975,16 @@ func (s *Server) linGrantRate(host int64, grant string, need linaccess.Need) (bo
 		s.lin.budget[grant] = b
 	}
 	if b.calls >= linaccess.MaxCallsPerGrantHr {
-		return false, fmt.Sprintf("this grant has made %d Linear calls this hour; ask for a new grant later", b.calls)
+		return &linRateErr{msg: fmt.Sprintf("this grant has made %d Linear calls this hour; ask for a new grant later", b.calls)}
 	}
 	if b.points+need.Points > linaccess.MaxPointsPerGrantHr {
-		return false, "this grant has spent its share of Linear's complexity budget this hour"
+		return &linRateErr{msg: "this grant has spent its share of Linear's complexity budget this hour"}
 	}
 	b.calls++
 	b.points += need.Points
 	r.writes += writes
-	return true, ""
+	hr.add(at, need.Points)
+	return nil
 }
 
 // linShort cuts s to n characters.

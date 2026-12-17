@@ -239,7 +239,10 @@ default effort, and prices optional or automatic.
   embedded schema; never-proxied list as proposed; `aqmas linear -- linear …` with a local
   endpoint and a placeholder key; "don't ask again" up to the item's cap (0 by default); no
   exact-text issues; no file downloads yet. Keeps the proposal (2026-12-11) below the
-  owner's answers.
+  owner's answers. Added 2026-12-17: a per-host hourly cap on calls and estimated points
+  across all of a host's grants and items (`[linear]`, default 1,000 calls and 1,500,000
+  points; 429 with the retry time; audited once a minute), and the check that the longest
+  "don't ask again" is configurable per item.
 
 ## Item deletion on request (Forgejo #12)
 

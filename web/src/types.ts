@@ -660,4 +660,14 @@ export interface LinOwnerRequest {
   /** Set when a "don't ask again" rule approved it: the rule's request ID. */
   rule?: string;
   owner_note?: string;
+  /** The requesting host's Linear use in the last hour, all its grants and items together,
+   * and the broker's per-host caps ([linear] in its configuration). */
+  host_usage?: LinHostUsage;
+}
+
+export interface LinHostUsage {
+  calls: number;
+  points: number;
+  calls_cap: number;
+  points_cap: number;
 }
