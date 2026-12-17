@@ -543,8 +543,9 @@ fields read-only (`validation_records`, `dcv_delegation_records` on `cloudflare_
 still works; a configuration that copies one into a DNS record would write the marker and be
 refused (below). `cf.admin`, which needs the owner's tap, gets them unredacted; the global set
 above still applies to it. **Any write whose body contains the string
-`[redacted by aqmas]` is refused** (never overridable): writing a redacted object back would
-destroy the secret.
+`[redacted by aqmas]` is refused** (the guard rail `redacted-write`: `X-Aqmas-Override` cannot
+pass it, only a card for that exact call, §2.2; `cf.admin` without guard rails, §2.1, is not
+checked): writing a redacted object back would destroy the secret.
 
 ## 4. Guard rails
 
@@ -555,7 +556,9 @@ warnings answer normally with `X-Aqmas-Warning`. Under `cf.admin` none applies u
 `admin_guard_rails = true` (§2.1). Two more guards check a ruleset creation (`POST
 /zones/{zone}/rulesets`): `ruleset-create-kind` (only kind `zone`) and `ruleset-create-first`
 (only a phase's first ruleset); both were `denied` before round 2 of #25 and are never
-overridable by the header. Each guard has a name;
+overridable by the header. A ruleset of another kind, created with `ruleset-create-kind`
+passed on its card, is a new object, not the phase's entrypoint: the ruleset guard rails see
+no earlier rules, and it is snapshotted by its id. Each guard has a name;
 **overridable** ones can be overridden only by a `cf.admin` grant with `X-Aqmas-Override: <name>`
 (the override is audited and pushed). **Never** = not even then.
 
@@ -708,8 +711,11 @@ simply is not limited by it. A violation answers 403 `no_grant` (audited `cf_ref
 `X-Aqmas-Needs-Scope` where one helps (`cf.dns.edit zone=…` without `name`, `cf.d1
 access=migrate;db=…`, `cf.admin` for purge-everything).
 
-`X-Aqmas-Override` with a non-admin grant, naming an unknown guard, or naming a
-never-overridable one answers 400 `bad_request` before anything is read or written.
+`X-Aqmas-Override` naming an unknown guard, with a grant other than `cf.admin` or `cf.call`,
+with a `cf.call` grant naming a guard its card does not pass, or (where `admin_guard_rails`
+keeps them for `cf.admin`) naming a never-overridable one answers 400 `bad_request` before
+anything is read or written. Under `cf.admin` without guard rails the header changes nothing:
+any known guard is accepted.
 **Data bindings** (cf.workers.deploy, cf.pages): the `bindings[]` of a Workers upload's
 `metadata` part or settings PATCH, its `tail_consumers[]` (a tail consumer receives the
 script's logs), its Durable Object `migrations` (every `from_script`, also inside `steps[]`,

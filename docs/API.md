@@ -945,10 +945,10 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   `rate_limited` (429, `Retry-After`), `upstream` (502).
 - Synthetic: `GET /user/tokens/verify`, `GET /user`, `GET /memberships`, `GET /accounts`
   (CLOUDFLARE.md 3.2).
-- Overrides: `X-Aqmas-Override: <guard>[,...]` with a `cf.admin` grant (only when the item
-  sets `admin_guard_rails`: otherwise `cf.admin` runs no guard rail at all), naming
-  overridable guards; a never-overridable one answers 400 with the card to ask for in
-  `X-Aqmas-Needs-Scope`. With a `cf.call` grant it may name only guards the grant passes (it
+- Overrides: `X-Aqmas-Override: <guard>[,...]` with a `cf.admin` grant, naming overridable
+  guards when the item sets `admin_guard_rails` (a never-overridable one then answers 400 with
+  the card to ask for in `X-Aqmas-Needs-Scope`); without it `cf.admin` runs no guard rail at
+  all, and any known guard is accepted and changes nothing. With a `cf.call` grant it may name only guards the grant passes (it
   changes nothing); with any other grant the header is refused (400).
 
 ### 5.6 CLI (`aqmas cf ...`)
