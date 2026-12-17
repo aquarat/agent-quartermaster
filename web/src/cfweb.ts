@@ -44,6 +44,11 @@ export interface CFWebConfig {
   deny_preset?: string;
   exact_call_only?: string[];
   no_builtin_exact_call_only?: boolean;
+  /** Guard rails (#25, the owner's answers): kept for cf.admin; the shapes they do not check
+   * kept exact-call only; guards no card may pass ("*": all). Absent when not set. */
+  admin_guard_rails?: boolean;
+  exact_call_only_shapes?: boolean;
+  guards_not_requestable?: string[];
 }
 /** One entry of a built-in list (api.CFListEntry). */
 export interface CFListEntry {
@@ -58,6 +63,8 @@ export interface CFDenyLists {
   legacy_preset: boolean;
   preset: CFListEntry[];
   exact_call_only: CFListEntry[];
+  /** Every guard rail: entry its name, reason what it protects. */
+  guards?: CFListEntry[];
 }
 export interface CFTokenFacts {
   kind: string;
@@ -313,6 +320,10 @@ function denyFields(c: CFWebConfig): Partial<CFWebConfig> {
   const exact = sortedSet(c.exact_call_only, false);
   if (exact.length) out.exact_call_only = exact;
   if (c.no_builtin_exact_call_only) out.no_builtin_exact_call_only = true;
+  if (c.admin_guard_rails) out.admin_guard_rails = true;
+  if (c.exact_call_only_shapes) out.exact_call_only_shapes = true;
+  const guards = sortedSet(c.guards_not_requestable, true);
+  if (guards.length) out.guards_not_requestable = guards;
   return out;
 }
 

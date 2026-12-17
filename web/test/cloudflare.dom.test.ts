@@ -35,6 +35,8 @@ describe("Cloudflare cards", () => {
     { ...mockPendingCloudflare("cf.call", { method: "POST", path: "/user/tokens" }), risk: "admin", notes: ["This call creates or returns a credential that works outside aqmas: a new API token. Ending the grant does not revoke it; only Cloudflare can (delete or roll it there)."] },
     { ttl_requested: 900, ttl_max: 3600 },
   );
+  // One that passes a guard rail (round 2 of #25).
+  const passCall = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.call", { method: "POST", override: "access-protected-hostname", path: "/accounts/x/access/apps" }), risk: "admin" }, { ttl_requested: 900, ttl_max: 900 });
   // Two items whose titles are the same in two organisations: only the signed slugs tell them apart.
   const facts = (org: string, account: string) => ({ org_id: "1".repeat(32), org_slug: org, org_title: "Acme", service_id: "2".repeat(32), service_slug: "cloudflare", service_title: "Cloudflare", set_id: "3".repeat(32), set_slug: "main", set_title: "Main", account_id: account, resource_ids: "", ip_condition: "" });
   const twinA = m.store.spawnCloudflare({ ...mockPendingCloudflare("cf.read"), item: "client-a/cloudflare/main", account_id: "a".repeat(32), account_name: "Acme Ltd", token_digest: "0011223344556677" }, { scoped_facts: facts("client-a", "a".repeat(32)) });
@@ -203,6 +205,12 @@ describe("Cloudflare cards", () => {
     expect(facts).toContainEqual(["Path", "/user/tokens"]);
     const dlg = await openApprove(oneCall.id);
     expect(dlg.querySelectorAll('input[name*="-standing-"]').length).toBe(0);
+  });
+
+  test("cf.call that passes a guard rail: the card names the guard and what it protects", () => {
+    const c = card(passCall.id);
+    expect(c.classList.contains("high")).toBe(true);
+    expect(c.querySelector(".cf-guard-pass")!.textContent).toBe("PASSES GUARD RAIL access-protected-hostname: it protects the protected hostnames (the identity provider's, at least) never get an Access app, which would break every login.");
   });
 
   test("an unknown scope: Approve is disabled and the card says why", () => {

@@ -40,8 +40,9 @@ const (
 	pNameGlob
 	pAccessR2
 	pAccessD1
-	pMethod // cf.call
-	pPath   // cf.call
+	pMethod   // cf.call
+	pPath     // cf.call
+	pOverride // cf.call: guard rails it passes
 )
 
 type paramSpec struct {
@@ -252,6 +253,9 @@ func NewCatalogue(cfg *config.Cloudflare) (*Catalogue, error) {
 		c.scopes[sc.Name] = &sc
 	}
 	if err := c.ValidateExtraDeny(); err != nil {
+		return nil, err
+	}
+	if err := c.validateGuards(); err != nil {
 		return nil, err
 	}
 	c.preset = cfg.DenyPreset == config.DenyPresetOn
@@ -478,6 +482,12 @@ func (c *Catalogue) checkParam(p paramSpec, v string) (norm, id string, err erro
 		if err := checkCallPath(v); err != nil {
 			return "", "", err
 		}
+	case pOverride:
+		n, err := c.checkOverride(v)
+		if err != nil {
+			return "", "", err
+		}
+		v = n
 	}
 	return v, "", nil
 }

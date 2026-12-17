@@ -73,5 +73,14 @@ describe("the deny-list on the Cloudflare page", () => {
     expect(c.no_builtin_exact_call_only).toBe(true);
     // The two built-in lists are shown, closed.
     expect([...el.querySelectorAll("details.cf-list summary")].map((s) => s.textContent)).toEqual(["The preset's entries (1)", "Built-in: only on a card of their own (1)"]);
+    // Guard rails (round 2 of #25): off for cf.admin and requestable unless set here.
+    expect("admin_guard_rails" in c || "guards_not_requestable" in c).toBe(false);
+    el.querySelector<HTMLInputElement>("#cf-admin-guard-rails")!.checked = true;
+    el.querySelector<HTMLInputElement>("#cf-exact-shapes")!.checked = true;
+    el.querySelector<HTMLTextAreaElement>("#cf-guards-not-requestable")!.value = "redacted-write\n*";
+    c = ed.read();
+    expect(c.admin_guard_rails).toBe(true);
+    expect(c.exact_call_only_shapes).toBe(true);
+    expect(c.guards_not_requestable).toEqual(["*", "redacted-write"]);
   });
 });

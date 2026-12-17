@@ -277,7 +277,7 @@ func TestBuiltinExactOnlyWasDenied(t *testing.T) {
 		if cl := sample(e.denyEntry); !inPreset(cl) {
 			t.Errorf("%s (%s %s) is not in the preset", e.text(), cl.Method, cl.Path)
 		}
-		if e.kind != ExactCredential && e.kind != ExactUnguarded {
+		if e.kind != ExactCredential && e.kind != ExactUnguarded && e.kind != ExactBoundary {
 			t.Errorf("%s: kind %q", e.text(), e.kind)
 		}
 	}

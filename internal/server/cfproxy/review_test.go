@@ -25,7 +25,7 @@ func expectGuard(t *testing.T, r res, guard string) {
 }
 
 func TestProtectedWorkersAndPages(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("WZ", api.CFScopeWorkersDeploy, map[string]string{"script": "hello", "zone": "example.com"})
 	h.grant("PG", api.CFScopePages, map[string]string{"project": "blog"})
 	h.grant("A", api.CFScopeAdmin, nil)
@@ -66,7 +66,7 @@ func TestProtectedR2Domains(t *testing.T) {
 }
 
 func TestProtectedTunnelRules(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("T", api.CFScopeTunnelConfig, map[string]string{"tunnel": "home"})
 	h.grant("A", api.CFScopeAdmin, nil)
 	idRule := map[string]any{"hostname": "id.example.com", "service": "https://192.0.2.10:8443",
@@ -93,7 +93,7 @@ func TestProtectedTunnelRules(t *testing.T) {
 }
 
 func TestProtectedDNSNeverOverridable(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("A", api.CFScopeAdmin, nil)
 	recs := "/zones/" + zoneA + "/dns_records"
 	h.cf.result("GET "+recs+"/r1", map[string]any{"id": "r1", "name": "id.example.com", "type": "CNAME", "content": "x.cfargotunnel.com"})
@@ -222,11 +222,16 @@ func TestCaseFoldedKeys(t *testing.T) {
 
 // ---- cf.admin on unannotated paths ----
 
+// Shapes the guard rails do not check (decision 261217-213025-01, the owner's answers on #25):
+// cf.admin makes them by default; with exact_call_only_shapes only a grant for the exact call
+// may; the preset refuses them outright.
 func TestAdminUnannotatedDenied(t *testing.T) {
 	h := newHarness(t)
+	hs := newHarness(t, adminRails, func(c *config.Cloudflare) { c.ExactCallOnlyShapes = true })
 	hp := newHarness(t, func(c *config.Cloudflare) { c.DenyPreset = config.DenyPresetOn })
-	h.grant("A", api.CFScopeAdmin, nil)
-	hp.grant("A", api.CFScopeAdmin, nil)
+	for _, x := range []*harness{h, hs, hp} {
+		x.grant("A", api.CFScopeAdmin, nil)
+	}
 	z := "/zones/" + zoneA
 	for _, c := range [][2]string{
 		{"POST", z + "/access/apps"},
@@ -248,20 +253,35 @@ func TestAdminUnannotatedDenied(t *testing.T) {
 		{"PUT", "/accounts/" + acct + "/workers/domains/records/d1"},
 		{"POST", "/accounts/" + acct + "/tunnels"},
 	} {
-		// Without the preset: only a grant for that exact call (POST .../rulesets is the
-		// ruleset creation route, whose body check refuses kind other than "zone").
+		create := c[0] == "POST" && c[1] == z+"/rulesets"
+		// By default cf.admin makes them (POST .../rulesets is the ruleset creation route: its
+		// guard rails are off for cf.admin, and a body without a phase is still a bad request).
 		r := h.call(c[0], c[1], `{}`, g("A"))
-		if c[0] == "POST" && c[1] == z+"/rulesets" {
-			expect(t, r, 403, api.CFErrDenied)
+		if create {
+			expect(t, r, 400, api.CFErrBadRequest)
+		} else {
+			expect(t, r, 200, "")
+		}
+		// exact_call_only_shapes: only a grant for that exact call (the creation route's kind
+		// is a guard rail, passed on a card of its own).
+		r = hs.call(c[0], c[1], `{}`, g("A"))
+		want := "cf.call method=" + c[0] + ";path=" + c[1]
+		if create {
+			expectGuard(t, r, GRulesetCreateKind)
+			want = "cf.call method=POST;override=ruleset-create-kind;path=" + c[1]
 		} else {
 			expect(t, r, 403, api.CFErrNoGrant)
-			if want := "cf.call method=" + c[0] + ";path=" + c[1]; r.Header().Get(api.CFNeedsScopeHeader) != want {
-				t.Errorf("%s %s: hint %q", c[0], c[1], r.Header().Get(api.CFNeedsScopeHeader))
-			}
 		}
-		expect(t, hp.call(c[0], c[1], `{}`, g("A")), 403, api.CFErrDenied)
+		if r.Header().Get(api.CFNeedsScopeHeader) != want {
+			t.Errorf("%s %s: hint %q", c[0], c[1], r.Header().Get(api.CFNeedsScopeHeader))
+		}
+		if create { // not on the preset: the creation route, as above
+			expect(t, hp.call(c[0], c[1], `{}`, g("A")), 400, api.CFErrBadRequest)
+		} else {
+			expect(t, hp.call(c[0], c[1], `{}`, g("A")), 403, api.CFErrDenied)
+		}
 	}
-	if n := len(h.cf.requests()) + len(hp.cf.requests()); n != 0 {
+	if n := len(hs.cf.requests()) + len(hp.cf.requests()); n != 0 {
 		t.Fatalf("%d upstream calls", n)
 	}
 	// Replacing a ruleset by id is guarded like the entrypoint.

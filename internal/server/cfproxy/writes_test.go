@@ -100,7 +100,7 @@ func TestTunnelWriteFlow(t *testing.T) {
 }
 
 func TestTunnelGuards(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("T", api.CFScopeTunnelConfig, map[string]string{"tunnel": "home"})
 	h.grant("A", api.CFScopeAdmin, nil)
 	h.cf.result("GET "+tunPath, liveTunnel(3))
@@ -161,7 +161,7 @@ func TestTunnelBeforeSnapshotFailure(t *testing.T) {
 }
 
 func TestAccessApps(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("AP", api.CFScopeAccessApps, nil)
 	h.grant("A", api.CFScopeAdmin, nil)
 	apps := "/accounts/" + acct + "/access/apps"

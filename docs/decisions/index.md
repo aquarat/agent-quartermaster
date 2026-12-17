@@ -22,7 +22,11 @@ those decisions in their "owner decisions" sections.
   overrides); calls that create or return a credential, and shapes the guard rails do not
   check, only by `cf.call` (configurable: `exact_call_only`, `no_builtin_exact_call_only`);
   named scopes keep their reach; `no_grant` and `denied` say which they are; guard rails and
-  the other kinds' built-in refusals unchanged and listed, with the owner's questions.
+  the other kinds' built-in refusals unchanged and listed. The owner's answers (comment 441):
+  every guard rail passable for one write on a red card of its own (cf.call override=GUARD, 15
+  minutes, guards_not_requestable to forbid), cf.admin without guard rails and with the
+  unguarded shapes (admin_guard_rails, exact_call_only_shapes keep them), credential calls
+  never listed before now exact-call only.
 
 ## cf.read zone snapshot (Forgejo #19)
 

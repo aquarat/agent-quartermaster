@@ -443,13 +443,15 @@ func (p *Proxy) candidates(ctx context.Context, c Caller, ids []string, now time
 	return out, nil
 }
 
-// parseOverrides reads X-Aqmas-Override (cf.admin only).
-func parseOverrides(h string, admin bool) (map[string]bool, *refusal) {
+// parseOverrides reads X-Aqmas-Override: for cf.admin, the overridable guards; for a cf.call
+// grant, only guards the grant itself passes (its card named them; the header changes nothing
+// then). Any other grant: refused.
+func parseOverrides(h string, admin bool, granted map[string]bool) (map[string]bool, *refusal) {
 	if strings.TrimSpace(h) == "" {
 		return nil, nil
 	}
-	if !admin {
-		return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, api.CFOverrideHeader+" needs a cf.admin grant")
+	if !admin && len(granted) == 0 {
+		return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, api.CFOverrideHeader+" needs a cf.admin grant, or a grant for this exact call that passes the guard (cf.call override=GUARD)")
 	}
 	out := map[string]bool{}
 	for _, n := range strings.Split(h, ",") {
@@ -457,8 +459,17 @@ func parseOverrides(h string, admin bool) (map[string]bool, *refusal) {
 		if n == "" {
 			continue
 		}
+		if !admin {
+			if !granted[n] {
+				return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, "this grant does not pass guard "+asciiOnly(n)+": ask for the call with it (cf.call override=...)")
+			}
+			out[n] = true
+			continue
+		}
 		if neverOverridable[n] {
-			return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, "guard "+n+" can never be overridden")
+			rf := refuse(http.StatusBadRequest, api.CFErrBadRequest, "guard "+n+" cannot be passed with "+api.CFOverrideHeader+": ask for this call with it passed, on a card of its own (cf.call override="+n+")")
+			rf.guard = n
+			return nil, rf
 		}
 		if !overridable[n] {
 			return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, "unknown guard "+asciiOnly(n))
@@ -588,8 +599,11 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		return
 	}
 	admin := chosen.res.Scope.Name == api.CFScopeAdmin
-	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin)
+	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin, cfscope.CallOverrides(chosen.res))
 	if rf != nil {
+		if rf.guard != "" {
+			rf.needs = p.cat.OverrideHint(call, rf.guard, nil)
+		}
 		p.refused(ctx, w, c, call, chosen.g.ID, rf, true, false)
 		return
 	}

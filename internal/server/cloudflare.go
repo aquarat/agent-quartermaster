@@ -478,6 +478,11 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		} else if in.Indefinite {
 			return errBad("indefinite requires activated organisation policy")
 		}
+		// A grant that passes a guard rail is short (the owner's answer on #25).
+		if res.Params[api.CFParamOverride] != "" && ttl > cfscope.OverrideMaxTTL {
+			ttl = cfscope.OverrideMaxTTL
+			req.TTLRequested = ttl
+		}
 		insert := func() error {
 			if tg.personal {
 				return q.InsertPersonalRequest(ctx, req)
@@ -570,6 +575,9 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 			if !tg.personal {
 				text += " on " + tg.path
 			}
+		}
+		if ov := res.Params[api.CFParamOverride]; ov != "" {
+			text = fmt.Sprintf("aqmas: %s wants to PASS GUARD RAIL %s for %s %s (%s)", h.Name, ov, res.Params[api.CFParamMethod], res.Params[api.CFParamPath], fmtTTL(ttl))
 		}
 		s.announce(notice{Title: "aqmas: " + h.Name, Text: text, URL: url, ID: req.ID, Host: h.Name, Kind: pkCloudflare})
 	}

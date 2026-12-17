@@ -36,8 +36,9 @@ const (
 	GEmailForward       = "email-forward"
 )
 
-// neverOverridable guards refuse even with a cf.admin override.
-var neverOverridable = map[string]bool{GAccessProtected: true, GAccessPatch: true, GRedactedWrite: true, GRulesetPhase: true, GProtectedHost: true, GRulesetProtected: true}
+// neverOverridable guards refuse even with a cf.admin override (X-Aqmas-Override); a card for
+// the exact call can pass any of them (cf.call override=GUARD, cfscope.Guards).
+var neverOverridable = map[string]bool{GAccessProtected: true, GAccessPatch: true, GRedactedWrite: true, GRulesetPhase: true, GProtectedHost: true, GRulesetProtected: true, GRulesetCreateKind: true, GRulesetCreateFirst: true}
 
 // overridable lists the names X-Aqmas-Override accepts.
 var overridable = map[string]bool{

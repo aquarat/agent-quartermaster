@@ -103,6 +103,9 @@ traefik_origin = "https://192.0.2.50:9443"
 traefik_plain_origins = ["http://192.0.2.50", "http://192.0.2.50:80"]
 # The owner's deny-list (Forgejo #25): no built-in list on a new installation.
 deny = ["GET /user/tokens"]
+# cf.admin keeps the guard rails here (the checks below test them through it); by default it
+# runs without them (#25, the owner's answers).
+admin_guard_rails = true
 
 [[cloudflare.zones]]
 name = "example.com"
@@ -311,7 +314,7 @@ cfapi PUT "/accounts/$ACCT/cfd_tunnel/$TUN/configurations" --grant "$TUN_GID" --
 ((RC != 0)) || fail "override accepted with a non-admin grant"
 RC=0
 cfapi POST "$APPS" --grant "$ADM_GID" --override access-protected-hostname --data '{"name":"x","type":"self_hosted","domain":"id.example.com"}' >/dev/null 2>"$T/ovr3.err" || RC=$?
-((RC != 0)) && grep -q 'access-protected-hostname can never be overridden' "$T/ovr3.err" || { cat "$T/ovr3.err"; fail "never-guard overridden by cf.admin"; }
+((RC != 0)) && grep -q 'access-protected-hostname cannot be passed with X-Aqmas-Override' "$T/ovr3.err" || { cat "$T/ovr3.err"; fail "never-guard overridden by cf.admin"; }
 RC=0
 cfapi POST "$APPS" --grant "$ADM_GID" --data '{"name":"x","type":"self_hosted","domain":"id.example.com"}' >/dev/null 2>"$T/ovr4.err" || RC=$?
 ((RC == 3)) && grep -q access-protected-hostname "$T/ovr4.err" || { cat "$T/ovr4.err"; fail "cf.admin created an Access app on id."; }
@@ -341,6 +344,19 @@ RC=0
 cfapi GET "/accounts/$ACCT/cfd_tunnel/$TUN/configurations" --grant "$CALL_GID" >/dev/null 2>&1 || RC=$?
 ((RC == 3)) || fail "cf.call made another call"
 ok "cf.call: a tunnel run token only on its own card (cf.admin: exit 3 and the cf.call request to make); the granted call reached fakecf, no other"
+
+# --- a guard rail passed for one call on a card of its own (#25, the owner's answers) ---
+RC=0
+cfapi POST "$APPS" --grant "$ADM_GID" --data '{"name":"y","type":"self_hosted","domain":"id.example.com"}' >/dev/null 2>"$T/pass0.err" || RC=$?
+((RC == 3)) && grep -q "aqmas cf request cf.call method=POST override=access-protected-hostname path=$APPS" "$T/pass0.err" || { cat "$T/pass0.err"; fail "guard refusal without the card to ask for (exit $RC)"; }
+"$AQMAS" cf request cf.call method=POST override=access-protected-hostname path="$APPS" --why "interop guard pass" </dev/null >/dev/null 2>"$T/pass-req.err" &
+RPID=$!
+approve_next cf.call 600 >/dev/null
+wait $RPID || { cat "$T/pass-req.err"; fail "cf request cf.call override"; }
+grep -q "override=access-protected-hostname" "$T/owner-cf.call.err" || fail "override canonical"
+PASS_GID=$("$AQMAS" list --json | bun -e 'const j = await Bun.stdin.json(); console.log(j.grants.find((g) => g.scope === "cf.call" && (g.scope_params ?? "").includes("override=")).id)')
+cfapi POST "$APPS" --grant "$PASS_GID" --data '{"name":"y","type":"self_hosted","domain":"id.example.com"}' >/dev/null 2>"$T/pass1.err" || { cat "$T/pass1.err"; fail "the card's guard pass"; }
+ok "a guard rail (access-protected-hostname) passed for one call on its own card; refused with the request to make before"
 
 # --- the host ends its cf.admin grant itself: no card, refused at once ---
 "$AQMAS" cf end --grant "$ADM_GID" </dev/null >"$T/end.out" 2>"$T/end.err" || { cat "$T/end.err"; fail "aqmas cf end"; }

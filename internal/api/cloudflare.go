@@ -55,6 +55,9 @@ const (
 const (
 	CFParamMethod = "method" // GET, POST, PUT, PATCH or DELETE
 	CFParamPath   = "path"   // the Cloudflare path below /client/v4, exactly as it is called
+	// CFParamOverride: guard rails the grant passes for that call, "+"-joined (the owner's
+	// answer on #25: every guard rail is requestable on a card of its own).
+	CFParamOverride = "override"
 )
 
 // Scope parameter keys (CloudflareRequest.Params). Which keys a scope takes, and which are

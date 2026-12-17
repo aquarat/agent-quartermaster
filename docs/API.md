@@ -791,9 +791,12 @@ item?}, reason, ttl_seconds, requester}`.
   admission to some organisation; SSH and exec requests still need the personal organisation's.
 
 - `scope`: a catalogue name (`cf.read`, `cf.dns.edit`, ... `cf.admin`), or `cf.call` with
-  `params {method, path}` for one exact call (CLOUDFLARE.md 2.2: never automatic, never
-  standing, proxy only, at most 3600 s; a call the owner's deny-list refuses answers 400 naming
-  the entry); unknown or disabled -> 400. `params`: exactly the scope's keys (`zone`, `tunnel`, `script`, `project`, `db`,
+  `params {method, path, override?}` for one exact call (CLOUDFLARE.md 2.2: never automatic,
+  never standing, proxy only, at most 3600 s; a call the owner's deny-list refuses answers 400
+  naming the entry). `override` names guard rails the grant passes for that write, `+`-joined
+  (canonical: lower case, sorted, no repeats); unknown, non-requestable
+  (`guards_not_requestable`) or on a GET -> 400; with it the request's `ttl_seconds` is cut to
+  900. Unknown or disabled -> 400. `params`: exactly the scope's keys (`zone`, `tunnel`, `script`, `project`, `db`,
   `bucket`, `access`, `phase`, `name`), required ones present; zone/tunnel/db are **names**
   configured in aqmasd. `mode`: `proxy` (default) or `token` (only scopes with a token
   template, and only when aqmasd has a minter token and `token_ip_condition`).
@@ -934,15 +937,19 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   with `X-Aqmas-Error: <code>`: `no_grant` (403: no offered grant covers the call, "no grant
   covers it: ask with …"; with `X-Aqmas-Needs-Scope: <scope> <scope_params>` when a grant
   could: a named scope, `cf.admin`, or `cf.call method=…;path=…` for a call only a grant for
-  that call may make), `denied` (403: the owner's deny-list has the call, "the owner's
+  that call may make), `guard_rail` (403, or 409 for a stale tunnel config: a guard rail
+  refused the write; `X-Aqmas-Needs-Scope: cf.call method=…;override=<guard>;path=…` when a card
+  may pass it), `denied` (403: the owner's deny-list has the call, "the owner's
   deny-list has this: entry \"…\"" or "preset entry \"…\" (reason)", or another account; no
-  grant can make it), `guard_rail`
-  (403, or 409 for a stale tunnel config), `bad_path`/`bad_request` (400), 405, 413,
+  grant can make it), `bad_path`/`bad_request` (400), 405, 413,
   `rate_limited` (429, `Retry-After`), `upstream` (502).
 - Synthetic: `GET /user/tokens/verify`, `GET /user`, `GET /memberships`, `GET /accounts`
   (CLOUDFLARE.md 3.2).
-- Overrides: `X-Aqmas-Override: <guard>[,...]` with a `cf.admin` grant only; with any other
-  grant the header is refused (400).
+- Overrides: `X-Aqmas-Override: <guard>[,...]` with a `cf.admin` grant (only when the item
+  sets `admin_guard_rails`: otherwise `cf.admin` runs no guard rail at all), naming
+  overridable guards; a never-overridable one answers 400 with the card to ask for in
+  `X-Aqmas-Needs-Scope`. With a `cf.call` grant it may name only guards the grant passes (it
+  changes nothing); with any other grant the header is refused (400).
 
 ### 5.6 CLI (`aqmas cf ...`)
 
@@ -1033,9 +1040,11 @@ types: `internal/api/cloudflare_web.go`.
   path, set_id, pinned_sha256, review_waiting, restart_required, config: CFWebConfig|null,
   token: CFStoredToken|null, bucket_open, warnings[], scopes: CFScopeInfo[] (built-in, no
   overrides; `cf.call` last), token_revision, rollback?: {anchor_repins, anchor_sha256, repins,
-  pinned_sha256, reason}, lists?: CFDenyLists {legacy_preset, preset[], exact_call_only[]}}`.
-  `lists` (0.25.0): the preset's entries and the built-in exact-call-only entries as `{entry,
-  reason, kind?}`, and `legacy_preset`, true on a broker upgraded from a release with a
+  pinned_sha256, reason}, lists?: CFDenyLists {legacy_preset, preset[], exact_call_only[],
+  guards?[]}}`.
+  `lists` (0.25.0): the preset's entries, the built-in exact-call-only entries and every guard
+  rail (`guards`: entry its name, reason what it protects) as `{entry, reason, kind?}`, and
+  `legacy_preset`, true on a broker upgraded from a release with a
   built-in deny-list (a configuration that does not set `deny_preset` keeps the preset there).
   `GET /api/ui/cloudflare/items` carries the same `lists`. `token` is present whenever the `cf-proxy` bucket holds a
   record; `known: false` for one sealed at seal-import that no Look up has checked yet.
@@ -1043,10 +1052,11 @@ types: `internal/api/cloudflare_web.go`.
   ({script, pages_project, allow[]}), protected_access_hostnames[], protected_dns_names[],
   traefik_origin, traefik_plain_origins[], email_forward_allow[], scopes: {name:
   {disabled, max_ttl_seconds, default_ttl_seconds, no_auto_approve, no_standing, extra_deny[]}},
-  deny?[], deny_preset?, exact_call_only?[], no_builtin_exact_call_only?}`
+  deny?[], deny_preset?, exact_call_only?[], no_builtin_exact_call_only?, admin_guard_rails?,
+  exact_call_only_shapes?, guards_not_requestable?[]}`
   in one canonical form: lists sorted (objects by name, bindings by script then project),
   hostnames and addresses lower case without a trailing dot and without duplicates, scope
-  entries with nothing set dropped, every list present except the four deny-list fields
+  entries with nothing set dropped, every list present except the seven deny-list and guard-rail fields
   (0.25.0), which are left out when empty or false, so that configurations stored before them
   keep their form. The broker's `normalCFWeb` is the
   rule; `web/src/cfweb.ts normalConfig` mirrors it.

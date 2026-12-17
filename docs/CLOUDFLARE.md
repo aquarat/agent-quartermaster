@@ -312,10 +312,16 @@ GET/POST/DELETE `/zones/{zone}/email/sending/{key...}`.
 **`cf.admin`**: any method on any path that passes normalisation (3.1) and is not denied
 (section 3). When the call also matches a route of another scope (ignoring parameter binding,
 literals and ids compared case-insensitively, unconfigured objects allowed), that route's
-snapshot type and guard rails apply; guard rails can be overridden per call with
-`X-Aqmas-Override: <guard>[,<guard>]` (section 4), except the never-overridable ones. A path
-with a percent-encoded segment is accepted only when it matches such a route with `{key...}`
-at that position. It never makes a call on the exact-call-only list (§2.2).
+snapshot type applies. **Guard rails do not apply to `cf.admin`** (the owner's answer on #25,
+comment 441: it is a broad, risky scope used for development; every write it makes is still
+audited, pushed with `OVERRIDE all-guard-rails` and snapshotted). With `admin_guard_rails = true`
+(§6) they apply as before 0.25.0: the overridable ones can be overridden per call with
+`X-Aqmas-Override: <guard>[,<guard>]` (section 4), the never-overridable ones only on a card
+for the exact call (§2.2). The scope's pinned description ("Guard rails still apply unless the
+call names an override") is not reworded (it is in every installation's fingerprint); this
+section is what holds. A path with a percent-encoded segment is accepted only when it matches
+such a route with `{key...}` at that position. It never makes a call on the exact-call-only
+list (§2.2).
 
 ### 2.2 One exact call (`cf.call`) and the exact-call-only list
 
@@ -336,17 +342,30 @@ cf.call method=POST path=/accounts/<id>/r2/temp-access-credentials --why "..."`.
   `default_ttl_seconds`, `extra_deny`).
 - The owner's deny-list (§3) applies: a request for a denied call is refused at once, naming
   the entry. So does `cf.admin`'s `extra_deny` besides `cf.call`'s own: what the owner keeps
-  from the break-glass scope, a grant for one call does not make either. Guard rails and snapshots apply as for `cf.admin` (the route the call would have
-  under a named scope gives them); none can be overridden (`X-Aqmas-Override` is refused). An
-  unconfigured zone is reached only when it belongs to the item's account, as for `cf.admin`.
+  from the break-glass scope, a grant for one call does not make either. Guard rails and
+  snapshots apply (the route the call would have under a named scope gives them), except the
+  ones the card names (below). An unconfigured zone is reached only when it belongs to the
+  item's account, as for `cf.admin`.
+- **Passing a guard rail** (the owner's answer on #25: for development, at the operator's
+  discretion, and meant to be uncommon): `override=GUARD[+GUARD...]` names guard rails the grant
+  passes for that call, any of section 4's, the never-overridable ones and the two
+  ruleset-creation checks (`ruleset-create-kind`, `ruleset-create-first`) included, e.g.
+  `aqmas cf request PATH cf.call method=PUT path=/zones/<id>/rulesets/phases/<phase>/entrypoint
+  override=ruleset-protected-hostname --why "..."`. Writes only. Such a grant lasts at most 15
+  minutes (the request's duration is cut to it); the red card names each guard and what it
+  protects (`cfscope.Guards`, the page's own `CF_GUARDS`) and the push says `PASS GUARD RAIL`;
+  each one passed is audited and pushed as an override. `X-Aqmas-Override` with such a grant may
+  name only guards it passes (it changes nothing). A guard rail's refusal (403 `guard_rail`)
+  carries `X-Aqmas-Needs-Scope: cf.call method=…;override=…;path=…`, the card to ask for.
+  `guards_not_requestable` (§6) lists guards no card may pass (`"*"`: none); the hint is then
+  left out and such a request is refused.
 - `cf.call` is offered beside the catalogue, not in it: `GET /v1/cf/catalogue` answers it as
   `call` (a broker before 0.25.0 leaves it out), because the scope list is in every
   installation's pinned configuration fingerprint.
 
 **Exact-call only.** Some calls only a `cf.call` grant for that call may make: never
 `cf.admin`, never a named scope, so never an automatic or a standing approval. The card for
-such a call says why. The built-in list (`cfscope.ExactCallOnly`; every entry was on the former
-built-in deny-list):
+such a call says why. The built-in list (`cfscope.ExactCallOnly`):
 
 - **Calls that create or return a credential usable outside aqmas** (the card says what it
   allows, and that ending the grant does not revoke it; only Cloudflare can): `POST
@@ -361,13 +380,31 @@ built-in deny-list):
   `/accounts/*/d1/database/*/export` (a download link); `POST /certificates` (origin
   certificates); `/accounts/*/workers/scripts/*/tails` and `/accounts/*/workers/tails` and below
   (a live-log URL that streams the Worker's requests, headers included, to whoever holds it).
-- **Writes the guard rails do not check in that shape**: the "other shapes" group of §3's
+  Those were all on the former built-in deny-list. Added since (round 2 of #25; `cf.admin` could
+  make them before): Stream signing keys (`/accounts/*/stream/keys`), live inputs and their
+  stream keys (`…/stream/live_inputs`), the Stream webhook secret, Stream direct and resumable
+  upload URLs (`POST …/stream/direct_upload`, `POST /accounts/*/stream`) and signed playback
+  tokens (`POST …/stream/*/token`); Images signing keys (`/accounts/*/images/v1/keys`) and
+  direct upload URLs (`POST …/images/v1|v2/direct_upload`); Calls apps (`POST
+  …/calls/apps`) and TURN keys (writes under `…/calls/turn_keys`); WARP admin override codes
+  (`GET …/devices/*/override_codes`, `…/devices/registrations/*/override_codes`); IPsec
+  pre-shared keys (`POST …/magic/ipsec_tunnels/*/psk_generate`); secondary DNS TSIG secrets
+  (`/accounts/*/secondary_dns/tsigs`); API Shield client certificates (`POST
+  /zones/*/client_certificates`); container registry passwords (`POST
+  …/containers/registries/*/credentials`); Pub/Sub broker credentials. No named scope's route
+  is among them. Left out on purpose: the short-lived upload JWTs that `cf.pages` and
+  `cf.workers.deploy` deploys need (scoped to one project or script).
+- **Past the item's account boundary**: `/graphql` (a GraphQL query names the zones and
+  accounts it reads in its body, so the boundary does not check it; a user parent token may
+  reach other accounts).
+- **Writes the guard rails do not check in that shape**, only with `exact_call_only_shapes =
+  true` (§6; by default `cf.admin` may make them, the owner's answer on #25): the "other
+  shapes" group of §3's
   preset (zone-level Access, DNS batch/import/bulk writes, partial Access app writes, legacy
   tunnels and WARP connectors, `PUT|PATCH /zones/*`, per-hostname TLS settings, page rules,
   Snippets, legacy Worker filters, load balancers, Spectrum, custom hostnames, `DELETE
   /zones/*/rulesets/*`, the legacy Workers services and Workers APIs, Worker custom domains by
-  id), and `/graphql`: a GraphQL query names the zones and accounts it reads in its body, so the
-  item's account boundary does not check it (a user parent token may reach other accounts).
+  id).
 
 `exact_call_only` (§6) adds entries in the deny-list's form; `no_builtin_exact_call_only = true`
 leaves the built-in list out (the `cf.call` card still says what a call on it creates or
@@ -512,7 +549,13 @@ destroy the secret.
 ## 4. Guard rails
 
 Refusals answer 403 `guard_rail` (409 for `tunnel-version`) with a Cloudflare-shaped error body
-naming the guard; warnings answer normally with `X-Aqmas-Warning`. Each guard has a name;
+naming the guard and `X-Aqmas-Needs-Scope` naming the card that would pass it for that call
+(§2.2: any guard, the "never" ones included, unless `guards_not_requestable` lists it);
+warnings answer normally with `X-Aqmas-Warning`. Under `cf.admin` none applies unless
+`admin_guard_rails = true` (§2.1). Two more guards check a ruleset creation (`POST
+/zones/{zone}/rulesets`): `ruleset-create-kind` (only kind `zone`) and `ruleset-create-first`
+(only a phase's first ruleset); both were `denied` before round 2 of #25 and are never
+overridable by the header. Each guard has a name;
 **overridable** ones can be overridden only by a `cf.admin` grant with `X-Aqmas-Override: <name>`
 (the override is audited and pushed). **Never** = not even then.
 
@@ -838,6 +881,10 @@ protected_access_hostnames = ["id.example.com"]   # e.g. the identity provider; 
 # deny_preset = "on"                              # the former built-in list too ("off": not it)
 # exact_call_only = ["POST /zones/{zone}/logpush"] # only a cf.call grant for that call
 # no_builtin_exact_call_only = true               # leave the built-in exact-call-only list out
+# Guard rails (#25): off for cf.admin and passable on a card for one call, unless set here.
+# admin_guard_rails = true                        # keep them for cf.admin (header overrides as before)
+# exact_call_only_shapes = true                   # writes in shapes they don't check: own card only
+# guards_not_requestable = ["ruleset-protected-hostname"]   # no card may pass these ("*": all)
 
 [[cloudflare.zones]]
 name = "example.com"
@@ -987,7 +1034,8 @@ broker keeps its parent tokens as root-owned files (§6), never in its database.
    narrow (turn a scope off, no auto-approval, no "approve similar", a shorter longest grant,
    extra deny entries), and the deny-list (§3: the owner's entries, the preset Not set, On or
    Off, with its entries listed) and the exact-call-only list (§2.2: more entries, or the
-   built-in list left out). On a broker upgraded from a release before 0.25.0 the item's page
+   built-in list left out), and the guard-rail settings (keep them for `cf.admin`, keep the
+   unguarded shapes for a card of their own, guards no card may pass). On a broker upgraded from a release before 0.25.0 the item's page
    asks once, while the configuration does not set the preset, whether to keep the former
    built-in list (one tap either way). The broker checks it all with the file's own rules; the web can set
    nothing the file could not. `api_base`, snapshot settings, rate and body limits keep their

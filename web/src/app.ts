@@ -56,7 +56,7 @@ import {
   newestFirst,
   visibleText as vt,
 } from "./format";
-import { CF_RISKS, cfScope, paramPairs, parseScopeParams, riskLabel, sentenceCase, unusualParams, type CFScopeDesc } from "./cfscopes";
+import { CF_GUARDS, CF_RISKS, cfScope, paramPairs, parseScopeParams, riskLabel, sentenceCase, unusualParams, type CFScopeDesc } from "./cfscopes";
 import { chevronIcon, cloudIcon, eventIcon, navIcon, passkeyIcon, syncIcon } from "./icons";
 import type { AuditEntry, BastionDecision, GrantSummary, PasskeyChange, PasskeyInfo, PendingCloudflare, PendingItem, RegisterResult, StandingApproval, UIState } from "./types";
 import { hostCard, type HostInfo } from './admin';
@@ -1793,6 +1793,8 @@ export class App {
         admin ? h("p", { class: "breakglass", role: "note" }, "BREAK-GLASS: full Cloudflare access for 1 hour, everything except the deny-list. Approve only if you asked for it yourself.") : null,
         // One exact call (Forgejo #25): the server's notes below say what it creates or returns.
         cf?.scope === "cf.call" ? h("p", { class: "breakglass", role: "note" }, "ONE CALL: exactly this method and path, for up to 1 hour. A credential it creates or returns (an API token, a tunnel token, keys, a secret) keeps working after the grant ends: aqmas cannot revoke it.") : null,
+        // Each guard rail it passes, in the page's own words.
+        cf?.scope === "cf.call" ? overridesOf(cf.scope_params).split("+").filter(Boolean).map((g) => h("p", { class: "breakglass cf-guard-pass", role: "note" }, "PASSES GUARD RAIL ", h("span", { class: "mono" }, vt(g)), `: it protects ${CF_GUARDS[g] ?? "(this page does not know this guard rail)"}.`)) : null,
         cf?.scope === "cf.call" && !token ? (cf.notes ?? []).map((n) => h("p", { class: "warn cf-call-note" }, h("span", { class: "muted" }, "The broker says: "), vt(n))) : null,
         v.problem ? h("p", { class: "warn" }, vt(v.problem)) : null,
         odd ? h("p", { class: "warn" }, "A name here contains unusual characters. Check it letter by letter.") : null,
@@ -2001,6 +2003,15 @@ function cfView(scopeName: string | undefined, scopeParams: string | undefined, 
     ? h("h3", { class: cls }, renderParts(sentenceCase(scope.phrase(params))), mode === "token" ? h("span", { class: "muted mode-tag" }, " (API token)") : null)
     : h("h3", { class: cls }, "Unknown Cloudflare scope ", h("bdi", { class: "val" }, vt(scopeName ?? "?")));
   return { scope, pairs: paramPairs(scope, params), unusual: scope ? unusualParams(scope, params) : [], heading, problem };
+}
+
+/** The guard rails a cf.call request passes ("+"-joined; "" for none or unreadable params). */
+function overridesOf(scopeParams: string | undefined): string {
+  try {
+    return parseScopeParams(scopeParams ?? "")["override"] ?? "";
+  } catch {
+    return "";
+  }
 }
 
 function cfRisk(r: string | undefined): string {

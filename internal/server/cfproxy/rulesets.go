@@ -728,15 +728,27 @@ func isRulesetCreate(rt cfscope.Route, call cfscope.Call) bool {
 	return call.Method == http.MethodPost && rt.Snapshot == cfscope.SnapRulesetEntrypoint
 }
 
-// rulesetCreatePhase checks a ruleset creation body and returns its phase. Any kind but
-// "zone" is refused as the deny-list refused every creation before, also for cf.admin. Without
-// cf.admin the phase must be one cf.rulesets may change, and the grant's phase when it names
-// one (as the {phase} of the entrypoint PUT).
+// Guard rails of a ruleset creation (the owner's answer on #25: requestable like every other).
+const (
+	GRulesetCreateKind  = "ruleset-create-kind"
+	GRulesetCreateFirst = "ruleset-create-first"
+)
+
+// rulesetCreateKind is the body's kind, and the guard's finding when it is not "zone".
+func rulesetCreateKind(body any) (string, *finding) {
+	kind, _ := obj(body)["kind"].(string)
+	if kind == "zone" {
+		return kind, nil
+	}
+	return kind, refuseG(GRulesetCreateKind, "%s", `only a zone's entrypoint ruleset (kind "zone") can be created through aqmas`)
+}
+
+// rulesetCreatePhase checks a ruleset creation body and returns its phase (the kind is the
+// guard rail ruleset-create-kind: rulesetCreateKind). Without cf.admin or cf.call the phase
+// must be one cf.rulesets may change, and the grant's phase when it names one (as the {phase}
+// of the entrypoint PUT).
 func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved, zoneName string) (string, *refusal) {
 	b := obj(body)
-	if kind, _ := b["kind"].(string); kind != "zone" {
-		return "", refuse(http.StatusForbidden, api.CFErrDenied, `only a zone's entrypoint ruleset (kind "zone") can be created through aqmas`)
-	}
 	ph, _ := b["phase"].(string)
 	if !phaseNameRE.MatchString(ph) {
 		return "", refuse(http.StatusBadRequest, api.CFErrBadRequest, "the ruleset needs a phase")
@@ -758,14 +770,15 @@ func rulesetCreatePhase(body any, admin bool, res *cfscope.Resolved, zoneName st
 	return ph, nil
 }
 
-// rulesetExists refuses a creation in a phase that already has a ruleset (the before GET of
-// its entrypoint answered it): creating would not be the entrypoint PUT's equivalent.
-func rulesetExists(phase string, current any) *refusal {
+// rulesetExists is the guard rail ruleset-create-first: a creation in a phase that already has
+// a ruleset (the before GET of its entrypoint answered it) would not be the entrypoint PUT's
+// equivalent.
+func rulesetExists(phase string, current any) *finding {
 	id := asciiOnly(str(obj(current)["id"]))
 	if id == "" {
 		id = "?"
 	}
-	return refuse(http.StatusForbidden, api.CFErrDenied, fmt.Sprintf("the %s phase already has a ruleset (%s), and only a phase's first ruleset can be created: change that one (PUT its entrypoint or id, or add rules; OpenTofu/Terraform: import it)", phase, id))
+	return refuseG(GRulesetCreateFirst, "%s", fmt.Sprintf("the %s phase already has a ruleset (%s), and only a phase's first ruleset can be created: change that one (PUT its entrypoint or id, or add rules; OpenTofu/Terraform: import it)", phase, id))
 }
 
 // ---- which protected hostnames a zone's rules can reach (decision 261215-141500-01) ----

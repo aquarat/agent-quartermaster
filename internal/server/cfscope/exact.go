@@ -16,13 +16,16 @@ import (
 // never under cf.admin, a named scope, an automatic or a standing approval: the item's
 // exact-call-only list. Its built-in part (unless no_builtin_exact_call_only) is the calls that
 // create or return a credential usable outside aqmas, which ending a grant does not revoke,
-// and the shapes that write objects a guarded route owns without its guard rails and snapshots.
-// The configuration's exact_call_only adds entries.
+// and GraphQL (past the item's account boundary). The shapes that write objects a guarded
+// route owns without its guard rails are on it only with exact_call_only_shapes: the owner's
+// answer on #25 (comment 441) lets cf.admin make them. The configuration's exact_call_only
+// adds entries.
 
 // Kinds of exact-call-only entries (ExactOnly.Kind).
 const (
 	ExactCredential = "credential" // creates or returns a credential usable outside aqmas
 	ExactUnguarded  = "unguarded"  // writes what a guarded route owns, without its guard rails
+	ExactBoundary   = "boundary"   // reaches past the item's account boundary
 	ExactOwner      = "owner"      // listed in the configuration's exact_call_only
 )
 
@@ -40,6 +43,8 @@ func (x ExactOnly) Note() string {
 		return "This call creates or returns a credential that works outside aqmas: " + x.What + ". Ending the grant does not revoke it; only Cloudflare can (delete or roll it there)."
 	case ExactUnguarded:
 		return "aqmas's guard rails and snapshots do not check this call: " + x.What + "."
+	case ExactBoundary:
+		return "aqmas cannot hold this call to the item's account: " + x.What + "."
 	}
 	return "The owner's configuration lists this call as exact-call only (entry " + fmt.Sprintf("%q", x.Entry) + ")."
 }
@@ -51,6 +56,8 @@ func (x ExactOnly) Why() string {
 		return "it creates or returns a credential usable outside aqmas, so only a grant for this exact call can make it"
 	case ExactUnguarded:
 		return "aqmas's guard rails do not check it, so only a grant for this exact call can make it"
+	case ExactBoundary:
+		return "aqmas cannot hold it to the item's account, so only a grant for this exact call can make it"
 	}
 	return "the owner lists it as exact-call only (entry " + fmt.Sprintf("%q", x.Entry) + ")"
 }
@@ -67,6 +74,7 @@ func ex(kind, methods, path string, below bool, what string) exactEntry {
 const (
 	cred = ExactCredential
 	ung  = ExactUnguarded
+	bnd  = ExactBoundary
 )
 
 // builtinExactOnly is the built-in part of the exact-call-only list. Every entry was on the
@@ -129,13 +137,53 @@ var builtinExactOnly = []exactEntry{
 	ex(ung, "PUT|PATCH|POST", "/accounts/*/workers/domains/*", below, "a Worker custom domain written by id (the protected-hostname check reads the domain route)"),
 	// A GraphQL query names the zones and accounts it reads in its body: the item's account
 	// boundary (paths under /accounts and /zones) does not check it.
-	ex(ung, "*", "/graphql", below, "a GraphQL analytics query, which may read any zone or account the parent token reaches (the item's account boundary does not check the query)"),
+	ex(bnd, "*", "/graphql", below, "a GraphQL analytics query, which may read any zone or account the parent token reaches (the item's account boundary does not check the query)"),
 }
 
-// BuiltinExactOnly lists the built-in exact-call-only entries, as the docs and the page show them.
+// builtinCredentials are calls that create or return a credential usable outside aqmas and
+// that were never on the former built-in deny-list (the owner's answer on #25, comment 441):
+// before 0.25.0 cf.admin could make them; now only a card for the exact call can. None is a
+// route of a named scope (TestNewCredentialsNotInNamedScopes).
+var builtinCredentials = []exactEntry{
+	// Stream.
+	ex(cred, "*", "/accounts/*/stream/keys", below, "a Stream signing key (a private key): whoever holds it can sign URLs that play any of the account's videos, until the key is deleted"),
+	ex(cred, "*", "/accounts/*/stream/live_inputs", below, "a live input and its stream keys (RTMPS/SRT): whoever holds one can broadcast into the account until the input is deleted"),
+	ex(cred, "*", "/accounts/*/stream/webhook", below, "the Stream webhook's signing secret"),
+	ex(cred, "POST", "/accounts/*/stream/direct_upload", exact, "a one-time upload URL: whoever holds it can upload a video into the account without aqmas until it expires"),
+	ex(cred, "POST", "/accounts/*/stream", exact, "a resumable upload URL: whoever holds it can upload a video into the account without aqmas until it expires"),
+	ex(cred, "POST", "/accounts/*/stream/*/token", exact, "a signed playback token: whoever holds it can watch the video until it expires"),
+	// Images.
+	ex(cred, "*", "/accounts/*/images/v1/keys", below, "the Images signing keys: whoever holds one can sign URLs for any of the account's images, until it is deleted"),
+	ex(cred, "POST", "/accounts/*/images/v1/direct_upload", exact, "a one-time upload URL: whoever holds it can upload an image into the account without aqmas until it expires"),
+	ex(cred, "POST", "/accounts/*/images/v2/direct_upload", exact, "a one-time upload URL: whoever holds it can upload an image into the account without aqmas until it expires"),
+	// Realtime (Calls) and TURN.
+	ex(cred, "POST", "/accounts/*/calls/apps", exact, "a Calls app and its secret: whoever holds it can start sessions on the account's bill until the app is deleted"),
+	ex(cred, "!GET", "/accounts/*/calls/turn_keys", below, "a TURN key and its token: whoever holds it can relay media through Cloudflare on the account's bill until the key is deleted"),
+	// Zero Trust: device override codes, Magic IPsec pre-shared keys.
+	ex(cred, "GET", "/accounts/*/devices/*/override_codes", exact, "admin override codes: whoever holds one can turn the WARP client off on that device, past the organisation's policy"),
+	ex(cred, "GET", "/accounts/*/devices/registrations/*/override_codes", exact, "admin override codes: whoever holds one can turn the WARP client off on that device, past the organisation's policy"),
+	ex(cred, "POST", "/accounts/*/magic/ipsec_tunnels/*/psk_generate", exact, "an IPsec tunnel's pre-shared key: whoever holds it can bring up the tunnel into the account's network"),
+	// Secondary DNS: TSIG secrets (answered in the GET, too).
+	ex(cred, "*", "/accounts/*/secondary_dns/tsigs", below, "a TSIG key's secret: whoever holds it can sign zone transfers and updates for the zones that use it"),
+	// API Shield client certificates issued by Cloudflare's CA.
+	ex(cred, "POST", "/zones/*/client_certificates", exact, "a client certificate from the zone's managed CA (mTLS), valid for years, for the key whoever asked holds"),
+	// Containers registry: a password for the account's image registry.
+	ex(cred, "POST", "/accounts/*/containers/registries/*/credentials", below, "a password for the account's container image registry, usable from anywhere until it expires"),
+	// Pub/Sub (legacy) broker credentials.
+	ex(cred, "*", "/accounts/*/pubsub/namespaces/*/brokers/*/credentials", below, "MQTT client credentials for a Pub/Sub broker, usable from anywhere until revoked"),
+}
+
+// builtinEntries is the whole built-in list: the former deny-list's entries, then the
+// credentials added since (for the shapes, see shapesOn).
+func builtinEntries() []exactEntry {
+	return append(append([]exactEntry{}, builtinExactOnly...), builtinCredentials...)
+}
+
+// BuiltinExactOnly lists the built-in exact-call-only entries, as the docs and the page show
+// them (the shapes included: exact-call only with exact_call_only_shapes).
 func BuiltinExactOnly() []ExactOnly {
-	out := make([]ExactOnly, 0, len(builtinExactOnly))
-	for _, e := range builtinExactOnly {
+	var out []ExactOnly
+	for _, e := range builtinEntries() {
 		out = append(out, ExactOnly{Kind: e.kind, What: e.reason, Entry: e.text()})
 	}
 	return out
@@ -148,7 +196,9 @@ func (c *Catalogue) ExactCallOnly(call Call) (ExactOnly, bool) {
 		return x, true
 	}
 	if !c.cfg.NoBuiltinExactCallOnly {
-		return builtinExact(call)
+		if x, ok := builtinExact(call); ok && (x.Kind != ExactUnguarded || c.cfg.ExactCallOnlyShapes) {
+			return x, true
+		}
 	}
 	return ExactOnly{}, false
 }
@@ -169,7 +219,7 @@ func (c *Catalogue) ownerExactOnly(call Call) (ExactOnly, bool) {
 // the card says it either way.
 func builtinExact(call Call) (ExactOnly, bool) {
 	segs := decodedLower(call.Segments)
-	for _, e := range builtinExactOnly {
+	for _, e := range builtinEntries() {
 		if e.matches(call.Method, segs) {
 			return ExactOnly{Kind: e.kind, What: e.reason, Entry: e.text()}, true
 		}
@@ -181,10 +231,13 @@ func builtinExact(call Call) (ExactOnly, bool) {
 // fingerprints are unchanged (TestCatalogueFingerprintStable).
 var callBuiltin = builtin{
 	scope: Scope{Name: api.CFScopeCall, Title: "One Cloudflare API call",
-		Description: "Exactly one method and path (any query string), for at most 1 hour: a call no other scope covers, and the only grant for a call the item lists as exact-call only (such as one that creates or returns a credential). The owner's deny-list and the guard rails apply; no guard rail can be overridden.",
+		Description: "Exactly one method and path (any query string), for at most 1 hour: a call no other scope covers, and the only grant for a call the item lists as exact-call only (such as one that creates or returns a credential). The owner's deny-list and the guard rails apply, except the guard rails the card names (override=..., at most 15 minutes).",
 		Risk:        api.CFRiskAdmin, DefaultTTL: 15 * 60, MaxTTL: hour},
-	params: []paramSpec{{api.CFParamMethod, pMethod, true}, {api.CFParamPath, pPath, true}},
+	params: []paramSpec{{api.CFParamMethod, pMethod, true}, {api.CFParamOverride, pOverride, false}, {api.CFParamPath, pPath, true}},
 }
+
+// OverrideMaxTTL is the longest a cf.call grant that passes a guard rail lasts.
+const OverrideMaxTTL = 15 * 60
 
 // CallMethods are the methods cf.call takes.
 var CallMethods = []string{"DELETE", "GET", "PATCH", "POST", "PUT"}
@@ -222,7 +275,16 @@ func (c *Catalogue) resolveCall(r *Resolved) error {
 	if msg, ok := c.GrantExtraDenied(api.CFScopeCall, cl); ok {
 		return fmt.Errorf("%s", msg)
 	}
-	r.Notes = append(r.Notes, "Only "+m+" "+p+" (with any query string), as often as the agent likes until the grant ends. Guard rails still apply and none can be overridden.")
+	ov := r.Params[api.CFParamOverride]
+	if ov != "" && !IsWrite(m) {
+		return fmt.Errorf("guard rails apply to writes only: a %s needs no override", m)
+	}
+	if ov == "" {
+		r.Notes = append(r.Notes, "Only "+m+" "+p+" (with any query string), as often as the agent likes until the grant ends. Guard rails still apply.")
+	} else {
+		r.Notes = append(r.Notes, "Only "+m+" "+p+" (with any query string), for at most 15 minutes. The guard rails named below do not apply to it; the others still do.")
+		r.Notes = append(r.Notes, overrideNotes(ov)...)
+	}
 	// The built-in note (a credential that outlives the grant, a shape the guard rails do not
 	// check) also when the owner's entry lists the call or the built-in list is left out.
 	if x, ok := builtinExact(cl); ok {

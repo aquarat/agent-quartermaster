@@ -301,6 +301,12 @@ func CFRefusalNote(item, method, path string, info CFInfo) string {
 		return fmt.Sprintf("no grant allows %s %s; request one with:\n  %s", method, sanitize(path), cmd)
 	case api.CFErrDenied:
 		return fmt.Sprintf("%s %s is refused outright (the owner's deny-list, another account, or a rule no grant passes): no grant can make it. Stop and tell the owner; do not ask for a grant", method, sanitize(path))
+	case api.CFErrGuardRail:
+		// A guard rail refused the write: change the call, or (rarely) ask the owner to pass
+		// that guard rail for this one call on a card of its own.
+		if cmd := NeedsScopeCommandFor(item, info.NeedsScope); cmd != "" {
+			return fmt.Sprintf("a guard rail refused %s %s. Change the call if you can; if this exact call is what is needed, the owner may pass the guard rail for it on a card of its own (rare: say why):\n  %s", method, sanitize(path), cmd)
+		}
 	}
 	return ""
 }

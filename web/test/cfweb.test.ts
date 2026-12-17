@@ -36,6 +36,14 @@ describe("the configuration's canonical form", () => {
     expect(set.no_builtin_exact_call_only).toBe(true);
     expect(sameConfig(normalConfig(set), set)).toBe(true);
   });
+  test("the guard-rail fields: left out when not set, guard names sorted in lower case (as normalCFWeb)", () => {
+    const off = normalConfig({ ...emptyConfig(ACCT), admin_guard_rails: false, exact_call_only_shapes: false, guards_not_requestable: [] });
+    expect(canonicalJSON(off)).toBe(canonicalJSON(normalConfig(emptyConfig(ACCT))));
+    const on = normalConfig({ ...emptyConfig(ACCT), admin_guard_rails: true, exact_call_only_shapes: true, guards_not_requestable: ["Redacted-Write", "*", "redacted-write"] });
+    expect(on.admin_guard_rails).toBe(true);
+    expect(on.exact_call_only_shapes).toBe(true);
+    expect(on.guards_not_requestable).toEqual(["*", "redacted-write"]);
+  });
   test("whether the preset applies", () => {
     const c = emptyConfig(ACCT);
     const lists = (legacy: boolean) => ({ legacy_preset: legacy, preset: [], exact_call_only: [] });

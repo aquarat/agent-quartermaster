@@ -302,13 +302,42 @@ const SCOPES: CFScopeDesc[] = [
     token: false,
     params: [
       { key: "method", label: "Method", required: true, values: ["DELETE", "GET", "PATCH", "POST", "PUT"] },
+      // Guard rails the grant passes for this call (the owner's answer on #25), "+"-joined.
+      { key: "override", label: "Guard rails passed", required: false, shape: /^[a-z-]+(\+[a-z-]+)*$/ },
       { key: "path", label: "Path", required: true, shape: /^(\/[A-Za-z0-9._:@+-]+)+$/ },
     ],
-    phrase: (p) => ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"])],
-    can: ["Make exactly this call (with any query string), as often as the agent likes until the grant ends.", "Make a call no other scope covers, including one that creates or returns a credential."],
-    cannot: ["Make any other call, or this one with another method or below this path.", "Override a guard rail, or pass your deny-list.", "Last longer than 1 hour, be auto-approved or approved again without asking."],
+    phrase: (p) => (p["override"] ? ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"]), ", PASSING the guard rail ", v(p["override"])] : ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"])]),
+    can: ["Make exactly this call (with any query string), as often as the agent likes until the grant ends.", "Make a call no other scope covers, including one that creates or returns a credential.", "Pass the guard rails the card names, for this call only (at most 15 minutes)."],
+    cannot: ["Make any other call, or this one with another method or below this path.", "Pass any other guard rail, or your deny-list.", "Last longer than 1 hour, be auto-approved or approved again without asking."],
   },
 ];
+
+/** Every guard rail and what it protects, in this page's own words (Go: cfscope.Guards; the
+ * same names, checked by test/cloudflare.test.ts). A card that passes one says it. */
+export const CF_GUARDS: Readonly<Record<string, string>> = {
+  "tunnel-whole-config": "a tunnel's configuration is replaced as a whole ingress list, so nothing in it is lost by a partial body",
+  "tunnel-catch-all": "a tunnel's last ingress rule answers 404 to every other host, so no hostname reaches an origin by accident",
+  "tunnel-traefik-sni": "tunnel rules to the reverse proxy name the hostname (originServerName), so the proxy serves the right site",
+  "tunnel-plain-origin": "tunnel rules never point at the reverse proxy's plain-HTTP origins (a redirect loop)",
+  "tunnel-no-tls-verify": "tunnel rules keep checking the origin's TLS certificate",
+  "tunnel-access-aud": "a hostname whose origin checks the Access token keeps that check",
+  "tunnel-version": "a tunnel's configuration is changed only from the version last read, so no one else's change is lost",
+  "access-protected-hostname": "the protected hostnames (the identity provider's, at least) never get an Access app, which would break every login",
+  "protected-hostname": "the protected hostnames are never routed, re-routed or re-pointed (Workers routes and domains, Pages and R2 domains, DNS records, tunnel rules)",
+  "access-patch": "Access apps are written whole (a PATCH fails at Cloudflare and can leave an app half-changed)",
+  "access-policy-shared": "an Access policy or group several apps use is not changed for all of them through one",
+  "idp-delete": "identity providers are not deleted (every login through one stops)",
+  "dns-protected": "the zone apex, mail (MX, SPF, DKIM, DMARC), NS, CAA, ACME and protected DNS names are not changed",
+  "ruleset-keep-rules": "a whole-ruleset write keeps every rule it had (rules are added, not dropped)",
+  "ruleset-protected-hostname": "zone rules never newly match, redirect or route requests for a protected hostname",
+  "ruleset-protected-removal": "rules that protect a protected hostname (late transforms, custom WAF rules) are not removed, disabled or narrowed",
+  "ruleset-create-kind": "only a zone's entrypoint ruleset (kind zone) is created, so every rule stays where the ruleset guard rails and snapshots see it",
+  "ruleset-create-first": "a ruleset is created only as a phase's first, so no second ruleset in a phase escapes the entrypoint's guard rails and snapshots",
+  "zone-settings-policy": "TLS and HTTPS stay as the owner decided: always HTTPS, TLS 1.2 or later, strict SSL, no HSTS preload or subdomains",
+  "workers-domain-remove": "Worker custom domains are not removed (that deletes their DNS record)",
+  "redacted-write": "an object read back with a secret redacted by aqmas is never written back, which would replace the secret with the marker",
+  "email-forward": "email is forwarded only to the addresses the owner allowed",
+};
 
 const BY_NAME = new Map(SCOPES.map((s) => [s.name, s]));
 

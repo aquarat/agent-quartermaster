@@ -127,6 +127,39 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	// this call); only cf.admin may override a guard rail.
 	unscoped := admin || cd.res.Scope.Name == api.CFScopeCall
 	refuseW := func(rf *refusal, audit bool) { p.refused(ctx, w, c, call, gid, rf, audit, false) }
+	// The guard rails a write passes (the owner's answers on #25, comment 441): every one under
+	// cf.admin unless the configuration keeps them (admin_guard_rails), those a cf.call grant's
+	// card named, and with cf.admin's X-Aqmas-Override the overridable ones. Each one passed is
+	// audited and pushed as an override.
+	railsOff := admin && !p.cat.AdminGuardRails()
+	granted := cfscope.CallOverrides(cd.res)
+	pass := func(guard string) bool {
+		return railsOff || granted[guard] || admin && overrides[guard] && !neverOverridable[guard]
+	}
+	var applied []string
+	// guardRefusal refuses a finding, with the request that would pass it for this call.
+	guardRefusal := func(f *finding) *refusal {
+		st := f.status
+		if st == 0 {
+			st = http.StatusForbidden
+		}
+		rf := refuse(st, api.CFErrGuardRail, f.msg)
+		rf.guard = f.guard
+		rf.needs = p.cat.OverrideHint(call, f.guard, granted)
+		return rf
+	}
+	// check refuses (false) unless the guard is passed.
+	check := func(f *finding) bool {
+		if f == nil {
+			return true
+		}
+		if pass(f.guard) {
+			applied = append(applied, f.guard)
+			return true
+		}
+		refuseW(guardRefusal(f), true)
+		return false
+	}
 	// A dry run (?dry_run=true: Cloudflare validates and writes nothing) is still a write here:
 	// the same scope checks, guard rails, snapshots and audit, so it gets the real write's
 	// answer. It is marked in the audit row, the push and the log.
@@ -165,7 +198,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 			refuseW(refuse(http.StatusRequestEntityTooLarge, api.CFErrBadRequest, "upload too large"), false)
 			return
 		}
-		scanner = &markerScanner{r: r.Body, limit: p.uploadMax}
+		scanner = &markerScanner{r: r.Body, limit: p.uploadMax, ignore: pass(GRedactedWrite)}
 		body, clen = scanner, r.ContentLength
 	} else {
 		limit := p.maxBody
@@ -246,10 +279,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 				parsed = v
 			}
 		}
-		if containsMarker(raw, parsed) {
-			rf := refuse(http.StatusForbidden, api.CFErrGuardRail, guardRedactedWrite().msg)
-			rf.guard = GRedactedWrite
-			refuseW(rf, true)
+		if containsMarker(raw, parsed) && !check(guardRedactedWrite()) {
 			return
 		}
 		body, clen = bytes.NewReader(raw), int64(len(raw))
@@ -258,7 +288,13 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	// Creating a zone ruleset is the entrypoint PUT in another shape: its phase comes from the
 	// body (checked here, before anything is read upstream) and it must be the phase's first.
 	create := isRulesetCreate(route, call)
+	zoneKind := false
 	if create {
+		kind, f := rulesetCreateKind(parsed)
+		if !check(f) {
+			return
+		}
+		zoneKind = kind == "zone"
 		ph, rf := rulesetCreatePhase(parsed, unscoped, cd.res, p.cat.ZoneName(route.Vars["zone"]))
 		if rf != nil {
 			refuseW(rf, true)
@@ -303,8 +339,8 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 			return
 		}
 	}
-	if create && before != nil {
-		refuseW(rulesetExists(route.Vars["phase"], before.result), true)
+	// A phase's first ruleset (a ruleset of another kind, passed above, is no entrypoint).
+	if create && zoneKind && before != nil && !check(rulesetExists(route.Vars["phase"], before.result)) {
 		return
 	}
 	g := &guardCtx{call: call, route: route, host: c, admin: unscoped, res: cd.res, body: parsed, parts: parts, zoneName: zoneName}
@@ -323,26 +359,24 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		}
 		readOnlyD1 = route.Guard == cfscope.GuardD1 && cd.res.Params[api.CFParamAccess] == "read"
 	}
-	findings, warnings, err := p.guards(ctx, g)
-	if err != nil {
-		p.log.Warn("cf proxy: guard lookup", "error", err, "path", call.Path)
-		refuseW(refuse(http.StatusBadGateway, api.CFErrUpstream, "a guard-rail lookup failed; nothing written"), false)
-		return
+	var findings []*finding
+	var warnings []string
+	if railsOff {
+		// cf.admin without guard rails: none is run (no lookups either); the audit row and the
+		// push say so.
+		applied = append(applied, "all-guard-rails")
+	} else {
+		findings, warnings, err = p.guards(ctx, g)
+		if err != nil {
+			p.log.Warn("cf proxy: guard lookup", "error", err, "path", call.Path)
+			refuseW(refuse(http.StatusBadGateway, api.CFErrUpstream, "a guard-rail lookup failed; nothing written"), false)
+			return
+		}
 	}
-	var applied []string
 	for _, f := range findings {
-		if admin && overrides[f.guard] && !neverOverridable[f.guard] {
-			applied = append(applied, f.guard)
-			continue
+		if !check(f) {
+			return
 		}
-		st := f.status
-		if st == 0 {
-			st = http.StatusForbidden
-		}
-		rf := refuse(st, api.CFErrGuardRail, f.msg)
-		rf.guard = f.guard
-		refuseW(rf, true)
-		return
 	}
 	applied = uniq(applied)
 
@@ -379,9 +413,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	if err != nil {
 		switch {
 		case scanner != nil && scanner.found:
-			rf := refuse(http.StatusForbidden, api.CFErrGuardRail, guardRedactedWrite().msg)
-			rf.guard = GRedactedWrite
-			refuseW(rf, true)
+			refuseW(guardRefusal(guardRedactedWrite()), true)
 		case scanner != nil && scanner.tooLarge:
 			refuseW(refuse(http.StatusRequestEntityTooLarge, api.CFErrBadRequest, "upload too large"), false)
 		default:

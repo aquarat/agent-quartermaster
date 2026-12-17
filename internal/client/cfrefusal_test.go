@@ -33,6 +33,12 @@ func TestCFRefusalNote(t *testing.T) {
 	if n := CFRefusalNote(item, "GET", "/x", CFInfo{Error: api.CFErrGuardRail}); n != "" {
 		t.Fatalf("guard rail: %q", n)
 	}
+	// A guard rail the owner may pass for this call (round 2 of #25): the card to ask for.
+	apps := "/accounts/0123456789abcdef0123456789abcdef/access/apps"
+	n = CFRefusalNote(item, "POST", apps, CFInfo{Error: api.CFErrGuardRail, NeedsScope: "cf.call method=POST;override=access-protected-hostname;path=" + apps})
+	if !strings.Contains(n, "Change the call if you can") || !strings.Contains(n, "aqmas cf request "+item+" cf.call method=POST override=access-protected-hostname path="+apps) {
+		t.Fatalf("guard rail hint: %q", n)
+	}
 	if CFCallCommand("", "GET", "/a?b") != "" || CFCallCommand("", "GET", "/"+strings.Repeat("a", 253)) != "" {
 		t.Fatal("cf.call command for a path it cannot name")
 	}

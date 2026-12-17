@@ -52,7 +52,7 @@ func TestExprCovers(t *testing.T) {
 }
 
 func TestRulesetProtectedHostname(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("RT", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_request_late_transform"})
 	h.grant("RR", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_request_dynamic_redirect"})
 	h.grant("A", api.CFScopeAdmin, nil)
@@ -152,7 +152,7 @@ func fakeZone(h *harness, id, name string, customHostnames []any) {
 
 // Issue #24: POST /zones/{zone}/rulesets creates a phase's first zone ruleset, and only that.
 func TestRulesetCreate(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("R", api.CFScopeRulesets, map[string]string{"zone": "example.com"})
 	h.grant("RP", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_request_dynamic_redirect"})
 	h.grant("A", api.CFScopeAdmin, nil)
@@ -171,11 +171,12 @@ func TestRulesetCreate(t *testing.T) {
 	}
 	posts := func() int { return h.cf.count("POST", base) }
 
-	// Other kinds, no kind, no phase: refused before anything is read upstream, also for cf.admin.
+	// Other kinds, no kind, no phase: refused before anything is read upstream, also for cf.admin
+	// with its guard rails kept (another kind is the guard rail ruleset-create-kind).
 	n := len(h.cf.requests())
 	for _, grant := range []string{"R", "A"} {
 		for _, k := range []string{"custom", "root", "managed", "Zone", ""} {
-			expect(t, h.call("POST", base, body(k, "http_request_dynamic_redirect", safe), g(grant)), 403, api.CFErrDenied)
+			expect(t, h.call("POST", base, body(k, "http_request_dynamic_redirect", safe), g(grant)), 403, api.CFErrGuardRail)
 		}
 		expect(t, h.call("POST", base, body("zone", "", safe), g(grant)), 400, api.CFErrBadRequest)
 		expect(t, h.call("POST", base, body("zone", "../x", safe), g(grant)), 400, api.CFErrBadRequest)
@@ -227,11 +228,11 @@ func TestRulesetCreate(t *testing.T) {
 	// Then it exists: another creation in that phase is refused without a write; the
 	// ruleset is changed by id (OpenTofu's update) under keep-rules as before.
 	r = h.call("POST", base, body("zone", "http_request_dynamic_redirect", safe), g("RP"))
-	expect(t, r, 403, api.CFErrDenied)
+	expectGuard(t, r, GRulesetCreateFirst)
 	if !strings.Contains(r.Body.String(), "new-http_request_dynamic_redirect") || posts() != 1 {
 		t.Fatalf("existing phase: %s (%d posts)", r.Body, posts())
 	}
-	expect(t, h.call("POST", base, body("zone", "http_request_dynamic_redirect", safe), g("A")), 403, api.CFErrDenied)
+	expect(t, h.call("POST", base, body("zone", "http_request_dynamic_redirect", safe), g("A")), 403, api.CFErrGuardRail)
 	h.cf.result("GET "+base+"/new-http_request_dynamic_redirect", map[string]any{"id": "new-http_request_dynamic_redirect", "phase": "http_request_dynamic_redirect",
 		"rules": []any{map[string]any{"id": "r1", "expression": safe["expression"], "action": "redirect"}}})
 	expect(t, h.call("PUT", base+"/new-http_request_dynamic_redirect", map[string]any{"rules": []any{
@@ -245,14 +246,18 @@ func TestRulesetCreate(t *testing.T) {
 	if posts() != 2 {
 		t.Fatalf("%d posts", posts())
 	}
-	// Deleting a ruleset needs a grant for that exact call, never cf.admin.
-	expect(t, h.call("DELETE", base+"/new-http_request_dynamic_redirect", nil, g("A")), 403, api.CFErrNoGrant)
+	// Deleting a whole ruleset: cf.admin may (the owner's answer on #25); with
+	// exact_call_only_shapes only a grant for that exact call.
+	expect(t, h.call("DELETE", base+"/new-http_request_dynamic_redirect", nil, g("A")), 200, "")
+	hs := newHarness(t, adminRails, func(c *config.Cloudflare) { c.ExactCallOnlyShapes = true })
+	hs.grant("A", api.CFScopeAdmin, nil)
+	expect(t, hs.call("DELETE", base+"/new-http_request_dynamic_redirect", nil, g("A")), 403, api.CFErrNoGrant)
 }
 
 // Issue #24: a zone's rules are compared with the protected hostnames at or below the zone's
 // name, when Cloudflare confirms that name and that the zone has no custom hostnames.
 func TestRulesetProtectedZone(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("RB", api.CFScopeRulesets, map[string]string{"zone": "example.org"})
 	h.grant("RA", api.CFScopeRulesets, map[string]string{"zone": "example.com"})
 	h.grant("A", api.CFScopeAdmin, nil)

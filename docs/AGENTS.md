@@ -671,11 +671,20 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - Some calls can be granted **only that way**, never under `cf.admin` or a scope: those that
   create or return a credential usable outside aqmas (API tokens, tunnel run tokens, Access
   service tokens, Turnstile secrets, temporary R2 keys, D1 export links, origin
-  certificates, Worker live-log URLs), writes in a shape the guard rails do not check (DNS
-  batch or import, page rules, custom hostnames, deleting a whole ruleset, ...) and GraphQL
-  queries (they can read other accounts). The owner may list more. A
+  certificates, Worker live-log URLs, Stream and Images signing keys, upload URLs, TSIG
+  secrets, ...) and GraphQL queries (they can read other accounts). The owner may list more,
+  and may also keep writes in a shape the guard rails do not check (DNS batch or import, page
+  rules, custom hostnames, deleting a whole ruleset, ...) for a card of their own. A
   credential you get that way keeps working after the grant ends; say in `--why` what it is
   for and how long it is needed, and tell the owner when you are done with it.
+- **Guard rails.** `cf.admin` runs without them unless the owner keeps them; the other scopes
+  run them. When one refuses a write (`guard_rail`, exit 3), first change the call so that it
+  passes: the rail is usually right. Only when this exact call is what the task needs, ask
+  for it with that guard rail passed, the command aqmas prints: `aqmas cf request PATH cf.call
+  method=PUT path=/zones/<id>/... override=ruleset-protected-hostname --why "..."`. The owner
+  sees the guard and what it protects on a red card; the grant lasts at most 15 minutes. This
+  is meant to be rare, and the owner may have made some guard rails impossible to pass (no
+  command is printed then).
 
 - **Always give the item's path** (`org/service/name`) as the first argument of every
   `aqmas cf` command (or `--item PATH`). Find it once with `aqmas cf items` or `aqmas ls`, then

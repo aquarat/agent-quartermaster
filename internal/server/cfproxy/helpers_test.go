@@ -192,6 +192,10 @@ func testConfig(apiBase string) *config.Cloudflare {
 	}
 }
 
+// adminRails keeps the guard rails for cf.admin (admin_guard_rails): the tests of the guard
+// rails themselves use cf.admin and its X-Aqmas-Override as before #25's round 2.
+func adminRails(c *config.Cloudflare) { c.AdminGuardRails = true }
+
 func newHarness(t *testing.T, mod ...func(*config.Cloudflare)) *harness {
 	t.Helper()
 	cf := newFakeCF(t)

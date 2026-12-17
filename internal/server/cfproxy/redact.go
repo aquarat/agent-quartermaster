@@ -249,6 +249,7 @@ type markerScanner struct {
 	n        int64
 	tail     []byte
 	found    bool
+	ignore   bool // the redacted-write guard rail is passed: never refuse for the marker
 	tooLarge bool
 }
 
@@ -272,7 +273,7 @@ func (m *markerScanner) Read(p []byte) (int, error) {
 			return 0, errTooLarge
 		}
 		buf := append(m.tail, p[:n]...)
-		if bytes.Contains(buf, []byte(RedactedMarker)) {
+		if !m.ignore && bytes.Contains(buf, []byte(RedactedMarker)) {
 			m.found = true
 			return 0, errMarker
 		}

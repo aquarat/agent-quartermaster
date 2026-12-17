@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ApiError, createApi, type Api } from "../src/api";
 import { encode } from "../src/b64url";
 import { CanonicalError, describe as describeAction, mismatches, parseCanonical, partsText } from "../src/canonical";
-import { cfScope, cfScopeNames, formatScopeParams, parseScopeParams, ScopeParamsError } from "../src/cfscopes";
+import { CF_GUARDS, cfScope, cfScopeNames, formatScopeParams, parseScopeParams, ScopeParamsError } from "../src/cfscopes";
 import { FlowError, completeAction, completeLogin, prepareAction, prepareLogin, targetForGrant, targetForPending, targetForStanding } from "../src/flows";
 import { canonicalJSON, mockPendingCloudflare, startMock } from "../mock/server";
 import type { ChallengeResponse } from "../src/types";
@@ -171,6 +171,20 @@ describe("cf.call: one exact call (Forgejo #25)", () => {
     expect(() => parse({ ...call, mode: "token", ip_condition: "203.0.113.7/32" })).toThrow(/no token mode/);
     expect(() => parse({ ...call, scope_params: "method=HEAD;path=/user/tokens" })).toThrow(/method must be one of/);
     expect(() => parse({ ...call, scope_params: "method=GET" })).toThrow(/needs parameter path/);
+  });
+  test("a card that passes a guard rail names it and what it protects, in the page's own words", () => {
+    const d = describeAction(parse({ ...call, scope_params: "method=POST;override=access-protected-hostname+redacted-write;path=/accounts/x/access/apps" }));
+    expect(d.headline).toContain("PASSING the guard rail access-protected-hostname+redacted-write");
+    const w = d.warnings.join(" ");
+    expect(w).toContain("GUARD RAIL PASSED for this call: access-protected-hostname. It protects: the protected hostnames (the identity provider's, at least) never get an Access app");
+    expect(w).toContain("GUARD RAIL PASSED for this call: redacted-write.");
+    expect(() => parse({ ...call, scope_params: "method=POST;override=no-such-guard;path=/x" })).toThrow(/no description of guard rail/);
+  });
+  test("the page's guard rails are the Go table's (cfscope.Guards)", async () => {
+    const go = await readFile(join(import.meta.dir, "..", "..", "internal/server/cfscope/guards.go"), "utf8");
+    const names = [...go.matchAll(/^\t\{"([a-z-]+)", "/gm)].map((m) => m[1]!);
+    expect(names.length).toBeGreaterThan(20);
+    expect(Object.keys(CF_GUARDS).sort()).toEqual([...names].sort());
   });
   test("an unusual path is flagged", () => {
     expect(describeAction(parse({ ...call, scope_params: "method=GET;path=/zones/a b" })).warnings.join(" ")).toMatch(/Path value contains unusual characters/);

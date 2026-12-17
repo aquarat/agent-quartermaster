@@ -195,3 +195,37 @@ func TestCFDenyLegacyMarker(t *testing.T) {
 		t.Fatal("an upgraded database is not legacy")
 	}
 }
+
+// A card that passes a guard rail (the owner's answer on #25): short (at most 15 minutes),
+// red, names the guard and what it protects, never "don't ask again"; a guard the operator
+// made non-requestable cannot be asked for.
+func TestCFCallGuardOverrideCard(t *testing.T) {
+	cfg := cfConfig(t, false)
+	cfg.Cloudflare.GuardsNotRequestable = []string{"dns-protected"}
+	requireNoError(t, cfg.Validate())
+	e := newCFEnv(t, cfg)
+	e.setupOwner()
+	c := e.agentClient(ptr(e.enrollHost("hosta")))
+	apps := "/accounts/" + testAcct + "/access/apps"
+	params := map[string]string{"method": "POST", "path": apps, "override": "access-protected-hostname"}
+	rc, st := e.cfRequest(c, "cf.call", params, "", 3600)
+	mustStatus(t, "request", st, 201)
+	e.pushes.waitFor(t, "wants to PASS GUARD RAIL access-protected-hostname for POST "+apps)
+	it := e.item(rc.ID)
+	if it.TTLRequested != 900 || it.TTLMax != 900 || it.Risk != "high" || it.Cloudflare.Risk != "admin" || it.Cloudflare.StandingAllowed {
+		t.Fatalf("card %+v %+v", it, it.Cloudflare)
+	}
+	if notes := strings.Join(it.Cloudflare.Notes, " "); !strings.Contains(notes, "GUARD RAIL PASSED for this call: access-protected-hostname. It protects: the protected hostnames") {
+		t.Fatalf("notes %q", notes)
+	}
+	if _, st := e.challenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 1800}); st != 400 {
+		t.Fatalf("beyond 15 minutes: HTTP %d", st)
+	}
+	if _, st := e.challenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", StandingHours: 1}); st != 400 {
+		t.Fatalf("don't ask again: HTTP %d", st)
+	}
+	mustStatus(t, "approve", e.approve("/api/ui/requests/"+rc.ID, "decide", api.ChallengeRequest{Action: "approve", TTLSeconds: 600}), 200)
+	if _, st := e.cfRequest(c, "cf.call", map[string]string{"method": "POST", "path": "/zones/" + testZoneID + "/dns_records", "override": "dns-protected"}, "", 0); st != 400 {
+		t.Fatalf("a non-requestable guard: HTTP %d", st)
+	}
+}

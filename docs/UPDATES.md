@@ -503,8 +503,9 @@ hand, the short list first; each change's note follows.
 - If `[ttl] rule_max_hours` is above 24: lower to 24 hours first every GitHub, Forgejo and
   Linear item's "longest don't ask again" that is longer (Vault → the item → bounds), if its
   bounds must stay editable after the rollback.
-- If a Cloudflare configuration sets `deny`, `deny_preset`, `exact_call_only` or
-  `no_builtin_exact_call_only`: take them out first (Configure on the item's page; in the
+- If a Cloudflare configuration sets `deny`, `deny_preset`, `exact_call_only`,
+  `no_builtin_exact_call_only`, `admin_guard_rails`, `exact_call_only_shapes` or
+  `guards_not_requestable`: take them out first (Configure on the item's page; in the
   configuration file delete the lines, which 0.24.0 refuses as unknown keys). Copy each `deny`
   entry that must stay refused into the extra deny entries of every scope (0.24.0 reads those).
 - If a Cloudflare configuration has scope limits for `cf.call` (`[cloudflare.scopes."cf.call"]`
@@ -548,13 +549,30 @@ The notes, change by change:
     choice is a configuration change, so it ends that item's grants, rules and requests as
     every Configure does. A broker installed with this release starts with an empty list.
   - **What changes once the preset is off**: `cf.admin` (a tap, one hour) may make the calls
-    the list refused, except the exact-call-only ones (CLOUDFLARE.md 2.2: calls that create or
-    return a credential usable outside aqmas, and writes the guard rails do not check), which
-    only a `cf.call` grant for that exact call may make, on a red card of its own. The named
-    scopes cover nothing new. Guard rails are unchanged.
+    the list refused, the writes in shapes the guard rails do not check included (DNS batch and
+    import, page rules, custom hostnames, load balancers, deleting a whole ruleset, ...),
+    except the exact-call-only ones (CLOUDFLARE.md 2.2: calls that create or return a
+    credential usable outside aqmas, and GraphQL), which only a `cf.call` grant for that exact
+    call may make, on a red card of its own. The named scopes cover nothing new.
+  - **Guard rails (the owner's answers, comment 441)**: **`cf.admin` runs without them** from
+    this release, on every installation, upgraded ones included: a `cf.admin` write that a
+    guard rail refused before now goes through, audited and pushed with `OVERRIDE
+    all-guard-rails`. Set `admin_guard_rails = true` to keep them for `cf.admin` (overridable
+    ones with `X-Aqmas-Override` as before), and `exact_call_only_shapes = true` to keep the
+    unguarded shapes for a card of their own. Every guard rail, the never-overridable ones and
+    the two ruleset-creation checks included, can be passed for one write on a red card of its
+    own (`cf.call ... override=GUARD`, at most 15 minutes); `guards_not_requestable` lists
+    guards no card may pass (`"*"`: none). The ruleset-creation checks now answer `guard_rail`
+    (`ruleset-create-kind`, `ruleset-create-first`) instead of `denied`. Calls that create or
+    return a credential and were never on any list (Stream and Images signing keys, upload
+    URLs, live-input stream keys, TURN keys, WARP override codes, IPsec pre-shared keys, TSIG
+    secrets, client certificates, registry passwords, ...) are now exact-call only: `cf.admin`
+    could make them in 0.24.0 and no longer can.
   - **New**: `cf.call` (one exact call; it also honours `cf.admin`'s `extra_deny`, so an
     existing entry there keeps the call from every break-glass grant), the owner's `deny`
-    entries, `exact_call_only`, `no_builtin_exact_call_only`. Refusals say which kind they are (`no_grant`: "no grant
+    entries, `exact_call_only`, `no_builtin_exact_call_only`, `admin_guard_rails`,
+    `exact_call_only_shapes`, `guards_not_requestable`, and `cf.call`'s `override` parameter.
+    Refusals say which kind they are (`no_grant`: "no grant
     covers it: ask with …"; `denied`: "the owner's deny-list has this: entry …"). The
     catalogue's scope list and every pinned fingerprint are unchanged (`cf.call` is answered
     beside it, as `call`); configurations without the new keys keep their form.
@@ -563,7 +581,8 @@ The notes, change by change:
     configuration chain still verifies but its `deny` entries are ignored, and the personal
     item's pin with them can differ from what 0.24.0 derives, and Cloudflare then waits for a review in
     Settings → Configuration (hence the short list). `cf.call` grants stop working, and
-    pending `cf.call` requests can no longer be approved. The table `cf_deny_legacy` stays and
+    pending `cf.call` requests can no longer be approved. `cf.admin` runs the guard rails
+    again, and the credential calls added to the exact-call-only list are `cf.admin`'s again. The table `cf_deny_legacy` stays and
     is ignored; back on this release, it still says the broker was upgraded.
 - **An item created through the data tree is titled with its name (decision
   `261215-150000-02`, item 12).** Nothing is stored differently. 0.24.0 accepts a creation

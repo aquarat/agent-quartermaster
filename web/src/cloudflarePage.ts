@@ -233,6 +233,13 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
   const exact = area("cf-exact", c.exact_call_only ?? [], "POST /zones/{zone}/logpush");
   const noBuiltin = h("input", { type: "checkbox", id: "cf-no-builtin-exact" });
   noBuiltin.checked = !!c.no_builtin_exact_call_only;
+  // Guard rails (the owner's answers on #25): off for cf.admin unless kept; every one
+  // requestable on a card of its own unless listed.
+  const adminRails = h("input", { type: "checkbox", id: "cf-admin-guard-rails" });
+  adminRails.checked = !!c.admin_guard_rails;
+  const shapes = h("input", { type: "checkbox", id: "cf-exact-shapes" });
+  shapes.checked = !!c.exact_call_only_shapes;
+  const notRequestable = area("cf-guards-not-requestable", c.guards_not_requestable ?? [], "ruleset-protected-hostname   (or * for all)");
   append(el, [
     h("h5", null, "What agents may name"),
     h("p", { class: "hint muted" }, "Everything the token reaches is offered, ticked: the token is the list of what agents may ask for. Agents use these names in parameters such as zone=, tunnel= and db=; an unticked one can only be reached with cf.admin. Untick a tunnel agents should not edit routinely. A zone the token gains later is not added by itself: Look up shows it, and you add it here (one tap)."),
@@ -258,6 +265,12 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
     field("Only on a card of their own (one per line)", exact, "Calls only a grant for that exact call (cf.call) may make: never cf.admin, a scope, an automatic or a “don't ask again” approval. The built-in list below (calls that create or return a credential, and writes the guard rails do not check) applies too, unless you leave it out."),
     h("label", null, noBuiltin, " Leave out the built-in list of calls that need a card of their own"),
     listBox("Built-in: only on a card of their own", opts.lists?.exact_call_only),
+    h("h5", null, "Guard rails"),
+    h("p", { class: "hint muted" }, "Under cf.admin the guard rails do not apply unless you keep them. Any guard rail can be passed for one exact call on a red card of its own (at most 15 minutes) unless you list it here."),
+    h("label", null, adminRails, " Keep the guard rails for cf.admin (overridable ones with its override header, as before)"),
+    h("label", null, shapes, " Writes in a shape the guard rails do not check (DNS batch, page rules, custom hostnames, ...) only on a card of their own, not under cf.admin"),
+    field("Guard rails no card may pass (one per line, * for all)", notRequestable),
+    listBox("Guard rails", opts.lists?.guards),
     h("h5", null, "Scope limits (narrowing only)"),
     h("table", { class: "cf-scope-table" }, h("thead", null, h("tr", null, h("th", null, "Scope"), h("th", null, "Off"), h("th", null, "No auto"), h("th", null, "No “approve similar”"), h("th", null, "Longest grant (min)"), h("th", null, "Extra deny"))), h("tbody", null, scopeRows.map((r) => r.tr))),
   ]);
@@ -292,6 +305,9 @@ export function configEditor(account: string, initial: CFWebConfig | null, scope
         deny_preset: preset.value,
         exact_call_only: lines(exact),
         no_builtin_exact_call_only: noBuiltin.checked,
+        admin_guard_rails: adminRails.checked,
+        exact_call_only_shapes: shapes.checked,
+        guards_not_requestable: lines(notRequestable),
       });
     },
     discovered(d: CFDiscovery, how: OfferHow) {
@@ -546,7 +562,9 @@ export function configSummary(c: CFWebConfig): HTMLElement {
     h("dt", null, "Deny-list"),
     h("dd", null, vt(list(c.deny ?? [])), c.deny_preset ? ` · preset ${c.deny_preset}` : " · preset not set"),
     h("dt", null, "Own card only"),
-    h("dd", null, vt(list(c.exact_call_only ?? [])), c.no_builtin_exact_call_only ? " · built-in list left out" : " · and the built-in list"),
+    h("dd", null, vt(list(c.exact_call_only ?? [])), c.no_builtin_exact_call_only ? " · built-in list left out" : " · and the built-in list", c.exact_call_only_shapes ? " · and the unguarded shapes" : ""),
+    h("dt", null, "Guard rails"),
+    h("dd", null, c.admin_guard_rails ? "kept for cf.admin" : "off for cf.admin", " · not requestable: ", vt(list(c.guards_not_requestable ?? []))),
   );
 }
 

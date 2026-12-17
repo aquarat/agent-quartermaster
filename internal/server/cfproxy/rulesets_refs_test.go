@@ -198,7 +198,7 @@ func TestRulesetOpenTofuUpdateByRef(t *testing.T) {
 // A body that reuses a ref (or an id) can't pass a different rule off as a change of a rule
 // that covers a protected hostname.
 func TestRulesetRefSmuggling(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, adminRails)
 	h.grant("RT", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_request_late_transform"})
 	h.grant("A", api.CFScopeAdmin, nil)
 	rs := "/zones/" + zoneA + "/rulesets/rsl"
@@ -473,7 +473,7 @@ func TestRedirectTargetHost(t *testing.T) {
 // Origin rules and redirects may not send a zone's requests or visitors to a protected
 // hostname, whichever zone the ruleset is in; never overridable.
 func TestRulesetProtectedTargets(t *testing.T) {
-	h := newHarness(t, func(c *config.Cloudflare) {
+	h := newHarness(t, adminRails, func(c *config.Cloudflare) {
 		c.ProtectedDNSNames = append(c.ProtectedDNSNames, "*.internal.example.com")
 	})
 	h.grant("A", api.CFScopeAdmin, nil)

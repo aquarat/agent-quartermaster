@@ -6,8 +6,8 @@
   points to settle accepted as the coordinator relayed them: calls that create or return a
   credential get a red card for the exact call and never a wide grant, and upgrades lose no
   protection silently); a contributor (AI agent) for the choices below
-- Status: built after 0.24.0, unreleased. The owner's questions are on the issue (end of this
-  record); each is built the cautious way meanwhile.
+- Status: built after 0.24.0, unreleased. The owner answered the questions (comment 441; the last
+  section of this record holds where it differs from the readings before it).
 - Supersedes in part: `261203-141315-01-cloudflare-from-the-web-ui.md` ("the deny-list ... are
   code and stay as they are") and `261215-140000-01-cloudflare-everything-by-default.md`
   ("the deny-list unchanged"); the deny-list half of `docs/CLOUDFLARE.md` §3 as it stood
@@ -137,3 +137,58 @@ for the owner (question 3):
    preset is off? Meanwhile exact-call only.
 3. The other kinds' built-in refusals (above), Linear's table first: make them requestable
    behind high-risk capabilities off by default? Meanwhile unchanged.
+
+## The owner's answers (Forgejo #25, comment 441), built in round 2
+
+The answers replace the cautious readings above; where this section and the ones above differ,
+this one holds.
+
+1. **Guard rails are requestable**, the never-overridable ones included (the owner: "for
+   development, these need to be request-able and this should be uncommon and ultimately up to
+   the operator's discretion"). Built as an override for one exact call on a card of its own:
+   `cf.call` with `override=GUARD[+GUARD...]`, writes only. The card is red, names each guard
+   and what it protects (`cfscope.Guards`; the page's own `CF_GUARDS`, checked against it by a
+   test), and the grant lasts at most 15 minutes (`cfscope.OverrideMaxTTL`: the request's
+   duration is cut to it, and the owner can approve no more than was asked). Like every
+   `cf.call`, never automatic, never "don't ask again", never in a Batch. The two
+   ruleset-creation checks became guard rails of their own (`ruleset-create-kind`,
+   `ruleset-create-first`, answering `guard_rail` instead of `denied`) so that they can be
+   passed the same way; `redacted-write` is passed for buffered and streamed bodies alike. A
+   guard rail's refusal carries the card to ask for (`X-Aqmas-Needs-Scope`, with the guards a
+   `cf.call` grant already passes), and the CLI prints it as rare: change the call first. The
+   operator's switch: `guards_not_requestable` (guard names, or `"*"` for all); a listed guard
+   gets no hint and such a request is refused. Default: every guard requestable.
+   *Why an override on `cf.call` rather than a new scope*: the exact-call card already is red,
+   short, never automatic or standing and outside the pinned catalogue; a parameter keeps the
+   catalogue fingerprint and every existing flow (approval, Batch exclusion, limits) as it is.
+2. **`cf.admin` forgoes the guard rails** (the owner: "cf.admin is a broad and risky scope ...
+   it's okay to have elevated risk for cf.admin"). Under a `cf.admin` grant no guard rail runs
+   (and no guard lookup is made); snapshots, the audit row and the push stay, and they say
+   `OVERRIDE all-guard-rails`. The shapes the guard rails do not check came off the built-in
+   exact-call-only list, so `cf.admin` makes them. Both are configurable, defaulting to the
+   owner's answer: `admin_guard_rails = true` keeps the guard rails for `cf.admin` (the header
+   overrides as before), `exact_call_only_shapes = true` keeps the shapes for a card of their
+   own. The two are separate keys because an operator may want one without the other (a
+   development account where `cf.admin` should still keep DNS batch writes on a card).
+   Credential calls stay exact-call only, also under `cf.admin`. `/graphql` stays exact-call
+   only as well: its reason is the item's account boundary (a query names the accounts it
+   reads in its body), which is not a guard rail. Named scopes keep their guard rails; a card
+   can pass one for one call. `cf.admin`'s pinned description still says "Guard rails still
+   apply unless the call names an override": it is in every installation's fingerprint, so it
+   is not reworded; docs/CLOUDFLARE.md 2.1 says what holds.
+3. **Other item kinds**: not now (a separate issue later); unchanged.
+
+On the review findings:
+
+- **Credential calls never on any list are exact-call only now** (`cfscope.builtinCredentials`,
+  with card text saying what each allows and that ending the grant does not revoke it): Stream
+  signing keys, live inputs and their stream keys, the Stream webhook secret, Stream direct and
+  resumable upload URLs, Stream signed playback tokens; Images signing keys and direct upload
+  URLs; Calls apps and TURN keys; WARP admin override codes; IPsec pre-shared keys; secondary
+  DNS TSIG secrets; API Shield client certificates; container registry credentials; Pub/Sub
+  broker credentials. A test checks that no named scope's route is among them (a named scope
+  would lose the route). Left out on purpose: the short-lived upload JWTs `cf.pages` and
+  `cf.workers.deploy` need for a deploy (one project or script, minutes), which those scopes
+  fetch themselves.
+- **Logpush under `cf.admin`**: the operator's decision; unchanged.
+- **`extra_deny` making agents stop**: unchanged.

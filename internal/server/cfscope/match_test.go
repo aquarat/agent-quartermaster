@@ -418,13 +418,27 @@ func TestRulesetCreateRoute(t *testing.T) {
 	if dv := c.CheckDeny(del); dv.Denied {
 		t.Fatal("ruleset deletion denied without the preset")
 	}
-	if x, ok := c.ExactCallOnly(del); !ok || x.Kind != ExactUnguarded {
-		t.Fatalf("ruleset deletion is not exact-call only: %+v", x)
+	// cf.admin may (the owner's answer on #25); with exact_call_only_shapes only a grant for
+	// that exact call.
+	if _, ok := c.ExactCallOnly(del); ok {
+		t.Fatal("ruleset deletion exact-call only by default")
 	}
-	if _, ok := c.Match(admin, del); ok {
-		t.Fatal("admin deleted a ruleset")
+	if _, ok := c.Match(admin, del); !ok {
+		t.Fatal("admin cannot delete a ruleset")
 	}
-	if got := c.NeedsScope(del); got != "cf.call method=DELETE;path=/zones/"+tZone+"/rulesets/abc" {
+	if got := c.NeedsScope(del); got != api.CFScopeAdmin {
+		t.Fatalf("hint %q", got)
+	}
+	sh := matchCfg()
+	sh.ExactCallOnlyShapes = true
+	cs := mustCat(t, sh)
+	if x, ok := cs.ExactCallOnly(del); !ok || x.Kind != ExactUnguarded {
+		t.Fatalf("ruleset deletion is not exact-call only with the shapes: %+v", x)
+	}
+	if _, ok := cs.Match(grant(t, cs, api.CFScopeAdmin, nil), del); ok {
+		t.Fatal("admin deleted a ruleset with exact_call_only_shapes")
+	}
+	if got := cs.NeedsScope(del); got != "cf.call method=DELETE;path=/zones/"+tZone+"/rulesets/abc" {
 		t.Fatalf("hint %q", got)
 	}
 	if dv := mustCat(t, presetCfg()).CheckDeny(del); !dv.Denied || dv.Source != DenyPreset {

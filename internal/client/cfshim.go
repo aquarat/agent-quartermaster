@@ -317,6 +317,8 @@ func (s *Shim) report(method, cfPath, query string, resp *http.Response) {
 		}
 	case info.Error == api.CFErrDenied:
 		s.e.logf("cf env: %s %s refused outright by aqmasd (the owner's deny-list, or another account): no grant can make it; stop and tell the owner", method, p)
+	case info.Error == api.CFErrGuardRail && NeedsScopeCommandFor(s.item, info.NeedsScope) != "":
+		s.e.logf("cf env: a guard rail refused %s %s; change the call, or (rarely) ask the owner to pass it for this call: %s", method, p, NeedsScopeCommandFor(s.item, info.NeedsScope))
 	case info.Error == api.CFErrMixedItems:
 		s.e.logf("cf env: %s %s refused by aqmasd: the grants offered belong to another Cloudflare item (%s)", method, p, NameTheItem)
 	case info.Error != "":

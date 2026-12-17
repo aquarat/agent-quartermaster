@@ -10,6 +10,7 @@
 import { bytesEqual, decode, encode } from "./b64url";
 import { planRows,catalogueRows,joinAdmitRows } from './migration';
 import {
+  CF_GUARDS,
   ScopeParamsError,
   cfScope,
   paramPairs,
@@ -542,6 +543,10 @@ function checkCloudflare(c: Canonical, keys: string[]): void {
   }
   const problems = paramProblems(scope, params);
   if (problems.length) throw new CanonicalError(`scope_params: ${problems.join("; ")}`);
+  // A guard rail this page cannot describe is never passed with its signature.
+  for (const g of (params["override"] ?? "").split("+").filter(Boolean)) {
+    if (!Object.hasOwn(CF_GUARDS, g)) throw new CanonicalError(`this page has no description of guard rail ${JSON.stringify(g)}, so it won't sign passing it`);
+  }
   if (c.mode !== "proxy" && c.mode !== "token") throw new CanonicalError(`unknown Cloudflare mode ${JSON.stringify(c.mode)}`);
   if (c.mode === "token" && !scope.token) throw new CanonicalError(`${scope.name} has no token mode`);
   if (c.object === "request") {
@@ -1244,6 +1249,9 @@ function describeCloudflare(c: Canonical): Description {
     warnings.push(
       `ONE CALL: exactly ${params["method"] ?? "?"} ${params["path"] ?? "?"} (any query string), as often as the agent likes for up to 1 hour. If it creates or returns a credential (an API token, a tunnel token, R2 keys, a service token, a secret), that credential keeps working after the grant ends: aqmas cannot revoke it, only Cloudflare can. Approve only if you know what the call does.`,
     );
+    for (const g of (params["override"] ?? "").split("+").filter(Boolean)) {
+      warnings.push(`GUARD RAIL PASSED for this call: ${g}. It protects: ${CF_GUARDS[g] ?? "?"}. Pass it only if you mean this call to do exactly that.`);
+    }
   }
   if (token && c.action === "approve") {
     warnings.push(

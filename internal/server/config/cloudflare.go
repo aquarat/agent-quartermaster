@@ -90,6 +90,15 @@ type Cloudflare struct {
 	// "METHOD /path/template" entries (path and below).
 	ExactCallOnly          []string `toml:"exact_call_only" json:",omitempty"`
 	NoBuiltinExactCallOnly bool     `toml:"no_builtin_exact_call_only" json:",omitempty"`
+	// Guard rails (Forgejo #25, the owner's answers in comment 441). By default a cf.admin
+	// grant runs without them, the shapes that write what a guarded route owns are not
+	// exact-call only, and every guard rail can be passed for one exact call on a card of its
+	// own (cf.call with override=GUARD). AdminGuardRails keeps them for cf.admin (overridable
+	// ones with X-Aqmas-Override, as before 0.25.0); ExactCallOnlyShapes keeps those shapes
+	// for a card of their own; GuardsNotRequestable names guards no card may pass ("*": all).
+	AdminGuardRails      bool     `toml:"admin_guard_rails" json:",omitempty"`
+	ExactCallOnlyShapes  bool     `toml:"exact_call_only_shapes" json:",omitempty"`
+	GuardsNotRequestable []string `toml:"guards_not_requestable" json:",omitempty"`
 
 	// Source is "" for a section read from the configuration file and SourceWeb for one the
 	// owner set on the approval page (decision 261203-141315-01): that one lives in the

@@ -49,6 +49,11 @@ type CFWebConfig struct {
 	DenyPreset             string   `json:"deny_preset,omitempty"`
 	ExactCallOnly          []string `json:"exact_call_only,omitempty"`
 	NoBuiltinExactCallOnly bool     `json:"no_builtin_exact_call_only,omitempty"`
+	// Guard rails (#25, the owner's answers): keep them for cf.admin, keep the shapes they do
+	// not check exact-call only, and the guards no card may pass ("*": all).
+	AdminGuardRails      bool     `json:"admin_guard_rails,omitempty"`
+	ExactCallOnlyShapes  bool     `json:"exact_call_only_shapes,omitempty"`
+	GuardsNotRequestable []string `json:"guards_not_requestable,omitempty"`
 }
 
 // CFDenyLists is what the page shows beside a configuration's deny-list (Forgejo #25).
@@ -60,6 +65,9 @@ type CFDenyLists struct {
 	// exact-call-only entries (Kind credential or unguarded).
 	Preset        []CFListEntry `json:"preset"`
 	ExactCallOnly []CFListEntry `json:"exact_call_only"`
+	// Guards: every guard rail, Entry its name and Reason what it protects (left out by a
+	// broker before round 2 of #25).
+	Guards []CFListEntry `json:"guards,omitempty"`
 }
 
 // CFListEntry is one entry of a built-in list, in the form the docs show.

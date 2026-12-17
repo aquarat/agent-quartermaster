@@ -189,6 +189,9 @@ func normalCFWeb(in api.CFWebConfig) api.CFWebConfig {
 		DenyPreset:               strings.TrimSpace(in.DenyPreset),
 		ExactCallOnly:            cfSortedSet(in.ExactCallOnly, false),
 		NoBuiltinExactCallOnly:   in.NoBuiltinExactCallOnly,
+		AdminGuardRails:          in.AdminGuardRails,
+		ExactCallOnlyShapes:      in.ExactCallOnlyShapes,
+		GuardsNotRequestable:     cfSortedSet(in.GuardsNotRequestable, true),
 	}
 	for _, b := range in.WorkerBindings {
 		out.WorkerBindings = append(out.WorkerBindings, api.CFWebBindings{Script: strings.TrimSpace(b.Script), PagesProject: strings.TrimSpace(b.PagesProject), Allow: cfSortedSet(b.Allow, false)})
@@ -219,7 +222,8 @@ func cfWebEqual(a, b api.CFWebConfig) bool {
 func cfWebFrom(c *config.Cloudflare) *api.CFWebConfig {
 	w := api.CFWebConfig{AccountID: c.AccountID, ProtectedAccessHostnames: c.ProtectedAccessHostnames, ProtectedDNSNames: c.ProtectedDNSNames,
 		TraefikOrigin: c.TraefikOrigin, TraefikPlainOrigins: c.TraefikPlainOrigins, EmailForwardAllow: c.EmailForwardAllow, Scopes: map[string]api.CFWebScope{},
-		Deny: c.Deny, DenyPreset: c.DenyPreset, ExactCallOnly: c.ExactCallOnly, NoBuiltinExactCallOnly: c.NoBuiltinExactCallOnly}
+		Deny: c.Deny, DenyPreset: c.DenyPreset, ExactCallOnly: c.ExactCallOnly, NoBuiltinExactCallOnly: c.NoBuiltinExactCallOnly,
+		AdminGuardRails: c.AdminGuardRails, ExactCallOnlyShapes: c.ExactCallOnlyShapes, GuardsNotRequestable: c.GuardsNotRequestable}
 	for _, o := range c.Zones {
 		w.Zones = append(w.Zones, api.CFNamed{Name: o.Name, ID: o.ID})
 	}
@@ -286,6 +290,10 @@ func (s *Server) cfConfFromWeb(w api.CFWebConfig) (*config.Cloudflare, error) {
 	}
 	c.Deny, c.ExactCallOnly = nonEmpty(w.Deny), nonEmpty(w.ExactCallOnly)
 	c.DenyPreset, c.NoBuiltinExactCallOnly = w.DenyPreset, w.NoBuiltinExactCallOnly
+	if len(w.GuardsNotRequestable) > 50 {
+		return nil, errBad("too many guard rails listed as not requestable")
+	}
+	c.AdminGuardRails, c.ExactCallOnlyShapes, c.GuardsNotRequestable = w.AdminGuardRails, w.ExactCallOnlyShapes, nonEmpty(w.GuardsNotRequestable)
 	for _, o := range w.Zones {
 		c.Zones = append(c.Zones, config.CFObject{Name: o.Name, ID: o.ID})
 	}
@@ -620,6 +628,9 @@ func (s *Server) cfDenyLists() *api.CFDenyLists {
 	}
 	for _, e := range cfscope.BuiltinExactOnly() {
 		out.ExactCallOnly = append(out.ExactCallOnly, api.CFListEntry{Entry: e.Entry, Reason: e.What, Kind: e.Kind})
+	}
+	for _, g := range cfscope.Guards {
+		out.Guards = append(out.Guards, api.CFListEntry{Entry: g.Name, Reason: g.Protects})
 	}
 	return out
 }

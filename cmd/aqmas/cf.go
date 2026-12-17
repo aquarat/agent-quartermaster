@@ -27,6 +27,8 @@ Usage:
       as itself: SCOPE cf.call with method=METHOD path=/the/path (exactly that call, at most
       1 hour, always a card of its own); calls that create or return a credential (API tokens,
       tunnel tokens, R2 keys, ...) can only be asked for that way, never under cf.admin.
+      override=GUARD[+GUARD] asks to pass guard rails for that one write (rare; at most
+      15 minutes): aqmas prints the request when a guard rail refuses a call.
   aqmas cf api PATH METHOD APIPATH [--data @FILE|@-|TEXT] [-H 'Name: value'] [--grant ID]...
                [--override GUARD] [--raw] [--why TEXT]
       One call through the proxy. APIPATH is relative to /client/v4 (a full
