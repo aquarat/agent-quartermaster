@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/linscope"
 )
 
 const (
@@ -485,5 +487,176 @@ func TestLinearNeverFollowsRedirects(t *testing.T) {
 	defer mu.Unlock()
 	if hit != "" {
 		t.Fatalf("the redirect was followed: %q", hit)
+	}
+}
+
+// TestLinearHostHourlyCap: one host's calls are capped in a rolling hour across all its grants
+// (a "don't ask again" rule approves a new grant without a tap, and a new grant has a budget
+// of its own); past the cap a call is refused with 429, a JSON reason and when to retry, the
+// refusal is audited at most once a minute, and the owner and the host see the count.
+func TestLinearHostHourlyCap(t *testing.T) {
+	v := newVault(t)
+	up := newLinear(t, v)
+	const id = "efefefefefefefefefefefefefefefef"
+	path := "client-a/paas/linear"
+	bounds := linaccess.DefaultBounds()
+	bounds.MaxTTL, bounds.StandingCap = 7200, 86400
+	v.linCreate(id, "linear", bounds)
+	b := v.linBinding(v.agent, path)
+	v.s.cfg.Linear.HostCallsPerHour = 3
+	ask := func() api.LinRequest {
+		t.Helper()
+		var out api.LinRequest
+		mustStatus(t, "request", v.host(v.agent, "POST", "/v2/linear/requests", api.LinRequestIn{Binding: b, Reason: "triage the open bugs", Level: "read", TTLSeconds: 7200}, &out), 200)
+		return out
+	}
+	grantOf := func(id string) string {
+		t.Helper()
+		var got api.LinRequest
+		mustStatus(t, "status", v.host(v.agent, "GET", "/v2/linear/requests/"+id, nil, &got), 200)
+		if got.Status != "approved" || got.Grant == nil {
+			t.Fatalf("not approved: %+v", got)
+		}
+		return got.Grant.ID
+	}
+	first := ask()
+	mustStatus(t, "approve with a rule", v.linDecide("linear-approve", first.ID, map[string]any{"level": "read", "caps": []string{}, "ttl_seconds": 7200, "standing_seconds": 86400}, ""), 200)
+	g1 := grantOf(first.ID)
+	start := v.clock.Now()
+	read := `{"query":"query Me { viewer { id name } }","operationName":"Me"}`
+	for i := range 2 {
+		if resp, body := v.linCall(v.agent, g1, read); resp.StatusCode != 200 {
+			t.Fatalf("call %d: %d %s", i, resp.StatusCode, body)
+		}
+	}
+	// The rule approves a second grant without a tap; its own budget is fresh, the host's is not.
+	g2 := grantOf(ask().ID)
+	if g2 == g1 {
+		t.Fatal("the second ask reused the first grant")
+	}
+	v.clock.Advance(90 * time.Second)
+	if resp, body := v.linCall(v.agent, g2, read); resp.StatusCode != 200 {
+		t.Fatalf("third call: %d %s", resp.StatusCode, body)
+	}
+	n := up.count()
+	resp, body := v.linCall(v.agent, g2, read)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get(api.HeaderLinError) != "rate_limited" || up.count() != n {
+		t.Fatalf("past the cap: %d %s", resp.StatusCode, body)
+	}
+	var e struct {
+		Errors []struct {
+			Message    string `json:"message"`
+			Extensions struct {
+				Code       string `json:"code"`
+				Limit      string `json:"limit"`
+				RetryAfter int    `json:"retry_after_seconds"`
+				RetryAt    string `json:"retry_at"`
+			} `json:"extensions"`
+		} `json:"errors"`
+	}
+	requireNoError(t, json.Unmarshal([]byte(body), &e))
+	wantAt := start.Truncate(time.Minute).Add(time.Hour)
+	wantWait := int(wantAt.Sub(v.clock.Now()) / time.Second)
+	if len(e.Errors) != 1 {
+		t.Fatalf("refusal %s", body)
+	}
+	x := e.Errors[0]
+	if x.Extensions.Code != "AQMAS_RATE_LIMITED" || x.Extensions.Limit != "host_calls_per_hour" || x.Extensions.RetryAt != wantAt.UTC().Format(time.RFC3339) ||
+		x.Extensions.RetryAfter < wantWait || x.Extensions.RetryAfter > wantWait+1 || resp.Header.Get("Retry-After") != fmt.Sprint(x.Extensions.RetryAfter) ||
+		!strings.Contains(x.Message, "3 Linear calls in the last hour, its cap of 3") || !strings.Contains(x.Message, "a new grant does not reset it") || !strings.Contains(x.Message, wantAt.UTC().Format("15:04")+" UTC") {
+		t.Fatalf("refusal %s (Retry-After %s; want %s, %d s)", body, resp.Header.Get("Retry-After"), wantAt.UTC().Format(time.RFC3339), wantWait)
+	}
+	// Every grant of the host is refused; the refusals are audited once a minute.
+	if resp, _ := v.linCall(v.agent, g1, read); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("the first grant past the cap: %d", resp.StatusCode)
+	}
+	capAudits := func() int {
+		var c int
+		requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action='linear_call_refused' AND instr(detail,'host_calls_per_hour:')>0`).Scan(&c))
+		return c
+	}
+	if c := capAudits(); c != 1 {
+		t.Fatalf("%d audits of the cap", c)
+	}
+	v.clock.Advance(time.Minute)
+	if resp, _ := v.linCall(v.agent, g1, read); resp.StatusCode != http.StatusTooManyRequests || capAudits() != 2 || !v.audited("linear_call_refused", "suppressed=1") {
+		t.Fatalf("the next minute: %d, %d audits", resp.StatusCode, capAudits())
+	}
+	// The owner sees the count on the grant cards, the host with aqmas linear show.
+	var state struct {
+		Linear []api.LinOwnerRequest `json:"linear"`
+	}
+	mustStatus(t, "vault state", v.web("GET", "/api/ui/seal/vault/state", nil, &state), 200)
+	if len(state.Linear) != 2 {
+		t.Fatalf("owner list %+v", state.Linear)
+	}
+	for _, o := range state.Linear {
+		if u := o.HostUsage; u.Calls != 3 || u.CallsCap != 3 || u.Points <= 0 || u.PointsCap != linaccess.DefaultHostPointsPerHour {
+			t.Fatalf("owner's usage %+v", u)
+		}
+	}
+	var grants api.LinGrantList
+	mustStatus(t, "grants", v.host(v.agent, "GET", "/v2/linear/grants?path="+path, nil, &grants), 200)
+	if grants.HostUsage == nil || grants.HostUsage.Calls != 3 || grants.HostUsage.CallsCap != 3 {
+		t.Fatalf("host's usage %+v", grants.HostUsage)
+	}
+	// An hour after the first minute its two calls leave the window, the third (a minute later)
+	// stays: two calls pass again, not three.
+	v.clock.Advance(wantAt.Sub(v.clock.Now()))
+	for i := range 2 {
+		if resp, body := v.linCall(v.agent, g2, read); resp.StatusCode != 200 {
+			t.Fatalf("an hour later, call %d: %d %s", i, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := v.linCall(v.agent, g2, read); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("the window rolls by the minute: %d", resp.StatusCode)
+	}
+
+	// The points cap: a call that would pass it is refused, a smaller one still fits.
+	v.s.cfg.Linear.HostCallsPerHour, v.s.cfg.Linear.HostPointsPerHour = 100, linaccess.MaxComplexity
+	v.clock.Advance(2 * time.Hour)
+	g3 := grantOf(ask().ID)
+	big := `{"query":"{ issues(first: 250) { nodes { id labels(first: 20) { nodes { id name } } } } }"}`
+	need, err := linscope.Classify([]byte(big))
+	requireNoError(t, err)
+	if need.Points*2 <= linaccess.MaxComplexity || need.Points > linaccess.MaxComplexity {
+		t.Fatalf("the big query is %d points", need.Points)
+	}
+	if resp, body := v.linCall(v.agent, g3, big); resp.StatusCode != 200 {
+		t.Fatalf("a big call: %d %s", resp.StatusCode, body)
+	}
+	resp, body = v.linCall(v.agent, g3, big)
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, `"limit":"host_points_per_hour"`) || !strings.Contains(body, "smaller ones may pass sooner") {
+		t.Fatalf("a second big call: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := v.linCall(v.agent, g3, read); resp.StatusCode != 200 {
+		t.Fatalf("a small call under the points cap: %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestLinearHourRetry: the rolling hour's arithmetic.
+func TestLinearHourRetry(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 10, 0, 30, 0, time.UTC)
+	var h linHour
+	h.add(t0, 100)
+	h.add(t0.Add(20*time.Second), 100)         // the same minute
+	h.add(t0.Add(10*time.Minute), 5000)        // 10:10
+	h.add(t0.Add(30*time.Minute), 100)         // 10:30
+	h.add(t0.Add(30*time.Minute-time.Hour), 1) // a clock that went back: counted in the last step
+	if c, p := h.sum(); c != 5 || p != 5301 || len(h.steps) != 3 {
+		t.Fatalf("sum %d %d, %d steps", c, p, len(h.steps))
+	}
+	now := t0.Add(40 * time.Minute)
+	// Calls: 5 with a cap of 4 must lose the 10:00 minute (2 calls): 11:00.
+	if got := h.retryAt(now, 4, 1_000_000, 10); !got.Equal(time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("calls: %v", got)
+	}
+	// Points: 5301 + 1000 under 1500 needs the 10:10 minute gone too: 11:10.
+	if got := h.retryAt(now, 100, 1500, 1000); !got.Equal(time.Date(2026, 12, 17, 11, 10, 0, 0, time.UTC)) {
+		t.Fatalf("points: %v", got)
+	}
+	h.prune(time.Date(2026, 12, 17, 11, 10, 0, 0, time.UTC))
+	if c, p := h.sum(); c != 2 || p != 101 {
+		t.Fatalf("after prune %d %d", c, p)
 	}
 }

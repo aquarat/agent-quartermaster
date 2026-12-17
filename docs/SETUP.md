@@ -105,6 +105,11 @@ be changed this way ([API.md](API.md#configuration-proposals-0180)).
 served at once and kept in the pinned configuration rather than the file
 ([HOSTS.md](HOSTS.md#adding-a-target-without-editing-the-file-0180)).
 
+**The per-host Linear caps** (`[linear] host_calls_per_hour` and `host_points_per_hour`,
+0.24.0; [LINEAR.md](LINEAR.md) §2.5) are not part of the configuration fingerprint either:
+edit the file and restart aqmasd, with nothing to approve. A rollback to 0.23.0 refuses a file
+that has `[linear]`: remove it first ([UPDATES.md](UPDATES.md)).
+
 **Enabling LLM vetting** (`[vetting] socket`, off by default) is the task "Set up LLM vetting"
 on Settings → Shadow votes (above); it writes `[vetting]` itself. `[vetting]` is not part of the
 configuration fingerprint, so setting it needs no review. Doing it by hand instead is described

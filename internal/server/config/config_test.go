@@ -231,3 +231,38 @@ func TestStandingHoursCeiling(t *testing.T) {
 		}
 	}
 }
+
+// [linear] (decision 261215-140000-02, "A per-host hourly cap"): left out or 0 is the default,
+// a value in range is kept, anything else refuses the file; unknown keys are refused as
+// everywhere.
+func TestLinearCaps(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Linear.HostCallsPerHour != 1000 || c.Linear.HostPointsPerHour != 1_500_000 {
+		t.Fatalf("defaults %+v", c.Linear)
+	}
+	c, err = Parse([]byte(example + "\n[linear]\nhost_calls_per_hour = 250\nhost_points_per_hour = 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Linear.HostCallsPerHour != 250 || c.Linear.HostPointsPerHour != 1_500_000 {
+		t.Fatalf("set %+v", c.Linear)
+	}
+	for name, bad := range map[string]string{
+		"negative calls":        "host_calls_per_hour = -1",
+		"too many calls":        "host_calls_per_hour = 100001",
+		"points below one call": "host_points_per_hour = 8999",
+		"too many points":       "host_points_per_hour = 100000001",
+		"unknown key":           "host_calls_per_minute = 10",
+	} {
+		if _, err := Parse([]byte(example + "\n[linear]\n" + bad + "\n")); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A target-list check (no [linear] at all) still validates.
+	if err := ValidateTargets(c.TTL, Bastion{}, nil); err != nil {
+		t.Fatal(err)
+	}
+}

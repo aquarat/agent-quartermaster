@@ -22,7 +22,7 @@ import "reflect"
 //     and owner_name (shown on the page and in passkey ceremonies).
 //
 // What a proposal may change: [[targets]], [ttl], the rest of [cloudflare] (zones, tunnels,
-// guard rails, scopes, rates) and agent_api_url.
+// guard rails, scopes, rates), [linear] (per-host rates, like Cloudflare's) and agent_api_url.
 
 // ProposalLocked lists the locked parts that differ between old and cur (nil: none). Both
 // must be parsed and validated configurations.
@@ -67,6 +67,7 @@ func ProposalLocked(old, cur *Config) []string {
 	x.TLSSANs, y.TLSSANs = nil, nil
 	x.AgentAPIURL, y.AgentAPIURL = "", ""
 	x.Cloudflare, y.Cloudflare = Cloudflare{}, Cloudflare{}
+	x.Linear, y.Linear = Linear{}, Linear{}
 	if len(out) == 0 && !reflect.DeepEqual(x, y) {
 		out = append(out, "another setting")
 	}

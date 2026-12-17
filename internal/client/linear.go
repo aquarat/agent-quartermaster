@@ -86,9 +86,16 @@ func (c *APIClient) LinearCancel(ctx context.Context, id string) error {
 }
 
 func (c *APIClient) LinearGrants(ctx context.Context, path string) ([]api.LinRequest, error) {
+	out, err := c.LinearGrantList(ctx, path)
+	return out.Grants, err
+}
+
+// LinearGrantList is this host's live grants for the item and, from 0.24.0 brokers, its
+// Linear use in the last hour.
+func (c *APIClient) LinearGrantList(ctx context.Context, path string) (api.LinGrantList, error) {
 	var out api.LinGrantList
 	err := c.do(ctx, http.MethodGet, "/v2/linear/grants?path="+url.QueryEscape(path), nil, &out)
-	return out.Grants, err
+	return out, err
 }
 
 func (c *APIClient) LinearEndGrant(ctx context.Context, grant string) error {
@@ -527,11 +534,14 @@ func (e *Env) LinearShow(ctx context.Context, item string) error {
 	if err != nil {
 		return err
 	}
-	list, err := c.LinearGrants(ctx, b.Path)
+	list, err := c.LinearGrantList(ctx, b.Path)
 	if err != nil {
 		return err
 	}
-	for _, r := range list {
+	if u := list.HostUsage; u != nil {
+		fmt.Fprintf(e.Stdout, "this host       %d of %d calls and %d of %d estimated points in the last hour, all its Linear grants and items together (past either cap calls are refused until enough of the hour has passed)\n", u.Calls, u.CallsCap, u.Points, u.PointsCap)
+	}
+	for _, r := range list.Grants {
 		if r.Grant != nil {
 			fmt.Fprintf(e.Stdout, "grant           %s %s until %s\n", RefCode(r.ID), linDescribe(linGrantAccess(r.Grant)), time.UnixMilli(r.Grant.Until).Local().Format(time.RFC3339))
 		}

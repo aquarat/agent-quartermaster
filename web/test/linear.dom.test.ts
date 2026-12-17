@@ -226,6 +226,7 @@ describe("Linear in a DOM", () => {
     box.replaceChildren(...(await cards()).children);
     const live = box.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
     expect(live.querySelector(".card-top .kind")!.textContent).toBe("Linear grant · don't ask again");
+    expect(live.querySelector(".lin-host-usage")!.textContent).toBe("build-1 made 0 of at most 1,000 Linear calls (0 of 1,500,000 estimated points) in the last hour, all its grants together.");
     expect([...live.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Revoke…", "Stop don't ask again…"]);
     box.remove();
   });
@@ -247,6 +248,22 @@ describe("Linear in a DOM", () => {
     await until(() => auth.gets.length === taps + 1 && m.store.notes.at(-1)?.note === "Not on Linear today.");
     await settled();
     expect(m.store.vault.lin.requests.find((x) => x.id === id)).toMatchObject({ status: "denied", owner_note: "Not on Linear today." });
+    box.remove();
+  });
+
+  test("a host at its hourly Linear cap asks again: the card says how much it called, in amber", async () => {
+    const id = m.store.vault.lin.addRequest(PATH, { level: "read" });
+    const r = m.store.vault.lin.requests.find((x) => x.id === id)!;
+    r.host_usage = { calls: 1000, points: 42_000, calls_cap: 1000, points_cap: 1_500_000 };
+    await refresh();
+    await settled();
+    const box = await cards();
+    const line = box.querySelector<HTMLElement>(`[data-id="${id}"] .lin-host-usage`)!;
+    expect(line.classList.contains("warn")).toBe(true);
+    expect(line.textContent).toBe(
+      "build-1 made 1,000 of at most 1,000 Linear calls (42,000 of 1,500,000 estimated points) in the last hour, all its grants together. It is at its hourly cap: its calls are refused until part of the hour has passed.",
+    );
+    r.status = "denied";
     box.remove();
   });
 });

@@ -18,6 +18,7 @@ func TestProposalLocked(t *testing.T) {
 	for name, f := range map[string]func(*Config){
 		"targets": func(c *Config) { c.Targets = c.Targets[:1] },
 		"ttl":     func(c *Config) { c.TTL.MaxSeconds++ },
+		"linear":  func(c *Config) { c.Linear.HostCallsPerHour = 2000 },
 		"zones": func(c *Config) {
 			c.Cloudflare.Zones = append(c.Cloudflare.Zones, CFObject{Name: "example.com", ID: strings.Repeat("a", 32)})
 		},

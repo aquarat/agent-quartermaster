@@ -109,7 +109,7 @@ func (f *fakeServer) setupLinear(mux *http.ServeMux) {
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		out := api.LinGrantList{Grants: []api.LinRequest{}}
+		out := api.LinGrantList{Grants: []api.LinRequest{}, HostUsage: &api.LinHostUsage{Calls: 12, Points: 340, CallsCap: 1000, PointsCap: 1_500_000}}
 		for _, id := range l.order {
 			if v := l.reqs[id]; v.Status == api.StatusApproved && v.Path == r.URL.Query().Get("path") {
 				out.Grants = append(out.Grants, *v)
@@ -139,6 +139,14 @@ func (f *fakeServer) setupLinear(mux *http.ServeMux) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(403)
 			io.WriteString(w, `{"errors":[{"message":"aqmas no_grant: the grant does not cover this call (mutation (anonymous): issueDelete); ask for a grant with --cap delete"}]}`)
+			return
+		}
+		if strings.Contains(string(b), "Capped") {
+			w.Header().Set(api.HeaderLinError, "rate_limited")
+			w.Header().Set("Retry-After", "420")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(429)
+			io.WriteString(w, `{"errors":[{"message":"aqmas rate_limited: this host has made 1000 Linear calls in the last hour, its cap of 1000 across all its grants and items (host_calls_per_hour in the broker's [linear] configuration); a new grant does not reset it. Calls are accepted again from 14:05 UTC (in about 7 minutes)","extensions":{"code":"AQMAS_RATE_LIMITED","limit":"host_calls_per_hour","retry_after_seconds":420,"retry_at":"2026-12-17T14:05:00Z"}}]}`)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -200,6 +208,8 @@ func TestLinearThroughLocalEndpoint(t *testing.T) {
 		do("get", "GET", endpoint, placeholder, "", "")
 		do("other path", "POST", strings.TrimSuffix(endpoint, "/graphql")+"/download", placeholder, "", q)
 		do("refused", "POST", endpoint, placeholder, "", `{"query":"mutation { issueDelete(id:\"x\") { success } }"}`)
+		do("capped", "POST", endpoint, placeholder, "", `{"query":"query Capped { viewer { id } }"}`)
+		do("capped again", "POST", endpoint, placeholder, "", `{"query":"query Capped { viewer { id } }"}`)
 		return 0, nil
 	}
 	code, err := e.Linear(context.Background(), LinOptions{Access: "write", Why: "triage bugs", Command: []string{"true"}, Run: run})
@@ -209,7 +219,7 @@ func TestLinearThroughLocalEndpoint(t *testing.T) {
 	if !strings.HasPrefix(endpoint, "http://127.0.0.1:") || !strings.HasSuffix(endpoint, "/graphql") || !strings.HasPrefix(placeholder, "aqmas_placeholder_") {
 		t.Fatalf("child env: %q %q", endpoint, placeholder)
 	}
-	for name, want := range map[string]int{"ok": 200, "bearer": 200, "no key": 401, "wrong key": 401, "browser": 403, "get": 405, "other path": 404, "refused": 403} {
+	for name, want := range map[string]int{"ok": 200, "bearer": 200, "no key": 401, "wrong key": 401, "browser": 403, "get": 405, "other path": 404, "refused": 403, "capped": 429, "capped again": 429} {
 		if got[name].status != want {
 			t.Errorf("%s: %d, want %d (%s)", name, got[name].status, want, got[name].body)
 		}
@@ -221,7 +231,15 @@ func TestLinearThroughLocalEndpoint(t *testing.T) {
 	calls := slices.Clone(f.lin.calls)
 	posts := slices.Clone(f.lin.posts)
 	f.lin.mu.Unlock()
-	if len(calls) != 3 || len(posts) != 1 || posts[0].Level != "write" || posts[0].Reason != "triage bugs" {
+	// A host past its hourly cap: the tool gets 429, Retry-After and the reason; the agent sees
+	// the reason on stderr once.
+	if a := got["capped"]; a.header.Get("Retry-After") != "420" || !strings.Contains(a.body, `"retry_after_seconds":420`) {
+		t.Fatalf("capped: %+v", a)
+	}
+	if n := strings.Count(e.stderr.String(), "refused by aqmasd (rate_limited): aqmas rate_limited: this host has made 1000 Linear calls in the last hour"); n != 1 {
+		t.Fatalf("the cap was printed %d times: %s", n, e.stderr.String())
+	}
+	if len(calls) != 5 || len(posts) != 1 || posts[0].Level != "write" || posts[0].Reason != "triage bugs" {
 		t.Fatalf("broker saw %d calls, posts %+v", len(calls), posts)
 	}
 	for _, c := range calls {
@@ -247,7 +265,8 @@ func TestLinearThroughLocalEndpoint(t *testing.T) {
 		t.Fatalf("no reuse: %s", e.stderr.String())
 	}
 	// show and end.
-	if err := e.LinearShow(context.Background(), ""); err != nil || !strings.Contains(e.stdout.String(), "Owner Example") || !strings.Contains(e.stdout.String(), "ENG (Engineering)") {
+	if err := e.LinearShow(context.Background(), ""); err != nil || !strings.Contains(e.stdout.String(), "Owner Example") || !strings.Contains(e.stdout.String(), "ENG (Engineering)") ||
+		!strings.Contains(e.stdout.String(), "this host       12 of 1000 calls and 340 of 1500000 estimated points in the last hour") {
 		t.Fatalf("show: %v %s", err, e.stdout.String())
 	}
 	if err := e.LinearEnd(context.Background(), ""); err != nil || !strings.Contains(e.stderr.String(), "ended 1 Linear grant") {

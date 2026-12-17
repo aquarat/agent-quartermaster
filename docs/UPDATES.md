@@ -507,8 +507,18 @@ install is unaffected. By hand, the short list first; each change's note follows
   in force again after returning.
 - To keep the 24-hour ceiling of "don't ask again" across the rollback, set
   `owner_max_standing_hours` and `max_standing_hours` to 24 or less first.
+- **Remove the `[linear]` table** (`host_calls_per_hour`, `host_points_per_hour`) from
+  `/etc/aqmas/config.toml` if you added one: 0.23.0 refuses unknown keys and would not start.
 
 The notes, change by change:
+
+- **Per-host hourly cap on Linear calls (issue #11, decision `261215-140000-02`).** New
+  optional configuration `[linear] host_calls_per_hour` and `host_points_per_hour`. **0.23.0
+  refuses a configuration with them** ("unknown keys") and does not start: delete the whole
+  `[linear]` table before rolling back (it is not in the pinned configuration fingerprint, so
+  removing it needs no configuration review). Nothing is stored: the counts live in memory
+  and end with the process. 0.23.0 has no Linear access at all (see "Linear access" below), so
+  nothing else changes back.
 
 - **cf.read zone reads (issue #19, decision `261215-133527-01`).** No schema or configuration
   change. 0.23.0 refuses the new cf.read routes again (`no_grant`): a zone snapshot under

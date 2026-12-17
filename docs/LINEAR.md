@@ -143,6 +143,44 @@ One call: a body of at most 1 MiB, a GraphQL document of at most 64 KiB, at most
 fields, an estimated complexity of at most 9,000 points (Linear refuses over 10,000); an answer
 of at most 16 MiB.
 
+**The per-host hourly cap** (owner, 2026-12-17). A "don't ask again" rule approves a new grant
+without a tap, and each grant has its own budget, so a grant's budget alone does not bound a
+host. Every call aqmasd forwards to Linear is therefore also counted against the host (its
+enrolment), **across all its grants and all Linear items**, in a rolling hour counted in
+one-minute steps: by default at most **1,000 calls and 1,500,000 estimated complexity points**
+(40% and 50% of what Linear allows the owner's keys an hour). A call that would pass either
+cap is refused before it reaches Linear, whichever grant it uses: 429 `rate_limited`, with a
+message naming the cap and the minute (UTC) from which a call is accepted again, the same time
+in `Retry-After` and in the error's `retry_after_seconds` and `retry_at`, and the cap in its
+`limit` (§3). Refused calls (not forwarded) do not count against it; the minute limits above
+bound them. The refusal is audited (`linear_call_refused`, naming the cap and the retry time),
+at most once a minute per host; the entry after a quiet minute says how many were not
+(`suppressed=N`). The count lives in aqmasd's memory, as the other rates do: a restart starts
+it again.
+
+The caps are the broker's configuration, not an item's bounds:
+
+```toml
+[linear]
+host_calls_per_hour  = 1000      # 1 to 100,000; 0 or left out: 1000
+host_points_per_hour = 1500000   # 9,000 to 100,000,000; 0 or left out: 1,500,000
+```
+
+They are not set per item or per organisation: the count is one per host across items (a
+per-item value would let a host with several items multiply it), and Linear items take their
+other limits from their signed bounds, not from an organisation's policy. `[linear]` is not
+part of the configuration fingerprint (like `[vetting]`): a change takes effect at the next
+restart of aqmasd and needs no configuration review. A configuration proposal may change it
+(the owner approves every line). The owner sees each host's count on its Linear grant cards
+under Approvals ("build-1 made 312 of at most 1,000 Linear calls … in the last hour, all its
+grants together", in amber at the cap), also on a new request from a host that called Linear
+this hour; the host sees it in `aqmas linear show`.
+
+The longest "don't ask again" an item offers is the item's own bound, `standing_cap_seconds`
+(off for a new item; 1, 6 or 24 hours on the item's page, "Edit what hosts may ask for"; at
+most 24 hours, the ceiling of every rule), so it is configurable per item, as the owner asked
+for (issue #11).
+
 ## 3. The proxy
 
 `POST /linear/graphql` on the agent API, with `X-Aqmas-Grant: ID` (the host's live grant, from
@@ -156,7 +194,14 @@ caller's headers, never follows a redirect, and passes back the status, `Content
 `Retry-After`, `X-Complexity` and the `X-RateLimit-*` headers and the body unchanged (Linear's
 own errors are GraphQL errors already). Mutations are audited (`linear_call`, with the
 operation's name and root fields, the level and capabilities, and Linear's status); refused
-mutations too (`linear_call_refused`); reads are counted and logged.
+mutations too (`linear_call_refused`); reads are counted and logged. A call past a rate is
+refused with 429 `rate_limited` in the same error shape, with `Retry-After` and the
+extensions `retry_after_seconds` and, for the per-host hourly caps (§2.5), `retry_at` and
+`limit` (`host_calls_per_hour` or `host_points_per_hour`):
+
+```json
+{"errors":[{"message":"aqmas rate_limited: this host has made 1000 Linear calls in the last hour, its cap of 1000 across all its grants and items (host_calls_per_hour in the broker's [linear] configuration); a new grant does not reset it. Calls are accepted again from 14:05 UTC (in about 7 minutes)","extensions":{"code":"AQMAS_RATE_LIMITED","limit":"host_calls_per_hour","retry_after_seconds":412,"retry_at":"2026-12-17T14:05:00Z"}}]}
+```
 
 ### 3.1 Classifying GraphQL (`internal/server/linscope`)
 
@@ -231,8 +276,8 @@ sends the bytes to without the key. A per-run CA and `HTTPS_PROXY` for `uploads.
 as `aqmas gh` has for GitHub, would serve downloads; deferred. Programs that do not honour
 `LINEAR_GRAPHQL_ENDPOINT` cannot be served either.
 
-* `aqmas linear show [--item PATH]`: the item, who it acts as, the teams, the bounds and this
-  host's live grants; no approval.
+* `aqmas linear show [--item PATH]`: the item, who it acts as, the teams, the bounds, this
+  host's Linear use in the last hour against its caps (§2.5), and its live grants; no approval.
 * `aqmas linear end [--item PATH]`: end this host's live grants for the item (a rule they carry
   stays; the owner ends rules).
 
@@ -253,7 +298,10 @@ no curated `aqmas linear issue …` commands and no exact-text issue filing (own
   root-field table, type checks at every depth and the refusal of anything unknown keep this
   small; team scoping is Linear's, so no call can reach a team the key cannot.
 * **The owner's quota**: agents share the owner's hourly limits; per-grant call and point
-  budgets and the per-call complexity bound keep one grant from exhausting them.
+  budgets and the per-call complexity bound keep one grant from exhausting them, and the
+  per-host hourly caps (§2.5) keep one host from exhausting them with many grants (a "don't
+  ask again" rule makes new grants without a tap). Several hosts running away together can
+  still use up the owner's quota; lower the caps if that matters.
 * **Data flowing to Linear and to agents**: as for GitHub and Forgejo, nothing aqmas checks stops
   an agent pasting a secret into a comment; issue and comment text written by anyone in the
   workspace reaches agents as data, not instructions.

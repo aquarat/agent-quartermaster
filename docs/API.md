@@ -2689,7 +2689,7 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   `data_dir`, `listen_agent`, `listen_web`, `cli_download_base_url`, and in `[cloudflare]`
   `api_base`, `allow_insecure_api_base`, the token credentials and files and `snapshot_dir`;
   any key not named as allowed is locked too. Allowed: `[[targets]]`, `[ttl]`, the rest of
-  `[cloudflare]`, `agent_api_url`. Not counted
+  `[cloudflare]`, `[linear]` (0.24.0), `agent_api_url`. Not counted
   against `aqmas bastion task`'s list: `GET /v1/bastion` `tasks` lists the bastion tasks only.
 * The pending item is an ordinary queued maintenance request (`setup.task` `config-apply`,
   `setup.params` the canonical `{"old_sha256":…,"config":…}`). The page shows the line
@@ -4162,8 +4162,10 @@ Agent API:
 * `GET /v2/linear/requests/{id}[?wait=25s]` → `LinRequest`, with `grant {id, until, level,
   caps, standing}` once approved and `owner_note` once denied;
   `POST /v2/linear/requests/{id}/cancel`.
-* `GET /v2/linear/grants?path=…` → `{grants: [LinRequest]}` (this host's live grants from this
-  address); `POST /v2/linear/grants/{grant}/end`.
+* `GET /v2/linear/grants?path=…` → `{grants: [LinRequest], host_usage: {calls, points,
+  calls_cap, points_cap}}` (this host's live grants from this address; `host_usage` is this
+  host's Linear use in the last hour across all its grants and items, against the per-host
+  caps, from 0.24.0); `POST /v2/linear/grants/{grant}/end`.
 * `POST /linear/graphql` with `X-Aqmas-Grant: GRANT`, `Content-Type: application/json` and a
   GraphQL body `{query, variables?, operationName?}` (nothing else; no duplicate keys; at most
   1 MiB, the document at most 64 KiB): classified (LINEAR.md §3.1) and, if the grant covers
@@ -4176,6 +4178,17 @@ Agent API:
   `rate_limited`, `upstream`) and, for `no_grant`, `X-Aqmas-Needs` (the `aqmas linear` flags).
   405 for any other method, 415 for another content type. Mutations are audited
   (`linear_call`; refused ones `linear_call_refused`).
+* **Per-host hourly caps** (0.24.0, LINEAR.md §2.5): a call that would take the host past
+  `[linear] host_calls_per_hour` calls or `host_points_per_hour` estimated points in the last
+  hour, across all its grants and items, is refused before it reaches Linear: 429,
+  `X-Aqmas-Error: rate_limited`, `Retry-After` in seconds, and extensions
+  `{"code":"AQMAS_RATE_LIMITED","limit":"host_calls_per_hour"|"host_points_per_hour",
+  "retry_after_seconds":N,"retry_at":"RFC 3339"}`; the message names the cap and the minute
+  (UTC) from which a call is accepted again. Audited `linear_call_refused` with the cap's
+  name, at most once a minute per host (`suppressed=N` counts the ones in between). Other
+  429s (the minute's calls and writes, calls in flight, a grant's own hour) have
+  `Retry-After: 60`, `retry_after_seconds: 60` and no `limit`. The vault state's `LinOwnerRequest` has `host_usage` (as above) for the
+  requesting host.
 
 Owner side (session, sealed store):
 

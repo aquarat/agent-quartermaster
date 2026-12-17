@@ -81,6 +81,18 @@ type LinRequest struct {
 // LinGrantList is GET /v2/linear/grants.
 type LinGrantList struct {
 	Grants []LinRequest `json:"grants"`
+	// HostUsage is this host's Linear use in the last hour (0.24.0; absent from older brokers).
+	HostUsage *LinHostUsage `json:"host_usage,omitempty"`
+}
+
+// LinHostUsage is what one host sent to Linear in the last hour, across all its grants and
+// items, and the broker's caps on it ([linear] host_calls_per_hour and host_points_per_hour).
+// Past a cap a call is refused with 429 rate_limited until enough of the hour has passed.
+type LinHostUsage struct {
+	Calls     int `json:"calls"`
+	Points    int `json:"points"` // estimated complexity points
+	CallsCap  int `json:"calls_cap"`
+	PointsCap int `json:"points_cap"`
 }
 
 // LinCheck is what POST /api/ui/linear/check found out about a pasted key: who it acts as,
@@ -142,4 +154,6 @@ type LinOwnerRequest struct {
 	Calls               int      `json:"calls"`
 	Writes              int      `json:"writes"`
 	ApprovedByRule      string   `json:"rule,omitempty"`
+	// HostUsage is the requesting host's Linear use in the last hour, all its grants together.
+	HostUsage LinHostUsage `json:"host_usage"`
 }

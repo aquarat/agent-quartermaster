@@ -89,6 +89,7 @@ export class MockLinear {
       viewer_id: g.viewer_id, viewer_name: g.viewer_name, workspace: g.workspace, reason: opts.reason ?? "triage the open bugs in ENG and comment on each",
       created_at: Date.now(), expires_at: Date.now() + 600_000, level: access.level, caps, ttl_seconds: opts.ttl ?? 3600,
       high_risk: accessHighRisk({ caps }), soft_cap_seconds: 86400, standing_cap_seconds: g.bounds.standing_cap_seconds, calls: 0, writes: 0,
+      host_usage: { calls: 0, points: 0, calls_cap: 1000, points_cap: 1_500_000 },
     });
     return id;
   }
