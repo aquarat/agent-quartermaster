@@ -20,7 +20,7 @@ const (
 const (
 	TreeMaxWrites         = 16
 	TreeMaxReadSeconds    = 86400   // the longest read grant
-	TreeMaxRuleSeconds    = 86400   // the longest "don't ask again" for reads (owner, 2026-12-15)
+	TreeMaxRuleSeconds    = 2592000 // the most a read rule can be: [ttl] rule_max_hours at its highest (720 h); the broker checks the configured ceiling
 	TreeDefaultSeconds    = 3600    // a read grant's default length (owner, 2026-12-11)
 	TreeAuditDefault      = 200     // audit entries a read returns by default
 	TreeAuditMax          = 1000    // and at most

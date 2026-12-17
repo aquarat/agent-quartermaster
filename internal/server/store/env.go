@@ -36,6 +36,9 @@ CREATE TRIGGER IF NOT EXISTS env_end_revision AFTER UPDATE ON credential_sets BE
 	if _, err = s.db.ExecContext(ctx, envStandingDDL); err != nil {
 		return err
 	}
+	if _, err = s.db.ExecContext(ctx, setStandingLongDDL); err != nil {
+		return err
+	}
 	if _, err = s.db.ExecContext(ctx, envProposalDDL); err != nil {
 		return err
 	}
@@ -96,6 +99,23 @@ CREATE TABLE IF NOT EXISTS set_standing(set_id TEXT PRIMARY KEY REFERENCES crede
 CREATE TRIGGER IF NOT EXISTS env_standing_end_admission AFTER UPDATE ON org_hosts BEGIN UPDATE env_standing SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE revoked_at IS NULL AND host=NEW.host_id AND set_id IN(SELECT s.id FROM credential_sets s JOIN services v ON v.id=s.service_id WHERE v.org_id=NEW.org_id);END;
 CREATE TRIGGER IF NOT EXISTS env_standing_end_policy AFTER UPDATE ON organisations BEGIN UPDATE env_standing SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE revoked_at IS NULL AND set_id IN(SELECT s.id FROM credential_sets s JOIN services v ON v.id=s.service_id WHERE v.org_id=NEW.id);END;
 CREATE TRIGGER IF NOT EXISTS env_standing_end_revision AFTER UPDATE ON credential_sets BEGIN UPDATE env_standing SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE revoked_at IS NULL AND set_id=NEW.id;END;`
+
+// setStandingLongDDL (after 0.24.0, decision 261217-163555-01): a set's "longest
+// don't-ask-again" when it is longer than 24 hours ([ttl] rule_max_hours above 24).
+// set_standing's CHECK stops at 24 hours and SQLite cannot change a CHECK without
+// rebuilding the table, so such a limit is kept here, with set_standing at 24 hours: an
+// earlier binary (0.23.0, 0.24.0) reads a valid 24-hour limit and ignores this table. A row
+// here is in force only while set_standing is untouched since it was written: any write to
+// set_standing (an earlier binary's change of the limit, or a purge) removes it through the
+// triggers, so the owner's later choice wins.
+const setStandingLongDDL = `CREATE TABLE IF NOT EXISTS set_standing_long(set_id TEXT PRIMARY KEY REFERENCES credential_sets(id),cap_seconds INTEGER NOT NULL CHECK(cap_seconds>86400)) STRICT;
+CREATE TRIGGER IF NOT EXISTS set_standing_long_end_insert AFTER INSERT ON set_standing BEGIN DELETE FROM set_standing_long WHERE set_id=NEW.set_id;END;
+CREATE TRIGGER IF NOT EXISTS set_standing_long_end_update AFTER UPDATE ON set_standing BEGIN DELETE FROM set_standing_long WHERE set_id IN(OLD.set_id,NEW.set_id);END;
+CREATE TRIGGER IF NOT EXISTS set_standing_long_end_delete AFTER DELETE ON set_standing BEGIN DELETE FROM set_standing_long WHERE set_id=OLD.set_id;END;`
+
+// setStandingCapSQL is a set's limit: the long one where there is one, else set_standing's,
+// else the default (?1 is the set's ID).
+const setStandingCapSQL = `coalesce((SELECT cap_seconds FROM set_standing_long WHERE set_id=?1),(SELECT cap_seconds FROM set_standing WHERE set_id=?1),3600)`
 
 // envProposalDDL (0.11.0): a host's request to store values, waiting for the
 // owner. A proposal is not bound to a web session (unlike a draft) and may
@@ -390,21 +410,29 @@ func (q *Q) RevokeSetStanding(ctx context.Context, set string, now time.Time) er
 
 // StandingCap is a set's "longest don't-ask-again" in seconds (0: off).
 func (q *Q) StandingCap(ctx context.Context, set string) (int, error) {
-	n := envset.StandingCapDefault
-	err := q.q.QueryRowContext(ctx, `SELECT cap_seconds FROM set_standing WHERE set_id=?`, set).Scan(&n)
-	if errors.Is(err, sql.ErrNoRows) {
-		return envset.StandingCapDefault, nil
-	}
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT `+setStandingCapSQL, set).Scan(&n)
 	return n, err
 }
+
+// SetStandingCap changes a set's limit; the caller checked it against the configured ceiling
+// and ends the set's rules. set_standing gets min(seconds, 24 hours), which every binary
+// reads as valid; a longer limit goes to set_standing_long (written after set_standing,
+// whose triggers clear the old one).
 func (q *Q) SetStandingCap(ctx context.Context, set string, seconds int) error {
-	return one(q.q.ExecContext(ctx, `INSERT INTO set_standing(set_id,cap_seconds) VALUES(?,?) ON CONFLICT(set_id) DO UPDATE SET cap_seconds=excluded.cap_seconds`, set, seconds))
+	if err := one(q.q.ExecContext(ctx, `INSERT INTO set_standing(set_id,cap_seconds) VALUES(?,?) ON CONFLICT(set_id) DO UPDATE SET cap_seconds=excluded.cap_seconds`, set, min(seconds, envset.StandingCapStored))); err != nil {
+		return err
+	}
+	if seconds <= envset.StandingCapStored {
+		return nil
+	}
+	return one(q.q.ExecContext(ctx, `INSERT INTO set_standing_long(set_id,cap_seconds) VALUES(?,?)`, set, seconds))
 }
 
 // StandingCaps is every set's explicit ceiling (sets without a row have the default).
 func (q *Q) StandingCaps(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{}
-	err := q.rows(ctx, `SELECT set_id,cap_seconds FROM set_standing`, func(rs *sql.Rows) error {
+	err := q.rows(ctx, `SELECT s.set_id,coalesce(l.cap_seconds,s.cap_seconds) FROM set_standing s LEFT JOIN set_standing_long l ON l.set_id=s.set_id`, func(rs *sql.Rows) error {
 		var id string
 		var n int
 		err := rs.Scan(&id, &n)

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
@@ -26,6 +28,22 @@ func (s *Server) ruleMaxSeconds() int { return s.cfg.TTL.RuleMaxSeconds() }
 func (s *Server) standingWithinCeiling(seconds int) bool {
 	return seconds >= 0 && seconds <= s.ruleMaxSeconds()
 }
+
+// itemCapWithin checks the "longest don't ask again" in a GitHub, Forgejo or Linear item's
+// bounds the owner chose (decision 261217-163555-01): a new or changed limit is at most the
+// configured ceiling; one the bounds already had is kept, even above a ceiling lowered since
+// (every rule is still checked against the ceiling where it is made, and the cards offer no
+// more). old is 0 for a new item.
+func (s *Server) itemCapWithin(limit, old int) error {
+	if limit != old && limit > s.ruleMaxSeconds() {
+		return errBad(fmt.Sprintf("standing_cap_seconds is at most %d ([ttl] rule_max_hours)", s.ruleMaxSeconds()))
+	}
+	return nil
+}
+
+// itemCapOffered is what a card may offer for an item's request: the item's limit within the
+// configured ceiling.
+func (s *Server) itemCapOffered(limit int) int { return min(limit, s.ruleMaxSeconds()) }
 
 // storeLimits are the ceilings the store checks as the last line.
 func (s *Server) storeLimits() store.Limits {

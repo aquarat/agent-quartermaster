@@ -166,10 +166,14 @@ type Standing struct {
 }
 
 // StandingCapDefault is a set's "longest don't-ask-again" until the owner
-// changes it; StandingCapMax is the most the owner can allow.
+// changes it; StandingCapMax is the most any broker lets the owner allow ([ttl]
+// rule_max_hours at its highest, 720 hours): the broker checks the configured ceiling.
+// StandingCapStored is the most the table set_standing holds (its CHECK, which 0.23.0 and
+// 0.24.0 rely on); a longer limit is kept in set_standing_long, with set_standing at this value.
 const (
 	StandingCapDefault = 3600
-	StandingCapMax     = 86400
+	StandingCapMax     = 720 * 3600
+	StandingCapStored  = 86400
 )
 
 type Collection struct {

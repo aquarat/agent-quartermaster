@@ -1086,9 +1086,9 @@ func validStandingCap(n, most int) bool {
 	return n >= 0 && n <= most && n%60 == 0
 }
 
-// standingCapMost is the longest limit the owner can set for a kind of item: a key's goes up
-// to the configured ceiling ([ttl] rule_max_hours); an env set's or a secret's stops at 24
-// hours (the table that keeps it), or the ceiling when that is lower.
+// standingCapMost is the longest limit the owner can set for a kind of item: the configured
+// ceiling ([ttl] rule_max_hours), for keys, env sets and secrets alike (decision
+// 261217-163555-01; an env set's limit above 24 hours is kept in set_standing_long).
 func (s *Server) standingCapMost(kind string) int {
 	if kind == "ssh-key" || kind == "signer" {
 		return s.ruleMaxSeconds()

@@ -100,7 +100,7 @@ const (
 	MaxRepositories    = 100
 	DefaultMaxRepos    = 10
 	MaxPatterns        = 100
-	MaxStandingSeconds = 86400
+	MaxStandingSeconds = 2592000 // 720 hours, the most [ttl] rule_max_hours allows; the broker checks the configured ceiling
 	MaxRequestsPerHour = 30
 	MaxProxyPerMinute  = 600
 	MaxWritesPerMinute = 60
@@ -416,7 +416,7 @@ func (b Bounds) Validate() error {
 	case b.DefaultTTL < MinTTLSeconds || b.DefaultTTL > b.MaxTTL || b.DefaultTTL%60 != 0:
 		return errors.New("default_ttl_seconds is 60 to max_ttl_seconds, in whole minutes")
 	case b.StandingCap < 0 || b.StandingCap > MaxStandingSeconds || b.StandingCap%60 != 0:
-		return errors.New("standing_cap_seconds is 0 to 86400, in whole minutes")
+		return errors.New("standing_cap_seconds is 0 to 2592000, in whole minutes")
 	case b.RegistryURL != "" && !ValidRegistryURL(b.RegistryURL):
 		return errors.New("registry_url is https://HOST or https://HOST:PORT, lower case, without a path")
 	}

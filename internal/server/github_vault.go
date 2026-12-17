@@ -177,6 +177,9 @@ func (s *Server) reviewGitHub(ctx context.Context, q *store.Q, sess string, owne
 		if err != nil {
 			return nil, err
 		}
+		if err = s.itemCapWithin(bounds.StandingCap, 0); err != nil {
+			return nil, err
+		}
 		t.SetID, t.SetSlug, t.SetTitle, t.Kind, t.Revision = c.ID, c.Slug, c.Title, api.KindGitHub, 0
 		m := targetFields(t)
 		m["attempt_id"], m["recipient"], m["login"], m["user_id"] = c.Attempt, encodeID(p.recipient.Public()), chk.Login, chk.UserID
@@ -202,6 +205,9 @@ func (s *Server) reviewGitHub(ctx context.Context, q *store.Q, sess string, owne
 		if c.Action == "github-bounds" {
 			bounds, err := ghBoundsChoice(c.Bounds, g.WorkflowCapable())
 			if err != nil {
+				return nil, err
+			}
+			if err = s.itemCapWithin(bounds.StandingCap, g.Bounds.StandingCap); err != nil {
 				return nil, err
 			}
 			m["old_bounds"], m["bounds"], m["result_revision"] = asSorted(g.Bounds), asSorted(bounds), t.Revision+1
@@ -536,7 +542,7 @@ func (s *Server) ghOwnerList(ctx context.Context, q *store.Q) ([]api.GHOwnerRequ
 		o := api.GHOwnerRequest{ID: v.ID, Ref: ref(v.ID), Kind: api.KindGitHub, Status: v.Status, Path: v.Binding.Path, SetID: v.Binding.Set, Host: v.Binding.Host, Address: v.Peer, Reason: v.Reason,
 			Enrollment: v.Binding.Enrollment, Class: v.Binding.Class, AdmissionGeneration: v.Binding.AdmissionGeneration, PolicyRevision: v.Binding.PolicyRevision, ServiceRevision: v.Binding.ServiceRevision, Login: v.Binding.Login,
 			CreatedAt: v.Created, ExpiresAt: v.Deadline, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, TTLSeconds: v.TTL, HighRisk: v.Ask.HighRisk(),
-			SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule,
+			SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: s.itemCapOffered(g.Bounds.StandingCap), Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule,
 			MainHasWorkflowScope: slices.Contains(g.Main.Scopes, "workflow")}
 		if v.Status == "approved" {
 			o.GrantRepositories, o.GrantLevel, o.GrantCaps, o.GrantTTLSeconds, o.Until = v.Granted.Repositories, v.Granted.Level, v.Granted.Caps, v.GTTL, v.Until

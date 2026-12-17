@@ -189,12 +189,13 @@ func TestTreeReads(t *testing.T) {
 	if card.Reason != "find out why the macOS hosts do not upgrade" || card.Address == "" {
 		t.Fatalf("card: %+v", card)
 	}
-	// The owner cannot grant longer than asked, nor "don't ask again" beyond a day.
+	// The owner cannot grant longer than asked, nor "don't ask again" beyond the ceiling (a day
+	// by default, TestTreeRuleAboveDay) or what any ceiling allows.
 	if _, st, _ := v.treeTap(canon.TreeReadApprove, r.ID, 3600, 0, ""); st != 400 {
 		t.Fatalf("longer than asked: %d", st)
 	}
 	if _, st, _ := v.treeTap(canon.TreeReadApprove, r.ID, 900, api.TreeMaxRuleSeconds+1, ""); st != 400 {
-		t.Fatalf("rule beyond a day: %d", st)
+		t.Fatalf("rule beyond what any ceiling allows: %d", st)
 	}
 	// A passkey that is not the owner's decides nothing.
 	var cr challengeResp

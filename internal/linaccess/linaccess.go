@@ -95,10 +95,10 @@ const (
 	MaxTTLSeconds       = 8 * 3600
 	MinTTLSeconds       = 60
 	DefaultTTLSeconds   = 3600
-	MaxStandingSeconds  = 86400
-	MaxRequestsPerHour  = 30  // grant requests per host
-	MaxProxyPerMinute   = 120 // proxied calls per host
-	MaxWritesPerMinute  = 30  // proxied mutations per host
+	MaxStandingSeconds  = 2592000 // 720 hours, the most [ttl] rule_max_hours allows; the broker checks the configured ceiling
+	MaxRequestsPerHour  = 30      // grant requests per host
+	MaxProxyPerMinute   = 120     // proxied calls per host
+	MaxWritesPerMinute  = 30      // proxied mutations per host
 	MaxCallsPerGrantHr  = 600
 	MaxPointsPerGrantHr = 1_000_000 // estimated complexity points per grant
 	MaxComplexity       = 9000      // estimated points of one call (Linear refuses over 10,000)
@@ -258,7 +258,7 @@ func (b Bounds) Validate() error {
 	case b.DefaultTTL < MinTTLSeconds || b.DefaultTTL > b.MaxTTL || b.DefaultTTL%60 != 0:
 		return errors.New("default_ttl_seconds is 60 to max_ttl_seconds, in whole minutes")
 	case b.StandingCap < 0 || b.StandingCap > MaxStandingSeconds || b.StandingCap%60 != 0:
-		return errors.New("standing_cap_seconds is 0 to 86400, in whole minutes")
+		return errors.New("standing_cap_seconds is 0 to 2592000, in whole minutes")
 	}
 	return nil
 }

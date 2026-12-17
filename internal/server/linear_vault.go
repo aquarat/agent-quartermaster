@@ -356,6 +356,9 @@ func (s *Server) reviewLinear(ctx context.Context, q *store.Q, sess string, owne
 		if err != nil {
 			return nil, err
 		}
+		if err = s.itemCapWithin(bounds.StandingCap, 0); err != nil {
+			return nil, err
+		}
 		chk := p.lin
 		t.SetID, t.SetSlug, t.SetTitle, t.Kind, t.Revision = c.ID, c.Slug, c.Title, api.KindLinear, 0
 		m := targetFields(t)
@@ -383,6 +386,9 @@ func (s *Server) reviewLinear(ctx context.Context, q *store.Q, sess string, owne
 		if c.Action == "linear-bounds" {
 			bounds, err := linBoundsChoice(c.LinBounds)
 			if err != nil {
+				return nil, err
+			}
+			if err = s.itemCapWithin(bounds.StandingCap, g.Bounds.StandingCap); err != nil {
 				return nil, err
 			}
 			m["old_bounds"], m["bounds"], m["result_revision"] = asSorted(g.Bounds), asSorted(bounds), t.Revision+1
@@ -727,7 +733,7 @@ func (s *Server) linOwnerList(ctx context.Context, q *store.Q) ([]api.LinOwnerRe
 		o := api.LinOwnerRequest{ID: v.ID, Ref: ref(v.ID), Kind: api.KindLinear, Status: v.Status, Path: v.Binding.Path, SetID: v.Binding.Set, Host: v.Binding.Host, Address: v.Peer, Reason: v.Reason,
 			Enrollment: v.Binding.Enrollment, Class: v.Binding.Class, AdmissionGeneration: v.Binding.AdmissionGeneration, PolicyRevision: v.Binding.PolicyRevision, ServiceRevision: v.Binding.ServiceRevision,
 			ViewerID: v.Binding.ViewerID, ViewerName: v.Binding.ViewerName, Workspace: v.Binding.Workspace, CreatedAt: v.Created, ExpiresAt: v.Deadline, Level: v.Ask.Level, Caps: caps, TTLSeconds: v.TTL,
-			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule, HostUsage: u}
+			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: s.itemCapOffered(g.Bounds.StandingCap), Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule, HostUsage: u}
 		if v.Status == "approved" {
 			gc := v.Granted.Caps
 			if gc == nil {

@@ -320,6 +320,9 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 		if err != nil {
 			return nil, err
 		}
+		if err = s.itemCapWithin(bounds.StandingCap, 0); err != nil {
+			return nil, err
+		}
 		chk := p.fj
 		t.SetID, t.SetSlug, t.SetTitle, t.Kind, t.Revision = c.ID, c.Slug, c.Title, api.KindForgejo, 0
 		m := targetFields(t)
@@ -346,6 +349,9 @@ func (s *Server) reviewForgejo(ctx context.Context, q *store.Q, sess string, own
 		if c.Action == "forgejo-bounds" {
 			bounds, err := fjBoundsChoice(c.FJBounds)
 			if err != nil {
+				return nil, err
+			}
+			if err = s.itemCapWithin(bounds.StandingCap, g.Bounds.StandingCap); err != nil {
 				return nil, err
 			}
 			m["old_bounds"], m["bounds"], m["result_revision"] = asSorted(g.Bounds), asSorted(bounds), t.Revision+1
@@ -757,7 +763,7 @@ func (s *Server) fjOwnerLists(ctx context.Context, q *store.Q) ([]api.FJOwnerReq
 		o := api.FJOwnerRequest{ID: v.ID, Ref: ref(v.ID), Kind: api.KindForgejo, Status: v.Status, Path: v.Binding.Path, SetID: v.Binding.Set, Host: v.Binding.Host, Address: v.Peer, Reason: v.Reason,
 			Enrollment: v.Binding.Enrollment, Class: v.Binding.Class, AdmissionGeneration: v.Binding.AdmissionGeneration, PolicyRevision: v.Binding.PolicyRevision, ServiceRevision: v.Binding.ServiceRevision,
 			Login: v.Binding.Login, CreatedAt: v.Created, ExpiresAt: v.Deadline, Repositories: v.Ask.Repositories, Level: v.Ask.Level, Caps: v.Ask.Caps, Registry: v.Ask.Registry, TTLSeconds: v.TTL,
-			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: g.Bounds.StandingCap, Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule}
+			HighRisk: v.Ask.HighRisk(), SoftCapSeconds: v.Binding.SoftCapSeconds, StandingCapSeconds: s.itemCapOffered(g.Bounds.StandingCap), Calls: v.Calls, Writes: v.Writes, ApprovedByRule: v.Rule}
 		if v.Status == "approved" {
 			o.GrantRepositories, o.GrantLevel, o.GrantCaps, o.GrantTTLSeconds, o.Until, o.StandingUntil = v.Granted.Repositories, v.Granted.Level, v.Granted.Caps, v.GTTL, v.Until, v.StandingUntil
 			if len(v.Ask.Registry) > 0 {

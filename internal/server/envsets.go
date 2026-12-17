@@ -612,6 +612,11 @@ func (s *Server) envState(ctx context.Context, r *http.Request, sess string) (an
 		files, err = s.cardDelivery(ctx, q, sess, drafts, releases, proposals, groups)
 		return err
 	})
+	// A card offers no more than the broker accepts: the set's limit, within the configured
+	// ceiling (a limit set before [ttl] rule_max_hours was lowered may be longer).
+	for set, c := range caps {
+		caps[set] = min(c, s.ruleMaxSeconds())
+	}
 	return map[string]any{"drafts": drafts, "releases": releases, "standing": standing, "standing_caps": caps, "proposals": proposals, "groups": groups, "file_delivery": files}, err
 }
 

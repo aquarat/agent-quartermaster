@@ -11,9 +11,6 @@ import (
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
-	"github.com/aquarat/agent-quartermaster/internal/envset"
-	"github.com/aquarat/agent-quartermaster/internal/fjaccess"
-	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/cfscope"
@@ -126,17 +123,12 @@ func keys[V any](m map[string]V) []string {
 
 // The ceilings are the configuration's (the owner's answer on issue #23, 2026-12-17): owner
 // devices keep their 30 days, Cloudflare rules "until revoked" where the policy offers them,
-// and every other kind has [ttl] rule_max_hours, 24 hours unless set. The per-item limits whose
-// format holds them stop at 24 hours whatever the setting.
+// and every other kind has [ttl] rule_max_hours, 24 hours unless set. The per-item formats hold
+// the most the setting can say (TestRuleFormatsHoldTheSettingsMost, decision 261217-163555-01).
 func TestConfiguredStandingCeilings(t *testing.T) {
 	for name, v := range map[string]int{
-		"env sets":   envset.StandingCapMax,
-		"GitHub":     ghaccess.MaxStandingSeconds,
-		"Forgejo":    fjaccess.MaxStandingSeconds,
-		"Linear":     linaccess.MaxStandingSeconds,
-		"tree reads": api.TreeMaxRuleSeconds,
-		"default":    config.Defaults().TTL.RuleMaxSeconds(),
-		"agent":      config.Defaults().TTL.ForHost(api.ClassAgent).MaxStandingHours * 3600,
+		"default": config.Defaults().TTL.RuleMaxSeconds(),
+		"agent":   config.Defaults().TTL.ForHost(api.ClassAgent).MaxStandingHours * 3600,
 	} {
 		if v != api.MaxStandingSeconds {
 			t.Errorf("%s: %d", name, v)
