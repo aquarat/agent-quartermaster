@@ -60,8 +60,11 @@ text changed).
     signed. 0.23.0 has no ceiling of its own on these rules; 0.24.0 still checks
     `rule_max_hours` where a rule is made. Both are the owner's own signed choice.
   A limit the bounds already have is kept when the ceiling is lowered later (an unrelated
-  bounds change does not have to lower it), but cannot be raised above the ceiling; rules and
-  the card stop at the ceiling whatever the bounds say.
+  bounds change does not have to lower it), but cannot be raised above the ceiling; a changed
+  limit, lower ones included, is within the ceiling (`itemCapWithin`, which the data tree's
+  bounds writes also check before a card, `treeBoundsAfter`). New rules and the card stop at
+  the ceiling whatever the bounds say; a rule made before the ceiling was lowered runs to its
+  own end, as every kind's rules have since 0.24.0 (Approvals → Revoke ends it).
 - **Linear.** As GitHub. New in 0.24.0, so 0.23.0 has nothing to read; but a rollback to
   0.24.0 does (0.24.0 has Linear), with the same note as GitHub.
 - **Tree reads.** `api.TreeMaxRuleSeconds` and the canonical check go to 720 hours;
