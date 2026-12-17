@@ -443,10 +443,11 @@ func (p *Proxy) candidates(ctx context.Context, c Caller, ids []string, now time
 	return out, nil
 }
 
-// parseOverrides reads X-Aqmas-Override: for cf.admin, the overridable guards; for a cf.call
-// grant, only guards the grant itself passes (its card named them; the header changes nothing
-// then). Any other grant: refused.
-func parseOverrides(h string, admin bool, granted map[string]bool) (map[string]bool, *refusal) {
+// parseOverrides reads X-Aqmas-Override: for cf.admin, the overridable guards (any known guard
+// when railsOff: cf.admin runs none, so the header changes nothing); for a cf.call grant, only
+// guards the grant itself passes (its card named them; the header changes nothing then). Any
+// other grant: refused.
+func parseOverrides(h string, admin, railsOff bool, granted map[string]bool) (map[string]bool, *refusal) {
 	if strings.TrimSpace(h) == "" {
 		return nil, nil
 	}
@@ -463,6 +464,10 @@ func parseOverrides(h string, admin bool, granted map[string]bool) (map[string]b
 			if !granted[n] {
 				return nil, refuse(http.StatusBadRequest, api.CFErrBadRequest, "this grant does not pass guard "+asciiOnly(n)+": ask for the call with it (cf.call override=...)")
 			}
+			out[n] = true
+			continue
+		}
+		if _, known := cfscope.Guard(n); known && railsOff {
 			out[n] = true
 			continue
 		}
@@ -599,7 +604,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 		return
 	}
 	admin := chosen.res.Scope.Name == api.CFScopeAdmin
-	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin, cfscope.CallOverrides(chosen.res))
+	overrides, rf := parseOverrides(r.Header.Get(api.CFOverrideHeader), admin, admin && !p.cat.AdminGuardRails(), cfscope.CallOverrides(chosen.res))
 	if rf != nil {
 		if rf.guard != "" {
 			rf.needs = p.cat.OverrideHint(call, rf.guard, nil)

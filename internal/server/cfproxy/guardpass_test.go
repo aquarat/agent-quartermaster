@@ -53,6 +53,14 @@ func TestAdminWithoutGuardRails(t *testing.T) {
 	}
 	// The redaction marker and a ruleset of another kind too.
 	expect(t, h.call("PUT", apps+"/app1", `{"domain":"ok.example.com","secret":"[redacted by aqmas]"}`, g("A")), 200, "")
+	// X-Aqmas-Override changes nothing then: a known guard, the "never" ones included, is not
+	// refused (and the agent is not sent to ask for a card it does not need); an unknown one is.
+	r0 := h.call("POST", apps, protectedApp, gh("A", api.CFOverrideHeader, GAccessProtected+","+GDNSProtected))
+	expect(t, r0, 200, "")
+	if got := r0.Header().Get(api.CFNeedsScopeHeader); got != "" {
+		t.Fatalf("hint %q", got)
+	}
+	expect(t, h.call("POST", apps, protectedApp, gh("A", api.CFOverrideHeader, "no-such-guard")), 400, api.CFErrBadRequest)
 	// A named scope keeps its guard rails, and is told what to ask for.
 	h.grant("AP", api.CFScopeAccessApps, nil)
 	r := h.call("POST", apps, protectedApp, g("AP"))
@@ -97,6 +105,33 @@ func TestCallPassesNamedGuard(t *testing.T) {
 	expect(t, h.call("POST", apps, protectedApp, gh("C", api.CFOverrideHeader, GAccessProtected)), 400, api.CFErrBadRequest)
 }
 
+// A streamed upload that passes redacted-write on its card is audited and pushed as an
+// override, as a buffered body is.
+func TestCallPassesRedactedWriteStreamed(t *testing.T) {
+	h := newHarness(t)
+	obj := "/accounts/" + acct + "/r2/buckets/photos/objects/k"
+	h.grant("C", api.CFScopeCall, map[string]string{"method": "PUT", "path": obj})
+	h.grant("CR", api.CFScopeCall, map[string]string{"method": "PUT", "path": obj, "override": GRedactedWrite})
+	r := h.call("PUT", obj, "abc"+RedactedMarker+"def", g("C"))
+	expectGuard(t, r, GRedactedWrite)
+	if got := r.Header().Get(api.CFNeedsScopeHeader); got != "cf.call method=PUT;override=redacted-write;path="+obj {
+		t.Fatalf("hint %q", got)
+	}
+	before := h.pushCount()
+	expect(t, h.call("PUT", obj, "abc"+RedactedMarker+"def", g("CR")), 200, "")
+	if a := h.grants.last("cf_write"); a == nil || !strings.Contains(a.Detail, "overrides="+GRedactedWrite) {
+		t.Fatalf("audit %+v", a)
+	}
+	if h.pushCount() == before || !strings.Contains(h.pushes[len(h.pushes)-1], "OVERRIDE "+GRedactedWrite) {
+		t.Fatalf("push %v", h.pushes)
+	}
+	// Without the marker nothing was passed.
+	expect(t, h.call("PUT", obj, "plain", g("CR")), 200, "")
+	if a := h.grants.last("cf_write"); a == nil || strings.Contains(a.Detail, "overrides=") {
+		t.Fatalf("audit %+v", a)
+	}
+}
+
 // The two ruleset-creation checks are guard rails a card can pass.
 func TestCallPassesRulesetCreation(t *testing.T) {
 	h := newHarness(t, adminRails)
@@ -110,6 +145,15 @@ func TestCallPassesRulesetCreation(t *testing.T) {
 	}
 	h.grant("CK", api.CFScopeCall, map[string]string{"method": "POST", "path": base, "override": GRulesetCreateKind})
 	expect(t, h.call("POST", base, custom, g("CK")), 200, "")
+	// A ruleset of another kind is a new object, not the phase's entrypoint: the entrypoint's
+	// rules are not "dropped" by it (no ruleset-keep-rules or ruleset-protected-removal), and
+	// its before-snapshot is not the entrypoint.
+	h.cf.result("GET "+base+"/phases/http_request_firewall_custom/entrypoint", map[string]any{"id": "ep1", "rules": []any{
+		map[string]any{"id": "r1", "expression": "true", "action": "block", "enabled": true}}})
+	expect(t, h.call("POST", base, custom, g("CK")), 200, "")
+	if a := h.grants.last("cf_write"); a == nil || !strings.HasSuffix(a.Detail, " overrides="+GRulesetCreateKind) {
+		t.Fatalf("audit %+v", a)
+	}
 	// A phase that has its first ruleset already.
 	zone := `{"kind":"zone","phase":"http_request_dynamic_redirect","name":"x","rules":[]}`
 	h.cf.result("GET "+base+"/phases/http_request_dynamic_redirect/entrypoint", map[string]any{"id": "rs1", "rules": []any{}})

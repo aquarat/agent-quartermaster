@@ -39,6 +39,15 @@ type snapSpec struct {
 	missingOK bool
 }
 
+// otherKindRulesetSpec is the spec for creating a zone ruleset of another kind than "zone"
+// (the guard rail ruleset-create-kind passed on a card): a new object, not the phase's
+// entrypoint, snapshotted by its id once Cloudflare answers.
+func otherKindRulesetSpec(zone string) *snapSpec {
+	return &snapSpec{typ: cfscope.SnapRuleset, create: true,
+		afterGet: func(id string) string { return "/zones/" + zone + "/rulesets/" + url.PathEscape(id) },
+		afterKey: func(id string) string { return "ruleset:" + zone + ":" + id }}
+}
+
 // snapshotSpec builds the spec for a matched write. body is the parsed request body (may be
 // nil); zoneName resolves zone ids for dns-name.
 func snapshotSpec(rt cfscope.Route, call cfscope.Call, body any, zoneName string) (*snapSpec, error) {

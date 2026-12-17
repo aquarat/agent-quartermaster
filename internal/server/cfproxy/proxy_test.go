@@ -325,8 +325,14 @@ func TestRedaction(t *testing.T) {
 			t.Fatalf("body %s", r.Body)
 		}
 	}
-	expect(t, h.call("PATCH", proj, `{"x":"[redacted by aqmas]"}`, gh("A", api.CFOverrideHeader, GRedactedWrite)), 400, api.CFErrBadRequest)
 	if h.cf.count("PATCH", "/") != 0 {
+		t.Fatal("redacted write forwarded")
+	}
+	// Where cf.admin keeps the guard rails (admin_guard_rails), its header cannot pass this one.
+	hr := newHarness(t, adminRails)
+	hr.grant("A", api.CFScopeAdmin, nil)
+	expect(t, hr.call("PATCH", proj, `{"x":"[redacted by aqmas]"}`, gh("A", api.CFOverrideHeader, GRedactedWrite)), 400, api.CFErrBadRequest)
+	if hr.cf.count("PATCH", "/") != 0 {
 		t.Fatal("redacted write forwarded")
 	}
 	// Non-JSON passes through unchanged.

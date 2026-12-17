@@ -321,6 +321,11 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		refuseW(refuse(http.StatusBadRequest, api.CFErrBadRequest, err.Error()), false)
 		return
 	}
+	if create && !zoneKind && spec != nil {
+		// A ruleset of another kind does not replace the phase's entrypoint: the guard rails
+		// must not read the entrypoint's rules as ones it drops.
+		spec = otherKindRulesetSpec(route.Vars["zone"])
+	}
 	var before *apiResult
 	beforeMissing := spec != nil && spec.create
 	if spec != nil && !spec.create {
@@ -429,6 +434,12 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		return
 	}
 	ok2xx := resp.StatusCode/100 == 2
+	// A streamed body carried the redaction marker past the passed guard rail: audited and
+	// pushed as an override, as for a buffered body (cf.admin without guard rails says so
+	// already).
+	if scanner != nil && scanner.passed && !railsOff {
+		applied = uniq(append(applied, GRedactedWrite))
+	}
 
 	// After-snapshot.
 	var after *apiResult // the after GET's answer (nil when there was none)
