@@ -563,6 +563,26 @@ func (c *call) body(v any) bool {
 
 func (c *call) pv(name string) string { return c.r.PathValue(name) }
 
+// dryRun answers a Rulesets API mutation sent with ?dry_run=true as Cloudflare documents it:
+// validated (by the checks the handler made so far), nothing written, a 200 answer with
+// result null. A value other than true or false is a 400. It reports whether the call has
+// been answered.
+func (c *call) dryRun() bool {
+	vs, ok := c.r.URL.Query()["dry_run"]
+	if !ok {
+		return false
+	}
+	if len(vs) != 1 || (vs[0] != "true" && vs[0] != "false") {
+		c.err(http.StatusBadRequest, 10002, "dry_run must be true or false")
+		return true
+	}
+	if vs[0] == "false" {
+		return false
+	}
+	c.ok(nil)
+	return true
+}
+
 // ---- ids and JWTs ----
 
 func randHex(n int) string {

@@ -34,7 +34,8 @@ func init() {
 		"name", "type", "content", "proxied",
 		// rulesets, settings, purge
 		"rules", "phase", "kind", "value", "items", "files", "url", "strict_transport_security",
-		"include_subdomains", "preload",
+		"include_subdomains", "preload", "expression", "action", "action_parameters", "enabled",
+		"ref", "host_header", "sni", "from_value", "from_list", "target_url",
 		// Workers, Pages, R2 domains
 		"script", "zone_id", "zone_name", "zoneId", "pattern", "origins", "environment", "bindings",
 		"tail_consumers", "script_name", "class_name", "namespace_id", "bucket_name", "database_id",

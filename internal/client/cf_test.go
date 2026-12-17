@@ -829,6 +829,54 @@ func TestSplitCFPathAndChildEnv(t *testing.T) {
 	}
 }
 
+// Issue #24: the lines `aqmas cf env` prints name the call with its query, and mark a dry run
+// (OpenTofu's plan) so that it doesn't read as an attempted write.
+func TestShimMarksDryRuns(t *testing.T) {
+	saved := shimRefreshEvery
+	shimRefreshEvery = 0
+	defer func() { shimRefreshEvery = saved }()
+	f, e := cfEnv(t)
+	s := startShim(t, f, e, ShimOptions{})
+	ep := "/zones/" + testZoneID + "/rulesets/phases/http_request_dynamic_redirect/entrypoint"
+	body := `{"rules":[{"ref":"r1","expression":"http.host eq \"app.example.com\"","action":"redirect"}]}`
+	ct := func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }
+	// Refused (no grant yet): the hint line names the dry run.
+	resp, _ := shimDo(t, s, http.MethodPut, ep+"?dry_run=true", s.Bearer(), strings.NewReader(body), ct)
+	if resp.StatusCode != 403 {
+		t.Fatalf("no grant: %d", resp.StatusCode)
+	}
+	if !strings.Contains(e.stderr.String(), "no grant allows PUT "+ep+"?dry_run=true (dry run)") {
+		t.Errorf("refusal line: %s", e.stderr)
+	}
+	f.approveCF("agenthost", "cf.rulesets", map[string]string{"zone": "example.com"})
+	reset(e)
+	resp, data := shimDo(t, s, http.MethodPut, ep+"?dry_run=true", s.Bearer(), strings.NewReader(body), ct)
+	if resp.StatusCode != 200 || !strings.Contains(string(data), `"result":null`) {
+		t.Fatalf("dry run: %d %s", resp.StatusCode, data)
+	}
+	if q := lastFake(t, f).Query; q != "dry_run=true" {
+		t.Fatalf("query forwarded as %q", q)
+	}
+	if !strings.Contains(e.stderr.String(), "cf env: PUT "+ep+"?dry_run=true (dry run): snapshot before SNAPB1, after SNAPA1") {
+		t.Errorf("dry run line: %s", e.stderr)
+	}
+	// The real write: its query (none here) and no mark.
+	reset(e)
+	resp, _ = shimDo(t, s, http.MethodPut, ep, s.Bearer(), strings.NewReader(body), ct)
+	if resp.StatusCode != 200 {
+		t.Fatalf("write: %d", resp.StatusCode)
+	}
+	if se := e.stderr.String(); !strings.Contains(se, "cf env: PUT "+ep+": snapshot before") || strings.Contains(se, "dry run") {
+		t.Errorf("write line: %s", se)
+	}
+	// Any other query is shown as it is, and dry_run=false is no dry run.
+	reset(e)
+	shimDo(t, s, http.MethodPut, ep+"?dry_run=false", s.Bearer(), strings.NewReader(body), ct)
+	if se := e.stderr.String(); !strings.Contains(se, "PUT "+ep+"?dry_run=false: snapshot") || strings.Contains(se, "(dry run)") {
+		t.Errorf("dry_run=false line: %s", se)
+	}
+}
+
 func TestShimRandomBearer(t *testing.T) {
 	f, e := cfEnv(t)
 	a := startShim(t, f, e, ShimOptions{Explicit: true})

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/describe"
@@ -95,6 +96,28 @@ const (
 	// to it. aqmasd sets it on every answer the proxy gives for an item, refusals included.
 	CFItemHeader = "X-Aqmas-Item"
 )
+
+// CFDryRunQuery is the exact query string with which cf.read may send a ruleset write as a
+// dry run (docs/CLOUDFLARE.md 2.1): Cloudflare validates it and writes nothing.
+const CFDryRunQuery = "dry_run=true"
+
+// CFDryRun reports whether a raw query string asks Cloudflare for a dry run: a dry_run
+// parameter, every value of which is "true" (Cloudflare accepts only true and false). Such a
+// call is still treated as a write (scope, guard rails, snapshots, audit); it is only marked.
+func CFDryRun(rawQuery string) bool {
+	n := 0
+	for _, kv := range strings.Split(rawQuery, "&") {
+		k, v, _ := strings.Cut(kv, "=")
+		if k != "dry_run" {
+			continue
+		}
+		if v != "true" {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
 
 // Proxy refusal codes (CFErrorHeader; also errors[0].message prefix "aqmas <code>: ").
 const (

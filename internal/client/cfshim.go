@@ -262,7 +262,7 @@ func (s *Shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	s.report(r.Method, cfPath, resp)
+	s.report(r.Method, cfPath, query, resp)
 	for _, k := range []string{"Content-Type", "Content-Disposition", "Cf-Ray", "Retry-After", "Etag", "Last-Modified"} {
 		if v := resp.Header.Values(k); len(v) > 0 {
 			w.Header()[k] = v
@@ -278,12 +278,24 @@ func (s *Shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // report prints what the agent's tool would not show: refusals with a ready request command,
-// snapshots and guard-rail warnings of writes.
-func (s *Shim) report(method, cfPath string, resp *http.Response) {
+// snapshots and guard-rail warnings of writes. The call is shown with its query, and a dry run
+// (?dry_run=true: Cloudflare checks the call and writes nothing; OpenTofu's plan sends them)
+// is marked as one, so that it doesn't read as an attempted write.
+func (s *Shim) report(method, cfPath, query string, resp *http.Response) {
 	info := ParseCFInfo(resp.Header)
 	p := sanitize(cfPath)
 	if len(p) > 120 {
 		p = p[:120] + "..."
+	}
+	if query != "" {
+		q := sanitize(query)
+		if len(q) > 80 {
+			q = q[:80] + "..."
+		}
+		p += "?" + q
+	}
+	if api.CFDryRun(query) {
+		p += " (dry run)"
 	}
 	switch {
 	case info.Error == api.CFErrNoGrant:

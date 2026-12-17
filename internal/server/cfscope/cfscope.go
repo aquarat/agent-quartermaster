@@ -95,6 +95,9 @@ type Route struct {
 	JWTPassthrough bool
 	// Redact lists response redactions beyond the global safety net.
 	Redact []string
+	// DryRunOnly marks a write route a scope has only as a Cloudflare dry run (the raw query
+	// is exactly api.CFDryRunQuery): cf.read's ruleset writes (docs/CLOUDFLARE.md 2.1).
+	DryRunOnly bool
 }
 
 // IsWrite reports whether method m changes state.

@@ -455,14 +455,19 @@ func (f *Fake) zoneRoutes() {
 		phase := c.pv("phase")
 		id, exists := z.entry[phase]
 		version := 1
+		var prior any
 		if exists {
 			version = atoiAny(z.rulesets.get(id)["version"]) + 1
+			prior = z.rulesets.get(id)["rules"]
 		} else {
 			id = randHex(16)
 		}
+		if c.dryRun() {
+			return
+		}
 		rs := map[string]any{"id": id, "name": firstNonEmpty(toString(in["name"]), "default"), "description": toString(in["description"]),
 			"kind": "zone", "phase": phase, "version": itoa(version), "last_updated": ts(f.now())}
-		rs["rules"] = normaliseRules(in["rules"], version, f.now())
+		rs["rules"] = normaliseRules(in["rules"], prior, version, f.now())
 		z.entry[phase] = id
 		z.rulesets.put(id, rs)
 		c.ok(rs)
@@ -484,12 +489,43 @@ func (f *Fake) zoneRoutes() {
 			c.err(http.StatusBadRequest, 20217, "'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase "+sanitizePath(phase))
 			return
 		}
+		if c.dryRun() {
+			return
+		}
 		id := randHex(16)
 		rs := map[string]any{"id": id, "name": firstNonEmpty(toString(in["name"]), "default"), "description": toString(in["description"]),
 			"kind": "zone", "phase": phase, "version": "1", "last_updated": ts(f.now())}
-		rs["rules"] = normaliseRules(in["rules"], 1, f.now())
+		rs["rules"] = normaliseRules(in["rules"], nil, 1, f.now())
 		z.entry[phase] = id
 		z.rulesets.put(id, rs)
+		c.ok(rs)
+	})
+	// Replacing a ruleset by id (the provider's update): a rule without an id keeps the id of
+	// the existing rule with the same ref, as on Cloudflare.
+	f.handle("PUT /zones/{zone}/rulesets/{id}", func(c *call) {
+		z := f.zones[c.pv("zone")]
+		old := z.rulesets.get(c.pv("id"))
+		if old == nil {
+			c.err(http.StatusNotFound, 10003, "could not find ruleset "+sanitizePath(c.pv("id")))
+			return
+		}
+		var in map[string]any
+		if !c.body(&in) {
+			return
+		}
+		if c.dryRun() {
+			return
+		}
+		v := atoiAny(old["version"]) + 1
+		rs := clone(old)
+		for _, k := range []string{"name", "description"} {
+			if s := toString(in[k]); s != "" {
+				rs[k] = s
+			}
+		}
+		rs["rules"] = normaliseRules(in["rules"], old["rules"], v, f.now())
+		rs["version"], rs["last_updated"] = itoa(v), ts(f.now())
+		z.rulesets.put(c.pv("id"), rs)
 		c.ok(rs)
 	})
 	// Cloudflare for SaaS: the fake's zones have no custom hostnames.
@@ -505,9 +541,12 @@ func (f *Fake) zoneRoutes() {
 		if !c.body(&in) {
 			return
 		}
+		if c.dryRun() {
+			return
+		}
 		v := atoiAny(rs["version"]) + 1
 		rules, _ := rs["rules"].([]any)
-		rules = append(rules, normaliseRules([]any{in}, v, f.now())...)
+		rules = append(rules, normaliseRules([]any{in}, nil, v, f.now())...)
 		rs["rules"], rs["version"], rs["last_updated"] = rules, itoa(v), ts(f.now())
 		c.ok(rs)
 	})
@@ -524,6 +563,19 @@ func (f *Fake) zoneRoutes() {
 				return
 			}
 			rules, _ := rs["rules"].([]any)
+			if c.r.URL.Query().Has("dry_run") {
+				exists := false
+				for _, r := range rules {
+					exists = exists || r.(map[string]any)["id"] == c.pv("rule")
+				}
+				if !exists {
+					c.err(http.StatusNotFound, 10003, "could not find rule")
+					return
+				}
+				if c.dryRun() {
+					return
+				}
+			}
 			out := []any{}
 			found := false
 			v := atoiAny(rs["version"]) + 1
@@ -656,8 +708,18 @@ func (f *Fake) zoneRoutes() {
 	})
 }
 
-func normaliseRules(v any, version int, now time.Time) []any {
+// normaliseRules gives each rule an id, a ref (its id unless set), a version and a time. A
+// rule sent without an id keeps the id of the prior rule with the same ref, as on Cloudflare
+// (OpenTofu sends refs, never rule ids).
+func normaliseRules(v, prior any, version int, now time.Time) []any {
 	in, _ := v.([]any)
+	byRef := map[string]string{}
+	pr, _ := prior.([]any)
+	for _, r := range pr {
+		if rm, ok := r.(map[string]any); ok {
+			byRef[firstNonEmpty(toString(rm["ref"]), toString(rm["id"]))] = toString(rm["id"])
+		}
+	}
 	out := []any{}
 	for _, r := range in {
 		rm, ok := r.(map[string]any)
@@ -666,7 +728,14 @@ func normaliseRules(v any, version int, now time.Time) []any {
 		}
 		rm = clone(rm)
 		if toString(rm["id"]) == "" {
-			rm["id"] = randHex(16)
+			if ref := toString(rm["ref"]); ref != "" && byRef[ref] != "" {
+				rm["id"] = byRef[ref]
+			} else {
+				rm["id"] = randHex(16)
+			}
+		}
+		if toString(rm["ref"]) == "" {
+			rm["ref"] = rm["id"]
 		}
 		rm["version"] = itoa(version)
 		rm["last_updated"] = ts(now)

@@ -114,7 +114,7 @@ Annotations: **S:type** = snapshot type (section 4.2), **G:name** = guard rails 
 came from an upload-session call the same scope allowed), **R:name** = a response redaction
 beyond the global set (section 3.3), for that scope only.
 
-**`cf.read`** (GET only):
+**`cf.read`** (GET, plus the ruleset dry runs below):
 ```
 /accounts/{acct}
 /accounts/{acct}/cfd_tunnel                       /accounts/{acct}/cfd_tunnel/{tunnel}
@@ -153,6 +153,24 @@ answer's domain-validation values are redacted (section 3.3). `{id}` is `[A-Za-z
 so `ssl/certificate_packs/quota` (the zone's certificate quota) also matches. Writes to
 certificate packs, custom hostnames (the fallback origin included) and page rules stay on the
 deny-list.
+
+`cf.read` also has four ruleset writes, **as dry runs only** (decision `261217-112314-01`):
+`PUT /zones/{zone}/rulesets/phases/{phase}/entrypoint`, `POST /zones/{zone}/rulesets`, `POST
+/zones/{zone}/rulesets/{id}/rules` and `PUT /zones/{zone}/rulesets/{id}`, each only when the
+query string is exactly `dry_run=true` (no other parameter, no other spelling). Cloudflare's API
+reference documents `dry_run` on each of these four ("Validates the request without persisting
+changes when set to `true`"; Rulesets API, "Validate rule changes before deployment": a dry run
+"does not create, update, delete, or publish any configuration"), so OpenTofu's plan (provider
+5.25 and later sends its POST or PUT with `?dry_run=true`) can be checked without a write grant.
+Everything else stays as for cf.rulesets without a `phase`: a configured `{zone}`, a phase
+`cf.rulesets` may write (from the path, the before-snapshot or, for a creation, the body), the
+creation rules of `cf.rulesets`, every guard rail, both snapshots and the `cf_write` audit row,
+so a dry run gets the answer the real write would get. The rule PATCH and DELETE are not among
+them, nor any other write. aqmasd compares the ruleset's before- and after-snapshots of every
+ruleset dry run (any scope): if they differ, Cloudflare did not honour the flag (or another
+client changed the ruleset meanwhile), and the answer carries a warning, the audit row
+`dry_run_changed` and the push `DRY RUN CHANGED IT`. To turn these off: `[cloudflare.scopes."cf.read"]
+extra_deny = ["PUT /zones/*/rulesets", "POST /zones/*/rulesets"]`.
 
 **`cf.read.private`** (GET): `/accounts/{acct}/access/logs/access_requests`,
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
@@ -200,9 +218,15 @@ ruleset between that GET and the POST, Cloudflare refuses the POST itself (a pha
 most one zone ruleset; 400, code 20217), so nothing is replaced. The rules in the body go
 through the same guard rails as a first entrypoint PUT (`ruleset-protected-hostname`), and the
 snapshots are the entrypoint's (`ruleset-entrypoint:<zone id>:<phase>`, before = missing).
-Deleting a ruleset stays denied (section 3). Known limit: the provider's later updates (`PUT
-…/rulesets/{id}`) send no rule ids (provider 5.x computes them), so `ruleset-keep-rules`
-refuses an update of a ruleset that has rules.
+Deleting a ruleset stays denied (section 3). `PUT /zones/{zone}/rulesets/{id}` (S:ruleset,
+G:ruleset) replaces a ruleset by id, the provider's update: it sends no rule ids (provider 5.x
+computes them) but each rule's `ref`, and Cloudflare keeps the id of the rule whose `ref` is
+repeated. So every ruleset guard pairs a rule of the body with its earlier version by id, or
+by `ref` when the body rule has no id (a rule created without a ref has its id as its ref;
+section 4, "Rule pairing"). An OpenTofu config without `ref`s still cannot change a ruleset
+that has rules: `ruleset-keep-rules` sees each existing rule dropped. OpenTofu's plan sends the
+same calls with `?dry_run=true`: they are writes to aqmasd as well (scope, guard rails,
+snapshots, audit), marked as dry runs, and `cf.read` may send them too (above).
 
 **`cf.zone-settings`** (zone): GET settings; `PATCH /zones/{zone}/settings/{name}` and `PATCH
 /zones/{zone}/settings` (bulk `{"items":[…]}`) (S:zone-setting, G:zone-settings).
@@ -424,12 +448,12 @@ naming the guard; warnings answer normally with `X-Aqmas-Warning`. Each guard ha
 | `access-policy-shared` | policy/group PUT/DELETE | a `reusable` policy (or a group) referenced by more than one app (aqmasd counts via GET apps): "change which policy the app references instead" | yes |
 | `idp-delete` | IdP DELETE | always | yes |
 | `dns-protected` | DNS writes | records named the zone apex, `MX`/`NS`/`SOA`/`CAA` types, `TXT` at the apex or `_dmarc.*`/`*._domainkey.*` or starting `v=spf1`, names starting `_acme-challenge.`, names in `protected_dns_names` (checked on the body and on the before-snapshot) | yes |
-| `ruleset-keep-rules` | entrypoint PUT | a PUT that drops any rule id present in the before-snapshot ("add rules, never replace a ruleset") | yes |
+| `ruleset-keep-rules` | entrypoint PUT, ruleset PUT by id | a PUT that drops a rule of the before-snapshot: one no rule of the body pairs with by id or `ref` (below) ("add rules, never replace a ruleset") | yes |
 | `ruleset-phase` | ruleset writes | phase not allowed / not the grant's phase | (scope) |
 | `zone-settings-policy` | settings PATCH | `always_use_https` off, `min_tls_version` < 1.2, `ssl` other than `strict`, HSTS (`security_header`) `include_subdomains` or `preload` true | yes |
 | `workers-domain-remove` | Workers custom-domain DELETE | always (dropping a custom domain deletes its DNS record) | yes |
 | `redacted-write` | any write | body contains `[redacted by aqmas]` | **never** |
-| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset creation, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname the zone's rules can reach (below); a changed rule that newly could; a rule that could match one changing its `action`, `action_parameters` or becoming enabled. Unchanged rules (same id, expression, action, parameters, enabled) are not re-checked | **never** |
+| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset creation, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname the zone's rules can reach (below); a changed rule that newly could; a rule that could match one changing its `action`, `action_parameters` or becoming enabled. A new or changed rule whose action sends requests or visitors to any protected hostname (an origin rule's `host_header`, `origin.host` or `sni.value`; a redirect's target; "Rule targets" below). Unchanged rules (paired with their earlier version, same expression, action, parameters, enabled) are not re-checked | **never** |
 | `ruleset-protected-removal` | the same writes and rule DELETE in `http_request_late_transform` / `http_request_firewall_custom` | a rule that could match a protected hostname stops matching it, is disabled (`enabled` true → false) or is removed (such rules usually protect it, e.g. dropping a spoofable header) | yes |
 | `email-forward` | email routing rule POST/PUT, catch-all PUT, destination address POST | a `forward` action to an address not in `email_forward_allow`, a `worker` (or any other non-`drop`) action, a destination address not in the list | yes |
 
@@ -449,6 +473,52 @@ as matching every protected hostname. Anything else (`true`, a path test, `or`, 
 unprotected names in an `http.host in {…}` set of a rule that already covers a protected
 hostname is allowed when its action and parameters stay the same. A new
 `http_request_firewall_custom` rule with action `log` is not checked.
+
+**Rule pairing** (decision `261217-112314-01`): every ruleset guard (`ruleset-keep-rules`,
+`ruleset-protected-hostname`, `ruleset-protected-removal`) judges a rule of a whole-ruleset body
+(entrypoint PUT, ruleset PUT by id) against the earlier rule it continues, paired the same
+way. A body rule with an `id` pairs with the earlier rule of that id; one without an `id` pairs
+by `ref` with the earlier rule of that `ref` (a rule created without a `ref` has its id as its
+`ref`), which is how Cloudflare keeps rule ids when OpenTofu sends refs only. Where Cloudflare's
+choice is not certain, the pairing is strict: a body rule whose `id` and `ref` name different
+earlier rules, whose `id` or `ref` no earlier rule has, or whose `ref` two earlier rules share,
+pairs with nothing; an earlier rule pairs with at most one body rule (the first that names it).
+An unpaired body rule is judged as new; an unpaired earlier rule as removed. So a body that
+repeats a ref, or names a protective rule's ref on a different rule, gains nothing: the
+second claimant is a new rule (it may not match a protected hostname at all), and a rule
+paired with a protected rule may change only what an id-paired change could. `ref` is
+read under strict JSON (a second spelling such as `Ref` is refused).
+
+**Rule targets** (`ruleset-protected-hostname`, decision `261217-112314-01`): a new or changed
+rule may not send a zone's requests or visitors to a protected hostname, compared as the
+`protected-hostname` guard compares (exact, a wildcard on either side, a value that can't be
+judged counts). Every protected hostname counts here, in every zone, since a target can name
+any host. Checked:
+- `route` (origin rules, phase `http_request_origin`, cf.admin only): `action_parameters.host_header`,
+  `.origin.host` (the DNS record override) and `.sni.value`. A value that isn't a string, or a
+  key spelled in another case (`Host`), counts as naming every protected hostname.
+- `redirect` (phase `http_request_dynamic_redirect`, which cf.rulesets may write):
+  `from_value.target_url.value` (a URL: its host; a path `/…` keeps the request's host; no
+  scheme, a `\` or control characters: can't be judged) and `from_value.target_url.expression`,
+  judged only in these forms: a string literal URL; `concat("<scheme>://<host>/…", …)` (a `/`,
+  `?` or `#` must end the host in the first argument); `concat("https://", http.host, "/…", …)`
+  and `concat("/<path>", …)` (the request's own host, which the rule's expression already
+  decides); `wildcard_replace(http.request.full_uri, "<pattern>", "<URL>"[, flags])` (the
+  replacement's host, which may not contain `${…}`); `lower(…)`/`upper(…)` of these. Any other
+  expression (`concat("https://", ip.src.country, ".example.com")`, `regex_replace`, …) can't be
+  judged and is refused. `from_list` (Bulk Redirects' lists, which live outside the ruleset)
+  can't be judged either.
+
+Not covered, and why: `set_config` has no parameter that names a host (its options switch
+features on and off; `redirects_for_ai_training` redirects to canonical URLs of the same
+site); Request Header Transform Rules cannot set `Host`, and URL rewrites change only path and
+query; cache rules only shape the cache key. Response header transforms (phase
+`http_response_headers_transform`, cf.admin only) could set `Location` or `Refresh` on a
+response, and Snippets, Cloud Connector rules and Workers can send requests anywhere: those
+are outside what a ruleset rule's action parameters say: Snippets writes are on the
+deny-list, Cloud Connector rules (`/zones/{zone}/cloud_connector/rules`) and response header
+transforms only `cf.admin` reaches, and Workers are bound by `protected-hostname` on their
+routes and custom domains.
 
 **Which protected hostnames a zone's rules can reach** (`ruleset-protected-hostname` and
 `ruleset-protected-removal`; decision `261215-141500-01`): a zone's rules run for requests to
@@ -558,9 +628,16 @@ again.
    stored only once the guard rails pass (a refused write leaves no snapshot).
 4. Guard rails (they see body + before-snapshot).
 5. Forward the write. On 2xx: **after-snapshot** (failure → warning only).
-6. Audit row `cf_write` (actor `host:<name>`, object `grant:<id>`, detail: method, path,
-   status, `before=<id> after=<id>`, warnings count, overrides, for tunnel PUTs a hostname diff
-   `+a ~b -c`), and an ntfy push `aqmas: <host> <METHOD> <object> [ref <grant ref>]`.
+6. Audit row `cf_write` (actor `host:<name>`, object `grant:<id>`, detail: method, path and
+   query, status, `before=<id> after=<id>`, warnings count, overrides, for tunnel PUTs a
+   hostname diff `+a ~b -c`), and an ntfy push `aqmas: <host> <METHOD> <object> [ref <grant
+   ref>]`. A **dry run** (a `dry_run` query parameter, every value `true`: Cloudflare checks the
+   call and writes nothing) goes through every step as a write and is marked: the audit
+   detail reads `PUT /zones/…?dry_run=true (dry run) status=…` (also on `cf_refused` rows), the
+   push ends `(dry run)`, the log line has `dry_run=true`, and `aqmas cf env` prints the call
+   with its query and `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
+   is flagged `dry_run_changed` in the audit row, with a warning and the push
+   `… DRY RUN CHANGED IT`.
    Refusals: audit `cf_refused` with code and guard (deny-list, guard rails, override misuse,
    scope enforcement, and `no_grant` on writes; `no_grant` on reads, `bad_path`, 405 and 429
    are only logged). Writes are audited whatever Cloudflare answered; the push goes out on 2xx
@@ -706,7 +783,11 @@ never in the database. Setup: section 8.
 `aqmas cf request|api|curl|env|token|snapshot|scopes|end`. `aqmas cf env -- <cmd>` runs a command
 with `CLOUDFLARE_API_BASE_URL` pointing at a **local shim** on `127.0.0.1` (random port, random
 per-run bearer as `CLOUDFLARE_API_TOKEN`), which forwards to the proxy with mTLS and the grant
-list. Unmodified wrangler, curl and scripts work through it.
+list. Unmodified wrangler, curl and scripts work through it. On stderr it prints what the
+command's own output would not show: refusals (with the `aqmas cf request` command that would
+help), the snapshots of writes and guard-rail warnings, each naming the call with its query; a
+dry run (`?dry_run=true`, such as OpenTofu's plan sends) is marked `(dry run)`, e.g. `cf env: PUT
+/zones/…/rulesets/…?dry_run=true (dry run): snapshot before …, after …`.
 
 `aqmas cf end PATH [--grant ID]... [--json]` ends the host's active grants on the item at once,
 or only those named, without an owner tap (it only takes access away, as `aqmas gh --end` and

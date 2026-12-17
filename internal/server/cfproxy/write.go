@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -123,6 +124,14 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	gid := cd.g.ID
 	admin := cd.res.Scope.Name == api.CFScopeAdmin
 	refuseW := func(rf *refusal, audit bool) { p.refused(ctx, w, c, call, gid, rf, audit, false) }
+	// A dry run (?dry_run=true: Cloudflare validates and writes nothing) is still a write here:
+	// the same scope checks, guard rails, snapshots and audit, so it gets the real write's
+	// answer. It is marked in the audit row, the push and the log.
+	dry := api.CFDryRun(call.Query)
+	if route.DryRunOnly && call.Query != api.CFDryRunQuery {
+		refuseW(refuse(http.StatusForbidden, api.CFErrNoGrant, "this grant allows the call only as a dry run (?"+api.CFDryRunQuery+")"), true)
+		return
+	}
 
 	// The upload JWT (J routes) replaces the parent token.
 	auth := "" // empty selects the parent only in do(), at dispatch
@@ -247,7 +256,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	// body (checked here, before anything is read upstream) and it must be the phase's first.
 	create := isRulesetCreate(route, call)
 	if create {
-		ph, rf := rulesetCreatePhase(parsed, admin, cd.res)
+		ph, rf := rulesetCreatePhase(parsed, admin, cd.res, p.cat.ZoneName(route.Vars["zone"]))
 		if rf != nil {
 			refuseW(rf, true)
 			return
@@ -387,6 +396,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	ok2xx := resp.StatusCode/100 == 2
 
 	// After-snapshot.
+	var after *apiResult // the after GET's answer (nil when there was none)
 	if spec != nil && ok2xx {
 		getPath, key := spec.get, spec.key
 		if spec.afterGet != nil {
@@ -412,6 +422,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		if getPath != "" {
 			ar, err := p.get(ctx, getPath)
 			if err == nil && (ar.ok() || ar.status == http.StatusNotFound) {
+				after = ar
 				m := snapMeta("after", key)
 				m.ID, m.PairID = afterID, beforeID
 				content := []byte("null")
@@ -447,6 +458,19 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		}
 	}
 
+	// A dry run of a ruleset write must leave the ruleset as it was: if the snapshots differ,
+	// Cloudflare did not honour dry_run (or another client changed the ruleset meanwhile).
+	dryChanged := false
+	if dry && ok2xx && (route.Snapshot == cfscope.SnapRuleset || route.Snapshot == cfscope.SnapRulesetEntrypoint) {
+		switch changed, known := dryRunChanged(before, beforeMissing, after); {
+		case !known:
+			warnings = append(warnings, "dry run: aqmas could not confirm that the ruleset is unchanged")
+		case changed:
+			dryChanged = true
+			warnings = append(warnings, "dry run: the ruleset changed (Cloudflare did not honour dry_run, or another client changed it meanwhile): compare the snapshots")
+		}
+	}
+
 	// Warnings computed after the write (best effort).
 	var hostDiff string
 	if route.Snapshot == cfscope.SnapTunnelConfig && route.Guard == cfscope.GuardTunnel {
@@ -462,7 +486,10 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	if spec != nil && spec.key != "" {
 		objName = spec.key
 	}
-	detail := fmt.Sprintf("%s %s status=%d before=%s after=%s warnings=%d", call.Method, call.Path, resp.StatusCode, dash(beforeID), dash(afterID), len(warnings))
+	detail := fmt.Sprintf("%s %s status=%d before=%s after=%s warnings=%d", call.Method, callTarget(call), resp.StatusCode, dash(beforeID), dash(afterID), len(warnings))
+	if dryChanged {
+		detail += " dry_run_changed"
+	}
 	if len(applied) > 0 {
 		detail += " overrides=" + strings.Join(applied, ",")
 	}
@@ -481,8 +508,14 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 			Method: call.Method, Path: call.Path, Query: call.Query, Fields: vetFields(route.Template, raw), BodySHA256: sum, BodySize: size, Status: resp.StatusCode})
 	}
 	quiet := route.JWTPassthrough || readOnlyD1
-	if ok2xx && (!quiet || len(applied) > 0) {
+	if ok2xx && (!quiet || len(applied) > 0 || dryChanged) {
 		text := fmt.Sprintf("aqmas: %s %s %s", c.HostName, call.Method, objName)
+		switch {
+		case dryChanged:
+			text += " DRY RUN CHANGED IT"
+		case dry:
+			text += " (dry run)"
+		}
 		if hostDiff != "" {
 			text += " (" + hostDiff + ")"
 		}
@@ -494,7 +527,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		}
 		p.notify("aqmas: "+c.HostName, clip(text, 300))
 	}
-	p.log.Info("cf proxy write", "method", call.Method, "path", call.Path, "status", resp.StatusCode, "grant", gid, "host", c.HostName, "before", beforeID, "after", afterID, "overrides", strings.Join(applied, ","))
+	p.log.Info("cf proxy write", "method", call.Method, "path", call.Path, "query", call.Query, "dry_run", dry, "status", resp.StatusCode, "grant", gid, "host", c.HostName, "before", beforeID, "after", afterID, "overrides", strings.Join(applied, ","))
 
 	// 7. Response.
 	h := w.Header()
@@ -509,6 +542,35 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 		warnings = append(warnings, "guard "+a+" overridden")
 	}
 	up.write(w, warnings)
+}
+
+// callTarget is the path and query of a call as audit rows show it, marked when it is a dry
+// run: "PUT /zones/{zone}/rulesets/{id}?dry_run=true (dry run)".
+func callTarget(call cfscope.Call) string {
+	t := call.Path
+	if call.Query != "" {
+		t += "?" + call.Query
+	}
+	if api.CFDryRun(call.Query) {
+		t += " (dry run)"
+	}
+	return t
+}
+
+// dryRunChanged compares a ruleset's before- and after-snapshot answers of a dry run.
+// known=false when there is no after answer to compare.
+func dryRunChanged(before *apiResult, beforeMissing bool, after *apiResult) (changed, known bool) {
+	if after == nil || (before == nil && !beforeMissing) {
+		return false, false
+	}
+	if afterMissing := !after.ok(); beforeMissing || afterMissing {
+		return beforeMissing != afterMissing, true
+	}
+	b, a := obj(before.result), obj(after.result)
+	if bv, av := b["version"], a["version"]; bv != nil && av != nil {
+		return fmt.Sprint(bv) != fmt.Sprint(av), true
+	}
+	return !reflect.DeepEqual(b["rules"], a["rules"]), true
 }
 
 func dash(s string) string {
@@ -703,21 +765,29 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 			warns = append(warns, dnsWarnings(mergeRecord(before, obj(g.body)))...)
 		}
 	case cfscope.GuardRuleset:
+		// One pairing of written rules with their earlier versions (by id, else by ref) for
+		// every guard below (decision 261217-112314-01).
+		phase, written, olds, removed := rulesetWrite(m, g.route.Snapshot, g.route.Vars, g.body, g.before)
 		if g.route.Snapshot == cfscope.SnapRulesetEntrypoint || (g.route.Snapshot == cfscope.SnapRuleset && m == http.MethodPut) {
-			add(guardRulesetKeepRules(g.body, g.before))
+			add(guardRulesetKeepRules(removed))
 		}
 		if m == http.MethodDelete {
 			warns = append(warns, "a ruleset rule is being deleted")
 		}
-		phase, written, prior, removed := rulesetWrite(m, g.route.Snapshot, g.route.Vars, g.body, g.before)
-		protected, note := p.cfg.ProtectedHostnames(), ""
+		all := p.cfg.ProtectedHostnames()
+		protected, note := all, ""
 		if len(protected) > 0 && !rulesetUncheckedPhases[phase] && len(written)+len(removed) > 0 {
 			protected, note = p.rulesetProtectedNames(ctx, g.route.Vars["zone"], phase, protected)
 		}
-		for _, f := range guardRulesetProtected(phase, written, prior, removed, protected) {
+		for _, f := range guardRulesetProtected(phase, written, olds, removed, protected) {
 			if note != "" {
 				f.msg += " (" + note + ")"
 			}
+			add(f)
+		}
+		// Where an action sends requests (origin overrides, redirect targets): every
+		// protected hostname, wherever this zone is.
+		for _, f := range guardRulesetTargets(written, olds, all) {
 			add(f)
 		}
 	case cfscope.GuardZoneSettings:

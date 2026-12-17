@@ -10,7 +10,8 @@
 #   KEEP=1 test/interop/run-cf.sh          # keep the temp dir
 #
 # Proves: auto-approval of cf.read (no card); the deny-list (also against path tricks sent
-# straight to the proxy with curl); scope enforcement + the needs-scope hint; tunnel config
+# straight to the proxy with curl); scope enforcement + the needs-scope hint; a ruleset dry
+# run under cf.read (nothing written; without dry_run it needs cf.rulesets); tunnel config
 # snapshot-before-PUT (and after), snapshot list/get; the tunnel guard rails (originServerName,
 # plain :80 origin, catch-all) and the stale-version 409; the id.example.com Access guard
 # (exact, wildcard, destinations; not overridable even with cf.admin) and the PATCH refusal;
@@ -201,6 +202,17 @@ RC=0
 cfapi PUT "/accounts/$ACCT/cfd_tunnel/$TUN/configurations" --data @"$T/cfg0.json" >/dev/null 2>"$T/hint.err" || RC=$?
 ((RC == 3)) && grep -q 'aqmas cf request cf.tunnel.config tunnel=home' "$T/hint.err" || { cat "$T/hint.err"; fail "needs-scope hint (exit $RC)"; }
 ok "PUT tunnel config with only cf.read: exit 3 with hint 'aqmas cf request cf.tunnel.config tunnel=home'"
+
+# --- cf.read: a ruleset dry run (OpenTofu's plan) passes and writes nothing (issue #24) ---
+RS_BODY='{"kind":"zone","phase":"http_request_transform","name":"default","rules":[{"ref":"r1","expression":"http.host eq \"app.example.com\"","action":"rewrite"}]}'
+cfapi POST "/zones/$ZID/rulesets?dry_run=true" --data "$RS_BODY" >"$T/dry.out" 2>"$T/dry.err" || { cat "$T/dry.err"; fail "ruleset dry run under cf.read"; }
+fakereq | bun -e "const r = await Bun.stdin.json(); const p = r.filter((x) => x.method === 'POST' && x.path === '/client/v4/zones/$ZID/rulesets'); if (p.length !== 1 || p[0].query !== 'dry_run=true' || p[0].status !== 200) process.exit(1)" ||
+	fail "the dry run did not reach fakecf as POST ?dry_run=true"
+if cfapi GET "/zones/$ZID/rulesets/phases/http_request_transform/entrypoint" >/dev/null 2>&1; then fail "the dry run created a ruleset"; fi
+RC=0
+cfapi POST "/zones/$ZID/rulesets" --data "$RS_BODY" >/dev/null 2>"$T/dry-hint.err" || RC=$?
+((RC == 3)) && grep -q 'cf.rulesets zone=example.com' "$T/dry-hint.err" || { cat "$T/dry-hint.err"; fail "ruleset creation under cf.read (exit $RC)"; }
+ok "ruleset POST ?dry_run=true under cf.read: forwarded as a dry run, nothing created; without dry_run: exit 3, hint cf.rulesets"
 
 # --- cf.tunnel.config: owner approves; snapshot before/after; guard rails; stale version ---
 "$AQMAS" cf request cf.tunnel.config tunnel=home --ttl 30m --why "interop tunnel" --json </dev/null >"$T/tun-req.json" 2>"$T/tun-req.err" &

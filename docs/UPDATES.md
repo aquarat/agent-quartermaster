@@ -517,6 +517,14 @@ The notes, change by change:
 - **A phase's first zone ruleset (issue #24, decision `261215-141500-01`).** No schema or
   configuration change. 0.23.0 denies the POST that creates one again and compares every rule
   with every protected name again.
+- **Ruleset rules paired by ref, dry runs, origin and redirect targets (issue #24, decision
+  `261217-112314-01`).** No schema or configuration change. 0.23.0 pairs rules by id only
+  again, so `ruleset-keep-rules` refuses OpenTofu's updates (`PUT …/rulesets/{id}` without
+  rule ids) again; it refuses cf.read's ruleset dry runs (`no_grant`, a plan then needs
+  cf.rulesets); it no longer marks dry runs in audit rows, pushes and `aqmas cf env` lines;
+  and it no longer refuses origin rules or redirects that send requests to a protected
+  hostname. An `extra_deny` entry for cf.read that turned the dry runs off is valid on
+  0.23.0 too. The CLI's marking needs nothing from the broker.
 - **Cloudflare items offer everything their token reaches (issue #21, decision
   `261215-140000-01`).** No schema or configuration change. 0.23.0 ignores the new discovery
   fields (`new`, `gone`, `partial`); items and configurations signed meanwhile are read and
