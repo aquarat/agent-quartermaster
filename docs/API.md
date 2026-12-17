@@ -315,11 +315,15 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   owner's choice). `standing_hours` above the host-class policy -> 400. For owner devices
   `ttl.owner_max_seconds` (86400) replaces the general SSH max, and `ttl.owner_max_standing_hours`
   replaces `ttl.max_standing_hours`. CF scope TTLs and standing prohibitions are unchanged.
-  Since 0.24.0 (issue #23) every "don't ask again" lasts **24 hours at most**: the broker uses
-  at most 24 for both, whatever the file says (the built-in owner default is still 720 and is
-  used as 24). A larger value is not refused, so an upgrade starts; a key the file sets above
-  24 is logged as a warning at start-up. The file's values are not rewritten, so the
-  configuration's pinned fingerprint does not change and no configuration review follows.
+  Both are used as written (owner devices: 720 hours unless set; issue #23, decision
+  `261217-120000-01`). The kinds of "don't ask again" without a limit of their own (SSH keys,
+  signing keys, env sets and secrets, GitHub, Forgejo, Linear, tree reads) have
+  `ttl.rule_max_hours` (24 unless set, 1 to 720); signing rules approve at most
+  `ttl.signing_rule_per_hour` signatures an hour (30 unless set, 1 to 1000); policy automatic
+  approvals stay on for `ttl.auto_approval_hours` after a tap (24 unless set, 1 to 720). The
+  three are left out of the configuration's pinned form while unset; setting one is a
+  configuration change the owner reviews, like any `[ttl]` change. Each check where a rule is
+  made, and the store, reads its kind's setting.
   A standing approval auto-approves later requests from the same host for the same
   target and login user, from the same address, up to its TTL, until it expires or is
   revoked; revoking a grant also revokes the standing approval created with it and the one
@@ -673,11 +677,10 @@ ceiling and prevents indefinite. `cf.admin` is capped at 3600 seconds and `cf.re
 at 7200 seconds, or less if configured. Neither admits relaxation or standing. Finite
 duration inputs are bounded to ten years; SSH always intersects class, target and org
 soft caps. Policy-auto never approves beyond the soft cap; standing matches only within
-the original signed finite grant TTL. Since 0.24.0 there is **no indefinite standing rule**:
-`offers_standing_indefinite` is always false, a choice of `standing_indefinite` is 400, a
-policy replacement (`org_policy:replace`, an organisation request's card, the default policy
-for proposed organisations) that sets `standing_indefinite` is 400, and a stored policy that
-still says true is read as false. The canonical fields stay, so older signed texts verify.
+the original signed finite grant TTL. An indefinite standing rule (Cloudflare only) is
+offered where the organisation's policy has `standing_indefinite`; a new organisation starts
+with it off. (A pre-release build of 0.24.0 refused it and ended such rules at start-up; the
+owner reversed that on 2026-12-17, decision `261217-120000-01`.)
 
 - Config `~/.config/aqmas/config.toml` (`server`, `server_ca` + `server_ca_sha256` pin,
   `host_name`, `client_cert`, `client_key`, `client_ca`, `default_ttl`); key and certificate
@@ -2318,7 +2321,7 @@ and inside the apply transaction (409 when stale):
   starts from the request's title (or the slug) and its policy form from the owner's default
   policy for proposed organisations (below) or, when there is none, from the defaults of the
   owner's own "Create organisation" (`NEW_ORG_POLICY`, aqmasd's `initialPolicy`): 3600 / 86400
-  seconds, "until revoked" offered for grants (never for auto-approval since 0.24.0), listing
+  seconds, "until revoked" offered for grants (not for auto-approval: the owner turns that on), listing
   off, `aqmas get` allowed. The owner may edit it on
   the card; what is signed and applied is always the policy on the card, never the stored
   default. Refused (409) when the
@@ -2783,9 +2786,9 @@ set_title, kind, revision`.
 | `signer-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme, source` (`generate` or `import`); for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `signer`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, result_revision` (0: a signer set stays at revision 0, its key is immutable) | `{set_id, path, scheme, public_key, public_hex, public_pem, fingerprint}` |
 | `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
-| `standing-cap`, set ID of an env set, a secret or (0.24.0) an SSH key | `standing_cap_seconds` (0 to 86400, whole minutes) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end (for an SSH key, with the login grants they approved) |
-| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes, 24 h at most; 400 for a hand-out, a signing key or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md) |
-| `ssh-standing-revoke`, rule ID (0.24.0) | none | the key's target fields, `rule_id, host, enrollment, address, max_ttl_seconds, max_signatures, expires_at` | `{ok}`; the rule and the login grants it approved end; 409 when the rule is not live |
+| `standing-cap`, set ID of an env set, a secret or (0.24.0) an SSH key or a signing key | `standing_cap_seconds` (0 to 86400 for an env set or a secret, to `ttl.rule_max_hours` for a key, and never above `rule_max_hours`; whole minutes) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end (for a key, with the grants they approved) |
+| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md) |
+| `ssh-standing-revoke`, rule ID (0.24.0) | none | the key's target fields, `rule_id, host, enrollment, address, max_ttl_seconds, max_signatures, expires_at`, and for a signing rule `signatures_per_hour` | `{ok}`; the rule and the grants it approved end; 409 when the rule is not live |
 | `ssh-key-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme` (`ssh-ed25519` or `ssh-ecdsa-p256`), `source` (`generate` or `import`), `comment, handout`; for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `ssh-key`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, authorized_key, comment, handout, result_revision` (0) | `{set_id, path, scheme, public_key, fingerprint, authorized_key, comment, handout}` |
 | `ssh-key-handout`, set ID | `handout` (must differ from the current value) | target fields, `fingerprint, old_handout, handout` | `{ok}`; turning it off ends hand-out requests that are waiting or approved and not collected |
 | `delete`, set ID | `revision` (the one the page showed; another is 409) | target fields, `path` (`org/service/set`), `fingerprint` (the key's for a signer or SSH key, else `""`), `bin_seconds` (604800) | `{ok, purge_at, ended: {grants, standing, releases, pending}}` |
@@ -3073,8 +3076,46 @@ its sealed record.
   finds it `approved` with `rule` set to the rule's ID, its `ttl_seconds` and
   `max_signatures` no more than the approved grant's. At most 20 such grants an hour per rule
   (429 `rate_limited` beyond); audited `ssh_auto_approve`. The owner's
-  `GET /api/ui/seal/vault/state` lists live rules as `ssh_standing`: `{id, set, path, host,
-  enrollment, address, max_ttl_seconds, max_signatures, created_at, expires_at, uses}`.
+  `GET /api/ui/seal/vault/state` lists live rules as `ssh_standing`: `{id, kind, set, path,
+  host, enrollment, address, max_ttl_seconds, max_signatures, signatures_per_hour?,
+  created_at, expires_at, uses}` (`kind` `ssh-login` or `sign`), with `rule_max_seconds` and
+  `signing_rule_per_hour` beside it.
+* "Don't ask again" for signing (0.24.0, decision `261217-120000-01`): a live rule on a
+  signing key covers a **single-use** `POST /v2/sign/requests` (no `ttl_seconds`) from the
+  same enrolment, address and binding, while the key's limit is on and its bucket open. The
+  answer is still `pending`; the first `GET /v2/sign/requests/{id}` finds it `approved` with
+  `rule` set and a grant over exactly its items, collected within ten minutes. The rule
+  covers at most 16 artifacts a request and its `signatures_per_hour` (the setting when it
+  was made) in an hour, counted over the grants it approved; a request beyond that is an
+  ordinary pending request (audited `sign_rule_over_cap`). Audited `sign_auto_approve` with
+  the digests and the hour's count. A time-boxed request is never approved by a rule.
+
+**Policy automatic approvals (0.24.0, decision `261217-120000-01`).** A Cloudflare scope marked
+automatic in an organisation's rules and an exec template whose approval is `auto` approve
+without a tap only while their time limit lasts: `ttl.auto_approval_hours` (24 unless set)
+from the owner's tap that turned them on, from a renewal, or, for the ones already on at the
+upgrade, from the first start of 0.24.0. Then matching requests are pending requests again
+(an exec card names the template and says it lapsed). The limit is stored in
+`auto_approvals`, keyed by the setting, outside the signed policy.
+
+* `GET /api/ui/auto-approvals` (owner, or an approver for its organisations) →
+  `{items:[{id, kind, key, org_id, organisation, what, armed_at, armed_by, expires_at, live,
+  off}], seconds}`. `kind` is `cloudflare` (`key` `SET_ID/SCOPE`) or `exec` (`key`
+  `ORG_ID/TEMPLATE_ID`); `id` is the first 32 hex digits of the SHA-256 of
+  `aqmas.auto-approval.v1\0KIND\0KEY`; `armed_by` is `upgrade`, `policy`, `renew` or
+  `turned-on`; `seconds` is what a renewal gives.
+* `POST /api/ui/auto-approvals/challenge {id}` (owner) → `{challenge_id, canonical,
+  public_key}`: canonical v1 object `auto_approval`, action `renew`, the setting's `id`, key
+  `params` = the compact JSON of `{kind, key, org_id, organisation, what, seconds}`; 409 when
+  the setting is not on in its policy. `POST /api/ui/auto-approvals/renew {challenge_id,
+  assertion}` → `{ok}`, re-checked against the policy in the transaction; audited
+  `auto_approval_renew`.
+* `POST /api/ui/auto-approvals/off {id}` → `{ok}`, no tap (it only takes access away; the
+  owner or an approver of the setting's organisation); 409 when it is not live. The policy is
+  unchanged; Renew turns it on again. Audited `auto_approval_off`.
+* The sweeper sends an ntfy notice an hour (or a quarter of the time, if shorter) before a
+  setting lapses and audits the lapse (`auto_approval_lapsed`); each start of the time limit
+  is audited `auto_approval_armed`.
 
 `aqmas ssh-agent` creates a directory (0700) with a socket (0600) under `XDG_RUNTIME_DIR`
 or the temporary directory, serves the SSH agent protocol on it with exactly one identity,

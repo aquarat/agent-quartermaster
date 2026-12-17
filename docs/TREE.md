@@ -53,7 +53,8 @@ spelling. A grant on a path covers that path and the paths that start with all o
    `[ttl] max_seconds`); the default is one hour.
 2. The owner sees a card: the host, the branch, the length asked, the address, the agent's
    reason (unverified). The owner may **shorten** the grant and may add **"don't ask again"**
-   for up to 24 hours (and at most the class's `max_standing_hours`), never shorter than the
+   for up to 24 hours (and at most the class's `max_standing_hours` and `[ttl]
+   rule_max_hours`), never shorter than the
    grant. The passkey signs the request, the host, the enrolment, the address, the branch, the
    length and the rule's length.
 3. While the grant lasts, `aqmas tree get PATH` (`GET /v2/tree?path=PATH`) returns the node at
@@ -228,9 +229,9 @@ free text it wrote.
   and "don't ask again"), write cards (old → new per path, and what applying it does). Hosts →
   "Agents reading and changing aqmas" shows the same cards and the live read grants with End.
   Either place takes the same passkey review; never an approval window or a batch.
-- A write batch that changes an organisation's policy also turns its old "until revoked"
-  switch (`standing_indefinite`) off, as the page's policy form does since issue #23: no rule
-  lasts longer than 24 hours, whatever the switch says.
+- A write batch that changes an organisation's policy keeps every field it does not write,
+  `standing_indefinite` included (issue #23, decision `261217-120000-01`); a batch can turn
+  that switch off, never on.
 - Canonical object `tree` (v1), key `params`.
 - Audit: `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`,
   `tree_read`, `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`,

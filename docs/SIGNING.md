@@ -83,14 +83,51 @@ host's admission, the organisation's policy or the set changes. Signing needs
 an unlocked broker; requests queue while it is locked. Every signature is in
 the activity log with the key, scheme, digest, artifact name and size,
 requesting host and address. Signing approvals are always an individual
-passkey tap: they are not offered in batches or approval windows, and there is no "don't ask
-again" for signing (the owner keeps a tap every time; issue #23, decision
-`261215-150000-01`). The broker refuses one.
+passkey tap: they are not offered in batches or approval windows.
 
 A time-boxed grant trusts the host for its duration: a compromised agent on
 it can obtain signatures over artifacts of its choosing until the count or
 time runs out, and each one is logged by digest. Use single-use approvals for
 release keys that matter.
+
+### Don't ask again (the "oracle" rule)
+
+Approving 20 signing requests in a few minutes is twenty taps. A signing key
+can therefore have a "don't ask again" rule (owner's answer on issue #23,
+2026-12-17; decision `261217-120000-01`). **It makes the host a signing
+oracle**: while the rule lives, the host can have anything signed with this
+key, up to the rule's number of signatures an hour, without asking you. Keep
+it off for keys whose signatures matter beyond the moment.
+
+* **Off by default, per key.** The item's "More" section on the Vault page sets
+  the key's "longest don't ask again" (a tap): off, 1, 6 or 24 hours, up to the
+  configured ceiling (`[ttl] rule_max_hours`, 24 hours unless set). A new limit
+  ends the key's rules.
+* **Chosen on the card.** With the limit on, the approval card of a signing
+  request offers "Next time: don't ask again for ..." up to that limit; the
+  card then says plainly: "The host can have anything signed with this key, up
+  to N signatures an hour, until the rule ends." The passkey signs the rule's
+  length and its hourly number (`standing_seconds`,
+  `standing_signatures_per_hour`).
+* **What it approves.** Single-use requests (without `--ttl`) from the same
+  host, from the same address, for the same key at the same revision and
+  admission: each is signed as asked, whatever it contains, at most 16
+  artifacts a request, collected within ten minutes. A time-boxed request
+  (`--ttl`) still asks you.
+* **Hourly cap.** Each rule approves at most `[ttl] signing_rule_per_hour`
+  signatures an hour (30 unless set), the number as it was when you made the
+  rule. A request beyond it is an ordinary card (audited
+  `sign_rule_over_cap`).
+* **Paused by a restart and by Close all**: the key's bucket is then closed,
+  and the next request for the key is a card; its tap re-arms the key's rules.
+* **Ends** at its time, on **Revoke** (Approvals, a tap; the grants it
+  approved end too), when the key's limit changes, and when the key, its
+  revision, the host's admission or the organisation's policy changes.
+* **Audited**: `sign_standing_create`, every `sign_auto_approve` (the
+  digests, the rule, the hour's count so far), and each signature as always.
+
+There is no break-glass marking for a signing key: a key you want approved
+one tap at a time keeps its limit off, the default.
 
 ## Schemes
 
