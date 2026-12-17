@@ -886,7 +886,9 @@ aqmas tree propose catalogue/acme/policy/default_seconds=900 catalogue/acme/poli
   nothing is yet creates an empty application service or env set, for example
   `aqmas tree propose catalogue/acme/services/billing/title=billing
   catalogue/acme/services/billing/invoices/title=invoices --why "..."`. The title is the
-  item's name (the path's segment before `title`); any other title is refused. It holds
+  item's name (the path's segment before `title`); any other title is refused, and a name
+  that is not a lowercase word starting with a letter (at most 32 characters) cannot be
+  created this way: ask the owner to create it in the Vault. It holds
   nothing until the owner commits values (propose them with `aqmas set put` or `aqmas set
   import`).
 - Any policy change replaces the organisation's policy, which **ends its live grants and

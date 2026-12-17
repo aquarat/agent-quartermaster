@@ -35,10 +35,19 @@ func (s *Server) standingWithinCeiling(seconds int) bool {
 // (every rule is still checked against the ceiling where it is made, and the cards offer no
 // more). old is 0 for a new item.
 func (s *Server) itemCapWithin(limit, old int) error {
-	if limit != old && limit > s.ruleMaxSeconds() {
-		return errBad(fmt.Sprintf("standing_cap_seconds is at most %d ([ttl] rule_max_hours)", s.ruleMaxSeconds()))
+	if p := s.itemCapProblem(limit, old); p != "" {
+		return errBad(p)
 	}
 	return nil
+}
+
+// itemCapProblem is itemCapWithin's refusal in words, or "": the data tree's bounds writes
+// check it before a card (treeBoundsAfter), as the Vault's bounds action does at the tap.
+func (s *Server) itemCapProblem(limit, old int) string {
+	if limit != old && limit > s.ruleMaxSeconds() {
+		return fmt.Sprintf("standing_cap_seconds is at most %d ([ttl] rule_max_hours)", s.ruleMaxSeconds())
+	}
+	return ""
 }
 
 // itemCapOffered is what a card may offer for an item's request: the item's limit within the

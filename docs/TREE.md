@@ -171,7 +171,9 @@ Before a card exists, every change is checked:
    an existing title is never rewritten, `403`). The title is the new item's name, the path's
    segment before `title` (`.../services/billing/invoices/title` takes `"invoices"`);
    anything else is `400`, so the card cannot show one name and create an item titled
-   another. The owner retitles it in the Vault. An unchanged value is refused too.
+   another. The owner retitles it in the Vault. A name the tree cannot write as a value (a
+   digit first, or longer than 32 characters) cannot be created through it (`400`, saying
+   so): the owner creates such an item in the Vault. An unchanged value is refused too.
 4. **Old value.** The broker records the current value and the revision of what it belongs to
    (the organisation's revision for its policy, rules, reveal switch and creations; the
    windows' own revision; the item's revision for its limit, hand-out and bounds; the fleet
@@ -192,10 +194,12 @@ pending requests; a lower item limit ends the item's rules. One tap approves the
 
 A lower limit is checked against the current value only: the tree has no ceiling of its own.
 The ceiling (`[ttl] rule_max_hours` through `validStandingCap` for env sets, secrets and keys;
-the bounds' `Validate`, up to what any ceiling allows, for GitHub and Forgejo) is the action's
-own check, called by both the Vault's page and the tree, so a value the owner kept from before
-a ceiling was lowered can be lowered by an agent only to a value the action accepts. A write
-only lowers, so it never raises a limit above the ceiling.
+for GitHub and Forgejo the bounds' `Validate`, up to what any ceiling allows, and
+`itemCapWithin`, which keeps a limit unchanged but holds a changed one to `rule_max_hours`) is
+the action's own check, called by both the Vault's page and the tree, before a card and again
+at the tap, so a value the owner kept from before a ceiling was lowered can be lowered by an
+agent only to a value the action accepts (within the ceiling), and a write that leaves it alone
+keeps it. A write only lowers, so it never raises a limit above the ceiling.
 
 ### One path, one action
 

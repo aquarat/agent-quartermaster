@@ -224,6 +224,55 @@ func TestTreeWritesItems(t *testing.T) {
 	}
 }
 
+// A GitHub or Forgejo limit kept from before [ttl] rule_max_hours was lowered (decision
+// 261217-163555-01): a tree write may keep it (an unrelated narrowing) or lower it to within the
+// ceiling, and a lower value still above the ceiling is refused before a card, as the bounds
+// action refuses it at the tap, rather than shown to the owner and then stale.
+func TestTreeBoundsLimitAboveLoweredCeiling(t *testing.T) {
+	v := treeItems(t)
+	ctx := t.Context()
+	q := v.s.store.Q()
+	const item = "catalogue/client-a/services/paas/"
+	for _, id := range []string{treeGH, treeFJ} {
+		set, err := q.VaultSet(ctx, id)
+		requireNoError(t, err)
+		requireNoError(t, v.s.store.Tx(ctx, func(q *store.Q) error {
+			if id == treeGH {
+				g, err := q.GitHubItem(ctx, id)
+				requireNoError(t, err)
+				g.Bounds.StandingCap = week
+				return q.SetGitHubBounds(ctx, id, set.Revision, g.Bounds)
+			}
+			g, err := q.ForgejoItem(ctx, id)
+			requireNoError(t, err)
+			g.Bounds.StandingCap = week
+			return q.SetForgejoBounds(ctx, id, set.Revision, g.Bounds)
+		}))
+	}
+	// The ceiling is the default (24 hours) again.
+	all := v.treeRead("catalogue/client-a")
+	if fmt.Sprint(all[item+"gh/bounds/standing_cap_seconds"], all[item+"fj/bounds/standing_cap_seconds"]) != fmt.Sprint(week, week) {
+		t.Fatalf("read: %v %v", all[item+"gh/bounds/standing_cap_seconds"], all[item+"fj/bounds/standing_cap_seconds"])
+	}
+	v.treeRefused(
+		treeW(item+"gh/bounds/standing_cap_seconds", fmt.Sprint(threeDay)), 400, "rule_max_hours",
+		treeW(item+"fj/bounds/standing_cap_seconds", fmt.Sprint(threeDay)), 400, "rule_max_hours",
+	)
+	// An unrelated narrowing keeps the week; lowering to the ceiling is accepted.
+	v.treeApplyAll(treeW(item+"gh/bounds/caps/admin", `false`), treeW(item+"fj/bounds/issues", `false`))
+	gh, err := q.GitHubItem(ctx, treeGH)
+	requireNoError(t, err)
+	if gh.Bounds.StandingCap != week || slices.Contains(gh.Bounds.Caps, ghaccess.CapAdmin) {
+		t.Fatalf("GitHub bounds after an unrelated narrowing: %+v", gh.Bounds)
+	}
+	v.treeApplyAll(treeW(item+"gh/bounds/standing_cap_seconds", fmt.Sprint(day)), treeW(item+"fj/bounds/standing_cap_seconds", fmt.Sprint(day)))
+	fj, err := q.ForgejoItem(ctx, treeFJ)
+	requireNoError(t, err)
+	if gh, _ = q.GitHubItem(ctx, treeGH); gh.Bounds.StandingCap != day || fj.Bounds.StandingCap != day {
+		t.Fatalf("lowered to a day: %d %d", gh.Bounds.StandingCap, fj.Bounds.StandingCap)
+	}
+}
+
 func TestTreeWritesWindows(t *testing.T) {
 	v := treeVault(t)
 	ctx := t.Context()
@@ -434,6 +483,37 @@ func TestTreeWritesCloseAllAndCreate(t *testing.T) {
 	}
 	if s := v.treeStatus(v.agent, c.ID); s.Status != api.StatusStale {
 		t.Fatalf("stale creation status: %+v", s)
+	}
+
+	// A name the tree cannot write as a title (a digit first, longer than 32) cannot be
+	// created through it, and the agent is told so rather than "set it to" what it cannot.
+	v.treeRefused(
+		treeW("catalogue/client-a/services/paas/1app/title", `"app"`), 400, "ask the owner to create",
+		treeW("catalogue/client-a/services/paas/"+strings.Repeat("a", 33)+"/title", `"a"`), 400, "ask the owner to create",
+	)
+	// A batch proposed before the title had to be the name (its record is rewritten here, as
+	// an earlier release stored it): the owner's Apply finds it stale, and the agent hears why;
+	// another such card can still be refused.
+	old := func(name string) string {
+		c, st, body := v.treePropose(v.agent, treeW("catalogue/client-a/services/paas/"+name+"/title", `"`+name+`"`))
+		mustStatus(t, "propose "+body, st, 201)
+		_, err := v.s.store.DB().Exec(`UPDATE tree_requests SET writes=replace(writes,'"new":"`+name+`"','"new":"production"') WHERE id=?`, c.ID)
+		requireNoError(t, err)
+		if w := v.treePending(c.ID).Writes; len(w) != 1 || string(w[0].New) != `"production"` {
+			t.Fatalf("the pre-upgrade card: %+v", w)
+		}
+		return c.ID
+	}
+	early := old("early")
+	if _, st, _ := v.treeTap(canon.TreeWriteApprove, early, 0, 0, ""); st != 409 && st != 0 {
+		t.Fatalf("a pre-upgrade creation titled other than its name: %d", st)
+	}
+	if s := v.treeStatus(v.agent, early); s.Status != api.StatusStale || !strings.Contains(s.Note, `set it to \"early\"`) && !strings.Contains(s.Note, `set it to "early"`) {
+		t.Fatalf("pre-upgrade card status: %+v", s)
+	}
+	refused := old("refused")
+	if got, st, body := v.treeTap(canon.TreeWriteDeny, refused, 0, 0, ""); st != 200 || got.Status != api.StatusDenied {
+		t.Fatalf("refusing a pre-upgrade card: %d %s", st, body)
 	}
 }
 

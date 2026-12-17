@@ -392,6 +392,12 @@ func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in
 		if err != nil {
 			return nil, err
 		}
+		// A creation's title is its name (canon.TreeCreateTitle), and a value written through
+		// the tree is a lowercase word: a name that is not one (a digit first, longer than 32
+		// characters) cannot be created here, whatever the value.
+		if _, err := treepath.Value(canon.TreeCreateTitle(p.String())); w.dir == treeCreate && err != nil {
+			return nil, errBad(p.String() + ": an item created through the tree is titled with its name, so its name must be a lowercase word (a letter first, then letters, digits and hyphens, at most 32): ask the owner to create this one in the Vault")
+		}
 		nw, err := treepath.Value(item.Value)
 		if err != nil {
 			return nil, errBad(p.String() + ": " + err.Error())
@@ -609,6 +615,11 @@ func (s *Server) treeBoundsAfter(ctx context.Context, q *store.Q, sc *treeScope,
 		if err := nb.Validate(g.WorkflowCapable()); err != nil {
 			return out, bad(err)
 		}
+		// The bounds action's own ceiling check (itemCapWithin), before a card as at the tap: a
+		// limit kept from before the ceiling was lowered stays, but a changed one is within it.
+		if p := s.itemCapProblem(nb.StandingCap, g.Bounds.StandingCap); p != "" {
+			return out, bad(errors.New(p))
+		}
 		out.gh = &nb
 	case canon.TreeActionForgejoBounds:
 		g, err := q.ForgejoItem(ctx, x.ID)
@@ -623,6 +634,9 @@ func (s *Server) treeBoundsAfter(ctx context.Context, q *store.Q, sc *treeScope,
 		nb.Repositories, nb.Levels, nb.Caps, nb.Wildcards, nb.MaxRepositories, nb.DefaultTTL, nb.MaxTTL, nb.StandingCap, nb.Issues = b.Repositories, b.Levels, b.Caps, b.Wildcards, b.MaxRepos, b.DefaultTTL, b.MaxTTL, b.StandingCap, *b.Issues
 		if err := nb.Validate(); err != nil {
 			return out, bad(err)
+		}
+		if p := s.itemCapProblem(nb.StandingCap, g.Bounds.StandingCap); p != "" {
+			return out, bad(errors.New(p))
 		}
 		out.fj = &nb
 	}
