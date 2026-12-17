@@ -100,7 +100,7 @@ key, up to the rule's number of signatures an hour, without asking you. Keep
 it off for keys whose signatures matter beyond the moment.
 
 * **Off by default, per key.** The item's "More" section on the Vault page sets
-  the key's "longest don't ask again" (a tap): off, 1, 6 or 24 hours, up to the
+  the key's "longest don't ask again" (a tap): off, 1, 6 or 24 hours, or 3, 7 or 30 days, up to the
   configured ceiling (`[ttl] rule_max_hours`, 24 hours unless set). A new limit
   ends the key's rules.
 * **Chosen on the card.** With the limit on, the approval card of a signing

@@ -121,8 +121,11 @@ byte-identical.
 
 ### 2.5 "Don't ask again", bounds, limits
 
-**"Don't ask again"** for any request without a high-risk capability: 1, 6 or 24 hours up to
-the item's `standing_cap_seconds` (0, off, for a new item; at most 86,400). A rule matches the
+**"Don't ask again"** for any request without a high-risk capability: 1, 6 or 24 hours, or 3, 7
+or 30 days, up to the item's `standing_cap_seconds` (0, off, for a new item) and the configured
+ceiling (`[ttl] rule_max_hours`, 24 hours unless set). The owner sets the limit up to that
+ceiling; one set under a higher ceiling is kept when the ceiling is lowered, but rules and the
+card stop at the ceiling (decision `261217-163555-01`). A rule matches the
 same enrolment and address, item revision, a level not above and capabilities a subset, and a
 TTL within the approved one; it keeps the item's bucket open while it lives (BUCKETS.md §5).
 Batches and approval windows never decide Linear requests.
@@ -132,7 +135,7 @@ Batches and approval windows never decide Linear requests.
 | `levels` offered | `read`, `comment`, `write` | `read`; `read`, `comment`; or all three |
 | `caps` offered | all | any |
 | `default_ttl_seconds` / `max_ttl_seconds` | 3600 / 3600 | 60–28800; high-risk grants ≤ 3600 |
-| `standing_cap_seconds` | 0 | 0–86400 |
+| `standing_cap_seconds` | 0 | 0 to `[ttl] rule_max_hours` (24 hours unless set; at most 2592000) |
 
 Per host: 5 pending (shared with every kind), 30 Linear requests an hour (those a "don't ask
 again" rule approves are not counted); proxy 120 calls a minute, counted before any work

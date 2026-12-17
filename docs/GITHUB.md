@@ -254,8 +254,12 @@ only if byte-identical.
 
 ### 2.5 Pre-approval, bounds, limits
 
-No policy-auto. **"Don't ask again"** for any non-high-risk request: 1, 6 or 24 hours up to the
-item's `standing_cap_seconds`, 0 (off) for a new item. A rule matches the same enrolment and
+No policy-auto. **"Don't ask again"** for any non-high-risk request: 1, 6 or 24 hours, or 3, 7
+or 30 days, up to the item's `standing_cap_seconds`, 0 (off) for a new item, and the configured
+ceiling (`[ttl] rule_max_hours`, 24 hours unless set). The owner sets the limit up to that
+ceiling; one set under a higher ceiling is kept when the ceiling is lowered (a bounds change may
+keep it, not raise it), but rules and the card stop at the ceiling (decision
+`261217-163555-01`; Forgejo and Linear items alike). A rule matches the same enrolment and
 address, item revision, repositories covered by the approved ones, a level not above, capabilities
 a subset and a TTL within the approved one. It keeps the item's bucket open while it lives
 (BUCKETS.md §5); after a restart the first matching request is a card whose tap re-arms it.
@@ -272,7 +276,7 @@ ends the item's grants, rules and pending requests):
 | `wildcards` (may a request name `owner/*`) | false | |
 | `max_repositories` per request | 10 | 1-100 |
 | `default_ttl_seconds` / `max_ttl_seconds` | 3600 / 3600 | 60-28800; high-risk grants ≤ 3600 |
-| `standing_cap_seconds` | 0 | 0-86400 |
+| `standing_cap_seconds` | 0 | 0 to `[ttl] rule_max_hours` (24 hours unless set; at most 2592000) |
 
 Per host: 5 pending (shared with every kind), 30 GitHub requests an hour; proxy 600 calls and 60
 writes a minute, counted before any work (refused calls count too), and at most 16 calls in flight.

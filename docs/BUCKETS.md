@@ -460,6 +460,7 @@ config; then scope wraps (create, test), drill and activation as above.
     secret_sets(set_id PK → credential_sets, note, url, created)             -- 0.10.0: marks a one-key env set as a secret; no ciphertext
     env_standing(id PK, host, set_id, binding, mode, peer, max_ttl, created, expires, revoked_at, uses)   -- 0.10.0: "don't ask again" rules; no ciphertext
     set_standing(set_id PK, cap_seconds 0..86400)                             -- 0.10.0: a set's longest "don't ask again" (no row: 3600)
+    set_standing_long(set_id PK, cap_seconds >86400)                         -- after 0.24.0: a longer limit ([ttl] rule_max_hours), set_standing then 86400; any write to set_standing removes it (triggers)
     env_releases.delivery ('get' | NULL), env_releases.standing (rule ID | NULL)   -- 0.10.0, added columns
     seal_active(manifest = format-2 manifest, inventory = '{}', canonical, assertion)   -- root-pinned activation
     notice_channel(singleton, topic_url)                                      -- set at sealing, or later with `aqmasd notice-topic`

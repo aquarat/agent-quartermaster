@@ -68,9 +68,11 @@ spelling. A grant on a path covers that path and the paths that start with all o
    `[ttl] max_seconds`); the default is one hour.
 2. The owner sees a card: the host, the branch, the length asked, the address, the agent's
    reason (unverified). The owner may **shorten** the grant and may add **"don't ask again"**
-   for up to 24 hours (and at most the class's `max_standing_hours` and `[ttl]
-   rule_max_hours`), never shorter than the
-   grant. The passkey signs the request, the host, the enrolment, the address, the branch, the
+   for up to `[ttl] rule_max_hours` (24 hours unless set; 1, 4, 8 or 24 hours, and 3, 7 or 30
+   days where it allows them) and at most the host class's `max_standing_hours` (24 hours on an
+   agent, 720 on an owner device, unless set), never shorter than the grant. Raising
+   `rule_max_hours` alone lengthens an agent's read rules only once `max_standing_hours` allows
+   it too (decision `261217-163555-01`). The passkey signs the request, the host, the enrolment, the address, the branch, the
    length and the rule's length.
 3. While the grant lasts, `aqmas tree get PATH` (`GET /v2/tree?path=PATH`) returns the node at
    PATH and everything below it, for any PATH the grant covers. Every read is audited
@@ -189,10 +191,11 @@ reading); a bounds write is a new revision of the item, which ends its grants, r
 pending requests; a lower item limit ends the item's rules. One tap approves the whole batch.
 
 A lower limit is checked against the current value only: the tree has no ceiling of its own.
-The ceiling (`envset.StandingCapMax`, the bounds' `Validate`, which the "don't ask again"
-ceilings work of issue #23 may change) is the action's own check, called by both the Vault's
-page and the tree (`validStandingCap`, `Bounds.Validate`), so a value the owner kept from
-before a ceiling was lowered can be lowered by an agent only to a value the action accepts.
+The ceiling (`[ttl] rule_max_hours` through `validStandingCap` for env sets, secrets and keys;
+the bounds' `Validate`, up to what any ceiling allows, for GitHub and Forgejo) is the action's
+own check, called by both the Vault's page and the tree, so a value the owner kept from before
+a ceiling was lowered can be lowered by an agent only to a value the action accepts. A write
+only lowers, so it never raises a limit above the ceiling.
 
 ### One path, one action
 
@@ -267,7 +270,7 @@ text it read.
 | A secret reaches an agent | Allowlist of fields per node, written by hand from typed rows; no table holding secrets is read by the builder; allowlist and sentinel test over every path |
 | A path trick widens a grant (`..`, `%2e`, `fleet/hosts/web-0` covering `fleet/hosts/web-01`, case, Unicode look-alikes, empty segments) | One canonical spelling (`treepath.Parse` refuses, never repairs); covering compares whole segments; tests |
 | A read grant used from elsewhere, or by another host | Bound to the host's enrolment and address; another host's request is `not_found` |
-| An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most a day and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule; a rule is paused after a restart or Close all until the owner taps again |
+| An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most `[ttl] rule_max_hours` (a day unless set) and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule; a rule is paused after a restart or Close all until the owner taps again |
 | An agent writes something that widens access, or approves itself | Allowlist of writable paths, narrowing direction checked at proposal and again at apply; decisions, hosts and approvers have no writable path, and grants and rules only `revoked` (true); pending workload principals and grant requests (decisions) are not in the tree; the card shows each old → new |
 | An agent revokes or ends what another host holds, or closes another client's access | It sees, and so can name, only its own host's grants, rules, workloads and principals (`not_found` otherwise). Close all is global, as fleet off is: it only closes, the card says so in capitals, and it reveals nothing (it always reads `false`) |
 | An agent creates items to clutter an organisation, or to learn which names exist | Only where the organisation lets hosts list its items, so it learns nothing it could not list; each creation is on the card, empty (no value, no rule, nothing to ask for until the owner commits a value), and refused where anything exists |

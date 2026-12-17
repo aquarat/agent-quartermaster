@@ -497,9 +497,36 @@ install is unaffected. By hand:
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
 **Unreleased: rolling back the next release to 0.24.0.** The automatic rollback right after an
-install is unaffected. Going further back, to 0.23.0, also needs the 0.24.0 notes below. Each
-change's note:
+install is unaffected. Going further back, to 0.23.0, also needs the 0.24.0 notes below. By
+hand, the short list first; each change's note follows.
 
+- If `[ttl] rule_max_hours` is above 24: lower to 24 hours first every GitHub, Forgejo and
+  Linear item's "longest don't ask again" that is longer (Vault → the item → bounds), if its
+  bounds must stay editable after the rollback. Nothing else needs doing first.
+
+The notes, change by change:
+
+- **Every kind of "don't ask again" follows `[ttl] rule_max_hours` above 24 hours (decision
+  `261217-163555-01`).** Nothing changes unless `rule_max_hours` was set above 24, and
+  `rule_max_hours` itself means the same on 0.24.0 (0.23.0 refuses it: see the 0.24.0 notes).
+  - **Env sets and secrets.** A limit above 24 hours is kept in the new table
+    `set_standing_long` (with triggers `set_standing_long_end_insert`, `_end_update`,
+    `_end_delete` on `set_standing`), and `set_standing` holds 24 hours for that set, a value
+    0.24.0's and 0.23.0's `CHECK` accept. While rolled back the set's limit is 24 hours; the
+    table and triggers stay and are ignored, except that the triggers remove a long limit as
+    soon as the earlier release changes the set's limit (or purges the set), so the owner's
+    later choice wins. Back on this release, a long limit nobody changed is in force again.
+    Rules already made run to their own end (an earlier release does not shorten them).
+  - **GitHub, Forgejo and Linear.** The limit is in the item's signed bounds and may now be up
+    to 720 hours. 0.24.0 reads such bounds and honours them (it still checks `rule_max_hours`
+    where a rule is made; 0.23.0 has no such check, and its card offers 24 hours at most), but
+    refuses to sign them again: a bounds change on that item, or a data-tree write that
+    narrows its bounds, is refused (`standing_cap_seconds is 0 to 86400`) until the limit is
+    lowered to 24 hours. Lower it first (the short list) to avoid that; 0.23.0 has no Linear
+    items (see the 0.24.0 notes).
+  - **Tree reads.** A read rule longer than 24 hours made under this release is honoured by
+    0.24.0 until its end; 0.24.0's page and canonical check offer and accept 24 hours at most
+    for new ones. 0.23.0 has no data tree.
 - **An item created through the data tree is titled with its name (decision
   `261215-150000-02`, item 12).** Nothing is stored differently. 0.24.0 accepts a creation
   whose title differs from its name again; items created meanwhile are ordinary ones.

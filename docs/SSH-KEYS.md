@@ -70,10 +70,10 @@ in the activity log. The key cannot be copied and stops being usable the moment 
 ends, the key is deleted or the host's admission ends.
 
 **"Don't ask again" (0.24.0, issue #23).** Each SSH key has a "longest don't ask again",
-**off** unless you set it (Vault → the key → More: off, 1, 6 or 24 hours, up to `[ttl]
+**off** unless you set it (Vault → the key → More: off, 1, 6 or 24 hours, or 3, 7 or 30 days, up to `[ttl]
 rule_max_hours`, 24 unless set; a passkey tap).
 With a limit set, the approval card for SSH logins offers "Next time: just this once, or
-don't ask again for 1, 6 or 24 hours", up to that limit. With a rule:
+don't ask again for 1, 6 or 24 hours" (or 3, 7 or 30 days), up to that limit and the ceiling. With a rule:
 
 * the same host (the same enrolment), from the same address, asking for the same key at the
   same binding (key, revision, admission, policy) gets a login grant without a tap: no

@@ -50,7 +50,14 @@ those decisions in their "owner decisions" sections.
   requests, `[ttl] signing_rule_per_hour` signatures an hour, paused by a restart, Revoke);
   policy automatic approvals (Cloudflare scopes, exec templates) lapse after `[ttl]
   auto_approval_hours` (24) until renewed with a tap, with the limit kept outside the signed
-  policy and the full time from the upgrade for those already on.
+  policy and the full time from the upgrade for those already on. Superseded in part by:
+- `261217-163555-01-every-rule-follows-the-ceiling.md` (after 0.24.0): env sets, secrets,
+  GitHub, Forgejo, Linear and tree reads follow `[ttl] rule_max_hours` above 24 hours too
+  (the default stays 24). An env set's longer limit is kept in `set_standing_long` with
+  `set_standing` at 24 hours for earlier releases; GitHub, Forgejo and Linear raise the
+  bounds' maximum (one signed limit per item, kept but not raisable when the ceiling is
+  lowered; a rollback asks to lower it first); tree reads keep the host class's bound; the
+  pages offer 3, 7 and 30 days only where the ceiling allows them.
 
 ## aqmas's own data tree (Forgejo #22)
 
