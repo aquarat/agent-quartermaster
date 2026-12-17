@@ -690,14 +690,18 @@ func execAutoHold(org string, rev int) bucketHold {
 	return bucketHold{Kind: "auto", Ref: fmt.Sprintf("execauto:%s@%d", org, rev), Reason: "re-arms exec templates until restart"}
 }
 
-// execAutoLive: the hold's revision is current and still has an auto template.
+// execAutoLive: the hold's revision is current and still has an auto template whose time
+// limit has not run out or been turned off (autoapproval.go).
 func (s *Server) execAutoLive(ctx context.Context, q *store.Q, id string) bool {
 	org, rev, _ := strings.Cut(id, "@")
 	l, cur, err := q.ExecTemplates(ctx, org)
 	if err != nil || fmt.Sprint(cur) != rev {
 		return false
 	}
-	return slices.ContainsFunc(l, func(t api.ExecTemplate) bool { return t.Approval == execspec.ApprovalAuto })
+	now := s.now()
+	return slices.ContainsFunc(l, func(t api.ExecTemplate) bool {
+		return t.Approval == execspec.ApprovalAuto && s.autoInForce(ctx, q, api.AutoKindExec, org+"/"+t.ID, now)
+	})
 }
 
 // execAutoHoldFor returns the hold an approval of r re-arms, if its organisation has auto

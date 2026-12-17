@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,13 +198,135 @@ func TestAutoApprovalCloudflareScope(t *testing.T) {
 	if !it.Live || it.What != api.CFScopeRead+" on "+pathA || it.Organisation != "client-a" {
 		t.Fatalf("item A's cf.read: %+v", it)
 	}
+	autoHolds := func() int { return heldRefs(c.vaultEnv, "auto:", []string{cfItemA}) }
+	if autoHolds() != 1 {
+		t.Fatal("the tap did not re-arm item A's automatic scopes")
+	}
 	c.clock.Advance(24*time.Hour + time.Minute)
 	c.login()
-	if got := ask(); got != api.StatusPending {
-		t.Fatalf("cf.read after its time limit: %s", got)
+	// Lapsed: the item's bucket is no longer held open for it, and a card no longer says
+	// that approving re-arms it.
+	c.s.reconcileHolds(t.Context())
+	if autoHolds() != 0 {
+		t.Fatal("a lapsed automatic approval still holds the item's bucket open")
+	}
+	rc, st := c.request(c.agent, pathA, api.CFScopeRead, nil)
+	mustStatus(t, "cf.read", st, 201)
+	if rc.Status != api.StatusPending {
+		t.Fatalf("cf.read after its time limit: %s", rc.Status)
+	}
+	var r tapResp
+	mustStatus(t, "challenge", c.web("POST", "/api/ui/requests/"+rc.ID+"/challenge", api.ChallengeRequest{Action: "approve", TTLSeconds: 300}, &r), 200)
+	if r.Open != nil && strings.Contains(r.Open.Descriptor, "re-arms Cloudflare auto-approval") {
+		t.Fatalf("the card of a lapsed scope says it re-arms auto-approval: %+v", r.Open)
 	}
 	mustStatus(t, "renew", c.autoRenew(it, 86400), 200)
+	// The lapse let the item's bucket close (nothing else held it): a renewal opens nothing, so
+	// the next request is a card whose tap re-arms the scope, as after a restart.
+	rc, st = c.request(c.agent, pathA, api.CFScopeRead, nil)
+	mustStatus(t, "cf.read after renewing", st, 201)
+	if rc.Status != api.StatusPending {
+		t.Fatalf("cf.read on a closed item after renewing: %s", rc.Status)
+	}
+	r = tapResp{}
+	mustStatus(t, "challenge", c.web("POST", "/api/ui/requests/"+rc.ID+"/challenge", api.ChallengeRequest{Action: "approve", TTLSeconds: 300}, &r), 200)
+	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "re-arms Cloudflare auto-approval") {
+		t.Fatalf("the card of a renewed scope does not say it re-arms auto-approval: %+v", r.Open)
+	}
+	mustStatus(t, "approve", c.decideTap(c.auth, "/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", TTLSeconds: 300}), 200)
+	if autoHolds() != 1 {
+		t.Fatal("the tap did not re-arm the renewed scope")
+	}
 	if got := ask(); got != api.StatusApproved {
-		t.Fatalf("cf.read after renewing: %s", got)
+		t.Fatalf("cf.read after renewing and re-arming: %s", got)
+	}
+}
+
+// A lapsed automatic approval no longer keeps a bucket open: the SSH CA's "auto" hold for an
+// organisation's auto templates ends with the last live template's time limit, and the card of
+// a request it no longer decides does not say that approving re-arms templates (it does not:
+// only Renew does). Renewing while the CA is open puts the hold back.
+func TestAutoApprovalLapseReleasesHold(t *testing.T) {
+	logs := &syncBuffer{}
+	cfg := testConfig(t.TempDir())
+	cfg.Targets[0].ExecHelper = "/usr/local/bin/aqmas"
+	requireNoError(t, cfg.Validate())
+	e := newEnvWith(t, cfg, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(logs, nil)) })
+	e.setupOwner()
+	cert := e.enrollHost("workload")
+	organise(t, e)
+	fix := sealBuckets(t, e, logs)
+	v := &vaultEnv{env: e, logs: logs, agent: e.agentClient(&cert), fix: fix}
+	x := &execEnv{env: e, agent: v.agent}
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("6", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	autoHeld := func() bool {
+		b, ok := openBuckets(t, e.s)["ssh-ca:installation"]
+		return ok && slices.ContainsFunc(b.Holds, func(h bucketHold) bool { return h.Kind == "auto" })
+	}
+	first, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	mustStatus(t, "approve exec", v.decideTap(v.auth, "/api/ui/requests/"+first.ID, api.ChallengeRequest{Action: "approve"}), 200)
+	if !autoHeld() {
+		t.Fatal("the exec approval did not re-arm templates")
+	}
+	// An hour later, an exec "don't ask again" rule keeps the CA open past the lapse (its own
+	// hold, until an hour after the template's time limit).
+	x.clock.Advance(time.Hour)
+	again, _, _ := x.ask("db-1", "alice", []string{"uptime", "-p"}, nil)
+	mustStatus(t, "approve with a rule", v.decideTap(v.auth, "/api/ui/requests/"+again.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 24 * 3600}), 200)
+
+	x.clock.Advance(23*time.Hour - time.Minute)
+	x.login()
+	x.s.reconcileHolds(t.Context())
+	if !autoHeld() {
+		t.Fatal("the hold ended before the time limit")
+	}
+	x.clock.Advance(2 * time.Minute)
+	x.s.reconcileHolds(t.Context())
+	if autoHeld() {
+		t.Fatal("a lapsed template still holds the SSH CA open")
+	}
+	rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil)
+	if rc.Status != api.StatusPending {
+		t.Fatalf("a lapsed template decided: %s", rc.Status)
+	}
+	var r tapResp
+	mustStatus(t, "challenge", v.web("POST", "/api/ui/requests/"+rc.ID+"/challenge", api.ChallengeRequest{Action: "approve"}, &r), 200)
+	if r.Open != nil && strings.Contains(r.Open.Descriptor, "re-arms exec templates") {
+		t.Fatalf("the card of a lapsed template says it re-arms templates: %+v", r.Open)
+	}
+	// Renew with the CA open: the hold is back and the template decides at once.
+	mustStatus(t, "renew", x.autoRenew(x.autoView().Items[0], 86400), 200)
+	if !autoHeld() {
+		t.Fatal("renewing did not put the hold back on the open CA")
+	}
+	if rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil); rc.Status != api.StatusApproved {
+		t.Fatalf("after renewing: %s", rc.Status)
+	}
+}
+
+// A setting turned on by a path that sets no time limit (here: its row removed, as after an
+// activation) approves and gets its limit at first use; before that the page shows it live and
+// it can be turned off.
+func TestAutoApprovalOffWithoutLimit(t *testing.T) {
+	x := newExecEnv(t)
+	c := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("7", 32), Name: "uptime", Targets: []string{x.setID(c, "db-1")}, Users: []string{"alice"}, Argv: []string{"uptime"},
+		Params: []api.ExecParam{}, Approval: "auto", MaxPerHour: 60}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	_, err := x.s.store.DB().Exec(`DELETE FROM auto_approvals`)
+	requireNoError(t, err)
+	it := x.autoView().Items[0]
+	if !it.Live || it.Off || it.ExpiresAt != 0 {
+		t.Fatalf("without a limit: %+v", it)
+	}
+	mustStatus(t, "off", x.webDo("POST", "/api/ui/auto-approvals/off", api.AutoApprovalIn{ID: it.ID}, nil), 200)
+	if rc, _, _ := x.ask("db-1", "alice", []string{"uptime"}, nil); rc.Status != api.StatusPending {
+		t.Fatalf("turned off, still approving: %s", rc.Status)
+	}
+	if it = x.autoView().Items[0]; it.Live || !it.Off {
+		t.Fatalf("after off: %+v", it)
 	}
 }

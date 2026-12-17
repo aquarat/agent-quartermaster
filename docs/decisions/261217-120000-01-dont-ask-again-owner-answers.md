@@ -110,6 +110,11 @@
   params are the setting and its time (`api.AutoApprovalRecord`); only the owner renews.
   **Turn off** needs no tap (it only removes access; the owner or an approver of the
   setting's organisation); the policy is unchanged and Renew turns it on again.
+- **Buckets** (review, 2026-12-17): a lapsed or turned-off setting keeps no bucket open. The
+  "auto" holds (a Cloudflare item's, `execauto` on the SSH CA) live only while a setting
+  behind them is in force, and a card says its tap re-arms automatic approval only for one
+  that is. Renew puts the hold back on a bucket that is open; on a closed one the next card's
+  tap re-arms it, as after a restart.
 - **The page** lists every setting with its time left, Renew and Turn off
   (`GET /api/ui/auto-approvals`).
 - **Told and audited**: the sweeper sends an ntfy notice an hour before the end (a quarter of
@@ -122,6 +127,7 @@
 columns, so signing has no rule and automatic approvals have no time limit while it runs. It
 refuses unknown configuration keys: remove `rule_max_hours`, `signing_rule_per_hour` and
 `auto_approval_hours` first; if the owner had reviewed a configuration with them, 0.23.0 then
-holds SSH targets and Cloudflare until the owner reviews the configuration again. Back on
+cannot verify its pin, so it holds every SSH target and Cloudflare until the owner reviews the
+configuration again, and that review revises every item of the configuration. Back on
 0.24.0, the limits are where they were: a lapsed one stays lapsed until renewed, and settings
 turned on under 0.23.0 get the full time from that start. Details in `docs/UPDATES.md`.

@@ -3111,8 +3111,13 @@ upgrade, from the first start of 0.24.0. Then matching requests are pending requ
   assertion}` → `{ok}`, re-checked against the policy in the transaction; audited
   `auto_approval_renew`.
 * `POST /api/ui/auto-approvals/off {id}` → `{ok}`, no tap (it only takes access away; the
-  owner or an approver of the setting's organisation); 409 when it is not live. The policy is
-  unchanged; Renew turns it on again. Audited `auto_approval_off`.
+  owner or an approver of the setting's organisation); 409 when it lapsed or is off already
+  (one with no time limit yet, listed `live` with `expires_at` 0, gets one and is turned off).
+  The policy is unchanged; Renew turns it on again. Audited `auto_approval_off`.
+* A lapsed or turned-off setting keeps no bucket open: the "auto" hold it put on the
+  Cloudflare item's bucket or on the SSH CA ends at the next pass, and an approval card no
+  longer says its tap re-arms it. Renew puts the hold back on a bucket that is open; on a
+  closed one the next card's tap re-arms it, as after a restart.
 * The sweeper sends an ntfy notice an hour (or a quarter of the time, if shorter) before a
   setting lapses and audits the lapse (`auto_approval_lapsed`); each start of the time limit
   is audited `auto_approval_armed`.

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/execspec"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
 	"github.com/aquarat/agent-quartermaster/internal/server/ids"
+	"github.com/aquarat/agent-quartermaster/internal/server/seal"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
@@ -150,6 +152,18 @@ func (s *Server) autoLive(ctx context.Context, q *store.Q, x autoSetting, now ti
 	return r.Live(now), nil
 }
 
+// autoInForce is autoLive without arming anything, for what follows a setting rather than
+// decides a request: the "auto" holds that keep a bucket open for automatic approvals, and the
+// approval cards that say they re-arm them. A setting with no time limit yet counts as live
+// (its first use arms it); one that cannot be read does not (fails closed).
+func (s *Server) autoInForce(ctx context.Context, q *store.Q, kind, key string, now time.Time) bool {
+	r, err := q.AutoApprovalPeek(ctx, kind, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	return err == nil && r.Live(now)
+}
+
 // cfAutoSetting is the setting of a Cloudflare scope of a set.
 func cfAutoSetting(set, scope, org string) autoSetting {
 	return autoSetting{Kind: api.AutoKindCloudflare, Key: set + "/" + scope, OrgID: org, What: scope}
@@ -242,7 +256,9 @@ func (s *Server) autoItems(ctx context.Context, q *store.Q, shown func(string) b
 		if err != nil {
 			return nil, err
 		}
-		it := api.AutoApproval{ID: api.AutoApprovalID(x.Kind, x.Key), Kind: x.Kind, Key: x.Key, OrgID: x.OrgID, Organisation: slug, What: x.What}
+		// Without a time limit yet (turned on by a path that sets none) it approves, and its
+		// first use starts the limit (autoLive): live, with no end to show.
+		it := api.AutoApproval{ID: api.AutoApprovalID(x.Kind, x.Key), Kind: x.Kind, Key: x.Key, OrgID: x.OrgID, Organisation: slug, What: x.What, Live: true}
 		if r, err := q.AutoApproval(ctx, x.Kind, x.Key); err == nil {
 			it.ArmedAt, it.ArmedBy, it.ExpiresAt, it.Live, it.Off = r.ArmedAt, r.ArmedBy, r.Expires, r.Live(now), r.EndedAt != 0
 		} else if !errors.Is(err, store.ErrNotFound) {
@@ -406,8 +422,35 @@ func (s *Server) autoRenew(w http.ResponseWriter, r *http.Request, sess string) 
 		s.writeErr(w, r, err)
 		return
 	}
+	s.rearmAutoHold(ctx, x)
 	s.bcast.notify()
 	writeJSON(w, http.StatusOK, api.OK{OK: true})
+}
+
+// rearmAutoHold gives a renewed setting back the "auto" hold its lapse took away, on a bucket
+// that is open now (the Cloudflare item's, or the SSH CA for an exec template). A renewal opens
+// no bucket: on a closed one the next request is a card whose tap re-arms it, as after a
+// restart.
+func (s *Server) rearmAutoHold(ctx context.Context, x autoSetting) {
+	if !s.sealServing() {
+		return
+	}
+	q := s.store.Q()
+	owner, _, _ := strings.Cut(x.Key, "/")
+	switch x.Kind {
+	case api.AutoKindCloudflare:
+		if row, err := s.cfRowOf(ctx, q, owner); err == nil {
+			s.seal.pool.hold(bucketSealID(row), s.cfAutoHoldOf(ctx, q, owner))
+		}
+	case api.AutoKindExec:
+		_, rev, err := q.ExecTemplates(ctx, owner)
+		if err != nil || rev == 0 {
+			return
+		}
+		if row, err := s.caRow(ctx, q, seal.RoleSSHCA); err == nil {
+			s.seal.pool.hold(bucketSealID(row), execAutoHold(owner, rev))
+		}
+	}
 }
 
 // autoOff is POST /api/ui/auto-approvals/off {id}: the setting stops approving now, without a
@@ -434,6 +477,15 @@ func (s *Server) autoOff(w http.ResponseWriter, r *http.Request, sess string) {
 			return err
 		}
 		now := s.now()
+		// A setting with no time limit yet approves (its first use would start one): give it
+		// one now, so that it can be turned off like any other.
+		if _, err := q.AutoApproval(ctx, x.Kind, x.Key); errors.Is(err, store.ErrNotFound) {
+			if err := s.armAuto(ctx, q, x, "turned-on", now); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
 		ok, err := q.EndAuto(ctx, x.Kind, x.Key, now)
 		if err != nil {
 			return err

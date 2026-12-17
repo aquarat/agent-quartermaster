@@ -50,6 +50,16 @@ func (q *Q) AutoApproval(ctx context.Context, kind, key string) (AutoRow, error)
 	return scanAuto(q.q.QueryRowContext(ctx, `SELECT `+autoCols+` WHERE kind=? AND key=?`, kind, key))
 }
 
+// AutoApprovalPeek is AutoApproval without making the table (a read-only check, e.g. whether
+// a bucket hold still has a live setting behind it): a store without it has no time limit.
+func (q *Q) AutoApprovalPeek(ctx context.Context, kind, key string) (AutoRow, error) {
+	r, err := scanAuto(q.q.QueryRowContext(ctx, `SELECT `+autoCols+` WHERE kind=? AND key=?`, kind, key))
+	if noTable(err) {
+		return AutoRow{}, ErrNotFound
+	}
+	return r, err
+}
+
 // AutoApprovals lists every time limit.
 func (q *Q) AutoApprovals(ctx context.Context) ([]AutoRow, error) {
 	if err := q.ensureAuto(ctx); err != nil {

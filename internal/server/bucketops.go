@@ -271,7 +271,8 @@ func (s *Server) cfAutoHold(ctx context.Context, q *store.Q) bucketHold {
 }
 
 // cfAutoOn reports whether the set's current policy still auto-approves some
-// scope the catalogue allows: the "auto" hold lives only while it does (§5).
+// scope the catalogue allows, within that scope's time limit (autoapproval.go):
+// the "auto" hold lives only while it does (§5).
 func (s *Server) cfAutoOn(ctx context.Context, q *store.Q, set string) (bool, error) {
 	rt := s.cfr()
 	if !s.cfIsPersonalSet(set) {
@@ -285,7 +286,7 @@ func (s *Server) cfAutoOn(ctx context.Context, q *store.Q, set string) (bool, er
 		return false, err
 	}
 	for _, name := range scopes {
-		if sc, ok := rt.cat.Lookup(name); ok && sc.AutoApprove {
+		if sc, ok := rt.cat.Lookup(name); ok && sc.AutoApprove && s.autoInForce(ctx, q, api.AutoKindCloudflare, set+"/"+name, s.now()) {
 			return true, nil
 		}
 	}
@@ -835,7 +836,8 @@ func (s *Server) matchingStanding(ctx context.Context, q *store.Q, r *store.Requ
 	return out, nil
 }
 
-// cfAutoFor reports whether r would have been auto-approved with the bucket open.
+// cfAutoFor reports whether r would have been auto-approved with the bucket open (and its
+// scope's automatic approval has not lapsed or been turned off).
 func (s *Server) cfAutoFor(ctx context.Context, q *store.Q, r *store.Request) bool {
 	if r.Mode != api.CFModeProxy || !q.Scoped() {
 		return false
@@ -845,7 +847,7 @@ func (s *Server) cfAutoFor(ctx context.Context, q *store.Q, r *store.Request) bo
 		return false
 	}
 	l, err := s.limits(ctx, q, b, r.Scope)
-	return err == nil && l.Auto && r.TTLRequested > 0 && r.TTLRequested <= l.Soft
+	return err == nil && l.Auto && r.TTLRequested > 0 && r.TTLRequested <= l.Soft && s.autoInForce(ctx, q, api.AutoKindCloudflare, b.SetID+"/"+r.Scope, s.now())
 }
 
 // decisionNeeds derives the buckets of a request or enrollment decision from
