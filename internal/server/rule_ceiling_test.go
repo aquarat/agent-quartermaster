@@ -158,6 +158,33 @@ func TestEnvSetLimitAboveDay(t *testing.T) {
 	if s, l := stored(); s != -1 || l != 0 {
 		t.Fatalf("after deleting set_standing's row: %d / %d", s, l)
 	}
+
+	// The bin: a delete and a restore write nothing to set_standing, so the long limit is
+	// kept; a purge removes it with the set.
+	mustStatus(t, "a week again", capChange(week), 200)
+	binIt := func() {
+		t.Helper()
+		cur, err := v.s.store.Q().VaultSet(t.Context(), secretID)
+		requireNoError(t, err)
+		v.delete(secretID, "tailnet", "Tailnet API key", "secret", cur.Revision, "")
+	}
+	binIt()
+	r, st := v.binChallenge("restore", secretID)
+	mustStatus(t, "restore", st, 200)
+	mustStatus(t, "restore", v.tap(r, nil), 200)
+	if s, l := stored(); s != envset.StandingCapStored || l != week {
+		t.Fatalf("after a restore: %d / %d", s, l)
+	}
+	if got, err := v.s.store.Q().StandingCap(t.Context(), secretID); err != nil || got != week {
+		t.Fatalf("StandingCap after a restore: %d %v", got, err)
+	}
+	binIt()
+	r, st = v.binChallenge("purge", secretID)
+	mustStatus(t, "purge", st, 200)
+	mustStatus(t, "purge", v.tap(r, nil), 200)
+	if n := v.count(`SELECT (SELECT count(*) FROM set_standing_long WHERE set_id=?1)+(SELECT count(*) FROM set_standing WHERE set_id=?1)+(SELECT count(*) FROM credential_sets WHERE id=?1)`, secretID); n != 0 {
+		t.Fatalf("%d rows of the purged set are left", n)
+	}
 }
 
 type itemOwnerState struct {
