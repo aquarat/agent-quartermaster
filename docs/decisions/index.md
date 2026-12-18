@@ -68,7 +68,7 @@ those decisions in their "owner decisions" sections.
   policy automatic approvals (Cloudflare scopes, exec templates) lapse after `[ttl]
   auto_approval_hours` (24) until renewed with a tap, with the limit kept outside the signed
   policy and the full time from the upgrade for those already on. Superseded in part by:
-- `261217-163555-01-every-rule-follows-the-ceiling.md` (after 0.24.0): env sets, secrets,
+- `261217-163555-01-every-rule-follows-the-ceiling.md` (0.25.0): env sets, secrets,
   GitHub, Forgejo, Linear and tree reads follow `[ttl] rule_max_hours` above 24 hours too
   (the default stays 24). An env set's longer limit is kept in `set_standing_long` with
   `set_standing` at 24 hours for earlier releases; GitHub, Forgejo and Linear raise the
@@ -90,7 +90,7 @@ those decisions in their "owner decisions" sections.
   bounds narrowing through the Vault's and the windows' own code, revoking the host's own
   grants, rules and workloads, Close all, and empty services and env sets (old value `null`);
   descriptions, Cloudflare item narrowing, vetting narrowing and repository patterns deferred,
-  with the reasons. Amended after 0.24.0: an empty service or env set created through the tree
+  with the reasons. Amended in 0.25.0: an empty service or env set created through the tree
   is titled with its name (anything else is `400`).
 
 ## Workload grants (Forgejo #16)

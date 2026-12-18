@@ -7,7 +7,7 @@ import (
 
 // MaxStandingSeconds is the default ceiling of a "don't ask again" rule of every kind without a
 // setting of its own (24 hours; [ttl] rule_max_hours changes it, decision 261217-120000-01).
-// Since the release after 0.24.0 (decision 261217-163555-01) every such kind follows the
+// Since 0.25.0 (decision 261217-163555-01) every such kind follows the
 // setting up to 720 hours: env sets, secrets, GitHub, Forgejo, Linear and tree reads too.
 const MaxStandingSeconds = 86400
 

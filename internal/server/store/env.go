@@ -100,7 +100,7 @@ CREATE TRIGGER IF NOT EXISTS env_standing_end_admission AFTER UPDATE ON org_host
 CREATE TRIGGER IF NOT EXISTS env_standing_end_policy AFTER UPDATE ON organisations BEGIN UPDATE env_standing SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE revoked_at IS NULL AND set_id IN(SELECT s.id FROM credential_sets s JOIN services v ON v.id=s.service_id WHERE v.org_id=NEW.id);END;
 CREATE TRIGGER IF NOT EXISTS env_standing_end_revision AFTER UPDATE ON credential_sets BEGIN UPDATE env_standing SET revoked_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE revoked_at IS NULL AND set_id=NEW.id;END;`
 
-// setStandingLongDDL (after 0.24.0, decision 261217-163555-01): a set's "longest
+// setStandingLongDDL (0.25.0, decision 261217-163555-01): a set's "longest
 // don't-ask-again" when it is longer than 24 hours ([ttl] rule_max_hours above 24).
 // set_standing's CHECK stops at 24 hours and SQLite cannot change a CHECK without
 // rebuilding the table, so such a limit is kept here, with set_standing at 24 hours: an

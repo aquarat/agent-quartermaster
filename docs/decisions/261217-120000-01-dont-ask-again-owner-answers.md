@@ -47,7 +47,7 @@ per-item limits of every kind follow `rule_max_hours` above 24 hours too).
   the GitHub, Forgejo and Linear bounds, the tree's canonical record); raising those formats
   would make a rollback unable to read them, so it was not done. Above 24 the setting lengthens
   SSH-key and signing rules; below 24 it lowers every kind. The tree's read rules follow it
-  through `treeRuleMax` (one line). *Superseded after 0.24.0 by `261217-163555-01`: every one
+  through `treeRuleMax` (one line). *Superseded in 0.25.0 by `261217-163555-01`: every one
   of these kinds now follows the setting above 24 hours too, with the rollback notes there.*
 - **The store's last line** reads the configured ceilings (`store.Limits`, set by the broker):
   the standing table refuses a finite rule longer than the longest class limit and "until

@@ -283,7 +283,7 @@ and must not result from a policy-auto or standing match.
    their longer rules (`owner_max_standing_hours`, 720 hours by default), Cloudflare rules may
    be "until revoked" where the policy's `standing_indefinite` says so (a new organisation
    starts with it off), and the kinds without a limit of their own have `[ttl]
-   rule_max_hours` (24 hours unless set; since the release after 0.24.0 every one of those kinds
+   rule_max_hours` (24 hours unless set; since 0.25.0 every one of those kinds
    follows it above 24 hours too, decision `261217-163555-01`). Policy auto-approvals (policy
    auto, above) lapse after `[ttl] auto_approval_hours` (24 unless set) until the owner renews
    them with a tap.

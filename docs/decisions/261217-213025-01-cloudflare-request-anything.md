@@ -6,7 +6,7 @@
   points to settle accepted as the coordinator relayed them: calls that create or return a
   credential get a red card for the exact call and never a wide grant, and upgrades lose no
   protection silently); a contributor (AI agent) for the choices below
-- Status: built after 0.24.0, unreleased. The owner answered the questions (comment 441; the last
+- Status: released in 0.25.0. The owner answered the questions (comment 441; the last
   section of this record holds where it differs from the readings before it).
 - Supersedes in part: `261203-141315-01-cloudflare-from-the-web-ui.md` ("the deny-list ... are
   code and stay as they are") and `261215-140000-01-cloudflare-everything-by-default.md`

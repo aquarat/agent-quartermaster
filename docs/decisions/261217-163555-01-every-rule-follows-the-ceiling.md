@@ -4,7 +4,7 @@
 - Decided by: the owner (an optional extra after 0.24.0: env sets, secrets, GitHub, Forgejo,
   Linear and tree reads follow the configured ceiling like SSH keys and signing keys); a
   contributor (AI agent) for the choices below
-- Status: built after 0.24.0, unreleased
+- Status: released in 0.25.0
 - Supersedes in part: `261217-120000-01-dont-ask-again-owner-answers.md` ("the per-item limits
   whose storage or signed format holds the value stop at 24 hours whatever it says")
 - Changes: `docs/GITHUB.md`, `docs/LINEAR.md` ("Don't ask again", bounds tables);
