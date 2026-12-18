@@ -395,6 +395,51 @@ func TestCFWebLifecycle(t *testing.T) {
 	c.scanRaw(cfWebTokenA, cfWebTokenB)
 }
 
+// The token check probes the account reads cf.read and cf.read.private gained in #27 (account
+// rulesets, lists, members, notifications) like the others: OK on 200, the status otherwise,
+// and no scope named as failing (each is only part of its scope). The fake has no notification
+// policies, so that probe shows Cloudflare's refusal.
+func TestCFDiscoverAccountProbes(t *testing.T) {
+	c := newCFWeb(t)
+	attempt, _, st := c.check(cfWebTokenA)
+	mustStatus(t, "check", st, 200)
+	var d api.CFDiscovery
+	mustStatus(t, "discover", c.web("POST", "/api/ui/cloudflare/discover", map[string]any{"attempt_id": attempt, "account_id": cfWebAcct}, &d), 200)
+	got := map[string]api.CFProbe{}
+	for _, p := range d.Probes {
+		got[p.Key] = p
+	}
+	for key, ok := range map[string]bool{"account-rulesets": true, "lists": true, "members": true, "notifications": false} {
+		p, found := got[key]
+		if !found || p.OK != ok || len(p.Scopes) != 0 || p.Title == "" || ok && p.Status != 200 || !ok && p.Status != 404 {
+			t.Errorf("probe %s: %+v (found %v)", key, p, found)
+		}
+	}
+	// The earlier probes are unchanged.
+	if p := got["zones"]; !p.OK || !slices.Contains(p.Scopes, "cf.read") {
+		t.Fatalf("zones probe %+v", p)
+	}
+	resp, err := c.fake.Client().Get(c.fake.URL + "/__fake/requests")
+	requireNoError(t, err)
+	defer resp.Body.Close()
+	var reqs []fakecf.Request
+	requireNoError(t, json.NewDecoder(resp.Body).Decode(&reqs))
+	var paths []string
+	for _, r := range reqs {
+		p := r.Method + " " + r.Path
+		if r.Query != "" {
+			p += "?" + r.Query
+		}
+		paths = append(paths, p)
+	}
+	a := "/accounts/" + cfWebAcct
+	for _, want := range []string{a + "/rulesets", a + "/rules/lists", a + "/members?per_page=1", a + "/alerting/v3/policies"} {
+		if !slices.Contains(paths, "GET /client/v4"+want) {
+			t.Errorf("not probed: %s (%v)", want, paths)
+		}
+	}
+}
+
 // A file-configured broker shows its configuration read-only; an unsealed broker has no web
 // path at all.
 func TestCFWebUnsealed(t *testing.T) {

@@ -260,7 +260,11 @@ func (c *Catalogue) annotate(call Call) (*rdef, map[string]string, bool) {
 // allows the call, or ok=false. Calls the owner's deny-list or the scope's extra_deny refuses
 // never match; a call on the exact-call-only list matches only a cf.call grant for it; a named
 // scope never matches a call of the preset, on or off (the named scopes keep the reach their
-// descriptions give them).
+// descriptions give them). The exception is a route marked overPreset (Forgejo #27): a named
+// scope's GET that a preset entry or a built-in exact-call-only entry lists, whose answer the
+// route makes safe for that scope (members under cf.read.private, a Turnstile widget with its
+// secret redacted under cf.read). The preset when it is on (CheckDeny) and the owner's own
+// exact_call_only entries still refuse it, and cf.admin still cannot make it.
 func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if r == nil || r.Scope == nil {
 		return Route{}, false
@@ -278,7 +282,8 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if scope == api.CFScopeCall {
 		return c.matchCall(r, call)
 	}
-	if _, ok := c.ExactCallOnly(call); ok {
+	x, exactOnly := c.ExactCallOnly(call)
+	if exactOnly && (scope == api.CFScopeAdmin || x.Kind == ExactOwner) {
 		return Route{}, false
 	}
 	if scope == api.CFScopeAdmin {
@@ -295,11 +300,12 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 		}
 		return Route{Scope: api.CFScopeAdmin, Template: call.Method + " " + call.Path, Vars: map[string]string{}, Write: IsWrite(call.Method)}, true
 	}
-	if inPreset(call) {
-		return Route{}, false
-	}
+	listed := exactOnly || inPreset(call)
 	rs := scopeRoutes[scope]
 	for i := range rs {
+		if listed && !rs[i].overPreset {
+			continue
+		}
 		if vars, ok := c.matchRoute(&rs[i], call, mGrant, scope, r); ok {
 			return rs[i].route(scope, call, vars), true
 		}
@@ -312,7 +318,8 @@ var riskOrder = map[string]int{api.CFRiskLow: 0, api.CFRiskMedium: 1, api.CFRisk
 // NeedsScope returns the narrowest scope (and canonical params) that would allow the call,
 // for the X-Aqmas-Needs-Scope hint: "" when the owner's deny-list refuses it (or nothing can
 // name it), "cf.admin" when only that does, and the call itself (cf.call with its method and
-// path) for a call on the exact-call-only list or one cf.admin cannot make.
+// path) for a call on the exact-call-only list (unless a named scope's overPreset route
+// covers it) or one cf.admin cannot make.
 func (c *Catalogue) NeedsScope(call Call) string { return c.NeedsScopeFor(call, nil) }
 
 // NeedsScopeFor is NeedsScope taking the caller's offered grants into account: a parameter
@@ -322,9 +329,8 @@ func (c *Catalogue) NeedsScopeFor(call Call, held []*Resolved) string {
 	if c.CheckDeny(call).Denied || isSynthetic(call.Method, call.Path) {
 		return ""
 	}
-	if _, ok := c.ExactCallOnly(call); ok {
-		return c.callHint(call)
-	}
+	// An exact-call-only call goes through the named scopes too: Match refuses it there
+	// unless an overPreset route covers it, and cf.admin never makes it (cf.call below).
 	scopes := c.Scopes()
 	slices.SortStableFunc(scopes, func(a, b *Scope) int { return riskOrder[a.Risk] - riskOrder[b.Risk] })
 	for _, sc := range scopes {

@@ -595,6 +595,16 @@ func (s *Server) cfDiscover(ctx context.Context, base, tok, acct string) *api.CF
 	st, items = s.cfList(ctx, base, tok, a+"/storage/kv/namespaces", 100)
 	probe("kv", "Account: Workers KV Storage (optional: only lists namespaces for the binding picker)", st)
 	d.KVNamespaces = named(items, "id", "title", nil)
+	// The account reads cf.read and cf.read.private cover besides the above (Forgejo #27). Each
+	// is only part of its scope, so none names a scope that "will fail".
+	st, _ = s.cfGet(ctx, base, tok, a+"/rulesets")
+	probe("account-rulesets", "Account: Account Rulesets Read (optional: only cf.read's account rulesets)", st)
+	st, _ = s.cfGet(ctx, base, tok, a+"/rules/lists")
+	probe("lists", "Account: Account Filter Lists Read (optional: only cf.read's lists and their items)", st)
+	st, _ = s.cfGet(ctx, base, tok, a+"/members?per_page=1")
+	probe("members", "Account: Account Settings Read, members (optional: only cf.read.private's account members)", st)
+	st, _ = s.cfGet(ctx, base, tok, a+"/alerting/v3/policies")
+	probe("notifications", "Account: Notifications Read (optional: only cf.read.private's notification policies and webhooks)", st)
 	if dropped > 0 {
 		d.Notes = append(d.Notes, fmt.Sprintf("%d entries with names or IDs aqmas cannot use were left out", dropped))
 	}

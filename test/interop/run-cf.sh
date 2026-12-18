@@ -208,6 +208,14 @@ cfapi PUT "/accounts/$ACCT/cfd_tunnel/$TUN/configurations" --data @"$T/cfg0.json
 ((RC == 3)) && grep -q 'aqmas cf request cf.tunnel.config tunnel=home' "$T/hint.err" || { cat "$T/hint.err"; fail "needs-scope hint (exit $RC)"; }
 ok "PUT tunnel config with only cf.read: exit 3 with hint 'aqmas cf request cf.tunnel.config tunnel=home'"
 
+# --- cf.read: the account's own configuration; members need cf.read.private (issue #27) ---
+cfapi GET "/accounts/$ACCT/rulesets" >/dev/null 2>"$T/acct.err" || { cat "$T/acct.err"; fail "GET account rulesets with cf.read"; }
+cfapi GET "/accounts/$ACCT/rules/lists" >/dev/null 2>"$T/acct.err" || { cat "$T/acct.err"; fail "GET account lists with cf.read"; }
+RC=0
+cfapi GET "/accounts/$ACCT/members" >/dev/null 2>"$T/members.err" || RC=$?
+((RC == 3)) && grep -q 'aqmas cf request cf.read.private' "$T/members.err" || { cat "$T/members.err"; fail "members under cf.read (exit $RC)"; }
+ok "account rulesets and lists under cf.read; members: exit 3 with hint 'aqmas cf request cf.read.private'"
+
 # --- cf.read: a ruleset dry run (OpenTofu's plan) passes and writes nothing (issue #24) ---
 RS_BODY='{"kind":"zone","phase":"http_request_transform","name":"default","rules":[{"ref":"r1","expression":"http.host eq \"app.example.com\"","action":"rewrite"}]}'
 cfapi POST "/zones/$ZID/rulesets?dry_run=true" --data "$RS_BODY" >"$T/dry.out" 2>"$T/dry.err" || { cat "$T/dry.err"; fail "ruleset dry run under cf.read"; }

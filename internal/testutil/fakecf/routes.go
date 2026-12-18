@@ -62,6 +62,7 @@ func (f *Fake) routes() {
 	f.pagesRoutes()
 	f.d1Routes()
 	f.r2Routes()
+	f.accountReadRoutes()
 }
 
 func (f *Fake) accountObj() map[string]any {
@@ -908,6 +909,16 @@ func (f *Fake) r2Routes() {
 		f.r2.put(n, o)
 		c.ok(o)
 	})
+}
+
+// ---- account configuration reads (empty; enough for the token check's probes) ----
+
+// accountReadRoutes: account rulesets, lists and members. Notification policies are left out
+// on purpose, so that a probe Cloudflare refuses is seen too (as Workers KV is).
+func (f *Fake) accountReadRoutes() {
+	f.handle("GET /accounts/{acct}/rulesets", func(c *call) { c.ok([]any{}) })
+	f.handle("GET /accounts/{acct}/rules/lists", func(c *call) { c.ok([]any{}) })
+	f.handle("GET /accounts/{acct}/members", func(c *call) { c.paged([]any{}, 20) })
 }
 
 // ---- small helpers ----

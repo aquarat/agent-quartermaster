@@ -602,7 +602,9 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request, c Caller) {
 			}
 		case rf.needs != "":
 			rf.msg += "; no grant covers it: ask with " + rf.needs
-			if x, ok := p.cat.ExactCallOnly(call); ok {
+			// Why only cf.call can make it, when that is the hint (a named scope may cover an
+			// exact-call-only GET on a redacted route: Forgejo #27).
+			if x, ok := p.cat.ExactCallOnly(call); ok && strings.HasPrefix(rf.needs, api.CFScopeCall+" ") {
 				rf.msg += " (" + x.Why() + ")"
 			}
 		}

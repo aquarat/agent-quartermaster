@@ -63,10 +63,14 @@ const (
 	// dcv_delegation_records, ownership_verification_http, older answers' flat ssl fields),
 	// value in ownership_verification. A non-JSON answer on such a route is refused.
 	RedactDCV = "dcv"
+	// RedactTurnstile: a Turnstile widget's secret key: every "secret" key at any depth, any
+	// value but null or "" (the global set already replaces a non-empty string; this also
+	// replaces any other shape). A non-JSON answer on such a route is refused.
+	RedactTurnstile = "turnstile"
 )
 
 // Redactions lists every Route.Redact name cfproxy must know.
-var Redactions = []string{RedactDCV}
+var Redactions = []string{RedactDCV, RedactTurnstile}
 
 // tseg is one template segment.
 type tseg struct {
@@ -89,6 +93,12 @@ type rdef struct {
 	whenVal  string
 	redact   []string // Route.Redact
 	dry      bool     // route exists only for a dry run: the raw query is exactly api.CFDryRunQuery
+	// overPreset: the route covers, on purpose, a GET that a preset entry or a built-in
+	// exact-call-only entry lists (Forgejo #27, decision 261218-160157-01). Match lets the
+	// scope make it: the preset, when it is on, and the owner's own deny, extra_deny and
+	// exact_call_only entries still refuse it; cf.admin still cannot make a built-in
+	// exact-call-only call. TestOverPresetRoutes holds which routes may say so.
+	overPreset bool
 }
 
 type opt func(*rdef)
@@ -98,6 +108,8 @@ var (
 	optJ = func(r *rdef) { r.jwt = true }
 	// optDry: the route matches only a dry run (Route.DryRunOnly).
 	optDry = func(r *rdef) { r.dry = true }
+	// optOverPreset: rdef.overPreset.
+	optOverPreset = func(r *rdef) { r.overPreset = true }
 )
 
 func optS(t string) opt       { return func(r *rdef) { r.snapshot = t } }
@@ -216,8 +228,28 @@ var scopeRoutes = map[string][]rdef{
 		"/accounts/{acct}/r2/buckets/{bucket*}",
 		"/accounts/{acct}/d1/database",
 		"/accounts/{acct}/d1/database/{db}",
-		"/accounts/{acct}/challenges/widgets",
+		// The account's own configuration (Forgejo #27): what an OpenTofu snapshot of the
+		// account root reads, as for a zone. Account rulesets (and their phase entrypoints),
+		// IP/hostname/ASN/redirect lists and their items (?cursor=&per_page=&search=), a
+		// Worker's cron triggers and service metadata (never its source), a Worker custom
+		// domain and a Pages custom domain by id or name.
+		"/accounts/{acct}/rulesets",
+		"/accounts/{acct}/rulesets/{id}",
+		"/accounts/{acct}/rulesets/phases/{phase*}/entrypoint",
+		"/accounts/{acct}/rules/lists",
+		"/accounts/{acct}/rules/lists/{id}",
+		"/accounts/{acct}/rules/lists/{id}/items",
+		"/accounts/{acct}/rules/lists/{id}/items/{id}",
+		"/accounts/{acct}/workers/scripts/{script*}/schedules",
+		"/accounts/{acct}/workers/services/{script*}",
+		"/accounts/{acct}/workers/domains/{id}",
+		"/accounts/{acct}/pages/projects/{project*}/domains/{name}",
 	),
+		// Turnstile widgets: the secret key redacted for cf.read (Forgejo #27). The single
+		// widget is on the preset and the built-in exact-call-only list (it answers the secret):
+		// redacted, cf.read may read it unless the preset is on (optOverPreset).
+		rt("GET", "/accounts/{acct}/challenges/widgets", optR(RedactTurnstile)),
+		rt("GET", "/accounts/{acct}/challenges/widgets/{id}", optR(RedactTurnstile), optOverPreset),
 		// Certificate packs and custom hostnames carry domain-validation tokens: redacted
 		// for cf.read (cf.admin, an owner tap, sees them).
 		rt("GET", "/zones/{zone}/ssl/certificate_packs", optR(RedactDCV)),
@@ -235,7 +267,7 @@ var scopeRoutes = map[string][]rdef{
 		rt("PUT", "/zones/{zone}/rulesets/{id}", optSG(SnapRuleset, GuardRuleset), optDry),
 	),
 
-	api.CFScopeReadPrivate: gets(
+	api.CFScopeReadPrivate: append(gets(
 		"/accounts/{acct}/access/logs/access_requests",
 		"/accounts/{acct}/access/users",
 		"/accounts/{acct}/access/users/{id}",
@@ -248,6 +280,17 @@ var scopeRoutes = map[string][]rdef{
 		"/accounts/{acct}/pages/projects/{project*}",
 		"/accounts/{acct}/workers/scripts/{script*}/settings",
 		"/accounts/{acct}/audit_logs",
+		// Notification policies (recipients' email addresses) and webhook destinations (a
+		// webhook URL is often a credential in itself), Forgejo #27.
+		"/accounts/{acct}/alerting/v3/policies",
+		"/accounts/{acct}/alerting/v3/policies/{id}",
+		"/accounts/{acct}/alerting/v3/destinations/webhooks",
+		"/accounts/{acct}/alerting/v3/destinations/webhooks/{id}",
+	),
+		// Account members (names, email addresses, roles), Forgejo #27: on the preset, so
+		// only when the preset is off (optOverPreset).
+		rt("GET", "/accounts/{acct}/members", optOverPreset),
+		rt("GET", "/accounts/{acct}/members/{id}", optOverPreset),
 	),
 
 	api.CFScopeDNSEdit: {

@@ -79,6 +79,7 @@ const SCOPES: CFScopeDesc[] = [
     phrase: () => ["read the Cloudflare configuration (allow-listed reads only)"],
     can: [
       "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata.",
+      "Read the account's rulesets, IP and hostname lists, Worker cron triggers, Worker and Pages custom domains, and Turnstile widgets (their secret keys hidden).",
       "Have Cloudflare check a zone rule change without making it (a dry run, as OpenTofu's plan sends), under the same checks as the change itself.",
     ],
     cannot: ["Change anything.", "Read secrets, tokens, personal data (Access logs, users) or object data."],
@@ -90,8 +91,11 @@ const SCOPES: CFScopeDesc[] = [
     standing: false,
     token: false,
     params: [],
-    phrase: () => ["read personal data in Cloudflare (Access logs and users, identity providers, email addresses, audit logs)"],
-    can: ["Read Access request logs and users (emails, IP addresses), identity provider settings, email routing addresses, full Pages project and Worker settings, the account audit log."],
+    phrase: () => ["read personal data in Cloudflare (Access logs and users, identity providers, email addresses, audit logs, account members, notifications)"],
+    can: [
+      "Read Access request logs and users (emails, IP addresses), identity provider settings, email routing addresses, full Pages project and Worker settings, the account audit log.",
+      "Read the account's members (names, emails, roles), notification policies (recipients' emails) and webhook destinations (their URLs, which often work as a credential).",
+    ],
     cannot: ["Change anything.", "Read API tokens or tunnel run tokens."],
   },
   {

@@ -707,6 +707,13 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
   under the same checks as the change; `tofu apply` needs `cf.rulesets`. `aqmas cf env` marks
   them `(dry run)` in what it prints. Give every rule a `ref` in the configuration: aqmas
   knows a changed rule from a replaced one by its `ref`, and refuses an update that drops one.
+- **OpenTofu or Terraform on the account** (rulesets, lists, Workers, Pages, D1, Access,
+  Turnstile, notifications, members): `cf.read` reads the configuration (a Turnstile widget's
+  secret comes back redacted); members, notification policies, webhook destinations, identity
+  providers, a Pages project and a Worker's settings need `cf.read.private` (a tap). Ask for
+  both in one run: `aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h
+  --why "..." -- tofu plan`. A Worker's source is in neither: a plan of a Worker script stops
+  there with `no_grant`. A refusal names the scope that has the path.
 - "Cloudflare access is not enabled" or `not_found` for every path means the owner has not set
   an item up where this host is admitted: tell them (Vault → Add item → Cloudflare). A change
   the owner makes to an item ends that item's grants (and, for its account's guard rails,

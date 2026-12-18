@@ -144,10 +144,27 @@ beyond the global set (section 3.3), for that scope only.
 /accounts/{acct}/pages/projects/{project*}/domains
 /accounts/{acct}/r2/buckets   /accounts/{acct}/r2/buckets/{bucket*}
 /accounts/{acct}/d1/database   /accounts/{acct}/d1/database/{db}
-/accounts/{acct}/challenges/widgets                     (list only)
+/accounts/{acct}/challenges/widgets   /accounts/{acct}/challenges/widgets/{id}      (R:turnstile)
+/accounts/{acct}/rulesets   /accounts/{acct}/rulesets/{id}   /accounts/{acct}/rulesets/phases/{phase*}/entrypoint
+/accounts/{acct}/rules/lists   /accounts/{acct}/rules/lists/{id}
+/accounts/{acct}/rules/lists/{id}/items   /accounts/{acct}/rules/lists/{id}/items/{id}
+/accounts/{acct}/workers/scripts/{script*}/schedules   /accounts/{acct}/workers/services/{script*}
+/accounts/{acct}/workers/domains/{id}   /accounts/{acct}/pages/projects/{project*}/domains/{name}
 ```
 (`{phase*}` here: any phase name `[a-z_]{1,64}`, read-only; `{script*}`/`{project*}`/`{bucket*}`:
-any well-formed name, cf.read has no parameters.) The zone reads from `dnssec` down are what an
+any well-formed name, cf.read has no parameters.) The account reads from `rulesets` down (and
+the single widget) are what an OpenTofu snapshot of the account root reads besides those
+above (Forgejo #27, decision `261218-160157-01`), each checked against the
+`cloudflare/cloudflare` provider's (v5) reads: account rulesets and their phase entrypoints;
+IP, hostname, ASN and redirect lists and their items (the provider pages the items with
+`?per_page=500&cursor=…`; any query is passed on); a Worker's cron triggers and its service
+metadata (`workers/services/{script}`, which the provider reads before the settings; never the
+script's source); a Worker custom domain by id and a Pages custom domain by name. **R:turnstile**
+= a Turnstile widget's `secret` is redacted (section 3.3). The single widget, `GET
+/accounts/{acct}/challenges/widgets/{id}`, is on the preset and on the built-in exact-call-only
+list (§2.2) because its answer carries the secret: with the secret redacted cf.read may read it,
+unless the preset is on (§3), the owner lists it (`deny`, `exact_call_only`, `extra_deny`), or
+the grant is `cf.admin` (which still may not: a `cf.call` grant for it may). The zone reads from `dnssec` down are what an
 OpenTofu snapshot of a zone (the `cloudflare/cloudflare` provider) reads besides DNS, rulesets
 and settings; the provider asks for certificate packs with `?status=all`. **R:dcv** = the
 answer's domain-validation values are redacted (section 3.3). `{id}` is `[A-Za-z0-9_-]{1,64}`,
@@ -179,7 +196,21 @@ extra_deny = ["PUT /zones/*/rulesets", "POST /zones/*/rulesets"]`.
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
 `/accounts/{acct}/access/identity_providers[/{id}]`,
 `/accounts/{acct}/email/routing/addresses[/{id}]`, `/accounts/{acct}/pages/projects/{project*}`,
-`/accounts/{acct}/workers/scripts/{script*}/settings`, `/accounts/{acct}/audit_logs`.
+`/accounts/{acct}/workers/scripts/{script*}/settings`, `/accounts/{acct}/audit_logs`;
+since Forgejo #27, `/accounts/{acct}/members[/{id}]` (names, email addresses, roles),
+`/accounts/{acct}/alerting/v3/policies[/{id}]` (notification policies: recipients' email
+addresses) and `/accounts/{acct}/alerting/v3/destinations/webhooks[/{id}]` (a webhook URL is
+often a credential in itself, such as a chat service's incoming-webhook URL). The members
+GETs are on the preset (§3): while the preset is on they stay `denied` for every grant.
+
+So a full OpenTofu plan of an account root needs `cf.read` and `cf.read.private` together
+(`aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h --why "..." -- tofu
+plan`: one tap, for `cf.read.private`); a zone, or the account without members,
+notifications, identity providers, a Pages project or a Worker's settings, needs `cf.read`
+alone. Not offered by either, so still `cf.admin` (or `cf.call`): a Worker's source (`GET
+…/workers/scripts/{script}/content/v2`, which the provider's Worker resource reads too, so
+planning a `cloudflare_workers_script` needs more than the read scopes), and every write,
+account ruleset dry runs included (cf.read's dry runs are zone rulesets only).
 
 **`cf.dns.edit`** (zone, name?): GET `/zones/{zone}`, `/zones/{zone}/dns_records[/{id}]`;
 `POST /zones/{zone}/dns_records` (S:dns-name, G:dns); `PUT|PATCH|DELETE
@@ -376,7 +407,8 @@ such a call says why. The built-in list (`cfscope.ExactCallOnly`):
   /accounts/*/cfd_tunnel`, `PUT|PATCH /accounts/*/cfd_tunnel/*` (a tunnel's secret); `POST
   /accounts/*/access/service_tokens`, `…/service_tokens/*/rotate|refresh`, and the same under
   `/zones/*/access/service_tokens`; `GET /accounts/*/challenges/widgets/*` and
-  `…/rotate_secret` (Turnstile secrets); `POST /accounts/*/r2/temp-access-credentials`;
+  `…/rotate_secret` (Turnstile secrets; since #27 cf.read reads the widget itself with the
+  secret redacted, §2.1, so only `cf.admin` is refused that GET); `POST /accounts/*/r2/temp-access-credentials`;
   `/accounts/*/d1/database/*/export` (a download link); `POST /certificates` (origin
   certificates); `/accounts/*/workers/scripts/*/tails` and `/accounts/*/workers/tails` and below
   (a live-log URL that streams the Worker's requests, headers included, to whoever holds it).
@@ -437,7 +469,12 @@ Whatever the list says, a call for another account than the item's is refused (`
 item's boundary, not an entry), and the synthetic GETs (3.2) are never refused. Taking a call
 off the list makes it requestable, not allowed: it still needs a grant. The named scopes keep
 the reach their descriptions give them: none covers a call of the preset, on or off; such a
-call is asked for as `cf.admin` or `cf.call` (exact-call only: §2.2).
+call is asked for as `cf.admin` or `cf.call` (exact-call only: §2.2). The exceptions, agreed by
+the owner on #27 (decision `261218-160157-01`), are three GETs whose answers the scope may
+carry once the preset is off: `GET /accounts/{acct}/members[/{id}]` under `cf.read.private`
+(personal data, no credential), and `GET /accounts/{acct}/challenges/widgets/{id}` under
+`cf.read` with the widget's secret redacted (§2.1). While the preset is on they stay `denied`;
+an owner's `deny`, `exact_call_only` or the scope's `extra_deny` entry refuses them too.
 
 Per item: `/accounts/X` for any account other than the item's is denied. `cf.admin` reaches a
 zone the item does not name only once the broker has asked Cloudflare, with that item's
@@ -542,7 +579,14 @@ fields read-only (`validation_records`, `dcv_delegation_records` on `cloudflare_
 `ownership_verification(_http)` on `cloudflare_custom_hostname`), so a snapshot or a refresh
 still works; a configuration that copies one into a DNS record would write the marker and be
 refused (below). `cf.admin`, which needs the owner's tap, gets them unredacted; the global set
-above still applies to it. **Any write whose body contains the string
+above still applies to it.
+
+Routes marked **R:turnstile** (cf.read's Turnstile widgets, Forgejo #27) also redact every
+`secret` at any depth, whatever the value's type (the global set already replaces a non-empty
+string; null and `""` stay), and refuse an answer that is not JSON in the same way. The widget's
+secret key is what a site's server sends to Cloudflare to check a visitor's token: a credential,
+which no grant gets through aqmas (the global set redacts it for `cf.admin` and `cf.call` too).
+The OpenTofu provider keeps `secret` as a computed value, so a refresh stores the marker. **Any write whose body contains the string
 `[redacted by aqmas]` is refused** (the guard rail `redacted-write`: `X-Aqmas-Override` cannot
 pass it, only a card for that exact call, §2.2; `cf.admin` without guard rails, §2.1, is not
 checked): writing a redacted object back would destroy the secret.
@@ -967,7 +1011,7 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
 
    | Token | Permissions |
    |---|---|
-   | proxy parent | Account: Account Settings Read; Cloudflare Tunnel Write; Access: Apps and Policies Write; Access: Organizations, Identity Providers, and Groups Write; Access: Service Tokens Read; Access: Audit Logs Read; Access: Users Read; Workers Scripts Write; Workers R2 Storage Write; Cloudflare Pages Write; D1 Write; Email Routing Addresses Write (and Email Sending if used); Turnstile Sites Read. Zone (the zones agents may use): Zone Read; Zone Settings Write; DNS Write; Zone WAF Write; Transform Rules Write; Dynamic URL Redirects Write; Cache Rules / Cache Settings Write; Cache Purge; Workers Routes Write; Email Routing Rules Write; Page Rules Read; Bot Management Read; SSL and Certificates Read |
+   | proxy parent | Account: Account Settings Read; Cloudflare Tunnel Write; Access: Apps and Policies Write; Access: Organizations, Identity Providers, and Groups Write; Access: Service Tokens Read; Access: Audit Logs Read; Access: Users Read; Workers Scripts Write; Workers R2 Storage Write; Cloudflare Pages Write; D1 Write; Email Routing Addresses Write (and Email Sending if used); Turnstile Sites Read; Account Rulesets Read; Account Filter Lists Read; Notifications Read. Zone (the zones agents may use): Zone Read; Zone Settings Write; DNS Write; Zone WAF Write; Transform Rules Write; Dynamic URL Redirects Write; Cache Rules / Cache Settings Write; Cache Purge; Workers Routes Write; Email Routing Rules Write; Page Rules Read; Bot Management Read; SSL and Certificates Read |
    | minter parent | User: API Tokens Write only (needed for token mode; Cloudflare lets it create tokens with any permission the user holds, so it must live only in aqmasd's credential) |
 
    What cf.read's zone snapshot reads (section 2.1) need: DNSSEC, DNS Read (DNS Write covers
@@ -978,6 +1022,13 @@ steps below are for an unsealed broker, and for a broker whose file keeps `[clou
    Cloudflare's reference files under Sanitize Read: add that only if
    `GET /zones/{zone}/url_normalization` answers an authentication error with the permissions
    above. Without a permission Cloudflare answers that read with an error; nothing else changes.
+
+   The account reads of Forgejo #27 (section 2.1) need **Account Rulesets Read** (account
+   rulesets), **Account Filter Lists Read** (lists and their items), **Notifications Read**
+   (notification policies and webhook destinations, `cf.read.private`) and Account Settings
+   Read (members, `cf.read.private`; already held). Read only: account ruleset, list and
+   notification writes stay with `cf.admin`. The token check on the approval page probes each
+   of them ("What the token can read").
 
    Leave out: API Tokens on the proxy parent, Memberships, User Details, Logs/Logpush, SSL and
    Certificates Write, Zero Trust devices/gateway/teamnet, Secrets Store, Hyperdrive, Registrar,

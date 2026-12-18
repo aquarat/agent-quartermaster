@@ -214,7 +214,7 @@ export interface CFPermission {
   why: string;
 }
 export const PERMISSIONS: readonly CFPermission[] = [
-  { level: "Account", name: "Account Settings Read", key: "account_settings", type: "read", why: "aqmas finds the account (every scope)" },
+  { level: "Account", name: "Account Settings Read", key: "account_settings", type: "read", why: "aqmas finds the account (every scope); cf.read.private reads members" },
   { level: "Account", name: "Cloudflare Tunnel Write", why: "cf.tunnel.config and reading tunnels" },
   { level: "Account", name: "Access: Apps and Policies Write", key: "access", type: "edit", why: "cf.access.apps, cf.access.policies" },
   { level: "Account", name: "Access: Organizations, Identity Providers, and Groups Write", key: "access_acct", type: "edit", why: "cf.access.idp-org, Access groups" },
@@ -226,7 +226,10 @@ export const PERMISSIONS: readonly CFPermission[] = [
   { level: "Account", name: "Cloudflare Pages Write", key: "page", type: "edit", why: "cf.pages" },
   { level: "Account", name: "D1 Write", key: "d1", type: "edit", why: "cf.d1" },
   { level: "Account", name: "Email Routing Addresses Write", why: "cf.email (and Email Sending if you use it)" },
-  { level: "Account", name: "Turnstile Sites Read", why: "cf.read lists Turnstile widgets" },
+  { level: "Account", name: "Turnstile Sites Read", why: "cf.read reads Turnstile widgets (secret keys redacted)" },
+  { level: "Account", name: "Account Rulesets Read", why: "cf.read reads account rulesets" },
+  { level: "Account", name: "Account Filter Lists Read", why: "cf.read reads lists and their items" },
+  { level: "Account", name: "Notifications Read", why: "cf.read.private reads notification policies and webhooks" },
   { level: "Zone", name: "Zone Read", key: "zone", type: "read", why: "every zone scope" },
   { level: "Zone", name: "Zone Settings Write", key: "zone_settings", type: "edit", why: "cf.zone-settings" },
   { level: "Zone", name: "DNS Write", key: "dns", type: "edit", why: "cf.dns.edit" },

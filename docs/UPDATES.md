@@ -496,6 +496,21 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Unreleased: rolling back the next release to 0.25.0.** The automatic rollback right after an
+install is unaffected. Going further back, to 0.24.0, also needs the 0.25.0 notes below.
+Nothing needs doing first.
+
+- **cf.read and cf.read.private read the account's configuration (Forgejo #27, decision
+  `261218-160157-01`).** Nothing is stored differently: the change is in the route tables, the
+  response redaction and the token check. After a rollback, cf.read no longer reads account
+  rulesets, lists, a Worker's cron triggers or service metadata, Worker and Pages custom
+  domains by id, or a Turnstile widget, and cf.read.private no longer reads members,
+  notification policies or webhook destinations: those calls are `no_grant` again with
+  `cf.admin` as the hint (the widget: `cf.call` only). Grants keep their scope; open ones just
+  allow less. The Look up's probe list loses its last four rows. An `extra_deny` entry an
+  owner added for one of the new paths is still accepted by 0.25.0 (it names a path, which
+  0.25.0 checks only for its form).
+
 **Rolling back from 0.25.0 to 0.24.0.** The automatic rollback right after an
 install is unaffected. Going further back, to 0.23.0, also needs the 0.24.0 notes below. By
 hand, the short list first; each change's note follows.

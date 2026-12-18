@@ -52,7 +52,11 @@ func TestFreshInstallNothingDenied(t *testing.T) {
 			if _, ok := c.Match(admin, cl); ok {
 				t.Errorf("cf.admin made exact-call-only %s %s", cl.Method, cl.Path)
 			}
-			if want := "cf.call method=" + cl.Method + ";path=" + cl.Path; hint != want {
+			want := "cf.call method=" + cl.Method + ";path=" + cl.Path
+			if cl.Method == "GET" && cl.Path == "/accounts/"+tAcct+"/challenges/widgets/x1" {
+				want = api.CFScopeRead // its secret redacted, cf.read reads it (Forgejo #27)
+			}
+			if hint != want {
 				t.Errorf("%s %s: hint %q want %q", cl.Method, cl.Path, hint, want)
 			}
 		} else {

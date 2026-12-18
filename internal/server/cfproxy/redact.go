@@ -122,7 +122,8 @@ var dcvValueKeys = map[string]bool{"txt_value": true, "http_body": true, "http_u
 const dcvOwnership = "ownership_verification"
 
 // redactDCVValue replaces o[k] unless it is null, empty or already the marker. A value of any
-// other type is replaced too: an unexpected shape is not passed on.
+// other type is replaced too: an unexpected shape is not passed on. (Also used for the
+// Turnstile secret.)
 func redactDCVValue(o map[string]any, k string) int {
 	switch x := o[k].(type) {
 	case nil:
@@ -173,6 +174,28 @@ func redactDCV(v any) int {
 	return n
 }
 
+// redactTurnstile replaces a Turnstile widget's secret key (cfscope.RedactTurnstile): every
+// "secret" key at any depth, case-insensitive, whatever its value's type (null and "" stay).
+// The global set has already replaced a non-empty string; this catches any other shape.
+func redactTurnstile(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if strings.EqualFold(k, "secret") {
+				n += redactDCVValue(x, k)
+				continue
+			}
+			n += redactTurnstile(val)
+		}
+	case []any:
+		for _, e := range x {
+			n += redactTurnstile(e)
+		}
+	}
+	return n
+}
+
 // redactRoute applies a route's own redactions (cfscope.Route.Redact). An unknown name is an
 // error, so the answer is not passed on unchecked.
 func redactRoute(v any, names []string) (int, error) {
@@ -181,6 +204,8 @@ func redactRoute(v any, names []string) (int, error) {
 		switch name {
 		case cfscope.RedactDCV:
 			n += redactDCV(v)
+		case cfscope.RedactTurnstile:
+			n += redactTurnstile(v)
 		default:
 			return 0, constErr("unknown route redaction " + name)
 		}
