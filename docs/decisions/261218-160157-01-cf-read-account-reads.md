@@ -70,7 +70,10 @@ The provider keeps `secret` as a computed, sensitive value, so a refresh stores 
 scopes off every call of the preset and of the exact-call-only list. Two of the paths the owner
 agreed are on them: `GET /accounts/*/members` (preset, "account members") and `GET
 /accounts/*/challenges/widgets/*` (preset and built-in exact-call only, "Turnstile secret").
-They are exceptions, by route (`overPreset`, held by `TestOverPresetRoutes`): Match lets
+They are exceptions, by route (`overPreset`, held by `TestOverPresetRoutes`), and each route
+names the entries it passes over (`* /accounts/*/members (and below)`, `GET
+/accounts/*/challenges/widgets/*`): a call another preset or built-in entry lists as well, one
+added in a later release say, stays off the scope (review of #27). Match lets
 cf.read.private make the members GETs and cf.read the widget GET, because their answers carry
 no credential there (members: personal data, under the scope for personal data; the widget:
 its secret redacted). Everything else about those lists stays: while the preset is on, both

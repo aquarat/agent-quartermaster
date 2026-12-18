@@ -93,12 +93,13 @@ type rdef struct {
 	whenVal  string
 	redact   []string // Route.Redact
 	dry      bool     // route exists only for a dry run: the raw query is exactly api.CFDryRunQuery
-	// overPreset: the route covers, on purpose, a GET that a preset entry or a built-in
-	// exact-call-only entry lists (Forgejo #27, decision 261218-160157-01). Match lets the
-	// scope make it: the preset, when it is on, and the owner's own deny, extra_deny and
-	// exact_call_only entries still refuse it; cf.admin still cannot make a built-in
-	// exact-call-only call. TestOverPresetRoutes holds which routes may say so.
-	overPreset bool
+	// overPreset: the preset and built-in exact-call-only entries (in their text form) the
+	// route covers on purpose, GETs only (Forgejo #27, decision 261218-160157-01). Match lets
+	// the scope make a call these entries list, and only these: a call another entry lists
+	// too (one added later, say) stays refused. The preset, when it is on, and the owner's
+	// own deny, extra_deny and exact_call_only entries still refuse it; cf.admin still cannot
+	// make a built-in exact-call-only call. TestOverPresetRoutes holds which routes may say so.
+	overPreset []string
 }
 
 type opt func(*rdef)
@@ -108,9 +109,11 @@ var (
 	optJ = func(r *rdef) { r.jwt = true }
 	// optDry: the route matches only a dry run (Route.DryRunOnly).
 	optDry = func(r *rdef) { r.dry = true }
-	// optOverPreset: rdef.overPreset.
-	optOverPreset = func(r *rdef) { r.overPreset = true }
 )
+
+// optOverPreset names the preset and built-in exact-call-only entries the route covers
+// (rdef.overPreset), as their text() reads.
+func optOverPreset(entries ...string) opt { return func(r *rdef) { r.overPreset = entries } }
 
 func optS(t string) opt       { return func(r *rdef) { r.snapshot = t } }
 func optG(g string) opt       { return func(r *rdef) { r.guard = g } }
@@ -170,6 +173,14 @@ func parseTemplate(t string) []tseg {
 	}
 	return segs
 }
+
+// The entries the overPreset routes cover (Forgejo #27): the single Turnstile widget (the
+// preset's and the built-in exact-call-only list's entry read alike) and account members (the
+// preset's; only writes are exact-call only).
+const (
+	overWidget  = "GET /accounts/*/challenges/widgets/*"
+	overMembers = "* /accounts/*/members (and below)"
+)
 
 // scopeRoutes: the route tables (docs/CLOUDFLARE.md 2.1). Order matters only for which
 // route's annotations a call reports when two routes of one scope match.
@@ -249,7 +260,7 @@ var scopeRoutes = map[string][]rdef{
 		// widget is on the preset and the built-in exact-call-only list (it answers the secret):
 		// redacted, cf.read may read it unless the preset is on (optOverPreset).
 		rt("GET", "/accounts/{acct}/challenges/widgets", optR(RedactTurnstile)),
-		rt("GET", "/accounts/{acct}/challenges/widgets/{id}", optR(RedactTurnstile), optOverPreset),
+		rt("GET", "/accounts/{acct}/challenges/widgets/{id}", optR(RedactTurnstile), optOverPreset(overWidget)),
 		// Certificate packs and custom hostnames carry domain-validation tokens: redacted
 		// for cf.read (cf.admin, an owner tap, sees them).
 		rt("GET", "/zones/{zone}/ssl/certificate_packs", optR(RedactDCV)),
@@ -289,8 +300,8 @@ var scopeRoutes = map[string][]rdef{
 	),
 		// Account members (names, email addresses, roles), Forgejo #27: on the preset, so
 		// only when the preset is off (optOverPreset).
-		rt("GET", "/accounts/{acct}/members", optOverPreset),
-		rt("GET", "/accounts/{acct}/members/{id}", optOverPreset),
+		rt("GET", "/accounts/{acct}/members", optOverPreset(overMembers)),
+		rt("GET", "/accounts/{acct}/members/{id}", optOverPreset(overMembers)),
 	),
 
 	api.CFScopeDNSEdit: {

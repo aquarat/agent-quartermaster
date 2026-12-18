@@ -441,7 +441,8 @@ such a call says why. The built-in list (`cfscope.ExactCallOnly`):
 `exact_call_only` (§6) adds entries in the deny-list's form; `no_builtin_exact_call_only = true`
 leaves the built-in list out (the `cf.call` card still says what a call on it creates or
 returns). A refusal of such a call under another grant is `no_grant` with
-`X-Aqmas-Needs-Scope: cf.call method=…;path=…`.
+`X-Aqmas-Needs-Scope: cf.call method=…;path=…` (the single Turnstile widget GET excepted: its
+hint is `cf.read`, which reads it with the secret redacted, §2.1).
 
 ## 3. The owner's deny-list (always wins, also for `cf.admin`)
 
@@ -473,7 +474,9 @@ call is asked for as `cf.admin` or `cf.call` (exact-call only: §2.2). The excep
 the owner on #27 (decision `261218-160157-01`), are three GETs whose answers the scope may
 carry once the preset is off: `GET /accounts/{acct}/members[/{id}]` under `cf.read.private`
 (personal data, no credential), and `GET /accounts/{acct}/challenges/widgets/{id}` under
-`cf.read` with the widget's secret redacted (§2.1). While the preset is on they stay `denied`;
+`cf.read` with the widget's secret redacted (§2.1). Each route names the entries it passes
+over (`* /accounts/*/members (and below)`, `GET /accounts/*/challenges/widgets/*`): a call
+another entry lists as well stays off the scope. While the preset is on they stay `denied`;
 an owner's `deny`, `exact_call_only` or the scope's `extra_deny` entry refuses them too.
 
 Per item: `/accounts/X` for any account other than the item's is denied. `cf.admin` reaches a

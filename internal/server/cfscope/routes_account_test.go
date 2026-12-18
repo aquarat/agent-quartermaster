@@ -186,10 +186,10 @@ func TestReadAccountOverPreset(t *testing.T) {
 // exact-call-only list: GETs of cf.read (with a redaction) or cf.read.private. Every other
 // route spelling stays clear of both lists, as before.
 func TestOverPresetRoutes(t *testing.T) {
-	allowed := map[string]bool{
-		api.CFScopeRead + " /accounts/{acct}/challenges/widgets/{id}": true,
-		api.CFScopeReadPrivate + " /accounts/{acct}/members":          true,
-		api.CFScopeReadPrivate + " /accounts/{acct}/members/{id}":     true,
+	allowed := map[string][]string{
+		api.CFScopeRead + " /accounts/{acct}/challenges/widgets/{id}": {"GET /accounts/*/challenges/widgets/*"},
+		api.CFScopeReadPrivate + " /accounts/{acct}/members":          {"* /accounts/*/members (and below)"},
+		api.CFScopeReadPrivate + " /accounts/{acct}/members/{id}":     {"* /accounts/*/members (and below)"},
 	}
 	fill := map[string]string{"acct": tAcct, "zone": tZone, "tunnel": tTunnel, "db": tDB, "dbname": "app-db", "phase": "http_ratelimit"}
 	var spell func(segs []tseg, acc []string, out *[]string)
@@ -218,10 +218,10 @@ func TestOverPresetRoutes(t *testing.T) {
 	for scope, rs := range scopeRoutes {
 		for _, rd := range rs {
 			key := scope + " " + rd.tmpl
-			if rd.overPreset {
+			if len(rd.overPreset) > 0 {
 				seen++
-				if !allowed[key] || !slices.Equal(rd.methods, []string{"GET"}) {
-					t.Errorf("%s: overPreset not agreed", key)
+				if !slices.Equal(rd.overPreset, allowed[key]) || !slices.Equal(rd.methods, []string{"GET"}) {
+					t.Errorf("%s: overPreset %q not agreed", key, rd.overPreset)
 				}
 				if scope == api.CFScopeRead && len(rd.redact) == 0 {
 					t.Errorf("%s: cf.read over the preset without a redaction", key)
@@ -233,8 +233,13 @@ func TestOverPresetRoutes(t *testing.T) {
 				for _, m := range rd.methods {
 					cl := call(m, p)
 					_, exact := builtinExact(cl)
-					if (inPreset(cl) || exact) && !rd.overPreset {
+					if (inPreset(cl) || exact) && len(rd.overPreset) == 0 {
 						t.Errorf("%s %s (%s) is on the preset or the exact-call-only list", m, key, p)
+					}
+					// An overPreset route names exactly the entries that list its calls: none
+					// stale, none missing (a missing one would leave the route unusable).
+					if len(rd.overPreset) > 0 && !slices.Equal(dedup(listedBy(cl)), rd.overPreset) {
+						t.Errorf("%s %s (%s): listed by %q, route names %q", m, key, p, listedBy(cl), rd.overPreset)
 					}
 				}
 			}
@@ -242,5 +247,43 @@ func TestOverPresetRoutes(t *testing.T) {
 	}
 	if seen != len(allowed) {
 		t.Fatalf("%d overPreset routes, want %d", seen, len(allowed))
+	}
+}
+
+func dedup(s []string) []string {
+	var out []string
+	for _, x := range s {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// An overPreset route covers only the entries it names: an entry added to either list later
+// that also lists one of its calls takes the call back from the scope (and the hint falls back
+// to cf.call), rather than being passed over unseen.
+func TestOverPresetOnlyNamedEntries(t *testing.T) {
+	saved := builtinCredentials
+	t.Cleanup(func() { builtinCredentials = saved })
+	builtinCredentials = append(append([]exactEntry{}, saved...),
+		ex(cred, "GET", "/accounts/*/members/*", exact, "test: a member's credential"),
+		ex(cred, "GET", "/accounts/*/challenges/widgets/*", exact, "test: the widget again"))
+	c := mustCat(t, matchCfg())
+	a := "/accounts/" + tAcct
+	member := call("GET", a+"/members/2c0fc9fa937b11eaa1b71c4d701ab86e")
+	if m, ok := c.Match(grant(t, c, api.CFScopeReadPrivate, nil), member); ok {
+		t.Errorf("member under cf.read.private past an entry the route does not name: %+v", m)
+	}
+	if h := c.NeedsScope(member); !strings.HasPrefix(h, api.CFScopeCall+" ") {
+		t.Errorf("member hint %q", h)
+	}
+	// The list is listed by the preset entry alone, which the route names.
+	if _, ok := c.Match(grant(t, c, api.CFScopeReadPrivate, nil), call("GET", a+"/members")); !ok {
+		t.Error("members list under cf.read.private")
+	}
+	// The same entry text twice (as the widget is on both lists) is still the named entry.
+	if _, ok := c.Match(grant(t, c, api.CFScopeRead, nil), call("GET", a+"/challenges/widgets/0x4AAF00AAAABn0R22HWm-YUc")); !ok {
+		t.Error("widget under cf.read")
 	}
 }

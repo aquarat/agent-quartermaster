@@ -261,10 +261,11 @@ func (c *Catalogue) annotate(call Call) (*rdef, map[string]string, bool) {
 // never match; a call on the exact-call-only list matches only a cf.call grant for it; a named
 // scope never matches a call of the preset, on or off (the named scopes keep the reach their
 // descriptions give them). The exception is a route marked overPreset (Forgejo #27): a named
-// scope's GET that a preset entry or a built-in exact-call-only entry lists, whose answer the
-// route makes safe for that scope (members under cf.read.private, a Turnstile widget with its
-// secret redacted under cf.read). The preset when it is on (CheckDeny) and the owner's own
-// exact_call_only entries still refuse it, and cf.admin still cannot make it.
+// scope's GET that the preset entries or built-in exact-call-only entries the route names
+// list (and no other entry), whose answer the route makes safe for that scope (members under
+// cf.read.private, a Turnstile widget with its secret redacted under cf.read). The preset when
+// it is on (CheckDeny) and the owner's own exact_call_only entries still refuse it, and
+// cf.admin still cannot make a built-in exact-call-only call.
 func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 	if r == nil || r.Scope == nil {
 		return Route{}, false
@@ -300,10 +301,13 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 		}
 		return Route{Scope: api.CFScopeAdmin, Template: call.Method + " " + call.Path, Vars: map[string]string{}, Write: IsWrite(call.Method)}, true
 	}
-	listed := exactOnly || inPreset(call)
+	var listed []string // the preset and built-in exact-call-only entries that list the call
+	if exactOnly || inPreset(call) {
+		listed = listedBy(call)
+	}
 	rs := scopeRoutes[scope]
 	for i := range rs {
-		if listed && !rs[i].overPreset {
+		if len(listed) > 0 && !coversAll(rs[i].overPreset, listed) {
 			continue
 		}
 		if vars, ok := c.matchRoute(&rs[i], call, mGrant, scope, r); ok {
@@ -311,6 +315,38 @@ func (c *Catalogue) Match(r *Resolved, call Call) (Route, bool) {
 		}
 	}
 	return Route{}, false
+}
+
+// listedBy returns the text of every preset and built-in exact-call-only entry that covers the
+// call (whether or not the preset is on or the built-in list is left out: a named scope keeps
+// off them either way, except where an overPreset route names them).
+func listedBy(call Call) []string {
+	segs := decodedLower(call.Segments)
+	var out []string
+	for _, e := range presetList {
+		if e.matches(call.Method, segs) {
+			out = append(out, e.text())
+		}
+	}
+	for _, e := range builtinEntries() {
+		if e.matches(call.Method, segs) {
+			out = append(out, e.text())
+		}
+	}
+	return out
+}
+
+// coversAll reports whether a route's overPreset entries include every entry listing a call.
+func coversAll(over, listed []string) bool {
+	if len(over) == 0 {
+		return false
+	}
+	for _, e := range listed {
+		if !slices.Contains(over, e) {
+			return false
+		}
+	}
+	return true
 }
 
 var riskOrder = map[string]int{api.CFRiskLow: 0, api.CFRiskMedium: 1, api.CFRiskHigh: 2, api.CFRiskAdmin: 3}
