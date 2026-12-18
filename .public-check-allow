@@ -17,3 +17,5 @@ path:secret-assignment internal/server/linscope/schema/schema.graphql
 line:secret-assignment "credential_set:"\+treeNewID
 # A fake Tailscale key the "don't ask again" ceiling tests store and look for (a sentinel, not a secret).
 match:secret-tailscale-key tskey-long-rule-sentinel
+# A fake Turnstile secret the cf.read redaction test plants and looks for (a sentinel, not a secret).
+match:secret-assignment 0x4AAF00AAAABn0R22HWm098HVBjhdsYUc-LEAK1
