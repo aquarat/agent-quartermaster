@@ -11,7 +11,7 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
-## cf.read account reads (Forgejo #27)
+## cf.read account reads (Forgejo #27, 0.26.0)
 
 - `261218-160157-01-cf-read-account-reads.md`: no blanket GET under `/accounts/{id}/`; cf.read
   gains account rulesets (and phase entrypoints), lists and their items, a Worker's cron

@@ -4,7 +4,7 @@
 - Decided by: the owner (Forgejo #27, the plan in comment 538: an allow-list grown path by
   path, not every GET under `/accounts/{id}/`); a contributor (AI agent) for the paths found
   in the provider, the Turnstile redaction, the preset exception and the probes
-- Status: accepted (unreleased)
+- Status: accepted, released in 0.26.0
 - Changes: `docs/CLOUDFLARE.md` §2.1 (cf.read and cf.read.private routes, R:turnstile), §2.2,
   §3 (named scopes and the preset), §3.3, §8 (proxy parent permissions); `docs/AGENTS.md`
   (Cloudflare); the approval page's scope texts and permission checklist
