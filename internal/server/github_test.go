@@ -330,6 +330,25 @@ func TestGitHubProxy(t *testing.T) {
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=Repo:acme/web", ""); resp.StatusCode/100 != 4 {
 		t.Fatalf("an upper-case qualifier: %d", resp.StatusCode)
 	}
+	// `gh search issues fix --repo acme/web` as gh sends it: the groups are rebuilt too.
+	resp, body = v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?advanced_search=true&page=1&per_page=30&q=%28+fix+%29+repo%3Aacme%2Fweb+type%3Aissue", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("gh search issues: %d %s", resp.StatusCode, body)
+	}
+	up.mu.Lock()
+	last = up.bodies[len(up.bodies)-1]
+	up.mu.Unlock()
+	if last != "search?advanced_search=true&page=1&per_page=30&q=%28fix%29+repo%3Aacme%2Fweb+type%3Aissue" {
+		t.Fatalf("gh search issues forwarded as %q", last)
+	}
+	// An OR that widens the search is not a search of the granted repository, and without
+	// advanced_search GitHub would read "(repo:acme/web)" as a word, not a limit.
+	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?advanced_search=true&q=repo%3Aacme%2Fweb+OR+fix", ""); resp.StatusCode != 403 {
+		t.Fatalf("a widened search: %d", resp.StatusCode)
+	}
+	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/search/issues?q=%28repo%3Aacme%2Fweb%29+fix", ""); resp.StatusCode != 403 {
+		t.Fatalf("a group in a legacy search: %d", resp.StatusCode)
+	}
 	// A GET carries no body, also over HTTP/2 where its length is unknown (ContentLength -1).
 	if resp, _ := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web", `{"x":1}`); resp.StatusCode != 400 {
 		t.Fatalf("a GET with a body: %d", resp.StatusCode)

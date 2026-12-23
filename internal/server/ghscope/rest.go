@@ -542,7 +542,8 @@ func (c *call) orgs(org string, at int) (Need, error) {
 
 // search: a search limited to granted repositories needs read on them; otherwise issue,
 // repository, user and topic search need account, and code and commit search (content) are
-// refused: account never reads repository content outside the grant.
+// refused: account never reads repository content outside the grant. What "limited" means,
+// and the grouping issue search allows, is in search.go.
 func (c *call) search() (Need, error) {
 	if !c.read() || len(c.low) != 2 {
 		return Need{}, refused("search is GET /search/{kind}")
@@ -553,12 +554,17 @@ func (c *call) search() (Need, error) {
 	}
 	kind := c.low[1]
 	route := "/search/" + kind
+	// Issue search has the advanced grammar when the call asks for it, as gh does.
+	issues := kind == "issues"
 	for k := range v {
-		if !searchParams[k] && !(kind == "labels" && k == "repository_id") {
-			return Need{}, badReq("search parameter " + k + " is not supported through aqmas (q, sort, order, per_page, page)")
+		if !searchParams[k] && !(kind == "labels" && k == "repository_id") && !(issues && k == "advanced_search") {
+			return Need{}, badReq("search parameter " + k + " is not supported through aqmas (q, sort, order, per_page, page, and advanced_search=true for issue search)")
 		}
 	}
-	repos, limited, canon, err := searchRepos(v.Get("q"))
+	if v.Has("advanced_search") && v.Get("advanced_search") != "true" {
+		return Need{}, badReq("search parameter advanced_search is true or absent")
+	}
+	repos, limited, canon, err := searchRepos(v.Get("q"), v.Has("advanced_search"))
 	if err != nil {
 		return Need{}, err
 	}
@@ -586,120 +592,6 @@ func (c *call) search() (Need, error) {
 }
 
 var searchParams = map[string]bool{"q": true, "sort": true, "order": true, "per_page": true, "page": true}
-
-var searchQualifiers = map[string]bool{"repo": true, "org": true, "user": true, "owner": true, "is": true, "state": true,
-	"label": true, "author": true, "assignee": true, "mentions": true, "commenter": true, "involves": true, "in": true,
-	"language": true, "type": true, "created": true, "updated": true, "closed": true, "merged": true, "sort": true,
-	"no": true, "base": true, "head": true, "milestone": true, "review": true, "reviewed-by": true,
-	"review-requested": true, "user-review-requested": true, "team-review-requested": true, "draft": true,
-	"status": true, "archived": true, "comments": true, "reactions": true, "interactions": true, "linked": true,
-	"path": true, "filename": true, "extension": true, "size": true, "fork": true, "stars": true, "forks": true,
-	"topic": true, "topics": true, "pushed": true, "license": true, "followers": true, "location": true, "repos": true,
-	"fullname": true, "team": true, "app": true, "reason": true, "symbol": true, "content": true, "hash": true,
-	"parent": true, "tree": true, "committer": true, "author-name": true, "author-email": true, "committer-name": true,
-	"committer-email": true, "author-date": true, "committer-date": true, "merge": true, "visibility": true}
-
-// searchRepos reads a search query strictly and returns it rebuilt (canon: its tokens joined by
-// single spaces, which is how GitHub gets it), and the repo: qualifiers with limited true when
-// they are what limits the search (at least one, none negated, no org:, user: or owner:).
-//
-// A token is a term, a quoted phrase ("..."), or QUALIFIER:VALUE with an exact lower-case
-// qualifier from searchQualifiers and a bare or quoted value, each optionally negated with "-".
-// A quote anywhere else, a backslash, control or unusual space characters, boolean operators,
-// parentheses and unknown qualifiers are refused.
-func searchRepos(q string) (repos []string, limited bool, canon string, err error) {
-	toks, err := searchTokens(q)
-	if err != nil {
-		return nil, false, "", err
-	}
-	widened := false
-	for _, t := range toks {
-		neg := strings.HasPrefix(t, "-")
-		body := strings.TrimPrefix(t, "-")
-		switch strings.ToLower(body) {
-		case "and", "or", "not":
-			// Operators in any case (the search may read them so); as words, quote them.
-			return nil, false, "", refused("search query: and, or and not are not supported through aqmas as bare words; quote them to search for the word")
-		}
-		if strings.HasPrefix(body, "\"") {
-			if !quotedPhrase(body) {
-				return nil, false, "", badReq("search query: a quoted phrase is one \"...\" token")
-			}
-			continue
-		}
-		if strings.ContainsAny(body, "()") {
-			return nil, false, "", refused("search query: parentheses are not supported through aqmas")
-		}
-		k, v, isQual := strings.Cut(body, ":")
-		if !isQual {
-			if strings.Contains(body, "\"") {
-				return nil, false, "", badReq("search query: a quote may only open a whole \"...\" phrase")
-			}
-			continue
-		}
-		if !searchQualifiers[k] {
-			return nil, false, "", refused("search query: qualifier " + k + ": is not one aqmas knows (qualifiers are lower case)")
-		}
-		if strings.Contains(v, "\"") && !quotedPhrase(v) {
-			return nil, false, "", badReq("search query: a quoted value is one \"...\" phrase")
-		}
-		switch k {
-		case "repo":
-			r := ghaccess.Normalise(strings.Trim(v, "\""))
-			if neg || !ghaccess.ValidName(r) {
-				widened = true
-				continue
-			}
-			repos = append(repos, r)
-		case "org", "user", "owner":
-			widened = true
-		}
-	}
-	canon = strings.Join(toks, " ")
-	if len(repos) == 0 || widened {
-		return nil, false, canon, nil
-	}
-	slices.Sort(repos)
-	return slices.Compact(repos), true, canon, nil
-}
-
-// quotedPhrase: exactly "..." with no quote or backslash inside.
-func quotedPhrase(s string) bool {
-	return len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && !strings.ContainsAny(s[1:len(s)-1], "\"\\")
-}
-
-// searchTokens splits on spaces outside double quotes. Only the ASCII space and tab separate
-// tokens; any other control or space character is refused.
-func searchTokens(q string) ([]string, error) {
-	var out []string
-	var cur strings.Builder
-	in := false
-	for _, r := range q {
-		switch {
-		case r == '\\':
-			return nil, badReq("search query: backslashes are not supported through aqmas")
-		case r == '"':
-			in = !in
-			cur.WriteRune(r)
-		case (r == ' ' || r == '\t') && !in:
-			if cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-			}
-		case r < 0x20 || r == 0x7f || r != ' ' && unicode.IsSpace(r) || unicode.Is(unicode.Cf, r):
-			return nil, badReq("search query: control and unusual space characters are not supported")
-		default:
-			cur.WriteRune(r)
-		}
-	}
-	if in {
-		return nil, badReq("search query: unbalanced quotes")
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out, nil
-}
 
 // uploads classifies uploads.github.com: release assets, and the files attached to issues,
 // pull requests and their comments (`gh ... --attach`).

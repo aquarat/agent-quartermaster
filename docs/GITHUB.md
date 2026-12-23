@@ -467,10 +467,26 @@ level and capabilities; a call that maps to nothing is refused.
   `author:`, `in:`, `language:`, ...) with a bare or one quoted value, optionally negated; no
   bare `and`/`or`/`not` in any case (quote them to search for the word), no parentheses. The
   only parameters are `q`, `sort`, `order`, `per_page` and `page` (and `repository_id` for label
-  search); `advanced_search`, `search_type` and anything else are refused. GitHub gets `q`
-  rebuilt from the tokens and the parameters re-encoded (`Need.Query`), not the caller's query
-  string. An issue, repository, code or commit search whose `repo:` qualifiers name only granted
-  repositories, none negated, without `org:`, `user:` or `owner:`, needs `read` on them; user
+  search, `advanced_search=true` for issue search); `search_type` and anything else are
+  refused. GitHub gets `q` rebuilt from the tokens and the parameters re-encoded
+  (`Need.Query`), not the caller's query string. **An advanced issue search** (`/search/issues` with
+  `advanced_search=true`, which is what `gh search issues|prs` sends; decision
+  `261223-144500-01`) also reads the exact words `AND` and `OR` between two terms, and
+  parentheses up to five deep, where `(` starts a term and `)` ends one (`( fix )
+  repo:acme/web`, `(repo:acme/web OR repo:acme/api)`); a negated group, a parenthesis inside a
+  term or an unquoted value, an operator without a term on each side and `NOT` are refused,
+  and the query is rebuilt with its groups (`(fix) repo:acme/web`). Without the parameter
+  they stay refused: GitHub's legacy grammar reads `(repo:acme/web)` as a word to look for
+  across GitHub, not as a limit. A search is **limited** when no `repo:` anywhere is negated
+  or names something that is not one `owner/name`, there is no `org:`, `user:` or `owner:`
+  anywhere, and the structure proves a bound (in the advanced grammar a space is AND, and AND
+  binds tighter than OR): terms joined only by AND or spaces need one bound term, terms with
+  an OR among them need every term bound, a group is bound when its content is, and a single
+  term is bound only when it is a `repo:` qualifier; without groups that is "at least one
+  `repo:`". So `repo:acme/web OR fix` and `(repo:acme/web OR fix) is:open` are not limited,
+  and `( fix OR repo:acme/api ) repo:acme/web` is. A limited issue, repository, code or
+  commit search needs `read` on **every** repository a `repo:` qualifier names, inside groups
+  too; user
   and topic search need `account` whatever the qualifiers (`repo:` does not limit them);
   otherwise issue and repository search need `account`, and **code and commit search are
   refused** (they return repository content). Anything else is refused.

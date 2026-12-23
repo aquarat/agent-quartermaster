@@ -513,28 +513,7 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 			g.selIDs(f.SelectionSet, map[string]bool{}, &inner, 1)
 			g.nodeSels = append(g.nodeSels, nodeSel{ids: ids, sel: f.SelectionSet, inner: inner})
 		case f.Name == "search":
-			sargs := f.ArgumentMap(g.vars)
-			q, _ := sargs["query"].(string)
-			repos, limited, _, err := searchRepos(q)
-			if err != nil {
-				g.fail(err.(*Refusal))
-				return
-			}
-			// Only these types are limited by repo: qualifiers as written; any other (users,
-			// semantic or hybrid issue search) is a search across GitHub.
-			switch typ, _ := sargs["type"].(string); typ {
-			case "ISSUE", "REPOSITORY", "DISCUSSION":
-			default:
-				limited = false
-			}
-			if limited {
-				g.repos = append(g.repos, repos...)
-			} else {
-				g.need(ghaccess.CapAccount)
-			}
-			// Results are identities only, limited or not: the query string is GitHub's to
-			// interpret, so aqmas does not vouch that every result is in a granted repository.
-			g.walk(f.SelectionSet, t, false, 1)
+			g.search(f, t)
 		case ownerTop[f.Name]:
 			g.args(f)
 			g.walk(f.SelectionSet, t, false, 1)

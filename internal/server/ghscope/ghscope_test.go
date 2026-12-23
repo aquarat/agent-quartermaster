@@ -195,7 +195,7 @@ func TestREST(t *testing.T) {
 		{"search mixed Not", apiQ("GET", "/search/issues", "q=repo:acme/web+Not+bug"), want{status: 403}},
 		{"search quoted or", apiQ("GET", "/search/issues", "q=repo:acme/web+%22or%22"), want{repos: web}},
 		{"search params", apiQ("GET", "/search/issues", "q=repo:acme/web&sort=created&order=asc&per_page=5&page=2"), want{repos: web}},
-		{"search advanced", apiQ("GET", "/search/issues", "q=repo:acme/web&advanced_search=true"), want{status: 400}},
+		{"search advanced", apiQ("GET", "/search/issues", "q=repo:acme/web&advanced_search=true"), want{repos: web}},
 		{"search type param", apiQ("GET", "/search/issues", "q=repo:acme/web&search_type=semantic"), want{status: 400}},
 		{"search users repo", apiQ("GET", "/search/users", "q=repo:acme/web"), want{caps: []string{"account"}}},
 		{"search topics repo", apiQ("GET", "/search/topics", "q=repo:acme/web"), want{caps: []string{"account"}}},
