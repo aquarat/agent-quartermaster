@@ -51,7 +51,7 @@ type Capability struct {
 
 // Capabilities is the catalogue, in the order cards list them.
 var Capabilities = []Capability{
-	{CapAccount, "account-wide lists: your repositories and organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", false},
+	{CapAccount, "account-wide lists: your repositories with their metadata (description, visibility, dates, languages, counts), organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", false},
 	{CapGists, "your gists: read, create, edit, delete", false},
 	{CapForks, "fork the granted repositories into your account or an organisation", false},
 	{CapApprove, "approve pull requests as you", true},

@@ -67,6 +67,20 @@ those decisions in their "owner decisions" sections.
   (an OR needs every term bound); every `repo:` named is touched. `gh search issues|prs`,
   `gh pr list|issue list` with filters and `gh pr status` classify; `gh status` and searches
   without `repo:` stay as they were.
+## GitHub `account`: repository metadata in `gh repo list`
+
+- `261223-144007-01-github-account-repo-list.md`: the owner widened `account` for one list:
+  in `repositories` of a user, an organisation or a `RepositoryOwner` (what `gh repo list
+  [OWNER]` reads) a repository may select metadata from a closed list (description,
+  visibility, dates, sizes, settings, languages, topics, licence, the owner's own permission,
+  counts of watchers, issues and pull requests by state), never content; `owner`, `parent`,
+  `templateRepository` and `defaultBranchRef` stay identities. No wider than REST's
+  `/user/repos` under `account`. 53 of gh's 67 `--json` fields work; templates, contact and
+  funding links, labels, milestones, the latest release, projects, assignable and mentionable
+  users, the owner's commit e-mails and the social image link are refused. Other lists
+  (starred, watching, a team's, search results), `repository(name:)` of an owner and
+  `gh project` are unchanged; the variants of `gh repo list` that search follow the search
+  rule. The card's wording for `account` says "with their metadata".
 
 ## GitHub attachments (Forgejo #28)
 

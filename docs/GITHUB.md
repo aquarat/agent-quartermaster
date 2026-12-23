@@ -209,7 +209,7 @@ Capabilities add what a level does not:
 
 | Capability | Allows | Risk |
 |---|---|---|
-| `account` | account-wide lists and harmless account state: your repositories and organisations by name, notifications, stars, watches, follows, issue and repository search, other users' public data; never the content of repositories outside the grant (code search and GraphQL traversal stay limited to granted repositories) | normal |
+| `account` | account-wide lists and harmless account state: your repositories and organisations by name, the metadata of the repositories in an owner's repository list (description, visibility, dates, languages, topics, licence, settings, counts: what `gh repo list` shows, §3.3), notifications, stars, watches, follows, issue and repository search, other users' public data; never the content of repositories outside the grant (code search and GraphQL traversal stay limited to granted repositories) | normal |
 | `gists` | your gists: read, create, edit, delete | normal |
 | `forks` | fork a granted repository (the fork must also be granted for pushes) | normal |
 | `approve` | approve pull requests as you | **high** |
@@ -558,19 +558,72 @@ level and capabilities; a call that maps to nothing is refused.
     `defaultBranchRef` limited the same way. An owner met in identity mode (a user in search
     results, say) may select owner identity fields, and its `repository(name:)` or
     `repositories` only with `account` and as identities.
-    Anything more is refused, with or without `account`. So a pull request's `headRepository`,
+    Anything more is refused, with or without `account` (the one exception is the metadata of
+    an owner's repository list, below). So a pull request's `headRepository`,
     `headRef`, `closingIssuesReferences`, a commit's `associatedPullRequests`, an issue's
     `linkedBranches`, `subIssues`, `parent`, a cross-reference's `source`, a project's items read
     as identities only.
   * **Owners** (users, organisations, bots, teams, mannequins, enterprises and interfaces of
     them): identity fields (`id`, `login`, `name`, `databaseId`, `url`, `avatarUrl`, `slug`,
     a team's `organization`) are free; any other field of an owner needs `account` (lists:
-    repositories by name, organisations, stars, ...), and what it reaches is foreign. `viewer`,
+    repositories, organisations, stars, ...), and what it reaches is foreign. `viewer`,
     `user`, `organization`, `repositoryOwner` and `enterprise` start foreign; `rateLimit`,
     `meta`, `license(s)`, `codeOfConduct(s)` are free; `resource(url:)` is refused; any other
     top-level field needs `account` and is foreign. Gists need `gists`; `Repository.collaborators`
     and `.deployKeys` need `admin`, as their REST reads do. `Ref.compare` with an `OWNER:` head
     is refused.
+  * **An owner's repository list** (decision `261223-144007-01`): `repositories` of a `User`,
+    an `Organization` or a `RepositoryOwner` (`viewer`, `user(login:)`, `organization(login:)`,
+    `repositoryOwner(login:)`, an owner node, the owner of an own repository), with any of its
+    filters. It needs `account` like every list of an owner, and its repositories are foreign,
+    but here a repository may select **metadata** beyond the identity fields, from a closed
+    list (`repolist.go`): what `gh repo list [OWNER]` reads, with or without `--json`,
+    `--visibility`, `--fork` or `--source`.
+    * Scalars: `id`, `databaseId`, `name`, `nameWithOwner`, `url`, `resourcePath`, `sshUrl`;
+      `description`, `descriptionHTML`, `shortDescriptionHTML`, `homepageUrl`, `mirrorUrl`,
+      `securityPolicyUrl`; `visibility`, `isPrivate`, `isFork`, `isArchived`, `isTemplate`,
+      `isMirror`, `isEmpty`, `isLocked`, `isDisabled`, `lockReason`, `isInOrganization`,
+      `isUserConfigurationRepository`, `usesCustomOpenGraphImage`; `createdAt`, `updatedAt`,
+      `pushedAt`, `archivedAt`; `diskUsage`, `forkCount`, `stargazerCount`; the switches
+      `has{Issues,Wiki,Projects,Discussions,PullRequests,Sponsorships}Enabled`,
+      `isBlankIssuesEnabled`, `isSecurityPolicyEnabled`, `mergeCommitAllowed`,
+      `squashMergeAllowed`, `rebaseMergeAllowed`, `autoMergeAllowed`, `allowUpdateBranch`,
+      `deleteBranchOnMerge`, `forkingAllowed`, `webCommitSignoffRequired`; the owner's own
+      relation `viewerPermission`, `viewerCanAdminister`, `viewerHasStarred`,
+      `viewerSubscription`, `viewerDefaultMergeMethod`.
+    * Small objects, with exactly these fields: `primaryLanguage { id name color }`;
+      `languages` (`totalCount`, `totalSize`, `pageInfo`, nodes as `primaryLanguage`, an
+      edge's `size`); `repositoryTopics` (`totalCount`, `pageInfo`, nodes `id`, `url`,
+      `resourcePath`, `topic { id name }`); `licenseInfo { id key name nickname spdxId url
+      pseudoLicense }`; `codeOfConduct { id key name url resourcePath }` (not its `body`).
+    * Counts: `watchers { totalCount }`, `issues { totalCount }` and `pullRequests {
+      totalCount }`, the last two with `states` as their only argument, so a count cannot be
+      asked by label, branch, author or mention.
+    * `owner`, `parent`, `templateRepository` and `defaultBranchRef` follow the identity rule
+      above, exactly as on any foreign repository (`defaultBranchRef { name }`, never its
+      `target`): metadata does not extend to a listed repository's parent.
+    * The connection itself: `totalCount`, `totalDiskUsage`, `pageInfo`, `nodes`, `edges {
+      cursor node }`.
+
+    Everything else on such a repository is refused, with or without `account`, whatever its
+    alias and through any fragment: `object`, `ref(s)`, nodes of issues, pull requests,
+    discussions, releases, milestones, labels and projects, `collaborators`,
+    `assignableUsers`, `mentionableUsers`, `stargazers`, `deployKeys`, `tempCloneToken`,
+    vulnerability alerts, rulesets, environments, packages, the templates, `contactLinks` and
+    `fundingLinks` (read from files of the repository), `latestRelease`, `openGraphImageUrl`
+    (a link that serves the image to whoever holds it), `viewerDefaultCommitEmail` and
+    `viewerPossibleCommitEmails` (the owner's e-mail addresses: `user`), and any argument not
+    named above. So of the 67 fields `gh repo list --json` offers (gh 2.103.3), 53 work and
+    those 14 are refused by name; ask for them on a granted repository with `gh repo view`.
+    The list is no wider than REST already was: `GET /user/repos`, `/users/{login}/repos` and
+    `/orgs/{org}/repos` need `account` and answer with GitHub's whole repository object. The
+    rule is for this list only: `repository(name:)` of an owner, `starredRepositories`,
+    `watching`, `repositoriesContributedTo`, `topRepositories`, `pinnedItems`, a team's or a
+    topic's repositories, forks, parents and search results stay identities, an owner's
+    `issues`, `pullRequests` and projects stay as they were (`gh project` is refused), and
+    `gh repo list` with `--language`, `--topic`, `--archived`, `--no-archived` or
+    `--visibility internal` is a `search` of type `REPOSITORY` and follows the search rule
+    above.
   * **Mutations**: a table maps each known mutation to a level and capabilities
     (`addPullRequestReview`/`submitPullRequestReview` with `APPROVE` → `approve`;
     `createRepository`, `cloneTemplateRepository` → `create` with the new name;
@@ -630,7 +683,9 @@ level and capabilities; a call that maps to nothing is refused.
   it can mention other repositories: titles and numbers of cross-referenced issues (identity
   fields), REST timelines, sub-issue lists and parents of a granted repository's issues, issue
   search results with `account` (REST returns their bodies), notifications and `/issues` with
-  `account`. Labels and milestones reached through a timeline event are taken to be the
+  `account`, and with `account` the metadata of every repository in an owner's repository
+  list (descriptions, topics, language sizes, dates and counts say something about a
+  repository the grant does not name; its content stays out). Labels and milestones reached through a timeline event are taken to be the
   repository's own. **Fork networks**: repositories of one fork network share git objects, so
   a call that names a commit or tree by SHA in a granted repository (the git data API, `createRef`,
   `updateRef`, `mergeBranch`, `createCommitOnBranch`'s `expectedHeadOid`, a push) can reference an

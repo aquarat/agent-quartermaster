@@ -37,7 +37,9 @@ import (
 //     may select identity fields only (id, url, number, title, name, state, oid, ...); anything
 //     more is refused, with or without CapAccount.
 //   - Owners (users, organisations, bots, teams, ...): identity fields are free; any other field
-//     of an owner needs CapAccount (lists: repositories by name, organisations, stars, ...).
+//     of an owner needs CapAccount (lists: repositories, organisations, stars, ...). In an
+//     owner's `repositories` list a repository may also select metadata from a closed list
+//     (repolist.go), never content.
 //   - Gists need CapGists.
 //   - Mutations: only those in mutationRules, with their capabilities; every ID-typed argument
 //     and input field is resolved and must belong to a repository (which the call then touches)
@@ -580,6 +582,12 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 				g.walk(x.SelectionSet, t, own, depth+1)
 			case own && g.scope.sameRepo(parent, x.Name, t):
 				g.walk(x.SelectionSet, t, true, depth+1)
+			case g.repoList(parent, x.Name, t):
+				// An owner's repository list: repository metadata (repolist.go).
+				g.need(ghaccess.CapAccount)
+				if !g.meta(x.SelectionSet, repoListSpec, t, depth+1) {
+					return
+				}
 			case !g.identity(x.SelectionSet, t, depth+1):
 				if g.err == nil {
 					g.fail(refused("GraphQL " + parent + "." + x.Name + " can reach a repository the call cannot attribute: select only identity fields there (id, url, number, title, name, state, nameWithOwner, oid)"))

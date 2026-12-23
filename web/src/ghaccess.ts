@@ -19,7 +19,7 @@ export interface Capability {
 
 /** The catalogue, in the order cards list them (internal/ghaccess.Capabilities). */
 export const CAPABILITIES: readonly Capability[] = [
-  { name: "account", title: "account-wide lists: your repositories and organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", high_risk: false },
+  { name: "account", title: "account-wide lists: your repositories with their metadata (description, visibility, dates, languages, counts), organisations by name, notifications, stars, issue and repository search; never the content of repositories outside the grant", high_risk: false },
   { name: "gists", title: "your gists: read, create, edit, delete", high_risk: false },
   { name: "forks", title: "fork the granted repositories into your account or an organisation", high_risk: false },
   { name: "approve", title: "approve pull requests as you", high_risk: true },

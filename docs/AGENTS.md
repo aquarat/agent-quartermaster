@@ -741,7 +741,8 @@ call against one grant the owner approved and adds the token on the bastion.
   github.com remotes of the current directory are used and printed. `--access read` (the
   default) or `write` (push, branches, issues, pull requests, comments and the files attached
   to them with `gh ... --attach`, merging, releases; a push starts the repository's
-  workflows). `--cap NAME` adds a capability: `account` (account-wide reads, search across
+  workflows). `--cap NAME` adds a capability: `account` (account-wide reads such as
+  `gh repo list`, which shows names and metadata but no repository's content; search across
   GitHub), `gists`, `forks`, and the **high-risk** ones
   `approve` (approve pull requests as the owner), `actions`, `workflows` (files under
   `.github/workflows`), `secrets`, `admin`, `delete`, `create`, `org`, `user`. A high-risk
