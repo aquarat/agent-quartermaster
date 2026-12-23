@@ -35,6 +35,15 @@ github_scenario() {
   # The API with curl (and gh where installed), unchanged URLs.
   timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS https://api.github.com/repos/acme/web </dev/null >"$w/curl.out" 2>"$w/curl.err" || { cat "$w/curl.err"; fail 'curl through aqmas gh'; }
   grep -q '"acme/web"\|"full_name"' "$w/curl.out" || fail "curl answer: $(cat "$w/curl.out")"
+  # An encoded slash (%2F) in a file path, as gh writes it: the same file as with "/", and a
+  # workflow file still needs the workflows capability.
+  timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS -X PUT -H 'Content-Type: application/json' --data '{"message":"m","content":"aW50ZXJvcA=="}' \
+    'https://api.github.com/repos/acme/web/contents/docs%2Fnote.md' </dev/null >"$w/slash-put.out" 2>"$w/slash-put.err" || { cat "$w/slash-put.err"; fail 'a contents path with %2F through aqmas gh'; }
+  timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS https://api.github.com/repos/acme/web/contents/docs/note.md </dev/null >"$w/slash-get.out" 2>"$w/slash-get.err" || { cat "$w/slash-get.err"; fail 'the file written with %2F was not found under its plain path'; }
+  grep -q 'aW50ZXJvcA==' "$w/slash-get.out" || fail "the file written with %2F: $(cat "$w/slash-get.out")"
+  if timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS -X PUT -H 'Content-Type: application/json' --data '{"message":"m","content":"b246IHB1c2g="}' \
+    'https://api.github.com/repos/acme/web/contents/.github%2Fworkflows%2Fslash.yml' </dev/null >/dev/null 2>"$w/slash-wf.err"; then fail 'a workflow file was written through %2F under a plain write grant'; fi
+  grep -q -- '--cap workflows' "$w/slash-wf.err" || fail "the %2F workflow refusal does not name the capability: $(cat "$w/slash-wf.err")"
   if command -v gh >/dev/null; then
     local -a ghx=(timeout 60 "$AQMAS" gh --repo acme/web --access write --)
     "${ghx[@]}" gh api repos/acme/web </dev/null >"$w/gh.out" 2>"$w/gh.err" || { cat "$w/gh.err"; fail 'gh api through aqmas gh'; }

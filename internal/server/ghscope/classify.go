@@ -38,7 +38,7 @@ func badReq(msg string) *Refusal  { return refuse(http.StatusBadRequest, "bad_re
 // Peek says how many body bytes Classify needs for this call (0: none). The proxy reads at
 // most that many before classifying and forwards them followed by the rest of the body.
 func Peek(host, method, path, rawQuery string) int {
-	segs, err := splitPath(path)
+	segs, err := splitHostPath(host, path)
 	if err != nil {
 		return 0
 	}
@@ -96,7 +96,7 @@ func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
 			return Need{}, badReq("method-override headers are refused")
 		}
 	}
-	segs, err := splitPath(r.Path)
+	segs, err := splitHostPath(r.Host, r.Path)
 	if err != nil {
 		return Need{}, err
 	}
@@ -178,9 +178,71 @@ func (c *call) need(route string, repos []string, caps ...string) Need {
 	return Need{Repositories: repos, Level: c.level(), Caps: caps, Write: !c.read(), Route: c.r.Method + " " + c.r.Host + route}
 }
 
+// slashTails are the routes under /repos/{owner}/{repo} (and /repositories/{id}) whose last
+// parameter is a ref, a branch, a tag, a label or a file path: a name that may hold "/", which
+// gh and other clients send as %2F. They are the parameters GitHub's REST description marks
+// multi-segment (the ones addressed by commit or tree SHA left out), and a label's name.
+// After these words, and nowhere else, a segment may decode to a value with "/" in it; the
+// value is then read as the segments it names, so "git/refs/heads%2Ffix" is classified exactly
+// as "git/refs/heads/fix" is (decision 261223-143507-01).
+var slashTails = [][]string{
+	{"branches"}, {"commits"}, {"compare"}, {"contents"},
+	{"git", "matching-refs"}, {"git", "ref"}, {"git", "refs"},
+	{"labels"}, {"readme"}, {"releases", "tags"}, {"rules", "branches"},
+	{"tarball"}, {"zipball"},
+}
+
+// tailStart is the index of the first escaped segment of a slash tail, or -1 when the path is
+// not one of slashTails. The segments before the tail are compared as written: the repository
+// (or its ID) and the route words carry no percent-encoding at all.
+func tailStart(host string, raw []string) int {
+	if host != HostAPI || len(raw) < 3 {
+		return -1
+	}
+	at := 0
+	switch {
+	case strings.EqualFold(raw[0], "repos") && !strings.Contains(raw[1], "%") && !strings.Contains(raw[2], "%"):
+		at = 3
+	case strings.EqualFold(raw[0], "repositories") && !strings.Contains(raw[1], "%"):
+		at = 2
+	default:
+		return -1
+	}
+next:
+	for _, words := range slashTails {
+		if len(raw) <= at+len(words) {
+			continue
+		}
+		for i, w := range words {
+			if !strings.EqualFold(raw[at+i], w) {
+				continue next
+			}
+		}
+		return at + len(words)
+	}
+	return -1
+}
+
+// encodedTwice reports whether a decoded segment still holds a percent-escape ("%2F" from
+// "%252F"): a server that decoded once more would read another path than the one classified.
+func encodedTwice(s string) bool {
+	for i := 0; i+2 < len(s); i++ {
+		if s[i] == '%' && isHex(s[i+1]) && isHex(s[i+2]) {
+			return true
+		}
+	}
+	return false
+}
+
 // splitPath checks the escaped path (the Cloudflare proxy's rules, docs/CLOUDFLARE.md §3.1)
-// and returns its decoded segments.
-func splitPath(path string) ([]string, error) {
+// and returns its decoded segments. No segment may decode to a value with "/" in it.
+func splitPath(path string) ([]string, error) { return splitHostPath("", path) }
+
+// splitHostPath is splitPath for a call to host: on api.github.com the tail of a slashTails
+// route may hold encoded slashes, and each segment of it decodes to one or more segments.
+// Every decoded segment passes the same checks either way (not empty, no dot segment, no
+// backslash or NUL), so "a%2F..%2Fb", "a%2F%2Fb" and a trailing "%2F" are refused.
+func splitHostPath(host, path string) ([]string, error) {
 	if len(path) < 1 || path[0] != '/' {
 		return nil, badPath("empty path")
 	}
@@ -199,7 +261,8 @@ func splitPath(path string) ([]string, error) {
 		return nil, badPath("invalid percent-encoding")
 	}
 	raw := strings.Split(path[1:], "/")
-	out := make([]string, len(raw))
+	tail := tailStart(host, raw)
+	out := make([]string, 0, len(raw))
 	for i, s := range raw {
 		switch s {
 		case "":
@@ -208,10 +271,24 @@ func splitPath(path string) ([]string, error) {
 			return nil, badPath("dot segment in path")
 		}
 		d, err := url.PathUnescape(s)
-		if err != nil || d == "" || d == "." || d == ".." || strings.ContainsAny(d, "/\\\x00") {
+		if err != nil {
 			return nil, badPath("percent-encoded segment decodes to a forbidden value")
 		}
-		out[i] = d
+		parts := []string{d}
+		if tail >= 0 && i >= tail {
+			if encodedTwice(d) {
+				return nil, badPath("percent-encoded twice: encode the path once")
+			}
+			parts = strings.Split(d, "/")
+		} else if strings.Contains(d, "/") {
+			return nil, badPath("an encoded slash (%2F) is accepted only in a ref, branch, tag, label or file path that ends a /repos/{owner}/{repo} route")
+		}
+		for _, p := range parts {
+			if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\\x00") {
+				return nil, badPath("percent-encoded segment decodes to a forbidden value")
+			}
+		}
+		out = append(out, parts...)
 	}
 	return out, nil
 }

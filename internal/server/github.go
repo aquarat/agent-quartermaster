@@ -574,6 +574,13 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	deadline := time.Now().Add(GHProxyTimeout)
 	_ = rc.SetReadDeadline(deadline)
 	_ = rc.SetWriteDeadline(deadline)
+	// The path is judged and forwarded as the bytes the caller sent. Go rebuilds the escaped
+	// path from the decoded one when the target holds a byte it would escape (a quote, "|",
+	// "<", a raw byte above 0x7f): "%2F" would become "/" and the call another path.
+	if target, _, _ := strings.Cut(r.RequestURI, "?"); target != r.URL.EscapedPath() {
+		ghFail(w, http.StatusBadRequest, "bad_path", "character not allowed in path", "")
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/gh/")
 	host, path, _ := strings.Cut(rest, "/")
 	path = "/" + path

@@ -337,7 +337,8 @@ later spike.
 On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 
 1. checks the host (one of the three), the method (`GET HEAD POST PUT PATCH DELETE`), the escaped
-   path and query (CLOUDFLARE.md §3.1 rules; method-override headers refused);
+   path and query (CLOUDFLARE.md §3.1 rules, and an encoded slash only where §3.3 "Paths"
+   allows one; method-override headers refused);
 2. asks the route catalogue (§3.3) what the call needs, reading the start of the body where a
    rule needs it;
 3. picks the first offered grant that is the caller's, live, from the same address and allows
@@ -348,7 +349,9 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
    `Authorization: Basic` of `<login>:<PAT>` (git on `github.com`), streaming the body; **never
    follows redirects** (decision `261130-163000-01` on tokenised download URLs). A GET or HEAD
    whose length is not an explicit 0 is refused, and reads go upstream with no body; the agent
-   listener speaks HTTP/1.1 only (decision `261130-173000-01`). A query the decision parsed (search) is forwarded as rebuilt from what
+   listener speaks HTTP/1.1 only (decision `261130-173000-01`). The path goes upstream as the
+   escaped bytes the decision read, never decoded and encoded again (`%2F` stays `%2F`; a
+   request target Go would have to re-escape is refused, 400 `bad_path`). A query the decision parsed (search) is forwarded as rebuilt from what
    was parsed. A body the decision had to read (GraphQL, reviews, repository creation,
    forks, LFS batches, settings) is decoded strictly (exact key names, no duplicate key at any
    level, no unknown key where the shape is known, no `Content-Encoding`) and the **re-serialised**
@@ -378,12 +381,34 @@ level and capabilities; a call that maps to nothing is refused.
   a body must not be compressed (400) and the call must carry no query string (400), which
   GitHub might read in the body's place. A query parameter may appear once and never as
   `key[]`. `POST /graphql` takes exactly `query`, `variables` and `operationName`.
+* **Paths.** The escaped path is checked as the Cloudflare proxy checks one: a fixed set of
+  characters, valid percent-escapes, no empty segment, and no segment that is or decodes to `.`
+  or `..`, or decodes to a value with `\`, a NUL or `/` in it. One exception (decision
+  `261223-143507-01`): gh and other clients write a ref, a branch, a tag, a label or a file
+  path as one path parameter, its slashes as `%2F` (`git/refs/heads%2Ffix`,
+  `contents/.github%2Fworkflows%2Fci.yml`). On `api.github.com`, under `/repos/{owner}/{repo}/`
+  or `/repositories/{id}/`, the segments after `branches`, `commits`, `compare`, `contents`,
+  `git/ref`, `git/refs`, `git/matching-refs`, `labels`, `readme`, `releases/tags`,
+  `rules/branches`, `tarball` and `zipball` may hold `%2F` (the parameters GitHub's REST
+  description marks as multi-segment, less those named by SHA, plus a label's name). Such a
+  segment is read as the segments it names, so the call is classified **exactly as the same
+  path written with `/`**: a `PUT` of `contents/.github%2Fworkflows%2Fci.yml` needs
+  `workflows`, `compare/main...OWNER%3AREPO%3Aa%2Fb` touches `OWNER/REPO`. Every segment
+  after decoding passes the checks above, so `a%2F..%2Fb`, `a%2F%2Fb` and a trailing `%2F`
+  are refused, and in these tails so is a value that still holds a percent-escape after
+  decoding (`%252F`: encoded twice). The owner, the repository (or its ID) and the route
+  words must be written without any percent-encoding for the exception to apply, and no rule
+  that reads a position (`environments/{name}/secrets`, `actions/...`, `issues/{n}/...`,
+  `pulls/{n}/...`) is on a listed route, except branch protection, which is recognised
+  wherever `protection` follows the first segment of the branch's name. An encoded slash
+  anywhere else, and on `github.com` and `uploads.github.com`, is refused (400 `bad_path`).
 * **REST under `/repos/{owner}/{repo}/...`** (and `/repositories/{id}/...`, mapped to the name
   through a cached lookup): the repository is the path's. GET/HEAD need `read`, other methods
   `write`, except the capability routes: reading `hooks` (with their deliveries), deploy `keys`,
   `collaborators`, `invitations`, `teams` and `actions/runners` → `admin` even for GET;
   settings (`PATCH /repos/{o}/{r}`), visibility and
-  archiving, `hooks`, `keys`, `collaborators`, `invitations`, `branches/*/protection`, `rulesets`,
+  archiving, `hooks`, `keys`, `collaborators`, `invitations`, `branches/{branch}/protection`
+  (the branch's name may hold slashes, encoded or not), `rulesets`,
   `environments` writes, `pages` writes, `actions/runners`, `actions/permissions`,
   `vulnerability-alerts`, `automated-security-fixes`, `private-vulnerability-reporting`,
   `interaction-limits`, `autolinks`, `topics`, `properties` → `admin`; `DELETE /repos/{o}/{r}`,
@@ -624,7 +649,12 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   unattributable or unknown. One route is attributed by a query parameter alone (an
   attachment's `repository_id`, §3.3): there the query is exactly three known parameters,
   rebuilt for GitHub, and the body may only be the file's bytes, so that nothing else in the
-  call can name another repository to GitHub.
+  call can name another repository to GitHub. An encoded slash (`%2F`) is accepted only in
+  the tail of the routes §3.3 "Paths" lists, after an owner, a repository and route words
+  written without percent-encoding, and is judged as the slash it stands for; GitHub gets
+  the path's bytes as they were judged. What rests on GitHub: that in those parameters it
+  reads `%2F` as the `/` of a name, as its REST description says, and never as something the
+  same path written with `/` would not need.
 * **The local proxy** answers only its bearer on loopback; another user cannot use it, the same user
   can (the host is one trust domain). Its CA is per run, name-constrained, its key never written.
 * **The approval page** is trusted as everywhere; the CLI prints the Ref and what it asked for and,
@@ -639,7 +669,9 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
   stands for the three hosts.
 * `ghscope` tables: every rule, capability and level; path tricks; search; GraphQL vectors including
-  gh's own queries and traversal and mutation attacks.
+  gh's own queries and traversal and mutation attacks. Encoded slashes (`encodedslash_test.go`):
+  gh's own paths, the refusals, and every listed route, method and tail classified the same
+  with `%2F` as with `/`.
 * Server: grant selection, address binding, 423 after restart and Reopen, revocation at the next
   call, workflow-token choice, audit and notices, no token in DB, WAL, logs or audit (sentinel),
   the item unreachable through every env, secret, signer and SSH route; check again (423 while

@@ -382,8 +382,10 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		return c.need(route, repos, ghaccess.CapAdmin), nil
 	case c.read():
 		return c.need(route, repos), nil
-	case adminRoutes[r0], r0 == "actions" && adminActions[r1], r0 == "branches" && len(rest) >= 3 && rest[2] == "protection",
+	case adminRoutes[r0], r0 == "actions" && adminActions[r1], r0 == "branches" && len(rest) >= 3 && slices.Contains(rest[2:], "protection"),
 		r0 == "code-scanning" && r1 == "default-setup":
+		// A branch's name may hold "/" (branches/release/1.0/protection, or release%2F1.0), so
+		// "protection" anywhere after the first segment of the name is taken for the route word.
 		return c.need(route, repos, ghaccess.CapAdmin), nil
 	case r0 == "actions", r0 == "dispatches", r0 == "deployments",
 		(r0 == "check-suites" || r0 == "check-runs") && len(rest) == 3 && rest[2] == "rerequest":

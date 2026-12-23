@@ -32,6 +32,17 @@ those decisions in their "owner decisions" sections.
   attribute nothing, actor IDs are resolved like every ID; `agentAssignment` is refused;
   assigning or asking Copilot was already possible under `write` and gets no capability
   (noted for the owner).
+## GitHub: encoded slashes in REST paths (gh coverage)
+
+- `261223-143507-01-github-encoded-slashes.md`: on `api.github.com`, under a repository named
+  by literal segments, the tail after `branches`, `commits`, `compare`, `contents`, `git/ref`,
+  `git/refs`, `git/matching-refs`, `labels`, `readme`, `releases/tags`, `rules/branches`,
+  `tarball` and `zipball` may hold `%2F` and is classified exactly as the same path written
+  with `/` (workflow files, compare and its other repositories included); dot, empty, backslash
+  and NUL segments after decoding and double encoding are refused; the path is forwarded
+  byte for byte; every other route, `environments/{name}/...` among them, and the other two
+  hosts keep refusing it. Branch protection needs `admin` wherever the branch's slashes are
+  (`branches/release/1.0/protection` needed only `write`).
 
 ## GitHub attachments (Forgejo #28)
 
