@@ -425,7 +425,9 @@ level and capabilities; a call that maps to nothing is refused.
   (the branch's name may hold slashes, encoded or not), `rulesets`,
   `environments` writes, `pages` writes, `actions/runners`, `actions/permissions`,
   `vulnerability-alerts`, `automated-security-fixes`, `private-vulnerability-reporting`,
-  `interaction-limits`, `autolinks`, `topics`, `properties` → `admin`; `DELETE /repos/{o}/{r}`,
+  `interaction-limits`, `autolinks`, `topics`, `properties` → `admin` (any other write method
+  on `/repos/{o}/{r}` itself, `POST` or `PUT`, is refused: GitHub has taken `POST` for
+  `PATCH`); `DELETE /repos/{o}/{r}`,
   `transfer`, renames (`PATCH` with another `name`) → `delete`; secrets and variables of
   Actions, Dependabot, Codespaces and environments (reads and writes), and creating codespaces
   (`POST codespaces`, `POST pulls/{n}/codespaces`: a codespace receives the Codespaces secrets)

@@ -11,6 +11,14 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub: settings by PATCH only, the push exemption on the git host only
+
+- `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on
+  `/repos/{owner}/{repo}` (and by ID) are refused instead of being a plain write (GitHub has
+  taken `POST` for `PATCH`, which needs `admin`); the exemption of a push from "no query
+  string, no content coding beside a body the decision reads" applies on the git host only,
+  not to an API repository named `git-receive-pack`.
+
 ## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3)
 
 - `261223-143804-01-github-type-introspection.md`: a query made only of `__type(name:)`
@@ -32,6 +40,7 @@ those decisions in their "owner decisions" sections.
   attribute nothing, actor IDs are resolved like every ID; `agentAssignment` is refused;
   assigning or asking Copilot was already possible under `write` and gets no capability
   (noted for the owner).
+
 ## GitHub: request headers (gh coverage)
 
 - `261223-144245-01-github-request-headers.md`: besides the ten headers passed on before,
@@ -54,6 +63,7 @@ those decisions in their "owner decisions" sections.
   byte for byte; every other route, `environments/{name}/...` among them, and the other two
   hosts keep refusing it. Branch protection needs `admin` wherever the branch's slashes are
   (`branches/release/1.0/protection` needed only `write`).
+
 ## GitHub search: limited GraphQL results, advanced issue search
 
 - `261223-144500-01-github-search-limits.md`: the results of a GraphQL `search` limited by
@@ -67,6 +77,7 @@ those decisions in their "owner decisions" sections.
   (an OR needs every term bound); every `repo:` named is touched. `gh search issues|prs`,
   `gh pr list|issue list` with filters and `gh pr status` classify; `gh status` and searches
   without `repo:` stay as they were.
+
 ## GitHub `account`: repository metadata in `gh repo list`
 
 - `261223-144007-01-github-account-repo-list.md`: the owner widened `account` for one list:

@@ -294,7 +294,9 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		case http.MethodDelete:
 			return c.need(route, repos, ghaccess.CapDelete), nil
 		}
-		return c.need(route, repos), nil
+		// GitHub has taken POST where it documents PATCH: no other method may reach the
+		// repository's settings as a plain write.
+		return Need{}, refused("a repository's settings are changed with PATCH /repos/{owner}/{repo}")
 	case r0 == "transfer":
 		return c.need(route, repos, ghaccess.CapDelete), nil
 	case r0 == "generate" && len(rest) == 1 && m == http.MethodPost:

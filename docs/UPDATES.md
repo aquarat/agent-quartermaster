@@ -496,6 +496,23 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**Unreleased: rolling back the next release to 0.26.0.** The automatic rollback right after an
+install is unaffected. Going further back, to 0.25.0, also needs the 0.26.0 notes below.
+Nothing needs doing first.
+
+- **GitHub: gh's commands through `aqmas gh` (Forgejo #28, #30; the decision records of
+  2026-12-23).** Nothing is stored differently: the changes are in the route catalogue, the
+  proxy's body limits and forwarded headers, and the wording of the `account` capability.
+  After a rollback the calls 0.26.0 refused are refused again: attachment uploads
+  (`gh ... --attach`), `gh pr edit` and the default `gh pr view` and `gh issue view` (field
+  merging), gh's feature detection (`__type`), limited GraphQL searches read in full and
+  advanced issue search, `--reviewer` and `--assignee`, `gh pr checks`, `%2F` in REST paths,
+  and repository metadata in `gh repo list` under `account`. Grants keep their repositories,
+  level and capabilities; open ones just allow less. Two refusals go away with the rollback:
+  `POST`/`PUT` on `/repos/{owner}/{repo}` are a plain write again, and a write to
+  `branches/{name with slashes}/protection` needs only `write` again. A fleet CLI newer than
+  the broker keeps working: the broker drops the headers the newer local proxy passes on.
+
 **Rolling back from 0.26.0 to 0.25.0.** The automatic rollback right after an
 install is unaffected. Going further back, to 0.24.0, also needs the 0.25.0 notes below.
 Nothing needs doing first.

@@ -116,7 +116,7 @@ func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
 	}
 	// A body the decision reads must be the bytes the decision read: no content coding, and no
 	// query string that GitHub might read in its place.
-	if n := Peek(r.Host, r.Method, r.Path, r.RawQuery); n > 0 && !strings.HasSuffix(r.Path, "/git-receive-pack") {
+	if n := Peek(r.Host, r.Method, r.Path, r.RawQuery); n > 0 && !(r.Host == HostGit && strings.HasSuffix(r.Path, "/git-receive-pack")) {
 		if ce := strings.TrimSpace(r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
 			return Need{}, badReq("a compressed body cannot be checked by the proxy; send it uncompressed")
 		}

@@ -173,6 +173,13 @@ func TestREST(t *testing.T) {
 		{"runners read", api("GET", "/repos/acme/web/actions/runners"), want{repos: web, caps: []string{"admin"}}},
 		{"by id hooks", api("GET", "/repositories/42/hooks"), want{repos: web, caps: []string{"admin"}}},
 		{"by id secrets", api("GET", "/repositories/42/actions/secrets"), want{repos: web, caps: []string{"secrets"}}},
+		// Settings only by PATCH (admin): GitHub has taken POST in its place.
+		{"repo settings by POST", apiBody("POST", "/repos/acme/web", map[string]any{"private": false}), want{status: 403}},
+		{"repo settings by PUT", apiBody("PUT", "/repos/acme/web", map[string]any{"private": false}), want{status: 403}},
+		{"by id settings by POST", apiBody("POST", "/repositories/42", map[string]any{"name": "x"}), want{status: 403}},
+		// The push's exemption from "no query string beside a body the decision reads" is the
+		// git host's alone: a repository of that name gets none on the API.
+		{"settings of a repository named git-receive-pack, with a query", Request{Host: HostAPI, Method: "PATCH", Path: "/repos/acme/git-receive-pack", RawQuery: "name=x", Body: []byte(`{"description":"d"}`)}, want{status: 400}},
 		{"by id delete", api("DELETE", "/repositories/42"), want{repos: web, level: W, caps: []string{"delete"}, write: true}},
 		{"by id approve", apiBody("POST", "/repositories/42/pulls/3/reviews", map[string]any{"event": "APPROVE"}), want{repos: web, level: W, caps: []string{"approve"}, write: true}},
 		{"organizations list", api("GET", "/organizations"), want{caps: []string{"account"}}},
