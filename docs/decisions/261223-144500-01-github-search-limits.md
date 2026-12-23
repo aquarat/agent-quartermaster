@@ -112,7 +112,22 @@ rebuilt query gives the same decision (`TestSearchReader`).
 
 The query string of a GraphQL search is not rewritten: it sits in the document or its
 variables, which are forwarded re-serialised. What the reader accepts differs from its rebuilt
-form only in the number of spaces and tabs between tokens, parentheses included.
+form only in the number of spaces between tokens, parentheses included.
+
+**A tab is refused (independent review, 2026-12-23, before release).** The reader first took
+a tab as a separator, like a space. GitHub does not: it ends a qualifier's value at a space
+only, so in `sort:stars<TAB>repo:acme/web is:private` the reader saw a `repo:` qualifier where
+GitHub saw one `sort:` with a junk value and no `repo:` at all, a search across everything
+the token can see, which this change would then have read in full under a read grant for
+`acme/web`. Checked against GitHub's public REST search: `-label:zzqq<TAB>repo:octocat/
+Spoon-Knife readme` answered about 69.5 million issues from unrelated repositories, with and
+without `advanced_search=true`; the same with a space, 4,590, all in that repository. A tab
+is now refused like every other control character, in REST and GraphQL searches alike (REST
+was not exposed: its query goes out rebuilt with spaces). The lesson for this reader: where
+the query reaches GitHub as written, every character the reader treats as structure must be
+one GitHub treats the same way; only the ASCII space, the double quote, the colon after a
+known qualifier, a leading `-`, and with the advanced grammar parentheses and the words
+`AND` and `OR`, are.
 
 **What classifies now** (the classifier run on gh 2.103.3's recorded requests, in the tests):
 `gh search issues|prs` with `--repo`; `gh pr list` and `gh issue list` with `--search`,

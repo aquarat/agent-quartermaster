@@ -177,6 +177,15 @@ func TestREST(t *testing.T) {
 		{"repo settings by POST", apiBody("POST", "/repos/acme/web", map[string]any{"private": false}), want{status: 403}},
 		{"repo settings by PUT", apiBody("PUT", "/repos/acme/web", map[string]any{"private": false}), want{status: 403}},
 		{"by id settings by POST", apiBody("POST", "/repositories/42", map[string]any{"name": "x"}), want{status: 403}},
+		// Routes decided on a POST's body take no other write method.
+		{"review by PUT", apiBody("PUT", "/repos/acme/web/pulls/3/reviews", map[string]any{"event": "APPROVE"}), want{status: 403}},
+		{"review by PATCH", apiBody("PATCH", "/repos/acme/web/pulls/3/reviews", map[string]any{"event": "APPROVE"}), want{status: 403}},
+		{"review event by PUT", apiBody("PUT", "/repos/acme/web/pulls/3/reviews/9/events", map[string]any{"event": "APPROVE"}), want{status: 403}},
+		{"fork by PUT", apiBody("PUT", "/repos/acme/web/forks", map[string]any{"organization": "evil"}), want{status: 403}},
+		{"generate by PATCH", apiBody("PATCH", "/repos/acme/web/generate", map[string]any{"owner": "evil", "name": "x"}), want{status: 403}},
+		{"new pull by PUT", apiBody("PUT", "/repos/acme/web/pulls", map[string]any{"head": "evil:x", "base": "main"}), want{status: 403}},
+		{"by id review by PUT", apiBody("PUT", "/repositories/42/pulls/3/reviews", map[string]any{"event": "APPROVE"}), want{status: 403}},
+		{"a review still updated by PUT", apiBody("PUT", "/repos/acme/web/pulls/3/reviews/9", map[string]any{"body": "b"}), want{repos: web, level: W, write: true}},
 		// The push's exemption from "no query string beside a body the decision reads" is the
 		// git host's alone: a repository of that name gets none on the API.
 		{"settings of a repository named git-receive-pack, with a query", Request{Host: HostAPI, Method: "PATCH", Path: "/repos/acme/git-receive-pack", RawQuery: "name=x", Body: []byte(`{"description":"d"}`)}, want{status: 400}},
@@ -862,6 +871,22 @@ func mustBody(query string, vars map[string]any) []byte {
 	return b
 }
 
+// agentAssignment is an input of four mutations; it is refused in each, and each still passes
+// without it.
+func TestAgentAssignmentRefused(t *testing.T) {
+	agent := `agentAssignment:{customInstructions:"x", baseRef:"main"}`
+	for name, in := range map[string]string{
+		"createIssue":                `repositoryId:"R_web", title:"t"`,
+		"updateIssue":                `id:"I_1", title:"t"`,
+		"addAssigneesToAssignable":   `assignableId:"I_1", assigneeIds:["U_alice"]`,
+		"replaceActorsForAssignable": `assignableId:"I_1", actorIds:["U_alice"]`,
+	} {
+		check(t, name, gql(`mutation { `+name+`(input:{`+in+`}) { clientMutationId } }`, nil, ""), want{repos: web, level: ghaccess.LevelWrite, write: true})
+		check(t, name+" with agentAssignment", gql(`mutation { `+name+`(input:{`+in+`, `+agent+`}) { clientMutationId } }`, nil, ""), want{status: 403})
+		check(t, name+" with an agent target", gql(`mutation { `+name+`(input:{`+in+`, agentAssignment:{targetRepositoryId:"R_web"}}) { clientMutationId } }`, nil, ""), want{status: 403})
+	}
+}
+
 func TestGraphQL(t *testing.T) {
 	W := ghaccess.LevelWrite
 	rv := map[string]any{"owner": "acme", "repo": "Web", "pr_number": 3, "limit": 30, "name": "web"}
@@ -1091,7 +1116,7 @@ func TestSearchRebuilt(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct{ raw, want string }{
 		{"q=repo:acme/web+is:open&per_page=5", "per_page=5&q=repo%3Aacme%2Fweb+is%3Aopen"},
-		{"q=repo:acme/web%09%09bug&page=2", "page=2&q=repo%3Aacme%2Fweb+bug"},
+		{"q=repo:acme/web++++bug&page=2", "page=2&q=repo%3Aacme%2Fweb+bug"},
 		{"q=repo:acme/web+%22a+b%22+label:%22good+first%22", "q=repo%3Aacme%2Fweb+%22a+b%22+label%3A%22good+first%22"},
 	} {
 		n, err := Classify(ctx, Request{Host: HostAPI, Method: "GET", Path: "/search/issues", RawQuery: c.raw, Header: http.Header{}}, newRes())
@@ -1100,6 +1125,7 @@ func TestSearchRebuilt(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
+		"q=repo:acme/web%09%09bug",       // a tab: no separator for GitHub
 		"q=Repo:acme/web",                // qualifiers are lower case
 		"q=repo:acme/web+x%22y%22",       // a quote inside a term
 		"q=repo:%22acme/web%22x",         // a value quote that does not close the value

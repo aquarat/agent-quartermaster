@@ -46,7 +46,9 @@ every ID; an ID that does not resolve is refused. The rest of the inputs:
 that assigning Copilot starts. gh sends none. Its ID would be resolved like any other, but
 what GitHub reads in `baseRef` and the other strings was not tried, and the house rule is to
 pass on nothing that was not needed and looked at: an input with a non-null `agentAssignment`
-is refused (403).
+is refused (403). `createIssue`, `updateIssue` and `addAssigneesToAssignable` take the same
+input and passed it on as a plain write before (independent review, 2026-12-23): it is
+refused in all four (`TestAgentAssignmentRefused`).
 
 **What the owner should know (not changed here).** Assigning `copilot-swe-agent[bot]` (gh's
 `--assignee @copilot`) asks GitHub's coding agent to work on the issue in its repository, on

@@ -263,10 +263,12 @@ func quotedPhrase(s string) bool {
 	return len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' && !strings.ContainsAny(s[1:len(s)-1], "\"\\")
 }
 
-// searchTokens splits on spaces outside double quotes. Only the ASCII space and tab separate
-// tokens; any other control or space character is refused. With grouping, a "(" outside quotes
-// is a token of its own and must start a word, and a ")" is one and must end a word; without,
-// both are refused.
+// searchTokens splits on spaces outside double quotes. Only the ASCII space separates tokens,
+// as for GitHub; a tab and any other control or space character is refused. (GitHub ends a
+// qualifier's value at a space only: after a tab, a following repo: is part of the value
+// before it, and a GraphQL query string reaches GitHub as written.) With grouping, a "("
+// outside quotes is a token of its own and must start a word, and a ")" is one and must end a
+// word; without, both are refused.
 func searchTokens(q string, grouping bool) ([]searchTok, error) {
 	var out []searchTok
 	var cur strings.Builder
@@ -280,7 +282,7 @@ func searchTokens(q string, grouping bool) ([]searchTok, error) {
 	}
 	for _, r := range q {
 		paren := (r == '(' || r == ')') && !in
-		space := (r == ' ' || r == '\t') && !in
+		space := r == ' ' && !in
 		switch {
 		case r == '\\':
 			return nil, badReq("search query: backslashes are not supported through aqmas")

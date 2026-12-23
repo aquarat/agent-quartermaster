@@ -14,6 +14,12 @@ with another `name`; `DELETE` needs `delete`. Any other write method on the same
 refused on `/repos/{owner}/{repo}` and `/repositories/{id}` (403 `refused`); nothing gh sends
 uses them there.
 
+**The same for routes decided on a POST's body** (second independent review, 2026-12-23):
+`forks`, `generate`, `pulls`, `pulls/{n}/reviews` and `pulls/{n}/reviews/{id}/events` read the
+body only for `POST` (the fork's or new repository's name, the head's repository, a review's
+`APPROVE`). `PUT`, `PATCH` and `DELETE` on exactly those paths passed as a plain write with
+the body unread; they are refused now. Whether GitHub takes them was not tried.
+
 **The push exemption.** A call whose body the decision reads may carry no query string and no
 `Content-Encoding`, except a push (`git-receive-pack`, whose query and coding are git's own).
 The exception was recognised by the path's ending on any host, so on the API a repository

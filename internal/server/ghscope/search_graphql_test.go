@@ -1,6 +1,7 @@
 package ghscope
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -105,6 +106,22 @@ func TestGraphQLSearchLimits(t *testing.T) {
 	} {
 		check(t, c.name, search(c.q, c.typ, issueBody), want{repos: c.repos})
 	}
+
+	// A tab is no separator for GitHub: it ends a qualifier's value at a space only, so after a
+	// tab a repo: is part of the value before it and the search is of everything the token
+	// sees (GitHub's public search, 2026-12-23: `-label:zzqq<TAB>repo:octocat/Spoon-Knife
+	// readme` answers issues of unrelated repositories). Refused, whatever is selected, for
+	// every type, by variable and as an escape in a literal.
+	for _, q := range []string{"sort:stars\trepo:acme/web is:private", "-label:zzqq\trepo:acme/web is:private password", "repo:acme/web\tfix", "fix\trepo:acme/web", "\trepo:acme/web", "repo:acme/web\t"} {
+		for _, typ := range []string{"ISSUE", "ISSUE_ADVANCED", "REPOSITORY", "DISCUSSION", "USER"} {
+			for _, sel := range []string{issueBody, identity, `nodes { ... on Repository { nameWithOwner object(expression: "HEAD:.env") { ... on Blob { text } } } }`} {
+				check(t, "tab: "+strconv.Quote(q)+" "+typ, search(q, typ, sel), want{status: 400})
+			}
+		}
+	}
+	check(t, "tab in a literal", gql(`{ search(query: "sort:stars\trepo:acme/web", type: REPOSITORY, first: 5) { nodes { ... on Repository { nameWithOwner } } } }`, nil, ""), want{status: 400})
+	check(t, "other spaces", search("sort:stars\u00a0repo:acme/web", "ISSUE", identity), want{status: 400})
+	check(t, "line break", search("sort:stars\nrepo:acme/web", "ISSUE", identity), want{status: 400})
 
 	// Not limited: account for identities, refused for content.
 	for _, c := range []struct{ name, q, typ string }{

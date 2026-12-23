@@ -297,6 +297,12 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		// GitHub has taken POST where it documents PATCH: no other method may reach the
 		// repository's settings as a plain write.
 		return Need{}, refused("a repository's settings are changed with PATCH /repos/{owner}/{repo}")
+	case !c.read() && m != http.MethodPost && (len(rest) == 1 && (r0 == "forks" || r0 == "generate" || r0 == "pulls") ||
+		r0 == "pulls" && (len(rest) == 3 && rest[2] == "reviews" || len(rest) == 5 && rest[2] == "reviews" && rest[4] == "events")):
+		// These routes are decided on a POST's body (the fork's or new repository's name, a
+		// pull request's head, a review's event). Another write method would pass as a plain
+		// write with its body unread, should GitHub take it in POST's place.
+		return Need{}, refused("this route is written with POST")
 	case r0 == "transfer":
 		return c.need(route, repos, ghaccess.CapDelete), nil
 	case r0 == "generate" && len(rest) == 1 && m == http.MethodPost:

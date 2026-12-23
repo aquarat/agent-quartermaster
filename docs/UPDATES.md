@@ -508,9 +508,12 @@ Nothing needs doing first.
   merging), gh's feature detection (`__type`), limited GraphQL searches read in full and
   advanced issue search, `--reviewer` and `--assignee`, `gh pr checks`, `%2F` in REST paths,
   and repository metadata in `gh repo list` under `account`. Grants keep their repositories,
-  level and capabilities; open ones just allow less. Two refusals go away with the rollback:
-  `POST`/`PUT` on `/repos/{owner}/{repo}` are a plain write again, and a write to
-  `branches/{name with slashes}/protection` needs only `write` again. A fleet CLI newer than
+  level and capabilities; open ones just allow less. Some refusals go away with the rollback:
+  `POST`/`PUT` on `/repos/{owner}/{repo}`, and other write methods than `POST` on `forks`,
+  `generate`, `pulls` and a pull request's `reviews`, are a plain write again; a write to
+  `branches/{name with slashes}/protection` needs only `write` again; `agentAssignment` is
+  passed on again in `createIssue`, `updateIssue` and `addAssigneesToAssignable`; a tab
+  separates the terms of a search query again. A fleet CLI newer than
   the broker keeps working: the broker drops the headers the newer local proxy passes on.
 
 **Rolling back from 0.26.0 to 0.25.0.** The automatic rollback right after an

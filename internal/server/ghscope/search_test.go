@@ -191,7 +191,7 @@ func TestSearchGroupingRebuilt(t *testing.T) {
 	for _, c := range []struct{ q, want string }{
 		// gh search issues fix --repo acme/web, as sent.
 		{"( fix ) repo:acme/web type:issue", "(fix) repo:acme/web type:issue"},
-		{"(  fix\t)   (repo:acme/api   OR\trepo:acme/web)", "(fix) (repo:acme/api OR repo:acme/web)"},
+		{"(  fix )   (repo:acme/api   OR  repo:acme/web)", "(fix) (repo:acme/api OR repo:acme/web)"},
 		{"( ( fix OR \"a  (b)\" ) AND is:open ) repo:acme/web", "((fix OR \"a  (b)\") AND is:open) repo:acme/web"},
 		{"  repo:acme/web  ", "repo:acme/web"},
 	} {
@@ -201,6 +201,15 @@ func TestSearchGroupingRebuilt(t *testing.T) {
 		want := url.Values{"q": {c.want}, "advanced_search": {"true"}, "per_page": {"30"}, "page": {"1"}}.Encode()
 		if err != nil || n.Query == nil || *n.Query != want {
 			t.Errorf("%q: %v, forwarded %v, want %q", c.q, err, n.Query, want)
+		}
+	}
+	// A tab separates nothing for GitHub (a qualifier's value runs to the next space): refused,
+	// in both grammars.
+	for _, q := range []string{"(fix\t) repo:acme/web", "sort:updated\trepo:acme/web", "repo:acme/web\tfix"} {
+		check(t, "tab, advanced", searchQ("issues", q, "advanced_search", "true"), want{status: 400})
+		if !strings.Contains(q, "(") {
+			check(t, "tab, legacy", searchQ("issues", q), want{status: 400})
+			check(t, "tab, code", searchQ("code", q), want{status: 400})
 		}
 	}
 	// gh's own bytes.

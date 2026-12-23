@@ -463,8 +463,8 @@ level and capabilities; a call that maps to nothing is refused.
   `/organizations/{id}/...` is resolved to the organisation's login and follows exactly the
   `/orgs/{login}/...` rules, `/user/{id}` follows `/users/{login}`;
   `/user/*` and `/users/*` reads, `/notifications`, `/issues`, `/user/starred`, follows →
-  `account`. **Search**: the query is read strictly and rebuilt: tokens separated by spaces or
-  tabs (other control and space characters, backslashes refused); a token is a term, one quoted
+  `account`. **Search**: the query is read strictly and rebuilt: tokens separated by spaces
+  (tabs, other control and space characters and backslashes refused); a token is a term, one quoted
   phrase `"..."`, or an exact lower-case known qualifier (`repo:`, `is:`, `state:`, `label:`,
   `author:`, `in:`, `language:`, ...) with a bare or one quoted value, optionally negated; no
   bare `and`/`or`/`not` in any case (quote them to search for the word), no parentheses. The
@@ -646,7 +646,8 @@ level and capabilities; a call that maps to nothing is refused.
     of the pull request or assignable ID; their logins and `ORG/TEAM` slugs name accounts,
     which GitHub checks against the repository, and attribute nothing; actor IDs are resolved
     like every ID; `agentAssignment` (configuring the agent that assigning Copilot starts) is
-    refused. URL arguments
+    refused there and in `createIssue`, `updateIssue` and `addAssigneesToAssignable`. URL
+    arguments
     (`subIssueUrl`, any `*Url` or `URI`) are refused except plain links (`homepageUrl`,
     `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). A mutation not in the table is
     refused.
