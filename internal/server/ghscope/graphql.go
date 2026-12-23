@@ -912,6 +912,17 @@ func createRepo(g *gqlWalk, args map[string]any) {
 	g.creates = append(g.creates, pendingCreate{ownerID: owner, name: name})
 }
 
+// replaceActors: replaceActorsForAssignable's agentAssignment configures the coding agent that
+// assigning Copilot starts (a target repository, a base ref, a custom agent, instructions).
+// Nothing gh sends carries it and what GitHub reads in its strings was not tried: refused
+// until something needs it. The assignable, the actor IDs and assignees[].actorId are resolved
+// like every ID; logins name accounts, never a repository.
+func replaceActors(g *gqlWalk, args map[string]any) {
+	if input(args)["agentAssignment"] != nil {
+		g.fail(refused("replaceActorsForAssignable: agentAssignment (configuring the agent an assignment starts) is not supported through aqmas"))
+	}
+}
+
 // rulesetSource: a ruleset of a repository is the repository's administration; one of an
 // organisation is the organisation's (decided by the resolved source or ruleset node).
 func rulesetSource(field string) func(g *gqlWalk, args map[string]any) {
@@ -961,7 +972,9 @@ var mutationRules = map[string]mutRule{
 	"addPullRequestReviewComment": write, "updatePullRequestReviewComment": write, "deletePullRequestReviewComment": write,
 	"addPullRequestReviewThread": write, "addPullRequestReviewThreadReply": write,
 	"resolveReviewThread": write, "unresolveReviewThread": write, "requestReviews": write,
-	"markFileAsViewed": write, "unmarkFileAsViewed": write,
+	// Reviewers by login, as gh names them (users, bots, ORG/TEAM slugs).
+	"requestReviewsByLogin": write,
+	"markFileAsViewed":      write, "unmarkFileAsViewed": write,
 	// Issues, comments, labels, assignees, reactions.
 	"createIssue": write, "updateIssue": write, "closeIssue": write, "reopenIssue": write, "deleteIssue": write,
 	"transferIssue": write, "pinIssue": write, "unpinIssue": write, "addSubIssue": write, "removeSubIssue": write,
@@ -969,7 +982,9 @@ var mutationRules = map[string]mutRule{
 	"minimizeComment": write, "unminimizeComment": write, "lockLockable": write, "unlockLockable": write,
 	"addLabelsToLabelable": write, "removeLabelsFromLabelable": write, "clearLabelsFromLabelable": write,
 	"addAssigneesToAssignable": write, "removeAssigneesFromAssignable": write,
-	"addReaction": write, "removeReaction": write, "createLinkedBranch": write, "deleteLinkedBranch": write,
+	// Assignees by login or ID, as gh sets them.
+	"replaceActorsForAssignable": {special: replaceActors},
+	"addReaction":                write, "removeReaction": write, "createLinkedBranch": write, "deleteLinkedBranch": write,
 	// Discussions.
 	"createDiscussion": write, "updateDiscussion": write, "deleteDiscussion": write, "closeDiscussion": write,
 	"reopenDiscussion": write, "addDiscussionComment": write, "updateDiscussionComment": write,

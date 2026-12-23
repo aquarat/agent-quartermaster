@@ -609,6 +609,101 @@ func TestOverlappingFields(t *testing.T) {
 	check(t, "a variable twice", gql(`query($n:String!, $n:String!){ repository(owner:"acme", name:$n) { id } }`, map[string]any{"n": "web"}, ""), want{status: 400})
 }
 
+// needOf classifies a call that must be accepted.
+func needOf(t *testing.T, name string, r Request) Need {
+	t.Helper()
+	r.Header, r.Login, r.Complete = http.Header{}, "owner", true
+	n, err := Classify(context.Background(), r, newRes())
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return n
+}
+
+// gh 2.103.3 sets reviewers and assignees by login (`--reviewer`, `--assignee`,
+// `--add-reviewer`, `--add-assignee` on pr and issue create and edit). Both mutations are a
+// write on the repository of the pull request or assignable; logins and team slugs name
+// accounts, and every ID in the input is resolved.
+func TestReviewersAndAssigneesByLogin(t *testing.T) {
+	W := ghaccess.LevelWrite
+	ok := want{repos: web, level: W, write: true}
+	// The documents as gh sends them; only the node IDs are this test's.
+	const reviews = `mutation RequestReviewsByLogin($input:RequestReviewsByLoginInput!){requestReviewsByLogin(input: $input){clientMutationId}}`
+	const actors = `mutation ReplaceActorsForAssignable($input:ReplaceActorsForAssignableInput!){replaceActorsForAssignable(input: $input){__typename}}`
+	in := func(body string) map[string]any {
+		var v map[string]any
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"input": v}
+	}
+	for _, c := range []struct{ name, query, input string }{
+		{"gh pr create --reviewer USER", reviews, `{"pullRequestId":"PR_1","userLogins":["owner"],"botLogins":[],"teamSlugs":[],"union":true}`},
+		{"gh pr create --reviewer ORG/TEAM", reviews, `{"pullRequestId":"PR_1","userLogins":[],"botLogins":[],"teamSlugs":["acme/team1"],"union":true}`},
+		{"gh pr create --reviewer @copilot", reviews, `{"pullRequestId":"PR_1","userLogins":[],"botLogins":["copilot-pull-request-reviewer[bot]"],"teamSlugs":[],"union":true}`},
+		{"gh pr edit --add-reviewer", reviews, `{"pullRequestId":"PR_1","userLogins":["owner"],"botLogins":[],"teamSlugs":[],"union":false}`},
+		{"gh pr create --assignee @me", actors, `{"assignableId":"PR_1","actorLogins":["owner"]}`},
+		{"gh pr create --assignee @copilot", actors, `{"assignableId":"PR_1","actorLogins":["copilot-swe-agent[bot]"]}`},
+		{"gh issue create --assignee @me", actors, `{"assignableId":"I_1","actorLogins":["owner"]}`},
+		{"gh issue create --assignee @copilot", actors, `{"assignableId":"I_1","actorLogins":["copilot-swe-agent[bot]"]}`},
+		// Not gh's: the ID forms of the same input.
+		{"actor IDs", actors, `{"assignableId":"I_1","actorIds":["U_alice"]}`},
+		{"assignees with rationale", actors, `{"assignableId":"I_1","assignees":[{"actorId":"U_alice","rationale":"knows the code","suggest":true}]}`},
+		{"agentAssignment null", actors, `{"assignableId":"I_1","actorLogins":["owner"],"agentAssignment":null}`},
+		// A team slug or login of another organisation names no repository: GitHub decides
+		// whether that team or account may be asked.
+		{"team of another organisation", reviews, `{"pullRequestId":"PR_1","teamSlugs":["evil/owners"]}`},
+	} {
+		check(t, c.name, gql(c.query, in(c.input), ""), ok)
+	}
+	// Attribution follows the ID, whatever the logins say: a grant for acme/web does not cover
+	// a pull request or an issue of another repository.
+	grant := ghaccess.Access{Repositories: web, Level: W, Caps: []string{}}
+	for _, c := range []struct{ name, query, input string }{
+		{"reviewers on a foreign pull request", reviews, `{"pullRequestId":"I_other","userLogins":["owner"]}`},
+		{"assignees on a foreign issue", actors, `{"assignableId":"I_other","actorLogins":["owner"]}`},
+	} {
+		n := needOf(t, c.name, gql(c.query, in(c.input), ""))
+		if !slices.Equal(n.Repositories, []string{"evil/other"}) || grant.Allows(n) {
+			t.Errorf("%s: %+v allowed by a grant for acme/web", c.name, n)
+		}
+	}
+	if n := needOf(t, "read grant", gql(reviews, in(`{"pullRequestId":"PR_1","userLogins":["owner"]}`), "")); (ghaccess.Access{Repositories: web, Level: ghaccess.LevelRead, Caps: []string{}}).Allows(n) {
+		t.Errorf("a read grant requests reviews: %+v", n)
+	}
+	// An ID among the actors that is a node of another repository makes the call touch it.
+	check(t, "actor ID of another repository", gql(actors, in(`{"assignableId":"I_1","actorIds":["I_other"]}`), ""),
+		want{repos: []string{"acme/web", "evil/other"}, level: W, write: true})
+	check(t, "assignee ID of another repository", gql(actors, in(`{"assignableId":"I_1","assignees":[{"actorId":"I_other"}]}`), ""),
+		want{repos: []string{"acme/web", "evil/other"}, level: W, write: true})
+	for _, c := range []struct{ name, query, input string }{
+		{"unresolved pull request", reviews, `{"pullRequestId":"X_9","userLogins":["owner"]}`},
+		{"unresolved assignable", actors, `{"assignableId":"X_9","actorLogins":["owner"]}`},
+		{"unresolved actor", actors, `{"assignableId":"I_1","actorIds":["X_9"]}`},
+		{"unresolved assignee", actors, `{"assignableId":"I_1","assignees":[{"actorId":"X_9"}]}`},
+		{"actor that is a gist", actors, `{"assignableId":"I_1","actorIds":["G_gist"]}`},
+		{"empty ID", reviews, `{"pullRequestId":"","userLogins":["owner"]}`},
+		// The agent an assignment starts cannot be configured through the proxy: not its
+		// target repository (granted or not), not its base ref, agent or instructions.
+		{"agent target repository", actors, `{"assignableId":"I_1","actorLogins":["copilot-swe-agent[bot]"],"agentAssignment":{"targetRepositoryId":"R_other"}}`},
+		{"agent target granted", actors, `{"assignableId":"I_1","actorLogins":["copilot-swe-agent[bot]"],"agentAssignment":{"targetRepositoryId":"R_web"}}`},
+		{"agent instructions", actors, `{"assignableId":"I_1","actorLogins":["copilot-swe-agent[bot]"],"agentAssignment":{"customInstructions":"x","baseRef":"main"}}`},
+		{"agent empty", actors, `{"assignableId":"I_1","agentAssignment":{}}`},
+	} {
+		check(t, c.name, gql(c.query, in(c.input), ""), want{status: 403})
+	}
+	check(t, "agent inline", gql(`mutation { replaceActorsForAssignable(input: {assignableId: "I_1", actorLogins: ["copilot-swe-agent[bot]"], agentAssignment: {customAgent: "x"}}) { clientMutationId } }`, nil, ""), want{status: 403})
+	check(t, "unknown input field", gql(reviews, in(`{"pullRequestId":"PR_1","repositoryId":"R_other"}`), ""), want{status: 400})
+	// Payloads are the mutation's own objects; what they reach beyond them is judged as
+	// everywhere else.
+	check(t, "review payload", gql(`mutation { requestReviewsByLogin(input: {pullRequestId: "PR_1", userLogins: ["owner"]}) { actor { login } pullRequest { id title reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } } } requestedReviewersEdge { node { login } } } }`, nil, ""), ok)
+	check(t, "review payload account", gql(`mutation { requestReviewsByLogin(input: {pullRequestId: "PR_1", userLogins: ["owner"]}) { requestedReviewersEdge { node { email } } } }`, nil, ""),
+		want{repos: web, level: W, caps: []string{"account"}, write: true})
+	check(t, "review payload traversal", gql(`mutation { requestReviewsByLogin(input: {pullRequestId: "PR_1", userLogins: ["owner"]}) { pullRequest { headRepository { object(expression: "HEAD:secret.txt") { id } } } } }`, nil, ""), want{status: 403})
+	check(t, "assign payload", gql(`mutation { replaceActorsForAssignable(input: {assignableId: "I_1", actorLogins: ["owner"]}) { assignable { ... on Issue { id title body } assignees(first: 5) { nodes { login } } } } }`, nil, ""), ok)
+	check(t, "assign payload traversal", gql(`mutation { replaceActorsForAssignable(input: {assignableId: "I_1", actorLogins: ["owner"]}) { assignable { ... on Issue { parent { body } } } } }`, nil, ""), want{status: 403})
+}
+
 func TestGraphQL(t *testing.T) {
 	W := ghaccess.LevelWrite
 	rv := map[string]any{"owner": "acme", "repo": "Web", "pr_number": 3, "limit": 30, "name": "web"}

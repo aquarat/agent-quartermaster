@@ -520,7 +520,12 @@ level and capabilities; a call that maps to nothing is refused.
     non-empty string, is refused. `createPullRequest` with `headRepositoryId` touches that
     repository; a `headRefName` `OWNER:BRANCH` must name the owner of the head repository
     (`headRepositoryId`, else the base repository) and is refused otherwise, as is a
-    `baseRefName` with `:`. URL arguments
+    `baseRefName` with `:`. `requestReviewsByLogin` and `replaceActorsForAssignable` (gh's
+    `--reviewer` and `--assignee`, decision `261223-143202-01`) are `write` on the repository
+    of the pull request or assignable ID; their logins and `ORG/TEAM` slugs name accounts,
+    which GitHub checks against the repository, and attribute nothing; actor IDs are resolved
+    like every ID; `agentAssignment` (configuring the agent that assigning Copilot starts) is
+    refused. URL arguments
     (`subIssueUrl`, any `*Url` or `URI`) are refused except plain links (`homepageUrl`,
     `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). ID arguments inside a `node(...)`
     selection are refused; a mutation not in the table is refused.

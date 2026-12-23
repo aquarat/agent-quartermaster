@@ -11,6 +11,15 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3)
+
+- `261223-143202-01-github-reviewers-assignees-by-login.md`: `requestReviewsByLogin` and
+  `replaceActorsForAssignable` (gh's `--reviewer` and `--assignee`) are `write` on the
+  repository of the pull request or assignable ID, no capability; logins and `ORG/TEAM` slugs
+  attribute nothing, actor IDs are resolved like every ID; `agentAssignment` is refused;
+  assigning or asking Copilot was already possible under `write` and gets no capability
+  (noted for the owner).
+
 ## GitHub attachments (Forgejo #28)
 
 - `261223-150000-01-github-attachments.md`: `POST uploads.github.com/user-attachments/assets`
