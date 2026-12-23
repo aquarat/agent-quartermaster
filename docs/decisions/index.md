@@ -13,6 +13,13 @@ those decisions in their "owner decisions" sections.
 
 ## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3)
 
+- `261223-143804-01-github-type-introspection.md`: a query made only of `__type(name:)`
+  lookups (gh's feature detection before `pr merge`, `pr checks`, `pr status`, `release
+  list`, `issue develop` and search-backed lists) is a call any grant allows and is
+  forwarded; at most four lookups, nothing else beside them, each limited to one type's own
+  definition (`name`, `kind`, `description`, `fields`, `enumValues`, `inputFields`, type
+  references; no `interfaces`, `possibleTypes`, no alias inside); `__schema` stays refused
+  (unbounded answer, no caller).
 - `261223-143500-01-github-node-selection-ids.md`: ID-typed arguments inside a `node(...)`
   or `nodes(...)` selection (`isRequired(pullRequestId:)` in `gh pr checks`) are collected
   before the one resolution and attributed like every other ID (their repository is touched

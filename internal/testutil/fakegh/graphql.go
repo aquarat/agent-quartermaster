@@ -189,6 +189,10 @@ func (e *executor) field(x *ast.Field, o *object) any {
 		owner, _ := args["owner"].(string)
 		name, _ := args["name"].(string)
 		return e.objOrNil(e.repoObj(strings.ToLower(owner+"/"+name)), x)
+	case "Query.__type":
+		// Type introspection, as gh's feature detection asks it, answered from the schema.
+		name, _ := args["name"].(string)
+		return e.introType(x.SelectionSet, e.sch.Types[name])
 	case "Query.viewer":
 		return e.selection(x.SelectionSet, &object{typ: "User", id: "U_viewer", login: e.tok.Login, data: map[string]any{"login": e.tok.Login, "name": e.tok.Login}})
 	case "Query.node":
@@ -264,6 +268,113 @@ func (e *executor) field(x *ast.Field, o *object) any {
 		}
 	}
 	return e.zero(x, t, o)
+}
+
+// introFields flattens a selection of an introspection object (fragments included).
+func introFields(sel ast.SelectionSet) []*ast.Field {
+	var out []*ast.Field
+	for _, s := range sel {
+		switch x := s.(type) {
+		case *ast.Field:
+			out = append(out, x)
+		case *ast.InlineFragment:
+			out = append(out, introFields(x.SelectionSet)...)
+		case *ast.FragmentSpread:
+			if x.Definition != nil {
+				out = append(out, introFields(x.Definition.SelectionSet)...)
+			}
+		}
+	}
+	return out
+}
+
+func responseKey(x *ast.Field) string {
+	if x.Alias != "" {
+		return x.Alias
+	}
+	return x.Name
+}
+
+// introType answers __type(name:) for def (nil: no such type) with the parts the proxy lets
+// through that a type's own definition holds: name, kind, description, fields with their
+// arguments, enumValues and inputFields. Type references are not modelled and answer null.
+func (e *executor) introType(sel ast.SelectionSet, def *ast.Definition) any {
+	if def == nil {
+		return nil
+	}
+	out := map[string]any{}
+	for _, x := range introFields(sel) {
+		deprecated, _ := x.ArgumentMap(e.vars)["includeDeprecated"].(bool)
+		var v any
+		switch x.Name {
+		case "__typename":
+			v = "__Type"
+		case "name":
+			v = def.Name
+		case "kind":
+			v = string(def.Kind)
+		case "description":
+			v = def.Description
+		case "fields":
+			if def.Kind == ast.Object || def.Kind == ast.Interface {
+				list := []any{}
+				for _, fd := range def.Fields {
+					if strings.HasPrefix(fd.Name, "__") || fd.Directives.ForName("deprecated") != nil && !deprecated {
+						continue
+					}
+					list = append(list, introMember(x.SelectionSet, "__Field", fd.Name, fd.Description, fd.Directives, fd.Arguments))
+				}
+				v = list
+			}
+		case "inputFields":
+			if def.Kind == ast.InputObject {
+				list := []any{}
+				for _, fd := range def.Fields {
+					list = append(list, introMember(x.SelectionSet, "__InputValue", fd.Name, fd.Description, fd.Directives, nil))
+				}
+				v = list
+			}
+		case "enumValues":
+			if def.Kind == ast.Enum {
+				list := []any{}
+				for _, ev := range def.EnumValues {
+					if ev.Directives.ForName("deprecated") != nil && !deprecated {
+						continue
+					}
+					list = append(list, introMember(x.SelectionSet, "__EnumValue", ev.Name, ev.Description, ev.Directives, nil))
+				}
+				v = list
+			}
+		}
+		out[responseKey(x)] = v
+	}
+	return out
+}
+
+// introMember answers one field, argument, input field or enum value of a type.
+func introMember(sel ast.SelectionSet, typ, name, description string, dirs ast.DirectiveList, args ast.ArgumentDefinitionList) map[string]any {
+	out := map[string]any{}
+	for _, x := range introFields(sel) {
+		var v any
+		switch x.Name {
+		case "__typename":
+			v = typ
+		case "name":
+			v = name
+		case "description":
+			v = description
+		case "isDeprecated":
+			v = dirs.ForName("deprecated") != nil
+		case "args":
+			list := []any{}
+			for _, a := range args {
+				list = append(list, introMember(x.SelectionSet, "__InputValue", a.Name, a.Description, a.Directives, nil))
+			}
+			v = list
+		}
+		out[responseKey(x)] = v
+	}
+	return out
 }
 
 // concrete picks the type an object of def's type takes for an object carrying a repository

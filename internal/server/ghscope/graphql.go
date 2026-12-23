@@ -43,9 +43,11 @@ import (
 //     or be an owner; a ProjectV2 node needs CapAccount; an organisation-owned ruleset needs
 //     CapOrg for that organisation. URL-typed arguments are refused except plain links
 //     (homepage, details, target). Payloads are own (they show what the mutation touched).
-//   - Introspection beyond __typename, subscriptions, documents over 64 KiB, more than
-//     maxVisits selections after expanding fragments, and depth over maxDepth are refused, as
-//     is anything the schema does not know.
+//   - Introspection: __typename anywhere; a query made only of __type(name:) lookups, limited
+//     to one type's own definition each (introFields), needs nothing of a grant. __schema and
+//     anything else are refused.
+//   - Subscriptions, documents over 64 KiB, more than maxVisits selections after expanding
+//     fragments, and depth over maxDepth are refused, as is anything the schema does not know.
 
 const (
 	maxDepth  = 20
@@ -370,8 +372,106 @@ func fields(sel ast.SelectionSet) []*ast.Field {
 	return out
 }
 
+// Type introspection (docs/GITHUB.md §3.3, decision 261223-143804-01). gh asks GitHub what a
+// type has before it builds a query (`PullRequest: __type(name: "PullRequest") { fields(
+// includeDeprecated: true) { name } }`) and stops when it gets no answer. The schema is public
+// and names no repository, so such a query needs nothing of a grant; it is forwarded, so the
+// answer is the live API's. What is accepted is a query whose top-level fields are __type
+// lookups (and __typename) and nothing else, at most maxTypeLookups of them, each selecting
+// only what introFields lists. __schema and every other introspection stay refused.
+const maxTypeLookups = 4
+
+// introRef is the mode of a type reference: its name, kind and what it wraps, never its fields.
+const introRef = "ref"
+
+// introFields: what may be selected at each place of a type lookup. The value is the place
+// the field's own selection is judged at ("" for a scalar). No path leads from the type looked
+// up to the fields of another type: `type` and `ofType` are references, and interfaces and
+// possibleTypes are left out, and no field inside a lookup may carry an alias (fields of one
+// name merge into one answer). An answer is therefore bounded by one type's own definition.
+var introFields = map[string]map[string]string{
+	"__Type": {"name": "", "kind": "", "description": "", "fields": "__Field", "enumValues": "__EnumValue",
+		"inputFields": "__InputValue"},
+	"__Field": {"name": "", "description": "", "isDeprecated": "", "deprecationReason": "", "args": "__InputValue",
+		"type": introRef},
+	"__InputValue": {"name": "", "description": "", "defaultValue": "", "isDeprecated": "", "deprecationReason": "",
+		"type": introRef},
+	"__EnumValue": {"name": "", "description": "", "isDeprecated": "", "deprecationReason": ""},
+	introRef:      {"name": "", "kind": "", "ofType": introRef},
+}
+
+const introRefusal = "GraphQL introspection through aqmas is limited to __type(name:) lookups in a query of their own (name, kind, description, fields, enumValues, inputFields, with their names, descriptions, deprecation, arguments and type references)"
+
+// introspection judges a query that has a __type lookup at its top level.
+func (g *gqlWalk) introspection(top []*ast.Field) {
+	lookups := 0
+	for _, f := range top {
+		switch f.Name {
+		case "__typename":
+		case "__type":
+			if lookups++; lookups > maxTypeLookups {
+				g.fail(refused("GraphQL: at most " + strconv.Itoa(maxTypeLookups) + " __type lookups in one query"))
+				return
+			}
+			g.intro(f.SelectionSet, "__Type", 1)
+		default:
+			g.fail(refused(introRefusal + ": " + f.Name + " cannot ride along"))
+		}
+		if g.err != nil {
+			return
+		}
+	}
+}
+
+// intro checks the selection of a type lookup at one place (a key of introFields).
+func (g *gqlWalk) intro(sel ast.SelectionSet, place string, depth int) {
+	if depth > maxDepth {
+		g.fail(refused("GraphQL query too deep"))
+		return
+	}
+	for _, s := range sel {
+		if g.err != nil {
+			return
+		}
+		if g.visits++; g.visits > maxVisits {
+			g.fail(refused("GraphQL query too large"))
+			return
+		}
+		switch x := s.(type) {
+		case *ast.Field:
+			// An alias would let one query ask for the same list any number of times.
+			if x.Alias != "" && x.Alias != x.Name {
+				g.fail(refused(introRefusal + ": no aliases inside a lookup"))
+				return
+			}
+			if x.Name == "__typename" {
+				continue
+			}
+			next, ok := introFields[place][x.Name]
+			if !ok {
+				g.fail(refused(introRefusal + ": " + x.Name + " is outside it here"))
+				return
+			}
+			if next != "" {
+				g.intro(x.SelectionSet, next, depth+1)
+			}
+		case *ast.InlineFragment:
+			g.intro(x.SelectionSet, place, depth+1)
+		case *ast.FragmentSpread:
+			if x.Definition != nil {
+				g.intro(x.Definition.SelectionSet, place, depth+1)
+			}
+		}
+	}
+}
+
 func (g *gqlWalk) query(sel ast.SelectionSet) {
-	for _, f := range fields(sel) {
+	top := fields(sel)
+	if slices.ContainsFunc(top, func(f *ast.Field) bool { return f.Name == "__type" }) {
+		g.introspection(top)
+		return
+	}
+	for _, f := range top {
 		if g.err != nil {
 			return
 		}
@@ -383,7 +483,7 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 		switch {
 		case f.Name == "__typename":
 		case strings.HasPrefix(f.Name, "__"):
-			g.fail(refused("GraphQL introspection is not supported through aqmas"))
+			g.fail(refused(introRefusal + ": " + f.Name + " is not supported"))
 		case f.Name == "repository":
 			args := f.ArgumentMap(g.vars)
 			owner, _ := args["owner"].(string)
@@ -471,7 +571,7 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 				continue
 			}
 			if strings.HasPrefix(x.Name, "__") {
-				g.fail(refused("GraphQL introspection is not supported through aqmas"))
+				g.fail(refused(introRefusal + ": " + x.Name + " is not supported here"))
 				return
 			}
 			if x.Definition == nil {

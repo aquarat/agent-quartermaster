@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,6 +156,50 @@ func TestGhFlows(t *testing.T) {
 	out = gqlPost(t, srv.URL, gqlBody(`{ repository(owner:"acme", name:"web") { noSuchField } }`, nil))
 	if out["errors"] == nil {
 		t.Fatal("invalid query accepted")
+	}
+}
+
+// gh's feature detection (`__type` lookups) is answered from the schema, as GitHub answers it.
+func TestTypeIntrospection(t *testing.T) {
+	_, srv := newFake(t)
+	names := func(v any) []string {
+		var out []string
+		list, _ := v.([]any)
+		for _, e := range list {
+			out = append(out, e.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	out := gqlPost(t, srv.URL, `{"query":"query PullRequest_fields{PullRequest: __type(name: \"PullRequest\"){fields(includeDeprecated: true){name}},StatusCheckRollupContextConnection: __type(name: \"StatusCheckRollupContextConnection\"){fields(includeDeprecated: true){name}}}"}`)
+	data := out["data"].(map[string]any)
+	pr := names(data["PullRequest"].(map[string]any)["fields"])
+	rollup := names(data["StatusCheckRollupContextConnection"].(map[string]any)["fields"])
+	for _, w := range []string{"number", "mergeQueueEntry", "isInMergeQueue"} {
+		if !slices.Contains(pr, w) {
+			t.Errorf("PullRequest fields lack %s", w)
+		}
+	}
+	if !slices.Contains(rollup, "checkRunCount") || slices.Contains(pr, "__typename") {
+		t.Errorf("rollup %v", rollup)
+	}
+	out = gqlPost(t, srv.URL, `{"query":"query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"}`)
+	if got := names(out["data"].(map[string]any)["SearchType"].(map[string]any)["enumValues"]); !slices.Contains(got, "ISSUE") || !slices.Contains(got, "ISSUE_ADVANCED") {
+		t.Errorf("SearchType %v", got)
+	}
+	out = gqlPost(t, srv.URL, `{"query":"query ProjectV2_fields{ProjectV2: __type(name: \"ProjectV2\"){name,kind,fields(includeDeprecated: true){name,args{name}}}}"}`)
+	p := out["data"].(map[string]any)["ProjectV2"].(map[string]any)
+	var itemArgs []string
+	for _, f := range p["fields"].([]any) {
+		if m := f.(map[string]any); m["name"] == "items" {
+			itemArgs = names(m["args"])
+		}
+	}
+	if p["name"] != "ProjectV2" || p["kind"] != "OBJECT" || !slices.Contains(itemArgs, "first") {
+		t.Errorf("ProjectV2 %v %v, items args %v", p["name"], p["kind"], itemArgs)
+	}
+	out = gqlPost(t, srv.URL, `{"query":"{ gone: __type(name: \"NoSuchType\") { fields { name } } }"}`)
+	if v, ok := out["data"].(map[string]any)["gone"]; !ok || v != nil {
+		t.Errorf("an unknown type answered %v", out)
 	}
 }
 

@@ -762,6 +762,91 @@ func TestNodeSelectionIDs(t *testing.T) {
 	check(t, "under repository", gql(`{ repository(owner: "acme", name: "web") { pullRequest(number: 1) { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 5) { nodes { ... on CheckRun { isRequired(pullRequestId: "I_other") } } } } } } } } } }`, nil, ""), want{repos: both})
 }
 
+// gh asks what a type has before it builds a query, and stops when it gets no answer. A query
+// made only of __type(name:) lookups names no repository and needs nothing of a grant; what a
+// lookup may select is one type's own definition. Everything else about the schema stays
+// refused, and nothing may ride along.
+func TestTypeIntrospection(t *testing.T) {
+	// gh 2.103.3's feature detection: the first five as the audit recorded them on the wire,
+	// the last three built the same way from the queries in gh's source.
+	for _, q := range []string{
+		`query SearchType_enumValues{SearchType: __type(name: "SearchType"){enumValues(includeDeprecated: true){name}}}`,
+		`query PullRequest_fields{PullRequest: __type(name: "PullRequest"){fields(includeDeprecated: true){name}},StatusCheckRollupContextConnection: __type(name: "StatusCheckRollupContextConnection"){fields(includeDeprecated: true){name}}}`,
+		`query PullRequest_fields2{WorkflowRun: __type(name: "WorkflowRun"){fields(includeDeprecated: true){name}}}`,
+		`query LinkedBranchFeature{LinkedBranch: __type(name: "LinkedBranch"){fields{name}}}`,
+		`query Release_fields{Release: __type(name: "Release"){fields{name}}}`,
+		`query Issue_fields{Issue: __type(name: "Issue"){fields(includeDeprecated: true){name}}}`,
+		`query Repository_fields{Repository: __type(name: "Repository"){fields(includeDeprecated: true){name}}}`,
+		`query ProjectV2_fields{ProjectV2: __type(name: "ProjectV2"){fields(includeDeprecated: true){name,args{name}}}}`,
+	} {
+		// gh sends the query alone: no variables, no operationName.
+		b, _ := json.Marshal(map[string]any{"query": q})
+		r := Request{Host: HostAPI, Method: "POST", Path: "/graphql", Body: b}
+		check(t, q, r, want{})
+		// Any grant allows it, the narrowest included.
+		if n := needOf(t, q, r); !(ghaccess.Access{Repositories: []string{"some/repo"}, Level: ghaccess.LevelRead, Caps: []string{}}).Allows(n) {
+			t.Errorf("%s: not allowed by a read grant for another repository: %+v", q, n)
+		}
+	}
+	const ref = `type { name kind ofType { name kind ofType { name kind ofType { name kind } } } }`
+	for name, q := range map[string]string{
+		"everything a lookup may select": `{ __type(name: "Repository") { __typename name kind description fields(includeDeprecated: true) { name description isDeprecated deprecationReason args { name description defaultValue ` + ref + ` } ` + ref + ` } enumValues { name description isDeprecated deprecationReason } inputFields { name description defaultValue ` + ref + ` } } }`,
+		"by variable":                    `query($n: String!) { __type(name: $n) { name } }`,
+		"with __typename":                `{ __typename a: __typename __type(name: "Issue") { name } }`,
+		"four lookups":                   `{ a: __type(name: "A") { name } b: __type(name: "B") { name } c: __type(name: "C") { name } d: __type(name: "D") { name } }`,
+		"through fragments":              `{ __type(name: "Issue") { ...T ... on __Type { kind } } } fragment T on __Type { name fields { ...F } } fragment F on __Field { name type { ...R } } fragment R on __Type { name kind ofType { name } }`,
+		"an introspection type itself":   `{ __type(name: "__Type") { fields { name } } }`,
+		"a type that does not exist":     `{ __type(name: "NoSuchType") { name } }`,
+		"under a top-level fragment":     `query { ...Q } fragment Q on Query { __type(name: "Issue") { name } }`,
+	} {
+		check(t, name, gql(q, map[string]any{"n": "Issue"}, ""), want{})
+	}
+	// Another operation of the same document does not change what the chosen one is.
+	const two = `query A { __type(name: "Issue") { name } } query B { repository(owner: "evil", name: "x") { id } }`
+	check(t, "two operations, the lookup chosen", gql(two, nil, "A"), want{})
+	check(t, "two operations, the other chosen", gql(two, nil, "B"), want{repos: []string{"evil/x"}})
+
+	for name, q := range map[string]string{
+		// The whole schema, in any amount.
+		"__schema":                 `{ __schema { queryType { name } } }`,
+		"__schema types":           `{ __schema { types { name } } }`,
+		"__schema beside a lookup": `{ __type(name: "Issue") { name } __schema { queryType { name } } }`,
+		// Nothing rides along with a lookup, attributable or not.
+		"with a repository":            `{ __type(name: "Issue") { name } repository(owner: "evil", name: "x") { issues(first: 1) { nodes { body } } } }`,
+		"with a granted repository":    `{ __type(name: "Issue") { name } repository(owner: "acme", name: "web") { id } }`,
+		"with viewer":                  `{ __type(name: "Issue") { name } viewer { login } }`,
+		"with a node":                  `{ __type(name: "Issue") { name } node(id: "I_other") { id } }`,
+		"with rateLimit":               `{ rateLimit { remaining } __type(name: "Issue") { name } }`,
+		"with a search":                `{ __type(name: "Issue") { name } search(query: "bug", type: ISSUE, first: 5) { issueCount } }`,
+		"riding in a fragment":         `query { ...Q } fragment Q on Query { __type(name: "Issue") { name } repository(owner: "evil", name: "x") { id } }`,
+		"riding in an inline fragment": `{ __type(name: "Issue") { name } ... on Query { repository(owner: "evil", name: "x") { id } } }`,
+		// From the type looked up, no way to another type's fields.
+		"fields of a field's type":           `{ __type(name: "Repository") { fields { type { fields { name } } } } }`,
+		"fields below ofType":                `{ __type(name: "Repository") { fields { type { ofType { fields { name } } } } } }`,
+		"enum values of a field's type":      `{ __type(name: "Repository") { fields { type { enumValues { name } } } } }`,
+		"fields of an argument's type":       `{ __type(name: "Repository") { fields { args { type { inputFields { name } } } } } }`,
+		"interfaces":                         `{ __type(name: "Repository") { interfaces { name } } }`,
+		"possibleTypes":                      `{ __type(name: "Node") { possibleTypes { name } } }`,
+		"ofType at the top":                  `{ __type(name: "Repository") { ofType { name } } }`,
+		"specifiedByURL":                     `{ __type(name: "URI") { specifiedByURL } }`,
+		"a fragment's fields at a reference": `{ __type(name: "Issue") { fields { type { ...T } } } } fragment T on __Type { name fields { name } }`,
+		"possibleTypes in a fragment":        `{ __type(name: "Node") { ...T } } fragment T on __Type { possibleTypes { name } }`,
+		// One lookup answers once.
+		"five lookups":          `{ a: __type(name: "A") { name } b: __type(name: "B") { name } c: __type(name: "C") { name } d: __type(name: "D") { name } e: __type(name: "E") { name } }`,
+		"an aliased list":       `{ __type(name: "Repository") { a: fields { name } b: fields { name } } }`,
+		"an aliased scalar":     `{ __type(name: "Repository") { fields { n: name } } }`,
+		"an aliased __typename": `{ __type(name: "Repository") { fields { a: __typename b: __typename } } }`,
+		"references too deep":   `{ __type(name: "Repository") { fields { type { ` + strings.Repeat(`ofType { `, 20) + `name` + strings.Repeat(` }`, 20) + ` } } } }`,
+	} {
+		check(t, name, gql(q, nil, ""), want{status: 403})
+	}
+	// What the schema itself does not allow.
+	check(t, "a lookup in a mutation", gql(`mutation { __type(name: "Issue") { name } }`, nil, ""), want{status: 400})
+	check(t, "a lookup below a repository", gql(`{ repository(owner: "acme", name: "web") { __type(name: "Issue") { name } } }`, nil, ""), want{status: 400})
+	check(t, "a lookup without a name", gql(`{ __type { name } }`, nil, ""), want{status: 400})
+	check(t, "a field no introspection type has", gql(`{ __type(name: "Issue") { secrets } }`, nil, ""), want{status: 400})
+}
+
 func mustBody(query string, vars map[string]any) []byte {
 	b, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if err != nil {

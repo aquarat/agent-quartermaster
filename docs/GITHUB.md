@@ -461,8 +461,8 @@ level and capabilities; a call that maps to nothing is refused.
   fragments (memoised, so a fragment bomb costs linear time) is limited to 2000 selections and
   depth 20, at most 12 fields may share a response name in one selection (GitHub's validation
   compares them pairwise), and fragment cycles are refused, so a worst-case document classifies in tens of
-  milliseconds; then one operation, no subscriptions, no introspection beyond `__typename`,
-  variables substituted. Validation applies GraphQL's rules except "overlapping fields can be
+  milliseconds; then one operation, no subscriptions, no introspection beyond `__typename`
+  and type lookups (below), variables substituted. Validation applies GraphQL's rules except "overlapping fields can be
   merged", which GitHub reads more loosely than the specification and gh relies on (`gh pr
   edit` selects `name` on a User and on a Team under one response name); the walk judges every
   field whatever its response name (decision `261223-150000-01`). The walk is **deny by
@@ -537,6 +537,21 @@ level and capabilities; a call that maps to nothing is refused.
     touches, an owner adds nothing, a ProjectV2 node needs `account`, and an ID that resolves
     to nothing refuses the call. An attributed argument opens nothing: what the selection
     reads is judged by the own-and-foreign rules above.
+  * **Type lookups** (decision `261223-143804-01`). gh asks what a type has before it builds
+    a query (`PullRequest: __type(name: "PullRequest") { fields(includeDeprecated: true) {
+    name } }` before `pr merge`, `pr checks`, `pr status`, `release list`, `issue develop` and
+    the search-backed lists) and stops when it gets no answer. The schema is public and names
+    no repository, so a query made only of such lookups needs nothing: any grant allows it,
+    and it is forwarded, so the answer is the live API's. The form is closed: the query's
+    top-level fields are `__type(name:)` (at most four) and `__typename`, nothing else, so
+    nothing rides along unjudged; a lookup may select `name`, `kind`, `description`,
+    `fields`, `enumValues` and `inputFields`, of those their `name`, `description`,
+    `isDeprecated`, `deprecationReason`, `defaultValue`, a field's `args`, and `type` as a
+    reference (`name`, `kind`, `ofType`, the same again); no alias inside a lookup. There is
+    no way from the type looked up to another type's fields (`interfaces`, `possibleTypes`
+    and the fields of a referenced type are refused), so an answer is at most four types'
+    own definitions. `__schema`, a lookup beside any other field, and `__type` anywhere but
+    the top of a query are refused.
   * ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with
     `ghscope.ParseNodes`) with the main token, cached for 10 minutes; it resolves every node type
     the mutation table accepts (repository-scoped types by their repository, labels, milestones,
@@ -619,8 +634,8 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 
 * `internal/testutil/fakegh`: REST (repositories, issues, pulls, reviews, contents, releases,
   uploads of release assets and attachments, `/user` with `X-OAuth-Scopes`,
-  `/repositories/{id}`), GraphQL with canned answers and
-  `nodes` resolution, git smart HTTP through `git http-backend` with Basic auth checking the token
+  `/repositories/{id}`), GraphQL with canned answers,
+  `nodes` resolution and `__type` lookups answered from the schema, git smart HTTP through `git http-backend` with Basic auth checking the token
   and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
   stands for the three hosts.
 * `ghscope` tables: every rule, capability and level; path tricks; search; GraphQL vectors including
