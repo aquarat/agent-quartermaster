@@ -11,7 +11,7 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
-## GitHub: settings by PATCH only, the push exemption on the git host only
+## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on
   `/repos/{owner}/{repo}` (and by ID) are refused instead of being a plain write (GitHub has
@@ -19,7 +19,7 @@ those decisions in their "owner decisions" sections.
   string, no content coding beside a body the decision reads" applies on the git host only,
   not to an API repository named `git-receive-pack`.
 
-## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3)
+## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3, Forgejo #30, 0.27.0)
 
 - `261223-143804-01-github-type-introspection.md`: a query made only of `__type(name:)`
   lookups (gh's feature detection before `pr merge`, `pr checks`, `pr status`, `release
@@ -41,7 +41,7 @@ those decisions in their "owner decisions" sections.
   assigning or asking Copilot was already possible under `write` and gets no capability
   (noted for the owner).
 
-## GitHub: request headers (gh coverage)
+## GitHub: request headers (Forgejo #30, 0.27.0)
 
 - `261223-144245-01-github-request-headers.md`: besides the ten headers passed on before,
   `Time-Zone` goes to `api.github.com` when it is one IANA zone name and `GraphQL-Features`
@@ -52,7 +52,7 @@ those decisions in their "owner decisions" sections.
   aqmasd could refuse it); credentials, forwarding headers, `X-GitHub-Next-Global-ID` and
   gh's cache settings stay dropped.
 
-## GitHub: encoded slashes in REST paths (gh coverage)
+## GitHub: encoded slashes in REST paths (Forgejo #30, 0.27.0)
 
 - `261223-143507-01-github-encoded-slashes.md`: on `api.github.com`, under a repository named
   by literal segments, the tail after `branches`, `commits`, `compare`, `contents`, `git/ref`,
@@ -64,7 +64,7 @@ those decisions in their "owner decisions" sections.
   hosts keep refusing it. Branch protection needs `admin` wherever the branch's slashes are
   (`branches/release/1.0/protection` needed only `write`).
 
-## GitHub search: limited GraphQL results, advanced issue search
+## GitHub search: limited GraphQL results, advanced issue search (Forgejo #30, 0.27.0)
 
 - `261223-144500-01-github-search-limits.md`: the results of a GraphQL `search` limited by
   `repo:` qualifiers are own (read in full under `read`, the owner's decision), for types
@@ -78,7 +78,7 @@ those decisions in their "owner decisions" sections.
   `gh pr list|issue list` with filters and `gh pr status` classify; `gh status` and searches
   without `repo:` stay as they were.
 
-## GitHub `account`: repository metadata in `gh repo list`
+## GitHub `account`: repository metadata in `gh repo list` (Forgejo #30, 0.27.0)
 
 - `261223-144007-01-github-account-repo-list.md`: the owner widened `account` for one list:
   in `repositories` of a user, an organisation or a `RepositoryOwner` (what `gh repo list
@@ -93,7 +93,7 @@ those decisions in their "owner decisions" sections.
   `gh project` are unchanged; the variants of `gh repo list` that search follow the search
   rule. The card's wording for `account` says "with their metadata".
 
-## GitHub attachments (Forgejo #28)
+## GitHub attachments (Forgejo #28, 0.27.0)
 
 - `261223-150000-01-github-attachments.md`: `POST uploads.github.com/user-attachments/assets`
   (`gh ... --attach`) needs `write` on the repository its `repository_id` names, no

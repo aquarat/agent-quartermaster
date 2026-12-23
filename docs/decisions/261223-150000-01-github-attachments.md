@@ -4,7 +4,7 @@
 - Decided by: the owner chose the issue (Forgejo #28, whose text proposed the route, the
   lookup and `write` without a capability); a contributor (AI agent) for the strict query, the
   refusal statuses, the 100 MiB limit and what was left out
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §2.2, §2.5, §3.3, §6; `docs/AGENTS.md` (GitHub)
 
 **Problem.** `gh` 2.99.0 and later take `--attach FILE` on `pr create|edit|comment` and `issue

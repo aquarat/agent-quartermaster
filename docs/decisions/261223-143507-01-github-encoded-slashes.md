@@ -4,7 +4,7 @@
 - Decided by: the owner asked for the gaps an audit of gh 2.103.3 found in the GitHub proxy to
   be closed; a contributor (AI agent) for the rule, the list of routes, the refusals, the
   branch-protection change and what was left out
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.2, §3.3 ("Paths"), §5, §6
 
 **Problem.** The catalogue took its path rules from the Cloudflare proxy: any segment that

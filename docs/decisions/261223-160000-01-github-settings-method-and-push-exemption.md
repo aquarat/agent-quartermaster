@@ -3,7 +3,7 @@
 - Date: 2026-12-23
 - Decided by: a contributor (AI agent), from two findings of the independent review of the
   encoded-slash change (`261223-143507-01`); both are in rules older than that change
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.3
 
 **Settings by another method.** `PATCH /repos/{owner}/{repo}` needs `admin`, and `delete`

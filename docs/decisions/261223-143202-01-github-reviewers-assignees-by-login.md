@@ -4,7 +4,7 @@
 - Decided by: the owner asked for the gaps in gh's coverage to be closed (an audit ran gh
   2.103.3's commands through the catalogue); a contributor (AI agent) for the level, what is
   resolved, the refusal of `agentAssignment` and what was left out
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.3
 
 **Problem.** On github.com gh 2.103.3 sets reviewers and assignees by login:

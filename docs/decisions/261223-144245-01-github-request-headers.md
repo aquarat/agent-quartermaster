@@ -4,7 +4,7 @@
 - Decided by: the owner asked for the gaps an audit of gh 2.103.3 found in the GitHub proxy to
   be closed; a contributor (AI agent) for which headers are passed on, the value checks, the
   warning, the method-override refusal on the host and what stays dropped
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.1, §3.2; `docs/API.md` ("GitHub proxy"); `docs/AGENTS.md` (GitHub)
 
 **Problem.** The local proxy and aqmasd each pass on ten request headers and drop the rest.

@@ -4,7 +4,7 @@
 - Decided by: the owner asked for the gaps in gh's coverage to be closed (an audit ran gh
   2.103.3's commands through the catalogue); a contributor (AI agent) for the rule and the
   alternatives turned down
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.3 (replaces "ID arguments inside a `node(...)` selection are
   refused")
 

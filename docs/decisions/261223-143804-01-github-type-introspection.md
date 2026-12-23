@@ -4,7 +4,7 @@
 - Decided by: the owner asked for the gaps in gh's coverage to be closed (an audit ran gh
   2.103.3's commands through the catalogue); a contributor (AI agent) for the form, the
   limits, forwarding rather than answering locally, and keeping `__schema` refused
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.3 (was "no introspection beyond `__typename`"), §6
 
 **Problem.** gh asks GitHub what a type has before it builds some queries, to work with

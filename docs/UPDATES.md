@@ -496,7 +496,7 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
-**Unreleased: rolling back the next release to 0.26.0.** The automatic rollback right after an
+**Rolling back from 0.27.0 to 0.26.0.** The automatic rollback right after an
 install is unaffected. Going further back, to 0.25.0, also needs the 0.26.0 notes below.
 Nothing needs doing first.
 

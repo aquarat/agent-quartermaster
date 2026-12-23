@@ -6,7 +6,7 @@
   what REST search already does for a read grant"); a contributor (AI agent) for the parsing
   rules, which searches read groups, the bound proof, the resolution of names and what was
   left out
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §3.3 (Search under "Other REST"; "Own and foreign" under GraphQL)
 - Supersedes in part: `261130-150000-01-github-review-fixes.md` (item 9: no boolean operators
   or parentheses), `261130-163000-01-github-second-review.md` (item 2: GraphQL search results

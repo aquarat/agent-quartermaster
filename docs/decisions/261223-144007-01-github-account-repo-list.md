@@ -6,7 +6,7 @@
   counts; never content) on the owner's and organisations' repository lists. `gh project`
   stays refused."); a contributor (AI agent) for the field list, the arguments, which lists
   count and what was left out
-- Status: accepted, not yet released
+- Status: accepted, released in 0.27.0
 - Changes: `docs/GITHUB.md` §2.2, §3.3; `docs/AGENTS.md` (GitHub); the `account` capability's
   card wording (`internal/ghaccess`, `web/src/ghaccess.ts`, `test/vectors/github.json`)
 - Narrows nothing; widens `261130-134500-03-github-capabilities.md` (`account`) for one list
