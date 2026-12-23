@@ -551,8 +551,6 @@ func ghFailErr(w http.ResponseWriter, err error) {
 	}
 }
 
-var ghForward = []string{"Accept", "Accept-Encoding", "Content-Type", "Content-Encoding", "Git-Protocol", "User-Agent", "X-GitHub-Api-Version", "If-None-Match", "If-Modified-Since", "Range"}
-
 // ghStreams are calls whose bodies may be large (git packs, release assets; an attachment
 // has its own, smaller limit).
 func ghStreams(host, path string) bool {
@@ -743,9 +741,12 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	if upBody == http.NoBody {
 		up.ContentLength = 0
 	}
-	for _, k := range ghForward {
-		if v := r.Header.Values(k); len(v) > 0 {
-			up.Header[k] = slices.Clone(v)
+	// The listed request headers and nothing else: the plain ones as sent, Time-Zone and
+	// GraphQL-Features only with values the list allows (the local proxy applies the same
+	// rule, but a host can call this route without it).
+	for _, k := range api.GHRequestHeaders {
+		if v := api.GHForwardHeader(host, path, k, r.Header.Values(k)); len(v) > 0 {
+			up.Header[k] = v
 		}
 	}
 	if need.Body != nil {

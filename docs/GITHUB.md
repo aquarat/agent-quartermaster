@@ -305,7 +305,19 @@ The CLI gets (or reuses) a grant, starts a **local proxy** and runs COMMAND as i
   plain `http://` requests are refused;
 * drops the client's `Authorization`, `Cookie` and `Proxy-*` headers and forwards only `Accept`,
   `Accept-Encoding`, `Content-Type`, `Content-Encoding`, `Content-Length`, `Git-Protocol`,
-  `User-Agent`, `X-GitHub-Api-Version`, `If-None-Match`, `If-Modified-Since`, `Range`;
+  `User-Agent`, `X-GitHub-Api-Version`, `If-None-Match`, `If-Modified-Since`, `Range`, and two
+  with a check on the value (`api.GHForwardHeader`, decision `261223-144245-01`): `Time-Zone`
+  on `api.github.com`, when it is one IANA zone name (GitHub stamps what a write creates in
+  that zone), and `GraphQL-Features` on `POST api.github.com/graphql`, cut down to the
+  feature names aqmas lists, today `merge_queue` (gh sends it with every call). aqmasd
+  applies the same list and checks (§3.2), since a host can call it without this proxy;
+* refuses a call with a method-override header (`X-HTTP-Method-Override`, `X-HTTP-Method`,
+  `X-Method-Override`; 400), which aqmasd refuses too, and says on stderr, once per run and
+  header, which other request header was not sent to GitHub (`gh api -H 'X-Custom: 1'`, a
+  `GraphQL-Features` name that is not listed, a `Time-Zone` that is not a zone name). Dropped
+  without a word: `Authorization`, `Cookie`, `Proxy-*`, the connection's own headers,
+  `Pragma`, `Cache-Control`, `Accept-Language`, `Sec-*` and gh's client-side cache settings
+  (`X-GH-Cache-TTL`);
 * prints aqmas's refusals and warnings (`X-Aqmas-Error`, `X-Aqmas-Warning`, `X-Aqmas-Needs`) to
   stderr as they happen, so the agent sees which grant would cover a refused call.
 
@@ -349,7 +361,9 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
    `Authorization: Basic` of `<login>:<PAT>` (git on `github.com`), streaming the body; **never
    follows redirects** (decision `261130-163000-01` on tokenised download URLs). A GET or HEAD
    whose length is not an explicit 0 is refused, and reads go upstream with no body; the agent
-   listener speaks HTTP/1.1 only (decision `261130-173000-01`). The path goes upstream as the
+   listener speaks HTTP/1.1 only (decision `261130-173000-01`). Of the request's headers only
+   those §3.1 lists go upstream, `Time-Zone` and `GraphQL-Features` under the same value
+   checks; every other one is dropped. The path goes upstream as the
    escaped bytes the decision read, never decoded and encoded again (`%2F` stays `%2F`; a
    request target Go would have to re-escape is refused, 400 `bad_path`). A query the decision parsed (search) is forwarded as rebuilt from what
    was parsed. A body the decision had to read (GraphQL, reviews, repository creation,

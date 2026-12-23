@@ -757,6 +757,10 @@ call against one grant the owner approved and adds the token on the bastion.
   for the item at all is refused at once (exit 3): tell the owner.
 - A warning that the token lacks a scope means the owner's token cannot do that: tell the
   owner, do not retry.
+- Only some request headers reach GitHub: `Accept`, `Content-Type`, `X-GitHub-Api-Version`,
+  the conditional and range headers, `Time-Zone` and `GraphQL-Features: merge_queue` among
+  them. aqmas says on stderr which other header you set (`gh api -H ...`, `curl -H ...`) was
+  not sent; a method-override header is refused.
 - `aqmas gh` uses the host's only GitHub item; `--item ORG/SERVICE/NAME` names one when
   there are several. `not_found` without `--item` means there is none (or several): tell the
   owner, who sets GitHub up on the approval page (Vault → Add item → GitHub).

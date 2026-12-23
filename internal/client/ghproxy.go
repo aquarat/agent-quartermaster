@@ -396,6 +396,15 @@ func (p *GHProxy) forward(w http.ResponseWriter, r *http.Request, host string) {
 		ghError(w, http.StatusBadRequest, "bad_path", "path or query not accepted")
 		return
 	}
+	// aqmasd refuses a method override; it would never see one, since only listed headers are
+	// passed on, and the call would go out with the method it was sent with.
+	for _, h := range ghMethodOverrides {
+		if _, ok := r.Header[h]; ok {
+			ghError(w, http.StatusBadRequest, "bad_request", "method-override headers are refused")
+			return
+		}
+	}
+	p.reportDropped(r.Header)
 	gc := &GHCall{Host: host, Method: r.Method, Path: path, Query: query, Header: r.Header, Grant: p.grant, ContentLength: r.ContentLength}
 	if r.ContentLength != 0 || r.Header.Get("Transfer-Encoding") != "" || len(r.TransferEncoding) > 0 {
 		gc.Body = r.Body
@@ -443,6 +452,60 @@ func (p *GHProxy) forward(w http.ResponseWriter, r *http.Request, host string) {
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
 		streamCopy(w, body)
+	}
+}
+
+var ghMethodOverrides = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override"}
+
+// ghQuietHeaders are request headers the proxy drops without a word: credentials it replaces,
+// headers of the connection itself, and ones tools send that GitHub's API does not read
+// (git's Pragma, gh's own cache settings).
+var ghQuietHeaders = []string{"Authorization", "Cookie", "Host", "Content-Length", "Connection", "Keep-Alive", "Te", "Trailer",
+	"Transfer-Encoding", "Upgrade", "Expect", "Pragma", "Cache-Control", "Accept-Language", "X-Gh-Cache-Ttl", "X-Gh-Cache-Dir"}
+
+// reportDropped says once per run and header which request headers of a call are not sent to
+// GitHub: a caller who set one (gh api -H, curl -H) would otherwise not learn why it had no
+// effect.
+func (p *GHProxy) reportDropped(h http.Header) {
+	for name, values := range h {
+		if slices.Contains(ghQuietHeaders, name) || strings.HasPrefix(name, "Proxy-") || strings.HasPrefix(name, "Sec-") {
+			continue
+		}
+		line := ""
+		switch name {
+		case "Graphql-Features":
+			// Names aqmas does not pass on, whatever the call (gh sends the header with REST
+			// calls too, where it is dropped whole and means nothing).
+			var dropped []string
+			for _, v := range values {
+				for _, f := range strings.Split(v, ",") {
+					if f = strings.TrimSpace(f); f != "" && !slices.Contains(api.GHGraphQLFeatures, f) && !slices.Contains(dropped, f) {
+						dropped = append(dropped, f)
+					}
+				}
+			}
+			if len(dropped) == 0 {
+				continue
+			}
+			line = "gh: GraphQL-Features: " + sanitize(shortPath(strings.Join(dropped, ", "))) + " not sent to GitHub; aqmas passes on only " + strings.Join(api.GHGraphQLFeatures, ", ")
+		case "Time-Zone":
+			if api.GHForwardHeader("api.github.com", "/", name, values) != nil {
+				continue
+			}
+			line = "gh: the request header Time-Zone was not sent to GitHub: its value is not one zone name such as Europe/Amsterdam"
+		default:
+			if api.GHForwardHeader("api.github.com", "/", name, values) != nil {
+				continue
+			}
+			line = "gh: the request header " + sanitize(shortPath(name)) + " is not sent to GitHub; aqmas passes on only " + strings.Join(api.GHRequestHeaders, ", ")
+		}
+		p.mu.Lock()
+		seen := p.hinted[line]
+		p.hinted[line] = true
+		p.mu.Unlock()
+		if !seen {
+			p.e.logf("%s", line)
+		}
 	}
 }
 

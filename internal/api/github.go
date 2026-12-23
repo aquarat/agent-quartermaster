@@ -1,6 +1,12 @@
 package api
 
-import "github.com/aquarat/agent-quartermaster/internal/ghaccess"
+import (
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+)
 
 // GitHub through the aqmas proxy (docs/GITHUB.md, docs/API.md "GitHub proxy"). Times are
 // Unix milliseconds, like the signing routes.
@@ -19,6 +25,83 @@ const (
 	HeaderGHNeeds   = "X-Aqmas-Needs"   // aqmas gh flags a grant would need
 	HeaderGHWarning = "X-Aqmas-Warning" // e.g. the token lacks a scope GitHub asked for
 )
+
+// GHRequestHeaders are the request headers the GitHub proxy passes on to GitHub, as GitHub
+// spells them; both the local proxy and aqmasd drop every other header of a call
+// (Authorization and Cookie included; aqmasd adds its own Authorization). The first ten go on
+// as they are, the last two only as GHForwardHeader allows (docs/GITHUB.md §3.1, decision
+// 261223-144245-01).
+var GHRequestHeaders = []string{"Accept", "Accept-Encoding", "Content-Type", "Content-Encoding", "Git-Protocol", "User-Agent",
+	"X-GitHub-Api-Version", "If-None-Match", "If-Modified-Since", "Range", "Time-Zone", "GraphQL-Features"}
+
+// GHGraphQLFeatures are the feature names passed on in GraphQL-Features. gh sends merge_queue
+// with every GraphQL call. A name is added here only once what it switches on has been read
+// against the route catalogue: a feature may add fields, arguments or behaviour to GraphQL.
+var GHGraphQLFeatures = []string{"merge_queue"}
+
+// GHForwardHeader is what the proxy passes on of one request header (its values as received)
+// of a call to host and escaped path: nil when the header is dropped.
+//
+//   - Time-Zone (api.github.com): one IANA zone name. GitHub stamps what a write creates in
+//     that zone when the call gives no time of its own.
+//   - GraphQL-Features (POST api.github.com/graphql): the names of GHGraphQLFeatures among the
+//     comma-separated values, the others dropped.
+func GHForwardHeader(host, path, name string, values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	switch name = http.CanonicalHeaderKey(name); name {
+	case "Time-Zone":
+		if host != "api.github.com" || len(values) != 1 || !ghTimeZone(values[0]) {
+			return nil
+		}
+		return []string{values[0]}
+	case "Graphql-Features":
+		if host != "api.github.com" || path != "/graphql" {
+			return nil
+		}
+		var keep []string
+		for _, v := range values {
+			for _, f := range strings.Split(v, ",") {
+				if f = strings.TrimSpace(f); slices.Contains(GHGraphQLFeatures, f) && !slices.Contains(keep, f) {
+					keep = append(keep, f)
+				}
+			}
+		}
+		if len(keep) == 0 {
+			return nil
+		}
+		return []string{strings.Join(keep, ",")}
+	}
+	for _, k := range GHRequestHeaders {
+		if http.CanonicalHeaderKey(k) == name {
+			return slices.Clone(values)
+		}
+	}
+	return nil
+}
+
+// ghTimeZone: the shape of an IANA zone name (Europe/Amsterdam, Etc/GMT+1, UTC): parts of
+// letters, digits, "_", "+" and "-" that start with a letter, joined by "/", 64 bytes at most.
+func ghTimeZone(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, part := range strings.Split(s, "/") {
+		if part == "" || !(part[0] >= 'A' && part[0] <= 'Z' || part[0] >= 'a' && part[0] <= 'z') {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			switch {
+			case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '+', c == '-':
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // GHBinding is an item as an admitted host sees it (GET /v2/github/item).
 type GHBinding struct {

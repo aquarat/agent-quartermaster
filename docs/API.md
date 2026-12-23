@@ -3904,7 +3904,10 @@ Every route answers 404 / `not_admitted` like the other organisation routes, and
   that is the caller's, live, requested from this connection's address and allows what the call
   needs (GITHUB.md §3.2-3.3) is used. Forwarded request headers: `Accept, Accept-Encoding,
   Content-Type, Content-Encoding, Content-Length, Git-Protocol, User-Agent,
-  X-GitHub-Api-Version, If-None-Match, If-Modified-Since, Range`; `Authorization` is aqmasd's.
+  X-GitHub-Api-Version, If-None-Match, If-Modified-Since, Range`, and with a check on the value
+  `Time-Zone` (`api.github.com`; one IANA zone name) and `GraphQL-Features` (`POST
+  api.github.com/graphql`; the listed feature names, today `merge_queue`, the others cut out);
+  every other request header is dropped; `Authorization` is aqmasd's.
   Response: GitHub's status, body and headers except `Set-Cookie`, plus `X-Aqmas-Grant-Used` and
   `X-Aqmas-Warning` (repeated). aqmasd's own refusals: body `{"message":"aqmas <code>:
   <text>","documentation_url":""}`, header `X-Aqmas-Error: <code>`: `no_grant` (403, with

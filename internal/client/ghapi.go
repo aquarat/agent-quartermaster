@@ -19,10 +19,6 @@ import (
 // GHProxyPrefix is the agent-API path of the GitHub proxy.
 const GHProxyPrefix = "/gh/"
 
-// GHForwardHeaders are the request headers the local proxy passes on (docs/API.md); every
-// other header, Authorization and Cookie included, is dropped.
-var GHForwardHeaders = []string{"Accept", "Accept-Encoding", "Content-Type", "Content-Encoding", "Git-Protocol", "User-Agent", "X-Github-Api-Version", "If-None-Match", "If-Modified-Since", "Range"}
-
 // GHRefusedError is a request the broker refused before any card (outside the item's
 // bounds), or one this CLI refuses for the same reason: exit 3, do not retry.
 type GHRefusedError struct{ Msg string }
@@ -135,9 +131,11 @@ func (c *APIClient) GitHubForward(ctx context.Context, gc *GHCall) (*http.Respon
 	} else {
 		req.ContentLength = gc.ContentLength
 	}
-	for _, k := range GHForwardHeaders {
-		if v := gc.Header.Values(k); len(v) > 0 {
-			req.Header[http.CanonicalHeaderKey(k)] = slices.Clone(v)
+	// Only the headers aqmasd passes on to GitHub (api.GHRequestHeaders, docs/API.md); every
+	// other header, Authorization and Cookie included, is dropped here already.
+	for _, k := range api.GHRequestHeaders {
+		if v := api.GHForwardHeader(gc.Host, gc.Path, k, gc.Header.Values(k)); len(v) > 0 {
+			req.Header[http.CanonicalHeaderKey(k)] = v
 		}
 	}
 	if req.Header.Get("User-Agent") == "" {

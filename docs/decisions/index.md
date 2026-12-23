@@ -32,6 +32,17 @@ those decisions in their "owner decisions" sections.
   attribute nothing, actor IDs are resolved like every ID; `agentAssignment` is refused;
   assigning or asking Copilot was already possible under `write` and gets no capability
   (noted for the owner).
+## GitHub: request headers (gh coverage)
+
+- `261223-144245-01-github-request-headers.md`: besides the ten headers passed on before,
+  `Time-Zone` goes to `api.github.com` when it is one IANA zone name and `GraphQL-Features`
+  to `POST /graphql` cut down to listed feature names (today `merge_queue`, which gh sends
+  with every call); one function holds the list and checks for the local proxy and aqmasd;
+  the local proxy reports on stderr, once per header, a request header it does not pass on
+  (`gh api -H`), and refuses a method-override header itself (it used to drop it before
+  aqmasd could refuse it); credentials, forwarding headers, `X-GitHub-Next-Global-ID` and
+  gh's cache settings stay dropped.
+
 ## GitHub: encoded slashes in REST paths (gh coverage)
 
 - `261223-143507-01-github-encoded-slashes.md`: on `api.github.com`, under a repository named

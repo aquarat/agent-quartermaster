@@ -19,10 +19,14 @@ import (
 type ghWire struct {
 	ghUpstream
 	wmu     sync.Mutex
-	targets []string // "METHOD request-target"
+	targets []string    // "METHOD request-target"
+	last    http.Header // the headers of the last call, whatever its path
 }
 
 func (u *ghWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	u.wmu.Lock()
+	u.last = r.Header.Clone()
+	u.wmu.Unlock()
 	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api.github.com/repos/acme/web/")
 	if !ok {
 		u.ghUpstream.ServeHTTP(w, r)
@@ -48,6 +52,12 @@ func (u *ghWire) seen() []string {
 	u.wmu.Lock()
 	defer u.wmu.Unlock()
 	return slices.Clone(u.targets)
+}
+
+func (u *ghWire) lastHeader() http.Header {
+	u.wmu.Lock()
+	defer u.wmu.Unlock()
+	return u.last.Clone()
 }
 
 // ghWireGrant creates a GitHub item answered by up and returns a write grant on acme/web.
@@ -164,5 +174,126 @@ func TestGitHubEncodedSlash(t *testing.T) {
 	}
 	if resp, _ := v.ghCall(v.agent, grant, "POST", "uploads.github.com", "/repos/acme/web/releases/7%2Fassets", ""); resp.StatusCode != 400 {
 		t.Fatalf("an encoded slash on uploads.github.com: %d", resp.StatusCode)
+	}
+}
+
+// TestGitHubForwardedHeaders: GitHub gets the listed request headers and no other, Time-Zone
+// and GraphQL-Features only with values the list allows (decision 261223-144245-01).
+func TestGitHubForwardedHeaders(t *testing.T) {
+	v := newVault(t)
+	up := &ghWire{}
+	grant := ghWireGrant(t, v, up)
+	const query = `{"query":"query { rateLimit { remaining } }"}`
+	// call makes one call with the given headers and returns its status and what GitHub got.
+	call := func(method, host, path, body string, kv ...string) (int, http.Header) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, v.env.agent.URL+"/gh/"+host+path, rd)
+		req.Header.Set(api.HeaderGHGrant, grant)
+		for i := 0; i+1 < len(kv); i += 2 {
+			req.Header.Add(kv[i], kv[i+1])
+		}
+		resp, err := v.agent.Do(req)
+		requireNoError(t, err)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		v.seen.Write(b)
+		return resp.StatusCode, up.lastHeader()
+	}
+
+	// What gh sends with a GraphQL call, and what a caller might add.
+	st, got := call("POST", "api.github.com", "/graphql", query,
+		"Accept", "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+		"Content-Type", "application/json; charset=utf-8",
+		"User-Agent", "GitHub CLI 2.103.3",
+		"X-GitHub-Api-Version", "2022-11-28",
+		"Time-Zone", "Europe/Amsterdam",
+		"GraphQL-Features", "merge_queue",
+		"X-GH-Cache-TTL", "30s",
+		"Authorization", "token must-be-dropped",
+		"Cookie", "user_session=x",
+		"X-GitHub-OTP", "123456",
+		"X-GitHub-Next-Global-ID", "1",
+		"X-Forwarded-Host", "evil.example",
+		"X-Forwarded-For", "192.0.2.1",
+		"Forwarded", "host=evil.example",
+		"X-Custom", "1",
+		"If-None-Match", `"etag"`)
+	if st != 200 {
+		t.Fatalf("a GraphQL call with gh's headers: %d", st)
+	}
+	for name, want := range map[string]string{
+		"Graphql-Features":     "merge_queue",
+		"Time-Zone":            "Europe/Amsterdam",
+		"X-Github-Api-Version": "2022-11-28",
+		"User-Agent":           "GitHub CLI 2.103.3",
+		"Accept":               "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+		"Content-Type":         "application/json",
+		"If-None-Match":        `"etag"`,
+		"Authorization":        "token " + ghMainToken,
+	} {
+		if v := got.Values(name); len(v) != 1 || v[0] != want {
+			t.Errorf("GitHub got %s: %q, want %q", name, v, want)
+		}
+	}
+	allowed := []string{"Accept", "Accept-Encoding", "Authorization", "Content-Length", "Content-Type", "Graphql-Features", "If-None-Match", "Time-Zone", "User-Agent", "X-Github-Api-Version"}
+	for name := range got {
+		if !slices.Contains(allowed, name) {
+			t.Errorf("GitHub got the header %s: %q", name, got.Values(name))
+		}
+	}
+
+	// GraphQL-Features: listed names only, on the GraphQL route only.
+	for _, c := range []struct {
+		values []string
+		want   string
+	}{
+		{[]string{"merge_queue, issues_copilot_assignment_api_support"}, "merge_queue"},
+		{[]string{"sub_issues", "merge_queue"}, "merge_queue"},
+		{[]string{"issues_copilot_assignment_api_support"}, ""},
+		{[]string{"Merge_Queue"}, ""},
+		{[]string{"merge_queue;all"}, ""},
+	} {
+		kv := []string{"Content-Type", "application/json"}
+		for _, v := range c.values {
+			kv = append(kv, "GraphQL-Features", v)
+		}
+		st, got := call("POST", "api.github.com", "/graphql", query, kv...)
+		if st != 200 || strings.Join(got.Values("Graphql-Features"), "|") != c.want {
+			t.Errorf("GraphQL-Features %q: %d, GitHub got %q, want %q", c.values, st, got.Values("Graphql-Features"), c.want)
+		}
+	}
+	st, got = call("GET", "api.github.com", "/repos/acme/web/issues", "", "GraphQL-Features", "merge_queue", "Time-Zone", "Etc/UTC")
+	if st != 200 || len(got.Values("Graphql-Features")) != 0 || got.Get("Time-Zone") != "Etc/UTC" {
+		t.Errorf("a REST call: %d, GitHub got GraphQL-Features %q and Time-Zone %q", st, got.Values("Graphql-Features"), got.Values("Time-Zone"))
+	}
+
+	// Time-Zone: one zone name, on the API host only.
+	for _, values := range [][]string{{"Europe/Amsterdam, UTC"}, {"UTC", "Europe/Amsterdam"}, {"../../etc"}, {"+01:00"}, {"Europe/Amster dam"}} {
+		var kv []string
+		for _, v := range values {
+			kv = append(kv, "Time-Zone", v)
+		}
+		if st, got := call("GET", "api.github.com", "/repos/acme/web/issues", "", kv...); st != 200 || len(got.Values("Time-Zone")) != 0 {
+			t.Errorf("Time-Zone %q: %d, GitHub got %q", values, st, got.Values("Time-Zone"))
+		}
+	}
+	// (The stand-in knows no release: its 404 passed on shows the call was forwarded.)
+	if st, got := call("POST", "uploads.github.com", "/repos/acme/web/releases/1/assets?name=a.zip", "zip", "Content-Type", "application/zip", "Time-Zone", "Etc/UTC", "GraphQL-Features", "merge_queue"); st != 404 || len(got.Values("Time-Zone")) != 0 || len(got.Values("Graphql-Features")) != 0 || got.Get("Content-Type") != "application/zip" {
+		t.Errorf("an upload: %d, GitHub got %v", st, got)
+	}
+
+	// A method override is refused, not dropped.
+	before := len(up.seen())
+	for _, h := range []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"} {
+		if st, _ := call("POST", "api.github.com", "/repos/acme/web/issues", `{"title":"interop issue"}`, "Content-Type", "application/json", h, "DELETE"); st != 400 {
+			t.Errorf("%s: %d", h, st)
+		}
+	}
+	if got := up.seen(); len(got) != before {
+		t.Errorf("a call with a method override reached GitHub: %q", got[before:])
 	}
 }
