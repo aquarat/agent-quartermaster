@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 )
@@ -698,7 +699,8 @@ func searchTokens(q string) ([]string, error) {
 	return out, nil
 }
 
-// uploads classifies uploads.github.com: release assets only.
+// uploads classifies uploads.github.com: release assets, and the files attached to issues,
+// pull requests and their comments (`gh ... --attach`).
 func (c *call) uploads() (Need, error) {
 	l := c.low
 	if len(l) == 6 && l[0] == "repos" && l[3] == "releases" && l[5] == "assets" && c.r.Method == http.MethodPost {
@@ -708,5 +710,94 @@ func (c *call) uploads() (Need, error) {
 		}
 		return c.need("/repos/{o}/{r}/releases/{id}/assets", []string{name}), nil
 	}
-	return Need{}, refused("uploads.github.com serves release asset uploads only")
+	// The path exactly as written: the proxy picks the body limit by it.
+	if c.r.Path == AttachmentPath && c.r.Method == http.MethodPost {
+		return c.attachment()
+	}
+	return Need{}, refused("uploads.github.com serves release asset uploads (POST /repos/{owner}/{repo}/releases/{id}/assets) and attachments (POST /user-attachments/assets) only")
+}
+
+// AttachmentPath is the upload of a file to attach to an issue, a pull request or a comment.
+const AttachmentPath = "/user-attachments/assets"
+
+// attachmentParams are the query parameters of an attachment upload, all required: nothing in
+// the path names the repository, so the call is attributed by repository_id.
+var attachmentParams = []string{"content_type", "name", "repository_id"}
+
+// attachment: POST /user-attachments/assets?name=&content_type=&repository_id=, the body the
+// file's bytes. It writes to the repository repository_id names. GitHub gets the query rebuilt
+// from the three parameters as read here.
+func (c *call) attachment() (Need, error) {
+	v, err := url.ParseQuery(c.r.RawQuery)
+	if err != nil {
+		return Need{}, badPath("invalid query")
+	}
+	for k := range v {
+		if !slices.Contains(attachmentParams, k) {
+			return Need{}, badReq("attachment parameter " + strconv.Quote(k) + " is not supported through aqmas (name, content_type, repository_id)")
+		}
+	}
+	// Without a repository the upload cannot be attributed to a grant: refused, not malformed.
+	id := v.Get("repository_id")
+	if n, err := strconv.ParseInt(id, 10, 64); !isNumeric(id) || id[0] == '0' || err != nil || n <= 0 {
+		return Need{}, refused("an attachment upload is attributed by repository_id, the repository's numeric ID: it is missing or not one")
+	}
+	// The body is the file and nothing else: a form or JSON body could name a repository too,
+	// and GitHub might read it. gh sends application/octet-stream, uncompressed.
+	if mt, _, _ := strings.Cut(c.r.Header.Get("Content-Type"), ";"); !strings.EqualFold(strings.TrimSpace(mt), "application/octet-stream") || len(c.r.Header.Values("Content-Type")) != 1 {
+		return Need{}, badReq("an attachment's body is the file's bytes: send it as Content-Type: application/octet-stream")
+	}
+	if ce := strings.TrimSpace(c.r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+		return Need{}, badReq("an attachment's body is the file's bytes: send it without a Content-Encoding")
+	}
+	if !attachmentName(v.Get("name")) {
+		return Need{}, badReq("name is the attached file's base name")
+	}
+	if !mediaType(v.Get("content_type")) {
+		return Need{}, badReq("content_type is a media type such as image/png")
+	}
+	name, err := c.repoByID(id)
+	if err != nil {
+		return Need{}, err
+	}
+	query := v.Encode()
+	n := c.need(AttachmentPath, []string{name})
+	n.Query = &query
+	return n, nil
+}
+
+// attachmentName: a file's base name of at most 255 bytes: no path separator, no control
+// character, not a dot segment.
+func attachmentName(s string) bool {
+	if s == "" || len(s) > 255 || s == "." || s == ".." || !utf8.ValidString(s) || strings.ContainsAny(s, `/\`) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// mediaType: type/subtype in RFC 6838's restricted names, without parameters.
+func mediaType(s string) bool {
+	t, sub, ok := strings.Cut(s, "/")
+	return ok && len(s) <= 127 && restrictedName(t) && restrictedName(sub)
+}
+
+func restrictedName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case i > 0 && strings.IndexByte("!#$&-^_.+", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }

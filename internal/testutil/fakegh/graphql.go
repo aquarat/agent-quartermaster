@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/server/ghscope"
-	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/validator"
 )
@@ -58,7 +57,8 @@ func (f *Fake) graphqlAnswer(w http.ResponseWriter, r *http.Request, tok *Token)
 		writeJSON(w, 500, map[string]any{"message": "schema"})
 		return ""
 	}
-	doc, errs := gqlparser.LoadQuery(sch, query)
+	// Validated as the proxy validates (GitHub's looser reading of overlapping fields).
+	doc, errs := ghscope.LoadQuery(sch, query)
 	if len(errs) > 0 {
 		writeJSON(w, 200, map[string]any{"errors": []any{map[string]any{"message": errs[0].Message}}})
 		return "invalid"
@@ -217,6 +217,21 @@ func (e *executor) field(x *ast.Field, o *object) any {
 			}
 		}
 		return e.conn(x, o, "PullRequest", items)
+	case "Repository.pullRequest", "Repository.issue", "Repository.issueOrPullRequest":
+		// By number, as gh's edit and comment commands look them up.
+		num := fmt.Sprint(args["number"])
+		for typ, items := range map[string][]map[string]any{"PullRequest": e.f.pulls[o.repo], "Issue": e.f.issues[o.repo]} {
+			if x.Name == "pullRequest" && typ != "PullRequest" || x.Name == "issue" && typ != "Issue" {
+				continue
+			}
+			for _, it := range items {
+				if fmt.Sprint(it["number"]) == num {
+					id, _ := it["id"].(string)
+					return e.selection(x.SelectionSet, &object{typ: typ, id: id, repo: o.repo, data: it})
+				}
+			}
+		}
+		return nil
 	case "Repository.defaultBranchRef":
 		return e.selection(x.SelectionSet, &object{typ: "Ref", id: "REF_default", repo: o.repo, data: map[string]any{"name": "main", "prefix": "refs/heads/"}})
 	case "Repository.owner":
@@ -431,6 +446,33 @@ func (e *executor) mutation(x *ast.Field, args map[string]any) any {
 		}
 		e.errs = append(e.errs, "Could not resolve to a node with the global id")
 		return nil
+	case "updateIssue":
+		id := str(in["id"])
+		if d, ok := e.f.nodeData[id]; ok && e.f.nodes[id].Type == "Issue" {
+			for _, k := range []string{"milestoneId", "labelIds", "assigneeIds", "title", "body"} {
+				if v, ok := in[k]; ok {
+					d[k] = v
+				}
+			}
+			return e.selection(x.SelectionSet, payloadWith(payload, "issue", &object{typ: "Issue", id: id, repo: repoOf(id), data: d}))
+		}
+		e.errs = append(e.errs, "Could not resolve to a node with the global id")
+		return nil
+	case "addComment":
+		subject := str(in["subjectId"])
+		n, ok := e.f.nodes[subject]
+		if !ok || n.Type != "Issue" && n.Type != "PullRequest" {
+			e.errs = append(e.errs, "Could not resolve to a node with the global id")
+			return nil
+		}
+		num := len(e.f.comments[n.Repository]) + 1
+		id := fmt.Sprintf("IC_%s_%d", subject, num)
+		c := map[string]any{"id": id, "subjectId": subject, "body": str(in["body"]), "url": str(e.f.nodeData[subject]["url"]) + "#issuecomment-" + strconv.Itoa(num)}
+		e.f.comments[n.Repository] = append(e.f.comments[n.Repository], c)
+		e.f.nodes[id] = Node{Type: "IssueComment", Repository: n.Repository}
+		e.f.nodeData[id] = c
+		edge := &object{typ: "IssueCommentEdge", repo: n.Repository, data: map[string]any{"node": &object{typ: "IssueComment", id: id, repo: n.Repository, data: c}}}
+		return e.selection(x.SelectionSet, payloadWith(payload, "commentEdge", edge))
 	case "deleteRef":
 		id := str(in["refId"])
 		n, ok := e.f.nodes[id]
@@ -523,6 +565,13 @@ func (f *Fake) Pulls(repo string) []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.pulls[strings.ToLower(repo)])
+}
+
+// Comments lists the comments added to repo's issues and pull requests (subjectId, body).
+func (f *Fake) Comments(repo string) []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.comments[strings.ToLower(repo)])
 }
 
 // DeletedRefs lists the ref node IDs deleted with deleteRef.

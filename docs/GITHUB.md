@@ -201,9 +201,9 @@ tap and without `--why`, until it expires or is revoked.
 
 Levels (on the granted repositories only): **`read`**, every read; **`write`**, `read` plus
 ordinary writes: push, branches, tags, contents, releases and assets, LFS, issues, pull requests
-(create, edit, comment, review without approving, merge), labels, milestones, checks, statuses,
-reactions, projects. The `write` card warns that pushes start workflows, which may use the
-repository's secrets.
+(create, edit, comment, review without approving, merge), files attached to them (`gh ...
+--attach`), labels, milestones, checks, statuses, reactions, projects. The `write` card warns
+that pushes start workflows, which may use the repository's secrets.
 
 Capabilities add what a level does not:
 
@@ -282,7 +282,8 @@ Per host: 5 pending (shared with every kind), 30 GitHub requests an hour; proxy 
 writes a minute, counted before any work (refused calls count too), and at most 16 calls in flight.
 Per grant: 1500 calls an hour, the broker's own ID lookups for it included, so no grant can spend the owner's own GitHub rate
 limit (5000 an hour for a classic token). The broker's lookup caches hold at most 10000 entries
-each. Bodies: 8 MiB, streamed up to 2 GiB for git packs and release assets.
+each. Bodies: 8 MiB, streamed up to 2 GiB for git packs and release assets and up to 100 MiB
+for an attachment.
 
 ## 3. The proxy
 
@@ -435,6 +436,21 @@ level and capabilities; a call that maps to nothing is refused.
   otherwise issue and repository search need `account`, and **code and commit search are
   refused** (they return repository content). Anything else is refused.
 * **`uploads.github.com/repos/{o}/{r}/releases/{id}/assets`** → `write`.
+* **`POST uploads.github.com/user-attachments/assets`** (a file attached to an issue, a pull
+  request or a comment, as `gh ... --attach` uploads it; decision `261223-150000-01`) →
+  `write` on the repository its `repository_id` names. Nothing in the path names a
+  repository, so the query is read strictly: exactly `name` (a base name: no path separator
+  or control character, at most 255 bytes), `content_type` (`type/subtype`, no parameters)
+  and `repository_id` (a positive decimal number), each once; the ID is mapped to the name
+  through the cached lookup `/repositories/{id}` uses. An upload without a `repository_id`,
+  with one that is not a number or that does not resolve cannot be attributed and is refused
+  (403); a resolved repository outside the grant, or a `read` grant, answers `no_grant` with
+  the flags that would allow it. The body is the file and nothing else: the call must carry
+  exactly one `Content-Type`, `application/octet-stream`, and no `Content-Encoding` (400
+  otherwise), so no form, multipart or JSON body that GitHub might read as parameters is
+  passed on. GitHub gets the query rebuilt from the three parameters (`Need.Query`),
+  `Content-Type: application/octet-stream` and the body as sent, at most 100 MiB (413 beyond
+  it, also for a body of undeclared length). Other paths on this host are refused.
 * **Git smart HTTP on `github.com/{owner}/{repo}[.git]/...`** (the name resolved with
   `Resolver.Canonical`, since GitHub serves an old name from the repository it moved to: the
   call touches both names; a name that does not resolve is refused): `info/refs?service=git-upload-pack`
@@ -443,10 +459,14 @@ level and capabilities; a call that maps to nothing is refused.
 * **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
   schema (octokit/graphql-schema, MIT). Before validation the document's size after expanding
   fragments (memoised, so a fragment bomb costs linear time) is limited to 2000 selections and
-  depth 20, at most 12 fields may share a response name in one selection (validation compares
-  them pairwise), and fragment cycles are refused, so a worst-case document classifies in tens of
+  depth 20, at most 12 fields may share a response name in one selection (GitHub's validation
+  compares them pairwise), and fragment cycles are refused, so a worst-case document classifies in tens of
   milliseconds; then one operation, no subscriptions, no introspection beyond `__typename`,
-  variables substituted. The walk is **deny by default**:
+  variables substituted. Validation applies GraphQL's rules except "overlapping fields can be
+  merged", which GitHub reads more loosely than the specification and gh relies on (`gh pr
+  edit` selects `name` on a User and on a Team under one response name); the walk judges every
+  field whatever its response name (decision `261223-150000-01`). The walk is **deny by
+  default**:
   * **Own and foreign.** An object is *own* when it belongs to a repository the call touches:
     the result of `repository(owner, name)` (resolved to the repository's current name with
     `Resolver.Canonical`, since GitHub answers an old name with the repository it moved to; the
@@ -573,7 +593,10 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 * **Mis-attribution in the proxy** is the main design risk: a route or GraphQL field reaching a
   repository the grant does not cover. Hence attribution by path for REST and git, a schema and
   identity-only traversal for GraphQL, resolution of every mutation ID, and refusal of anything
-  unattributable or unknown.
+  unattributable or unknown. One route is attributed by a query parameter alone (an
+  attachment's `repository_id`, §3.3): there the query is exactly three known parameters,
+  rebuilt for GitHub, and the body may only be the file's bytes, so that nothing else in the
+  call can name another repository to GitHub.
 * **The local proxy** answers only its bearer on loopback; another user cannot use it, the same user
   can (the host is one trust domain). Its CA is per run, name-constrained, its key never written.
 * **The approval page** is trusted as everywhere; the CLI prints the Ref and what it asked for and,
@@ -582,7 +605,8 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 ## 6. Testing
 
 * `internal/testutil/fakegh`: REST (repositories, issues, pulls, reviews, contents, releases,
-  uploads, `/user` with `X-OAuth-Scopes`, `/repositories/{id}`), GraphQL with canned answers and
+  uploads of release assets and attachments, `/user` with `X-OAuth-Scopes`,
+  `/repositories/{id}`), GraphQL with canned answers and
   `nodes` resolution, git smart HTTP through `git http-backend` with Basic auth checking the token
   and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
   stands for the three hosts.
@@ -600,7 +624,11 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   clone`/`push` and `curl` through the fake, inference, MCP.
 * Interop (`test/interop/github.sh`, run by `make interop`): real binaries, `fakegh`, the soft
   authenticator: create the item, approve with narrowing, clone and push with real git, `gh api`,
-  refusal outside the grant, revoke stops the next call.
+  an attachment upload with curl and its refusals, refusal outside the grant, revoke stops the
+  next call. Where `gh` is installed it also runs gh's own flows, `--attach` on `pr create`,
+  `pr edit`, `pr comment`, `issue create`, `issue edit` and `issue comment` among them (the
+  release workflow's image has no `gh`; run the suite where it is installed before a release
+  that touches the proxy).
 * Upstream: production aqmasd forwards only to the three hosts (constants). Go tests pass a base
   through `Options`; interop binaries (built with `-tags interop`) read a loopback base from
   `AQMASD_GITHUB_TEST_BASE`, under which the fake serves `/{host}/...`.

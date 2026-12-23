@@ -103,7 +103,10 @@ const (
 	MaxCallsPerGrantHour = 1500
 	MaxSmallBodyBytes    = 8 << 20
 	MaxStreamBodyBytes   = 2 << 30
-	TokenExpiryWarnDays  = 10
+	// MaxAttachmentBodyBytes is the largest file attached to an issue, a pull request or a
+	// comment (gh's own limit for a video; images stop at 10 MiB there).
+	MaxAttachmentBodyBytes = 100 << 20
+	TokenExpiryWarnDays    = 10
 )
 
 var (

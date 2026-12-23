@@ -5,12 +5,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 	"github.com/vektah/gqlparser/v2/parser"
 	"github.com/vektah/gqlparser/v2/validator"
+	"github.com/vektah/gqlparser/v2/validator/rules"
 )
 
 // GraphQL attribution (docs/GITHUB.md §3.3). The request body is decoded strictly (exactly the
@@ -45,8 +48,8 @@ import (
 const (
 	maxDepth  = 20
 	maxVisits = 2000
-	// maxSameName bounds the fields sharing a response name in one selection (validation
-	// compares them pairwise).
+	// maxSameName bounds the fields sharing a response name in one selection (GitHub's
+	// validation compares them pairwise, and the validator here did until queryRules).
 	maxSameName = 12
 )
 
@@ -100,6 +103,24 @@ func (g *gqlWalk) fail(e *Refusal) {
 
 func (g *gqlWalk) need(c string) { g.caps[c] = true }
 
+// queryRules are the validation rules a document must pass: GraphQL's, without "overlapping
+// fields can be merged". GitHub applies that rule more loosely than the specification: it
+// accepts two fields of one response name whose types differ when their parent types cannot
+// both apply, and gh relies on it (`gh pr edit` selects `name` on a User, where it is String,
+// and on a Team, where it is String!, under one `requestedReviewer`). The rule is about the
+// shape of the answer, which is GitHub's to enforce. Nothing here rests on it: the walk
+// judges every field of the document, whatever its response name.
+var queryRules = sync.OnceValue(func() *rules.Rules {
+	r := rules.NewDefaultRules()
+	r.RemoveRule(rules.OverlappingFieldsCanBeMergedRule.Name)
+	return r
+})
+
+// LoadQuery parses a GraphQL document and validates it against the schema as the proxy does.
+func LoadQuery(sch *ast.Schema, query string) (*ast.QueryDocument, gqlerror.List) {
+	return gqlparser.LoadQueryWithRules(sch, query, queryRules())
+}
+
 func (c *call) graphql() (Need, error) {
 	if c.r.RawQuery != "" {
 		return Need{}, badReq("GraphQL takes no query string")
@@ -136,7 +157,7 @@ func (c *call) graphql() (Need, error) {
 	if err := complexity(query); err != nil {
 		return Need{}, err
 	}
-	doc, errs := gqlparser.LoadQuery(sch, query)
+	doc, errs := LoadQuery(sch, query)
 	if len(errs) > 0 {
 		return Need{}, badReq("GraphQL: " + errs[0].Message)
 	}

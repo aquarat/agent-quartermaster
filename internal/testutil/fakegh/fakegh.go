@@ -82,16 +82,18 @@ type Fake struct {
 	repos   map[string]*repo // lower owner/name
 	renamed map[string]int64 // old lower owner/name -> id
 	// The node table: only these IDs resolve, as on GitHub. nodeData holds a node's fields.
-	nodes      map[string]Node
-	nodeData   map[string]map[string]any
-	labels     map[string][]map[string]any // by lower owner/name
-	milestones map[string][]map[string]any
-	issues     map[string][]map[string]any
-	pulls      map[string][]map[string]any
-	deleted    []string
-	accounts   map[int64]account
-	lfs        map[string][]byte
-	backend    string
+	nodes       map[string]Node
+	nodeData    map[string]map[string]any
+	labels      map[string][]map[string]any // by lower owner/name
+	milestones  map[string][]map[string]any
+	issues      map[string][]map[string]any
+	pulls       map[string][]map[string]any
+	comments    map[string][]map[string]any
+	deleted     []string
+	attachments []Attachment
+	accounts    map[int64]account
+	lfs         map[string][]byte
+	backend     string
 }
 
 type account struct {
@@ -114,7 +116,7 @@ func New(o Options) (*Fake, error) {
 	}
 	f := &Fake{o: o, repos: map[string]*repo{}, renamed: map[string]int64{}, nodes: map[string]Node{}, nodeData: map[string]map[string]any{},
 		labels: map[string][]map[string]any{}, milestones: map[string][]map[string]any{}, issues: map[string][]map[string]any{},
-		pulls: map[string][]map[string]any{}, accounts: map[int64]account{}, lfs: map[string][]byte{}}
+		pulls: map[string][]map[string]any{}, comments: map[string][]map[string]any{}, accounts: map[int64]account{}, lfs: map[string][]byte{}}
 	for _, t := range o.Tokens {
 		if t.UserID != 0 {
 			f.accounts[t.UserID] = account{login: t.Login}
@@ -280,7 +282,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/__fake/model" {
 		repo := r.URL.Query().Get("repo")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"issues": f.Issues(repo), "pulls": f.Pulls(repo), "deleted_refs": f.DeletedRefs()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"issues": f.Issues(repo), "pulls": f.Pulls(repo), "comments": f.Comments(repo), "deleted_refs": f.DeletedRefs(), "attachments": f.Attachments()})
 		return
 	}
 	host, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")

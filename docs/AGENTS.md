@@ -739,9 +739,10 @@ call against one grant the owner approved and adds the token on the bastion.
   owner's GitHub account, not a bot. Do only what the task needs and say it in `--why`.
 - **What to ask for.** Repositories: `--repo OWNER/NAME` (repeat it); without it the
   github.com remotes of the current directory are used and printed. `--access read` (the
-  default) or `write` (push, branches, issues, pull requests, comments, merging, releases;
-  a push starts the repository's workflows). `--cap NAME` adds a capability: `account`
-  (account-wide reads, search across GitHub), `gists`, `forks`, and the **high-risk** ones
+  default) or `write` (push, branches, issues, pull requests, comments and the files attached
+  to them with `gh ... --attach`, merging, releases; a push starts the repository's
+  workflows). `--cap NAME` adds a capability: `account` (account-wide reads, search across
+  GitHub), `gists`, `forks`, and the **high-risk** ones
   `approve` (approve pull requests as the owner), `actions`, `workflows` (files under
   `.github/workflows`), `secrets`, `admin`, `delete`, `create`, `org`, `user`. A high-risk
   capability is a red card for the owner and lasts at most an hour: ask for one only when

@@ -48,6 +48,54 @@ github_scenario() {
     # A node of another repository is not attributed to acme/web: refused before GitHub.
     if "${ghx[@]}" gh api graphql -f query='mutation($id:ID!){deleteRef(input:{refId:$id}){clientMutationId}}' -f id=R_102 </dev/null >/dev/null 2>"$w/gh-foreign.err"; then fail 'a mutation on another repository was forwarded'; fi
   fi
+
+  # Attachments: a file for an issue, a pull request or a comment goes to
+  # uploads.github.com/user-attachments/assets, which names its repository only by repository_id
+  # (acme/web is 101, acme/docs 102). Write on the resolved repository covers it.
+  local -a ghw=(timeout 60 "$AQMAS" gh --repo acme/web --access write --)
+  local att='https://uploads.github.com/user-attachments/assets'
+  printf '\211PNG\r\n\032\n interop screenshot' >"$w/shot.png"
+  printf '\032\105\337\243 interop recording' >"$w/demo.webm"
+  "${ghw[@]}" curl -fsS -X POST -H 'Content-Type: application/octet-stream' -H 'Accept: application/vnd.github+json' --data-binary @"$w/shot.png" \
+    "$att?name=curl-shot.png&content_type=image%2Fpng&repository_id=101" </dev/null >"$w/att.out" 2>"$w/att.err" || { cat "$w/att.err"; fail 'an attachment upload through aqmas gh'; }
+  grep -q 'https://github.com/user-attachments/assets/' "$w/att.out" || fail "attachment answer: $(cat "$w/att.out")"
+  curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web" | bun -e 'const m=await Bun.stdin.json(); const a=m.attachments.find(x=>x.name==="curl-shot.png");
+    const sum=new Bun.CryptoHasher("sha256").update(await Bun.file(process.argv[1]).arrayBuffer()).digest("hex");
+    if(!a||a.repository!=="acme/web"||a.content_type!=="image/png"||a.sha256!==sum)process.exit(1)' "$w/shot.png" || fail 'the attachment did not reach the fake GitHub as sent'
+  # Another repository's ID, no ID, and a read grant's level: refused by aqmas with the flags that would allow it.
+  if "${ghw[@]}" curl -fsS -X POST -H 'Content-Type: application/octet-stream' --data-binary @"$w/shot.png" "$att?name=x.png&content_type=image%2Fpng&repository_id=102" </dev/null >/dev/null 2>"$w/att-docs.err"; then fail 'an attachment was uploaded to a repository outside the grant'; fi
+  grep -q -- '--repo acme/docs' "$w/att-docs.err" || fail "the attachment refusal does not name the flags: $(cat "$w/att-docs.err")"
+  if "${ghw[@]}" curl -fsS -X POST -H 'Content-Type: application/octet-stream' --data-binary @"$w/shot.png" "$att?name=x.png&content_type=image%2Fpng" </dev/null >/dev/null 2>"$w/att-noid.err"; then fail 'an attachment without repository_id was forwarded'; fi
+  grep -q 'repository_id' "$w/att-noid.err" || fail "the refusal of an attachment without repository_id: $(cat "$w/att-noid.err")"
+  # A form body could name a repository too (curl's default type for --data): the body must be the file.
+  if "${ghw[@]}" curl -fsS -X POST --data 'repository_id=102' "$att?name=x.png&content_type=image%2Fpng&repository_id=101" </dev/null >/dev/null 2>"$w/att-form.err"; then fail 'an attachment sent as a form was forwarded'; fi
+  grep -q 'application/octet-stream' "$w/att-form.err" || fail "the refusal of an attachment sent as a form: $(cat "$w/att-form.err")"
+  curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web" | bun -e 'const m=await Bun.stdin.json(); if(m.attachments.some(x=>x.name==="x.png"))process.exit(1)' || fail 'a refused attachment reached the fake GitHub'
+  if command -v gh >/dev/null; then
+    # gh's own --attach flows: it reads the repository's ID and the viewer's permission, uploads
+    # each file, and writes the returned URLs into the body.
+    (cd "$w/web" && "${git[@]}" push -q "$GH_GIT/acme/web.git" HEAD~1:refs/heads/attach-28) || fail 'seeding the attach-28 branch'
+    printf 'Before:\n\n![shot](./shot.png)\n' >"$w/body.md"
+    (cd "$w" && "${ghw[@]}" gh pr create -R acme/web --head attach-28 --base main --title attached --body-file body.md --attach ./shot.png --attach ./demo.webm </dev/null >"$w/gh-att-pr.out" 2>"$w/gh-att-pr.err") || { cat "$w/gh-att-pr.err"; fail 'gh pr create --attach through aqmas gh'; }
+    local prn; prn=$(grep -o '/pull/[0-9]*' "$w/gh-att-pr.out" | tail -1 | cut -d/ -f3)
+    [[ -n $prn ]] || fail "gh pr create --attach printed no pull request: $(cat "$w/gh-att-pr.out" "$w/gh-att-pr.err")"
+    (cd "$w" && "${ghw[@]}" gh pr edit "$prn" -R acme/web --body-file body.md --attach ./shot.png </dev/null >"$w/gh-att-edit.out" 2>"$w/gh-att-edit.err") || { cat "$w/gh-att-edit.err"; fail 'gh pr edit --body-file --attach through aqmas gh'; }
+    (cd "$w" && "${ghw[@]}" gh pr comment "$prn" -R acme/web --body 'recording attached' --attach ./demo.webm </dev/null >"$w/gh-att-prc.out" 2>"$w/gh-att-prc.err") || { cat "$w/gh-att-prc.err"; fail 'gh pr comment --attach through aqmas gh'; }
+    (cd "$w" && "${ghw[@]}" gh issue create -R acme/web --title attached-issue --body-file body.md --attach ./shot.png </dev/null >"$w/gh-att-issue.out" 2>"$w/gh-att-issue.err") || { cat "$w/gh-att-issue.err"; fail 'gh issue create --attach through aqmas gh'; }
+    local isn; isn=$(grep -o '/issues/[0-9]*' "$w/gh-att-issue.out" | tail -1 | cut -d/ -f3)
+    [[ -n $isn ]] || fail "gh issue create --attach printed no issue: $(cat "$w/gh-att-issue.out" "$w/gh-att-issue.err")"
+    (cd "$w" && "${ghw[@]}" gh issue edit "$isn" -R acme/web --body-file body.md --attach ./shot.png </dev/null >"$w/gh-att-ie.out" 2>"$w/gh-att-ie.err") || { cat "$w/gh-att-ie.err"; fail 'gh issue edit --attach through aqmas gh'; }
+    (cd "$w" && "${ghw[@]}" gh issue comment "$isn" -R acme/web --body 'recording attached' --attach ./demo.webm </dev/null >"$w/gh-att-ic.out" 2>"$w/gh-att-ic.err") || { cat "$w/gh-att-ic.err"; fail 'gh issue comment --attach through aqmas gh'; }
+    curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web" | bun -e 'const m=await Bun.stdin.json();
+      const n=(name,type)=>m.attachments.filter(x=>x.name===name&&x.content_type===type&&x.repository==="acme/web").length;
+      const p=m.pulls.find(x=>x.title==="attached"), i=m.issues.find(x=>x.title==="attached-issue");
+      const linked=b=>typeof b==="string"&&b.includes("https://github.com/user-attachments/assets/")&&!b.includes("./shot.png");
+      if(n("shot.png","image/png")!==4||n("demo.webm","video/webm")!==3||!p||!linked(p.body)||!i||!linked(i.body)||m.comments.filter(c=>linked(c.body)).length!==2)process.exit(1)' \
+      || fail "gh --attach did not reach the fake as expected: $(curl -fsS "$AQMASD_GITHUB_TEST_BASE/__fake/model?repo=acme/web")"
+    ok 'gh --attach: pr create, pr edit, pr comment, issue create, issue edit and issue comment upload their files and write the returned URLs'
+  fi
+  ok 'attachments: an upload names its repository by ID and needs write on it; another repository, no ID or a form body: refused, with the flags that would allow it where a grant would'
+
   # Outside the grant: refused by aqmas, and the CLI says which grant would allow it.
   if timeout 60 "$AQMAS" gh --repo acme/web --access write -- curl -fsS https://api.github.com/repos/acme/docs </dev/null >/dev/null 2>"$w/docs.err"; then fail 'a repository outside the grant was reachable'; fi
   grep -q -- '--repo acme/docs' "$w/docs.err" || fail "the refusal does not name the flags: $(cat "$w/docs.err")"

@@ -11,6 +11,18 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub attachments (Forgejo #28)
+
+- `261223-150000-01-github-attachments.md`: `POST uploads.github.com/user-attachments/assets`
+  (`gh ... --attach`) needs `write` on the repository its `repository_id` names, no
+  capability; the query is exactly `name`, `content_type` and `repository_id`, read strictly
+  and rebuilt for GitHub; an upload that names no resolvable repository is refused (403), one
+  outside the grant answers `no_grant` with the flags; media types are checked for shape, not
+  listed; at most 100 MiB; other `/user-attachments/` paths, `*.ghe.com` and reading an
+  attachment back stay out. GraphQL documents are validated without "overlapping fields can
+  be merged" (GitHub reads it more loosely; `gh pr edit` needs that), since the walk judges
+  every field whatever its response name.
+
 ## cf.read account reads (Forgejo #27, 0.26.0)
 
 - `261218-160157-01-cf-read-account-reads.md`: no blanket GET under `/accounts/{id}/`; cf.read

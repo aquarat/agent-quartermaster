@@ -3,8 +3,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -95,6 +97,18 @@ func (u *ghUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.bodies = append(u.bodies, "search?"+r.URL.RawQuery)
 		u.mu.Unlock()
 		w.Write([]byte(`{"total_count":0,"items":[]}`))
+	case r.URL.Path == "/api.github.com/repositories/42" && r.Method == http.MethodGet:
+		w.Write([]byte(`{"id":42,"full_name":"Acme/Web"}`))
+	case r.URL.Path == "/api.github.com/repositories/77" && r.Method == http.MethodGet:
+		w.Write([]byte(`{"id":77,"full_name":"acme/docs"}`))
+	case r.URL.Path == "/uploads.github.com/user-attachments/assets" && r.Method == http.MethodPost:
+		// An attachment: the query as it arrived, the body's length and type.
+		n, _ := io.Copy(io.Discard, r.Body)
+		u.mu.Lock()
+		u.bodies = append(u.bodies, fmt.Sprintf("attach?%s %d/%d %s", r.URL.RawQuery, n, r.ContentLength, r.Header.Get("Content-Type")))
+		u.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":1,"url":"https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555"}`))
 	case r.URL.Path == "/api.github.com/repos/acme/web/hooks" && r.Method == http.MethodPost:
 		w.Header().Set("X-Accepted-OAuth-Scopes", "admin:repo_hook, write:repo_hook")
 		w.WriteHeader(http.StatusNotFound)
@@ -446,6 +460,169 @@ func TestGitHubProxy(t *testing.T) {
 	}
 
 	// The token never left the bastion in the clear.
+	if where := v.leaked([]byte(ghMainToken)); where != "" {
+		t.Fatalf("the token is in %s", where)
+	}
+}
+
+// zeros reads as zero bytes for ever.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// Attachments (gh --attach, Forgejo #28): POST uploads.github.com/user-attachments/assets names
+// its repository only by repository_id. The broker resolves it and the upload needs write on
+// that repository; GitHub gets the query as the decision read it and the file's bytes as sent.
+func TestGitHubAttachment(t *testing.T) {
+	v := newVault(t)
+	up := &ghUpstream{}
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	v.s.gh.base = srv.URL
+	const id = "dddddddddddddddddddddddddddddddd"
+	path := "client-a/paas/gh"
+	v.ghCreate(id, "gh", ghMainToken, "")
+	grantFor := func(level string) string {
+		t.Helper()
+		req, st := v.ghAsk(v.agent, path, []string{"acme/web"}, level, nil, 900)
+		mustStatus(t, "request", st, 200)
+		mustStatus(t, "approve", v.ghDecide("github-approve", req.ID, map[string]any{"repositories": []string{"acme/web"}, "level": level, "ttl_seconds": 900}), 200)
+		var got api.GHRequest
+		mustStatus(t, "status", v.host(v.agent, "GET", "/v2/github/requests/"+req.ID, nil, &got), 200)
+		return got.Grant.ID
+	}
+	ctype := "application/octet-stream"
+	attach := func(grant, query string, body io.Reader, length int64) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", v.env.agent.URL+"/gh/uploads.github.com/user-attachments/assets?"+query, body)
+		req.ContentLength = length
+		req.Header.Set(api.HeaderGHGrant, grant)
+		req.Header.Set("Content-Type", ctype)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		resp, err := v.agent.Do(req)
+		requireNoError(t, err)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		v.seen.Write(b)
+		return resp, string(b)
+	}
+	uploads := func() []string {
+		up.mu.Lock()
+		defer up.mu.Unlock()
+		var out []string
+		for _, b := range up.bodies {
+			if strings.HasPrefix(b, "attach?") {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
+	file := bytes.Repeat([]byte("\x89PNG\r\n\x1a\n"), 40000) // 320 kB: beyond any peek
+	const q = "name=review%20flow.png&content_type=image/png&repository_id="
+
+	write := grantFor("write")
+	resp, body := attach(write, q+"42", bytes.NewReader(file), int64(len(file)))
+	if resp.StatusCode != 201 || !strings.Contains(body, "https://github.com/user-attachments/assets/") || resp.Header.Get(api.HeaderGHUsed) != write {
+		t.Fatalf("an attachment under a write grant: %d %s (%s)", resp.StatusCode, body, resp.Header.Get(api.HeaderGHError))
+	}
+	want := fmt.Sprintf("attach?content_type=image%%2Fpng&name=review+flow.png&repository_id=42 %d/%d application/octet-stream", len(file), len(file))
+	if got := uploads(); len(got) != 1 || got[0] != want {
+		t.Fatalf("GitHub got %q, want %q", got, want)
+	}
+	if !up.saw("POST /uploads.github.com/user-attachments/assets token "+ghMainToken) || !up.saw("GET /api.github.com/repositories/42 token "+ghMainToken) {
+		t.Fatalf("upstream calls: %v", up.calls)
+	}
+	if !v.audited("github_write", "acme/web") || !v.audited("github_write", "/user-attachments/assets") {
+		t.Fatal("the upload was not audited as a write to acme/web")
+	}
+	// A body of unknown length is streamed too, whole; a parameter on the type header is not
+	// passed on. The repository was looked up once for both uploads.
+	ctype = "application/octet-stream; charset=binary"
+	if resp, body := attach(write, q+"42", io.NopCloser(bytes.NewReader(file)), -1); resp.StatusCode != 201 {
+		t.Fatalf("a chunked attachment: %d %s", resp.StatusCode, body)
+	}
+	ctype = "application/octet-stream"
+	want = fmt.Sprintf("attach?content_type=image%%2Fpng&name=review+flow.png&repository_id=42 %d/-1 application/octet-stream", len(file))
+	if got := uploads(); len(got) != 2 || got[1] != want {
+		t.Fatalf("GitHub got %q, want %q", got, want)
+	}
+	up.mu.Lock()
+	lookups := 0
+	for _, c := range up.calls {
+		if strings.HasPrefix(c, "GET /api.github.com/repositories/42 ") {
+			lookups++
+		}
+	}
+	up.mu.Unlock()
+	if lookups != 1 {
+		t.Fatalf("%d lookups of repository 42 for two uploads", lookups)
+	}
+	// A body GitHub could read as parameters (a form or JSON naming another repository) is
+	// refused: the body is the file, sent as application/octet-stream.
+	for _, c := range []struct{ ctype, body string }{
+		{"application/x-www-form-urlencoded", "repository_id=77&_method=DELETE"},
+		{"application/json", `{"repository_id":77}`},
+		{"multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"repository_id\"\r\n\r\n77\r\n--x--\r\n"},
+	} {
+		ctype = c.ctype
+		if resp, body := attach(write, q+"42", strings.NewReader(c.body), int64(len(c.body))); resp.StatusCode != 400 {
+			t.Errorf("an attachment sent as %s: %d %s", c.ctype, resp.StatusCode, body)
+		}
+	}
+	ctype = "application/octet-stream"
+	// Past the limit without a declared length: cut off, and the caller hears 413.
+	if resp, body := attach(write, q+"42", io.NopCloser(io.LimitReader(zeros{}, ghaccess.MaxAttachmentBodyBytes+1)), -1); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a chunked attachment over the limit: %d %s", resp.StatusCode, body)
+	}
+	// (GitHub saw the start of that one.) Whole uploads so far: the two above.
+	whole := func() int {
+		n := 0
+		for _, u := range uploads() {
+			if strings.Contains(u, fmt.Sprintf(" %d/", len(file))) {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Not attributable, or attributed to a repository the grant does not cover: 403, and
+	// nothing reaches GitHub's upload host.
+	for name, c := range map[string]struct{ query, code, needs string }{
+		"no repository_id":      {"name=a.png&content_type=image/png", "refused", ""},
+		"repository_id invalid": {"name=a.png&content_type=image/png&repository_id=acme/web", "refused", ""},
+		"repository_id unknown": {"name=a.png&content_type=image/png&repository_id=99", "refused", ""},
+		"another repository":    {"name=a.png&content_type=image/png&repository_id=77", "no_grant", "--repo acme/docs"},
+	} {
+		resp, body := attach(write, c.query, bytes.NewReader(file), int64(len(file)))
+		if resp.StatusCode != 403 || resp.Header.Get(api.HeaderGHError) != c.code || !strings.Contains(resp.Header.Get(api.HeaderGHNeeds), c.needs) {
+			t.Errorf("%s: %d %s needs %q: %s", name, resp.StatusCode, resp.Header.Get(api.HeaderGHError), resp.Header.Get(api.HeaderGHNeeds), body)
+		}
+	}
+	if !v.audited("github_call_refused", "--repo acme/docs") {
+		t.Error("the upload refused for another repository was not audited")
+	}
+	// A read grant: the flags that would allow it.
+	read := grantFor("read")
+	resp, body = attach(read, q+"42", bytes.NewReader(file), int64(len(file)))
+	if resp.StatusCode != 403 || resp.Header.Get(api.HeaderGHError) != "no_grant" || resp.Header.Get(api.HeaderGHNeeds) != "--access write" {
+		t.Fatalf("an attachment under a read grant: %d %q %s", resp.StatusCode, resp.Header.Get(api.HeaderGHNeeds), body)
+	}
+	// Larger than an attachment may be: refused on its declared length, before any work.
+	resp, _ = attach(read, q+"42", io.LimitReader(zeros{}, ghaccess.MaxAttachmentBodyBytes+1), ghaccess.MaxAttachmentBodyBytes+1)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("an attachment over the limit: %d", resp.StatusCode)
+	}
+	if got := whole(); got != 2 {
+		t.Fatalf("%d refused uploads reached GitHub", got-2)
+	}
+	for _, u := range uploads() {
+		if !strings.Contains(u, "repository_id=42 ") {
+			t.Fatalf("an upload for another repository reached GitHub: %s", u)
+		}
+	}
 	if where := v.leaked([]byte(ghMainToken)); where != "" {
 		t.Fatalf("the token is in %s", where)
 	}

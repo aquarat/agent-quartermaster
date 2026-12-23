@@ -320,10 +320,93 @@ func TestREST(t *testing.T) {
 		{"bad host", Request{Host: "evil.example", Method: "GET", Path: "/"}, want{status: 400}},
 		{"uploads", Request{Host: HostUploads, Method: "POST", Path: "/repos/acme/web/releases/7/assets", RawQuery: "name=a.zip"}, want{repos: web, level: W, write: true}},
 		{"uploads other", Request{Host: HostUploads, Method: "GET", Path: "/repos/acme/web"}, want{status: 403}},
+		// Attachments (gh --attach): attributed by repository_id alone.
+		{"attachment", attach("name=shot.png&content_type=image%2Fpng&repository_id=42"), want{repos: web, level: W, write: true}},
+		{"attachment video", attach("content_type=video%2Fwebm&name=review+flow.webm&repository_id=42"), want{repos: web, level: W, write: true}},
+		{"attachment svg", attach("name=a.svg&content_type=image%2Fsvg%2Bxml&repository_id=42"), want{repos: web, level: W, write: true}},
+		{"attachment no id", attach("name=shot.png&content_type=image%2Fpng"), want{status: 403}},
+		{"attachment empty id", attach("name=shot.png&content_type=image%2Fpng&repository_id="), want{status: 403}},
+		{"attachment id not a number", attach("name=shot.png&content_type=image%2Fpng&repository_id=acme%2Fweb"), want{status: 403}},
+		{"attachment id zero", attach("name=shot.png&content_type=image%2Fpng&repository_id=0"), want{status: 403}},
+		{"attachment id leading zero", attach("name=shot.png&content_type=image%2Fpng&repository_id=042"), want{status: 403}},
+		{"attachment id negative", attach("name=shot.png&content_type=image%2Fpng&repository_id=-42"), want{status: 403}},
+		{"attachment id signed", attach("name=shot.png&content_type=image%2Fpng&repository_id=%2B42"), want{status: 403}},
+		{"attachment id spaced", attach("name=shot.png&content_type=image%2Fpng&repository_id=42+"), want{status: 403}},
+		{"attachment id beyond int64", attach("name=shot.png&content_type=image%2Fpng&repository_id=9223372036854775808"), want{status: 403}},
+		// The body is the file: a body GitHub could read as parameters is refused.
+		{"attachment as a form", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "application/x-www-form-urlencoded"), want{status: 400}},
+		{"attachment as multipart", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "multipart/form-data; boundary=x"), want{status: 400}},
+		{"attachment as JSON", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "application/json"), want{status: 400}},
+		{"attachment without a type header", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42"), want{status: 400}},
+		{"attachment with two type headers", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "application/octet-stream", "Content-Type", "application/json"), want{status: 400}},
+		{"attachment compressed", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "application/octet-stream", "Content-Encoding", "gzip"), want{status: 400}},
+		{"attachment type header with a parameter", attachAs("name=shot.png&content_type=image%2Fpng&repository_id=42", "Content-Type", "Application/Octet-Stream; charset=binary"), want{repos: web, level: W, write: true}},
+		{"attachment id unknown", attach("name=shot.png&content_type=image%2Fpng&repository_id=43"), want{status: 403}},
+		{"attachment id twice", attach("name=shot.png&content_type=image%2Fpng&repository_id=42&repository_id=43"), want{status: 400}},
+		{"attachment id array", attach("name=shot.png&content_type=image%2Fpng&repository_id%5B%5D=42"), want{status: 400}},
+		{"attachment other parameter", attach("name=shot.png&content_type=image%2Fpng&repository_id=42&repository=evil%2Fother"), want{status: 400}},
+		{"attachment parameter case", attach("name=shot.png&content_type=image%2Fpng&Repository_id=42"), want{status: 400}},
+		{"attachment no name", attach("content_type=image%2Fpng&repository_id=42"), want{status: 400}},
+		{"attachment name path", attach("name=..%2Fshot.png&content_type=image%2Fpng&repository_id=42"), want{status: 400}},
+		{"attachment name control", attach("name=shot%0A.png&content_type=image%2Fpng&repository_id=42"), want{status: 400}},
+		{"attachment no type", attach("name=shot.png&repository_id=42"), want{status: 400}},
+		{"attachment type parameters", attach("name=shot.png&content_type=image%2Fpng%3Bx%3D1&repository_id=42"), want{status: 400}},
+		{"attachment type bare", attach("name=shot.png&content_type=png&repository_id=42"), want{status: 400}},
+		{"attachment read", Request{Host: HostUploads, Method: "GET", Path: "/user-attachments/assets", RawQuery: "name=shot.png&content_type=image%2Fpng&repository_id=42"}, want{status: 403}},
+		{"attachment put", Request{Host: HostUploads, Method: "PUT", Path: "/user-attachments/assets", RawQuery: "name=shot.png&content_type=image%2Fpng&repository_id=42"}, want{status: 403}},
+		{"attachment path case", Request{Host: HostUploads, Method: "POST", Path: "/User-Attachments/assets", RawQuery: "name=shot.png&content_type=image%2Fpng&repository_id=42"}, want{status: 403}},
+		{"attachment path escaped", Request{Host: HostUploads, Method: "POST", Path: "/user-attachments/%61ssets", RawQuery: "name=shot.png&content_type=image%2Fpng&repository_id=42"}, want{status: 403}},
+		{"attachment deeper", Request{Host: HostUploads, Method: "POST", Path: "/user-attachments/assets/1", RawQuery: "name=shot.png&content_type=image%2Fpng&repository_id=42"}, want{status: 403}},
+		{"attachment files", Request{Host: HostUploads, Method: "POST", Path: "/user-attachments/files", RawQuery: "name=a.zip&content_type=application%2Fzip&repository_id=42"}, want{status: 403}},
+		{"attachment on the API host", apiQ("POST", "/user-attachments/assets", "name=shot.png&content_type=image%2Fpng&repository_id=42"), want{status: 403}},
 		{"network events", api("GET", "/networks/acme/web/events"), want{repos: web}},
 	}
 	for _, c := range cases {
 		check(t, c.name, c.r, c.w)
+	}
+}
+
+func attach(q string) Request { return attachAs(q, "Content-Type", "application/octet-stream") }
+
+// attachAs is an attachment upload with the given headers (name, value, ...).
+func attachAs(q string, kv ...string) Request {
+	h := http.Header{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		h.Add(kv[i], kv[i+1])
+	}
+	return Request{Host: HostUploads, Method: "POST", Path: AttachmentPath, RawQuery: q, Header: h}
+}
+
+// An attachment upload reaches GitHub with the query the decision read: the three parameters,
+// re-encoded, whatever spelling the caller used.
+func TestAttachmentRebuilt(t *testing.T) {
+	n, err := Classify(context.Background(), attach("repository_id=42&name=review%20flow.webm&content_type=video/webm"), newRes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Query == nil || *n.Query != "content_type=video%2Fwebm&name=review+flow.webm&repository_id=42" {
+		t.Fatalf("query forwarded: %v", n.Query)
+	}
+	if n.Route != "POST uploads.github.com/user-attachments/assets" || n.Body != nil {
+		t.Fatalf("route %q, body %v", n.Route, n.Body)
+	}
+	// Under a grant: write on the resolved repository, nothing else.
+	g := ghaccess.Access{Repositories: []string{"acme/web"}, Level: ghaccess.LevelWrite}
+	if !g.Allows(n) {
+		t.Fatal("a write grant on the repository does not allow its attachment upload")
+	}
+	for name, g := range map[string]ghaccess.Access{
+		"read":             {Repositories: []string{"acme/web"}, Level: ghaccess.LevelRead},
+		"another":          {Repositories: []string{"acme/api"}, Level: ghaccess.LevelWrite},
+		"another's owner":  {Repositories: []string{"evil/*"}, Level: ghaccess.LevelWrite},
+		"account, no repo": {Level: ghaccess.LevelWrite, Caps: []string{ghaccess.CapAccount}},
+	} {
+		if g.Allows(n) {
+			t.Errorf("%s: the grant allows the attachment upload", name)
+		}
+	}
+	if w := (ghaccess.Access{Repositories: []string{"acme/*"}, Level: ghaccess.LevelWrite}); !w.Allows(n) {
+		t.Error("a wildcard write grant on the owner does not allow the attachment upload")
 	}
 }
 
@@ -501,6 +584,30 @@ const (
 }`
 	ghViewer = `query UserCurrent { viewer { login } }`
 )
+
+// GitHub accepts fields of one response name whose types differ under parent types that cannot
+// both apply, and gh's `pr edit` sends such a document (User.name is String, Team.name
+// String!). The catalogue does not refuse what GitHub accepts there, and it still judges every
+// field: two fields sharing a response name are both attributed.
+func TestOverlappingFields(t *testing.T) {
+	// gh 2.103.3, `gh pr edit`, as sent.
+	check(t, "gh pr edit", gql(`query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pr_number) {id,author{login,...on User{id,name}},url,title,body,baseRefName,reviewRequests(first: 100) {nodes {requestedReviewer {__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn},repository{id,name,nameWithOwner,databaseId,viewerPermission},assignedActors(first: 10) {nodes {...on User {id,login,name,__typename}...on Bot {id,login,__typename}},totalCount},number}
+    }
+  }`, map[string]any{"owner": "acme", "repo": "web", "pr_number": 3}, ""), want{repos: web})
+	check(t, "one response name, two repositories", gql(`{ r: repository(owner:"acme", name:"web") { id } r: repository(owner:"acme", name:"api") { issues(first:1) { nodes { title } } } }`, nil, ""),
+		want{repos: []string{"acme/api", "acme/web"}})
+	check(t, "one response name, a mutation and its twin", gql(`mutation { a: deleteRef(input:{refId:"REF_main"}) { clientMutationId } a: deleteRef(input:{refId:"I_other"}) { clientMutationId } }`, nil, ""),
+		want{repos: []string{"acme/web", "evil/other"}, level: ghaccess.LevelWrite, write: true})
+	// The other rules still hold.
+	check(t, "unknown field", gql(`{ repository(owner:"acme", name:"web") { nope } }`, nil, ""), want{status: 400})
+	check(t, "unused variable", gql(`query($x:Int){ repository(owner:"acme", name:"web") { id } }`, nil, ""), want{status: 400})
+	// Above all those that keep one meaning for an argument, an input field and a variable.
+	check(t, "an argument twice", gql(`{ repository(owner:"acme", name:"web", name:"api") { id } }`, nil, ""), want{status: 400})
+	check(t, "an input field twice", gql(`mutation { deleteRef(input:{refId:"REF_main", refId:"I_other"}) { clientMutationId } }`, nil, ""), want{status: 400})
+	check(t, "a variable twice", gql(`query($n:String!, $n:String!){ repository(owner:"acme", name:$n) { id } }`, map[string]any{"n": "web"}, ""), want{status: 400})
+}
 
 func TestGraphQL(t *testing.T) {
 	W := ghaccess.LevelWrite

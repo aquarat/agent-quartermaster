@@ -97,6 +97,20 @@ func TestAPI(t *testing.T) {
 	if res, _ := do(t, "POST", srv.URL+"/uploads.github.com/repos/acme/web/releases/1/assets?name=a.zip", mainTok, map[string]any{}); res.StatusCode != 201 {
 		t.Fatalf("asset: %d", res.StatusCode)
 	}
+	// An attachment: named by repository_id, answered with its URL.
+	att := srv.URL + "/uploads.github.com/user-attachments/assets?name=shot.png&content_type=image%2Fpng&repository_id="
+	if res, body := do(t, "POST", att+"42", mainTok, map[string]any{"png": true}); res.StatusCode != 201 || !strings.HasPrefix(body["url"].(string), "https://github.com/user-attachments/assets/") {
+		t.Fatalf("attachment: %d %v", res.StatusCode, body)
+	}
+	if a := f.Attachments(); len(a) != 1 || a[0].Repository != "acme/web" || a[0].Name != "shot.png" || a[0].ContentType != "image/png" || a[0].Size != int64(len(`{"png":true}`)) {
+		t.Fatalf("attachments: %+v", a)
+	}
+	if res, _ := do(t, "POST", att+"43", mainTok, map[string]any{"png": true}); res.StatusCode != 404 {
+		t.Fatalf("an attachment to an unknown repository: %d", res.StatusCode)
+	}
+	if res, _ := do(t, "POST", att+"42", "nope", map[string]any{"png": true}); res.StatusCode != 401 {
+		t.Fatalf("an attachment with a bad token: %d", res.StatusCode)
+	}
 	if err := f.Rename("acme/web", "acme/site"); err != nil {
 		t.Fatal(err)
 	}

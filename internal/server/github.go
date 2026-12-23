@@ -553,7 +553,8 @@ func ghFailErr(w http.ResponseWriter, err error) {
 
 var ghForward = []string{"Accept", "Accept-Encoding", "Content-Type", "Content-Encoding", "Git-Protocol", "User-Agent", "X-GitHub-Api-Version", "If-None-Match", "If-Modified-Since", "Range"}
 
-// ghStreams are calls whose bodies may be large (git packs, release assets).
+// ghStreams are calls whose bodies may be large (git packs, release assets; an attachment
+// has its own, smaller limit).
 func ghStreams(host, path string) bool {
 	return host == "uploads.github.com" || host == "github.com" && (strings.HasSuffix(path, "/git-receive-pack") || strings.HasSuffix(path, "/git-upload-pack"))
 }
@@ -599,7 +600,10 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	limit := int64(ghaccess.MaxSmallBodyBytes)
-	if ghStreams(host, path) {
+	switch {
+	case host == ghscope.HostUploads && path == ghscope.AttachmentPath:
+		limit = ghaccess.MaxAttachmentBodyBytes
+	case ghStreams(host, path):
 		limit = ghaccess.MaxStreamBodyBytes
 	}
 	if r.ContentLength > limit {
@@ -746,6 +750,12 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 		up.Header.Set("Content-Type", ct)
 		up.Header.Del("Content-Encoding")
 	}
+	if host == ghscope.HostUploads && path == ghscope.AttachmentPath {
+		// The file's bytes and nothing GitHub could read as parameters (the catalogue refused
+		// any other content type): the header as the decision read it, no parameters.
+		up.Header.Set("Content-Type", "application/octet-stream")
+		up.Header.Del("Content-Encoding")
+	}
 	if up.Header.Get("User-Agent") == "" {
 		up.Header.Set("User-Agent", "aqmas")
 	}
@@ -758,6 +768,12 @@ func (s *Server) handleGHProxy(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.gh.client.Do(up)
 	up.Header.Del("Authorization")
 	if err != nil {
+		// A body of undeclared length that ran past its limit: the caller's fault, not GitHub's.
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			ghFail(w, http.StatusRequestEntityTooLarge, "bad_request", "body too large", "")
+			return
+		}
 		s.log.Warn("github proxy: upstream failed", "host", host, "method", r.Method, "error", err)
 		ghFail(w, http.StatusBadGateway, "upstream", "GitHub could not be reached", "")
 		return

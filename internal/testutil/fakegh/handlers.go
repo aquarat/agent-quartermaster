@@ -2,12 +2,16 @@ package fakegh
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cgi"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -205,7 +209,58 @@ func (f *Fake) uploads(w http.ResponseWriter, r *http.Request, path string, tok 
 		writeJSON(w, 201, map[string]any{"id": 1, "name": r.URL.Query().Get("name"), "size": n, "state": "uploaded"})
 		return
 	}
+	if len(s) == 2 && s[0] == "user-attachments" && s[1] == "assets" && r.Method == http.MethodPost {
+		f.attachment(w, r)
+		return
+	}
 	notFound(w)
+}
+
+// Attachment is a file uploaded to attach to an issue, a pull request or a comment.
+type Attachment struct {
+	Repository  string `json:"repository"` // lower owner/name, from repository_id
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	URL         string `json:"url"`
+}
+
+// attachment serves POST /user-attachments/assets?name=&content_type=&repository_id= as gh
+// uses it (cli/cli internal/attachments): the body is the file, the answer names its URL. An
+// unknown repository answers 404, as GitHub does for one the token cannot write to.
+func (f *Fake) attachment(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	id, err := strconv.ParseInt(q.Get("repository_id"), 10, 64)
+	sum := sha256.New()
+	n, _ := io.Copy(sum, r.Body)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var key string
+	for k, x := range f.repos {
+		if x.ID == id {
+			key = k
+		}
+	}
+	switch {
+	case err != nil || key == "":
+		notFound(w)
+		return
+	case q.Get("name") == "" || q.Get("content_type") == "" || n == 0 || r.ContentLength >= 0 && r.ContentLength != n:
+		writeJSON(w, 422, map[string]any{"message": "Validation Failed"})
+		return
+	}
+	a := Attachment{Repository: key, Name: q.Get("name"), ContentType: q.Get("content_type"), Size: n, SHA256: hex.EncodeToString(sum.Sum(nil)),
+		URL: fmt.Sprintf("https://github.com/user-attachments/assets/00000000-0000-4000-8000-%012d", len(f.attachments)+1)}
+	f.attachments = append(f.attachments, a)
+	writeJSON(w, 201, map[string]any{"id": len(f.attachments), "name": a.Name, "size": a.Size, "content_type": a.ContentType, "url": a.URL})
+}
+
+// Attachments lists the uploaded attachments.
+func (f *Fake) Attachments() []Attachment {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.attachments)
 }
 
 // git serves git smart HTTP through `git http-backend`, and the LFS API.
