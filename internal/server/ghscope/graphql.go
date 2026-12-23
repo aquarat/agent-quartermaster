@@ -24,7 +24,9 @@ import (
 //
 //   - Entry points: repository(owner, name) touches that repository and is own; node/nodes IDs
 //     are resolved, and a repository-scoped node touches its repository and is own (a
-//     repository(owner, name) also touches its canonical name); a search limited by repo:
+//     repository(owner, name) also touches its canonical name); ID-typed arguments of the
+//     fields selected anywhere below are resolved in the same resolution and attributed the
+//     same way (isRequired(pullRequestId:) in `gh pr checks`); a search limited by repo:
 //     qualifiers touches them but its results are foreign (identities only); viewer, user,
 //     organization, repositoryOwner, enterprise and any other top-level field are foreign.
 //   - Deny by default: a field whose type can belong to a repository (scope.go: repositories,
@@ -88,6 +90,9 @@ type gqlWalk struct {
 type nodeSel struct {
 	ids []string
 	sel ast.SelectionSet
+	// inner are the ID-typed arguments inside sel, collected before resolution (the selection
+	// itself is walked only afterwards, when the node's type and repository are known).
+	inner []string
 }
 
 type pendingCreate struct {
@@ -404,7 +409,9 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 				g.fail(badReq("GraphQL node ID required"))
 				return
 			}
-			g.nodeSels = append(g.nodeSels, nodeSel{ids: ids, sel: f.SelectionSet})
+			var inner []string
+			g.selIDs(f.SelectionSet, map[string]bool{}, &inner, 1)
+			g.nodeSels = append(g.nodeSels, nodeSel{ids: ids, sel: f.SelectionSet, inner: inner})
 		case f.Name == "search":
 			sargs := f.ArgumentMap(g.vars)
 			q, _ := sargs["query"].(string)
@@ -678,6 +685,37 @@ func (g *gqlWalk) idArgs(f *ast.Field) []string {
 	return out
 }
 
+// selIDs collects the ID-typed argument values of every field in a selection, through its
+// fragments (each once: a fragment's arguments do not depend on where it is spread), and
+// refuses URL-typed arguments as args does. It is how the IDs inside a node(...) selection
+// reach the one resolution: that selection is walked only after it.
+func (g *gqlWalk) selIDs(sel ast.SelectionSet, seen map[string]bool, out *[]string, depth int) {
+	if depth > maxDepth {
+		g.fail(refused("GraphQL query too deep"))
+		return
+	}
+	for _, s := range sel {
+		if g.err != nil {
+			return
+		}
+		switch x := s.(type) {
+		case *ast.Field:
+			if len(x.Arguments) > 0 {
+				*out = append(*out, g.idArgs(x)...)
+			}
+			g.selIDs(x.SelectionSet, seen, out, depth+1)
+		case *ast.InlineFragment:
+			g.selIDs(x.SelectionSet, seen, out, depth+1)
+		case *ast.FragmentSpread:
+			if x.Definition == nil || seen[x.Name] {
+				continue
+			}
+			seen[x.Name] = true
+			g.selIDs(x.Definition.SelectionSet, seen, out, depth+1)
+		}
+	}
+}
+
 func (g *gqlWalk) collectIDs(name string, t *ast.Type, v any, out *[]string, depth int) {
 	if v == nil || t == nil || depth > 20 {
 		return
@@ -727,6 +765,7 @@ func (g *gqlWalk) resolve() {
 	all := slices.Clone(g.ids)
 	for _, ns := range g.nodeSels {
 		all = append(all, ns.ids...)
+		all = append(all, ns.inner...)
 	}
 	for _, p := range g.creates {
 		if p.ownerID != "" {
@@ -747,12 +786,14 @@ func (g *gqlWalk) resolve() {
 			return
 		}
 	}
+	attributed := map[string]bool{}
 	attribute := func(id string) (Node, bool) {
 		n, ok := nodes[id]
 		if !ok {
 			g.fail(refused("GraphQL node ID " + id + " cannot be attributed to a repository"))
 			return n, false
 		}
+		attributed[id] = true
 		switch {
 		case n.Repository != "":
 			r := ghaccess.Normalise(n.Repository)
@@ -782,6 +823,15 @@ func (g *gqlWalk) resolve() {
 			return
 		}
 	}
+	// ID arguments inside node(...) selections: attributed like every other ID, before the
+	// selections are walked.
+	for _, ns := range g.nodeSels {
+		for _, id := range ns.inner {
+			if _, ok := attribute(id); !ok {
+				return
+			}
+		}
+	}
 	resolved := len(g.ids)
 	for _, ns := range g.nodeSels {
 		for _, id := range ns.ids {
@@ -800,9 +850,14 @@ func (g *gqlWalk) resolve() {
 			}
 		}
 	}
-	if len(g.ids) > resolved {
-		g.fail(refused("GraphQL node ID arguments inside node(...) selections cannot be attributed; query them separately"))
-		return
+	// The walk of a node(...) selection met its ID arguments again. Each must be one that was
+	// resolved and attributed above; one that was not (the two passes over the selection would
+	// have to disagree) reaches GitHub unattributed, so the call is refused.
+	for _, id := range g.ids[resolved:] {
+		if !attributed[id] {
+			g.fail(refused("GraphQL node ID arguments inside node(...) selections cannot be attributed; query them separately"))
+			return
+		}
 	}
 	for _, p := range g.creates {
 		owner := g.c.login

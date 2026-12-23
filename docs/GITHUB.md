@@ -527,8 +527,16 @@ level and capabilities; a call that maps to nothing is refused.
     like every ID; `agentAssignment` (configuring the agent that assigning Copilot starts) is
     refused. URL arguments
     (`subIssueUrl`, any `*Url` or `URI`) are refused except plain links (`homepageUrl`,
-    `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). ID arguments inside a `node(...)`
-    selection are refused; a mutation not in the table is refused.
+    `detailsUrl`, `targetUrl`, `logUrl`, `environmentUrl`). A mutation not in the table is
+    refused.
+  * **ID arguments in queries** (`isRequired(pullRequestId:)` on a check, which `gh pr checks`
+    sends inside `node(id:)`; decision `261223-143500-01`): the ID-typed arguments of every
+    selected field, wherever it stands (under `repository(...)`, under `node(...)` or
+    `nodes(...)`, in a fragment), are resolved with the call's other IDs in the one
+    resolution and attributed like them: the repository of each is a repository the call
+    touches, an owner adds nothing, a ProjectV2 node needs `account`, and an ID that resolves
+    to nothing refuses the call. An attributed argument opens nothing: what the selection
+    reads is judged by the own-and-foreign rules above.
   * ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with
     `ghscope.ParseNodes`) with the main token, cached for 10 minutes; it resolves every node type
     the mutation table accepts (repository-scoped types by their repository, labels, milestones,

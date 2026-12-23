@@ -13,6 +13,12 @@ those decisions in their "owner decisions" sections.
 
 ## GitHub: gh's GraphQL calls the catalogue refused (audit of gh 2.103.3)
 
+- `261223-143500-01-github-node-selection-ids.md`: ID-typed arguments inside a `node(...)`
+  or `nodes(...)` selection (`isRequired(pullRequestId:)` in `gh pr checks`) are collected
+  before the one resolution and attributed like every other ID (their repository is touched
+  and must be granted; unresolved is refused), as they always were under `repository(...)`;
+  the blanket refusal was about the order of resolution and walk, and stays as a
+  fail-closed check; attribution of an argument never makes anything own.
 - `261223-143202-01-github-reviewers-assignees-by-login.md`: `requestReviewsByLogin` and
   `replaceActorsForAssignable` (gh's `--reviewer` and `--assignee`) are `write` on the
   repository of the pull request or assignable ID, no capability; logins and `ORG/TEAM` slugs

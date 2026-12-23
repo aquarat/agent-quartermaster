@@ -704,6 +704,72 @@ func TestReviewersAndAssigneesByLogin(t *testing.T) {
 	check(t, "assign payload traversal", gql(`mutation { replaceActorsForAssignable(input: {assignableId: "I_1", actorLogins: ["owner"]}) { assignable { ... on Issue { parent { body } } } } }`, nil, ""), want{status: 403})
 }
 
+// gh 2.103.3, `gh pr checks`, as sent: isRequired takes the pull request's ID again, inside
+// the node(...) selection.
+const ghPRChecks = `
+	query PullRequestStatusChecks($id: ID!, $endCursor: String) {
+		node(id: $id) {
+			...on PullRequest {
+				statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description,isRequired(pullRequestId: $id)},...on CheckRun {name,checkSuite{workflowRun{event,workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl,isRequired(pullRequestId: $id)}},pageInfo{hasNextPage,endCursor}}}}}}
+			}
+		}
+	}`
+
+// ID arguments inside a node(...) selection are resolved and attributed with every other ID
+// of the call, in the one resolution: the repository of each is a repository the call
+// touches, and one that resolves to nothing refuses the call.
+func TestNodeSelectionIDs(t *testing.T) {
+	check(t, "gh pr checks", gql(ghPRChecks, map[string]any{"id": "PR_1"}, ""), want{repos: web})
+	check(t, "gh pr checks next page", gql(ghPRChecks, map[string]any{"id": "PR_1", "endCursor": "Y3Vyc29y"}, ""), want{repos: web})
+	res := newRes()
+	if _, err := Classify(context.Background(), Request{Host: HostAPI, Method: "POST", Path: "/graphql", Header: http.Header{}, Complete: true,
+		Body: mustBody(ghPRChecks, map[string]any{"id": "PR_1"})}, res); err != nil || res.calls != 1 {
+		t.Errorf("gh pr checks: %d resolutions, %v", res.calls, err)
+	}
+	// The check asked about is of PR_1; the pull request it is asked for is the argument's.
+	required := func(node, arg string) string {
+		return `{ node(id: "` + node + `") { ... on PullRequest { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 5) { nodes { ... on CheckRun { name isRequired(pullRequestId: ` + arg + `) } } } } } } } } } }`
+	}
+	both := []string{"acme/web", "evil/other"}
+	check(t, "inner ID of another repository", gql(required("PR_1", `"I_other"`), nil, ""), want{repos: both})
+	if n := needOf(t, "inner ID grant", gql(required("PR_1", `"I_other"`), nil, "")); (ghaccess.Access{Repositories: web, Level: ghaccess.LevelWrite, Caps: []string{}}).Allows(n) {
+		t.Errorf("an ID of another repository inside node(...) is allowed by a grant for acme/web: %+v", n)
+	}
+	check(t, "inner ID unresolved", gql(required("PR_1", `"X_9"`), nil, ""), want{status: 403})
+	check(t, "inner ID of a gist", gql(required("PR_1", `"G_gist"`), nil, ""), want{status: 403})
+	check(t, "inner ID empty", gql(required("PR_1", `""`), nil, ""), want{status: 403})
+	check(t, "inner ID null", gql(required("PR_1", `null`), nil, ""), want{repos: web})
+	check(t, "inner ID by variable", gql(`query($other: ID) `+required("PR_1", `$other`), map[string]any{"other": "I_other"}, ""), want{repos: both})
+	check(t, "inner ID by absent variable", gql(`query($other: ID) `+required("PR_1", `$other`), nil, ""), want{repos: web})
+	check(t, "outer node unresolved", gql(required("X_9", `"PR_1"`), nil, ""), want{status: 403})
+	// Through fragments, spread once or twice, and under nodes(ids:).
+	const frag = ` fragment C on PullRequest { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 5) { nodes { ...R } } } } } } } fragment R on RequirableByPullRequest { isRequired(pullRequestId: "I_other") }`
+	check(t, "inner ID in a fragment", gql(`{ node(id: "PR_1") { ...C } }`+frag, nil, ""), want{repos: both})
+	check(t, "inner ID in a fragment spread twice", gql(`{ a: node(id: "PR_1") { ...C } b: node(id: "PR_1") { ...C ...C } }`+frag, nil, ""), want{repos: both})
+	check(t, "inner ID under nodes", gql(`{ nodes(ids: ["PR_1"]) { ...C } }`+frag, nil, ""), want{repos: both})
+	check(t, "inner ID in an unused fragment", gql(`{ node(id: "PR_1") { id } }`+frag, nil, ""), want{status: 400})
+	// A node that is an owner: its selection is foreign, and an ID in it is attributed all the same.
+	contrib := func(arg string) string {
+		return `{ node(id: "U_alice") { ... on User { contributionsCollection(organizationID: "` + arg + `") { totalCommitContributions } } } }`
+	}
+	check(t, "inner owner ID", gql(contrib("O_acme"), nil, ""), want{caps: []string{"account"}})
+	check(t, "inner repository ID under an owner", gql(contrib("I_other"), nil, ""), want{repos: []string{"evil/other"}, caps: []string{"account"}})
+	check(t, "inner unresolved ID under an owner", gql(contrib("X_9"), nil, ""), want{status: 403})
+	check(t, "inner project ID", gql(contrib("PVT_1"), nil, ""), want{caps: []string{"account"}})
+	// What the selection reads is judged as before: an attributed argument opens nothing.
+	check(t, "content beyond the node", gql(`{ node(id: "PR_1") { ... on PullRequest { headRepository { object(expression: "HEAD:secret.txt") { id } } commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 5) { nodes { ... on CheckRun { isRequired(pullRequestId: "PR_1") } } } } } } } } } }`, nil, ""), want{status: 403})
+	// The same argument under repository(...) was always resolved this way.
+	check(t, "under repository", gql(`{ repository(owner: "acme", name: "web") { pullRequest(number: 1) { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 5) { nodes { ... on CheckRun { isRequired(pullRequestId: "I_other") } } } } } } } } } }`, nil, ""), want{repos: both})
+}
+
+func mustBody(query string, vars map[string]any) []byte {
+	b, err := json.Marshal(map[string]any{"query": query, "variables": vars})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
 func TestGraphQL(t *testing.T) {
 	W := ghaccess.LevelWrite
 	rv := map[string]any{"owner": "acme", "repo": "Web", "pr_number": 3, "limit": 30, "name": "web"}
