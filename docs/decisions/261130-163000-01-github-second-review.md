@@ -1,3 +1,5 @@
+Superseded in part by `261223-144500-01-github-search-limits.md` (item 2: the results of a GraphQL search limited by `repo:` qualifiers are own; an advanced issue search is rebuilt with its groups)
+
 # GitHub proxy: what a second independent review changed
 
 - Date: 2026-11-30

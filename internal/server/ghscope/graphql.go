@@ -27,8 +27,9 @@ import (
 //     repository(owner, name) also touches its canonical name); ID-typed arguments of the
 //     fields selected anywhere below are resolved in the same resolution and attributed the
 //     same way (isRequired(pullRequestId:) in `gh pr checks`); a search limited by repo:
-//     qualifiers touches them but its results are foreign (identities only); viewer, user,
-//     organization, repositoryOwner, enterprise and any other top-level field are foreign.
+//     qualifiers (search.go) touches the repositories they name and its results are own, any
+//     other search needs CapAccount and its results are foreign (identities only); viewer,
+//     user, organization, repositoryOwner, enterprise and any other top-level field are foreign.
 //   - Deny by default: a field whose type can belong to a repository (scope.go: repositories,
 //     anything with a repository field, git objects, discussions, projects, events, ...) stays
 //     own only along an edge the schema guarantees to stay inside the same repository

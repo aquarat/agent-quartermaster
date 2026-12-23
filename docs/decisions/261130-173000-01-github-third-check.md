@@ -1,3 +1,5 @@
+Superseded in part by `261223-144500-01-github-search-limits.md` (item 5: `/search/issues` takes `advanced_search=true`, and `AND` and `OR` are read there; a limited GraphQL search's results are own)
+
 # GitHub proxy: what a third check changed
 
 - Date: 2026-11-30

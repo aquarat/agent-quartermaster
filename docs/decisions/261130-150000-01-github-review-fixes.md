@@ -1,3 +1,5 @@
+Superseded in part by `261223-144500-01-github-search-limits.md` (item 9: an advanced issue search reads `AND`, `OR` and parentheses)
+
 # GitHub proxy: what an independent review changed
 
 - Date: 2026-11-30

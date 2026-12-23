@@ -526,10 +526,21 @@ level and capabilities; a call that maps to nothing is refused.
     the result of `repository(owner, name)` (resolved to the repository's current name with
     `Resolver.Canonical`, since GitHub answers an old name with the repository it moved to; the
     call touches both names), a node whose ID resolves to a repository, and the payload of a
-    mutation. Search results are always foreign (identity only): a search of type `ISSUE`,
-    `REPOSITORY` or `DISCUSSION` limited by `repo:` qualifiers needs `read` on them, any other
-    type (users, semantic or hybrid issue search) needs `account`, and the query string is
-    GitHub's to interpret. From an own object,
+    mutation, and the results of a **limited search** (owner decision 2026-12-23, record
+    `261223-144500-01`): `search(query:, type:)` of type `ISSUE`, `ISSUE_ADVANCED`,
+    `REPOSITORY` or `DISCUSSION` whose query is limited by `repo:` qualifiers, read by the
+    same rules as REST search (above). It touches every repository a `repo:` qualifier names,
+    each resolved like `repository(owner, name)` (a name that does not resolve is refused; at
+    most 16), and its results (issues, pull requests, discussions or repositories of those
+    repositories) are read in full, as REST search returns them under a `read` grant. Groups
+    and `AND`/`OR` are read for `ISSUE_ADVANCED` only, the type that asks GitHub for the
+    advanced grammar (`gh pr list` and `gh issue list` with `--search`, `--author`, `--label`
+    and the like send it); with any other type a parenthesis or an operator is refused. Any
+    other search (no `repo:`, one widened as above, or a type `repo:` does not limit: users,
+    semantic or hybrid issue search) needs `account` and its results are foreign (identities
+    only). Each `search` field of a document is judged by itself. The query string goes to
+    GitHub inside the document as written; the rebuilt form differs from it only in the
+    spaces between its tokens. From an own object,
     only edges the schema keeps inside the same repository stay own (`Repository.issues`,
     `.pullRequests`, `.refs`, `.object`, `.labels`, `.milestones`, `.releases`, ...;
     `Issue.comments`, `.timelineItems`, `.labels`; `PullRequest.commits`, `.reviews`, `.files`,

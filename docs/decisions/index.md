@@ -54,6 +54,19 @@ those decisions in their "owner decisions" sections.
   byte for byte; every other route, `environments/{name}/...` among them, and the other two
   hosts keep refusing it. Branch protection needs `admin` wherever the branch's slashes are
   (`branches/release/1.0/protection` needed only `write`).
+## GitHub search: limited GraphQL results, advanced issue search
+
+- `261223-144500-01-github-search-limits.md`: the results of a GraphQL `search` limited by
+  `repo:` qualifiers are own (read in full under `read`, the owner's decision), for types
+  `ISSUE`, `ISSUE_ADVANCED`, `REPOSITORY` and `DISCUSSION`; every repository named is resolved
+  and touched; what a result links to in another repository stays identity-only. `AND`, `OR`
+  and parentheses are read only where the call asks GitHub for the advanced issue grammar
+  (`advanced_search=true` on `/search/issues`, type `ISSUE_ADVANCED`): the legacy grammar
+  reads `(repo:acme/web)` as a word, not a limit (observed). Limited means no negated or
+  unreadable `repo:`, no `org:`/`user:`/`owner:` anywhere, and a bound the structure proves
+  (an OR needs every term bound); every `repo:` named is touched. `gh search issues|prs`,
+  `gh pr list|issue list` with filters and `gh pr status` classify; `gh status` and searches
+  without `repo:` stay as they were.
 
 ## GitHub attachments (Forgejo #28)
 

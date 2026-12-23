@@ -223,19 +223,40 @@ func (g *gqlWalk) search(f *ast.Field, t string) {
 	// Only these types are limited by repo: qualifiers as written; any other (users,
 	// semantic or hybrid issue search) is a search across GitHub.
 	switch typ {
-	case "ISSUE", "REPOSITORY", "DISCUSSION":
+	case "ISSUE", "ISSUE_ADVANCED", "REPOSITORY", "DISCUSSION":
 	default:
 		limited = false
 	}
-	if limited {
-		g.repos = append(g.repos, repos...)
-	} else {
+	if !limited {
+		// A search across GitHub: account, and its results are foreign (identities only).
 		g.need(ghaccess.CapAccount)
+		g.walk(f.SelectionSet, t, false, 1)
+		return
 	}
-	// Results are identities only, limited or not: the query string is GitHub's to
-	// interpret, so aqmas does not vouch that every result is in a granted repository.
-	g.walk(f.SelectionSet, t, false, 1)
+	if len(repos) > maxSearchRepos {
+		g.fail(refused("GraphQL search names too many repositories"))
+		return
+	}
+	// As for repository(owner, name): a name GitHub would answer with the repository it moved
+	// to touches that repository too, and one that does not resolve is refused.
+	for _, r := range repos {
+		canon, err := g.c.res.Canonical(g.c.ctx, r)
+		canon = ghaccess.Normalise(canon)
+		if err != nil || !ghaccess.ValidName(canon) {
+			g.fail(refused("GraphQL search: repository " + r + " could not be resolved"))
+			return
+		}
+		g.repos = append(g.repos, r, canon)
+	}
+	// Every result is an issue, pull request, discussion or repository of one of those
+	// repositories, all of which the call touches: own, as if reached through repository().
+	// What a result links to elsewhere (headRepository, cross-references, a user's
+	// repositories) is still foreign: only the same-repository edges of scope.go stay own.
+	g.walk(f.SelectionSet, t, true, 1)
 }
+
+// maxSearchRepos bounds the repositories one GraphQL search may name (each is resolved).
+const maxSearchRepos = 16
 
 // quotedPhrase: exactly "..." with no quote or backslash inside.
 func quotedPhrase(s string) bool {
