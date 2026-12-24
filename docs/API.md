@@ -51,8 +51,10 @@ issue to file, a description a host proposes) is plain text: valid UTF-8 without
 
 Letters of any script, combining accents and emoji that need none of the above are plain. An
 emoji written with a joiner or a variation selector (U+200D, U+FE0F) is not: send the text
-without it. One list (`internal/plaintext`; the page's `visibleText` has the same one, and
-`test/vectors/plaintext.json` holds the cases both are checked against) is used three ways:
+without it. One list (`internal/plaintext`; the page's `visibleText` marks every character on
+it and, since the page only shows, may mark others too, such as blank characters that are not
+the space; `test/vectors/plaintext.json` holds the cases both are checked against) is used
+three ways:
 
 - **Refused at input.** The answer is 400 `bad_request`, and its message ends with the first
   such character and where it is, in ASCII: `...; character 9 is U+200D (zero width joiner,

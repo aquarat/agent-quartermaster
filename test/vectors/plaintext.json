@@ -1,5 +1,5 @@
 {
-  "about": "Plain text: the characters that text written by somebody else may not hold (internal/plaintext in Go, visibleText in web/src/format.ts). Every such character is written here as a JSON escape, so this file holds none itself. For each case: 'at' and 'code' are the first character refused when the text must be one line (at counts characters, not bytes or UTF-16 units, from 1; 0 and \"\" when the text is accepted); 'at_lines' and 'code_lines' are the same when line feeds and tabs are allowed; 'visible' is the text as it is shown when it can no longer be refused (line feeds and tabs kept: Go's plaintext.Text and the page's visibleText); 'line' is the same for a one-line record (Go's plaintext.Line).",
+  "about": "Plain text: the characters that text written by somebody else may not hold (internal/plaintext in Go, visibleText in web/src/format.ts). Every such character is written here as a JSON escape, so this file holds none itself. For each case: 'at' and 'code' are the first character refused when the text must be one line (at counts characters, not bytes or UTF-16 units, from 1; 0 and \"\" when the text is accepted); 'at_lines' and 'code_lines' are the same when line feeds and tabs are allowed; 'visible' is the text as it is shown when it can no longer be refused (line feeds and tabs kept: Go's plaintext.Text); 'line' is the same for a one-line record (Go's plaintext.Line). The list is the broker's: what it refuses. The page only shows, and may mark characters outside the list as well (blank characters that are not the space, such as a no-break space); these cases do not pin that. What they pin for the page is that it never draws a character of the list as it is and marks each as 'visible' does.",
   "cases": [
     {
       "name": "ASCII",
@@ -37,11 +37,18 @@
       "line": "\ud83d\ude80 deploy"
     },
     {
-      "name": "a no-break space is a space",
+      "name": "a no-break space is accepted (the page may mark it)",
       "text": "a\u00a0b",
       "at": 0, "code": "", "at_lines": 0, "code_lines": "",
       "visible": "a\u00a0b",
       "line": "a\u00a0b"
+    },
+    {
+      "name": "other blank characters outside the list are accepted (the page may mark them)",
+      "text": "a\u2003b\u3000c\u2800d\ud834\udd59e",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "a\u2003b\u3000c\u2800d\ud834\udd59e",
+      "line": "a\u2003b\u3000c\u2800d\ud834\udd59e"
     },
     {
       "name": "text that spells a mark is itself",
