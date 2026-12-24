@@ -137,6 +137,20 @@ boundary. The audit table has no organisation column, so `audit` is a fixed filt
   about their items (`set:SET`) only where the organisation lets hosts list its items
   (`discovery`), as for the items themselves.
 
+Item names stop at listing in the details too. The entries about an organisation
+(`organisation:ORG`, `org_policy:ORG`) and about the host's admissions (`org_host:`) carry the
+change the owner signed: an admission lists every service and item of the organisation and its
+automatic scopes, a policy change its per-item rules, a window policy the items a window
+covers. They are returned in full only for an organisation that admits the host **and** lets
+hosts list its items now; otherwise the entry is there with its time, actor, action and
+object, and its `detail` reads `withheld (the organisation does not list its items to this
+host)`. That holds for an admission to an organisation that no longer admits the host, and for
+one whose organisation cannot be read from the entry. The rule goes by the entry's object, not
+by what its detail contains, so a new kind of entry about an organisation is covered when it
+is added (`treeScope.auditStopAtListing`; test
+`TestTreeAuditOrganisationEntriesStopAtListing`, with entries written by the owner's own
+admission and policy cards).
+
 Everything else (other hosts' activity, other organisations, the owner's passkeys, sessions,
 seal and notification settings) is not returned. Newest first, 200 by default, at most 1000 a
 read and about 1 MiB of text (at least one entry); `--before ID` pages back from the last
@@ -158,7 +172,8 @@ The audit log itself never records a secret value (a token's or key's ID, digest
 fingerprint at most: `cf_lookup` and `cf_token_mint` name a Cloudflare token ID and account
 ID, for example), so the tree inherits that rule rather than enforcing it: a new audit entry
 that wrote a value would reach every host with an `audit` grant. The sentinel test covers
-only the entries its fixture makes.
+only the entries its fixture makes. Item names in details are a narrower matter and are
+enforced, by the entry's object ("Audit" above).
 
 ## Writing (Stage 1: narrowing only)
 

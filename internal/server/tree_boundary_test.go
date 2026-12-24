@@ -91,3 +91,97 @@ func TestTreeAuditStopsAtListing(t *testing.T) {
 		t.Fatalf("other, listing off in client-b: %s", a)
 	}
 }
+
+// TestTreeAuditOrganisationEntriesStopAtListing: the entries about an organisation and about
+// the host's admission to it carry the change the owner signed, which names the organisation's
+// services, items and per-item rules. Where the organisation does not let hosts list its
+// items, the audit branch returns those entries without their detail. The entries are written
+// by the owner's own admission and policy cards.
+func TestTreeAuditOrganisationEntriesStopAtListing(t *testing.T) {
+	v := treeVault(t)
+	ctx := t.Context()
+	// The owner admits "workload" to client-b (listing off), then changes client-b's policy.
+	var cat api.Catalogue
+	mustStatus(t, "catalogue", v.web("GET", "/api/ui/catalogue", nil, &cat), 200)
+	var plan api.CatalogueChange
+	for _, o := range cat.Orgs {
+		if o.Slug != "client-b" {
+			continue
+		}
+		if o.Policy.Discovery {
+			t.Fatal("listing is on in client-b")
+		}
+		for _, h := range o.Hosts {
+			if h.Name == "workload" {
+				auto, res := o.Auto, o.Services
+				plan = api.CatalogueChange{Owner: cat.OwnerID, Org: o.CatalogueNode, Host: &h, ResultRevision: h.Generation + 1, Auto: &auto, Resources: &res}
+			}
+		}
+	}
+	if plan.Host == nil {
+		t.Fatal("the catalogue does not offer workload to client-b")
+	}
+	raw, _ := json.Marshal(plan)
+	mustStatus(t, "admit", v.decideTap(v.auth, "/api/ui/catalogue/org_host/"+plan.Host.Enrollment, api.ChallengeRequest{Action: "admit", Plan: string(raw)}), 200)
+	mustStatus(t, "policy", v.setPolicy("client-b", func(p *api.DurationPolicy) { p.Soft = 43200 }), 200)
+	// An entry about the organisation that names an item by its path, as a window policy does.
+	requireNoError(t, v.s.store.Tx(ctx, func(q *store.Q) error {
+		return q.Audit(ctx, v.clock.Now(), "owner", "window_policy", "organisation:"+treeOrgB, `{"eligible":[{"path":"client-b/billing/prod-secret-holder"}]}`)
+	}))
+	// What the owner's log holds: the item's slug, title and ID, in all three entries.
+	var full string
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT group_concat(detail,' ') FROM audit WHERE action IN ('org_host_admit','org_policy_replace','window_policy')`).Scan(&full))
+	names := []string{"prod-secret-holder", "B prod", "ffffffffffffffffffffffffffffffff", "billing", "Billing", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}
+	for _, n := range names {
+		if !strings.Contains(full, n) {
+			t.Fatalf("the fixture's entries do not name %q: %s", n, full)
+		}
+	}
+
+	audit := func() (string, map[string]string) {
+		t.Helper()
+		_, st, body := v.treeGet(v.agent, "audit&limit=1000")
+		mustStatus(t, "read audit "+body, st, 200)
+		var g api.TreeGet
+		requireNoError(t, json.Unmarshal([]byte(body), &g))
+		b, _ := json.Marshal(g.Node.Value)
+		var es []api.TreeAuditEntry
+		requireNoError(t, json.Unmarshal(b, &es))
+		details := map[string]string{}
+		for _, e := range es {
+			if _, seen := details[e.Action]; !seen {
+				details[e.Action] = e.Detail // the newest of each action
+			}
+		}
+		return body, details
+	}
+	a, _, _ := v.treeAsk(v.agent, "audit", 600)
+	_, st, body := v.treeTap(canon.TreeReadApprove, a.ID, 600, 0, "")
+	mustStatus(t, "approve audit "+body, st, 200)
+	body, details := audit()
+	for _, n := range names {
+		if strings.Contains(body, n) {
+			t.Errorf("listing off: the audit branch names %q", n)
+		}
+	}
+	for _, action := range []string{"org_host_admit", "org_policy_replace", "window_policy"} {
+		if details[action] != treeAuditWithheld {
+			t.Errorf("listing off: %s is in the branch with detail %q, want it there with the detail withheld", action, details[action])
+		}
+	}
+
+	// With listing on, the same entries are returned as written.
+	mustStatus(t, "listing on", v.setPolicy("client-b", func(p *api.DurationPolicy) { p.Discovery = true }), 200)
+	body, details = audit()
+	if !strings.Contains(details["org_host_admit"], "prod-secret-holder") || !strings.Contains(details["window_policy"], "client-b/billing/prod-secret-holder") ||
+		!strings.Contains(details["org_policy_replace"], "change=") || strings.Contains(body, treeAuditWithheld) {
+		t.Fatalf("listing on: %v", details)
+	}
+	// An admission to an organisation that no longer admits the host is withheld again, also
+	// where that organisation lists its items.
+	_, err := v.s.store.DB().Exec(`UPDATE org_hosts SET active=0,generation=generation+1 WHERE org_id=? AND host_id=(SELECT id FROM hosts WHERE name='workload' AND revoked_at IS NULL)`, treeOrgB)
+	requireNoError(t, err)
+	if body, details = audit(); details["org_host_admit"] != treeAuditWithheld || strings.Contains(body, "prod-secret-holder") {
+		t.Fatalf("after the admission ended: %v", details)
+	}
+}

@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
@@ -208,9 +210,59 @@ func (s *Server) treeRootOf(ctx context.Context, q *store.Q, sc *treeScope, root
 		if err != nil {
 			return nil, err
 		}
+		sc.auditStopAtListing(entries)
 		return treeLeaf(entries), nil
 	}
 	return nil, nil
+}
+
+// treeAuditWithheld stands in for an audit detail the host may not read.
+const treeAuditWithheld = "withheld (the organisation does not list its items to this host)"
+
+// auditStopAtListing withholds the detail of the entries about an organisation
+// (organisation:ORG, org_policy:ORG) and about the host's admissions (org_host:ENROLMENT)
+// unless that organisation admits the host and lets hosts list its items now. Those details
+// carry the change the owner signed, which names items: an admission lists every service and
+// item of the organisation and its automatic scopes, a policy change the per-item rules, a
+// window policy the items a window covers. The entry itself (time, actor, action, object)
+// stays. An admission whose organisation cannot be read from the detail is withheld too.
+func (sc *treeScope) auditStopAtListing(entries []api.TreeAuditEntry) {
+	listed := map[string]bool{}
+	for _, o := range sc.orgs {
+		listed[o.ID] = o.Policy.Discovery
+	}
+	for i := range entries {
+		e := &entries[i]
+		kind, id, _ := strings.Cut(e.Object, ":")
+		switch kind {
+		case "organisation", "org_policy":
+		case "org_host":
+			id = treeAuditOrg(e.Detail)
+		default:
+			continue
+		}
+		if e.Detail != "" && !listed[id] {
+			e.Detail = treeAuditWithheld
+		}
+	}
+}
+
+// treeAuditOrg is the organisation ID in the signed change an admission's audit detail
+// carries ("... change={...}"), or "".
+func treeAuditOrg(detail string) string {
+	_, change, ok := strings.Cut(detail, "change=")
+	if !ok {
+		return ""
+	}
+	var c struct {
+		Org struct {
+			ID string `json:"id"`
+		} `json:"organisation"`
+	}
+	if json.NewDecoder(strings.NewReader(change)).Decode(&c) != nil {
+		return ""
+	}
+	return c.Org.ID
 }
 
 // treeNodeAt builds the node at p for the scope, or nil when there is none (or the host may

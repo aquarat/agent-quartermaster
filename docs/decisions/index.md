@@ -18,6 +18,12 @@ those decisions in their "owner decisions" sections.
   rule holds one live grant per path (a repeat renews it) and at most 16 at once (`429`
   beyond, no card); the owner's list shows everything the owner approved without a cut,
   before the grants rules approved. No schema change (the `rule` column since 0.24.0).
+- `261224-202959-01-tree-audit-details-stop-at-listing.md`: in the `audit` branch, the
+  entries about an organisation (`organisation:`, `org_policy:`) and about the host's
+  admissions (`org_host:`) come with their detail only where that organisation admits the
+  host and lets hosts list its items; elsewhere the entry stays and the detail is withheld,
+  because it carries the signed change, which names items and per-item rules. By object, not
+  by content.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
