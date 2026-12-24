@@ -48,6 +48,10 @@ type GHProxy struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// placeholder is what the command gets as its GitHub token. gh will not start without
+	// one; the proxy drops it from every call and it opens nothing, the proxy included.
+	placeholder string
+
 	caPEM  []byte
 	leaves map[string]*tls.Certificate
 	dir    string
@@ -71,11 +75,11 @@ var ghSystemBundles = []string{
 // StartGHProxy starts the proxy for one grant. Calls it forwards run under ctx without its
 // cancellation (an approval deadline must not cut a running command); Close ends them.
 func (e *Env) StartGHProxy(ctx context.Context, c *APIClient, grant string) (*GHProxy, error) {
-	b := make([]byte, 32)
+	b := make([]byte, 48)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	p := &GHProxy{e: e, c: c, grant: grant, bearer: hex.EncodeToString(b), leaves: map[string]*tls.Certificate{}, conns: map[net.Conn]bool{}, hinted: map[string]bool{}}
+	p := &GHProxy{e: e, c: c, grant: grant, bearer: hex.EncodeToString(b[:32]), placeholder: "aqmas_placeholder_" + hex.EncodeToString(b[32:]), leaves: map[string]*tls.Certificate{}, conns: map[net.Conn]bool{}, hinted: map[string]bool{}}
 	if err := p.makeCA(e.now()); err != nil {
 		return nil, err
 	}
@@ -155,6 +159,11 @@ func (p *GHProxy) URL() string { return "http://aqmas:" + p.bearer + "@" + p.add
 
 // Bearer is the per-run proxy secret.
 func (p *GHProxy) Bearer() string { return p.bearer }
+
+// Placeholder is the per-run value the command gets as GH_TOKEN and GITHUB_TOKEN. It is not
+// the proxy's secret: tools send that variable to hosts the proxy only tunnels and print it
+// in debug output, and the proxy's secret is what keeps other local users out.
+func (p *GHProxy) Placeholder() string { return p.placeholder }
 
 // Addr is 127.0.0.1:port.
 func (p *GHProxy) Addr() string { return p.addr }

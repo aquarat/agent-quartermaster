@@ -1,3 +1,5 @@
+Superseded in part by `261224-204859-01-github-placeholder-token.md` (`GH_TOKEN` is a placeholder of its own, not the proxy's bearer)
+
 # `aqmas gh`: a TLS-terminating loopback proxy with a per-run CA
 
 - Date: 2026-11-30

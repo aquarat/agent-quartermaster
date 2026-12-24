@@ -54,6 +54,10 @@ those decisions in their "owner decisions" sections.
 - `261224-204656-01-config-show-out-files.md`: `aqmas config show --out FILE` writes FILE
   and FILE.base as new files of mode 0600 (an existing file's mode is not kept, a link is
   replaced and not written through).
+- `261224-204859-01-github-placeholder-token.md`: `aqmas gh` gives the command a per-run
+  placeholder as `GH_TOKEN` and `GITHUB_TOKEN`; the local proxy's bearer is in the proxy URL
+  only (it used to be both, and a tool that sent or printed its GitHub token gave away what
+  opens the proxy).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

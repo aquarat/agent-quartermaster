@@ -331,12 +331,14 @@ The child's environment is the CLI's own plus:
 | `NODE_EXTRA_CA_CERTS` | the per-run CA | Node |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n`/`_VALUE_n` (appended) | `http.https://github.com/.proxy` = the proxy URL; `http.https://github.com/.sslCAInfo` = the bundle; `credential.https://github.com.helper` = `` (no stored token is sent); `credential.http://127.0.0.1:<port>.helper` = `` (git would otherwise hand the proxy's bearer to the user's credential store); `url.https://github.com/.insteadOf` = `git@github.com:` and `ssh://git@github.com/` | git, scoped to github.com |
 | `GIT_TERMINAL_PROMPT` | `0` | git |
-| `GH_TOKEN`, `GITHUB_TOKEN` | the bearer (gh needs a token to start; the proxy drops it) | gh |
+| `GH_TOKEN`, `GITHUB_TOKEN` | a per-run placeholder, `aqmas_placeholder_` and 32 random hex digits (gh needs a token to start; the proxy drops it). It is **not** the proxy's bearer and opens nothing: tools send this variable in `Authorization` to hosts the proxy only tunnels and print it in debug output | gh |
 | `GH_HOST` | `github.com` | gh |
 
 `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are removed. The bundle and CA certificate are
 public files in a 0700 directory under `XDG_RUNTIME_DIR` (or the temporary directory), removed at
-exit. Nothing on the host ever holds the PAT; the bearer is worthless outside this run.
+exit. Nothing on the host ever holds the PAT; the bearer is worthless outside this run, and
+it is in the proxy URL only (`HTTPS_PROXY` and git's `http.proxy`), never in a variable a
+tool treats as a GitHub token.
 
 **macOS** (owner, 2026-11-30): Linux first. On macOS Go programs (gh) verify TLS with the system
 keychain and ignore `SSL_CERT_FILE`, so gh would not trust the per-run CA. There `aqmas gh` sets
@@ -755,7 +757,11 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   reads `%2F` as the `/` of a name, as its REST description says, and never as something the
   same path written with `/` would not need.
 * **The local proxy** answers only its bearer on loopback; another user cannot use it, the same user
-  can (the host is one trust domain). Its CA is per run, name-constrained, its key never written.
+  can (the host is one trust domain). The bearer is handed to the command as proxy credentials
+  only; what the command gets as `GH_TOKEN` is a separate placeholder, so a tool that sends or
+  prints its GitHub token gives away nothing that opens the proxy. A client that prints its
+  proxy URL (an error message naming `HTTPS_PROXY`) still shows the bearer to whoever reads
+  that output. Its CA is per run, name-constrained, its key never written.
 * **The approval page** is trusted as everywhere; the CLI prints the Ref and what it asked for and,
   after approval, what was granted.
 

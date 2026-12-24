@@ -349,7 +349,7 @@ func (e *Env) GitHub(ctx context.Context, o GHOptions) (int, error) {
 		return 0, err
 	}
 	defer p.Close()
-	env := GHChildEnv(e.environ(), p.URL(), p.BundleFile, p.CAFile, p.Bearer())
+	env := GHChildEnv(e.environ(), p.URL(), p.BundleFile, p.CAFile, p.Placeholder())
 	if o.Run != nil {
 		return o.Run(exe, o.Command, env)
 	}
@@ -394,7 +394,9 @@ var ghDropped = []string{"HTTPS_PROXY", "https_proxy", "GH_TOKEN", "GITHUB_TOKEN
 
 // GHChildEnv is the command's environment (docs/GITHUB.md §3.1): base, with the proxy, the
 // CA bundle and git configuration scoped to github.com added and what they replace removed.
-func GHChildEnv(base []string, proxyURL, bundle, caFile, bearer string) []string {
+// placeholder is set as GH_TOKEN and GITHUB_TOKEN (never the proxy's own secret, which is in
+// proxyURL only).
+func GHChildEnv(base []string, proxyURL, bundle, caFile, placeholder string) []string {
 	out := make([]string, 0, len(base)+24)
 	noProxy := ""
 	count := 0
@@ -446,7 +448,7 @@ func GHChildEnv(base []string, proxyURL, bundle, caFile, bearer string) []string
 	out = append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+len(git)),
 		"HTTPS_PROXY="+proxyURL, "https_proxy="+proxyURL,
 		"SSL_CERT_FILE="+bundle, "CURL_CA_BUNDLE="+bundle, "REQUESTS_CA_BUNDLE="+bundle, "NODE_EXTRA_CA_CERTS="+caFile,
-		"GIT_TERMINAL_PROMPT=0", "GH_TOKEN="+bearer, "GITHUB_TOKEN="+bearer, "GH_HOST=github.com")
+		"GIT_TERMINAL_PROMPT=0", "GH_TOKEN="+placeholder, "GITHUB_TOKEN="+placeholder, "GH_HOST=github.com")
 	return out
 }
 

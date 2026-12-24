@@ -417,6 +417,16 @@ func TestGitHubThroughProxy(t *testing.T) {
 			if _, err := noauth.Get("https://api.github.com/user"); err == nil {
 				t.Error("no proxy credentials were accepted")
 			}
+			// The token the command is given as GH_TOKEN is not the proxy's credential.
+			given := envValue(env, "GH_TOKEN")
+			if !strings.HasPrefix(given, "aqmas_placeholder_") || given != envValue(env, "GITHUB_TOKEN") || strings.Contains(envValue(env, "HTTPS_PROXY"), given) {
+				t.Errorf("GH_TOKEN and the proxy URL: %q, %q", given, envValue(env, "GITHUB_TOKEN"))
+			}
+			pu.User = url.UserPassword("aqmas", given)
+			astoken := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: c.Transport.(*http.Transport).TLSClientConfig}}
+			if _, err := astoken.Get("https://api.github.com/user"); err == nil {
+				t.Error("GH_TOKEN was accepted as the proxy's credential")
+			}
 			// A certificate for any other name than the three hosts is never made.
 			return 0, nil
 		}}
