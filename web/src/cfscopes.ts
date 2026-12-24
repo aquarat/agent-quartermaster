@@ -78,11 +78,17 @@ const SCOPES: CFScopeDesc[] = [
     params: [],
     phrase: () => ["read the Cloudflare configuration (allow-listed reads only)"],
     can: [
-      "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata.",
+      "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata (of Pages: the projects' names and domains).",
       "Read the account's rulesets, IP and hostname lists, Worker cron triggers, Worker and Pages custom domains, and Turnstile widgets (their secret keys hidden).",
+      "Read that configuration as it was written: Access policies and groups name the people they allow (email addresses), email routing rules name where mail is forwarded, DNS records include TXT values, and a rule's expression or header value holds whatever was typed into it.",
       "Have Cloudflare check a zone rule change without making it (a dry run, as OpenTofu's plan sends), under the same checks as the change itself.",
     ],
-    cannot: ["Change anything.", "Read secrets, tokens, personal data (Access logs, users) or object data."],
+    cannot: [
+      "Change anything.",
+      "Read API tokens, tunnel run tokens, or Worker, Pages and Turnstile secrets.",
+      "Read a Pages project's environment variables, bindings, build settings, deployments or build logs, or a Worker's settings or source.",
+      "Read Access logs and users, account members, or object data.",
+    ],
   },
   {
     name: "cf.read.private",
@@ -94,6 +100,7 @@ const SCOPES: CFScopeDesc[] = [
     phrase: () => ["read personal data in Cloudflare (Access logs and users, identity providers, email addresses, audit logs, account members, notifications)"],
     can: [
       "Read Access request logs and users (emails, IP addresses), identity provider settings, email routing addresses, full Pages project and Worker settings, the account audit log.",
+      "Read a Pages project's plain-text environment variables, bindings and build settings, its deployments (with their commit messages) and its build logs, which print whatever the build prints.",
       "Read the account's members (names, emails, roles), notification policies (recipients' emails) and webhook destinations (their URLs, which often work as a credential).",
     ],
     cannot: ["Change anything.", "Read API tokens or tunnel run tokens."],

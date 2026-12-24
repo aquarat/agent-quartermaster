@@ -139,8 +139,7 @@ beyond the global set (section 3.3), for that scope only.
 /accounts/{acct}/workers/scripts   /accounts/{acct}/workers/domains   /accounts/{acct}/workers/subdomain
 /accounts/{acct}/workers/account-settings   /accounts/{acct}/workers/scripts/{script*}/versions
 /accounts/{acct}/workers/scripts/{script*}/deployments
-/accounts/{acct}/pages/projects   /accounts/{acct}/pages/projects/{project*}/deployments
-/accounts/{acct}/pages/projects/{project*}/deployments/{id}   …/deployments/{id}/history/logs
+/accounts/{acct}/pages/projects                                                    (R:pages-projects)
 /accounts/{acct}/pages/projects/{project*}/domains
 /accounts/{acct}/r2/buckets   /accounts/{acct}/r2/buckets/{bucket*}
 /accounts/{acct}/d1/database   /accounts/{acct}/d1/database/{db}
@@ -159,7 +158,11 @@ above (Forgejo #27, decision `261218-160157-01`), each checked against the
 IP, hostname, ASN and redirect lists and their items (the provider pages the items with
 `?per_page=500&cursor=…`; any query is passed on); a Worker's cron triggers and its service
 metadata (`workers/services/{script}`, which the provider reads before the settings; never the
-script's source); a Worker custom domain by id and a Pages custom domain by name. **R:turnstile**
+script's source); a Worker custom domain by id and a Pages custom domain by name. **R:pages-projects**
+= the list of Pages projects is reduced to each project's id, name, subdomain, domains,
+production branch and creation date (section 3.3): Cloudflare's list answers whole projects,
+which are `cf.read.private`'s, as are a project's deployments and build logs (they were
+cf.read's up to 0.27.0; decision `261224-201923-03`). **R:turnstile**
 = a Turnstile widget's `secret` is redacted (section 3.3). The single widget, `GET
 /accounts/{acct}/challenges/widgets/{id}`, is on the preset and on the built-in exact-call-only
 list (§2.2) because its answer carries the secret: with the secret redacted cf.read may read it,
@@ -197,6 +200,9 @@ extra_deny = ["PUT /zones/*/rulesets", "POST /zones/*/rulesets"]`.
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
 `/accounts/{acct}/access/identity_providers[/{id}]`,
 `/accounts/{acct}/email/routing/addresses[/{id}]`, `/accounts/{acct}/pages/projects/{project*}`,
+`/accounts/{acct}/pages/projects/{project*}/deployments[/{id}[/history/logs]]` (a deployment
+repeats the project's environment variables, build configuration and source, with the commit
+message; the build log prints whatever the build prints),
 `/accounts/{acct}/workers/scripts/{script*}/settings`, `/accounts/{acct}/audit_logs`;
 since Forgejo #27, `/accounts/{acct}/members[/{id}]` (names, email addresses, roles),
 `/accounts/{acct}/alerting/v3/policies[/{id}]` (notification policies: recipients' email
@@ -207,11 +213,22 @@ GETs are on the preset (§3): while the preset is on they stay `denied` for ever
 So a full OpenTofu plan of an account root needs `cf.read` and `cf.read.private` together
 (`aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h --why "..." -- tofu
 plan`: one tap, for `cf.read.private`); a zone, or the account without members,
-notifications, identity providers, a Pages project or a Worker's settings, needs `cf.read`
-alone. Not offered by either, so still `cf.admin` (or `cf.call`): a Worker's source (`GET
+notifications, identity providers, a Pages project (its deployments and build logs included)
+or a Worker's settings, needs `cf.read` alone. For a path of one Pages project the refusal's
+hint is `cf.pages project=<name>`, the lower-risk scope that has it; `cf.read.private` reads
+it too. Not offered by either, so still `cf.admin` (or `cf.call`): a Worker's source (`GET
 …/workers/scripts/{script}/content/v2`, which the provider's Worker resource reads too, so
 planning a `cloudflare_workers_script` needs more than the read scopes), and every write,
 account ruleset dry runs included (cf.read's dry runs are zone rulesets only).
+
+What `cf.read` returns without a tap is configuration as it was written, and the approval
+page says so: Access policies and groups name the people they allow (email addresses), email
+routing rules name the addresses mail is forwarded to, DNS records include TXT values, and a
+rule's expression or a header-transform value holds whatever was typed into it (decision
+`261218-160157-01`). Not in it: what Cloudflare stores as a credential (API and tunnel
+tokens, Worker and Pages secrets, a Turnstile secret, a service token's secret), a Pages
+project's environment variables, bindings, build configuration, deployments and build logs,
+a Worker's settings and source, Access logs and users, and object data.
 
 **`cf.dns.edit`** (zone, name?): GET `/zones/{zone}`, `/zones/{zone}/dns_records[/{id}]`;
 `POST /zones/{zone}/dns_records` (S:dns-name, G:dns); `PUT|PATCH|DELETE
@@ -600,7 +617,20 @@ Routes marked **R:turnstile** (cf.read's Turnstile widgets, Forgejo #27) also re
 string; null and `""` stay), and refuse an answer that is not JSON in the same way. The widget's
 secret key is what a site's server sends to Cloudflare to check a visitor's token: a credential,
 which no grant gets through aqmas (the global set redacts it for `cf.admin` and `cf.call` too).
-The OpenTofu provider keeps `secret` as a computed value, so a refresh stores the marker. **Any write whose body contains the string
+The OpenTofu provider keeps `secret` as a computed value, so a refresh stores the marker.
+
+The route marked **R:pages-projects** (cf.read's list of Pages projects, decision
+`261224-201923-03`) is reduced to what names each project. Cloudflare's list answers whole
+project objects, the same as the single GET: `deployment_configs` with every plain-text
+environment variable and data binding, `build_config`, `source` and the latest deployments.
+Of each object in `result` only `id`, `name`, `subdomain`, `domains`, `production_branch` and
+`created_on` stay, spelled exactly so and only with a plain value (a string, number, boolean,
+null, or a list of those); every other field is dropped, one Cloudflare adds later included.
+An entry of `result` that is no object becomes the marker, a top-level key outside
+Cloudflare's envelope (`success`, `errors`, `messages`, `result_info`) is dropped, and an
+answer that is not JSON answers 502. The dropped fields are counted in `X-Aqmas-Warning:
+redacted N fields`. `cf.admin` gets the list as Cloudflare answers it (the global set
+applies). **Any write whose body contains the string
 `[redacted by aqmas]` is refused** (the guard rail `redacted-write`: `X-Aqmas-Override` cannot
 pass it, only a card for that exact call, §2.2; `cf.admin` without guard rails, §2.1, is not
 checked): writing a redacted object back would destroy the secret.

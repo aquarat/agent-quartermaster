@@ -26,6 +26,14 @@ those decisions in their "owner decisions" sections.
   objects and a custom domain makes a bucket public, on any bucket of the account, instead
   of "no object data"; the pinned description is not reworded (fingerprint); a `bucket`
   parameter, a higher risk tier and taking the two out as well are left to the owner.
+- `261224-201923-03-cf-read-pages.md`: the automatic `cf.read` lists Pages projects reduced to
+  id, name, subdomain, domains, production branch and creation date (an allow-list,
+  R:pages-projects; Cloudflare's list answers whole projects with their plain-text environment
+  variables, bindings, build configuration and source); a project's deployments and build
+  logs move to `cf.read.private` beside the single project (`cf.pages` keeps its own); the
+  page says that cf.read returns configuration as written (people named in Access policies
+  and email rules, values typed into rules) and no longer "no personal data"; the other
+  cf.read routes are unchanged.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

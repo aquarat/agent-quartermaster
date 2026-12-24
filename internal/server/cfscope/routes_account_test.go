@@ -100,6 +100,52 @@ func TestReadAccountRoutes(t *testing.T) {
 	}
 }
 
+// Pages under the read scopes. cf.read, approved without a tap, lists the projects reduced to
+// what names them (Cloudflare's list answers whole projects) and reads their custom domains.
+// The single project, its deployments and its build logs carry environment variables, bindings,
+// build configuration and build output: cf.read.private's.
+func TestReadPagesRoutes(t *testing.T) {
+	c := mustCat(t, matchCfg())
+	rd := grant(t, c, api.CFScopeRead, nil)
+	priv := grant(t, c, api.CFScopeReadPrivate, nil)
+	pp := "/accounts/" + tAcct + "/pages/projects"
+	if m, ok := c.Match(rd, call("GET", pp)); !ok || m.Scope != api.CFScopeRead || !slices.Equal(m.Redact, []string{RedactPagesProjects}) {
+		t.Errorf("list under cf.read: %+v %v", m, ok)
+	}
+	if h := c.NeedsScope(call("GET", pp)); h != api.CFScopeRead {
+		t.Errorf("list: hint %q", h)
+	}
+	// cf.admin (an owner tap) gets the list as Cloudflare answers it.
+	if m, ok := c.Match(grant(t, c, api.CFScopeAdmin, nil), call("GET", pp)); !ok || m.Redact != nil {
+		t.Errorf("list under cf.admin: %+v %v", m, ok)
+	}
+	for _, p := range []string{"/site/domains", "/site/domains/www.example.com"} {
+		if _, ok := c.Match(rd, call("GET", pp+p)); !ok {
+			t.Errorf("GET %s under cf.read", p)
+		}
+	}
+	for _, p := range []string{"/site", "/site/deployments", "/site/deployments/abc", "/site/deployments/abc/history/logs"} {
+		if m, ok := c.Match(rd, call("GET", pp+p)); ok {
+			t.Errorf("GET %s under cf.read: %+v", p, m)
+		}
+		if m, ok := c.Match(priv, call("GET", pp+p)); !ok || m.Scope != api.CFScopeReadPrivate || m.Write {
+			t.Errorf("GET %s under cf.read.private: %+v %v", p, m, ok)
+		}
+		// The hint is the lowest-risk scope that has the path, never the automatic one.
+		if h := c.NeedsScope(call("GET", pp+p)); h != "cf.pages project=site" {
+			t.Errorf("GET %s: hint %q", p, h)
+		}
+	}
+	// Nothing else of a project under either read scope.
+	for _, p := range []string{"/site/upload-token", "/site/deployments/abc/retry", "/site/deployments/abc/history", "/site/deployments/abc/history/logs/x"} {
+		for _, gr := range []*Resolved{rd, priv} {
+			if m, ok := c.Match(gr, call("GET", pp+p)); ok {
+				t.Errorf("GET %s matched under %s: %+v", p, gr.Scope.Name, m)
+			}
+		}
+	}
+}
+
 // The two GETs on the preset or the built-in exact-call-only list (members, a single Turnstile
 // widget) are the named scopes' only while the preset is off and the owner lists them nowhere;
 // cf.admin still cannot read a widget (exact-call only), a cf.call grant for it still can.

@@ -244,6 +244,23 @@ describe("cloudflare describe()", () => {
     expect(head("cf.email", "zone=example.net")).toContain("change email routing and sending for zone example.net");
   });
 
+  test("cf.read and cf.read.private say what each returns", () => {
+    // cf.read is approved without a tap: of Pages it lists names and domains only (the whole
+    // project, its deployments and build logs are cf.read.private's), and the card no longer
+    // says "no personal data" of configuration that names people.
+    const rd = cfScope("cf.read")!;
+    const can = rd.can.join(" ");
+    const cannot = rd.cannot.join(" ");
+    expect(can).toMatch(/of Pages: the projects' names and domains/);
+    expect(can).toMatch(/Access policies and groups name the people they allow \(email addresses\)/);
+    expect(can).toMatch(/expression or header value holds whatever was typed into it/);
+    expect(cannot).toMatch(/Pages project's environment variables, bindings, build settings, deployments or build logs/);
+    expect(cannot).not.toMatch(/personal data/);
+    const priv = cfScope("cf.read.private")!.can.join(" ");
+    expect(priv).toMatch(/plain-text environment variables, bindings and build settings/);
+    expect(priv).toMatch(/deployments \(with their commit messages\) and its build logs/);
+  });
+
   test("cf.r2.admin says what its settings do to a bucket's objects", () => {
     // No object passes through the scope, but a lifecycle rule deletes objects and a custom
     // domain publishes them: the card says so, and no longer "no object data".

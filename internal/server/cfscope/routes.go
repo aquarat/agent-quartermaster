@@ -67,10 +67,17 @@ const (
 	// value but null or "" (the global set already replaces a non-empty string; this also
 	// replaces any other shape). A non-JSON answer on such a route is refused.
 	RedactTurnstile = "turnstile"
+	// RedactPagesProjects: the Pages project list, reduced to what names each project (id,
+	// name, subdomain, domains, production branch, creation date). Cloudflare's list answers
+	// whole project objects: every plain-text environment variable, the data bindings, the
+	// build configuration, the source repository and the latest deployments, which are
+	// cf.read.private's. Every other field is dropped. A non-JSON answer on such a route is
+	// refused.
+	RedactPagesProjects = "pages-projects"
 )
 
 // Redactions lists every Route.Redact name cfproxy must know.
-var Redactions = []string{RedactDCV, RedactTurnstile}
+var Redactions = []string{RedactDCV, RedactTurnstile, RedactPagesProjects}
 
 // tseg is one template segment.
 type tseg struct {
@@ -230,10 +237,6 @@ var scopeRoutes = map[string][]rdef{
 		"/accounts/{acct}/workers/account-settings",
 		"/accounts/{acct}/workers/scripts/{script*}/versions",
 		"/accounts/{acct}/workers/scripts/{script*}/deployments",
-		"/accounts/{acct}/pages/projects",
-		"/accounts/{acct}/pages/projects/{project*}/deployments",
-		"/accounts/{acct}/pages/projects/{project*}/deployments/{id}",
-		"/accounts/{acct}/pages/projects/{project*}/deployments/{id}/history/logs",
 		"/accounts/{acct}/pages/projects/{project*}/domains",
 		"/accounts/{acct}/r2/buckets",
 		"/accounts/{acct}/r2/buckets/{bucket*}",
@@ -261,6 +264,10 @@ var scopeRoutes = map[string][]rdef{
 		// redacted, cf.read may read it unless the preset is on (optOverPreset).
 		rt("GET", "/accounts/{acct}/challenges/widgets", optR(RedactTurnstile)),
 		rt("GET", "/accounts/{acct}/challenges/widgets/{id}", optR(RedactTurnstile), optOverPreset(overWidget)),
+		// The Pages project list answers whole projects, as the single project does
+		// (cf.read.private): reduced for cf.read to what names each project. A project's
+		// deployments and build logs repeat its configuration and are cf.read.private's too.
+		rt("GET", "/accounts/{acct}/pages/projects", optR(RedactPagesProjects)),
 		// Certificate packs and custom hostnames carry domain-validation tokens: redacted
 		// for cf.read (cf.admin, an owner tap, sees them).
 		rt("GET", "/zones/{zone}/ssl/certificate_packs", optR(RedactDCV)),
@@ -289,6 +296,11 @@ var scopeRoutes = map[string][]rdef{
 		"/accounts/{acct}/email/routing/addresses",
 		"/accounts/{acct}/email/routing/addresses/{id}",
 		"/accounts/{acct}/pages/projects/{project*}",
+		// A deployment repeats the project's environment variables, build configuration and
+		// source, with the commit message; the build log prints whatever the build prints.
+		"/accounts/{acct}/pages/projects/{project*}/deployments",
+		"/accounts/{acct}/pages/projects/{project*}/deployments/{id}",
+		"/accounts/{acct}/pages/projects/{project*}/deployments/{id}/history/logs",
 		"/accounts/{acct}/workers/scripts/{script*}/settings",
 		"/accounts/{acct}/audit_logs",
 		// Notification policies (recipients' email addresses) and webhook destinations (a
