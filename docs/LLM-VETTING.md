@@ -249,8 +249,13 @@ it yet: its fields and a withholding group for repository names are a follow-up.
   hold a shared secret. The fields are capped at 16 KiB when the write is queued. The fields
   and the digest are the field group `cloudflare-bodies` (§6): a scope that withholds it sends
   neither, only the size, the method, the path and query, and the matched route.
-* Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
-  named in `truncated`.
+* The requester's free-text fields (the reason, the requester details, an exec request's
+  `action.command`, artifact names, a write's path and query) are valid UTF-8 with control
+  characters replaced, and capped; a cut field is named in `truncated`. Structured values are
+  passed on as the JSON the broker stored, bounded by the limits of the request that carried
+  them and not by the builder: an exec request's `action.parsed` (which repeats the argv
+  uncut), a Setup task's `action.params`, a Cloudflare request's `scope_params` and a write's
+  `fields`.
 * `exec`: the feeder builds its input through a lookup the `exec` kind installs
   (`vetFeed.execLookup`, `Server.vetExecLookup` in exec.go: target, login user, the exact
   command as the owner signs it, the kind's own analysis as `parsed`, reason, requester), and
