@@ -561,9 +561,17 @@ flagged).
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
   (default 600, at most 3600), then withdraws the request; its description says so. Results
   are one text item; a failure has `isError: true`, the CLI's message, `exit code: N` and
-  what to do. `aqmas_run` and `aqmas_exec` return `{exit_code, stdout, stderr,
+  what to do. The failure is "the owner did not decide within the approval timeout" only
+  when the wait itself was ended by that timeout; an error that arrives after it (the
+  command ran past it and failed) is reported as itself. `aqmas_run` and `aqmas_exec` return `{exit_code, stdout, stderr,
   truncated?, timed_out?, note}` with each stream cut at 64 KiB, as does
-  `aqmas_with_ssh_key`. **No tool returns a secret's value or a private key** (there is no
+  `aqmas_with_ssh_key`. A command run on this host (`aqmas_run`, `aqmas_with_ssh_key`,
+  `aqmas_with_github`, `aqmas_with_linear`, `aqmas_ssh_exec`) leads a session of its own,
+  without a controlling terminal: at `timeout_seconds`, or when the call is cancelled, its
+  whole process group is killed (`timed_out: true`, `exit_code: -1`), not the first process
+  only. A command that has ended while a process it started still holds its stdout or stderr
+  five seconds later is a completed call: the result carries its exit code, the output until
+  then and `warning`; that process is left running. **No tool returns a secret's value or a private key** (there is no
   `get` tool and no hand-out tool); the output of a command is returned as printed,
   so a command that prints the secret puts it in the result, and the result says so.
 

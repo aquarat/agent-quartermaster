@@ -1119,6 +1119,14 @@ output contains it, so do not print it. `aqmas_run` takes `only` (the keys to re
 key through the agent socket described above (`aqmas_list_credentials` shows the key's
 public line); no tool hands out a private key.
 
+A command these tools run on this host (`aqmas_run`, `aqmas_with_ssh_key`,
+`aqmas_with_github`, `aqmas_with_linear`, `aqmas_ssh_exec`) has no terminal: a tool that
+prompts fails instead of waiting. When `timeout_seconds` passes, or the call is cancelled,
+the command is stopped together with every process it started (`timed_out: true`). A
+command that has ended is a finished call even if a process it started still holds its
+output: the result has the exit code, the output so far and a `warning` saying so. That is
+not a failure; do not call again to repeat it.
+
 The CLI and the MCP server do the same things with the same approvals; use whichever your
 harness makes easier.
 

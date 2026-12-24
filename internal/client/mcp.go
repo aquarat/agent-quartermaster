@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
@@ -526,7 +527,10 @@ func approval(ctx context.Context, timeout time.Duration, fn func(context.Contex
 	actx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := fn(actx)
-	if err != nil && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	// Only a wait the deadline ended: an error that merely comes back after the deadline (the
+	// owner approved, the command ran past it and then failed) is reported as what it is.
+	ended := errors.Is(err, ErrCancelled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	if ended && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		return errApprovalTimeout
 	}
 	return err
@@ -555,10 +559,17 @@ type runResult struct {
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated,omitempty"`
 	TimedOut  bool   `json:"timed_out,omitempty"`
+	Warning   string `json:"warning,omitempty"` // the command ended, but something it started still holds its output
 	Note      string `json:"note,omitempty"`
 }
 
-// runCaptured runs one command to its end (or its timeout) and returns what it printed.
+// runWaitDelay is how long a command's output may stay open after the command has ended.
+var runWaitDelay = 5 * time.Second
+
+// runCaptured runs one command to its end (or its timeout) and returns what it printed. The
+// command leads a session of its own: a timeout or a cancelled call stops its whole process
+// group, not the first process only, and nothing in it can prompt on the terminal this
+// server was started from (there is nobody at it).
 func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, env []string, dir string) (runResult, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -566,7 +577,15 @@ func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, e
 	cmd.Args, cmd.Env, cmd.Dir = argv, env, dir
 	var so, se capped
 	cmd.Stdout, cmd.Stderr = &so, &se
-	cmd.WaitDelay = 5 * time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone // nothing of the group is left
+		}
+		return err
+	}
+	cmd.WaitDelay = runWaitDelay
 	err := cmd.Run()
 	res := runResult{Stdout: strings.ToValidUTF8(so.buf.String(), "�"), Stderr: strings.ToValidUTF8(se.buf.String(), "�"), Truncated: so.dropped+se.dropped > 0}
 	var ee *exec.ExitError
@@ -575,6 +594,9 @@ func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, e
 		res.ExitCode, res.TimedOut = -1, true
 	case errors.As(err, &ee):
 		res.ExitCode = ee.ExitCode()
+	case errors.Is(err, exec.ErrWaitDelay):
+		// The command itself ended with status 0: that is the result, not a failure.
+		res.Warning = fmt.Sprintf("The command exited, but a process it started still held its output open %s later and may still be running. What that process printed after that is not in this result.", runWaitDelay)
 	case err != nil:
 		return res, err
 	}

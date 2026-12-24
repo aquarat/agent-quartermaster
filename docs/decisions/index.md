@@ -21,6 +21,13 @@ those decisions in their "owner decisions" sections.
 - `261224-202526-01-mcp-duplicate-request-id.md`: `aqmas mcp` refuses a `tools/call` whose
   id belongs to a call that is still running (`-32600`); it used to replace the first call's
   entry, after which `notifications/cancelled` withdrew neither.
+- `261224-202844-01-mcp-command-session-and-timeout.md`: a command an MCP tool runs on the
+  host leads a session of its own; `timeout_seconds` and a cancelled call kill its whole
+  process group; a command that ended while a process it started holds its output is a
+  completed call with a `warning` (that process is left running); an error that comes back
+  after the approval deadline is an approval timeout only when the wait itself was ended.
+  The session (rather than a group only) and leaving the process running await the owner's
+  confirmation.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
