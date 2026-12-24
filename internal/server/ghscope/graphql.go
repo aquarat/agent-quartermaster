@@ -193,10 +193,12 @@ func (c *call) graphql() (Need, error) {
 	case ast.Mutation:
 		n.Level, n.Write = ghaccess.LevelWrite, true
 		g.mutation(op.SelectionSet)
+		// Every mutation the operation runs, those spread from a fragment too.
 		var names []string
-		for _, s := range op.SelectionSet {
-			if f, ok := s.(*ast.Field); ok {
-				names = append(names, f.Name)
+		for _, f := range fields(op.SelectionSet) {
+			names = append(names, f.Name)
+			if what, ok := noticeMutations[f.Name]; ok {
+				n.Notices = append(n.Notices, what)
 			}
 		}
 		n.Route += " " + strings.Join(names, ",")

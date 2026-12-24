@@ -247,6 +247,15 @@ func (a Access) Within(b Access) bool {
 	return true
 }
 
+// The writes the owner gets a notice of (Need.Notices).
+const (
+	NoticeApprove   = "approve"     // a pull request approved
+	NoticeAutoMerge = "auto-merge"  // a pull request set to merge once its requirements are met
+	NoticeMerge     = "merge"       // a pull request or a branch merged
+	NoticeQueue     = "merge-queue" // a pull request added to a merge queue
+	NoticePush      = "push"        // a git push
+)
+
 // Need is what one proxied call needs (internal/server/ghscope decides it).
 type Need struct {
 	// Repositories the call touches, lower-case exact names. Empty for account calls.
@@ -259,6 +268,10 @@ type Need struct {
 	Write bool `json:"write"`
 	// What the audit row adds (for example the ref updates of a push).
 	Detail string `json:"detail,omitempty"`
+	// Notices names what the owner is told of when GitHub answers the call with success
+	// (NoticePush, ...), sorted. The rule that recognises the call sets it; it is never read
+	// back from the route text.
+	Notices []string `json:"notices,omitempty"`
 	// Route is the path template for the audit row ("PUT /repos/{o}/{r}/contents/{path}").
 	Route string `json:"route"`
 	// Body, when non-nil, is the JSON this decision was made on, re-serialised: the proxy

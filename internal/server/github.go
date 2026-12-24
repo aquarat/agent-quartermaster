@@ -1028,15 +1028,8 @@ func (s *Server) ghAfterCall(ctx context.Context, h *store.Host, g *store.GHReq,
 		s.log.Info("github proxy read", "host", h.Name, "method", method, "route", need.Route, "status", status)
 		return
 	}
-	if status < 300 && (strings.Contains(need.Route, "git-receive-pack") || strings.Contains(need.Route, "/merge") || slices.Contains(need.Caps, ghaccess.CapApprove)) {
-		what := "pushed"
-		switch {
-		case strings.Contains(need.Route, "/merge"):
-			what = "merged in"
-		case slices.Contains(need.Caps, ghaccess.CapApprove):
-			what = "approved a pull request in"
-		}
-		s.notify.Send("aqmas: "+h.Name, fmt.Sprintf("aqmas: %s %s %s %s [ref %s]", h.Name, what, strings.Join(need.Repositories, ","), need.Detail, ref(g.ID)), s.cfg.PublicBaseURL+"/")
+	if status < 300 && len(need.Notices) > 0 {
+		s.notify.Send("aqmas: "+h.Name, ghWriteNotice(h.Name, need, g.ID), s.cfg.PublicBaseURL+"/")
 	}
 }
 

@@ -140,6 +140,9 @@ func Classify(ctx context.Context, r Request, res Resolver) (Need, error) {
 		return Need{}, err
 	}
 	n.Caps = ghaccess.SortedSet(n.Caps)
+	if c.notices(&n); len(n.Notices) > 0 {
+		n.Notices = ghaccess.SortedSet(n.Notices)
+	}
 	n.Repositories = ghaccess.SortedSet(n.Repositories)
 	if len(n.Owners) > 0 {
 		n.Owners = ghaccess.SortedSet(n.Owners)

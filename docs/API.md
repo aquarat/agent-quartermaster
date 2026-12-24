@@ -4010,8 +4010,11 @@ Example (`github-approve`; the owner kept one of two repositories; IDs shortened
 `github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
 repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
-admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
-approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
+admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges (also a
+pull request set to merge automatically or queued to merge) and approvals `aqmas: build-1
+pushed [ref ABC123]: acme-dev/web refs/heads/fix-42 new 1a2b3c4`, `aqmas: build-1 merged [ref
+ABC123]: acme-dev/web pulls/7/merge` (the host, what it did and the Ref whole; the
+repositories and the detail after them, shortened if long; GITHUB.md §3.2); a token within
 ten days of its expiry, or expired at most three days ago, `aqmas: the GitHub main token of
 personal/github/owner expires in 4 days (4 Dec 2026): make a new one and Replace it in the
 Vault` (title `aqmas: GitHub token`, link `/#/vault/SET_ID`), from 09:00 broker local time, at
