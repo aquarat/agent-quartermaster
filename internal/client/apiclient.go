@@ -31,9 +31,28 @@ const (
 type UnreachableError struct{ Err error }
 
 func (e *UnreachableError) Error() string {
+	if untrusted(e.Err) {
+		return "the server's certificate was refused (this is not an outage: what answered is not vouched for by the pinned CA): " + e.Err.Error()
+	}
 	return "server unreachable or TLS failure: " + e.Err.Error()
 }
 func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// untrusted reports a failure of trust: something answered at the server's address with a
+// certificate the pinned CA does not vouch for (TrustError).
+func untrusted(err error) bool {
+	var te *TrustError
+	return errors.As(err, &te)
+}
+
+// offline reports an outage: the server could not be reached. A server that answered with a
+// certificate the pinned CA does not vouch for is not that, although both are an
+// UnreachableError (and exit 5): nothing falls back to a cache or waits it out as it does
+// during an outage.
+func offline(err error) bool {
+	var ue *UnreachableError
+	return errors.As(err, &ue) && !untrusted(err)
+}
 
 // APIError is a non-2xx response carrying api.Error.
 type APIError struct {

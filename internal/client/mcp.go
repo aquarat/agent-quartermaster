@@ -485,6 +485,8 @@ func mcpFailure(err error, notes string) string {
 		b.WriteString("What to do: stop. Do not rephrase and retry; tell the owner what you wanted and why.")
 	case code == ExitExpired:
 		b.WriteString("What to do: the owner is probably away. Ask once more only if the task is worth another notification; otherwise report it and continue with something else.")
+	case untrusted(err):
+		b.WriteString("What to do: stop and tell the owner. This is not an outage: what answered at the bastion's address did not present a certificate the pinned CA vouches for (the message says why). Do not retry and do not look for another way in.")
 	case code == ExitUnreachable:
 		b.WriteString("What to do: the bastion or the network is down. Do not look for another way in; report it.")
 	case isCommandRefused(err):

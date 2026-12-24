@@ -1030,7 +1030,7 @@ aqmas workload status [--json]
 | 2 | usage | fix the command; `aqmas help` |
 | 3 | denied, or refused by a guard rail | **stop.** Do not rephrase and retry. Tell the owner what you wanted and why. If the message ends with `The owner's reason: "…"`, those are the owner's words: act on them (they may say what was out of scope, or what to ask for instead). A Cloudflare guard rail is the one exception: see Cloudflare above (change the call; ask with the command aqmas prints only when this exact call is needed) |
 | 4 | expired: nobody decided in time | the owner is probably away. Ask once more only if the task is worth another notification; otherwise report and continue with something else |
-| 5 | server unreachable or TLS failure | the bastion or the network is down. Do not look for another way in; report it. Cached SSH certificates keep working until they expire |
+| 5 | server unreachable or TLS failure | the bastion or the network is down. Do not look for another way in; report it. Cached SSH certificates keep working until they expire. If the message says "the server's certificate was refused", it is not an outage: what answered at the bastion's address did not present a certificate the pinned CA vouches for (the message says why). Stop, do not retry, and tell the owner |
 | 130 | cancelled | |
 
 Messages you may see:

@@ -291,8 +291,8 @@ func (e *Env) EnsureBastionInspect(ctx context.Context, o BastionOptions) (*Prep
 	_, why, cfg, c, info, err := e.bastionStart(ctx, o)
 	if err != nil {
 		// aqmasd down is exactly when its logs are wanted: a cached certificate still works.
-		var offline *UnreachableError
-		if !errors.As(err, &offline) || o.Fresh || !hostNameRE.MatchString(o.Host) {
+		// Not when something else answered in its place: that is reported, not worked around.
+		if !offline(err) || o.Fresh || !hostNameRE.MatchString(o.Host) {
 			return nil, err
 		}
 		t := Target{User: BastionInspectUser, Host: o.Host}
@@ -353,8 +353,7 @@ func (e *Env) bastionStillGranted(ctx context.Context, c *APIClient, p *Prepared
 	}
 	st, err := c.BastionRequestStatus(ctx, p.Grant.RequestID, 0)
 	if err != nil {
-		var ue *UnreachableError
-		if errors.As(err, &ue) {
+		if offline(err) {
 			e.logf("warning: cannot check grant %s with the server (%v); using the cached certificate", p.Grant.GrantID, err)
 			return true
 		}

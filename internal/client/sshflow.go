@@ -69,8 +69,9 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 		}
 	}
 	if resolveErr != nil {
-		var offline *UnreachableError
-		if !errors.As(resolveErr, &offline) || o.Fresh || !hostNameRE.MatchString(canonical.Host) {
+		// A cached certificate is used during an outage only (never when what answered is
+		// not the pinned server).
+		if !offline(resolveErr) || o.Fresh || !hostNameRE.MatchString(canonical.Host) {
 			return nil, resolveErr
 		}
 	} else {
@@ -177,8 +178,7 @@ func (e *Env) stillGranted(ctx context.Context, c *APIClient, p *Prepared) bool 
 	}
 	st, err := c.RequestStatus(ctx, p.Grant.RequestID, 0)
 	if err != nil {
-		var ue *UnreachableError
-		if errors.As(err, &ue) {
+		if offline(err) {
 			e.logf("warning: cannot check grant %s with the server (%v); using the cached certificate", p.Grant.GrantID, err)
 			return true
 		}
@@ -214,11 +214,11 @@ func (e *Env) cancelRequestNote(c *APIClient, created *api.RequestCreated, note 
 	}
 }
 
-// transient reports errors worth retrying while waiting: the server unreachable, or a
-// 502-504 (aqmasd answers 502 when minting a child token failed; polling again retries it).
+// transient reports errors worth retrying while waiting: the server unreachable (not one
+// whose certificate was refused), or a 502-504 (aqmasd answers 502 when minting a child token
+// failed; polling again retries it).
 func transient(err error) bool {
-	var ue *UnreachableError
-	if errors.As(err, &ue) {
+	if offline(err) {
 		return true
 	}
 	var ae *APIError

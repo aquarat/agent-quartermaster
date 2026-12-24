@@ -40,6 +40,10 @@ those decisions in their "owner decisions" sections.
   started with `HOME`, `USER`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `AQMAS_CONFIG_DIR` and
   `AQMAS_CACHE_DIR` only; it used to keep a copy of the caller's whole environment for the
   life of the checkout.
+- `261224-203901-01-refused-server-certificate-is-not-an-outage.md`: a server certificate
+  the pinned CA does not vouch for is still exit 5 but says so, is not retried while
+  waiting, and no cached SSH or inspect certificate is used in its place (an unreachable
+  server still allows that). Awaits the owner's confirmation.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

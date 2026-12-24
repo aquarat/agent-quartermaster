@@ -186,7 +186,11 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   field.
 - **Cached certificates after revoke:** the CLI stops reusing a revoked grant, but the files
   stay on the requesting host until expiry and a compromised agent there can still use them
-  (KRL distribution is a later milestone). An unreachable server does not block reuse.
+  (KRL distribution is a later milestone). An unreachable server does not block reuse; a
+  server that answers with a certificate the pinned CA does not vouch for does (the CLI
+  reports it and uses no cached certificate, although an attacker who can answer can also
+  just drop the packets: the point is that the one event that is evidence of interception
+  is reported as such).
 - **Re-enrolling an expired host** still shows "replaces an existing host" (the old row is only
   expired, not revoked), which is accurate but makes the warning routine every 730 days.
 - **Targets with `source_address = false`:** their certificates work from any address, so the

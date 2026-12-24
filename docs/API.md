@@ -723,7 +723,9 @@ Creates the client key
   least 2 min remain, whichever aqmas process of the same Unix user requested it (the owner
   approved access for the host, not for one agent session), after asking the server that its
   request is still `approved` (a revoked grant is not reused; if the server is unreachable the
-  cached certificate is used with a warning); otherwise generates an Ed25519 key,
+  cached certificate is used with a warning; a server that answers with a certificate the
+  pinned CA does not vouch for is not an outage: the command fails with exit 5, says that the
+  certificate was refused, and does not use the cache); otherwise generates an Ed25519 key,
   `POST /v1/requests`, prints the approve URL and a one-line summary with the Ref, long-polls
   (Ctrl-C cancels the request), checks the grant (target, user, address, port, certificate
   key, validity, signer = `GET /v1/ssh-ca`), saves it (0600, one directory per grant, `current`
@@ -744,7 +746,11 @@ Creates the client key
 - `aqmas status [ID]`, `aqmas list [--json]`, `aqmas version`.
 - Exit codes: 0 / ssh's own, 1 error, 2 usage, 3 denied or revoked, 4 expired, 5 server
   unreachable / TLS failure / HTTP 502-504, 130 cancelled (Ctrl-C, or the request was cancelled).
-  Transient network errors while waiting are retried 5 times with backoff, then exit 5.
+  Transient network errors while waiting are retried 5 times with backoff, then exit 5. A
+  server certificate that the pinned CA does not vouch for is exit 5 too, but it is a
+  failure of trust, not an outage: it is not retried, no cached certificate is used in its
+  place (`aqmas ssh`, `aqmas cert`, the bastion's inspect session), and the message says
+  "the server's certificate was refused".
 - Requester context: tool from env (`CLAUDECODE` -> `claude-code`, any `OPENCODE*` ->
   `opencode`, a terminal -> `owner-cli`, else `other`); `session_id` from `CLAUDE_SESSION_ID`,
   `CLAUDE_CODE_SESSION_ID` or `AQMAS_SESSION_ID`; `pid` is aqmas's own pid.
