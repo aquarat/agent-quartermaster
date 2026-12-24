@@ -230,6 +230,72 @@ func TestAccessApps(t *testing.T) {
 	}
 }
 
+// The Access app of a protected hostname is not changed through aqmas: not re-pointed (a body
+// that no longer names the hostname), not deleted, and its policies are not written, whether
+// they are the app's own or a reusable policy or group it uses.
+func TestAccessAppOfProtectedHostname(t *testing.T) {
+	h := newHarness(t, adminRails)
+	h.grant("AP", api.CFScopeAccessApps, nil)
+	h.grant("PO", api.CFScopeAccessPolicies, nil)
+	h.grant("A", api.CFScopeAdmin, nil)
+	base := "/accounts/" + acct + "/access"
+	apps := base + "/apps"
+	group := func(id string) map[string]any { return map[string]any{"group": map[string]any{"id": id}} }
+	idApp := map[string]any{"id": "appid", "domain": "id.example.com", "type": "self_hosted",
+		"policies": []any{map[string]any{"id": "pid", "include": []any{group("gid")}}}}
+	wild := map[string]any{"id": "appwild", "domain": "ok.example.com", "self_hosted_domains": []any{"ok.example.com", "*.example.com"}}
+	other := map[string]any{"id": "appok", "domain": "ok.example.com", "type": "self_hosted",
+		"policies": []any{map[string]any{"id": "pok", "include": []any{group("gok")}}}}
+	for _, a := range []map[string]any{idApp, wild, other} {
+		h.cf.result("GET "+apps+"/"+a["id"].(string), a)
+	}
+	h.cf.on("GET "+apps, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{idApp, wild, other}, "result_info": map[string]any{"page": 1, "total_pages": 1}})
+	})
+	for _, id := range []string{"pid", "pok"} {
+		h.cf.result("GET "+base+"/policies/"+id, map[string]any{"id": id, "reusable": true})
+	}
+	for _, id := range []string{"gid", "gok"} {
+		h.cf.result("GET "+base+"/groups/"+id, map[string]any{"id": id})
+	}
+	elsewhere := map[string]any{"domain": "elsewhere.example.com", "type": "self_hosted"}
+	open := map[string]any{"name": "open", "decision": "bypass", "include": []any{map[string]any{"everyone": map[string]any{}}}}
+
+	for _, id := range []string{"appid", "appwild"} {
+		expectGuard(t, h.call("PUT", apps+"/"+id, elsewhere, g("AP")), GAccessProtected)
+		expectGuard(t, h.call("DELETE", apps+"/"+id, nil, g("AP")), GAccessProtected)
+		expectGuard(t, h.call("POST", apps+"/"+id+"/policies", open, g("AP")), GAccessProtected)
+		expectGuard(t, h.call("PUT", apps+"/"+id+"/policies/pol1", open, g("AP")), GAccessProtected)
+		expectGuard(t, h.call("DELETE", apps+"/"+id+"/policies/pol1", nil, g("AP")), GAccessProtected)
+		// Never overridable: not by cf.admin (where it keeps its guard rails), not by its header.
+		expectGuard(t, h.call("DELETE", apps+"/"+id, nil, g("A")), GAccessProtected)
+		expect(t, h.call("DELETE", apps+"/"+id, nil, gh("A", api.CFOverrideHeader, GAccessProtected)), 400, api.CFErrBadRequest)
+	}
+	// A reusable policy or a group the protected app uses.
+	expectGuard(t, h.call("PUT", base+"/policies/pid", open, g("PO")), GAccessProtected)
+	expectGuard(t, h.call("DELETE", base+"/policies/pid", nil, g("PO")), GAccessProtected)
+	expectGuard(t, h.call("PUT", base+"/groups/gid", map[string]any{"name": "g", "include": []any{map[string]any{"everyone": map[string]any{}}}}, g("PO")), GAccessProtected)
+	expectGuard(t, h.call("DELETE", base+"/groups/gid", nil, g("PO")), GAccessProtected)
+	if n := h.cf.count("PUT", "/") + h.cf.count("POST", "/") + h.cf.count("DELETE", "/"); n != 0 {
+		t.Fatalf("%d refused Access writes forwarded", n)
+	}
+
+	// Another hostname's app, its policies and what they use: as before.
+	expect(t, h.call("PUT", apps+"/appok", elsewhere, g("AP")), 200, "")
+	expect(t, h.call("POST", apps+"/appok/policies", open, g("AP")), 200, "")
+	expect(t, h.call("PUT", base+"/policies/pok", open, g("PO")), 200, "")
+	expect(t, h.call("PUT", base+"/groups/gok", map[string]any{"name": "g"}, g("PO")), 200, "")
+	expect(t, h.call("DELETE", apps+"/appok", nil, g("AP")), 200, "")
+
+	// Without protected hostnames nothing is held.
+	h = newHarness(t, func(c *config.Cloudflare) { c.ProtectedAccessHostnames, c.ProtectedDNSNames = nil, nil })
+	h.grant("AP", api.CFScopeAccessApps, nil)
+	h.cf.result("GET "+apps+"/appid", idApp)
+	expect(t, h.call("PUT", apps+"/appid", elsewhere, g("AP")), 200, "")
+	expect(t, h.call("DELETE", apps+"/appid", nil, g("AP")), 200, "")
+}
+
 func TestAccessPolicyShared(t *testing.T) {
 	h := newHarness(t)
 	h.grant("PO", api.CFScopeAccessPolicies, nil)

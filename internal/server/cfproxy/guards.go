@@ -383,6 +383,30 @@ func guardAccessProtected(body any, protected []string) *finding {
 	return nil
 }
 
+// guardAccessAppChange: the Access app of a protected hostname is not changed through aqmas.
+// app is the app as it is now: the before-snapshot of a PUT, of a DELETE or of a write to its
+// app-level policies. A domain that cannot be judged counts as protected. Never overridable.
+func guardAccessAppChange(app any, protected []string) *finding {
+	for _, raw := range accessHosts(app) {
+		if p, hit := protectedHit(raw, protected); hit {
+			return refuseG(GAccessProtected, "this Access app's domain %q touches the protected hostname %s: the app and its policies may not be changed or deleted through aqmas", asciiOnly(raw), asciiOnly(p))
+		}
+	}
+	return nil
+}
+
+// guardAccessPolicyProtected: a reusable policy (or a group) that the Access app of a
+// protected hostname uses is not changed or deleted, as the app's own policies are not. apps
+// is the account's app list, as for guardAccessPolicyShared. Never overridable.
+func guardAccessPolicyProtected(apps []any, id string, group bool, what string, protected []string) *finding {
+	for _, a := range apps {
+		if countReferences([]any{a}, id, group) > 0 && guardAccessAppChange(a, protected) != nil {
+			return refuseG(GAccessProtected, "this %s is used by the Access app of a protected hostname: it may not be changed or deleted through aqmas", what)
+		}
+	}
+	return nil
+}
+
 func guardAccessPatch() *finding {
 	return refuseG(GAccessPatch, "PATCH on Access apps fails with 10405: GET it, change it, PUT the whole object")
 }

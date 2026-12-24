@@ -20,6 +20,11 @@ those decisions in their "owner decisions" sections.
   plain ASCII hostname, nothing is written; a `name` glob is written under the configured
   name and means the names below the DNS name (awaits the owner's confirmation, as does
   purge now working in a zone under another name).
+- `261224-202430-01-access-app-of-a-protected-hostname.md`: `access-protected-hostname` also
+  reads the app being changed: the Access app of a protected hostname is not moved, changed or
+  deleted through aqmas, its app-level policies are not written, and a reusable policy or
+  group it uses is not changed or deleted (awaits the owner's confirmation: repairing such an
+  app now needs the dashboard or a card for the one call).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

@@ -771,12 +771,15 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 		add(guardTunnelVersion(num(obj(g.before)["version"]), last, read))
 	case cfscope.GuardAccessApp:
 		add(guardAccessProtected(g.body, p.cfg.ProtectedHostnames()))
+		add(guardAccessAppChange(g.before, p.cfg.ProtectedHostnames()))
 		warns = append(warns, accessAppWarnings(g.body)...)
 	case cfscope.GuardAccessPatch:
 		add(guardAccessPatch())
 	case cfscope.GuardAccessAppDelWn:
+		add(guardAccessAppChange(g.before, p.cfg.ProtectedHostnames()))
 		warns = append(warns, p.appInTunnelWarnings(ctx, g.before)...)
 	case cfscope.GuardAccessAppPol:
+		add(guardAccessAppChange(g.before, p.cfg.ProtectedHostnames()))
 		if m != http.MethodDelete {
 			warns = append(warns, policyWarnings(g.body)...)
 		}
@@ -795,6 +798,7 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 				what = "group"
 			}
 			add(guardAccessPolicyShared(countReferences(apps, id, group), what))
+			add(guardAccessPolicyProtected(apps, id, group, what, p.cfg.ProtectedHostnames()))
 		}
 	case cfscope.GuardIdP:
 		if m == http.MethodDelete {

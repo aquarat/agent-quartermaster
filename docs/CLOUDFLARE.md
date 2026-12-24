@@ -226,7 +226,9 @@ for POST/PUT/PATCH, before-snapshot for PUT/PATCH/DELETE) must match the glob
 `POST /accounts/{acct}/access/apps` (S:access-app, G:access-app); `PUT|DELETE
 /accounts/{acct}/access/apps/{id}` (S:access-app, G:access-app); `PATCH …/apps/{id}` (G:access-patch,
 always refused with a hint); `POST /accounts/{acct}/access/apps/{id}/policies`, `PUT|DELETE
-…/apps/{id}/policies/{id}` (app-scoped legacy policies; S:access-app).
+…/apps/{id}/policies/{id}` (app-scoped legacy policies; S:access-app). The app of a
+protected hostname is not changed, deleted or given other policies (`access-protected-hostname`,
+§4).
 
 **`cf.access.policies`**: GET policies, policy, groups, group, apps; `POST
 /accounts/{acct}/access/policies`, `PUT|DELETE …/policies/{id}` (S:access-policy, G:access-policy);
@@ -618,7 +620,7 @@ no earlier rules, and it is snapshotted by its id. Each guard has a name;
 | `tunnel-no-tls-verify` | tunnel PUT | `noTLSVerify: true` on a rule that did not have it before | yes |
 | `tunnel-access-aud` | tunnel PUT | removing or changing `originRequest.access` of a hostname that had it (e.g. a rule whose origin checks the Access aud) | yes |
 | `tunnel-version` | tunnel PUT | live config `version` differs from the version this host last read through the proxy (or the host never read it): 409, "GET the config again and re-apply your change" | yes |
-| `access-protected-hostname` | Access app POST/PUT | `domain`, any `self_hosted_domains[]`, or any `destinations[].uri`/`hostname` touching a protected hostname (below) | **never** |
+| `access-protected-hostname` | Access app POST/PUT/DELETE, app policy POST/PUT/DELETE, reusable policy and group PUT/DELETE | a body whose `domain`, any `self_hosted_domains[]`, or any `destinations[].uri`/`hostname` touches a protected hostname (below); any change to an existing app whose own domains touch one, read from the before-snapshot: its PUT (also one that moves it to another hostname), its DELETE, a write to its app-level policies; a PUT or DELETE of a reusable policy or group that such an app uses ("The Access app of a protected hostname" below) | **never** |
 | `protected-hostname` | Workers custom domains (`PUT W/domains`, `S/domains/records`, `POST S/domains/changeset`; DELETE of one by id), Workers routes (`pattern`, also of the existing route on PUT/DELETE by id), Pages domains, R2 custom domains, DNS records (body, merged PATCH, before-snapshot), tunnel PUT | a hostname touching a protected hostname. Tunnel: the ingress rules for protected hostnames must stay byte-identical and in the same order (none added, removed or changed, no wildcard rule covering one added), no rule without a hostname (it matches every host) may come before one of them (except the last, catch-all rule), and the config-wide `originRequest` must not change while such a rule exists | **never** |
 | `access-patch` | Access app PATCH | always: "PATCH on Access apps fails with 10405: GET it, change it, PUT the whole object" | **never** |
 | `access-policy-shared` | policy/group PUT/DELETE | a `reusable` policy (or a group) referenced by more than one app (aqmasd counts via GET apps): "change which policy the app references instead" | yes |
@@ -650,6 +652,19 @@ name and means the names below the zone's DNS name: with example.com configured 
 `zone=prod name=*.dev.prod` covers `*.dev.example.com`. When Cloudflare does not confirm the
 name (an error, another id, a name that is not a plain ASCII hostname), these writes answer
 502 `upstream` and nothing is written.
+
+**The Access app of a protected hostname** (`access-protected-hostname`; decision
+`261224-202430-01`): no Access app is put on a protected hostname through aqmas, and an app
+that is on one (the owner made it in the dashboard) is not changed through aqmas either. The
+app as it is now is read from the before-snapshot of the write: when any of its domains
+touches a protected hostname (one that cannot be judged counts), its PUT, its DELETE and every
+write to its app-level policies are refused, whatever the body says. A reusable policy or a
+group is not changed or deleted while such an app uses it: aqmasd looks for the policy's id in
+each app's `policies[]`, and for the group's id anywhere in the app, in the app list it reads
+for `access-policy-shared`. Creating a policy or group stays free: it opens nothing until an
+app uses it, and attaching it to that app is one of the writes above. Not covered: the Access
+organization and the identity providers (`cf.access.idp-org`, which the card says affects
+every login), and what the dashboard or another token changes.
 
 **Ruleset expressions** "could match" a protected hostname unless the expression is a
 top-level conjunction (`and`/`&&` only, parentheses allowed) containing `http.host eq "x"`,

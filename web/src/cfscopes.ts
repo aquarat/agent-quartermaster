@@ -137,7 +137,7 @@ const SCOPES: CFScopeDesc[] = [
     params: [],
     phrase: () => ["create, change and delete Cloudflare Access apps"],
     can: ["Create, change and delete Access applications (who may reach which hostname) and their app-level policies."],
-    cannot: ["Put an app on aqmasd's protected hostnames.", "Change login methods or the Access organization."],
+    cannot: ["Put an app on aqmasd's protected hostnames, or change or delete the app of one or its policies.", "Change login methods or the Access organization."],
   },
   {
     name: "cf.access.policies",
@@ -148,7 +148,7 @@ const SCOPES: CFScopeDesc[] = [
     params: [],
     phrase: () => ["create, change and delete Cloudflare Access policies and groups"],
     can: ["Create, change and delete reusable Access policies and groups."],
-    cannot: ["Change a policy or group shared by several apps (guard rail).", "Change login methods."],
+    cannot: ["Change a policy or group shared by several apps (guard rail).", "Change or delete a policy or group that the app of a protected hostname uses.", "Change login methods."],
   },
   {
     name: "cf.access.idp-org",
