@@ -22,7 +22,7 @@ export interface Capability {
 
 /** The catalogue, in the order cards list them (internal/fjaccess.Capabilities). */
 export const CAPABILITIES: readonly Capability[] = [
-  { name: "account", title: "the bot's account-wide lists and searches: its repositories and organisations by name, notifications, issue, repository and user search; never the content of repositories outside the grant", high_risk: false },
+  { name: "account", title: "the bot's account-wide lists and searches: its repositories with their metadata, organisations and teams, notifications, activity feeds, packages by name, issue, repository and user search. Not limited to the granted repositories: they return issues, pull requests, comments and commit messages of every repository the bot can read, but no files. At write: mark notifications read, star, follow", high_risk: false },
   { name: "forks", title: "fork the granted repositories into the bot's account or an organisation", high_risk: false },
   { name: "approve", title: "approve pull requests as the bot", high_risk: true },
   { name: "actions", title: "dispatch, re-run and cancel workflows; delete runs and artifacts", high_risk: true },

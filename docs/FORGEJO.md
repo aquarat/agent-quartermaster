@@ -68,7 +68,7 @@ statuses, tracked time, notifications of the granted repositories.
 
 | Capability | Allows | Risk |
 |---|---|---|
-| `account` | the bot's account-wide lists and searches: its repositories and organisations by name, notifications, stars and watches, issue, repository and user search, other users' and organisations' public data | normal |
+| `account` | the bot's account-wide lists and searches: its repositories with their metadata, organisations and teams by name, notifications, stars and watches, activity feeds (the bot's, a team's, another user's), its tracked time, an owner's packages by name, issue, repository and user search, other users' and organisations' public data; at `write` marking notifications read, starring and following. Not limited to the granted repositories (below) | normal |
 | `forks` | fork a granted repository | normal |
 | `approve` | approve pull requests as the bot | **high** |
 | `actions` | dispatch, re-run and cancel workflows; delete runs and artifacts | **high** |
@@ -83,6 +83,15 @@ statuses, tracked time, notifications of the granted repositories.
 | `registry` | the container registry of the owners the grant names (§6): pull at `read`, push at `write` | normal |
 
 Site administration (`/admin/…`) and ActivityPub are never proxied.
+
+**`account` reaches beyond the repositories a grant names.** Its calls name no repository,
+and Forgejo answers them from everything the bot can read: issue search returns issues and
+pull requests with their text, and notifications, activity feeds and tracked time carry
+titles, comment text and commit messages. It returns no file contents and opens no
+`/repos/{owner}/{repo}/…` route. The card says so. What limits it is what the bot can see on
+Forgejo, and the item's bounds: leave `account` out of them where a host must see only the
+repositories it is granted. It is normal risk, so a "don't ask again" grant may include it.
+Decision [`261224-202807-01`](decisions/261224-202807-01-forgejo-account-card.md).
 
 ### 2.5 Bounds and limits
 

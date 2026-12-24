@@ -20,6 +20,12 @@ those decisions in their "owner decisions" sections.
   read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits) is refused
   whatever exists. A contributor's decision; the full name in a release's target and the
   refusal of hex-like names await the owner's confirmation.
+- `261224-202807-01-forgejo-account-card.md`: `account` keeps its routes (issue search,
+  notifications, activity feeds, tracked time) and its card no longer says "never the content
+  of repositories outside the grant": it says that these calls return issues, pull requests,
+  comments and commit messages of every repository the bot can read, and no files. Normal
+  risk as before. A contributor's decision; narrowing instead (a capability of its own, or
+  high risk) awaits the owner.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

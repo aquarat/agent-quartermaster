@@ -680,6 +680,22 @@ func TestRenamed(t *testing.T) {
 	}
 }
 
+// TestAccountCard: account opens calls that name no repository and that Forgejo answers from
+// every repository the bot can read (issue search, notifications, activity feeds, tracked
+// time). Its card has to say so, and cannot promise that only granted repositories are reached.
+func TestAccountCard(t *testing.T) {
+	for _, p := range []string{"/repos/issues/search", "/notifications", "/teams/7/activities/feeds", "/users/aqmas-agent/activities/feeds", "/user/times", "/user/stopwatches"} {
+		n, err := classify("GET", p, "", "")
+		if err != nil || !slices.Equal(n.Caps, []string{"account"}) || len(n.Repositories) != 0 || len(n.Owners) != 0 {
+			t.Fatalf("%s: %+v, %v", p, n, err)
+		}
+	}
+	c, _ := fjaccess.Lookup(fjaccess.CapAccount)
+	if !strings.Contains(c.Title, "Not limited to the granted repositories") || strings.Contains(c.Title, "never the content") {
+		t.Errorf("the account card does not say that it reaches beyond the granted repositories: %q", c.Title)
+	}
+}
+
 func TestNeedsBody(t *testing.T) {
 	yes := [][2]string{
 		{"PATCH", "/repos/aquarat/x"},

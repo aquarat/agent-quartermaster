@@ -797,7 +797,8 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   check `aqmas fj api /repos/OWNER/NAME/labels` first if unsure. At most 10 issues an hour.
 - **Everything else** asks for (or reuses) a grant: `--access read` (the default for
   reading) or `write` (comments, closing, pull requests, labels, releases, branches,
-  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo),
+  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo;
+  they cover every repository the bot can read, not only the granted ones),
   `forks`, and the **high-risk** `approve`, `actions` (dispatch, re-run, cancel runs),
   `workflows`, `secrets`, `admin`, `delete`, `create`, `org`, `packages`, `user` (a red
   card, at most an hour). The repository comes from `--repo`, the API path, or this clone's
