@@ -26,10 +26,13 @@ type cword struct {
 	// pattern: a word that is not lit, as a glob of what it can be ($HOME as /home/u, any
 	// other expansion as *); "" unless it starts with literal text or $HOME.
 	pattern string
+	// cwd: the working directory a relative path in the word is read against ("" is the
+	// login user's home).
+	cwd string
 }
 
-func argvWord(i int, w string) cword {
-	return cword{val: w, lit: true, at: span{i, 0, len(w)}, sub: func(s, e int) span { return span{i, s, e} }}
+func argvWord(i int, w, cwd string) cword {
+	return cword{val: w, lit: true, at: span{i, 0, len(w)}, sub: func(s, e int) span { return span{i, s, e} }, cwd: cwd}
 }
 
 // subWord is the part of w from byte off on (an option's attached value: -o/path, --x=v).
@@ -102,6 +105,7 @@ type analyzer struct {
 	scripts  int
 	funcs    map[string]bool // functions and aliases defined in the scripts so far
 	written  map[string]bool // literal paths the command writes (to refuse running them)
+	cwd      string          // the working directory of the command ("" is the login user's home)
 }
 
 func (a *analyzer) add(code string, at span) {

@@ -620,7 +620,7 @@ func (a *analyzer) find(ws []cword, depth int) {
 		case "-delete":
 			high := false
 			for _, s := range starts {
-				if !s.lit || s.glob || broadPath(s.val) || rootDir(s.val) {
+				if !s.lit || s.glob || pathIs(s, broadPath) || pathIs(s, rootDir) {
 					high = true
 				}
 			}
@@ -640,7 +640,7 @@ func (a *analyzer) find(ws []cword, depth int) {
 			}
 			if j > i+1 {
 				cmd := ws[i+1 : j]
-				if removers[progName(cmd[0].val)] && slices.ContainsFunc(starts, func(s cword) bool { return !s.lit || s.glob || broadPath(s.val) || rootDir(s.val) }) {
+				if removers[progName(cmd[0].val)] && slices.ContainsFunc(starts, func(s cword) bool { return !s.lit || s.glob || pathIs(s, broadPath) || pathIs(s, rootDir) }) {
 					a.add("destructive.find-delete", cmd[0].at)
 				}
 				a.simpleDyn(cmd, depth)

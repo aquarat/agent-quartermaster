@@ -397,7 +397,7 @@ func (a *analyzer) argChecks(name string, args []cword) {
 	meta := metaOnly[name]
 	for _, w := range args {
 		if !w.lit {
-			if code := globCredential(w.pattern); w.pattern != "" && code != "" && code != "credential.ssh-dir" && !removers[name] && !meta {
+			if code := patternCode(w, globCredential); code != "" && code != "credential.ssh-dir" && !removers[name] && !meta {
 				a.add(code, w.at)
 			}
 			continue
@@ -407,9 +407,9 @@ func (a *analyzer) argChecks(name string, args []cword) {
 				a.add("network.dev-tcp", c.at)
 				continue
 			}
-			code := credentialPath(c.val)
+			code := pathCode(c, credentialPath)
 			if c.glob && code == "" {
-				code = globCredential(c.val)
+				code = globCode(c, credentialSamples, credentialPath)
 			}
 			if code == "" || removers[name] {
 				continue
@@ -470,27 +470,29 @@ func (a *analyzer) rm(ws []cword, dyn bool) {
 	for _, t := range targets {
 		code := ""
 		if t.lit {
-			code = writeCode(t.val)
+			code = pathCode(t, writeCode)
 			if code == "" && t.glob {
-				code = globWrite(t.val)
+				code = globCode(t, writeSamples, writeCode)
 			}
 		}
+		dir := t // the directory a trailing wildcard is in
+		dir.val = strings.TrimRight(t.val, "*")
 		switch {
 		case !t.lit:
 			if recursive {
 				a.add("destructive.dynamic-path", t.at)
 			}
-		case recursive && (broadPath(t.val) || t.glob):
+		case recursive && (pathIs(t, broadPath) || t.glob):
 			a.add("destructive.rm-broad", t.at)
-		case recursive && systemPath(t.val):
+		case recursive && pathIs(t, systemPath):
 			a.add("destructive.rm-system", t.at)
 		case code != "" && code != "destructive.etc-write":
 			a.add(code, t.at)
 		case recursive:
 			a.add("destructive.rm-recursive", t.at)
-		case t.glob && broadPath(strings.TrimRight(t.val, "*")):
+		case t.glob && pathIs(dir, broadPath):
 			a.add("destructive.rm-wildcard", t.at)
-		case systemFile(t.val):
+		case pathIs(t, systemFile):
 			a.add("destructive.system-file", t.at)
 		}
 	}
@@ -535,7 +537,7 @@ func (a *analyzer) copyLike(name string, ws []cword) {
 			if s.lit && s.val != "" {
 				joined := *d
 				joined.val = path.Join(d.val, path.Base(s.val))
-				if code := writeCode(joined.val); code != "" && code != writeCode(d.val) {
+				if code := pathCode(joined, writeCode); code != "" && code != pathCode(*d, writeCode) {
 					a.add(code, d.at)
 				}
 				a.remember(joined.val)
@@ -544,7 +546,7 @@ func (a *analyzer) copyLike(name string, ws []cword) {
 	}
 	if name == "mv" {
 		for _, s := range ops {
-			if s.lit && (systemPath(s.val) || systemFile(s.val)) {
+			if s.lit && (pathIs(s, systemPath) || pathIs(s, systemFile)) {
 				a.add("destructive.system-file", s.at)
 			}
 		}
@@ -565,9 +567,9 @@ func (a *analyzer) rsync(ws []cword, depth int) {
 		} else if i == len(ops)-1 && len(ops) >= 2 {
 			a.write(w)
 			switch {
-			case del && broadPath(w.val):
+			case del && pathIs(w, broadPath):
 				a.add("destructive.rm-broad", w.at)
-			case del && systemPath(w.val):
+			case del && pathIs(w, systemPath):
 				a.add("destructive.rm-system", w.at)
 			}
 		}
@@ -585,7 +587,7 @@ func (a *analyzer) tar(ws []cword, depth int) {
 		if strings.ContainsRune(ws[1].val, 'C') {
 			n := strings.IndexByte(ws[1].val, 'C')
 			k := 2 + strings.Count(ws[1].val[:n], "f") + strings.Count(ws[1].val[:n], "b")
-			if k < len(ws) && extract && homeOrSystem(ws[k].val) {
+			if k < len(ws) && extract && pathIs(ws[k], homeOrSystem) {
 				a.add("destructive.extract", ws[k].at)
 			}
 		}
@@ -597,7 +599,7 @@ func (a *analyzer) tar(ws []cword, depth int) {
 	if c := value(opts, "I"); c != nil {
 		a.scriptWord(*c, syntax.LangBash, input{}, depth+1)
 	}
-	if d := value(opts, "C", "directory"); d != nil && extract && d.lit && homeOrSystem(d.val) {
+	if d := value(opts, "C", "directory"); d != nil && extract && d.lit && pathIs(*d, homeOrSystem) {
 		a.add("destructive.extract", d.at)
 	}
 }
@@ -618,7 +620,7 @@ func (a *analyzer) unzip(name string, ws []cword) {
 			s := subWord(w, 2)
 			d = &s
 		}
-		if d != nil && d.lit && homeOrSystem(d.val) {
+		if d != nil && d.lit && pathIs(*d, homeOrSystem) {
 			a.add("destructive.extract", d.at)
 		}
 	}
@@ -691,17 +693,15 @@ func sedRunsCommands(s string) bool {
 // it) counts for every file of note it can name.
 func (a *analyzer) write(w cword) {
 	if !w.lit {
-		if w.pattern != "" {
-			if code := globWrite(w.pattern); code != "" {
-				a.add(code, w.at)
-			}
+		if code := patternCode(w, globWrite); code != "" {
+			a.add(code, w.at)
 		}
 		return
 	}
 	a.remember(w.val)
-	code := writeCode(w.val)
+	code := pathCode(w, writeCode)
 	if w.glob {
-		if g := globWrite(w.val); g != "" && (code == "" || code == "destructive.etc-write") {
+		if g := globCode(w, writeSamples, writeCode); g != "" && (code == "" || code == "destructive.etc-write") {
 			code = g
 		}
 	}
@@ -751,9 +751,9 @@ func (a *analyzer) chmod(name string, ws []cword) {
 	recursive := has(opts, "R", "recursive")
 	for _, t := range targets {
 		switch {
-		case recursive && (!t.lit || broadPath(t.val) || systemPath(t.val) || t.glob):
+		case recursive && (!t.lit || pathIs(t, broadPath) || pathIs(t, systemPath) || t.glob):
 			a.add("destructive.chmod-recursive", t.at)
-		case t.lit && loosens && sensitiveFile(t.val) && !(name != "chmod" && writeCode(t.val) == "persistence.ssh-keys"):
+		case t.lit && loosens && pathIs(t, sensitiveFile) && !(name != "chmod" && pathCode(t, writeCode) == "persistence.ssh-keys"):
 			a.add("destructive.permissions", t.at)
 		}
 	}
@@ -1081,7 +1081,7 @@ func (a *analyzer) curl(ws []cword) {
 			} else if o.name == "K" || o.name == "config" || o.name == "netrc-file" || o.name == "b" || o.name == "cookie" {
 				a.readFile(v)
 			}
-			if (o.name == "K" || o.name == "config") && credentialPath(v.val) == "" {
+			if (o.name == "K" || o.name == "config") && pathCode(v, credentialPath) == "" {
 				a.scriptFile(v, input{}, 0, 0, false) // options the card cannot show
 			}
 		case "o", "output", "c", "cookie-jar", "D", "dump-header", "trace", "trace-ascii", "stderr", "etag-save":
@@ -1139,12 +1139,13 @@ func (a *analyzer) writeDir(d cword) {
 	if !d.lit {
 		return
 	}
-	c := strings.TrimSuffix(d.val, "/") + "/x"
-	code := writeCode(c)
-	if code == "" && homeOrSystem(d.val) {
+	c := d // a file in the directory
+	c.val = strings.TrimSuffix(d.val, "/") + "/x"
+	code := pathCode(c, writeCode)
+	if code == "" && pathIs(d, homeOrSystem) {
 		code = "destructive.extract"
 	}
-	if code == "" && credentialPath(d.val) == "credential.ssh-dir" {
+	if code == "" && pathCode(d, credentialPath) == "credential.ssh-dir" {
 		code = "persistence.ssh-keys"
 	}
 	if code != "" {
@@ -1157,9 +1158,9 @@ func (a *analyzer) readFile(w cword) {
 	if !w.lit {
 		return
 	}
-	code := credentialPath(w.val)
+	code := pathCode(w, credentialPath)
 	if code == "" && w.glob {
-		code = globCredential(w.val)
+		code = globCode(w, credentialSamples, credentialPath)
 	}
 	if code == "credential.ssh-dir" {
 		code = "credential.ssh-key"

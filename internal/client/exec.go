@@ -88,7 +88,7 @@ func (e *Env) ExecCheck(ctx context.Context, o ExecOptions) error {
 			}
 		}
 	}
-	report := cmdcheck.Analyze(s.Argv, s.Env, s.Stdin)
+	report := cmdcheck.AnalyzeIn(s.Cwd, s.Argv, s.Env, s.Stdin)
 	flags := execspec.WithAnalysis(execspec.SpecFlags(o.Target.User, high, s), cmdcheck.AnyHigh(report.Signed()))
 	w := e.Stdout
 	fmt.Fprintf(w, "target    %s\n", o.Target)
@@ -172,7 +172,7 @@ func (e *Env) PrepareExec(ctx context.Context, o ExecOptions) (*ExecRun, error) 
 	}
 	// The broker refuses a command its static analysis cannot read (docs/EXEC.md §5.1); say
 	// so before asking, with what to simplify. The broker's own check still decides.
-	if r := cmdcheck.Analyze(s.Argv, s.Env, s.Stdin); r.Refused() {
+	if r := cmdcheck.AnalyzeIn(s.Cwd, s.Argv, s.Env, s.Stdin); r.Refused() {
 		return nil, &CommandRefusedError{Msg: r.RefusalMessage(s.Argv, s.Stdin)}
 	}
 	cfg, c, err := e.authedClient()

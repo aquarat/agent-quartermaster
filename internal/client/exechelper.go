@@ -207,7 +207,7 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 	// signed it left one out.
 	if t.Tier == execspec.TierOrdinary {
 		for _, argv := range [][]string{t.Argv, words} {
-			r := cmdcheck.Analyze(argv, t.Env, stdin)
+			r := cmdcheck.AnalyzeIn(t.Cwd, argv, t.Env, stdin)
 			if r.Max().Rank() >= cmdcheck.High.Rank() {
 				f := r.Findings[slices.IndexFunc(r.Findings, func(f cmdcheck.Finding) bool { return f.Severity.Rank() >= cmdcheck.High.Rank() })]
 				return refuse("the command analysis finds what needs an individual approval (high tier): %s (%s); this ticket was approved as ordinary", f.Message, f.Code)

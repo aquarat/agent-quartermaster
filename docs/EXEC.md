@@ -229,7 +229,21 @@ exec request when it is made, and again wherever the broker builds the card or t
   simple command goes through the same rules as an argv, and a pipe's output reaches every
   command of a subshell or block it feeds. A word with a glob, a brace expansion or an
   expansion is matched as a pattern against the credential and system files the rules know
-  (`cat /etc/shad*`, `cat ~/.ssh/*`, `cat /proc/$$/environ`, `> /etc/pass*`). Interpreter code
+  (`cat /etc/shad*`, `cat ~/.ssh/*`, `cat /proc/$$/environ`, `> /etc/pass*`). **A path is
+  read where the command runs** (after 0.27.0): a relative path is joined to the request's
+  `cwd`, or to the login user's home when it has none (the helper's working directory, §2), so
+  `.ssh/id_ed25519`, `.bashrc`, `.local/state/aqmas/exec` and `../../etc/shadow` are judged as
+  `~/.ssh/id_ed25519`, `~/.bashrc`, `~/.local/state/aqmas/exec` and `/etc/shadow` are, and
+  `id_ed25519` under `--cwd /home/alice/.ssh` as that key; the names `/proc` gives to the root
+  and to the working directory (`/proc/self/root`, `/proc/PID/root`, `/proc/self/cwd`, also per
+  thread and per task) are replaced by what they name, walking the path left to right; under a
+  `cwd` the rules cannot tell from a home directory, a relative dot path (`.bashrc`,
+  `.config/systemd/user/x.service`) is also read as in one. A path that climbs out of the home
+  is read as for a home directly under `/home`. A wildcard at the start of a name in a relative
+  pattern matches no dot file, as in the shell (`rm *` in the home is not `rm ~/.bashrc`). What
+  a spelling was before, it still is: a path is judged as it resolves and as it is written, and
+  either is enough. Text only: a symbolic link on the target and a `cd` inside a script are not
+  followed (§9). Interpreter code
   (`python -c`, `perl -e`, `node -e`, awk programs, ...) is not read, only reported (and an
   awk program with `system()`, a sed script with `e`, a `vim -c '!..'`, `sqlite3 .shell` are
   high). zsh, fish, csh and PowerShell scripts are refused: zsh's glob qualifiers, parameter
@@ -478,6 +492,12 @@ command.
 that runs code it is given (a site-specific tool, a renamed interpreter that is not a symlink)
 is ordinary tier. Templates should name the programs they intend.
 
+**The path rules read text.** They resolve a relative path against the working directory and
+replace the `/proc` names of the root and of that directory (§5.1), and no more: a symbolic
+link on the target that points at a credential or startup file, a home directory outside
+`/home` and `/root` named by its absolute path (`/var/lib/postgresql/.bashrc`), and a relative
+path after a `cd` inside a script are judged by their spelling only.
+
 ## 10. Tests
 
 * `internal/cmdcheck`: the benign corpus (nothing above a note), the dangerous corpus (every
@@ -485,8 +505,9 @@ is ordinary tier. Templates should name the programs they intend.
   scripts), the exact spans in scripts and on stdin, the limits, determinism, the canonical
   encoding and its checks, the page's copy of the codes, and a fuzz target (no panic, spans
   always inside the command, findings that decode); `review_test.go`: every bypass an
-  independent review confirmed, ordinary commands those fixes must leave alone, and every
-  `classify.json` wrapper looked through.
+  independent review confirmed, ordinary commands those fixes must leave alone, every
+  `classify.json` wrapper looked through, and paths read against the working directory
+  (relative spellings in the home and under a `cwd`, the `/proc` names, what stays ordinary).
 * `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
   stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
   tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +36,127 @@ func clean(p string) string {
 		return p
 	}
 	return c
+}
+
+// resolve is the path p as the command reaches it: a relative path joined to the working
+// directory, and the names /proc gives to the root and to the working directory
+// (/proc/self/root, /proc/PID/root, /proc/self/cwd, also per thread and per task) replaced by
+// what they name. cwd is absolute, or "" for the login user's home directory, where the exec
+// helper runs a command that names no other; the home is written ~, as the rules know it, and
+// a path that climbs out of it is read as for a home directly under /home (../bob/x is
+// /home/bob/x, ../../etc/x is /etc/x). The names are walked left to right, as the kernel
+// walks them, so ".." after a /proc link climbs from what the link names. Only the text is
+// read: a symbolic link on the target is not followed.
+func resolve(cwd, p string) string {
+	if p == "" || strings.HasPrefix(p, "~") {
+		return p
+	}
+	var st []string // the names walked so far, from / or (home) from ~
+	home, links := false, 0
+	var walk func(p string)
+	walk = func(p string) {
+		for _, c := range strings.Split(p, "/") {
+			switch {
+			case c == "" || c == ".":
+			case c == ".." && len(st) > 0:
+				st = st[:len(st)-1]
+			case c == "..":
+				if home {
+					home, st = false, []string{"home"}
+				}
+			default:
+				st = append(st, c)
+				if home {
+					continue
+				}
+				switch procLink(st) {
+				case "root":
+					st = st[:0]
+				case "cwd":
+					// A working directory that is itself named through such links ends here.
+					if links++; links > 8 {
+						continue
+					}
+					st = st[:0]
+					if home = cwd == ""; !home {
+						walk(cwd)
+					}
+				}
+			}
+		}
+	}
+	if !strings.HasPrefix(p, "/") {
+		if home = cwd == ""; !home {
+			walk(cwd)
+		}
+	}
+	walk(p)
+	switch {
+	case home && len(st) == 0:
+		return "~"
+	case home:
+		return "~/" + strings.Join(st, "/")
+	}
+	return "/" + strings.Join(st, "/")
+}
+
+// procLink: the names walked so far end at a /proc link to a process's root directory
+// ("root") or working directory ("cwd"): /proc/self/root, /proc/thread-self/cwd,
+// /proc/PID/root, /proc/PID/task/TID/cwd. Another process's directories are read as this
+// command's own.
+func procLink(st []string) string {
+	n := len(st)
+	if n != 3 && n != 5 || st[0] != "proc" || !(st[1] == "self" || st[1] == "thread-self" || isNumber(st[1])) {
+		return ""
+	}
+	if n == 5 && !(st[2] == "task" && isNumber(st[3])) {
+		return ""
+	}
+	if last := st[n-1]; last == "root" || last == "cwd" {
+		return last
+	}
+	return ""
+}
+
+// paths are the spellings of a word that the path rules read: as it resolves (resolve), as it
+// is written, and, for a relative path to a dot file or dot directory under a working
+// directory given by the request, as it would resolve in a home directory: the rules cannot
+// tell whether that directory is an account's home.
+func (w cword) paths() []string {
+	out := []string{resolve(w.cwd, w.val)}
+	if out[0] != w.val {
+		out = append(out, w.val)
+	}
+	if c := path.Clean(w.val); w.cwd != "" && !strings.HasPrefix(w.val, "/") && strings.HasPrefix(c, ".") && c != "." && c != ".." && !strings.HasPrefix(c, "../") {
+		out = append(out, resolve("", w.val))
+	}
+	return out
+}
+
+// pathIs reports whether a path rule holds for any spelling of the word.
+func pathIs(w cword, rule func(string) bool) bool {
+	return slices.ContainsFunc(w.paths(), rule)
+}
+
+// pathCode is the finding a path rule gives for the word: for the first of its spellings that
+// has one.
+func pathCode(w cword, rule func(string) string) string {
+	for _, p := range w.paths() {
+		if code := rule(p); code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+// patternCode is pathCode for the pattern of a word that is not literal ("" without one).
+func patternCode(w cword, rule func(string) string) string {
+	if w.pattern == "" {
+		return ""
+	}
+	p := w
+	p.val = w.pattern
+	return pathCode(p, rule)
 }
 
 // broadPath: /, a home directory itself, the current or parent directory, or everything in
@@ -223,19 +345,48 @@ var writeSamples = []string{"/home/u/.bashrc", "/home/u/.profile", "/home/u/.ssh
 	"/etc/sudoers", "/etc/sudoers.d/x", "/etc/systemd/system/x.service", "/etc/profile.d/x.sh", "/etc/passwd", "/etc/shadow", "/etc/ld.so.preload",
 	"/usr/local/bin/aqmas", "/usr/bin/x", "/etc/ssh/sshd_config", "/home/u/.config/systemd/user/x.service"}
 
-// globMatch: a pattern with glob characters or brace alternatives that matches sample.
-func globMatch(pattern, sample string) bool {
+// globMatch: a pattern with glob characters or brace alternatives that matches sample. With
+// dots, a wildcard at the start of a name does not match a name that starts with a dot, as in
+// the shell.
+func globMatch(pattern, sample string, dots bool) bool {
+	match := func(p, s string) bool {
+		if ok, _ := path.Match(p, s); !ok {
+			return false
+		}
+		if dots {
+			// path.Match's wildcards do not cross a slash: both have the same names.
+			pn, sn := strings.Split(p, "/"), strings.Split(s, "/")
+			for i := range sn {
+				if i < len(pn) && strings.HasPrefix(sn[i], ".") && !strings.HasPrefix(strings.TrimPrefix(pn[i], "\\"), ".") {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	for _, p := range braceExpand(pattern, 0) {
 		p = homeSample(p)
-		if ok, _ := path.Match(p, sample); ok {
-			return true
-		}
 		// A pattern of fewer components matches a directory above the sample.
-		if ok, _ := path.Match(p, path.Dir(sample)); ok && strings.HasSuffix(p, "*") {
+		if match(p, sample) || strings.HasSuffix(p, "*") && match(p, path.Dir(sample)) {
 			return true
 		}
 	}
 	return false
+}
+
+// globCode is the finding for a literal word with wildcards or brace alternatives: the rule's
+// finding for the first sample its pattern can name. A relative pattern is matched as it
+// resolves (paths), with the shell's rule for dot files.
+func globCode(w cword, samples []string, rule func(string) string) string {
+	rel := !strings.HasPrefix(w.val, "/") && !strings.HasPrefix(w.val, "~")
+	for _, p := range w.paths() {
+		for _, s := range samples {
+			if globMatch(p, s, rel && p != w.val) {
+				return rule(s)
+			}
+		}
+	}
+	return ""
 }
 
 // homeSample rewrites a home directory to the samples' /home/u.
@@ -310,7 +461,7 @@ func braceExpand(p string, depth int) []string {
 // globCredential: a pattern that can name a credential file.
 func globCredential(p string) string {
 	for _, s := range credentialSamples {
-		if globMatch(p, s) {
+		if globMatch(p, s, false) {
 			return credentialPath(s)
 		}
 	}
@@ -320,7 +471,7 @@ func globCredential(p string) string {
 // globWrite: a pattern that can name a file whose writing matters.
 func globWrite(p string) string {
 	for _, s := range writeSamples {
-		if globMatch(p, s) {
+		if globMatch(p, s, false) {
 			return writeCode(s)
 		}
 	}

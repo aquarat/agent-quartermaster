@@ -16,9 +16,10 @@ import (
 // wherever it needs it (the card, the signed text, the ticket's tier) instead of storing it:
 // what the owner signs is checked against the same derivation at apply.
 
-// commandAnalysis analyses a command: argv, env and the exact stdin bytes.
-func commandAnalysis(argv, env []string, stdin []byte) cmdcheck.Report {
-	return cmdcheck.Analyze(argv, env, stdin)
+// commandAnalysis analyses a command: argv, env, the exact stdin bytes and the working
+// directory it runs in ("" for the login user's home), which relative paths are read against.
+func commandAnalysis(cwd string, argv, env []string, stdin []byte) cmdcheck.Report {
+	return cmdcheck.AnalyzeIn(cwd, argv, env, stdin)
 }
 
 // commandRefusal is the 400 for a command the analysis refuses (nil when it does not): the
@@ -41,7 +42,7 @@ func findingsJSON(fs []cmdcheck.Finding) []api.ExecFinding {
 
 // execAnalysis is the analysis of an exec spec.
 func execAnalysis(s execspec.Spec) cmdcheck.Report {
-	return commandAnalysis(s.Argv, s.Env, s.Stdin)
+	return commandAnalysis(s.Cwd, s.Argv, s.Env, s.Stdin)
 }
 
 // execFlags are the risk flags of an exec request: the classifier's (execspec.SpecFlags) plus

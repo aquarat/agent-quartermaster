@@ -251,6 +251,28 @@ func TestExecHelperResolution(t *testing.T) {
 	if code, out, _ := f.run(tok, ""); code != 0 || out != "/home/alice/.ssh/id_ed25519" {
 		t.Fatalf("high-tier ticket with the same finding: %d %q", code, out)
 	}
+	// The analysis reads a relative path against the working directory the command runs in:
+	// the home by default, or the ticket's cwd.
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Tier = []string{"printf", "%s", ".ssh/id_ed25519"}, execspec.TierOrdinary
+	})
+	if code, out, errs := f.run(tok, ""); code != execHelperRefused || out != "" || !strings.Contains(errs, "credential.ssh-key") {
+		t.Fatalf("ordinary ticket, key by a path relative to the home: %d %q %q", code, out, errs)
+	}
+	keys := filepath.Join(f.dir, ".ssh")
+	os.Mkdir(keys, 0o700)
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Cwd, t.Tier = []string{"printf", "%s", "id_ed25519"}, keys, execspec.TierOrdinary
+	})
+	if code, out, errs := f.run(tok, ""); code != execHelperRefused || out != "" || !strings.Contains(errs, "credential.ssh-key") {
+		t.Fatalf("ordinary ticket, key by a path relative to cwd: %d %q %q", code, out, errs)
+	}
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Tier = []string{"printf", "%s", "notes/id.txt"}, execspec.TierOrdinary
+	})
+	if code, out, _ := f.run(tok, ""); code != 0 || out != "notes/id.txt" {
+		t.Fatalf("ordinary ticket, a plain relative path: %d %q", code, out)
+	}
 	// A program in the working directory is not found through "." or an empty PATH entry.
 	os.WriteFile(filepath.Join(f.dir, "here"), []byte("#!/bin/sh\necho here\n"), 0o755)
 	f.path = ".::" + f.path

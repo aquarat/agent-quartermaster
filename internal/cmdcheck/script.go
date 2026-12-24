@@ -354,7 +354,7 @@ func (s *scriptRun) readRedirect(w *syntax.Word) {
 	}
 	if strings.HasPrefix(c.val, "/dev/tcp/") || strings.HasPrefix(c.val, "/dev/udp/") {
 		s.a.add("network.dev-tcp", c.at)
-	} else if code := credentialPath(c.val); code != "" && code != "credential.ssh-dir" {
+	} else if code := pathCode(c, credentialPath); code != "" && code != "credential.ssh-dir" {
 		s.a.add(code, c.at)
 	}
 }
@@ -428,7 +428,7 @@ func (s *scriptRun) nameOK(w *syntax.Word) bool {
 func (s *scriptRun) cword(w *syntax.Word) cword {
 	at := s.span(w)
 	val, lit, exact, base, glob := literal(w)
-	c := cword{val: val, lit: lit, glob: glob, at: at, src: w}
+	c := cword{val: val, lit: lit, glob: glob, at: at, src: w, cwd: s.a.cwd}
 	if !lit {
 		c.pattern = patternOf(w)
 	}

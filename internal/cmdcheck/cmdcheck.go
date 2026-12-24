@@ -8,9 +8,9 @@
 // tier; refuse turns it away before the owner is asked, with a message saying what to
 // simplify. Nothing here ever lowers a tier or approves anything.
 //
-// The API is one function, Analyze, and its Report. It is deterministic: the same command
-// gives the same findings in the same order, so the broker can derive them again when it
-// builds and checks the signed text.
+// The API is one function, Analyze (AnalyzeIn when the command names a working directory),
+// and its Report. It is deterministic: the same command gives the same findings in the same
+// order, so the broker can derive them again when it builds and checks the signed text.
 package cmdcheck
 
 import (
@@ -309,12 +309,24 @@ func compareFindings(a, b Finding) int {
 
 // Analyze checks a command: argv as the exec helper runs it (no shell), the env it sets and
 // the exact bytes on its stdin (nil for none). env is accepted for completeness: its values
-// reach the program literally, and are checked only for encoded blobs.
+// reach the program literally, and are checked only for encoded blobs. The command runs in
+// the login user's home directory (AnalyzeIn with no working directory).
 func Analyze(argv []string, env []string, stdin []byte) Report {
-	a := &analyzer{funcs: map[string]bool{}, written: map[string]bool{}}
+	return AnalyzeIn("", argv, env, stdin)
+}
+
+// AnalyzeIn is Analyze for a command that runs in the working directory cwd: an absolute
+// path, or "" for the login user's home directory, which is where the exec helper runs a
+// command that names no other. The path rules read a relative path against it (.ssh/id_rsa in
+// the home is ~/.ssh/id_rsa), so that a file is judged the same however it is spelled.
+func AnalyzeIn(cwd string, argv []string, env []string, stdin []byte) Report {
+	if !strings.HasPrefix(cwd, "/") {
+		cwd = ""
+	}
+	a := &analyzer{funcs: map[string]bool{}, written: map[string]bool{}, cwd: cwd}
 	ws := make([]cword, len(argv))
 	for i, w := range argv {
-		ws[i] = argvWord(i, w)
+		ws[i] = argvWord(i, w, cwd)
 	}
 	in := input{}
 	if len(stdin) > 0 {

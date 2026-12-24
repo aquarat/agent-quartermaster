@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Exec: the risk tier after an independent security review (after 0.27.0)
+
+- `261224-203815-01-exec-paths-working-directory.md`: the command analysis is told where the
+  command runs (`cmdcheck.AnalyzeIn`; the login user's home without a `cwd`) and reads a
+  relative path against it, so `.ssh/id_ed25519`, `.bashrc` and `../../etc/shadow` are judged
+  as their absolute spellings are; the `/proc` names of the root and of the working directory
+  are replaced by what they name; a path is judged as it resolves and as it is written (never
+  lower); under a `cwd` a relative dot path is also read as in a home (awaits the owner);
+  wildcards in a relative pattern skip dot files as the shell does.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

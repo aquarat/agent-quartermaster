@@ -211,7 +211,9 @@ phone and a program can check:
 - **No `eval`, no command substitution (`$(...)`, backticks), no `source`.** Run the command
   itself. A program name must be written out: not `$CMD`, `"$(which x)"`, `r''m` or `\rm`.
 - **Literal paths and hosts.** `rm -r /srv/app/releases/2026-11-30`, not `rm -rf "$DIR"/` or a
-  wildcard; `curl http://localhost:8080/health`, not `curl "$URL"`.
+  wildcard; `curl http://localhost:8080/health`, not `curl "$URL"`. A relative path is read
+  where the command runs (the login user's home, or `--cwd`): `.ssh/id_ed25519`, `.bashrc`
+  and `/proc/self/root/etc/shadow` are judged as the files they name.
 - **Never decode or download code and run it.** `curl ... | sh`, `base64 -d | bash`,
   `python -c "exec(...)"` and the like are refused. Put a script in a file you can show, or
   send it on `--stdin` to `sh`, written out in full.
