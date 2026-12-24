@@ -2,6 +2,7 @@ package ghscope
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,8 +30,6 @@ func TestNotices(t *testing.T) {
 		{"pull request merge", api("PUT", "/repos/acme/web/pulls/7/merge"), []string{merge}, "/repos/{o}/{r}/pulls/…", "pulls/7/merge"},
 		{"pull request merge by repository ID", api("PUT", "/repositories/42/pulls/7/merge"), []string{merge}, "", "pulls/7/merge"},
 		{"pull request merge, upper case", api("PUT", "/repos/Acme/Web/PULLS/7/MERGE"), []string{merge}, "", "pulls/7/merge"},
-		{"pull request merge by another write method", api("POST", "/repos/acme/web/pulls/7/merge"), []string{merge}, "", "pulls/7/merge"},
-		{"pull request merge, a number that is none", api("PUT", "/repos/acme/web/pulls/x/merge"), []string{merge}, "", ""},
 		{"is it merged (a read)", api("GET", "/repos/acme/web/pulls/7/merge"), nil, "", ""},
 		{"branch merge", api("POST", "/repos/acme/web/merges"), []string{merge}, "/repos/{o}/{r}/merges", ""},
 		{"a pull request changed", api("PATCH", "/repos/acme/web/pulls/7"), nil, "", ""},
@@ -66,6 +65,30 @@ func TestNotices(t *testing.T) {
 		}
 		if !slices.Equal(n.Notices, c.want) || n.Detail != c.detail || !strings.Contains(n.Route, c.route) {
 			t.Errorf("%s: notices %v detail %q route %q, want %v, %q and a route with %q", c.name, n.Notices, n.Detail, n.Route, c.want, c.detail, c.route)
+		}
+	}
+	// A write on a merge path that is not the documented call (another method, a pull request
+	// number that is none) is either refused, and then needs no notice, or forwarded, and then
+	// it is announced as a merge: it is never forwarded unannounced. Which of the two is the
+	// REST catalogue's to decide, not this rule's.
+	for _, c := range []struct {
+		name   string
+		r      Request
+		detail string
+	}{
+		{"pull request merge by another write method", api("POST", "/repos/acme/web/pulls/7/merge"), "pulls/7/merge"},
+		{"pull request merge, a number that is none", api("PUT", "/repos/acme/web/pulls/x/merge"), ""},
+	} {
+		r := c.r
+		r.Header, r.Login = http.Header{}, "owner"
+		n, err := Classify(context.Background(), r, newRes())
+		var rf *Refusal
+		switch {
+		case errors.As(err, &rf):
+		case err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case !slices.Equal(n.Notices, []string{merge}) || n.Detail != c.detail:
+			t.Errorf("%s: forwarded with notices %v detail %q, want a merge and %q", c.name, n.Notices, n.Detail, c.detail)
 		}
 	}
 }
