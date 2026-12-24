@@ -51,6 +51,9 @@ those decisions in their "owner decisions" sections.
 - `261224-204452-01-revoked-grant-leaves-the-cache.md`: a cached SSH or inspect grant that
   the server reports as no longer approved is removed from the cache at once, key included;
   expired certificates of targets nobody asks for again are still not swept.
+- `261224-204656-01-config-show-out-files.md`: `aqmas config show --out FILE` writes FILE
+  and FILE.base as new files of mode 0600 (an existing file's mode is not kept, a link is
+  replaced and not written through).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

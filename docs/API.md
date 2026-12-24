@@ -2768,7 +2768,8 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   only trusts setup signatures, and a re-pin needs the SSH CA opened by its own tap).
 
 CLI: `aqmas config show [--out FILE]` (also writes `FILE.base`, the SHA-256 the edit is based
-on), `aqmas config propose --from FILE [--base SHA256] --why TEXT` (waits like `aqmas bastion
+on; both are written as new files of mode 0600 that replace whatever had those names, so an
+existing file's wider mode is not kept and a link is not written through), `aqmas config propose --from FILE [--base SHA256] --why TEXT` (waits like `aqmas bastion
 task`: exit 0 applied, 1 failed or refused, 3 denied, 4 expired). MCP `aqmas_propose_config`
 `{file, base?, why, approval_timeout_seconds?}`.
 

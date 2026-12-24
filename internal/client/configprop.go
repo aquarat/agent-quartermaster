@@ -55,14 +55,21 @@ func (e *Env) ConfigShow(ctx context.Context, o ConfigOptions) error {
 		e.logf("sha256 %s (propose against it with --base %s)", f.SHA256, f.SHA256)
 		return nil
 	}
-	if err := os.WriteFile(o.Out, []byte(f.Text), 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(o.Out+".base", []byte(f.SHA256+"\n"), 0o600); err != nil {
+	if err := writeConfigCopy(o.Out, f); err != nil {
 		return err
 	}
 	e.logf("wrote %s (%s, sha256 %s) and %s; edit the file, then: aqmas config propose --from %s --why \"...\"", o.Out, f.Path, f.SHA256, o.Out+".base", o.Out)
 	return nil
+}
+
+// writeConfigCopy writes the configuration to out and its digest to out.base as new files of
+// mode 0600 that take the place of whatever had those names: an existing file's wider mode
+// is not kept, and a link there is replaced, not written through.
+func writeConfigCopy(out string, f api.ConfigFile) error {
+	if err := writeFileAtomic(out, []byte(f.Text), 0o600); err != nil {
+		return err
+	}
+	return writeFileAtomic(out+".base", []byte(f.SHA256+"\n"), 0o600)
 }
 
 // ConfigPropose runs `aqmas config propose`.
