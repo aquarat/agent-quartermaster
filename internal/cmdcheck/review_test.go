@@ -426,6 +426,38 @@ func TestWrappersOutsideTheListsAreLookedThrough(t *testing.T) {
 	}
 }
 
+// Shells, interpreters and editors under the names distributions install them by (another
+// build, a version in the name) are read as the program they are.
+func TestPackagedProgramNames(t *testing.T) {
+	for _, c := range []want{
+		{argv: []string{"bash-static", "-c", "eval x"}, codes: []string{"dynamic.eval"}},
+		{argv: []string{"zsh-5.9", "-c", "ls"}, codes: []string{"script.unsupported-shell"}},
+		{argv: []string{"busybox.static", "sh", "-c", "eval x"}, codes: []string{"dynamic.eval"}},
+		{argv: []string{"python3.11-dbg", "-c", "print(1)"}, codes: []string{"script.interpreter-code"}},
+		{argv: []string{"vim.basic", "-c", ":!id"}, codes: []string{"script.interpreter-code"}},
+		{argv: []string{"vim.tiny", "-c", ":!id"}, codes: []string{"script.interpreter-code"}},
+		{argv: []string{"frobnicate", "bash-static", "-c", "eval x"}, codes: []string{"dynamic.eval"}},
+	} {
+		r := Analyze(c.argv, nil, nil)
+		if !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == c.codes[0] }) {
+			t.Errorf("%q: want %s, got %v", c.argv, c.codes[0], r.Findings)
+		}
+		checkSpans(t, c.argv, nil, r)
+	}
+	for _, name := range []string{"bash-static", "busybox.static", "vim.tiny", "emacs-nox", "python3.11-dbg", "zsh-5.9", "emacs-29.1", "gawk-5.2.1",
+		"perl5.36-x86_64-linux-gnu", "nano-tiny", "rnano", "hush", "zless", "lftp", "java", "git-shell"} {
+		if !execspec.ListedProgram(name) {
+			t.Errorf("%s is not listed", name)
+		}
+	}
+	// Names that only look alike stay what they are.
+	for _, name := range []string{"ed25519", "sha256sum", "dashboard", "nodes", "static", "pg_dump", "ssh-static-check"} {
+		if execspec.ListedProgram(name) {
+			t.Errorf("%s is listed", name)
+		}
+	}
+}
+
 // The analysis looks through at most MaxWrappers wrappers in front of one command; behind
 // more it has read nothing, and says so by refusing instead of ending without a finding.
 func TestTooManyWrappersAreRefused(t *testing.T) {

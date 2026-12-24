@@ -714,7 +714,7 @@ func (a *analyzer) simpleDyn(ws []cword, depth int) {
 		if !a.nameOK(ws[0]) {
 			return
 		}
-		name := progName(ws[0].val)
+		name := stem(progName(ws[0].val))
 		inner, done := a.unwrap(name, ws, input{}, depth, &dyn)
 		if done {
 			return

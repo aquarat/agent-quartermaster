@@ -39,6 +39,10 @@ those decisions in their "owner decisions" sections.
   flagged now, and the next change must make it a tap template or remove it.
 - `261224-205557-01-exec-wrapper-limit.md`: more than 16 wrappers in front of one command is
   refused (`limits.wrappers`) instead of ending the analysis without a finding.
+- `261224-205754-01-exec-packaged-names.md`: shells, interpreters and editors are classified
+  under the names distributions install them by (`vim.tiny`, `emacs-nox`, `bash-static`,
+  `zsh-5.9`, `python3.11-dbg`, `perl5.36-x86_64-linux-gnu`), as patterns in the shared data;
+  the pagers `zless` and friends, `java`, `ftp`, `lftp` and a few more names are interpreters.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

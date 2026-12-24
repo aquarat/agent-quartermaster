@@ -134,8 +134,24 @@ func set(l ...string) map[string]bool {
 	return m
 }
 
-// shellName: a shell, also with a version suffix (bash5.2, sh5); "" otherwise.
+// buildSuffixes are what distributions append to the name of another build of a program
+// (bash-static, busybox.static, python3.11-dbg, vim.tiny, emacs-nox).
+var buildSuffixes = []string{"static", "dbg", "debug", "minimal", "basic", "tiny", "nox", "gtk", "gtk3", "athena", "lucid", "motif"}
+
+// stem is a program name without a build suffix.
+func stem(name string) string {
+	for _, s := range buildSuffixes {
+		if b, ok := strings.CutSuffix(name, s); ok && (strings.HasSuffix(b, "-") || strings.HasSuffix(b, ".")) && len(b) > 1 {
+			return b[:len(b)-1]
+		}
+	}
+	return name
+}
+
+// shellName: a shell, also with a version or build suffix (bash5.2, zsh-5.9, bash-static);
+// "" otherwise.
 func shellName(name string) string {
+	name = stem(name)
 	if posixShells[name] || otherShells[name] {
 		return name
 	}
@@ -173,7 +189,7 @@ func (a *analyzer) simple(ws []cword, in input, depth int) {
 		if !a.nameOK(w0) {
 			return
 		}
-		name := progName(w0.val)
+		name := stem(progName(w0.val))
 		inner, done := a.unwrap(name, ws, in, depth, &dyn)
 		if done {
 			return

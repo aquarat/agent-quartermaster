@@ -298,6 +298,11 @@ var vectorCommands = [][]string{
 	{"logsave", "out", "true"}, {"systemd-inhibit", "true"}, {"systemd-cat", "true"}, {"dbus-run-session", "true"}, {"chronic", "ls"},
 	{"split", "--filter=true", "f"}, {"split", "-l", "1000", "big.csv"}, {"install", "-s", "--strip-program=true", "a", "b"},
 	{"wget", "--use-askpass=true", "http://example.com/"}, {"frobnicate", "--dbus-daemon", "true"},
+	// Interpreters, shells and editors under their packaged names, and names that look alike.
+	{"vim.basic", "-c", ":!id"}, {"vim.tiny"}, {"emacs-nox", "--batch"}, {"emacs-29.1", "--batch"}, {"nano-tiny", "x"}, {"rnano", "x"},
+	{"bash-static", "-c", "id"}, {"zsh-5.9", "-c", "id"}, {"busybox.static", "sh"}, {"python3.11-dbg", "-c", "1"},
+	{"perl5.36-x86_64-linux-gnu", "-e", "1"}, {"gawk-5.2.1", "1"}, {"hush", "-c", "id"}, {"zless", "/var/log/syslog.1.gz"}, {"lftp", "-c", "x"},
+	{"java", "-jar", "x.jar"}, {"git-shell", "-c", "x"}, {"sha256sum", "x"}, {"ssh-static-check", "x"}, {"dashboard", "x"}, {"cat", "id_ed25519.pub"},
 }
 
 // TestFlagVectors keeps test/vectors/execflags.json (the page's test input: web/test/exec.test.ts)
