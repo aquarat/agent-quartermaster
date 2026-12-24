@@ -404,7 +404,8 @@ func TestRulesetProtectedZoneName(t *testing.T) {
 	fakeEntrypoints(h, zoneB)
 	open := map[string]any{"expression": `true`, "action": "redirect"}
 	epB := "/zones/" + zoneB + "/rulesets/phases/http_request_dynamic_redirect/entrypoint"
-	// The harness's fake answers {"ok":true} for GET /zones/{id}: no name, strict.
+	// Cloudflare answers GET /zones/{id} without a name: strict.
+	h.cf.result("GET /zones/"+zoneB, map[string]any{"ok": true})
 	r := h.call("PUT", epB, map[string]any{"rules": []any{open}}, g("RB"))
 	expectGuard(t, r, GRulesetProtected)
 	if !strings.Contains(r.Body.String(), "could not confirm the zone's name") {

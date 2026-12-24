@@ -639,6 +639,18 @@ route pattern) touches one when, lower-cased and without scheme, port, path and 
 it equals it, or a `*` wildcard in either covers the other (`*.example.com`, `*example.com`,
 `*`). Candidates that cannot be judged (non-ASCII, `%`, user info) count as touching.
 
+**The zone's name in DNS checks** (decision `261224-202148-01`): `dns-protected`,
+`protected-hostname` on DNS records, the `name` glob of `cf.dns.edit`, the `dns-name` snapshot
+and the cache purge check complete a relative record name and compare names with the zone's
+name as Cloudflare reports it (`GET /zones/{id}` with the item's token, its `id` matching,
+remembered for the process's life). The configured name is not used: it is the owner's label
+for the zone (§6, §8.1 step 3) and need not be the zone's DNS name, and against a label no
+record would be the apex or a protected name. A `name` glob is written under the configured
+name and means the names below the zone's DNS name: with example.com configured as `prod`,
+`zone=prod name=*.dev.prod` covers `*.dev.example.com`. When Cloudflare does not confirm the
+name (an error, another id, a name that is not a plain ASCII hostname), these writes answer
+502 `upstream` and nothing is written.
+
 **Ruleset expressions** "could match" a protected hostname unless the expression is a
 top-level conjunction (`and`/`&&` only, parentheses allowed) containing `http.host eq "x"`,
 `http.host == "x"` or `http.host in {"x" "y"}` conjuncts whose names all avoid it (every such
@@ -940,7 +952,7 @@ protected_access_hostnames = ["id.example.com"]   # e.g. the identity provider; 
 # guards_not_requestable = ["ruleset-protected-hostname"]   # no card may pass these ("*": all)
 
 [[cloudflare.zones]]
-name = "example.com"
+name = "example.com"                             # what agents call the zone; the DNS checks ask Cloudflare for its name (§4)
 id   = "<zone id>"
 [[cloudflare.tunnels]]
 name = "home"
@@ -1082,7 +1094,8 @@ broker keeps its parent tokens as root-owned files (§6), never in its database.
    reaches is offered ticked** (decision `261215-140000-01`), every page of each list and at
    most 200 per list. Each gets the name agents use, which the broker proposes: lower case,
    other characters turned into `-`, and the start of the ID appended when two would clash.
-   Names are editable. Untick what agents should not name (a tunnel they must never edit, for
+   Names are editable (a zone's name is only what agents call it: the DNS checks of §4 ask
+   Cloudflare for the zone's own name). Untick what agents should not name (a tunnel they must never edit, for
    example), or use Untick all and tick a few. A list Cloudflare did not give in full is shown
    as such: what it did list is offered, and the rest can be added by ID. Every scope is
    offered as before. "All by default" applies to what agents may *name*, not to what needs

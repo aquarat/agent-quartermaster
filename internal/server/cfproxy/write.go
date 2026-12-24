@@ -309,6 +309,11 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	}
 
 	zoneName, err := p.zoneName(ctx, route.Vars["zone"])
+	if err == nil && (route.Guard == cfscope.GuardDNS || route.Snapshot == cfscope.SnapDNSName || route.Guard == cfscope.GuardPurge && !unscoped) {
+		// These checks compare DNS names with the zone's: Cloudflare's name for it, not the
+		// configured one (dnsZoneName). Without it nothing is written.
+		zoneName, err = p.dnsZoneName(ctx, route.Vars["zone"])
+	}
 	if err != nil {
 		p.log.Warn("cf proxy: zone lookup", "error", err)
 		refuseW(refuse(http.StatusBadGateway, api.CFErrUpstream, "zone lookup failed; nothing written"), false)
@@ -667,8 +672,9 @@ func (p *Proxy) enforce(g *guardCtx) (string, error) {
 	rt, res := g.route, g.res
 	switch rt.Guard {
 	case cfscope.GuardDNS:
-		if err := enforceDNSName(res.Params[api.CFParamName], g.zoneName, g.call.Method, obj(g.body), obj(g.before)); err != nil {
-			return api.CFScopeDNSEdit + " zone=" + g.zoneName, err
+		glob := dnsNameGlob(res.Params[api.CFParamName], res.Params[api.CFParamZone], g.zoneName)
+		if err := enforceDNSName(glob, g.zoneName, g.call.Method, obj(g.body), obj(g.before)); err != nil {
+			return api.CFScopeDNSEdit + " zone=" + res.Params[api.CFParamZone], err
 		}
 	case cfscope.GuardPurge:
 		if err := enforcePurge(g.body, g.zoneName); err != nil {

@@ -199,6 +199,9 @@ func adminRails(c *config.Cloudflare) { c.AdminGuardRails = true }
 func newHarness(t *testing.T, mod ...func(*config.Cloudflare)) *harness {
 	t.Helper()
 	cf := newFakeCF(t)
+	// Cloudflare's own names for the configured zones (the DNS checks ask for them).
+	cf.result("GET /zones/"+zoneA, map[string]any{"id": zoneA, "name": "example.com"})
+	cf.result("GET /zones/"+zoneB, map[string]any{"id": zoneB, "name": "example.org"})
 	cfg := testConfig(cf.srv.URL + "/client/v4")
 	for _, m := range mod {
 		m(cfg)

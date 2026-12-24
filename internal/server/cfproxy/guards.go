@@ -1,6 +1,7 @@
 package cfproxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -111,6 +112,40 @@ func fqdn(name, zone string) string {
 		return n
 	}
 	return n + "." + zone
+}
+
+// dnsZoneName is the zone's DNS name for the checks that compare record names, hostnames or
+// URLs with it (the DNS guard rails and name glob, the dns-name snapshot, the purge check):
+// the name Cloudflare reports for the zone id, never the configured one. The configured name
+// is the owner's label for the zone (what a grant's zone parameter says) and need not be the
+// zone's DNS name; judged against a label, no record would be the apex or a protected name.
+// A name that is not a plain hostname cannot be compared and counts as unknown.
+func (p *Proxy) dnsZoneName(ctx context.Context, id string) (string, error) {
+	name, err := p.cfZoneName(ctx, strings.ToLower(id))
+	if err != nil {
+		return "", err
+	}
+	if !plainHostname(name) {
+		return "", fmt.Errorf("Cloudflare's name for zone %s is not a plain hostname", asciiOnly(id))
+	}
+	return name, nil
+}
+
+// dnsNameGlob rewrites a cf.dns.edit grant's name glob, which the catalogue requires to lie
+// inside the configured zone name, to lie inside the zone's DNS name: with the zone
+// configured as "prod" and named example.com by Cloudflare, "*.dev.prod" is "*.dev.example.com".
+func dnsNameGlob(glob, configured, dnsName string) string {
+	glob, configured = strings.ToLower(glob), strings.ToLower(configured)
+	if glob == "" || configured == "" || configured == dnsName {
+		return glob
+	}
+	if glob == configured {
+		return dnsName
+	}
+	if rest, ok := strings.CutSuffix(glob, "."+configured); ok {
+		return rest + "." + dnsName
+	}
+	return glob
 }
 
 // ---- tunnel (PUT .../cfd_tunnel/{t}/configurations) ----

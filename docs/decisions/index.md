@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Cloudflare guard rails: what they read (security review of 0.27.0)
+
+- `261224-202148-01-dns-checks-use-cloudflares-zone-name.md`: the DNS guard rails, the `name`
+  glob of `cf.dns.edit`, the `dns-name` snapshot and the purge check compare names with the
+  zone's name as Cloudflare reports it, never with the configured name (the owner's label,
+  which need not be the DNS name); without Cloudflare's answer, or with a name that is no
+  plain ASCII hostname, nothing is written; a `name` glob is written under the configured
+  name and means the names below the DNS name (awaits the owner's confirmation, as does
+  purge now working in a zone under another name).
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

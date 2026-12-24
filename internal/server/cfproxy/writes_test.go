@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/server/config"
 )
 
 var tunPath = "/accounts/" + acct + "/cfd_tunnel/" + tunHome + "/configurations"
@@ -358,6 +359,121 @@ func TestDNS(t *testing.T) {
 	expect(t, h.call("PATCH", recs+"/d1", map[string]any{"name": "www"}, g("DG")), 403, api.CFErrNoGrant)
 	// Body must be JSON on guarded routes.
 	expect(t, h.call("POST", recs, "name=x", g("D")), 400, api.CFErrBadRequest)
+}
+
+// A zone may be configured under a name that is not its DNS name. The DNS guard rails, the
+// name glob, the dns-name snapshot and the purge check compare names with the zone's name as
+// Cloudflare reports it, so the apex and the protected names are recognised all the same.
+func TestDNSZoneConfiguredUnderAnotherName(t *testing.T) {
+	nickname := func(c *config.Cloudflare) {
+		c.Zones = []config.CFObject{{Name: "prod", ID: zoneA}} // Cloudflare: example.com
+		c.ProtectedAccessHostnames = []string{"id.example.com"}
+		c.ProtectedDNSNames = []string{"keep.example.com"}
+	}
+	h := newHarness(t, nickname)
+	h.grant("D", api.CFScopeDNSEdit, map[string]string{"zone": "prod"})
+	h.grant("DG", api.CFScopeDNSEdit, map[string]string{"zone": "prod", "name": "*.dev.prod"})
+	h.grant("P", api.CFScopeCachePurge, map[string]string{"zone": "prod"})
+	recs := "/zones/" + zoneA + "/dns_records"
+	h.cf.result("GET "+recs, []any{})
+	h.cf.result("GET "+recs+"/idrec", map[string]any{"id": "idrec", "name": "id.example.com", "type": "CNAME", "content": "tunnel.cfargotunnel.com", "proxied": true})
+	h.cf.result("GET "+recs+"/apex", map[string]any{"id": "apex", "name": "example.com", "type": "A", "content": "203.0.113.1"})
+	h.cf.result("GET "+recs+"/www", map[string]any{"id": "www", "name": "www.example.com", "type": "A", "content": "203.0.113.1"})
+	h.cf.result("POST "+recs, map[string]any{"id": "new1"})
+	h.cf.result("GET "+recs+"/new1", map[string]any{"id": "new1", "name": "app.example.com"})
+
+	// The protected hostname: its record, a new record for it (full or relative name), a
+	// wildcard over it.
+	expectGuard(t, h.call("DELETE", recs+"/idrec", nil, g("D")), GProtectedHost)
+	expectGuard(t, h.call("PATCH", recs+"/idrec", map[string]any{"content": "elsewhere.example.net"}, g("D")), GProtectedHost)
+	for _, name := range []string{"id.example.com", "id", "ID.Example.COM.", "*.example.com"} {
+		expectGuard(t, h.call("POST", recs, map[string]any{"name": name, "type": "CNAME", "content": "elsewhere.example.net"}, g("D")), GProtectedHost)
+	}
+	expectGuard(t, h.call("PUT", recs+"/www", map[string]any{"name": "id", "type": "A", "content": "203.0.113.9"}, g("D")), GProtectedHost)
+	// The apex and protected_dns_names.
+	for _, name := range []string{"example.com", "@", "keep", "keep.example.com"} {
+		expectGuard(t, h.call("POST", recs, map[string]any{"name": name, "type": "A", "content": "203.0.113.9"}, g("D")), GDNSProtected)
+	}
+	expectGuard(t, h.call("DELETE", recs+"/apex", nil, g("D")), GDNSProtected)
+	if n := h.cf.count("POST", recs) + h.cf.count("DELETE", recs) + h.cf.count("PATCH", recs) + h.cf.count("PUT", recs); n != 0 {
+		t.Fatalf("%d refused DNS writes forwarded", n)
+	}
+
+	// An ordinary record: written, and snapshotted under its DNS name.
+	r := h.call("POST", recs, map[string]any{"name": "app", "type": "A", "content": "203.0.113.5"}, g("D"))
+	expect(t, r, 200, "")
+	if b, _ := h.p.snaps.get(r.Header().Get(api.CFSnapshotBeforeHeader)); b == nil || b.ObjectKey != "dns-name:"+zoneA+":app.example.com" {
+		t.Fatalf("dns-name snapshot %+v", b)
+	}
+	if h.cf.count("GET", recs+"?name=app.example.com") != 1 {
+		t.Fatal("the before GET did not ask for the record's DNS name")
+	}
+	// The zone is asked for its name once.
+	lookups := 0
+	for _, u := range h.cf.requests() {
+		if u.Method == "GET" && u.URI == "/client/v4/zones/"+zoneA {
+			lookups++
+		}
+	}
+	if lookups != 1 {
+		t.Fatalf("%d zone lookups", lookups)
+	}
+
+	// A grant's name glob is written under the configured name and means the names below the
+	// zone's DNS name.
+	expect(t, h.call("POST", recs, map[string]any{"name": "x.dev", "type": "A", "content": "203.0.113.5"}, g("DG")), 200, "")
+	expect(t, h.call("POST", recs, map[string]any{"name": "x.dev.example.com", "type": "A", "content": "203.0.113.5"}, g("DG")), 200, "")
+	for _, name := range []string{"www", "dev", "x.dev.prod", "x.dev.example.com.prod"} {
+		r := h.call("POST", recs, map[string]any{"name": name, "type": "A", "content": "203.0.113.5"}, g("DG"))
+		expect(t, r, 403, api.CFErrNoGrant)
+		if got := r.Header().Get(api.CFNeedsScopeHeader); got != "cf.dns.edit zone=prod" {
+			t.Fatalf("hint %q", got)
+		}
+	}
+	expect(t, h.call("DELETE", recs+"/www", nil, g("DG")), 403, api.CFErrNoGrant)
+
+	// Purge: URLs of the zone's DNS name, not of the configured name.
+	purge := "/zones/" + zoneA + "/purge_cache"
+	expect(t, h.call("POST", purge, map[string]any{"files": []any{"https://www.example.com/a.css"}}, g("P")), 200, "")
+	expect(t, h.call("POST", purge, map[string]any{"files": []any{"https://www.prod/a.css"}}, g("P")), 403, api.CFErrNoGrant)
+
+	// Cloudflare does not name the zone, names another zone, or gives a name that is no plain
+	// hostname: nothing is judged and nothing is written.
+	for _, zone := range []map[string]any{
+		{"ok": true},
+		{"id": zoneB, "name": "example.com"},
+		{"id": zoneA, "name": "exämple.com"},
+		{"id": zoneA, "name": ""},
+	} {
+		h := newHarness(t, nickname)
+		h.grant("D", api.CFScopeDNSEdit, map[string]string{"zone": "prod"})
+		h.grant("P", api.CFScopeCachePurge, map[string]string{"zone": "prod"})
+		h.cf.result("GET /zones/"+zoneA, zone)
+		h.cf.result("GET "+recs+"/www", map[string]any{"id": "www", "name": "www.example.com", "type": "A", "content": "203.0.113.1"})
+		expect(t, h.call("POST", recs, map[string]any{"name": "app", "type": "A", "content": "203.0.113.5"}, g("D")), 502, api.CFErrUpstream)
+		expect(t, h.call("DELETE", recs+"/www", nil, g("D")), 502, api.CFErrUpstream)
+		expect(t, h.call("POST", purge, map[string]any{"files": []any{"https://www.example.com/a.css"}}, g("P")), 502, api.CFErrUpstream)
+		if n := h.cf.count("POST", "/") + h.cf.count("DELETE", "/"); n != 0 {
+			t.Fatalf("%v: %d writes forwarded", zone, n)
+		}
+	}
+}
+
+func TestDNSNameGlob(t *testing.T) {
+	for _, c := range []struct{ glob, configured, dnsName, want string }{
+		{"", "prod", "example.com", ""},
+		{"*.dev.example.com", "example.com", "example.com", "*.dev.example.com"},
+		{"*.dev.prod", "prod", "example.com", "*.dev.example.com"},
+		{"*.Prod", "prod", "example.com", "*.example.com"},
+		{"prod", "prod", "example.com", "example.com"},
+		{"app.prod", "prod", "example.com", "app.example.com"},
+		{"*.example.com", "com", "example.com", "*.example.example.com"},
+		{"*.notprod", "prod", "example.com", "*.notprod"},
+	} {
+		if got := dnsNameGlob(c.glob, c.configured, c.dnsName); got != c.want {
+			t.Errorf("dnsNameGlob(%q, %q, %q) = %q, want %q", c.glob, c.configured, c.dnsName, got, c.want)
+		}
+	}
 }
 
 func TestRulesets(t *testing.T) {
