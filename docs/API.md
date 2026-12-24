@@ -502,7 +502,8 @@ that `canonical` re-serialises byte for byte, has only the known keys for its ob
 `SHA-256(canonical)` equals the options' challenge, and that every field equals what the owner
 chose and the card showed (action, object, id, host, kind, target, login user, key/CSR
 fingerprint, `replaces`, TTL, standing hours, passkey nickname and new nickname). The text
-shown at confirmation is rendered from the canonical fields only (each value isolated in
+shown at confirmation (the sheet's, or "What your passkey signs" on a card approved in one
+click, which itself is drawn from the request) is rendered from the canonical fields only (each value isolated in
 `<bdi>`, invisible/bidi characters shown as `⟨U+XXXX⟩`, names outside `[A-Za-z0-9._-]`
 flagged). The markers are not particular to the confirmation: every string the page draws
 goes through the same filter (every character of category Cf, control and private-use

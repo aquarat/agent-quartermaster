@@ -69,8 +69,14 @@ service; nothing there is granted to a host.
   **Accepted residual (wider than first thought):** whoever can change the Cloudflare zone
   (Workers, Snippets, DNS, the tunnel) controls the approval page's code and can show one action
   while having the owner sign another. In the reference deployment a Cloudflare token on
-  another host is readable by the agents' user there, not only by root. Mitigations in M1: the UI renders the
-  confirmation from the signed canonical text only, the CLI prints the same **Ref** as the card,
+  another host is readable by the agents' user there, not only by root. Mitigations in M1: the UI signs
+  nothing unless every signed fact its card shows equals the signed canonical text, and it
+  renders the confirmation from that text only (the sheet's "check, then confirm"; on a card
+  approved in one click, the section "What your passkey signs", since the owner there decides
+  from the card, which is drawn from the request: decision `261210-140000-01`). What a card
+  also shows that nothing signs (the risk mark, similar requests, catalogue titles and notes,
+  an item's description, the requester's reason) is context from the broker and is labelled so
+  where it matters. The CLI prints the same **Ref** as the card,
   and after every decision aqmasd pushes what it **applied** to ntfy (a mismatch shows on the
   phone). Real fix: narrow that token, or serve the UI from a zone it cannot
   edit; a later milestone moves the Cloudflare token into aqmas.

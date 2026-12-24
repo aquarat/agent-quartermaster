@@ -147,6 +147,8 @@ describe("Vault tab in a DOM", () => {
     // A revealed value is drawn exactly as it is (the owner may select and copy it): its
     // characters are the secret's own, so none is replaced by a marker.
     expect(page.el.querySelector(".revealed-value")!.textContent).toBe(SECRET);
+    // Hiding clears the page, not the clipboard: said where Copy is.
+    expect(page.el.querySelector(".vault-revealed .revealed-clipboard")!.textContent).toBe("A value you copy stays on the clipboard after it is hidden here: copy something else over it when you are done.");
     expect(page.el.querySelector("img")).toBeNull();
     expect(page.el.querySelector("script")).toBeNull();
     expect((win as unknown as { pwned?: number }).pwned).toBeUndefined();

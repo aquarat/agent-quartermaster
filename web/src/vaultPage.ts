@@ -1121,6 +1121,8 @@ export class VaultForms {
           replace(
             revealBox,
             h("div", { class: "revealed-head" }, h("span", null, "Hidden again in ", left, " s"), btn("Hide now", "small", hide)),
+            // Hiding clears the page, not the clipboard (which the page cannot clear by itself).
+            entries.some((e) => !isFile(e)) ? h("p", { class: "hint muted revealed-clipboard" }, "A value you copy stays on the clipboard after it is hidden here: copy something else over it when you are done.") : null,
             entries.map((e, i) =>
               isFile(e)
                 ? h(

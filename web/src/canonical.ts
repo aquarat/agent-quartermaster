@@ -6,6 +6,9 @@
 //   3. its fields match what the owner chose (action, object, id, TTL, standing hours) and the
 //      facts on the card (host, target, user, key).
 // So what is shown is exactly what is signed, and what is signed is what was asked for.
+// On a card approved in one click (decision 261210-140000-01) the owner decides from the card,
+// which is drawn from the request; this description is then under "What your passkey signs",
+// and check 3 is what ties the card's facts to the signed text.
 
 import { bytesEqual, decode, encode } from "./b64url";
 import { planRows,catalogueRows,joinAdmitRows } from './migration';
