@@ -439,7 +439,14 @@ level and capabilities; a call that maps to nothing is refused.
   `organization` or the owner's login, and `name` or the same name) is a repository the call
   touches, so the grant must name it; `POST generate` (from a template) → `create` with the new
   name. Sub-issue changes name the issue by a global ID aqmas cannot attribute and are refused
-  (use the GraphQL mutations with node IDs). **Fork network**: `compare/{base}...{head}` (and a
+  (use the GraphQL mutations with node IDs). Issue dependency changes (any write under
+  `issues/{n}/dependencies/`) name the blocking issue the same way and are refused, as the
+  GraphQL `addBlockedBy` and `removeBlockedBy` are. A CodeQL variant analysis
+  (`code-scanning/codeql/variant-analyses`) runs a query over the repositories its body names
+  and keeps their results under the repository in the path: any write there is refused, and
+  reading one repository's result (`.../variant-analyses/{id}/repos/{owner}/{repo}`) touches
+  that repository too, so the grant must name it (decision `261224-201847-01`).
+  **Fork network**: `compare/{base}...{head}` (and a
   single ref, `compare/{ref}`) touches the repository a side names as `OWNER:REPO:BRANCH`; a
   side `OWNER:BRANCH` of another owner names a fork aqmas cannot attribute and is refused.
   `POST pulls` (body read): a `head` `OWNER:BRANCH` of another owner needs `head_repo`, which the
@@ -684,7 +691,11 @@ level and capabilities; a call that maps to nothing is refused.
     releases.
 * **Accepted residual.** What an own object returns as its own data is read in full, and some of
   it can mention other repositories: titles and numbers of cross-referenced issues (identity
-  fields), REST timelines, sub-issue lists and parents of a granted repository's issues, issue
+  fields), REST timelines, sub-issue lists, dependency lists (`issues/{n}/dependencies/...`:
+  the issues that block one or that it blocks, where someone other than the host made the
+  link) and parents of a granted repository's issues, the summary of a CodeQL variant analysis
+  the owner started with the granted repository as its controller (the names and result counts
+  of the repositories it ran over), issue
   search results with `account` (REST returns their bodies), notifications and `/issues` with
   `account`, and with `account` the metadata of every repository in an owner's repository
   list (descriptions, topics, language sizes, dates and counts say something about a

@@ -372,6 +372,24 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		return withBody(n, body)
 	case r0 == "issues" && len(rest) >= 3 && (rest[2] == "sub_issues" || rest[2] == "sub_issue") && !c.read():
 		return Need{}, refused("sub-issue changes name an issue by its global ID, which aqmas cannot attribute to a repository; use the GraphQL addSubIssue/removeSubIssue mutations with node IDs")
+	case r0 == "issues" && len(rest) >= 3 && rest[2] == "dependencies" && !c.read():
+		return Need{}, refused("issue dependency changes name an issue by its global ID, which aqmas cannot attribute to a repository: they are not supported through aqmas")
+	case r0 == "code-scanning" && r1 == "codeql" && len(rest) >= 3 && rest[2] == "variant-analyses":
+		// A variant analysis runs a query over the repositories its body names, and stores
+		// their results under this repository: one result is read by the other's name.
+		switch {
+		case !c.read():
+			return Need{}, refused("a CodeQL variant analysis runs over the repositories its body names, which aqmas does not attribute: it is not supported through aqmas")
+		case len(rest) <= 4:
+			return c.need(route, repos), nil
+		case len(rest) == 7 && rest[4] == "repos":
+			other, err := repoName(raw[5], raw[6])
+			if err != nil {
+				return Need{}, err
+			}
+			return c.need(route, append(repos, other)), nil
+		}
+		return Need{}, refused("unknown variant analysis route")
 	case r0 == "merge-upstream":
 		return Need{}, refused("merge-upstream reads the fork's parent, which aqmas cannot attribute; fetch the parent and push instead")
 	case r0 == "compare" && len(raw) >= 2:

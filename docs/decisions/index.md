@@ -11,6 +11,15 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub REST: writes that name what the path does not (after 0.27.0)
+
+- `261224-201847-01-github-issue-dependencies-and-variant-analyses.md`: writes under
+  `issues/{n}/dependencies` (the blocking issue is named by an ID aqmas cannot attribute, as
+  for sub-issues) and under `code-scanning/codeql/variant-analyses` (the body names the
+  repositories a query runs over) are refused; a variant analysis result read by another
+  repository's name touches that repository too; reading dependency lists and an analysis'
+  summary stays a read of the path's repository (residual, for the owner to confirm).
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

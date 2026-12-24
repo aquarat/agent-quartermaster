@@ -177,6 +177,36 @@ func TestGitHubEncodedSlash(t *testing.T) {
 	}
 }
 
+// TestGitHubWritesNamingOthers: a write whose body names an issue or repositories that the
+// path does not is refused before GitHub under a write grant on the path's repository; a result
+// read by another repository's name needs that repository.
+func TestGitHubWritesNamingOthers(t *testing.T) {
+	v := newVault(t)
+	up := &ghWire{}
+	grant := ghWireGrant(t, v, up)
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/repos/acme/web/issues/1/dependencies/blocked_by", `{"issue_id":9}`},
+		{"DELETE", "/repos/acme/web/issues/1/dependencies/blocked_by/9", ""},
+		{"POST", "/repos/acme/web/code-scanning/codeql/variant-analyses", `{"language":"go","repositories":["acme/docs"]}`},
+	} {
+		resp, body := v.ghCall(v.agent, grant, c.method, "api.github.com", c.path, c.body)
+		if resp.StatusCode != 403 || resp.Header.Get(api.HeaderGHError) != "refused" {
+			t.Fatalf("%s %s: %d %s (%s)", c.method, c.path, resp.StatusCode, body, resp.Header.Get(api.HeaderGHError))
+		}
+	}
+	resp, body := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web/code-scanning/codeql/variant-analyses/1/repos/acme/docs", "")
+	if resp.StatusCode != 403 || resp.Header.Get(api.HeaderGHError) != "no_grant" || !strings.Contains(resp.Header.Get(api.HeaderGHNeeds), "--repo acme/docs") {
+		t.Fatalf("a result of another repository: %d %s, needs %q", resp.StatusCode, body, resp.Header.Get(api.HeaderGHNeeds))
+	}
+	if got := up.seen(); len(got) != 0 {
+		t.Fatalf("refused calls reached GitHub: %q", got)
+	}
+	// Reading the issue's dependencies stays a read of the repository.
+	if resp, body := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web/issues/1/dependencies/blocked_by", ""); resp.StatusCode != 200 {
+		t.Fatalf("reading dependencies: %d %s", resp.StatusCode, body)
+	}
+}
+
 // TestGitHubForwardedHeaders: GitHub gets the listed request headers and no other, Time-Zone
 // and GraphQL-Features only with values the list allows (decision 261223-144245-01).
 func TestGitHubForwardedHeaders(t *testing.T) {
