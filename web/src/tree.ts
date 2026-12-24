@@ -196,7 +196,7 @@ export class TreePanel {
   }
 
   private revoke(id: string): void {
-    void this.act(() => this.api.treePost!<TreeView>("revoke", { id }), "Read grant ended: its next read is refused.", false);
+    void this.act(() => this.api.treePost!<TreeView>("revoke", { id }), "Ended. A \"don't ask again\" rule ends together with the read grants it approved.", false);
   }
 
   render(): void {

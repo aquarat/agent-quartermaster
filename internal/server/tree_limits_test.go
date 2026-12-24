@@ -12,6 +12,7 @@ import (
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/ids"
 	"github.com/aquarat/agent-quartermaster/internal/server/store"
 )
 
@@ -67,6 +68,187 @@ func TestTreeRulePausedAfterRestart(t *testing.T) {
 	mustStatus(t, "approve again "+body, st, 200)
 	if a, st, body := v.treeAsk(v.agent, "catalogue/client-a/title", 300); st != 201 || a.Status != api.StatusApproved || a.Rule != n.ID {
 		t.Fatalf("re-armed: %d %s", st, body)
+	}
+}
+
+// TestTreeRuleGrants: a "don't ask again" rule holds one live grant per path (a repeat renews
+// it) and at most api.TreeMaxRuleGrants at once, and ending the rule, by the owner or by the
+// host, ends every grant it approved.
+func TestTreeRuleGrants(t *testing.T) {
+	v := treeVault(t)
+	o, _, _ := v.treeAsk(v.other, "fleet", 1800)
+	_, st, body := v.treeTap(canon.TreeReadApprove, o.ID, 1800, 0, "")
+	mustStatus(t, "the other host's grant "+body, st, 200)
+	r, _, _ := v.treeAsk(v.agent, "catalogue/client-a", 1800)
+	_, st, body = v.treeTap(canon.TreeReadApprove, r.ID, 1800, 7200, "")
+	mustStatus(t, "rule "+body, st, 200)
+	issuedRows := func(rule string) (live, all int) {
+		t.Helper()
+		requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FILTER (WHERE status='approved' AND until_ms>?),count(*) FROM tree_requests WHERE rule=?`, v.clock.Now().UnixMilli(), rule).Scan(&live, &all))
+		return live, all
+	}
+
+	// The same request again is the same grant: answered as it is while it lasts at least as
+	// long, renewed when it does not.
+	first, st, body := v.treeAsk(v.agent, "catalogue/client-a/policy", 600)
+	if st != 201 || first.Status != api.StatusApproved || first.Rule != r.ID {
+		t.Fatalf("first grant of the rule: %d %s", st, body)
+	}
+	same, st, body := v.treeAsk(v.agent, "catalogue/client-a/policy", 300)
+	if st != 201 || same.ID != first.ID || same.Until != first.Until || same.Path != first.Path {
+		t.Fatalf("a shorter repeat: %d %s", st, body)
+	}
+	v.clock.Advance(time.Minute)
+	renewed, st, body := v.treeAsk(v.agent, "catalogue/client-a/policy", 600)
+	if st != 201 || renewed.ID != first.ID || renewed.Status != api.StatusApproved || renewed.Rule != r.ID || renewed.GrantSeconds != 600 ||
+		renewed.Until != v.clock.Now().Add(600*time.Second).UnixMilli() {
+		t.Fatalf("a repeat renews the grant: %d %s", st, body)
+	}
+	if d, ok := v.treeAudited("tree_auto_approve", "tree:"+first.ID); !ok || !strings.Contains(d, "renewed=1") {
+		t.Fatalf("renewal not audited: %q", d)
+	}
+	if live, all := issuedRows(r.ID); live != 1 || all != 1 {
+		t.Fatalf("after three requests for one path the rule has %d live grants in %d rows", live, all)
+	}
+
+	// At most api.TreeMaxRuleGrants live grants of one rule: the next path is refused, a path
+	// the rule already holds a grant for is not.
+	paths := []string{"catalogue/client-a", "catalogue/client-a/title", "catalogue/client-a/revision", "catalogue/client-a/policy/default_seconds",
+		"catalogue/client-a/policy/soft_cap_seconds", "catalogue/client-a/policy/indefinite", "catalogue/client-a/policy/standing_default_seconds",
+		"catalogue/client-a/policy/standing_soft_cap_seconds", "catalogue/client-a/policy/standing_indefinite", "catalogue/client-a/policy/discovery",
+		"catalogue/client-a/policy/deny_get", "catalogue/client-a/vault", "catalogue/client-a/vault/allow_reveal", "catalogue/client-a/windows",
+		"catalogue/client-a/windows/enabled", "catalogue/client-a/windows/max_seconds"}
+	if len(paths) != api.TreeMaxRuleGrants {
+		t.Fatalf("the test needs %d paths beside the first", api.TreeMaxRuleGrants)
+	}
+	for _, p := range paths[:len(paths)-1] {
+		if a, st, body := v.treeAsk(v.agent, p, 600); st != 201 || a.Status != api.StatusApproved || a.Rule != r.ID {
+			t.Fatalf("%s under the rule: %d %s", p, st, body)
+		}
+	}
+	if _, st, body := v.treeAsk(v.agent, paths[len(paths)-1], 600); st != 429 || !strings.Contains(body, "rate_limited") || !strings.Contains(body, "aqmas tree end") {
+		t.Fatalf("one grant more than a rule holds: %d %s", st, body)
+	}
+	if a, st, body := v.treeAsk(v.agent, "catalogue/client-a/title", 600); st != 201 || a.Status != api.StatusApproved {
+		t.Fatalf("a path the rule holds a grant for, at the limit: %d %s", st, body)
+	}
+	if live, _ := issuedRows(r.ID); live != api.TreeMaxRuleGrants {
+		t.Fatalf("live grants of the rule: %d", live)
+	}
+	var pending int
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM tree_requests WHERE status='pending'`).Scan(&pending))
+	if pending != 0 {
+		t.Fatalf("the refusal left %d cards", pending)
+	}
+
+	// The owner ends the rule: the grants it approved end with it, the other host's does not.
+	var view api.TreeView
+	mustStatus(t, "end the rule", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: r.ID}, &view), 200)
+	if len(view.Live) != 1 || view.Live[0].ID != o.ID {
+		t.Fatalf("live after the rule ended: %+v", view.Live)
+	}
+	for _, p := range []string{"catalogue/client-a", "catalogue/client-a/policy", "catalogue/client-a/title"} {
+		if _, st, body := v.treeGet(v.agent, p); st != 403 || !strings.Contains(body, "no_grant") {
+			t.Fatalf("%s after the rule ended: %d %s", p, st, body)
+		}
+	}
+	if live, all := issuedRows(r.ID); live != 0 || all != api.TreeMaxRuleGrants {
+		t.Fatalf("after the rule ended: %d live of %d", live, all)
+	}
+	if s := v.treeStatus(v.agent, first.ID); s.Status != api.StatusRevoked || !strings.Contains(s.Note, "with the rule that approved it") {
+		t.Fatalf("a grant of the ended rule: %+v", s)
+	}
+	if d, ok := v.treeAudited("tree_revoke", "tree:"+r.ID); !ok || !strings.Contains(d, "rule_grants_ended=16") {
+		t.Fatalf("tree_revoke: %q", d)
+	}
+	if _, st, body := v.treeGet(v.other, "fleet"); st != 200 {
+		t.Fatalf("the other host's grant: %d %s", st, body)
+	}
+	if a, st, body := v.treeAsk(v.agent, "catalogue/client-a/policy", 600); st != 201 || a.Status != api.StatusPending {
+		t.Fatalf("the ended rule approved a read: %d %s", st, body)
+	} else {
+		// The host ending its own rule ends the rule's grants too.
+		_, st, body := v.treeTap(canon.TreeReadApprove, a.ID, 600, 3600, "")
+		mustStatus(t, "second rule "+body, st, 200)
+		b, st, body := v.treeAsk(v.agent, "catalogue/client-a/policy/deny_get", 600)
+		if st != 201 || b.Status != api.StatusApproved || b.Rule != a.ID {
+			t.Fatalf("under the second rule: %d %s", st, body)
+		}
+		st, body = v.treeCall(v.agent, "POST", "/v2/tree/requests/"+a.ID+"/end", struct{}{}, nil)
+		mustStatus(t, "the host ends its rule "+body, st, 200)
+		if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy/deny_get"); st != 403 {
+			t.Fatalf("a grant outlived the rule its host ended: %d", st)
+		}
+		if d, ok := v.treeAudited("tree_end", "tree:"+a.ID); !ok || !strings.Contains(d, "rule_grants_ended=1") {
+			t.Fatalf("tree_end: %q", d)
+		}
+	}
+}
+
+// TestTreeLiveListKeepsRules: no number of live grants pushes a rule, or what the owner approved
+// for another host, off the owner's list; ending the rule ends every grant that names it, listed
+// or not; and a grant whose rule has been ended reads nothing even while its own row says
+// approved. The rows are written as a release before the limit per rule could leave them.
+func TestTreeLiveListKeepsRules(t *testing.T) {
+	v := treeVault(t)
+	ctx := t.Context()
+	o, _, _ := v.treeAsk(v.other, "fleet", 1800)
+	_, st, body := v.treeTap(canon.TreeReadApprove, o.ID, 1800, 0, "")
+	mustStatus(t, "the other host's grant "+body, st, 200)
+	r, _, _ := v.treeAsk(v.agent, "audit", 1800)
+	_, st, body = v.treeTap(canon.TreeReadApprove, r.ID, 1800, 7200, "")
+	mustStatus(t, "rule "+body, st, 200)
+	child, st, body := v.treeAsk(v.agent, "audit", 1800)
+	if st != 201 || child.Status != api.StatusApproved || child.Rule != r.ID {
+		t.Fatalf("grant of the rule: %d %s", st, body)
+	}
+	const extra = 600
+	requireNoError(t, v.s.store.Tx(ctx, func(q *store.Q) error {
+		row, err := q.TreeRequestByID(ctx, child.ID)
+		if err != nil {
+			return err
+		}
+		for i := range extra {
+			row.R.ID, row.R.Created = ids.New(), child.Created+int64(i)+1
+			if err := q.NewTreeRequest(ctx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	var view api.TreeView
+	mustStatus(t, "tree view", v.web("GET", "/api/ui/tree", nil, &view), 200)
+	first := func(id string) bool {
+		return len(view.Live) >= 2 && (view.Live[0].ID == id || view.Live[1].ID == id)
+	}
+	if !first(r.ID) || !first(o.ID) {
+		t.Fatalf("the owner's list does not start with the rule and the other host's grant (%d rows)", len(view.Live))
+	}
+	if n := len(view.Live); n != 502 {
+		t.Fatalf("the owner's list has %d rows, want what the owner approved and the newest 500 a rule approved", n)
+	}
+	mustStatus(t, "end the rule", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: r.ID}, &view), 200)
+	if len(view.Live) != 1 || view.Live[0].ID != o.ID {
+		t.Fatalf("live after the rule ended: %d rows", len(view.Live))
+	}
+	var live int
+	requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM tree_requests WHERE rule=? AND status='approved'`, r.ID).Scan(&live))
+	if live != 0 {
+		t.Fatalf("%d grants outlived their rule", live)
+	}
+	if _, st, body := v.treeGet(v.agent, "audit"); st != 403 {
+		t.Fatalf("read after the rule ended: %d %s", st, body)
+	}
+	if d, ok := v.treeAudited("tree_revoke", "tree:"+r.ID); !ok || !strings.Contains(d, "rule_grants_ended=601") {
+		t.Fatalf("tree_revoke: %q", d)
+	}
+
+	// A grant left "approved" under a rule that is revoked (as a rule ended by an earlier
+	// release left them) reads nothing.
+	_, err := v.s.store.DB().Exec(`UPDATE tree_requests SET status='approved',until_ms=? WHERE id=?`, v.clock.Now().Add(time.Hour).UnixMilli(), child.ID)
+	requireNoError(t, err)
+	if _, st, body := v.treeGet(v.agent, "audit"); st != 403 {
+		t.Fatalf("a grant read under a revoked rule: %d %s", st, body)
 	}
 }
 

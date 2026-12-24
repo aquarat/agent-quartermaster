@@ -79,7 +79,14 @@ spelling. A grant on a path covers that path and the paths that start with all o
    (`tree_read`, object `tree:GRANT`, with the path and the address).
 4. While a "don't ask again" rule lasts, a later read request **from the same host and
    address**, for the rule's branch or a path below it, and no longer than the rule's grant, is
-   approved at once without a card (`tree_auto_approve`). A rule never approves a write and is
+   approved at once without a card (`tree_auto_approve`). A rule holds **one live grant per
+   path**: asking again for a path the rule already approved answers with that same grant,
+   renewed to the length asked when it would end sooner (`tree_auto_approve` with `renewed=1`),
+   not with another one. And it holds **at most 16 live grants at once**: a request that would
+   be the seventeenth is refused (`429 rate_limited`, no card) until one of them lapses or the
+   host ends one (a grant on the rule's branch covers everything below it, so one is enough). A grant a
+   rule approved lasts the length asked, also past the rule's own time when it was approved
+   shortly before, as for every other kind of rule. A rule never approves a write and is
    never created, extended or changed by an agent. As every other kind of rule
    ([BUCKETS.md](BUCKETS.md) §5), a rule is armed by the owner's tap in the running broker:
    after a restart, or Close all, it is **paused** (`rule_paused`; the Hosts page says so) and
@@ -87,7 +94,12 @@ spelling. A grant on a path covers that path and the paths that start with all o
    a new rule.
 5. The agent ends its grant (and its rule) with `aqmas tree end ID`; the owner ends any with
    End on the Hosts page. Both need no passkey: they only take access away. Revoking the
-   host ends them too.
+   host ends them too. **Ending a rule ends every live grant it approved**, in the same
+   step (`rule_grants_ended=N` in the `tree_end` or `tree_revoke` entry), and a grant whose
+   rule has been ended reads nothing. Ending a grant a rule approved ends that grant only.
+   The owner's list shows every live grant and rule the owner approved, however many there
+   are, before the grants rules approved (the newest 500 of those, which a rule's limit of 16
+   keeps far below), so nothing a host does can push a rule off the list.
 
 A read grant is bound to the host and the address that asked, like other grants. Reads are
 answered from the store at the moment of the read, with the scope worked out again each time:
@@ -275,6 +287,7 @@ text it read.
 | A path trick widens a grant (`..`, `%2e`, `fleet/hosts/web-0` covering `fleet/hosts/web-01`, case, Unicode look-alikes, empty segments) | One canonical spelling (`treepath.Parse` refuses, never repairs); covering compares whole segments; tests |
 | A read grant used from elsewhere, or by another host | Bound to the host's enrolment and address; another host's request is `not_found` |
 | An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most `[ttl] rule_max_hours` (a day unless set) and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule; a rule is paused after a restart or Close all until the owner taps again |
+| A rule's grants outlive the owner's End, or a host with a rule fills the owner's list until the rule and other hosts' grants are off it | Ending a rule ends the grants it approved in the same statement, and a grant reads only while its rule has not been ended; one live grant per rule and path (a repeat renews it), at most 16 per rule; the owner's list is never cut for what the owner approved; tests `TestTreeRuleGrants`, `TestTreeLiveListKeepsRules` |
 | An agent writes something that widens access, or approves itself | Allowlist of writable paths, narrowing direction checked at proposal and again at apply; decisions, hosts and approvers have no writable path, and grants and rules only `revoked` (true); pending workload principals and grant requests (decisions) are not in the tree; the card shows each old → new |
 | An agent revokes or ends what another host holds, or closes another client's access | It sees, and so can name, only its own host's grants, rules, workloads and principals (`not_found` otherwise). Close all is global, as fleet off is: it only closes, the card says so in capitals, and it reveals nothing (it always reads `false`) |
 | An agent creates items to clutter an organisation, or to learn which names exist | Only where the organisation lets hosts list its items, so it learns nothing it could not list; each creation is on the card, empty (no value, no rule, nothing to ask for until the owner commits a value), and refused where anything exists |

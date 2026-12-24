@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,7 +234,8 @@ func (s *Server) treeGet(w http.ResponseWriter, r *http.Request, h *store.Host) 
 
 // treeReadRequest is POST /v2/tree/requests: ask to read one branch. A live "don't ask
 // again" rule of this host, from this address, on a branch that covers it and for at least
-// this long, approves it at once; otherwise the owner gets a card.
+// this long, approves it at once (one live grant per rule and path, a bounded number per
+// rule); otherwise the owner gets a card.
 func (s *Server) treeReadRequest(w http.ResponseWriter, r *http.Request, h *store.Host) {
 	if !s.treeOn() {
 		s.writeErr(w, r, errNotFound())
@@ -297,10 +299,35 @@ func (s *Server) treeReadRequest(w http.ResponseWriter, r *http.Request, h *stor
 		if err != nil {
 			return err
 		}
+		var full error // a rule that would approve it holds as many live grants as one may
 		for _, rule := range rules {
 			rp, err := treepath.Parse(rule.R.Path)
 			if err != nil || !rp.Covers(p) || ttl > rule.R.GrantSeconds || !s.tree.isArmed(rule.R.ID) {
 				continue // a rule not armed in this process (a restart, Close all) asks the owner
+			}
+			// A rule holds one live grant per path: a repeat of the request renews the grant
+			// the rule approved for this path (or is answered with it, when it already lasts
+			// at least as long) instead of adding a row. And it holds at most
+			// api.TreeMaxRuleGrants at once, so the host cannot fill the owner's list.
+			issued, err := q.TreeRuleGrants(ctx, h.ID, rule.R.ID, now)
+			if err != nil {
+				return err
+			}
+			if i := slices.IndexFunc(issued, func(g store.TreeReq) bool { return g.R.Path == p.String() }); i >= 0 {
+				if out = issued[i]; out.R.Until >= now.UnixMilli()+int64(ttl)*1000 {
+					return nil
+				}
+				if err := q.RenewTreeGrant(ctx, out.R.ID, ttl, now); err != nil {
+					return err
+				}
+				if out, err = q.TreeRequestByID(ctx, out.R.ID); err != nil {
+					return err
+				}
+				return q.Audit(ctx, now, "system", "tree_auto_approve", "tree:"+out.R.ID, fmt.Sprintf("path=%s host=%s rule=%s ttl=%d from=%s renewed=1", out.R.Path, h.Name, rule.R.ID, ttl, peer))
+			}
+			if len(issued) >= api.TreeMaxRuleGrants {
+				full = &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("the \"don't ask again\" rule %s holds %d live read grants, the most one rule holds: read under one of them (aqmas tree show lists them), end one with aqmas tree end ID, or wait for one to lapse", rule.R.ID, len(issued))}
+				continue // another rule of the host may still approve it
 			}
 			x := &out.R
 			x.Status, x.Decided, x.GrantSeconds, x.Until, x.Rule = api.StatusApproved, now.UnixMilli(), ttl, now.UnixMilli()+int64(ttl)*1000, rule.R.ID
@@ -308,6 +335,9 @@ func (s *Server) treeReadRequest(w http.ResponseWriter, r *http.Request, h *stor
 				return err
 			}
 			return q.Audit(ctx, now, "system", "tree_auto_approve", "tree:"+x.ID, fmt.Sprintf("path=%s host=%s rule=%s ttl=%d from=%s", x.Path, h.Name, rule.R.ID, ttl, peer))
+		}
+		if full != nil {
+			return full
 		}
 		n, err := s.allPending(ctx, q, h.ID, now)
 		if err != nil {
@@ -478,14 +508,15 @@ func (s *Server) treeCancel(w http.ResponseWriter, r *http.Request, h *store.Hos
 	})
 }
 
-// treeEnd is POST /v2/tree/requests/{id}/end: end this host's own read grant and its rule now.
-// It only takes access away, so it needs no tap.
+// treeEnd is POST /v2/tree/requests/{id}/end: end this host's own read grant and its rule now,
+// and with a rule the grants it approved. It only takes access away, so it needs no tap.
 func (s *Server) treeEnd(w http.ResponseWriter, r *http.Request, h *store.Host) {
 	s.treeOwnChange(w, r, h, func(ctx context.Context, q *store.Q, t store.TreeReq, now time.Time) error {
-		if err := q.EndTreeGrant(ctx, t.R.ID, h.ID, "ended by the host", now); err != nil {
+		issued, err := q.EndTreeGrant(ctx, t.R.ID, h.ID, "ended by the host", now)
+		if err != nil {
 			return errConflict("nothing live to end (not approved, or already ended)")
 		}
-		return q.Audit(ctx, now, "host:"+h.Name, "tree_end", "tree:"+t.R.ID, "path="+t.R.Path)
+		return q.Audit(ctx, now, "host:"+h.Name, "tree_end", "tree:"+t.R.ID, fmt.Sprintf("path=%s rule_grants_ended=%d", t.R.Path, issued))
 	})
 }
 
@@ -799,8 +830,8 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 	writeJSON(w, http.StatusOK, s.treeOut(out, s.now()))
 }
 
-// treeRevoke is POST /api/ui/tree/revoke {id}: end a read grant and its rule. It only takes
-// access away, so the session is enough.
+// treeRevoke is POST /api/ui/tree/revoke {id}: end a read grant and its rule, and with a rule
+// every live grant it approved. It only takes access away, so the session is enough.
 func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, _ string) {
 	var in api.TreeRevokeIn
 	if err := decode(r, &in); err != nil {
@@ -814,10 +845,11 @@ func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, _ string) {
 	ctx := r.Context()
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		now := s.now()
-		if err := q.EndTreeGrant(ctx, in.ID, 0, "revoked by the owner", now); err != nil {
+		issued, err := q.EndTreeGrant(ctx, in.ID, 0, "revoked by the owner", now)
+		if err != nil {
 			return conflictOr(err, "nothing live to revoke (already ended, or unknown): reload")
 		}
-		return q.Audit(ctx, now, "owner", "tree_revoke", "tree:"+in.ID, "by=owner session")
+		return q.Audit(ctx, now, "owner", "tree_revoke", "tree:"+in.ID, fmt.Sprintf("by=owner session rule_grants_ended=%d", issued))
 	})
 	if err != nil {
 		s.writeErr(w, r, err)

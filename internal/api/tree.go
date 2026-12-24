@@ -28,6 +28,7 @@ const (
 	TreeMaxNodes          = 20000   // a read of a larger subtree is refused: read a narrower path
 	TreeMaxStringValue    = 32      // a written string value is an enumerated word
 	TreeMaxPendingPerHost = 5
+	TreeMaxRuleGrants     = 16 // live read grants one "don't ask again" rule holds at once (one per path)
 )
 
 // TreeNode is one node of the tree as a host reads it: a value, children, or both. Values

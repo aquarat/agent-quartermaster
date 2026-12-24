@@ -268,20 +268,30 @@ func TestTreeReads(t *testing.T) {
 		}
 	}
 
-	// Ending the grant ends its rule too.
+	// Ending the grant ends its rule too, and the grant the rule approved with it.
 	mustStatus(t, "end", func() int {
 		st, _ := v.treeCall(v.agent, "POST", "/v2/tree/requests/"+r.ID+"/end", struct{}{}, nil)
 		return st
 	}(), 200)
-	if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy/indefinite"); st != 200 {
-		t.Fatalf("the auto-approved grant is its own: %d", st) // it lasts its own 600 s
+	if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy/indefinite"); st != 403 {
+		t.Fatalf("a grant outlived the rule that approved it: %d", st)
 	}
-	if again, st, _ := v.treeAsk(v.agent, "catalogue/client-a/policy", 60); st != 201 || again.Status != api.StatusPending {
+	if s := v.treeStatus(v.agent, auto.ID); s.Status != api.StatusRevoked {
+		t.Fatalf("the grant the rule approved: %+v", s)
+	}
+	again, st, _ := v.treeAsk(v.agent, "catalogue/client-a/policy", 60)
+	if st != 201 || again.Status != api.StatusPending {
 		t.Fatalf("after the rule ended: %+v", again)
 	}
-	// The owner revokes the other grant; then nothing is readable.
+	// The owner approves that one, reads work again, and the owner revokes it; then nothing
+	// is readable.
+	_, st, _ = v.treeTap(canon.TreeReadApprove, again.ID, 60, 0, "")
+	mustStatus(t, "approve again", st, 200)
+	if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy/indefinite"); st != 200 {
+		t.Fatalf("under the new grant: %d", st)
+	}
 	var view api.TreeView
-	mustStatus(t, "revoke", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: auto.ID}, &view), 200)
+	mustStatus(t, "revoke", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: again.ID}, &view), 200)
 	if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy/indefinite"); st != 403 {
 		t.Fatalf("after revoke: %d", st)
 	}

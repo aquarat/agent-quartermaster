@@ -4544,7 +4544,10 @@ organisations (404 otherwise, and during a migration).
   address covers the path and its grant is at least this long, and the rule has been armed by
   the owner's tap since the broker started (a restart or Close all pauses every rule:
   `rule_paused` on the rule's own request); otherwise `pending` and announced (push kind
-  `tree-read`). 429 when the host has five requests pending (all kinds), or past the rate above.
+  `tree-read`). A rule holds one live grant per path: a repeat for a path it already approved
+  answers 201 with that grant (the same `id`), renewed to `ttl_seconds` from now when it would
+  end sooner. 429 when the host has five requests pending (all kinds), past the rate above, or
+  when the rule that would approve the request already holds 16 live grants (no card is made).
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
@@ -4562,8 +4565,8 @@ organisations (404 otherwise, and during a migration).
   `denied` (with `owner_note` when the owner gave a reason), `expired`, `cancelled`, `revoked`
   (read grant ended), `stale` (write that could no longer apply; `note` says why).
 * `POST /v2/tree/requests/{id}/cancel` withdraws a pending request (409 otherwise).
-  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now (409 when
-  nothing is live). Neither needs the owner.
+  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now, and with
+  a rule every live grant it approved (409 when nothing is live). Neither needs the owner.
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
@@ -4573,7 +4576,9 @@ all) and `rule` (the rule that approved it without a card); for a write
 
 ## Web API (owner session)
 
-* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`.
+* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`. `live` lists every live
+  read grant and rule the owner approved, without a limit, then the grants rules approved
+  (`rule` set; the newest 500).
 * `POST /api/ui/tree/challenge` `{action, id, ttl_seconds?, standing_seconds?}` →
   `ChallengeResponse`. `action` `read-approve`, `read-deny`, `write-approve`, `write-deny`. For
   `read-approve`: `ttl_seconds` 1 to what was asked, `standing_seconds` 0 or at least
@@ -4585,8 +4590,8 @@ all) and `rule` (the rule that approved it without a card); for a write
   `TreeRequest`. The signer must be the owner; the record is derived again from the store and
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
-* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule. Session
-  only.
+* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
+  a rule every live grant it approved, listed or not. Session only.
 
 ## Canonical text (object `tree`, version 1)
 

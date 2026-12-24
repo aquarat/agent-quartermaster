@@ -891,8 +891,12 @@ aqmas tree end 01J...                        # done early: end the grant
   approved (default one hour, at most a day). The owner may also allow later reads of that
   branch without asking, for a limited time (a day unless the owner set longer); `aqmas tree
   request` then answers at once (after the bastion restarts, the next request waits for the
-  owner once more). At most 60 reads and
-  requests a minute; `audit` returns about a megabyte at most: page back with `--before ID`.
+  owner once more). Asking again for the same path under that rule renews the same grant; a
+  rule holds at most 16 live grants, so ask for the branch once and read below it rather than
+  asking for each path (`rate_limited` otherwise: end one with `aqmas tree end ID`, or wait).
+  When the owner or `aqmas tree end` ends a rule, the grants it approved end with it. At most
+  60 reads and requests a minute; `audit` returns about a megabyte at most: page back with
+  `--before ID`.
 - What you can see stops at the organisation boundary: the organisations that admit this
   host, the hosts admitted to them and this host. Another organisation's branch answers
   `not_found`, exactly like one that does not exist. Item names, rules and the audit entries
