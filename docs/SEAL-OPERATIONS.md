@@ -235,5 +235,8 @@ Use the shipped `deploy/bastion/aqmasd.service` limits. Key allocations need `ml
 `MADV_DONTDUMP` pages and fail closed if unavailable; test under the real service uid and
 syscall filter. Disable kernel crash dumps, hibernation, VM RAM snapshots and body tracing,
 avoid same-uid debugging, and disable swap or encrypt it with nonpersistent boot keys. The Go
-heap, HTTP, signer and WebCrypto libraries can make copies outside locked pages. Do not
+heap, HTTP, signer and WebCrypto libraries can make copies outside locked pages. **Close all**
+wipes the keys the broker holds, not those copies; a restart ends them. After a suspected
+read of the broker's memory, restart it, rekey the scopes used since the previous start and
+rotate what was open (BUCKETS.md §5, "What a wipe reaches"). Do not
 approve on a suspect host.

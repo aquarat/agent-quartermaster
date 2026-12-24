@@ -210,7 +210,13 @@ task).
 **Memory on the bastion.** Scope keys, bucket keys and KEKs live in dedicated locked pages
 (`mlock`, `MADV_DONTDUMP`); preflight the service uid's memlock limit and fail secret
 operations closed if locking fails. Scope keys and KEKs are wiped at the end of the tap; a
-bucket key is wiped when its last hold ends and no operation uses it. Preserve the
+bucket key is wiped when its last hold ends and no operation uses it. The page is the only
+place such a key is held: it is generated in the page or moved into it, the curve and the
+cipher are handed the page itself, and the copy the cipher object makes of a KEK is cleared
+after its use. What the libraries derive from a key while they work (per-message HPKE keys,
+stack copies in another form), a tap's packet and its transport key are not wiped; with a
+copy of the database they can open again what they opened, until the runtime reuses that
+memory or the broker restarts (BUCKETS.md §5, "What a wipe reaches"). Preserve the
 unprivileged service, `NoNewPrivileges`, empty capability set, private temp/devices and
 narrow writable paths; set a bounded `LimitMEMLOCK`, `LimitCORE=0`, a non-dumpable process,
 and disable crash dumps, hibernation, memory snapshots and body tracing. Disable swap or
@@ -247,7 +253,8 @@ caller-chosen HPKE nonce. Validate encoded public keys; domain-separate `info` b
 installation and purpose; bind attempt ID, boot epoch, the bound challenge and the signing
 credential in the AAD. The server keeps the ephemeral private key only in a bounded,
 expiring attempt map bound to session and purpose; it is evicted on use, failure, timeout
-and **Close all**. Strip PRF extension results from WebAuthn serialization on **both**
+and **Close all**. Evicted means released, not wiped: the key is an ordinary library
+object. Strip PRF extension results from WebAuthn serialization on **both**
 create and get; send only allowlisted public extension outputs. Do not modify signed
 authenticator data. No telemetry, exception dumps, caches or intermediary body capture.
 Treat client extension output as key material, **not signed proof**: proof is a valid bound

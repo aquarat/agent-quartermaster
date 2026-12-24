@@ -8,6 +8,7 @@ package seal
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math/big"
 	"strings"
 
 	"filippo.io/age"
@@ -47,37 +49,106 @@ const ScopeInstallation = "installation"
 
 var suiteKDF, suiteAEAD = hpke.HKDFSHA256(), hpke.AES128GCM()
 
-// NewKeyPair returns a fresh P-256 scalar in a locked page and its public point.
-// The ecdh library makes heap copies while generating; the page is the copy we keep.
-func NewKeyPair() (*Key, []byte, error) {
-	k, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
+// p256 multiplies by a scope, bucket or browser scalar. crypto/ecdh keeps clones of
+// every private key it is given on the ordinary heap, where nothing can wipe them and
+// Destroy does not reach. This older interface takes the scalar as a slice and hands
+// a 32-byte one unchanged to the same constant-time code, so the scalar is read from
+// its locked page and the page stays the only lasting copy (decision
+// 261224-202054-01). A variable so that a test can see what the curve is handed.
+var p256 = elliptic.P256()
+
+// p256Order is the order n of the group, big endian.
+var p256Order = elliptic.P256().Params().N.FillBytes(make([]byte, 32))
+
+// validScalar reports whether b is a P-256 private key: 32 bytes with 0 < b < n
+// (SEC 1 §2.3.6, the check crypto/ecdh makes). Constant time in the value.
+func validScalar(b []byte) bool {
+	if len(b) != 32 {
+		return false
 	}
+	var nonzero byte
+	borrow := 0
+	for i := 31; i >= 0; i-- {
+		nonzero |= b[i]
+		borrow = (int(b[i]) - int(p256Order[i]) - borrow) >> 8 & 1
+	}
+	return nonzero != 0 && borrow == 1
+}
+
+// NewKeyPair returns a fresh P-256 scalar in a locked page and its public point.
+// The scalar is drawn straight into the page (uniform bytes, drawn again until
+// 0 < d < n), so generating it leaves no copy anywhere else.
+func NewKeyPair() (*Key, []byte, error) {
 	sk, err := newKey()
 	if err != nil {
 		return nil, nil, err
 	}
-	b := k.Bytes()
-	copy(sk.page, b)
-	clear(b)
-	return sk, k.PublicKey().Bytes(), nil
-}
-
-func (k *Key) ecdh() (*ecdh.PrivateKey, error) {
-	if k == nil || k.page == nil {
-		return nil, errBucket
+	for ok := false; !ok; ok = validScalar(sk.page[:32]) {
+		rand.Read(sk.page[:32])
 	}
-	return ecdh.P256().NewPrivateKey(k.page[:32])
+	pub, err := sk.Public()
+	if err != nil {
+		sk.Destroy()
+		return nil, nil, err
+	}
+	return sk, pub, nil
 }
 
 // Public is the uncompressed point of a P-256 scalar key.
 func (k *Key) Public() ([]byte, error) {
-	p, err := k.ecdh()
+	if k == nil || k.page == nil || !validScalar(k.page[:32]) {
+		return nil, errBucket
+	}
+	x, y := p256.ScalarBaseMult(k.page[:32])
+	out := make([]byte, 65)
+	out[0] = 4
+	x.FillBytes(out[1:33])
+	y.FillBytes(out[33:])
+	return out, nil
+}
+
+// exchange is a Key as the private half of DHKEM(P-256). crypto/hpke accepts any
+// ecdh.KeyExchanger, so the one multiplication of a decapsulation reads the scalar
+// from the locked page. One exchange serves one open.
+type exchange struct {
+	k   *Key
+	pub *ecdh.PublicKey
+	dh  []byte // the shared secret handed to crypto/hpke; openFrom clears it
+}
+
+func (k *Key) exchange() (*exchange, error) {
+	b, err := k.Public()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := ecdh.P256().NewPublicKey(b)
 	if err != nil {
 		return nil, errBucket
 	}
-	return p.PublicKey().Bytes(), nil
+	return &exchange{k: k, pub: pub}, nil
+}
+
+func (e *exchange) PublicKey() *ecdh.PublicKey { return e.pub }
+func (e *exchange) Curve() ecdh.Curve          { return ecdh.P256() }
+
+// ECDH is the x coordinate of scalar × remote (SEC 1 §3.3.1). remote is a point
+// crypto/ecdh has validated: on the curve and not the point at infinity.
+func (e *exchange) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
+	if remote == nil || remote.Curve() != ecdh.P256() || e.k.page == nil {
+		return nil, errBucket
+	}
+	r := remote.Bytes()
+	if len(r) != 65 || r[0] != 4 {
+		return nil, errBucket
+	}
+	x, y := p256.ScalarMult(new(big.Int).SetBytes(r[1:33]), new(big.Int).SetBytes(r[33:]), e.k.page[:32])
+	defer clear(x.Bits())
+	defer clear(y.Bits())
+	if x.Sign() == 0 && y.Sign() == 0 {
+		return nil, errBucket
+	}
+	e.dh = x.FillBytes(make([]byte, 32))
+	return e.dh, nil
 }
 
 // Matches reports whether the scalar's public point is pub.
@@ -96,13 +167,6 @@ func publicKey(pub []byte) (hpke.PublicKey, error) {
 	}
 	return hpke.NewDHKEMPublicKey(p)
 }
-func (k *Key) hpke() (hpke.PrivateKey, error) {
-	p, err := k.ecdh()
-	if err != nil {
-		return nil, errBucket
-	}
-	return hpke.NewDHKEMPrivateKey(p)
-}
 
 // ValidPublic checks an uncompressed P-256 point.
 func ValidPublic(pub []byte) bool { _, err := publicKey(pub); return err == nil }
@@ -119,11 +183,16 @@ func (k *Key) openFrom(info, record []byte) ([]byte, error) {
 	if len(record) < 65+16 || len(record) > maxPayload+65+16 {
 		return nil, errBucket
 	}
-	sk, err := k.hpke()
+	x, err := k.exchange()
 	if err != nil {
 		return nil, err
 	}
+	sk, err := hpke.NewDHKEMPrivateKey(x)
+	if err != nil {
+		return nil, errBucket
+	}
 	b, err := hpke.Open(sk, suiteKDF, suiteAEAD, info, record)
+	clear(x.dh)
 	if err != nil {
 		return nil, errBucket
 	}

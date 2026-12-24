@@ -11,6 +11,17 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Sealed store: what a wipe reaches (security review, after 0.27.0)
+
+- `261224-202054-01-key-scalars-read-from-the-locked-page.md`: a scope key, a bucket key and
+  a KEK are used from their locked page (the P-256 multiplication through `crypto/elliptic`
+  under the standard library's HPKE, key pairs generated in the page, the cipher object's
+  copy of a KEK cleared), so wiping the page removes the key; no format change. The
+  documents say what is still not wiped (what the libraries derive per message, stack
+  copies, a tap's packet and transport key) and that Close all does not empty the process.
+  Awaits the owner: building with the runtime's experimental secret mode, which would erase
+  those too; whether the root-session card should say it.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

@@ -26,7 +26,7 @@ does that browser profile plus a copy of the broker's database, with no passkey 
 | Event | Format 1 (v0.4.1) | Format 2 |
 |---|---|---|
 | Stolen disk, DB copy or backup | Nothing without a PRF tap or the recovery key | Same |
-| Memory dump / brief root while running | Everything while unlocked | The buckets open at that instant (§5), plus Go heap copies the broker cannot wipe until the garbage collector reuses them: a parsed CA key, the Cloudflare token string during a proxied call, env values as Go strings while a release is collected or a reveal is sealed, the recovery identity text and parsed age identity during a drill, a recovery enrol or `seal-recover`, format-1 entries decrypted during migration staging, and the staging drill key. Scope keys live only for the length of a tap (an abandoned passkey-enable stage: at most five minutes, §7) |
+| Memory dump / brief root while running | Everything while unlocked | The buckets open at that instant (§5), plus Go heap copies the broker cannot wipe until the garbage collector reuses them: a parsed CA key, the Cloudflare token string during a proxied call, env values as Go strings while a release is collected or a reveal is sealed, the recovery identity text and parsed age identity during a drill, a recovery enrol or `seal-recover`, format-1 entries decrypted during migration staging, the staging drill key, a pasted or generated Vault secret waiting for its tap, and **the working values of every open since the last restart** (what the libraries derive for one message, a tap's packet and its single-use transport key; §5, "What a wipe reaches"). A scope key, a bucket key and a KEK are each held once, in a locked page that is wiped: scope keys and KEKs live only for the length of a tap (an abandoned passkey-enable stage: at most five minutes, §7). Left-over working values, with a copy of the database, can open again what they opened: a bucket that is closed now, or a scope whose tap's packet is still in memory. An image can therefore show more than the buckets open at that instant; how much depends on how much of that memory has been reused since. Only a restart ends it |
 | Malicious approval page (edge or browser) during one tap | KEK; with a DB copy, everything | KEKs of **at most two scopes**; with a DB copy, those scopes' buckets. It can also redirect the tap itself, e.g. turn it into a Reveal to a key it chose, as in format 1. Two "please retry" taps can cover four scopes |
 | Persistent root | Everything once unlocked | Every bucket as it is used, every scope a tap yields. **Buckets do not defend against persistent root.** |
 | DB writer (tampering) | Payload AEAD under the MK caught forged records | Records and bucket wraps are public-key encrypted: a DB writer can substitute ciphertexts, or a bucket or scope public key so later writes go to its key. A substituted key is refused the next time that bucket or scope is opened (the opened scalar must match), but values written in between were exposed. DB integrity was never a goal ([SEALED.md](SEALED.md)); this is stated, not fixed |
@@ -284,6 +284,32 @@ replaces format 1's **Lock now** and needs no restart. Format 1's lock state, un
 ceremony, combined unlock+window and lock-protected route allowlist are gone; sign-in never
 opened anything and still does not.
 
+**What a wipe reaches.** A scope key, a bucket key and a KEK each exist in one place, a locked
+page (`mlock`, kept out of core dumps). The key is generated in that page or decrypted and
+moved into it, the P-256 and XChaCha20 code is handed the page itself, and the copy the
+XChaCha20-Poly1305 object makes of a KEK is cleared after its one use; wiping the page (end
+of the tap, last hold gone, Close all) removes the key. The broker cannot wipe what the Go
+runtime and its cryptographic libraries allocate while they work, and nothing forces the
+runtime to reuse that memory:
+
+* the keys HPKE derives for one message when a bucket wrap, a record or a tap's packet is
+  opened (measured: one copy of the message's shared secret per open, still there after a
+  garbage collection);
+* a key in another representation on the goroutine's stack while it is multiplied with or
+  decrypted with, until later calls overwrite it;
+* a tap's packet as it arrived and the single-use transport key it was sealed to, both
+  released and not wiped;
+* the decrypted values themselves where they become Go strings or parsed keys (§1).
+
+With a copy of the database such left-overs open what they opened: those of a bucket wrap
+give that bucket's key although the bucket is closed, and a packet with its transport key
+gives that tap's KEKs and through them the scope. Close all makes the broker unable to use
+anything without a new tap; it does not empty the process's memory, and neither does the
+close before a root session on the bastion ([BASTION-ACCESS.md](BASTION-ACCESS.md) §4). A
+restart does. After a suspected read of the broker's memory: restart, rekey the scopes used
+since the previous start (§7) and rotate what was open (decision
+`261224-202054-01-key-scalars-read-from-the-locked-page.md`).
+
 **Lock alert.** The separate alert service is unchanged: the broker writes `locked <epoch>`
 at every start, so the owner hears that a restart paused grants.
 
@@ -501,6 +527,13 @@ recovery open of every bucket; passkey enable, remove and rekey; sentinel scans 
 WAL and output; canonical binding of every new action. Interop: migrate a store made by the
 v0.4.1 binary, then SSH grant, `aqmas run`, Reveal, `aqmas sign`, a window, restart, recovery
 drill.
+
+Key memory (§5, "What a wipe reaches"): every multiplication by a scope, bucket or browser
+scalar is handed the key's locked page; the scalar check, generated key pairs, the shared
+secret and an HPKE open agree with `crypto/ecdh` and `crypto/hpke`; the cipher object's copy
+of a key is zero after its use and not before. These tests see what the broker hands to a
+library, not what a library copies inside: scan the process's memory for the keys again when
+the Go toolchain or `golang.org/x/crypto` changes.
 
 Remembered browsers (§13): Go round-trips and every binding of the two ciphertexts; the
 sealed KEKs are released only inside a valid tap by their own passkey, once, never for

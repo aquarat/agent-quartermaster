@@ -5,11 +5,14 @@ package seal
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"unicode/utf8"
+	"unsafe"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -86,6 +89,21 @@ func tuple(role string, fields ...[]byte) []byte {
 	return b
 }
 
+// wipeCipher clears the copy of the key that the XChaCha20-Poly1305 object keeps on
+// the ordinary heap, which Destroy does not reach. The object is a pointer to a struct
+// holding only that byte array; an object of any other shape is left alone (and
+// TestCipherKeyIsWiped fails).
+func wipeCipher(a cipher.AEAD) {
+	v := reflect.ValueOf(a)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return
+	}
+	t := v.Type().Elem()
+	if t.Kind() == reflect.Struct && t.NumField() == 1 && t.Field(0).Type.Kind() == reflect.Array && t.Field(0).Type.Elem().Kind() == reflect.Uint8 {
+		clear(unsafe.Slice((*byte)(v.UnsafePointer()), t.Size()))
+	}
+}
+
 // Wire record: one suite octet || 24 random nonce bytes || ciphertext/tag.
 // AAD also commits to suite 1. No caller-supplied nonce, even on a retry.
 func (k *Key) encrypt(data, aad []byte) ([]byte, error) {
@@ -96,6 +114,7 @@ func (k *Key) encrypt(data, aad []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer wipeCipher(a)
 	b := make([]byte, 25, 25+len(data)+a.Overhead())
 	b[0] = 1
 	rand.Read(b[1:])
@@ -109,6 +128,7 @@ func (k *Key) open(dst, record, aad []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer wipeCipher(a)
 	b, err := a.Open(dst, record[1:25], record[25:], aad)
 	if err != nil {
 		return nil, errRecord
