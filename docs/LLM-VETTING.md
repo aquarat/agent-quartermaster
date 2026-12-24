@@ -226,8 +226,9 @@ One JSON document per event, `aqmas.vet.input/1`, built by the broker from **com
 | `claims` | the requester, **not enforced** | `reason` (`--why`), `requester` {tool, session_id, cwd, user, pid}, artifact names |
 | `context` | the broker | the requesting host's last 24 hours as structure (kinds, targets or paths, TTLs, outcomes, ages, counts), never earlier free text. Each history item carries its own scope and that scope's allowed vetters; the vetting service shows an item to a vetter only if the item's scope allows that vetter (when built, and still at call time) and removes both tags before sending, so one organisation's history never reaches a vetter that organisation does not allow |
 
-Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (each write through the proxy, forwarded or
-refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `sign`, `ssh-key`,
+Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (a write through the proxy, forwarded or
+refused, after the fact; per host up to the bound in §4), `bastion`, `setup`, `env-release`,
+`env-proposal`, `sign`, `ssh-key`,
 `enrollment`. `github` is a known kind name (`vetapi.KindGitHub`) but nothing builds or sends
 it yet: its fields and a withholding group for repository names are a follow-up. Per-kind fields: [API.md](API.md#vetting-input-aqmasvetinput1).
 
@@ -282,6 +283,17 @@ and after every change, and attaches labels. It keeps a small ledger (`vet_objec
 broker's database: kind, ID, host, scope, a short label such as the target or path, TTL,
 outcome; kept 8 days) for two things: the history in later inputs, and which objects still need
 a label. History therefore covers requests since vetting was installed.
+
+**Cloudflare writes are bounded per host** (decision
+[`261224-202715-01`](decisions/261224-202715-01-vetting-cloudflare-writes-per-host.md)). The
+proxy allows a host hundreds of calls a minute, and a write it refuses needs no grant, while
+every input costs a model call per vetter and prompt. So of one host's writes at most 20
+forwarded and 20 refused ones per ten minutes become inputs (`vetWriteLimit`, `vetWriteWindow`);
+the rest are dropped before they are queued and counted with the dropped events the page
+shows. The two are counted apart, so refused writes cannot use up the room of the host's
+forwarded ones, and one host's writes never use up another's. The audit rows of the writes are
+not affected: this bounds what is vetted, not what is recorded. The hook runs in the proxy's
+request goroutine and recovers from a panic like the feeder's steps.
 
 **Labels** come from stored state, without hooks in the decision code: every minute the feeder
 reads the oldest objects that are not final, at most 200 and for at most 2 seconds a pass (the

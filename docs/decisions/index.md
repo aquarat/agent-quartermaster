@@ -22,6 +22,11 @@ those decisions in their "owner decisions" sections.
   connection after carrying the request, and so reports no tokens, is costed at an upper bound
   (a token per request byte, the whole output limit) instead of 0, so caps and a replay's
   limit count it; not `cost_unknown`, which no cap can count (for the owner).
+- `261224-202715-01-vetting-cloudflare-writes-per-host.md`: of one host's Cloudflare writes at
+  most 20 forwarded and 20 refused ones per ten minutes become vetting inputs (a refused write
+  needs no grant, and one host could keep every vetter's queue full); the rest are dropped
+  before queueing and counted; the proxy's write hook recovers from a panic; the numbers are
+  constants (for the owner).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

@@ -3621,7 +3621,9 @@ older service sends none of them (and never calls a cloud vetter without a confi
 
 * `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
   "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped, builtin_prices}`
-  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form). `configured` is
+  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form;
+  `dropped`: events the broker did not hand over since it started, because its queue was full or
+  because a host's Cloudflare writes were over the per-host bound, LLM-VETTING.md §4). `configured` is
   false without `[vetting] socket`; then every other route answers 409. Archived organisations
   are listed (and pushed to the service) with `archived: true`: their data keeps its retention
   and can be purged.

@@ -76,6 +76,17 @@ type vetFeed struct {
 	// reachSeen/reachState: what noteReach last recorded in this process.
 	reachSeen  atomic.Bool
 	reachState atomic.Value
+	// writes counts each host's Cloudflare writes handed over in its current window
+	// (admitWrite).
+	writeMu sync.Mutex
+	writes  map[int64]*vetWriteCount
+}
+
+// vetWriteCount is one host's Cloudflare writes since the start of its window: forwarded ones
+// and refused ones, counted apart.
+type vetWriteCount struct {
+	since time.Time
+	n     [2]int
 }
 
 type vetEvent struct {
@@ -159,9 +170,64 @@ func (s *Server) vetOnWrite() func(cfproxy.WriteEvent) {
 // vetMaxWriteFields bounds what one Cloudflare write keeps in the queue.
 const vetMaxWriteFields = 16 << 10
 
+// A host's Cloudflare writes become inputs only up to vetWriteLimit forwarded and vetWriteLimit
+// refused ones per vetWriteWindow. The proxy lets a host make hundreds of calls a minute, and a
+// write it refuses needs no grant at all, while every input is a model call per vetter and
+// prompt: without a bound one enrolled host could keep the vetters' queues full (the inputs of
+// every other host then go stale without a vote) and run up provider cost. Writes over the
+// bound are dropped and counted like events a full queue drops. Refused writes are counted
+// apart so that they cannot use up the room of the host's forwarded ones.
+const (
+	vetWriteLimit  = 20
+	vetWriteWindow = 10 * time.Minute
+)
+
+// admitWrite reports whether one more Cloudflare write of the host may become an input, and
+// counts it.
+func (v *vetFeed) admitWrite(host int64, refused bool, now time.Time) bool {
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	over := func(c *vetWriteCount) bool { return now.Sub(c.since) >= vetWriteWindow || now.Before(c.since) }
+	c := v.writes[host]
+	if c == nil || over(c) {
+		// A new window for this host; the windows of other hosts that are over are forgotten,
+		// so the map holds only hosts that wrote in the last window.
+		for id, o := range v.writes {
+			if over(o) {
+				delete(v.writes, id)
+			}
+		}
+		if v.writes == nil {
+			v.writes = map[int64]*vetWriteCount{}
+		}
+		c = &vetWriteCount{since: now}
+		v.writes[host] = c
+	}
+	i := 0
+	if refused {
+		i = 1
+	}
+	if c.n[i] >= vetWriteLimit {
+		return false
+	}
+	c.n[i]++
+	return true
+}
+
 // vetCFWrite is the Cloudflare proxy's write hook (installed only when vetting is configured).
-// The allow-listed fields are capped here, before the event is queued.
+// The allow-listed fields are capped here, before the event is queued. The proxy calls it in
+// the request's own goroutine, so it recovers like every step of the feeder: nothing that goes
+// wrong here may reach the proxy's answer.
 func (s *Server) vetCFWrite(e cfproxy.WriteEvent) {
+	v := s.vet
+	if v == nil {
+		return
+	}
+	defer v.recovered("cf-write")
+	if !v.admitWrite(e.HostID, e.Refused, s.now()) {
+		v.dropped.Add(1)
+		return
+	}
 	cut := false
 	if len(e.Fields) > vetMaxWriteFields {
 		e.Fields, cut = nil, true
