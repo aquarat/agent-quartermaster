@@ -155,6 +155,31 @@ links the apps, and says how to choose a topic and where it is configured; with 
 (section 3). When the broker publishes to an address phones cannot reach (its own ntfy server
 over the LAN), set the address phones subscribe at ("Phones subscribe at", below).
 
+### After a decision: what was applied
+
+After every decision the broker publishes what it applied (title `aqmas: decision`), built
+from the signed action and from nothing the page sent. It is the check against a page that
+showed one thing and had another signed (DESIGN.md "Approval channel"): compare it with the
+card you approved. The text has two parts (decision
+`decisions/261224-202650-01-applied-notice-text.md`):
+
+- First, always whole and in this order: the item (`organisation/service/item:`, on a broker
+  with organisations), the action, what it is for, the requesting host, how long (`ttl 600s`,
+  or `ttl INDEFINITE`), the "don't ask again" rule (`standing 4h` or `standing 3600s`, in the
+  unit that was signed; `standing INDEFINITE`; `standing 0h` when the approval made no rule),
+  the Ref (`[ref ABC123]`), then `INDEFINITE until revoked` and `(beyond soft cap)` when so.
+- Then, after `: `, the text whose length the requester chose: a Cloudflare request's scope
+  parameters, or the words of a command. Only this part is shortened (it then ends in `…`), so
+  a long path or name cannot push the duration, the rule or the Ref out of the notice.
+
+```
+personal/fleet/db-1: aqmas: approve ssh alice@db-1 for hosta, ttl 600s, standing 3600s [ref ABC123]
+client-a/dns/example-com: aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 3600s, standing 0h [ref ABC123]: name=*.example.com;zone=example.com
+personal/fleet/db-1: aqmas: approve exec on db-1 as alice for hosta, standing 0h [ref ABC123]: uname -a
+```
+
+The text of an ntfy notice is at most 1000 bytes (ntfy takes 4096 for a message).
+
 ### 1. Choose a topic
 
 - On the public server: `https://ntfy.sh/<long random name>`, for example

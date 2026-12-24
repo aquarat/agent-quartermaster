@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Notifier sends notifications; the zero value (empty TopicURL) does nothing.
@@ -54,6 +55,41 @@ func (n *Notifier) Send(title, text, clickURL string) {
 	go n.send(title, text, clickURL)
 }
 
+// MaxText is the most bytes of a notice's text that are published. ntfy takes 4096 bytes for
+// a message, which here also carries the click URL. The fixed part of an applied notice (see
+// Fit) stays well below it with every name at its greatest length.
+const MaxText = 1000
+
+// Fit joins the two parts of a notice whose end is text a requester chose: fixed, which must
+// arrive whole, then ": " and as much of chosen as MaxText leaves, cut on a character boundary
+// and marked "…". Callers put what the owner checks (what was applied, for how long, for which
+// host, the Ref) in fixed, in a fixed order, and only requester-chosen text in chosen.
+func Fit(fixed, chosen string) string {
+	const sep, mark = ": ", "…"
+	if chosen == "" {
+		return fixed
+	}
+	room := MaxText - len(fixed) - len(sep)
+	if len(chosen) <= room {
+		return fixed + sep + chosen
+	}
+	if room < len(mark) {
+		return fixed
+	}
+	return fixed + sep + cut(chosen, room-len(mark)) + mark
+}
+
+// cut shortens s to at most max bytes without splitting a character.
+func cut(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 func clean(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
@@ -61,10 +97,7 @@ func clean(s string, max int) string {
 		}
 		return r
 	}, s)
-	if len(s) > max {
-		s = s[:max]
-	}
-	return s
+	return cut(s, max)
 }
 
 func (n *Notifier) send(title, text, clickURL string) {
@@ -98,7 +131,7 @@ func (n *Notifier) publish(parent context.Context, title, text, clickURL string)
 	if topic == "" {
 		return ErrNoChannel
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, topic, strings.NewReader(clean(text, 300)+"\n"+clickURL))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, topic, strings.NewReader(clean(text, MaxText)+"\n"+clickURL))
 	if err != nil {
 		n.logErr()
 		return errors.New("ntfy publish failed")

@@ -11,6 +11,15 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Notices of what was applied (security review of 0.27.0)
+
+- `261224-202650-01-applied-notice-text.md`: the notice of an applied decision is built in two
+  parts: a fixed part (item, action, what for, host, TTL, the rule, the Ref, `INDEFINITE`,
+  `beyond soft cap`) in one order and never cut, then the text the requester chose (Cloudflare
+  scope parameters, a command), which alone is shortened; a rule is named in the unit it was
+  signed in (`standing 4h`, `standing 3600s`, `standing INDEFINITE`); an ntfy text is at most
+  1000 bytes (was 300), cut between characters. Awaits the owner's confirmation.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

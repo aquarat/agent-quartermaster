@@ -870,21 +870,30 @@ func (s *Server) handleEnrollmentItem(w http.ResponseWriter, r *http.Request, _ 
 // notifyDecision pushes what was just signed and applied, as an out-of-band check: if code on
 // the approval origin showed one action but had another signed, this push reveals it.
 func (s *Server) notifyDecision(sg canon.Signed) {
-	s.notify.Send("aqmas: decision", appliedText(sg.Action), s.cfg.PublicBaseURL+"/")
+	s.notify.Send("aqmas: decision", appliedNotice(sg.Action), s.cfg.PublicBaseURL+"/")
 }
 
-// appliedText is what the notice of an applied decision says, built from the signed action.
-func appliedText(a canon.Action) string {
+// appliedText is what the notice of an applied decision says, built from the signed action
+// in two parts (docs/NOTIFICATIONS.md "After a decision"). fixed is what the owner compares
+// with the card, in one order for every kind: the item, the action, what it is for, the
+// requesting host, how long, the "don't ask again" rule, the Ref, and INDEFINITE and "beyond
+// soft cap" when so. Each field in it is bounded where it is accepted (names, slugs, login
+// users and scope names by their patterns), so it is published whole. chosen is text the
+// requester wrote at a length of its choosing (Cloudflare scope parameters, a command): it
+// comes last, and notify.Fit shortens it to the room that is left.
+func appliedText(a canon.Action) (fixed, chosen string) {
 	text := fmt.Sprintf("aqmas: %s %s %s", a.Action, a.Object, a.ID)
 	switch a.Object {
 	case canon.ObjectRequest:
 		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s, %s, %s", a.Action, a.Kind, a.LoginUser, a.Target, a.RequestingHost, ttlWords(a), standingWords(a))
 		if a.Kind == api.KindCloudflare {
-			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, %s, %s", a.Action, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost, ttlWords(a), standingWords(a))
+			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, %s, %s", a.Action, a.Scope, a.Mode, a.RequestingHost, ttlWords(a), standingWords(a))
+			chosen = a.ScopeParams
 		}
 		if a.Kind == api.KindExec {
 			argv, _ := execspec.DecodeList(a.Argv)
-			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s, %s: %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, standingWords(a), execShort(argv))
+			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s, %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, standingWords(a))
+			chosen = execShort(argv)
 		}
 	case canon.ObjectExecTemplates:
 		var c api.ExecTemplatesChange
@@ -918,7 +927,8 @@ func appliedText(a canon.Action) string {
 	case canon.ObjectStanding, canon.ObjectGrant:
 		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s", a.Action, a.Object, a.LoginUser, a.Target, a.RequestingHost)
 		if a.Kind == api.KindCloudflare {
-			text = fmt.Sprintf("aqmas: %s %s cloudflare %s (%s) for %s", a.Action, a.Object, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost)
+			text = fmt.Sprintf("aqmas: %s %s cloudflare %s (%s) for %s", a.Action, a.Object, a.Scope, a.Mode, a.RequestingHost)
+			chosen = a.ScopeParams
 		}
 	case canon.ObjectPasskey:
 		if a.Action == canon.ActionRename {
@@ -943,7 +953,7 @@ func appliedText(a canon.Action) string {
 	if a.OrgID != "" {
 		text = a.OrgSlug + "/" + a.ServiceSlug + "/" + a.SetSlug + ": " + text
 	}
-	return text
+	return text, chosen
 }
 
 // ttlWords is how long an approval lasts, as the applied notice says it.

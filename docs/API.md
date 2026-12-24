@@ -337,7 +337,9 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   page that showed something else is noticed on the phone. The rule is named in the unit it
   was signed in: `standing 1h` (`standing_hours`), `standing 3600s` (`standing_seconds`),
   `standing INDEFINITE`; `standing 0h` means the approval made no rule. A grant until revoked
-  reads `ttl INDEFINITE`.
+  reads `ttl INDEFINITE`. These fields and the Ref are never cut; text whose length the
+  requester chose (Cloudflare scope parameters, a command) follows after `: ` and is what is
+  shortened (NOTIFICATIONS.md "After a decision: what was applied").
 
 ### Notifications (Settings → Notifications)
 
@@ -1024,7 +1026,9 @@ exit 3. The forms below show the personal item without a path.
 - Challenges/decisions use the same endpoints (`/api/ui/requests/{id}/challenge|decide`,
   `/api/ui/standing/{id}/...`, `/api/ui/grants/{id}/...`) with the 5.4 canonical text.
 - After every Cloudflare decision aqmasd pushes what it applied:
-  `aqmas: approve cloudflare cf.dns.edit zone=example.com (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]`.
+  `aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]: zone=example.com`.
+  The scope parameters come last and are the only part that is shortened
+  (NOTIFICATIONS.md "After a decision: what was applied").
 - Audit entries for Cloudflare: `cf_auto_approve`, `cf_write`, `cf_refused`, `cf_token_mint`,
   `cf_token_delete`, `cf_token_orphan` (object `grant:<id>` or `request:<id>`).
 

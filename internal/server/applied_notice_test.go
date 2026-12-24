@@ -1,11 +1,16 @@
 package server
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/server/canon"
+	"github.com/aquarat/agent-quartermaster/internal/server/notify"
 )
 
 // The applied notice names the rule an approval makes in whichever field it was signed:
@@ -37,7 +42,7 @@ func TestAppliedNoticeSaysTheRule(t *testing.T) {
 	} {
 		a := c.a
 		c.set(&a)
-		got := appliedText(a)
+		got := appliedNotice(a)
 		for _, w := range append(c.want, "approve", "for hosta", "[ref ABC123]") {
 			if !strings.Contains(got, w) {
 				t.Errorf("%s: %q lacks %q", c.name, got, w)
@@ -45,6 +50,81 @@ func TestAppliedNoticeSaysTheRule(t *testing.T) {
 		}
 		if a.StandingHours == 0 && !a.StandingIndefinite && a.StandingSeconds > 0 && strings.Contains(got, "standing 0h") {
 			t.Errorf("%s: %q says there is no rule", c.name, got)
+		}
+	}
+}
+
+// The fixed part of an applied notice is published whole with every name at its greatest
+// length; what the requester chose comes after it and is what is shortened.
+func TestAppliedNoticeKeepsItsFixedPart(t *testing.T) {
+	bodies := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies <- string(b)
+	}))
+	defer srv.Close()
+	n := &notify.Notifier{TopicURL: srv.URL + "/topic", Client: srv.Client()}
+	const click = "https://aqmas.example.com/"
+	name := strings.Repeat("n", 63) // the longest host, target and slug
+	user := strings.Repeat("u", 32) // the longest login user
+	bind := api.ScopeBinding{OrgID: strings.Repeat("a", 32), OrgSlug: name, ServiceSlug: name, SetSlug: name}
+	id := "01HZZZZZZZZZZZZZZZZZABC123"
+	// A cf.call path at its limit (253) and far past it: the notice may not depend on the limit.
+	path := "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/" + strings.Repeat("a", 253-59)
+	for _, c := range []struct {
+		name   string
+		a      canon.Action
+		must   []string
+		chosen string // how the requester's text starts
+		whole  bool   // the requester's text fits
+	}{
+		{"cloudflare, a path at its limit", canon.Action{Action: "approve", Object: canon.ObjectRequest, ID: id, Kind: api.KindCloudflare, ScopeBinding: bind,
+			RequestingHost: name, Scope: "cf.call", ScopeParams: "method=PUT;path=" + path, Mode: api.CFModeToken, TTLSeconds: 28800, StandingHours: 24, BeyondSoft: true},
+			[]string{"approve cloudflare cf.call (token) for " + name, "ttl 28800s", "standing 24h", "[ref ABC123]", "(beyond soft cap)"}, "method=PUT;path=/accounts/", true},
+		{"cloudflare, longer than any limit", canon.Action{Action: "approve", Object: canon.ObjectRequest, ID: id, Kind: api.KindCloudflare, ScopeBinding: bind,
+			RequestingHost: name, Scope: "cf.dns.edit", ScopeParams: "name=" + strings.Repeat("a.", 2000) + "example.com;zone=example.com", Mode: api.CFModeProxy,
+			Indefinite: true, StandingIndefinite: true, BeyondSoft: true, StandingBeyondSoft: true},
+			[]string{"approve cloudflare cf.dns.edit (proxy) for " + name, "ttl INDEFINITE", "standing INDEFINITE", "[ref ABC123]", "INDEFINITE until revoked", "(beyond soft cap)"}, "name=a.a.", false},
+		{"cloudflare, a grant revoked", canon.Action{Action: "revoke", Object: canon.ObjectGrant, ID: id, Kind: api.KindCloudflare, ScopeBinding: bind,
+			RequestingHost: name, Scope: "cf.call", ScopeParams: "method=PUT;path=" + strings.Repeat("/a", 2000), Mode: api.CFModeToken, Indefinite: true},
+			[]string{"revoke grant cloudflare cf.call (token) for " + name, "[ref ABC123]", "INDEFINITE until revoked"}, "method=PUT;path=/a/a", false},
+		{"exec", canon.Action{Action: "approve", Object: canon.ObjectRequest, ID: id, Kind: api.KindExec, ScopeBinding: bind,
+			RequestingHost: name, Target: name, LoginUser: user, Argv: `["printf","` + strings.Repeat("é", 4000) + `"]`, TTLSeconds: 60, StandingSeconds: 86400},
+			[]string{"approve exec on " + name + " as " + user + " for " + name, "standing 86400s", "[ref ABC123]"}, "printf éé", true},
+		{"ssh", canon.Action{Action: "approve", Object: canon.ObjectRequest, ID: id, Kind: api.KindSSH, ScopeBinding: bind,
+			RequestingHost: name, Target: name, LoginUser: user, TTLSeconds: 2592000, StandingSeconds: 2592000, StandingBeyondSoft: true},
+			[]string{"approve ssh " + user + "@" + name + " for " + name, "ttl 2592000s", "standing 2592000s", "[ref ABC123]", "(beyond soft cap)"}, "", true},
+	} {
+		fixed, chosen := appliedText(c.a)
+		text := appliedNotice(c.a)
+		if err := n.Deliver(t.Context(), "aqmas: decision", text, click); err != nil {
+			t.Fatal(err)
+		}
+		got := <-bodies
+		body, ok := strings.CutSuffix(got, "\n"+click)
+		if !ok || !utf8.ValidString(body) || len(body) > notify.MaxText {
+			t.Errorf("%s: published %d bytes, valid UTF-8 %t: %q", c.name, len(body), utf8.ValidString(body), got)
+		}
+		if want := name + "/" + name + "/" + name + ": aqmas: "; !strings.HasPrefix(fixed, want) || !strings.HasPrefix(body, fixed) {
+			t.Errorf("%s: the fixed part %q is not whole at the start of %q", c.name, fixed, body)
+		}
+		for _, m := range c.must {
+			if !strings.Contains(fixed, m) {
+				t.Errorf("%s: the fixed part %q lacks %q", c.name, fixed, m)
+			}
+		}
+		rest := strings.TrimPrefix(body, fixed)
+		switch {
+		case c.chosen == "":
+			if rest != "" || chosen != "" {
+				t.Errorf("%s: unexpected text after the fixed part: %q", c.name, rest)
+			}
+		case !strings.HasPrefix(rest, ": "+c.chosen):
+			t.Errorf("%s: after the fixed part comes %q, want the requester's text", c.name, rest)
+		case c.whole && rest != ": "+chosen:
+			t.Errorf("%s: the requester's text was cut though it fits: %q", c.name, rest)
+		case !c.whole && (!strings.HasSuffix(rest, "…") || len(body) < notify.MaxText-4):
+			t.Errorf("%s: the requester's text is not cut to the room left (%d bytes): %q", c.name, len(body), rest)
 		}
 	}
 }
