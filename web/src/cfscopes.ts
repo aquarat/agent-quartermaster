@@ -80,7 +80,7 @@ const SCOPES: CFScopeDesc[] = [
     can: [
       "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata (of Pages: the projects' names and domains).",
       "Read the account's rulesets, IP and hostname lists, Worker cron triggers, Worker and Pages custom domains, and Turnstile widgets (their secret keys hidden).",
-      "Read that configuration as it was written: Access policies and groups name the people they allow (email addresses), email routing rules name where mail is forwarded, DNS records include TXT values, and a rule's expression or header value holds whatever was typed into it.",
+      "Read that configuration as it was written: Access policies and groups name the people they allow (email addresses), email routing rules name where mail is forwarded, a Worker's versions and deployments name who made them, DNS records include TXT values, and a rule's expression or header value holds whatever was typed into it.",
       "Have Cloudflare check a zone rule change without making it (a dry run, as OpenTofu's plan sends), under the same checks as the change itself.",
     ],
     cannot: [

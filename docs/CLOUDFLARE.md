@@ -225,7 +225,8 @@ account ruleset dry runs included (cf.read's dry runs are zone rulesets only).
 
 What `cf.read` returns without a tap is configuration as it was written, and the approval
 page says so: Access policies and groups name the people they allow (email addresses), email
-routing rules name the addresses mail is forwarded to, DNS records include TXT values, and a
+routing rules name the addresses mail is forwarded to, a Worker's versions and deployments
+name who made them (`author_email`), DNS records include TXT values, and a
 rule's expression or a header-transform value holds whatever was typed into it (decision
 `261218-160157-01`). Not in it: what Cloudflare stores as a credential (API and tunnel
 tokens, Worker and Pages secrets, a Turnstile secret, a service token's secret), a Pages

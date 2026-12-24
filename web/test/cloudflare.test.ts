@@ -260,6 +260,7 @@ describe("cloudflare describe()", () => {
     const cannot = rd.cannot.join(" ");
     expect(can).toMatch(/of Pages: the projects' names and domains/);
     expect(can).toMatch(/Access policies and groups name the people they allow \(email addresses\)/);
+    expect(can).toMatch(/a Worker's versions and deployments name who made them/);
     expect(can).toMatch(/expression or header value holds whatever was typed into it/);
     expect(cannot).toMatch(/Pages project's environment variables, bindings, build settings, deployments or build logs/);
     expect(cannot).not.toMatch(/personal data/);
