@@ -2726,7 +2726,14 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   `setup.params` the canonical `{"old_sha256":…,"config":…}`). The page shows the line
   difference against `GET /api/ui/config/file` (`{text, sha256, path, max_bytes}`, the owner's
   session), but only after checking that file's SHA-256 is the signed `old_sha256`; otherwise
-  it says the proposal would be refused. The card is marked "Changes aqmas itself".
+  it says the proposal would be refused. The card is marked "Changes aqmas itself". That
+  route needs only a session, so it refuses what `GET /v2/config` refuses, with the same 409:
+  a file that holds `[ntfy] topic_url` (the page shows the topic only after a passkey tap of
+  its own, "Notifications") or one that does not parse; the card then says it cannot show the
+  difference, and no proposal can be waiting against such a file. 404 when the broker was not
+  started from a file. A read that is answered is audited `config_file_read` (object `config`,
+  detail `sha256=… passkey=…`), once per session and version of the file (decision
+  `261224-202043-02`).
 * The signed setup canonical's `params` may be up to 48 KiB for `config-apply` (16 KiB for
   every other task).
 * The runner checks again, itself: the file on the machine has `old_sha256`, the new one

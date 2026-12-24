@@ -11,6 +11,13 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## What a web session does without a passkey tap (review of 0.27.0)
+
+- `261224-202043-02-config-file-owner-route.md`: `GET /api/ui/config/file` refuses a file
+  that holds `[ntfy] topic_url` or does not parse, as `GET /v2/config` does (409, the same
+  function); refused, not redacted, since no proposal can be waiting against such a file; an
+  answered read is audited `config_file_read` once per session and version of the file.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

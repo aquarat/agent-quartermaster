@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,6 +88,82 @@ func TestConfigProposals(t *testing.T) {
 	requireNoError(t, os.WriteFile(file, []byte(proposalFile+"\n[ntfy]\ntopic_url = \"https://ntfy.example.com/secret\"\n"), 0o600))
 	if st, _ := agentDo(t, b.host, "GET", b.agent.URL+"/v2/config", nil, nil); st != http.StatusConflict {
 		t.Fatalf("show with a topic URL: %d", st)
+	}
+}
+
+// The owner's page reads the file with a session alone, so it is refused the file a host is
+// refused: one that holds the notification topic URL (shown only after a passkey tap of its
+// own). A read that is answered is audited once per session and version of the file.
+func TestOwnerConfigFileWithholdsTopic(t *testing.T) {
+	const topic = "https://ntfy.example.com/aqmas-sentinel-topic?auth=sentinel"
+	for _, organised := range []bool{false, true} {
+		b := newBastion(t, nil)
+		if organised {
+			organise(t, b.env)
+		}
+		file := filepath.Join(t.TempDir(), "config.toml")
+		b.s.configPath = file
+		reads := func() (n int, detail string) {
+			t.Helper()
+			rows, err := b.s.store.DB().Query(`SELECT detail FROM audit WHERE action='config_file_read' AND actor='owner' AND object='config' ORDER BY id`)
+			requireNoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				requireNoError(t, rows.Scan(&detail))
+				n++
+			}
+			requireNoError(t, rows.Err())
+			return n, detail
+		}
+		get := func() (int, string) {
+			t.Helper()
+			req, err := http.NewRequest("GET", b.web.URL+"/api/ui/config/file", nil)
+			requireNoError(t, err)
+			req.Header.Set("Cookie", sessionCookie+"="+b.sess)
+			resp, err := http.DefaultClient.Do(req)
+			requireNoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			requireNoError(t, err)
+			return resp.StatusCode, string(body)
+		}
+
+		// With the topic in it: refused, nothing of the file in the answer, nothing recorded
+		// as read.
+		requireNoError(t, os.WriteFile(file, []byte(proposalFile+"\n[ntfy]\ntopic_url = \""+topic+"\"\n"), 0o600))
+		if st, body := get(); st != http.StatusConflict || strings.Contains(body, "sentinel") || strings.Contains(body, "db-1") || !strings.Contains(body, "notification topic URL") {
+			t.Fatalf("organised=%t: a file with the topic URL: %d %s", organised, st, body)
+		}
+		// A file that does not parse cannot be checked for the topic: refused as well.
+		requireNoError(t, os.WriteFile(file, []byte("[ntfy\ntopic_url = \""+topic+"\"\n"), 0o600))
+		if st, body := get(); st != http.StatusConflict || strings.Contains(body, "sentinel") {
+			t.Fatalf("organised=%t: a file that does not parse: %d %s", organised, st, body)
+		}
+		if n, _ := reads(); n != 0 {
+			t.Fatalf("organised=%t: %d refused reads were recorded as reads", organised, n)
+		}
+
+		// Without it: handed out as before, and audited once however often the page asks.
+		requireNoError(t, os.WriteFile(file, []byte(proposalFile), 0o600))
+		var f api.ConfigFile
+		for range 3 {
+			mustStatus(t, "owner file", b.webDo("GET", "/api/ui/config/file", nil, &f), 200)
+		}
+		if f.Text != proposalFile || f.SHA256 != sha256Hex([]byte(proposalFile)) || f.MaxBytes != maint.ConfigApplyMax {
+			t.Fatalf("organised=%t: owner file %+v", organised, f)
+		}
+		if n, d := reads(); n != 1 || !strings.HasPrefix(d, "sha256="+f.SHA256+" passkey=") {
+			t.Fatalf("organised=%t: audit of the read: %d rows, last %q", organised, n, d)
+		}
+		// Another version of the file, or another session, is another read.
+		edited := proposalFile + "# edited\n"
+		requireNoError(t, os.WriteFile(file, []byte(edited), 0o600))
+		mustStatus(t, "owner file, edited", b.webDo("GET", "/api/ui/config/file", nil, &f), 200)
+		b.login()
+		mustStatus(t, "owner file, second session", b.webDo("GET", "/api/ui/config/file", nil, &f), 200)
+		if n, d := reads(); n != 3 || !strings.HasPrefix(d, "sha256="+sha256Hex([]byte(edited))+" passkey=") {
+			t.Fatalf("organised=%t: audit after an edit and a second session: %d rows, last %q", organised, n, d)
+		}
 	}
 }
 

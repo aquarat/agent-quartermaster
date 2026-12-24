@@ -174,7 +174,10 @@ over the LAN), set the address phones subscribe at ("Phones subscribe at", below
 topic_url = "https://ntfy.sh/aqmas-<random>"
 ```
 
-then `sudo systemctl restart aqmasd`.
+then `sudo systemctl restart aqmasd`. While the file holds the topic, the broker hands the file
+to nobody: not to a host (`aqmas config show`) and not to the approval page, so configuration
+proposals are not available (API.md "Configuration proposals"; decision
+`decisions/261224-202043-02-config-file-owner-route.md`).
 
 **Sealed broker** (per-credential buckets): the configuration must not carry the topic (the
 broker refuses to start with it); the topic lives in the database's unsealed
