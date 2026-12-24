@@ -28,6 +28,10 @@ those decisions in their "owner decisions" sections.
   after the approval deadline is an approval timeout only when the wait itself was ended.
   The session (rather than a group only) and leaving the process running await the owner's
   confirmation.
+- `261224-203128-01-enable-updates-stale-token-copies.md`: "Enable self-update" removes
+  `.old` copies of release-reading tokens that an earlier run left behind before it stages
+  new ones; a run that failed before its own switch used to roll back to them (an older
+  token, or none).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

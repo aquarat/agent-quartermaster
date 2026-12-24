@@ -186,11 +186,15 @@ func (t tokenSwap) path(name, suffix string) string {
 	return filepath.Join(t.dir, tokenFiles[name]+suffix)
 }
 
-// stage writes the new values under ".new" names and returns those paths.
+// stage writes the new values under ".new" names and returns those paths. A run stages
+// before it commits anything, and an interrupted run is recovered before the next one
+// starts, so an ".old" file found here was left by a run that ended between its switch and
+// finish: it is removed, or a rollback of this run would put that older state back.
 func (t tokenSwap) stage(secrets map[string]string) (map[string]string, error) {
 	staged := map[string]string{}
 	for name := range tokenFiles {
 		_ = os.Remove(t.path(name, ".new"))
+		_ = os.Remove(t.path(name, ".old"))
 		if secrets[name] == "" {
 			continue
 		}
