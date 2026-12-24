@@ -308,8 +308,8 @@ Rules, each enforced in the server and tested:
    other than an approval that is being applied at that instant. Closing does not delete
    standing rules: the next ordinary approval can open a bucket again while the root
    certificate is valid, which is what the banner (rule 8) is for. Closing wipes every key
-   the broker holds and drops pending taps and stages; it does not empty the process's
-   memory. What the libraries left
+   the broker holds and drops pending taps, stages and Vault ceremonies waiting for their
+   tap; it does not empty the process's memory. What the libraries left
    behind from earlier opens stays until the runtime reuses it, and root can read the
    process ([BUCKETS.md](BUCKETS.md) §5, "What a wipe reaches"): restart the broker before
    approving if that matters, and treat the session as §1 says, as approving everything.

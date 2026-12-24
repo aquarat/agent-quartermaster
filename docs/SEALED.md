@@ -253,8 +253,9 @@ caller-chosen HPKE nonce. Validate encoded public keys; domain-separate `info` b
 installation and purpose; bind attempt ID, boot epoch, the bound challenge and the signing
 credential in the AAD. The server keeps the ephemeral private key only in a bounded,
 expiring attempt map bound to session and purpose; it is evicted on use, failure, timeout
-and **Close all**. Evicted means released, not wiped: the key is an ordinary library
-object. Strip PRF extension results from WebAuthn serialization on **both**
+and **Close all** (the Vault's upload keys and pending packets too, and a generated key
+waiting for its tap, which is cleared). Evicted means released, not wiped: the key is an
+ordinary library object. Strip PRF extension results from WebAuthn serialization on **both**
 create and get; send only allowlisted public extension outputs. Do not modify signed
 authenticator data. No telemetry, exception dumps, caches or intermediary body capture.
 Treat client extension output as key material, **not signed proof**: proof is a valid bound

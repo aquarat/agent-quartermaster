@@ -380,6 +380,7 @@ func (s *Server) Close() error {
 		z.taps.clear()
 		z.capabilities.wipe()
 		z.orgScopes.wipe()
+		z.vault.wipe()
 		z.pool.closeAll()
 	}
 	return s.store.Close()

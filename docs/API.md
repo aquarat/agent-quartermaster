@@ -2763,7 +2763,8 @@ the way is refused by the page before the tap. As with opening buckets
 ([SEALED.md](SEALED.md)), none of this defends against an edge that serves a
 different page: such a page can read what is typed into it. An upload attempt
 and a generated key awaiting its tap are dropped after five minutes, at
-logout, and when their challenge is refused or finished.
+logout, at **Close all** (also the close before a root session on the
+bastion), and when their challenge is refused or finished.
 A packet for one set, attempt, boot epoch or purpose does not open as another.
 The reveal AAD contains the canonical's digest, and so its nonce: a recorded
 response cannot be replayed into a later ceremony. Vectors:

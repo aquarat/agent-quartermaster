@@ -214,6 +214,21 @@ func (p *vaultPool) logout(sess string) {
 	}
 }
 
+// wipe drops every secret in transit (Close all, shutdown): a generated key is
+// cleared, an upload's recipient key and packet are let go. A ceremony the owner had
+// begun is refused as expired and starts again.
+func (p *vaultPool) wipe() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, v := range p.m {
+		clear(v.priv)
+		// The entry's timer still refers to it: release what it holds now. The packet
+		// slices are shared with snapshots and never modified.
+		v.recipient, v.enc, v.ct = nil, nil, nil
+		delete(p.m, id)
+	}
+}
+
 func (s *Server) vaultInfo(purpose string) []byte {
 	return seal.Tuple("hpke-vault", s.seal.installation[:], []byte(purpose))
 }

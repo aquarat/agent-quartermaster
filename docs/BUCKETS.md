@@ -280,6 +280,10 @@ grants, uncollected env releases, signing grants, standing rules, auto policies)
 sees `423 locked` "… is closed: waiting for the owner to reopen it" and keeps its deadline.
 
 **Close all** (Security → Buckets or the header's tray, one signed tap) wipes every key and hold and ends every window. It
+also drops what is in transit: pending taps and their transport keys, passkey-enable and
+organisation-key stages, and Vault ceremonies that wait for their tap (a pasted secret's
+packet and the key it was sealed to, a generated key not yet signed for; such a ceremony
+starts again). It
 replaces format 1's **Lock now** and needs no restart. Format 1's lock state, unlock
 ceremony, combined unlock+window and lock-protected route allowlist are gone; sign-in never
 opened anything and still does not.

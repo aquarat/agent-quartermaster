@@ -21,6 +21,9 @@ those decisions in their "owner decisions" sections.
   copies, a tap's packet and transport key) and that Close all does not empty the process.
   Awaits the owner: building with the runtime's experimental secret mode, which would erase
   those too; whether the root-session card should say it.
+- `261224-203218-01-close-all-drops-vault-secrets-in-transit.md`: Close all, the close
+  before a root session and shutdown drop the Vault's pending ceremonies (a generated key is
+  cleared, an upload's key and packet released); a ceremony in progress starts again.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

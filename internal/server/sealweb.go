@@ -561,8 +561,8 @@ func (s *Server) sealControlFinish(ctx context.Context, r *http.Request, sess st
 	return api.OK{OK: true}, nil
 }
 
-// closeAll wipes every open bucket and hold and ends every window (§5). It is
-// also the hook for the planned bastion-SSH approval.
+// closeAll wipes every open bucket and hold, ends every window and drops every
+// secret in transit (§5). It is also the hook for the planned bastion-SSH approval.
 func (s *Server) closeAll() {
 	z := s.seal
 	z.windows.Lock()
@@ -572,6 +572,7 @@ func (s *Server) closeAll() {
 	z.opens.Invalidate()
 	z.capabilities.wipe()
 	z.orgScopes.wipe()
+	z.vault.wipe()
 	z.pool.closeAll()
 	s.tree.disarmAll() // tree "don't ask again" rules wait for a tap again (tree.go)
 }
