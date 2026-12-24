@@ -43,6 +43,9 @@ those decisions in their "owner decisions" sections.
   under the names distributions install them by (`vim.tiny`, `emacs-nox`, `bash-static`,
   `zsh-5.9`, `python3.11-dbg`, `perl5.36-x86_64-linux-gnu`), as patterns in the shared data;
   the pagers `zless` and friends, `java`, `ftp`, `lftp` and a few more names are interpreters.
+- `261224-205934-01-exec-systemctl-rules.md`: `systemctl start|restart` of a shutdown, sleep
+  or rescue unit is `service.reboot`; `set-environment` and `import-environment` follow the
+  rules of `env NAME=VALUE`; `daemon-reexec` is a warning; `-H` is network egress.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

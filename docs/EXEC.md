@@ -327,7 +327,11 @@ exec request when it is made, and again wherever the broker builds the card or t
     computed at run time high; uploads (`curl -T`, `-d @file`, `-F f=@file`, `wget
     --post-file`), `/dev/tcp` and `/dev/udp`, `nc -e` and `socat EXEC:` high;
   * *service disruption*: reboot, poweroff, shutdown, `systemctl isolate|rescue|...`,
-    `/proc/sysrq-trigger`; `systemctl stop|disable|mask|kill` (and `service ... stop`) of a unit
+    `systemctl start|restart` of a shutdown, sleep or rescue unit (`poweroff.target`,
+    `reboot.target`, `systemd-halt.service`, ...), `/proc/sysrq-trigger`; `systemctl
+    daemon-reexec` (a warning); `systemctl set-environment|import-environment` of a name the
+    exec request itself may not set (refused, as after `env`); `systemctl -H HOST` is network
+    egress to that host; `systemctl stop|disable|mask|kill` (and `service ... stop`) of a unit
     the host needs to stay reachable (sshd, aqmasd, networking, NetworkManager, resolved, dbus,
     docker, tailscaled, cloudflared, the firewall, ...) high, of another unit a note; restarting
     such a unit a warning (a unit pattern such as `'*'` counts as such a unit);

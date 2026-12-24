@@ -879,8 +879,12 @@ func (a *analyzer) git(args []cword) {
 }
 
 func (a *analyzer) systemctl(ws []cword) {
-	_, ops, _ := parseOpts(ws, 1, optSpec{short: "HMtpsnoP", long: []string{"host", "machine", "type", "property", "signal", "lines", "output", "root", "kill-whom",
+	opts, ops, _ := parseOpts(ws, 1, optSpec{short: "HMtpsnoP", long: []string{"host", "machine", "type", "property", "signal", "lines", "output", "root", "kill-whom",
 		"kill-value", "job-mode", "what", "state", "timestamp", "boot-loader-entry", "message", "image", "when", "drop-in"}, permute: true})
+	// -H [USER@]HOST: systemctl reaches another machine over ssh, with this account's keys.
+	if h := value(opts, "H", "host"); h != nil {
+		a.host(*h, true)
+	}
 	if len(ops) == 0 {
 		return
 	}
@@ -889,6 +893,23 @@ func (a *analyzer) systemctl(ws []cword) {
 	switch verb.val {
 	case "reboot", "poweroff", "halt", "kexec", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate", "rescue", "emergency", "isolate", "default", "soft-reboot", "exit", "switch-root":
 		a.add("service.reboot", verb.at)
+	case "start", "reload-or-start":
+		// Starting a shutdown target is the shutdown (systemctl start poweroff.target).
+		for _, u := range units {
+			if u.lit && shutdownUnit(u.val) {
+				a.add("service.reboot", u.at)
+			}
+		}
+	case "set-environment", "import-environment":
+		// The manager's environment reaches every unit started afterwards: the names an exec
+		// request may not set are refused here as they are after env.
+		for _, u := range units {
+			if n, v, _ := strings.Cut(u.val, "="); u.lit {
+				a.envAssign(n, v, u.at, true)
+			}
+		}
+	case "daemon-reexec":
+		a.add("service.restart-critical", verb.at)
 	case "enable", "reenable", "link", "preset", "preset-all", "add-wants", "add-requires", "edit", "set-default", "revert":
 		a.add("persistence.systemd", verb.at)
 	case "stop", "disable", "mask", "kill", "freeze":
@@ -901,7 +922,9 @@ func (a *analyzer) systemctl(ws []cword) {
 		}
 	case "restart", "try-restart", "reload-or-restart", "try-reload-or-restart", "condrestart", "force-reload":
 		for _, u := range units {
-			if !u.lit || criticalUnit(u.val) {
+			if u.lit && shutdownUnit(u.val) {
+				a.add("service.reboot", u.at)
+			} else if !u.lit || criticalUnit(u.val) {
 				a.add("service.restart-critical", u.at)
 			}
 		}
@@ -952,6 +975,36 @@ func criticalUnit(u string) bool {
 	}
 	base, _, _ := strings.Cut(u, "@")
 	return criticalUnits[base] || strings.HasPrefix(base, "aqmas") || strings.HasPrefix(base, "wg-quick") || strings.HasPrefix(base, "ssh")
+}
+
+// Units whose start shuts the system down, reboots it, puts it to sleep or leaves only a
+// rescue shell.
+var shutdownTargets = set("poweroff", "reboot", "halt", "kexec", "soft-reboot", "shutdown", "final", "exit", "emergency", "rescue", "suspend", "hibernate",
+	"hybrid-sleep", "suspend-then-hibernate", "sleep", "ctrl-alt-del", "runlevel0", "runlevel1", "runlevel6")
+var shutdownServices = set("systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit", "systemd-suspend",
+	"systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate", "emergency", "rescue")
+
+// shutdownUnit: starting the unit is a shutdown (poweroff.target, systemd-reboot.service); a
+// pattern that matches one counts too.
+func shutdownUnit(u string) bool {
+	u = strings.ToLower(path.Base(u))
+	if strings.ContainsAny(u, "*?[") {
+		for t := range shutdownTargets {
+			if ok, _ := path.Match(u, t+".target"); ok {
+				return true
+			}
+		}
+		for s := range shutdownServices {
+			if ok, _ := path.Match(u, s+".service"); ok {
+				return true
+			}
+		}
+		return false
+	}
+	if t, ok := strings.CutSuffix(u, ".target"); ok {
+		return shutdownTargets[t]
+	}
+	return shutdownServices[strings.TrimSuffix(u, ".service")]
 }
 
 var criticalProcs = set("sshd", "ssh", "aqmasd", "aqmas", "systemd", "init", "dbus-daemon", "dbus-broker", "networkmanager", "systemd-networkd",

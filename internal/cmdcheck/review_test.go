@@ -458,6 +458,53 @@ func TestPackagedProgramNames(t *testing.T) {
 	}
 }
 
+// systemctl: starting a shutdown target is the shutdown; the manager's environment follows the
+// rules for env; the manager re-executed; another machine reached with -H.
+func TestSystemctlVerbsAndOptions(t *testing.T) {
+	for _, c := range []want{
+		{argv: []string{"systemctl", "start", "poweroff.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "--no-block", "reboot.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "nginx.service", "halt.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "emergency.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "kexec.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "systemd-poweroff.service"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "systemd-reboot"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "restart", "reboot.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "reload-or-restart", "rescue.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "start", "power*.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"sudo", "systemctl", "start", "poweroff.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "set-environment", "LD_PRELOAD=/tmp/x.so"}, codes: []string{"dynamic.env-change"}},
+		{argv: []string{"systemctl", "--user", "set-environment", "PATH=/tmp/bin"}, codes: []string{"dynamic.path-change"}},
+		{argv: []string{"systemctl", "import-environment", "BASH_ENV"}, codes: []string{"dynamic.env-change"}},
+		{argv: []string{"systemctl", "daemon-reexec"}, codes: []string{"service.restart-critical"}},
+		{argv: []string{"systemctl", "-H", "admin@example.com", "status", "nginx"}, codes: []string{"network.external"}},
+		{argv: []string{"systemctl", "--host=db.internal", "restart", "nginx"}, codes: []string{"network.internal"}},
+	} {
+		r := Analyze(c.argv, nil, nil)
+		if !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == c.codes[0] }) {
+			t.Errorf("%q: want %s, got %v", c.argv, c.codes[0], r.Findings)
+		}
+		if want := SeverityOf(c.codes[0]); r.Max().Rank() < want.Rank() {
+			t.Errorf("%q: %s, want at least %s", c.argv, r.Max(), want)
+		}
+		checkSpans(t, c.argv, nil, r)
+	}
+	for _, argv := range [][]string{
+		{"systemctl", "start", "nginx.service"},
+		{"systemctl", "start", "multi-user.target"},
+		{"systemctl", "start", "backup.timer", "app@1"},
+		{"systemctl", "restart", "nginx"},
+		{"systemctl", "daemon-reload"},
+		{"systemctl", "set-environment", "APP_MODE=maintenance"},
+		{"systemctl", "is-active", "reboot.target"},
+		{"systemctl", "status", "poweroff.target"},
+	} {
+		if r := Analyze(argv, nil, nil); r.Max().Rank() > Info.Rank() {
+			t.Errorf("%q: %v", argv, r.Findings)
+		}
+	}
+}
+
 // The analysis looks through at most MaxWrappers wrappers in front of one command; behind
 // more it has read nothing, and says so by refusing instead of ending without a finding.
 func TestTooManyWrappersAreRefused(t *testing.T) {
