@@ -140,6 +140,8 @@ type Server struct {
 	fleet   fleetState
 	// hourly are the hourly per-host counts kept in memory (hostlimit.go).
 	hourly hostLimits
+	// enrollPolls counts the enrollment status polls in flight (agent.go).
+	enrollPolls enrollPolls
 	// wl throttles the audit of workload check refusals (workload.go).
 	wl wlState
 	// tree holds the "don't ask again" rules for tree reads armed in this process, and the

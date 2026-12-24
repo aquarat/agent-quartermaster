@@ -129,7 +129,8 @@ service; nothing there is granted to a host.
   not bound to the requesting address, root, TTL above 4 h). No other auto-approval in M1. Undecided
   requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests, and
   120 an hour that wait for the owner (withdrawn ones included);
-  enrollments are limited to 20 pending, 3 per address. Ctrl-C in `aqmas` cancels the pending
+  enrollments are limited to 20 pending, 3 per source (an IPv4 address or an IPv6 /64; those
+  denied or lapsed in the last hour count too). Ctrl-C in `aqmas` cancels the pending
   request (`cancelled`).
 - **Certificate reuse:** a cached certificate for (user, host) is reused by any aqmas process
   of the same Unix user on the requesting host while >= 2 min remain: the owner approves access

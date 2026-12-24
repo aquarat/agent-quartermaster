@@ -432,6 +432,32 @@ func (q *Q) CountPendingEnrollmentsFrom(ctx context.Context, peer string, now ti
 	return n, err
 }
 
+// EnrollmentPeer is the source of one enrollment that counts against the enrollment limits.
+type EnrollmentPeer struct {
+	Address string
+	Pending bool // undecided and unexpired; otherwise refused or lapsed since the time asked for
+}
+
+// EnrollmentPeers lists the enrollments that count against the limits at now: the undecided,
+// unexpired ones, and those made after since that were not approved (denied, expired).
+func (q *Q) EnrollmentPeers(ctx context.Context, now, since time.Time) ([]EnrollmentPeer, error) {
+	rows, err := q.q.QueryContext(ctx, `SELECT peer_address, status = 'pending' AND expires_at > ?1 FROM enrollments
+		WHERE (status = 'pending' AND expires_at > ?1) OR (status <> 'approved' AND created_at > ?2)`, ms(now), ms(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EnrollmentPeer
+	for rows.Next() {
+		var p EnrollmentPeer
+		if err := rows.Scan(&p.Address, &p.Pending); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // CountPendingRequests counts undecided, unexpired requests of one host.
 func (q *Q) CountPendingRequests(ctx context.Context, hostID int64, now time.Time) (int, error) {
 	var n int

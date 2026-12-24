@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
@@ -183,7 +186,9 @@ func (s *Server) hostFromTLS(r *http.Request) (*store.Host, error) {
 		return nil, errUnauth("client certificate required")
 	}
 	leaf := r.TLS.VerifiedChains[0][0]
-	// Belt and braces: the handshake already verified against ClientCAs with clientAuth usage.
+	// The handshake already verified against ClientCAs with clientAuth usage, but once per
+	// connection: this check, at the time of each request, is what ends an expired certificate
+	// on a connection kept alive or a session resumed. Do not remove it.
 	if _, err := leaf.Verify(x509.VerifyOptions{
 		Roots:       s.pki.ClientCAPool(),
 		CurrentTime: s.now(),
@@ -215,7 +220,85 @@ func (s *Server) approveURL(id string) string {
 
 // ---- enrollment ----
 
+// enrollSource is what an unauthenticated enrollment is counted under: an IPv4 address, or
+// the /64 of an IPv6 address (a machine has every address of its /64).
+func enrollSource(peer string) string {
+	a, err := netip.ParseAddr(peer)
+	if err != nil {
+		return peer
+	}
+	if a = a.Unmap().WithZone(""); a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+// enrollRoom applies the limits on unauthenticated enrollments to a new one from peer:
+// MaxPendingEnrolls waiting in all, and MaxPendingEnrollsPerIP from one source (enrollSource)
+// that wait, or that were refused or lapsed in the last hour, so that a refusal does not free
+// a place the same source fills again at once.
+func enrollRoom(ctx context.Context, q *store.Q, peer string, now time.Time) error {
+	peers, err := q.EnrollmentPeers(ctx, now, now.Add(-time.Hour))
+	if err != nil {
+		return err
+	}
+	src, pending, same := enrollSource(peer), 0, 0
+	for _, p := range peers {
+		if p.Pending {
+			pending++
+		}
+		if enrollSource(p.Address) == src {
+			same++
+		}
+	}
+	if pending >= MaxPendingEnrolls {
+		return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending enrollments"}
+	}
+	if same >= MaxPendingEnrollsPerIP {
+		return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("too many enrollments from this address: at most %d may wait, or have been refused or lapsed in the last hour", MaxPendingEnrollsPerIP)}
+	}
+	return nil
+}
+
+// maxEnrollPolls bounds the long-polls open at once for one enrollment: the enrolling CLI
+// holds one.
+const maxEnrollPolls = 4
+
+// enrollPolls counts the status polls in flight, by enrollment.
+type enrollPolls struct {
+	mu   sync.Mutex
+	open map[string]int
+}
+
+func (p *enrollPolls) enter(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.open[id] >= maxEnrollPolls {
+		return false
+	}
+	if p.open == nil {
+		p.open = map[string]int{}
+	}
+	p.open[id]++
+	return true
+}
+
+func (p *enrollPolls) leave(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.open[id]--; p.open[id] <= 0 {
+		delete(p.open, id)
+	}
+}
+
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	// The limits first, in a read: an attempt they refuse costs no parsing, no signature check
+	// and no write transaction. The transaction below applies them again.
+	if err := enrollRoom(r.Context(), s.store.Q(), peerIP(r), s.now()); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	var in api.EnrollRequest
 	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
@@ -274,17 +357,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		if _, err := q.ExpireStale(ctx, now); err != nil {
 			return err
 		}
-		n, err := q.CountPendingEnrollments(ctx, now)
-		if err != nil {
+		if err := enrollRoom(ctx, q, e.PeerAddress, now); err != nil {
 			return err
-		}
-		if n >= MaxPendingEnrolls {
-			return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending enrollments"}
-		}
-		if n, err := q.CountPendingEnrollmentsFrom(ctx, e.PeerAddress, now); err != nil {
-			return err
-		} else if n >= MaxPendingEnrollsPerIP {
-			return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending enrollments from this address"}
 		}
 		if err := q.InsertEnrollment(ctx, e); err != nil {
 			return err
@@ -316,6 +390,12 @@ func (s *Server) handleEnrollStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, errNotFound())
 		return
 	}
+	// The token's holder may wait, not hold polls without number (each reads the store).
+	if !s.enrollPolls.enter(id) {
+		s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many polls for this enrollment at once"})
+		return
+	}
+	defer s.enrollPolls.leave(id)
 	var e *store.Enrollment
 	err := s.longPoll(ctx, parseWait(r.URL.Query().Get("wait")), func() (bool, error) {
 		var err error

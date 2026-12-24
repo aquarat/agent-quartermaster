@@ -28,6 +28,12 @@ those decisions in their "owner decisions" sections.
   recorded with its fleet check-ins, and have 60 commands an hour refused by the static
   analysis before the answer is 429; the last two counts are in memory; no configuration key
   and no schema change; the numbers are the owner's to confirm.
+- `261224-203647-01-enrolment-limits-by-source.md`: the 3 enrolments of one source are
+  counted per IPv4 address or IPv6 /64, and include those denied or lapsed in the last hour
+  (a denial does not make room for the same source); the limits are checked in a read before
+  the body is read and again in the transaction; at most 4 polls of one enrolment at once;
+  seven sources can still hold all 20 places, which only a gate held by the owner (an
+  enrolment window or code) would end: not built, the owner's to decide.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

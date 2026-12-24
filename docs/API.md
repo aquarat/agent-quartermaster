@@ -107,8 +107,10 @@ earlier broker). The listing is not audited; what a host then asks for is.
 `EnrollRequest {hostname, class?, csr_pem, ssh_host_key_fingerprints[]?, note?, poll_token}` ->
 `201 EnrollResponse {id, status:"pending", approve_url, poll_after_ms}`.
 
-- `hostname`: `[a-z0-9][a-z0-9-]{0,62}`; the CSR's CommonName must equal it. CSR key: ECDSA
-  P-256 or Ed25519.
+- `hostname`: `[a-z0-9][a-z0-9-]{0,62}`. CSR key: ECDSA P-256 or Ed25519. Only the CSR's key
+  and signature are used: its subject and extensions are ignored (the CLI writes the host name
+  as the CommonName, the broker does not compare it), and the certificate's CommonName is
+  always the approved `hostname`.
 - `ssh_host_key_fingerprints`: `SHA256:...` of the host's `/etc/ssh/ssh_host_*_key.pub`
   (best effort; self-reported, anyone can copy them with `ssh-keyscan`: display only).
 - `poll_token`: 32-128 random characters the enrolling host keeps. Only polls presenting it
@@ -120,11 +122,17 @@ earlier broker). The listing is not audited; what a host then asks for is.
   the passkey-approved class with the enrollment, never trusting a class on an access request.
 - If a host of that name is enrolled, approving the enrollment **replaces** it (old client
   certificate revoked at once, its pending requests expired); the card shows risk `high`.
-- Limits: 20 pending enrollments in total, 3 per source address (429 `rate_limited`).
-  Undecided enrollments expire after `ttl.enrollment_expiry_seconds` (1 h).
+- Limits (429 `rate_limited`): 20 pending enrollments in total, and 3 per source. A source
+  is an IPv4 address or the /64 of an IPv6 address. Its 3 are the enrollments that wait, or
+  that were made in the last hour and denied or left to expire: denying one does not make room
+  for another from the same source before the hour is over; approved ones do not count. The
+  limits are checked before the body is read, and an attempt they refuse writes nothing. They
+  do not bound a party with many addresses: seven sources can hold all 20 places until the
+  owner denies them or they expire. Undecided enrollments expire after
+  `ttl.enrollment_expiry_seconds` (1 h).
 
 ### GET /v1/enroll/{id}  (no client cert; long-poll; header `X-Aqmas-Enroll-Token: <poll_token>`)
-404 without the right token. ->
+404 without the right token; 429 `rate_limited` beyond 4 polls of one enrollment at once. ->
 `EnrollStatus {id, status: pending|approved|denied|expired, client_cert_pem?, ca_cert_pem?}`.
 The certificate is returned once; afterwards `status` stays `approved` without it. The CLI
 refuses a certificate whose key is not the CSR's or whose CN is not the requested name, and
