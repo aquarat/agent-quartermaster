@@ -30,7 +30,7 @@ func TestShellSkipsAllExportsOnLocalAttributeCollision(t *testing.T) {
 // The checkout holder is given what locates aqmas's own directories and nothing else of the
 // environment of the command that started it.
 func TestHolderEnvironment(t *testing.T) {
-	want := map[string]string{"HOME": "/home/alice", "USER": "alice", "XDG_RUNTIME_DIR": "/run/user/1000", "XDG_CONFIG_HOME": "/home/alice/.config", "AQMAS_CONFIG_DIR": "/srv/aqmas/config", "AQMAS_CACHE_DIR": "/srv/aqmas/cache"}
+	want := map[string]string{"HOME": "/srv/alice", "USER": "alice", "XDG_RUNTIME_DIR": "/run/user/1000", "XDG_CONFIG_HOME": "/srv/alice/.config", "AQMAS_CONFIG_DIR": "/srv/aqmas/config", "AQMAS_CACHE_DIR": "/srv/aqmas/cache"}
 	for k, v := range want {
 		t.Setenv(k, v)
 	}

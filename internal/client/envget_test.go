@@ -41,10 +41,10 @@ func TestGetToATerminal(t *testing.T) {
 		t.Fatalf("several lines: %v %q", err, e.stdout)
 	}
 	for name, v := range map[string]string{
-		"an escape sequence": "tskey\x1b]0;title\x07-sentinel",
-		"a C1 control":       "tskey\u009b31m-sentinel",
+		"an escape sequence": "value\x1b]0;title\x07-sentinel",
+		"a C1 control":       "value\u009b31m-sentinel",
 		"a carriage return":  "shown\rhidden",
-		"a delete":           "tskey\x7f-sentinel",
+		"a delete":           "value\x7f-sentinel",
 	} {
 		set(v)
 		if err := get(true); err == nil || !strings.Contains(err.Error(), "control characters") || e.stdout.Len() != 0 {
