@@ -146,7 +146,8 @@ service; nothing there is granted to a host.
 - **Runtime on the bastion:** system user `aqmas`, systemd unit with hardening
   (`deploy/bastion/aqmasd.service`); agent API on `:8443` (TLS 1.3, client certs required except
   for enrollment; firewall it to the LAN), web UI on `127.0.0.1:8080` (its own cloudflared
-  connector → it). Web API guards: `X-Aqmas` header, `Origin`/`Sec-Fetch-Site` checks, strict
+  connector → it, running as an unprivileged account of its own:
+  `deploy/bastion/cloudflared-aqmas.service`). Web API guards: `X-Aqmas` header, `Origin`/`Sec-Fetch-Site` checks, strict
   CSP, optional Cloudflare Access JWT validation bound to the owner's identity.
 - **Toolchain:** Go 1.27 (user-local install at `~/.local/toolchains/go`), web UI in TypeScript built with Bun 1.4.4 into
   static files embedded in the aqmasd binary (`go:embed`). aqmasd is built for linux/arm64;
@@ -204,6 +205,11 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   than aqmas's own pid. Not added; display only either way.
 - **`aqmas git-ssh`**: a `GIT_SSH_COMMAND` helper mapping `git@<forgejo host>:2222` to the
   `forgejo` target.
-- **cloudflared runs as root** (packaged default) with systemd hardening; a dedicated user is
-  possible later. aqmasd has no outbound IP filter (it needs ntfy, the Access certs and the
-  browsers' push services); its Web Push client refuses non-public addresses itself.
+- **No outbound IP filter for aqmasd** (it needs ntfy, the Access certs and the browsers'
+  push services); its Web Push client refuses non-public addresses itself.
+- **cloudflared as root: answered** (decision `261224-204036-01`). The shipped
+  `cloudflared-aqmas.service` runs it as an unprivileged dynamic account that gets its
+  configuration and tunnel credentials from systemd. A bastion installed before that keeps
+  its old unit until it is changed by hand ([UPDATES.md](UPDATES.md)), and the unit
+  cloudflared's own installer writes (`cloudflared.service`) still runs it as root: until
+  then, the unit's hardening does not bound a compromise of cloudflared.

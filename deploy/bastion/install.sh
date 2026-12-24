@@ -89,9 +89,12 @@ Next steps (by hand, on the bastion):
      (first start generates /var/lib/aqmas/ca/*: SSH user CA, client CA, server cert)
   4. sudo -u aqmas aqmasd print-ssh-ca       -> /etc/ssh/aqmas_user_ca.pub on fleet hosts (docs/HOSTS.md)
      sudo -u aqmas aqmasd tls-fingerprint    -> the pin for `aqmas enroll --ca-pin` (sha256:<hex>)
-  5. Tunnel: cloudflared-aqmas.yml.example -> /etc/cloudflared/aqmas.yml, cloudflared-aqmas.service
-     -> /etc/systemd/system/, then systemctl enable --now cloudflared-aqmas. Put an Access app
-     (owner only) on the public_base_url host name.
+  5. Tunnel: cloudflared-aqmas.yml.example -> /etc/cloudflared/aqmas.yml, the tunnel's credentials
+     -> /etc/cloudflared/aqmas.json (both root:root 0600), cloudflared-aqmas.service
+     -> /etc/systemd/system/, then systemctl enable --now cloudflared-aqmas. That unit runs
+     cloudflared as an unprivileged account; the unit `cloudflared service install` creates
+     runs it as root, so do not use that one. Put an Access app (owner only) on the
+     public_base_url host name.
   6. sudo -u aqmas aqmasd passkey-enroll-code, open public_base_url within 15 minutes
      and register the owner passkey.
   7. sudo aqmasd maint-init   (after the owner passkey exists): installs the maintenance

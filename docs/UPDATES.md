@@ -498,6 +498,39 @@ install is unaffected. By hand:
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
 
+**The tunnel unit of a bastion installed with 0.27.0 or earlier: a change by hand** (decision
+`261224-204036-01`). Up to 0.27.0 the shipped `cloudflared-aqmas.service` had no `User=`:
+cloudflared ran as root with its capabilities dropped, which does not keep a process of uid 0
+from reading root's files or from having systemd start a unit as root. The unit now runs it
+as an unprivileged dynamic account and hands it its two files as systemd credentials. An
+upgrade never replaces unit files, so an existing installation keeps the old unit until this
+is done on the machine, from a root shell that does not depend on the tunnel (the approval
+page is unreachable while the tunnel is down):
+
+1. Keep the old unit: `cp /etc/systemd/system/cloudflared-aqmas.service /root/cloudflared-aqmas.service.old`.
+2. Give the tunnel credentials their fixed name, root-only:
+   `install -o root -g root -m 0600 /etc/cloudflared/<TUNNEL-UUID>.json /etc/cloudflared/aqmas.json`.
+3. In `/etc/cloudflared/aqmas.yml` (root:root 0600) set
+   `credentials-file: /run/credentials/cloudflared-aqmas.service/credentials.json`: the path
+   the service sees, not a file on disk.
+4. Install `deploy/bastion/cloudflared-aqmas.service` of the new release as
+   `/etc/systemd/system/cloudflared-aqmas.service` (root:root 0644). A tunnel run from a token
+   changes two lines, as the unit's header says.
+5. `systemctl daemon-reload`, then `systemctl restart cloudflared-aqmas`. Check
+   `systemctl is-active cloudflared-aqmas`, that
+   `ps -o uid= -p "$(systemctl show -p MainPID --value cloudflared-aqmas)"` prints a number
+   other than 0, and that the approval page loads.
+
+If the tunnel does not come up, `journalctl -u cloudflared-aqmas -n 50` says why (a
+credential file that is missing stops the unit before cloudflared starts). To go back, put
+the old `credentials-file` line and the old unit back, reload and restart. A bastion that
+runs the tunnel from `cloudflared.service`, the unit cloudflared's own
+`cloudflared service install` writes, runs it as root as well: move it to this unit the same
+way (`systemctl disable --now cloudflared`, then steps 2 to 5 and `systemctl enable
+cloudflared-aqmas`). Nothing in aqmasd depends on which unit runs the tunnel: the new unit
+works with every release, a rollback of aqmasd leaves it alone, and "Restart cloudflared"
+restarts whichever is installed.
+
 **Rolling back from 0.27.0 to 0.26.0.** The automatic rollback right after an
 install is unaffected. Going further back, to 0.25.0, also needs the 0.26.0 notes below.
 Nothing needs doing first.

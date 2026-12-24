@@ -13,6 +13,11 @@ those decisions in their "owner decisions" sections.
 
 ## Updates and the bastion's units: review fixes (unreleased)
 
+- `261224-204036-01-tunnel-unit-unprivileged.md`: `cloudflared-aqmas.service` runs cloudflared
+  as an unprivileged dynamic account and hands it its configuration and tunnel credentials as
+  systemd credentials (the files stay root's; the credentials file gets a fixed name), with
+  the hardening of `aqmasd.service`; existing installations change the unit by hand
+  (`docs/UPDATES.md`); not exercised under systemd; answers DESIGN.md's open question.
 - `261224-203611-01-update-diff-binary-files.md`: git treats a file with one NUL byte as
   binary and leaves its content out of a patch, while a shell still runs it; the update card
   now has the change of every such file in its diff as text, first, names those files above

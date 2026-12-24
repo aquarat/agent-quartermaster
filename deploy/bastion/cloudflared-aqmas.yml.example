@@ -1,10 +1,15 @@
 # Separate Cloudflare tunnel connector on the bastion, NOT a tunnel shared with other hosts.
 # Install as /etc/cloudflared/aqmas.yml (root:root 0600) for a locally-managed tunnel:
-#   cloudflared tunnel create aqmas            -> writes /etc/cloudflared/<TUNNEL-UUID>.json
+#   cloudflared tunnel create aqmas            -> writes <TUNNEL-UUID>.json and says where
+#   install -o root -g root -m 0600 <that file> /etc/cloudflared/aqmas.json
 #   cloudflared tunnel route dns aqmas approvals.example.com
 # Put the hostname behind a Cloudflare Access app (owner only). No LAN DNS override.
+#
+# cloudflared-aqmas.service runs cloudflared as an unprivileged account that cannot read
+# /etc/cloudflared. systemd hands it this file and aqmas.json as credentials, so
+# credentials-file below is where the service sees aqmas.json, not a path to edit.
 tunnel: <TUNNEL-UUID>
-credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
+credentials-file: /run/credentials/cloudflared-aqmas.service/credentials.json
 no-autoupdate: true
 
 ingress:
@@ -14,7 +19,8 @@ ingress:
       httpHostHeader: approvals.example.com
   - service: http_status:404
 
-# Remotely-managed alternative (ingress configured in the dashboard): run
-#   cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/aqmas.token
-# with /etc/cloudflared/aqmas.token (root 0600) containing <TUNNEL-TOKEN> and the public
-# hostname approvals.example.com -> http://127.0.0.1:8080 set on the tunnel.
+# Remotely-managed alternative (ingress configured in the dashboard): no file of this kind.
+# Put <TUNNEL-TOKEN> in /etc/cloudflared/aqmas.token (root 0600), set the public hostname
+# approvals.example.com -> http://127.0.0.1:8080 on the tunnel, and change the unit as its
+# header says, so that it runs
+#   cloudflared --no-autoupdate tunnel run --token-file <credentials directory>/token
