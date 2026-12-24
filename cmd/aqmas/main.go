@@ -181,10 +181,11 @@ Usage:
       --files delivers the set's file entries as RAM-backed files (mode 600) whose paths are
       in their variables: curl --cert "$TLS_CERT" --key "$TLS_KEY". They exist while COMMAND
       runs and are removed when it ends. A set holding files is refused without --files.
-  aqmas get PATH --why REASON [--ttl 10m] [--only KEY]
+  aqmas get PATH --why REASON [--ttl 10m] [--only KEY] [--print]
       Print one secret's value (or one key of a set, --only KEY) to stdout; a file entry's
       bytes come out exactly (aqmas get ... > cert.pem). Prefer run: with get the value has
-      left aqmas.
+      left aqmas. To a terminal only with --print, and never a value that holds control
+      characters: capture it (VALUE=$(aqmas get ...)) or redirect it.
   aqmas checkout|co PATH --why REASON [--file .env] [--quote]; aqmas checkin|ci PATH
       Link a RAM-backed .env file into the current directory (--file is a name there,
       not a path: cd first) until check-in or expiry. Values are written NAME=value;
@@ -455,9 +456,12 @@ func run(args []string) int {
 	case "config":
 		return runConfig(ctx, env, rest)
 	case "run", "get", "checkout", "co", "checkout-shell", "cos":
-		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true, "files": false, "only": true})
+		f, err := parseFlags(rest, map[string]bool{"why": true, "ttl": true, "file": true, "env": true, "quote": false, "set": true, "set-regex": true, "file-dir": true, "files": false, "only": true, "print": false})
 		if err != nil {
 			return fail(err)
+		}
+		if f.bool["print"] && cmd != "get" {
+			return fail(&client.UsageError{Msg: "--print goes with aqmas get (show the value on a terminal)"})
 		}
 		// Several sets of one organisation in one request (docs/API.md "Multi-set env
 		// releases"): paths (positional or --set, globs allowed) and --set-regex.
@@ -512,7 +516,7 @@ func run(args []string) int {
 			}
 			ttl = int(d / time.Second)
 		}
-		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, Quote: f.bool["quote"], TTL: ttl, Command: f.cmd, EnvName: f.str["env"], Only: only, Files: f.bool["files"]}))
+		return fail(env.EnvDeliver(ctx, client.EnvOptions{Path: f.pos[0], Mode: mode, Why: f.str["why"], File: name, Quote: f.bool["quote"], TTL: ttl, Command: f.cmd, EnvName: f.str["env"], Only: only, Files: f.bool["files"], Print: f.bool["print"]}))
 	case "signer":
 		f, err := parseFlags(rest, map[string]bool{"pem": false})
 		if err != nil {

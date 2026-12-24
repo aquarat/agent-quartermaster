@@ -32,6 +32,10 @@ those decisions in their "owner decisions" sections.
   `.old` copies of release-reading tokens that an earlier run left behind before it stages
   new ones; a run that failed before its own switch used to roll back to them (an older
   token, or none).
+- `261224-203350-01-get-to-a-terminal.md`: `aqmas get` refuses a terminal before the owner
+  is asked unless `--print` is given, and never writes a value holding control characters
+  (escape sequences) to a terminal; captured or redirected output is unchanged. Awaits the
+  owner's confirmation.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

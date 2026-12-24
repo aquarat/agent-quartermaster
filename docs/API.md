@@ -520,10 +520,14 @@ flagged).
   "enrolled but not admitted" message; a broker without the route is named as such.
 * `aqmas run PATH --why R [--env NAME] -- COMMAND`: `--env` delivers a secret (or a one-key
   set) under another variable name; it must pass the same name rules as a stored key.
-* `aqmas get PATH --why R [--ttl D]` prints one secret's value and a newline to stdout
+* `aqmas get PATH --why R [--ttl D] [--print]` prints one secret's value and a newline to stdout
   (delivery mode `get`, "Env sets" below). Refused for a set with several keys before any
   request is made, and by the broker for a set that is not a secret or when the
-  organisation's policy has `deny_get`.
+  organisation's policy has `deny_get`. When stdout is a terminal it is refused before any
+  request is made unless `--print` is given (as `aqmas cf token` prints a token to a terminal
+  only with `--print`); and a value, or a file entry's text, that holds a control character
+  other than a line break or a tab is never written to a terminal, with or without
+  `--print` (the release is used up by then: capture or redirect such a value).
 * `aqmas ssh-agent PATH --why R [--ttl 10m] [--count N] -- COMMAND` runs COMMAND with
   `SSH_AUTH_SOCK` set to a private agent socket that offers one SSH key held by aqmas, and
   `aqmas ssh-key PATH --public | --why R [--out FILE] [--force]` prints its public line or,

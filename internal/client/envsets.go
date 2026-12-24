@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -849,6 +850,14 @@ type EnvOptions struct {
 	// Files (0.19.0, --files) delivers file entries as RAM-backed files, their variables
 	// holding the paths.
 	Files bool
+	// Print (get --print) writes the value although stdout is a terminal.
+	Print bool
+}
+
+// terminalUnsafe reports a value that would do more on a terminal than show its text: a
+// control character other than a line break or a tab (escape sequences start with one).
+func terminalUnsafe(value string) bool {
+	return strings.ContainsFunc(value, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) })
 }
 
 // EnvUse delivers with the classic argument list (run, checkout, checkout-shell).
@@ -915,6 +924,10 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 	case "get":
 		if len(command) > 0 {
 			return &UsageError{Msg: "get takes no command; use aqmas run PATH --why \"...\" -- COMMAND"}
+		}
+		// Before the owner is asked: on a terminal the value would stay in its scrollback.
+		if e.StdoutIsTTY && !o.Print {
+			return errors.New("refusing to print a secret to the terminal: capture it (VALUE=$(aqmas get ...)) or redirect it (aqmas get ... > FILE); --print shows it here")
 		}
 	case "process":
 		if len(command) == 0 {
@@ -987,6 +1000,11 @@ func (e *Env) EnvDeliver(ctx context.Context, o EnvOptions) error {
 		e.logf("withheld by the broker, not delivered (its name rules are newer than this CLI's): %s; the owner can rename or drop them in the Vault", strings.Join(extra, ", "))
 	}
 	if mode == "get" {
+		// What a host stored may hold escape sequences the owner never saw (a card lists
+		// key names, not values): on a terminal only plain text is written.
+		if e.StdoutIsTTY && utf8.ValidString(out.Entries[0].Value) && terminalUnsafe(out.Entries[0].Value) {
+			return errors.New("refusing to write a value that holds control characters to the terminal: capture it (VALUE=$(aqmas get ...)) or redirect it (aqmas get ... > FILE)")
+		}
 		if out.Entries[0].IsFile() {
 			if e.StdoutIsTTY && !utf8.ValidString(out.Entries[0].Value) {
 				return errors.New("refusing to write a binary file to the terminal: redirect it (aqmas get ... > FILE) or use aqmas run --files")

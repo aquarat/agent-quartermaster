@@ -364,7 +364,9 @@ Use it only when a tool cannot take the value from its environment. Do not echo 
 write it to a file that outlives the task, do not put it in a command line (other users can
 read those), and never paste it into a message, a commit, a log or a knowledge base. The
 owner can turn `get` off for an organisation; then the request is refused and `run` is the
-way.
+way. `get` is for capturing (`$(...)`) or redirecting: when its output is a terminal it
+refuses before the owner is asked, unless a person adds `--print` to see the value there,
+and it never writes a value that holds control characters (escape sequences) to a terminal.
 
 ### Files and shells that need the values
 
