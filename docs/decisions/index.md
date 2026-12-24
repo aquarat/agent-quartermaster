@@ -11,6 +11,14 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## LLM vetting: fixes from a security review (after 0.27.0)
+
+- `261224-202123-01-vetting-cloudflare-bodies-group.md`: withholding `cloudflare-bodies` did
+  nothing since write bodies became the allow-listed `action.fields`; it now replaces
+  `action.fields` and `action.body_sha256` (a short body can be confirmed from its digest),
+  keeps the size, and leaves the path and query in no group (for the owner); a test builds
+  every kind of input with every group withheld.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

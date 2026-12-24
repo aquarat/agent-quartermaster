@@ -3473,7 +3473,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `ssh` | target {name, high_risk, max_ttl_seconds, `not_address_bound` (only when true: a target with `source_address = false`)}, login_user, login_is_root, ttl_seconds, cert_profile (`no-source-address;…` for such a target) | — | — |
 | `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision, analysis (the signed findings, 0.18.0)}; command and parsed both group `commands` | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
-| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
+| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; at most 16 KiB, else left out and named in `truncated`). `fields` and `body_sha256` are group `cloudflare-bodies`: both are `"[withheld]"` when a scope withholds it. Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
 | `setup` | task | params | — |
 | `env-release` | path (group `paths`), item_kind, revision, key_names (group `key-names`), mode, ttl_seconds, indefinite | — | — |

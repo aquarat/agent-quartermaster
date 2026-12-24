@@ -940,7 +940,8 @@ func (v *vetFeed) buildCFWrite(ctx context.Context, e vetEvent, p *vetParts) err
 	p.action = map[string]any{"method": w.Method, "path": p.text("path", w.Path, 2048), "query": p.text("query", w.Query, 2048), "route": w.Route}
 	if w.BodySize > 0 {
 		// Never the body itself: its digest and size, and the fields the proxy's allow-list
-		// names for this route (cfproxy.vetAllow).
+		// names for this route (cfproxy.vetAllow). The digest and the fields are the field
+		// group cloudflare-bodies: withhold replaces them by these keys.
 		p.action["body_sha256"], p.action["body_size"] = w.BodySHA256, w.BodySize
 	}
 	if len(w.Fields) > 0 {
@@ -988,8 +989,12 @@ func (v *vetFeed) withhold(ctx context.Context, p *vetParts, groups []string) {
 				delete(p.action, "parsed")
 			}
 		case vetapi.GroupCFBodies:
-			if _, ok := p.action["body"]; ok {
-				p.action["body"] = vetapi.Withheld
+			// Everything buildCFWrite takes from the write's body: the allow-listed fields, and
+			// the digest (a short body can be confirmed from its digest). The size stays.
+			for _, k := range []string{"fields", "body_sha256"} {
+				if _, ok := p.action[k]; ok {
+					p.action[k] = vetapi.Withheld
+				}
 			}
 		case vetapi.GroupArtifactNames:
 			if _, ok := p.claims["artifact_names"]; ok {

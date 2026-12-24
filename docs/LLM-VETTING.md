@@ -245,7 +245,9 @@ it yet: its fields and a withholding group for repository names are a follow-up.
   parameters, email routing, Workers and Pages uploads and settings (secret bindings), secrets,
   keys, header-rule values (`action_parameters`), R2, and any route added later. A rule expression
   that tests a header or a cookie has its string literals replaced, since such a comparison can
-  hold a shared secret. The fields are capped at 16 KiB when the write is queued.
+  hold a shared secret. The fields are capped at 16 KiB when the write is queued. The fields
+  and the digest are the field group `cloudflare-bodies` (§6): a scope that withholds it sends
+  neither, only the size, the method, the path and query, and the matched route.
 * Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
   named in `truncated`.
 * `exec`: the feeder builds its input through a lookup the `exec` kind installs
@@ -333,7 +335,13 @@ it stays, per scope:
   organisation's policy revision, so neither ends grants or rules;
 * field groups: `paths` (replaced by stable per-installation pseudonyms `p-<12 hex>`), `key-names`,
   `reason`, `requester`, `commands`, `cloudflare-bodies`, `artifact-names`; withheld values are
-  `"[withheld]"` and named in the input's `withheld`.
+  `"[withheld]"` and named in the input's `withheld`. `cloudflare-bodies` is everything a
+  `cf-write` input takes from the request body: the allow-listed fields and the body's SHA-256
+  (a short body can be confirmed from its digest); the body's size stays, and so do the path and
+  the query string, which are not part of the body and belong to no group (decision
+  [`261224-202123-01`](decisions/261224-202123-01-vetting-cloudflare-bodies-group.md)). A test
+  builds an input of every kind with each group withheld and checks that nothing the group
+  names is left in it (`TestVettingWithheldGroupsEveryKind`).
 
 **At the providers** their default retention applies for now (no zero-data-retention agreement):
 Anthropic deletes API inputs and outputs within 30 days by default (up to 2 years for content its
