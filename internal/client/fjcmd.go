@@ -415,7 +415,7 @@ func sanitizeUnlimited(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == ' ' || r == ' ' || (r >= '‪' && r <= '‮') || (r >= '⁦' && r <= '⁩'):
+		case hidden(r):
 			b.WriteRune('?')
 		default:
 			b.WriteRune(r)

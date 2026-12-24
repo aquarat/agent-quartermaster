@@ -64,7 +64,7 @@ func execWhy(why string) (string, error) {
 		return "", &UsageError{Msg: "--why \"...\" is required (say what the command is for)"}
 	}
 	if len(why) > MaxReasonLen || !utf8.ValidString(why) || sanitize(why) != why {
-		return "", &UsageError{Msg: fmt.Sprintf("--why must be plain single-line text of at most %d bytes", MaxReasonLen)}
+		return "", &UsageError{Msg: fmt.Sprintf("--why must be plain single-line text of at most %d bytes", MaxReasonLen) + whyNote(why)}
 	}
 	return why, nil
 }

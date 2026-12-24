@@ -46,7 +46,7 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 		return nil, &UsageError{Msg: fmt.Sprintf("--why is longer than %d bytes", MaxReasonLen)}
 	}
 	if !utf8.ValidString(why) || sanitize(why) != why {
-		return nil, &UsageError{Msg: "--why must be plain single-line text"}
+		return nil, &UsageError{Msg: "--why must be plain single-line text" + whyNote(why)}
 	}
 	cfg, c, err := e.authedClient()
 	if err != nil {

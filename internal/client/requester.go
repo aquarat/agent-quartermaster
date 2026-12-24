@@ -33,7 +33,10 @@ func DetectTool(getenv func(string) string, environ []string, stdinIsTTY bool) s
 	return ToolOther
 }
 
-// Requester builds the self-reported requester context.
+// Requester builds the self-reported requester context. The user name, the session ID and the
+// working directory are whatever this machine holds; the broker refuses a request whose
+// requester is not plain text, so they are sent as plainLine writes them (a directory name
+// with an invisible character must not make every request from it fail).
 func (e *Env) Requester() api.Requester {
 	var environ []string
 	if e.Environ != nil {
@@ -42,18 +45,18 @@ func (e *Env) Requester() api.Requester {
 	r := api.Requester{
 		Tool: DetectTool(e.Getenv, environ, e.StdinIsTTY),
 		PID:  e.PID,
-		User: e.User,
+		User: plainLine(e.User),
 	}
 	// Claude Code exports CLAUDE_CODE_SESSION_ID; CLAUDE_SESSION_ID is what API.md names.
 	for _, k := range []string{"CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "AQMAS_SESSION_ID"} {
 		if v := e.Getenv(k); v != "" {
-			r.SessionID = truncateBytes(v, api.MaxSessionIDBytes)
+			r.SessionID = truncateBytes(plainLine(v), api.MaxSessionIDBytes)
 			break
 		}
 	}
 	if e.Getwd != nil {
 		if wd, err := e.Getwd(); err == nil {
-			r.CWD = truncateBytes(wd, api.MaxCWDBytes)
+			r.CWD = truncateBytes(plainLine(wd), api.MaxCWDBytes)
 		}
 	}
 	return r
