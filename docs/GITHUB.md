@@ -711,7 +711,13 @@ level and capabilities; a call that maps to nothing is refused.
 
 A push's body starts with its ref updates; aqmasd reads them (bounded) for the audit row and the
 notice (`aqmas: build-1 pushed [ref ABC123]: acme-dev/web refs/heads/fix-42 new 1a2b3c4`). It does not unpack the pack (a
-thin pack refers to objects only GitHub has). Workflow-file changes are kept behind the
+thin pack refers to objects only GitHub has). The detail is what the host sent, read as GitHub
+will read it (decision `261224-204016-01-github-push-detail.md`): a gzip-coded body is
+inflated first, and any other `Content-Encoding` on a push is refused (400). When the list
+was not read to its end (more ref updates than the first 64 KiB hold, or a body that is not a
+push's), the detail ends in `(ref updates not read in full)`, so an empty or short list is
+never taken for the whole push. Whether GitHub accepted each update is not in it: git reports
+a refused ref inside a 200 answer, which aqmasd does not read. Workflow-file changes are kept behind the
 `workflows` capability by **GitHub**: other grants use the main token, which lacks the `workflow`
 scope, and GitHub refuses such a push ("refusing to allow a Personal Access Token to create or
 update workflow ... without `workflow` scope"). That enforcement costs one optional second token

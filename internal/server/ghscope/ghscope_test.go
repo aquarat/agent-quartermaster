@@ -1,6 +1,8 @@
 package ghscope
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -474,8 +476,72 @@ func TestPushDetail(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q", got)
 	}
-	if PushDetail([]byte("zzzz")) != "" || PushDetail(nil) != "" || PushDetail([]byte(body[:30])) != "" {
-		t.Fatal("garbage must give nothing")
+	// A list that does not end in a flush packet was not read to its end, and says so: a body
+	// that is no push, none at all, a command cut short, and commands past what was read.
+	for _, b := range []string{"zzzz", "", body[:30]} {
+		if got := PushDetail([]byte(b)); got != pushUnread {
+			t.Fatalf("%q: got %q", b, got)
+		}
+	}
+	first := pkt("2222222222222222222222222222222222222222 3333333333333333333333333333333333333333 refs/heads/main\n")
+	if got := PushDetail([]byte(first + body[:30])); got != "refs/heads/main 2222222..3333333 "+pushUnread {
+		t.Fatalf("a list cut short: got %q", got)
+	}
+	many := strings.Repeat(first, PeekBytes/len(first)+1)[:PeekBytes]
+	if got := PushDetail([]byte(many)); !strings.HasPrefix(got, "refs/heads/main 2222222..3333333 ") || !strings.HasSuffix(got, " more) "+pushUnread) {
+		t.Fatalf("more commands than were read: got %q", got)
+	}
+	// A push with nothing but the flush packet (git's probe before a large push) names no ref.
+	if got := PushDetail([]byte("0000")); got != "" {
+		t.Fatalf("a flush alone: got %q", got)
+	}
+}
+
+// A push's body may be gzip-coded: its ref updates are read from the inflated start, the
+// whole of it or what the bytes read hold. A coding the proxy cannot read is refused.
+func TestPushDetailOfACodedBody(t *testing.T) {
+	pack := make([]byte, 512) // bytes that do not compress, standing in for the pack
+	for i, x := 0, uint32(1); i < len(pack); i++ {
+		x = x*1664525 + 1013904223
+		pack[i] = byte(x >> 24)
+	}
+	plain := pkt("0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/x\x00report-status\n") + "0000PACK" + string(pack)
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	zw.Write([]byte(plain))
+	zw.Close()
+	classify := func(body []byte, coding ...string) (Need, error) {
+		r := gitReq("POST", "/acme/web.git/git-receive-pack", "", body)
+		r.Header, r.Login, r.Complete = http.Header{}, "owner", true
+		for _, c := range coding {
+			r.Header.Add("Content-Encoding", c)
+		}
+		return Classify(context.Background(), r, newRes())
+	}
+	for _, c := range []struct {
+		name   string
+		body   []byte
+		coding []string
+		want   string
+	}{
+		{"as it is", []byte(plain), nil, "refs/heads/x new 1111111"},
+		{"identity", []byte(plain), []string{"identity"}, "refs/heads/x new 1111111"},
+		{"gzip", zipped.Bytes(), []string{"gzip"}, "refs/heads/x new 1111111"},
+		{"x-gzip", zipped.Bytes(), []string{"X-GZIP"}, "refs/heads/x new 1111111"},
+		{"gzip, the stream cut short", zipped.Bytes()[:zipped.Len()-12], []string{"gzip"}, "refs/heads/x new 1111111"},
+		{"called gzip, sent as it is", []byte(plain), []string{"gzip"}, pushUnread},
+		{"gzip, sent without the header", zipped.Bytes(), nil, pushUnread},
+	} {
+		n, err := classify(c.body, c.coding...)
+		if err != nil || n.Detail != c.want || !n.Write {
+			t.Errorf("%s: detail %q, %v; want %q", c.name, n.Detail, err, c.want)
+		}
+	}
+	for _, coding := range [][]string{{"deflate"}, {"br"}, {"zstd"}, {"gzip, gzip"}, {"gzip", "gzip"}, {"gzip", "identity"}} {
+		var rf *Refusal
+		if _, err := classify(zipped.Bytes(), coding...); !errors.As(err, &rf) || rf.Status != 400 {
+			t.Errorf("Content-Encoding %q: %v, want a 400", coding, err)
+		}
 	}
 }
 

@@ -1,7 +1,10 @@
 package ghscope
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -50,7 +53,11 @@ func (c *call) git() (Need, error) {
 		return mk("git-upload-pack", ghaccess.LevelRead, false), nil
 	case tail == "git-receive-pack" && m == http.MethodPost:
 		n := mk("git-receive-pack", ghaccess.LevelWrite, true)
-		n.Detail = PushDetail(c.r.Body)
+		body, err := c.pushStart()
+		if err != nil {
+			return Need{}, err
+		}
+		n.Detail = PushDetail(body)
 		return n, nil
 	case tail == "info/lfs/objects/batch" && m == http.MethodPost:
 		body, err := c.strictObject(false)
@@ -76,17 +83,45 @@ func (c *call) git() (Need, error) {
 	return Need{}, refused("the GitHub website is not reachable through aqmas; only git, LFS, archives and raw files")
 }
 
+// pushStart is the start of a push's body as git wrote it. A push may carry a content coding
+// (it is exempt from the "no content coding" rule, and the header is forwarded): a gzip-coded
+// body is inflated, so that the audit row and the notice name the ref updates GitHub will
+// read, not none. Any other coding cannot be read here and is refused.
+func (c *call) pushStart() ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(strings.Join(c.r.Header.Values("Content-Encoding"), ","))) {
+	case "", "identity":
+		return c.r.Body, nil
+	case "gzip", "x-gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(c.r.Body))
+		if err != nil {
+			return nil, nil // not gzip: nothing is read, and PushDetail says so
+		}
+		// The bytes read may end inside the stream: what inflates up to there is used.
+		out, _ := io.ReadAll(io.LimitReader(zr, PeekBytes))
+		return out, nil
+	}
+	return nil, badReq("a push's body is sent as it is or gzip-coded; this Content-Encoding cannot be read by the proxy")
+}
+
+// pushUnread marks a push detail whose list of ref updates was not read to its end.
+const pushUnread = "(ref updates not read in full)"
+
 // PushDetail summarises the ref updates at the start of a git-receive-pack body, for the audit
 // row and the push notice: "refs/heads/main 1a2b3c4..5d6e7f8" per ref, at most 20, best effort.
+// A list that does not end in git's flush packet within the bytes given (more commands than
+// were read, or a body that is not a push's) ends in pushUnread, so that an empty or short
+// detail is never taken for the whole push.
 func PushDetail(body []byte) string {
 	var out []string
 	more := 0
+	whole := false
 	for len(body) >= 4 {
 		n, err := strconv.ParseUint(string(body[:4]), 16, 16)
 		if err != nil {
 			break
 		}
 		if n == 0 { // flush: the commands are over
+			whole = true
 			break
 		}
 		if n < 4 || int(n) > len(body) {
@@ -121,6 +156,9 @@ func PushDetail(body []byte) string {
 	}
 	if more > 0 {
 		out = append(out, fmt.Sprintf("(+%d more)", more))
+	}
+	if !whole {
+		out = append(out, pushUnread)
 	}
 	return strings.Join(out, " ")
 }
