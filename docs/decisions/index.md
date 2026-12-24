@@ -48,6 +48,9 @@ those decisions in their "owner decisions" sections.
   session read the SSH CA before they make their request and make none without it, as
   `aqmas exec` does; a certificate is never stored without its signer checked (a failed
   fetch used to be a warning).
+- `261224-204452-01-revoked-grant-leaves-the-cache.md`: a cached SSH or inspect grant that
+  the server reports as no longer approved is removed from the cache at once, key included;
+  expired certificates of targets nobody asks for again are still not swept.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

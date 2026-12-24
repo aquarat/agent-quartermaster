@@ -865,6 +865,49 @@ func TestSSHRevokedGrantNotReused(t *testing.T) {
 	}
 }
 
+// A grant the server reports as revoked is removed from the cache at once, key included,
+// also when no new grant takes its place.
+func TestSSHRevokedGrantRemoved(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	p, err := e.EnsureSSHCert(context.Background(), sshOpts("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.requests["REQ0001"].revoked = true
+	f.requestDecision = api.StatusDenied
+	f.mu.Unlock()
+	if _, err := e.EnsureSSHCert(context.Background(), sshOpts("after revoke")); ExitCode(err) != ExitDenied {
+		t.Fatalf("the new request: %v", err)
+	}
+	tdir := filepath.Join(e.Paths.CacheDir, "alice@db-1")
+	for _, path := range []string{p.KeyPath, p.CertPath, p.Dir, filepath.Join(tdir, "current")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there (%v)", path, err)
+		}
+	}
+	// The same for the bastion's inspect certificate.
+	f.mu.Lock()
+	f.requestDecision = api.StatusApproved
+	f.mu.Unlock()
+	ip, err := e.EnsureBastionInspect(context.Background(), BastionOptions{Host: "bastion", Why: "look at the logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.bastion.reqs["BAS0001"].revoked = true
+	f.bastion.decision = api.StatusDenied
+	f.mu.Unlock()
+	if _, err := e.EnsureBastionInspect(context.Background(), BastionOptions{Host: "bastion", Why: "again"}); ExitCode(err) != ExitDenied {
+		t.Fatalf("the new inspect request: %v", err)
+	}
+	if _, err := os.Lstat(ip.KeyPath); !os.IsNotExist(err) {
+		t.Errorf("the revoked inspect key is still there (%v)", err)
+	}
+}
+
 func TestTruncateBytes(t *testing.T) {
 	s := strings.Repeat("—", 100) // 3 bytes each
 	got := truncateBytes(s, 128)

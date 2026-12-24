@@ -342,6 +342,22 @@ func (e *Env) storeGrant(tdir string, t Target, requestID string, priv ed25519.P
 	return p, nil
 }
 
+// dropCachedGrant removes a cached grant that the server says is no longer approved: its
+// key, certificate and record, and the current link if it points there. The caller holds
+// the target directory's lock. The certificate stays valid until it expires wherever a copy
+// of these files exists (docs/DESIGN.md, "Cached certificates after revoke"); this only keeps
+// the CLI from holding a key it will not use again.
+func (e *Env) dropCachedGrant(p *Prepared) {
+	tdir, name := filepath.Dir(p.Dir), filepath.Base(p.Dir)
+	if !grantDirRE.MatchString(name) {
+		return
+	}
+	if link, err := os.Readlink(filepath.Join(tdir, currentLink)); err == nil && link == name {
+		os.Remove(filepath.Join(tdir, currentLink))
+	}
+	os.RemoveAll(p.Dir)
+}
+
 // pruneGrants removes grant directories other than keep whose certificate has expired (a
 // running ssh has read its key and certificate long before that).
 func (e *Env) pruneGrants(tdir, keep string) {

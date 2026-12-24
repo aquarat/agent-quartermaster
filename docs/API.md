@@ -725,7 +725,8 @@ Creates the client key
   certificate for (user, host) from `$XDG_RUNTIME_DIR/aqmas/` (or `~/.cache/aqmas/`) while at
   least 2 min remain, whichever aqmas process of the same Unix user requested it (the owner
   approved access for the host, not for one agent session), after asking the server that its
-  request is still `approved` (a revoked grant is not reused; if the server is unreachable the
+  request is still `approved` (a revoked grant is not reused, and its key and certificate are
+  removed from the cache then; if the server is unreachable the
   cached certificate is used with a warning; a server that answers with a certificate the
   pinned CA does not vouch for is not an outage: the command fails with exit 5, says that the
   certificate was refused, and does not use the cache); otherwise generates an Ed25519 key,

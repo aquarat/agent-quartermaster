@@ -184,8 +184,10 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   is not in the canonical text). A grant can be used as a SOCKS pivot into the target's
   networks; making it a per-target opt-in would need a config key and possibly a canonical
   field.
-- **Cached certificates after revoke:** the CLI stops reusing a revoked grant, but the files
-  stay on the requesting host until expiry and a compromised agent there can still use them
+- **Cached certificates after revoke:** the CLI stops reusing a revoked grant and removes
+  its key and certificate from the cache when it learns of the revocation, which is the next
+  time it is asked for that target. Until then, and in any copy made before, the certificate
+  works until it expires, and a compromised agent on the requesting host can still use it
   (KRL distribution is a later milestone). An unreachable server does not block reuse; a
   server that answers with a certificate the pinned CA does not vouch for does (the CLI
   reports it and uses no cached certificate, although an attacker who can answer can also

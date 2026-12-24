@@ -184,6 +184,7 @@ func (e *Env) stillGranted(ctx context.Context, c *APIClient, p *Prepared) bool 
 	}
 	if st.Status != api.StatusApproved {
 		e.logf("cached grant %s is %s on the server; requesting a new one", p.Grant.GrantID, sanitize(st.Status))
+		e.dropCachedGrant(p)
 		return false
 	}
 	return true

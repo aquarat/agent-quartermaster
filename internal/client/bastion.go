@@ -364,6 +364,7 @@ func (e *Env) bastionStillGranted(ctx context.Context, c *APIClient, p *Prepared
 	}
 	if st.Status != api.StatusApproved {
 		e.logf("cached grant %s is %s on the server; requesting a new one", p.Grant.GrantID, sanitize(st.Status))
+		e.dropCachedGrant(p)
 		return false
 	}
 	return true
