@@ -25,6 +25,13 @@ those decisions in their "owner decisions" sections.
   deleted through aqmas, its app-level policies are not written, and a reusable policy or
   group it uses is not changed or deleted (awaits the owner's confirmation: repairing such an
   app now needs the dashboard or a card for the one call).
+- `261224-202955-01-protected-ruleset-rule-stays-as-it-is.md`: a rule that matches a
+  protected hostname is compared whole with its earlier version, not by four known fields: it
+  may change its description and the names in its `http.host` conditions and be disabled,
+  nothing else (`ratelimit`, `logging`, a dropped condition, a PATCH's `position`); such rules
+  keep their order among themselves; a rule PATCH whose body could be a whole rule is judged
+  both as a merge and as the whole rule, since which Cloudflare does was not tried (awaits
+  the owner's confirmation).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

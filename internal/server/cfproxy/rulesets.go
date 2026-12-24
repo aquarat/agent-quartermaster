@@ -18,8 +18,8 @@ import (
 // Ruleset rules can redirect, rewrite, block or re-route a protected hostname as surely as a
 // Workers route can. Guards (docs/CLOUDFLARE.md 4):
 //   - GRulesetProtected (never overridable): a new or changed rule may not newly cover a
-//     protected hostname, and a rule that covers one may not change its action,
-//     action_parameters or become enabled.
+//     protected hostname, and a rule that covers one stays as it is (protectedRuleChange) and
+//     where it is among the other rules that cover it (guardRulesetOrder).
 //   - GRulesetProtectedRemoval (overridable by cf.admin): in http_request_late_transform and
 //     http_request_firewall_custom, a rule covering a protected hostname is usually protective
 //     (removing a spoofable header, blocking): it may not stop covering it or be deleted.
@@ -235,6 +235,90 @@ func sameRule(a, b map[string]any) bool {
 		reflect.DeepEqual(a["action_parameters"], b["action_parameters"]) && ruleEnabled(a) == ruleEnabled(b)
 }
 
+// ruleFreeKeys are the fields of a rule that say nothing about which requests it matches or
+// what it does to them: what pairs it with its earlier version (id, ref), what Cloudflare
+// sets itself (version, last_updated) and its description.
+var ruleFreeKeys = map[string]bool{"id": true, "ref": true, "version": true, "last_updated": true, "description": true}
+
+// protectedRuleChange names what a rule that matches a protected hostname changes beyond
+// what such a rule may change ("" = nothing). It may change its description, be disabled, and
+// change the names in its http.host conditions (which names: the caller's check). Every other
+// field must be as it was, whether aqmasd knows the field or not (ratelimit, logging,
+// position, ...): a field left out is a change, as Cloudflare resets it.
+func protectedRuleChange(r, old map[string]any) string {
+	keys := make([]string, 0, len(r)+len(old))
+	for k := range r {
+		keys = append(keys, k)
+	}
+	for k := range old {
+		if _, both := r[k]; !both {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		switch {
+		case ruleFreeKeys[k]:
+		case k == "enabled":
+			if ruleEnabled(r) && !ruleEnabled(old) {
+				return "enabled state (it may not become enabled)"
+			}
+		case reflect.DeepEqual(r[k], old[k]):
+		case k == "expression":
+			if !sameExprBesideHosts(str(r[k]), str(old[k])) {
+				return "expression (beyond the names in its http.host conditions)"
+			}
+		default:
+			return asciiOnly(k)
+		}
+	}
+	return ""
+}
+
+// hostNames stands for the names of one http.host condition in an expression's shape. The
+// tokeniser never yields it: '<' and '>' are operator characters.
+var hostNames = exprTok{s: "<host names>"}
+
+// exprShape is an expression's tokens with every http.host condition that hostRestrictions
+// reads (a conjunct `http.host eq|== "x"` or `http.host in {...}`, also inside a
+// parenthesised conjunction) replaced by hostNames, and the conjuncts joined by "and".
+// Anything else stays token for token.
+func exprShape(toks []exprTok) []exprTok {
+	cs, ok := conjuncts(toks)
+	if !ok {
+		return toks
+	}
+	var out []exprTok
+	for i, c := range cs {
+		if i > 0 {
+			out = append(out, exprTok{s: "and"})
+		}
+		wrapped := len(c) >= 2 && !c[0].str && c[0].s == "(" && !c[len(c)-1].str && c[len(c)-1].s == ")"
+		switch {
+		case wrapped:
+			out = append(out, c[0])
+			out = append(out, exprShape(c[1:len(c)-1])...)
+			out = append(out, c[len(c)-1])
+		case hostRestrictions(c) != nil:
+			out = append(out, hostNames)
+		default:
+			out = append(out, c...)
+		}
+	}
+	return out
+}
+
+// sameExprBesideHosts: two expressions differ at most in the names of their http.host
+// conditions. Expressions that cannot be tokenised are the same only when equal.
+func sameExprBesideHosts(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ta, okA := exprTokens(a)
+	tb, okB := exprTokens(b)
+	return okA && okB && slices.Equal(exprShape(ta), exprShape(tb))
+}
+
 func sortedKeys(m map[string]bool) string {
 	var k []string
 	for x := range m {
@@ -342,7 +426,7 @@ func guardRulesetProtected(phase string, written, olds, removed []map[string]any
 	var fs []*finding
 	for i, r := range written {
 		old := olds[i]
-		if old != nil && sameRule(r, old) {
+		if old != nil && sameRule(r, old) && protectedRuleChange(r, old) == "" {
 			continue // unchanged: not re-checked
 		}
 		nc := exprCovers(str(r["expression"]), protected)
@@ -370,8 +454,10 @@ func guardRulesetProtected(phase string, written, olds, removed []map[string]any
 		switch {
 		case len(newly) > 0:
 			fs = append(fs, refuseG(GRulesetProtected, "the changed rule %s would newly match the protected hostname %s", name, sortedKeys(newly)))
-		case len(kept) > 0 && (str(r["action"]) != str(old["action"]) || !reflect.DeepEqual(r["action_parameters"], old["action_parameters"]) || (ruleEnabled(r) && !ruleEnabled(old))):
-			fs = append(fs, refuseG(GRulesetProtected, "rule %s matches the protected hostname %s: its action, action_parameters and enabled state may not change", name, sortedKeys(kept)))
+		case len(kept) > 0:
+			if what := protectedRuleChange(r, old); what != "" {
+				fs = append(fs, refuseG(GRulesetProtected, "rule %s matches the protected hostname %s: its %s may not change (such a rule may change its description and the names in its http.host conditions, and be disabled; nothing else)", name, sortedKeys(kept), what))
+			}
 		}
 		if protectivePhases[phase] && len(pc) > 0 && ruleEnabled(old) && !ruleEnabled(r) {
 			fs = append(fs, refuseG(GRulesetProtectedRemoval, "disabling rule %s drops coverage of the protected hostname %s (it likely protects it)", name, sortedKeys(pc)))
@@ -388,6 +474,70 @@ func guardRulesetProtected(phase string, written, olds, removed []map[string]any
 		}
 	}
 	return fs
+}
+
+// guardRulesetOrder: the rules that match a protected hostname keep their order among
+// themselves (a block moved in front of the skip that exempts the hostname changes what the
+// hostname gets, though neither rule changed). before is the ruleset as it is; written and
+// olds as for guardRulesetProtected. Rules that never match the hostname may move freely.
+func guardRulesetOrder(phase string, written, olds []map[string]any, before any, protected []string) *finding {
+	if len(protected) == 0 || rulesetUncheckedPhases[phase] {
+		return nil
+	}
+	at := map[uintptr]int{} // an earlier rule (by identity) -> its place in the ruleset
+	for i, r := range arr(obj(before)["rules"]) {
+		if m := obj(r); m != nil {
+			at[reflect.ValueOf(m).Pointer()] = i
+		}
+	}
+	last := map[string]int{} // protected hostname -> the place of the last rule seen that matches it
+	for i, r := range written {
+		old := olds[i]
+		if old == nil {
+			continue
+		}
+		place, ok := at[reflect.ValueOf(old).Pointer()]
+		if !ok {
+			continue
+		}
+		nc, pc := exprCovers(str(r["expression"]), protected), exprCovers(str(old["expression"]), protected)
+		for _, p := range protected {
+			if !nc[p] || !pc[p] {
+				continue
+			}
+			if prev, seen := last[p]; seen && place < prev {
+				return refuseG(GRulesetProtected, "the rules that match the protected hostname %s may not change their order (rule %s would come after a rule it came before)", asciiOnly(p), ruleName(r, old, i))
+			}
+			last[p] = place
+		}
+	}
+	return nil
+}
+
+// rulePatchAsWhole is a rule PATCH's body read as the whole rule, and the rule it replaces
+// (nil when the body cannot be a rule: no expression or no action; or when there is no such
+// rule). aqmasd judges a rule PATCH as a merge over the stored rule (rulesetWrite). Cloudflare
+// may instead take the body for the rule, every field it leaves out back at its default (an
+// omitted enabled is true), so that reading is judged as well.
+func rulePatchAsWhole(vars map[string]string, body, before any) (rule, old map[string]any) {
+	b, id := obj(body), vars["id2"]
+	if id == "" || b["expression"] == nil || b["action"] == nil {
+		return nil, nil
+	}
+	for _, r := range arr(obj(before)["rules"]) {
+		if m := obj(r); m != nil && str(m["id"]) == id {
+			old = m
+		}
+	}
+	if old == nil {
+		return nil, nil
+	}
+	rule = map[string]any{}
+	for k, v := range b {
+		rule[k] = v
+	}
+	rule["id"] = id
+	return rule, old
 }
 
 // rulesetWrite collects, for one ruleset write, the phase, the rules written with their

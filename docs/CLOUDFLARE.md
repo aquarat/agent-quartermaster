@@ -631,7 +631,7 @@ no earlier rules, and it is snapshotted by its id. Each guard has a name;
 | `zone-settings-policy` | settings PATCH | `always_use_https` off, `min_tls_version` < 1.2, `ssl` other than `strict`, HSTS (`security_header`) `include_subdomains` or `preload` true | yes |
 | `workers-domain-remove` | Workers custom-domain DELETE | always (dropping a custom domain deletes its DNS record) | yes |
 | `redacted-write` | any write | body contains `[redacted by aqmas]` | **never** |
-| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset creation, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname the zone's rules can reach (below); a changed rule that newly could; a rule that could match one changing its `action`, `action_parameters` or becoming enabled. A new or changed rule whose action sends requests or visitors to any protected hostname (an origin rule's `host_header`, `origin.host` or `sni.value`; a redirect's target; "Rule targets" below). Unchanged rules (paired with their earlier version, same expression, action, parameters, enabled) are not re-checked | **never** |
+| `ruleset-protected-hostname` | ruleset writes (entrypoint PUT, ruleset creation, ruleset PUT by id, rule POST/PATCH), all phases but logging and managed-ruleset ones | a new rule that could match a protected hostname the zone's rules can reach (below); a changed rule that newly could; a rule that could match one changing anything but its description and the names in its `http.host` conditions, or becoming enabled, and such rules changing their order among themselves ("A rule that matches a protected hostname" below). A new or changed rule whose action sends requests or visitors to any protected hostname (an origin rule's `host_header`, `origin.host` or `sni.value`; a redirect's target; "Rule targets" below). Unchanged rules (paired with their earlier version, every field the same) are not re-checked | **never** |
 | `ruleset-protected-removal` | the same writes and rule DELETE in `http_request_late_transform` / `http_request_firewall_custom` | a rule that could match a protected hostname stops matching it, is disabled (`enabled` true → false) or is removed (such rules usually protect it, e.g. dropping a spoofable header) | yes |
 | `email-forward` | email routing rule POST/PUT, catch-all PUT, destination address POST | a `forward` action to an address not in `email_forward_allow`, a `worker` (or any other non-`drop`) action, a destination address not in the list | yes |
 
@@ -674,8 +674,34 @@ conjunct must exclude it). Strings may use only the `\"` and `\\` escapes; any o
 as matching every protected hostname. Anything else (`true`, a path test, `or`, `not`, `ne`, `lower(…)`,
 `ends_with`/`contains`/`wildcard`/`matches` on `http.host` or the URI) could. Adding or removing
 unprotected names in an `http.host in {…}` set of a rule that already covers a protected
-hostname is allowed when its action and parameters stay the same. A new
+hostname is allowed when everything else about the rule stays the same (next paragraph). A new
 `http_request_firewall_custom` rule with action `log` is not checked.
+
+**A rule that matches a protected hostname** (`ruleset-protected-hostname`; decision
+`261224-202955-01`) stays as it is. Compared with its earlier version (paired as below), it may
+change only:
+- its `description`;
+- the names in its `http.host` conditions: the expression must be the same token for token
+  once every conjunct `http.host eq "x"` / `http.host in {…}` (the forms above, also inside a
+  parenthesised conjunction) is left out of the comparison, so a condition beside them (an
+  address, a path) cannot be dropped or widened; an expression aqmasd cannot tokenise must be
+  equal. Which names: it may not newly match a protected hostname, as before;
+- `enabled` from true to false (in the two phases of `ruleset-protected-removal`, that guard
+  decides).
+
+Every other field must equal the earlier one, whether aqmasd knows it or not (`action`,
+`action_parameters`, `ratelimit`, `logging`, `exposed_credential_check`, a rule PATCH's
+`position`, a field of a later API version), and a field the body leaves out counts as changed,
+since Cloudflare resets it. `id`, `ref`, `version` and `last_updated` are not compared (the
+pairing read the first two; Cloudflare sets the others), so a body that names rules by `ref`
+only, as OpenTofu's does, passes unchanged rules. **Order**: in a whole-ruleset body, the
+rules that match one protected hostname keep their order among themselves (a block moved in
+front of the `skip` that exempts the hostname changes what the hostname gets); rules that
+never match it may move, and new rules may come between. **A rule PATCH** is judged as a merge
+over the stored rule and, when its body has an `expression` and an `action` (so that it could
+be a whole rule), also as the whole rule: Cloudflare may read it either way, and in the second
+reading a field the body leaves out is back at its default (`enabled` is true). To change the
+description of such a rule by PATCH, send the description alone or the whole rule.
 
 **Rule pairing** (decision `261217-112314-01`): every ruleset guard (`ruleset-keep-rules`,
 `ruleset-protected-hostname`, `ruleset-protected-removal`) judges a rule of a whole-ruleset body

@@ -842,7 +842,11 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 		if len(protected) > 0 && !rulesetUncheckedPhases[phase] && len(written)+len(removed) > 0 {
 			protected, note = p.rulesetProtectedNames(ctx, g.route.Vars["zone"], phase, protected)
 		}
-		for _, f := range guardRulesetProtected(phase, written, olds, removed, protected) {
+		pfs := guardRulesetProtected(phase, written, olds, removed, protected)
+		if f := guardRulesetOrder(phase, written, olds, g.before, protected); f != nil {
+			pfs = append(pfs, f)
+		}
+		for _, f := range pfs {
 			if note != "" {
 				f.msg += " (" + note + ")"
 			}
@@ -852,6 +856,14 @@ func (p *Proxy) guards(ctx context.Context, g *guardCtx) ([]*finding, []string, 
 		// protected hostname, wherever this zone is.
 		for _, f := range guardRulesetTargets(written, olds, all) {
 			add(f)
+		}
+		// A rule PATCH read as the whole rule (rulePatchAsWhole): judged as the merge is.
+		if whole, old := rulePatchAsWhole(g.route.Vars, g.body, g.before); m == http.MethodPatch && whole != nil {
+			ws, was := []map[string]any{whole}, []map[string]any{old}
+			for _, f := range append(guardRulesetProtected(phase, ws, was, nil, protected), guardRulesetTargets(ws, was, all)...) {
+				f.msg += " (the PATCH body read as the whole rule, as Cloudflare may read it: repeat every field of the rule)"
+				add(f)
+			}
 		}
 	case cfscope.GuardZoneSettings:
 		add(guardZoneSettingsPolicy(zoneSettingItems(g.route.Vars["name"], g.body)))

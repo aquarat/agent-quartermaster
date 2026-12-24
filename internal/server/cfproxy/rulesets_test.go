@@ -105,6 +105,132 @@ func TestRulesetProtectedHostname(t *testing.T) {
 	expect(t, h.call("PUT", lt, map[string]any{"rules": []any{}}, gh("A", api.CFOverrideHeader, GRulesetKeepRules+","+GRulesetProtectedRemoval)), 200, "")
 }
 
+// A rule that matches a protected hostname stays as it is: every field (not only action,
+// action_parameters and enabled), the conditions of its expression beside the http.host
+// names, and its place among the other rules that match the hostname.
+func TestRulesetProtectedRuleUnchanged(t *testing.T) {
+	h := newHarness(t, adminRails)
+	h.grant("RL", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_ratelimit"})
+	h.grant("RF", api.CFScopeRulesets, map[string]string{"zone": "example.com", "phase": "http_request_firewall_custom"})
+	h.grant("A", api.CFScopeAdmin, nil)
+	z := "/zones/" + zoneA + "/rulesets"
+	with := func(r map[string]any, kv ...any) map[string]any {
+		out := map[string]any{}
+		for k, v := range r {
+			out[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			if kv[i+1] == nil {
+				delete(out, kv[i].(string))
+				continue
+			}
+			out[kv[i].(string)] = kv[i+1]
+		}
+		return out
+	}
+	expectChange := func(r res, what string) {
+		t.Helper()
+		expectGuard(t, r, GRulesetProtected)
+		if !strings.Contains(r.Body.String(), what) {
+			t.Fatalf("want %q: %s", what, r.Body)
+		}
+	}
+
+	// A rate limit on every hostname of the zone: the limit itself is part of the rule.
+	limit := func(perPeriod int) map[string]any {
+		return map[string]any{"characteristics": []any{"cf.colo.id", "ip.src"}, "period": 10, "requests_per_period": perPeriod, "mitigation_timeout": 10}
+	}
+	rl := map[string]any{"id": "rl1", "version": "3", "last_updated": "2026-11-01T00:00:00Z", "expression": "true", "action": "block", "ratelimit": limit(10000)}
+	ep := z + "/phases/http_ratelimit/entrypoint"
+	h.cf.result("GET "+ep, map[string]any{"id": "rsr", "phase": "http_ratelimit", "rules": []any{rl}})
+	putRL := func(grant string, rule map[string]any) res {
+		return h.call("PUT", ep, map[string]any{"rules": []any{rule}}, g(grant))
+	}
+	expectChange(putRL("RL", with(rl, "ratelimit", limit(1))), "its ratelimit may not change")
+	expectChange(putRL("RL", with(rl, "ratelimit", nil)), "its ratelimit may not change")
+	expectChange(putRL("RL", with(rl, "logging", map[string]any{"enabled": false})), "its logging may not change")
+	expectChange(putRL("A", with(rl, "ratelimit", limit(1))), "its ratelimit may not change")
+	// As it is, without the fields Cloudflare sets and with another description: fine.
+	expect(t, putRL("RL", with(rl, "version", nil, "last_updated", nil, "description", "limit")), 200, "")
+	expect(t, putRL("RL", with(rl, "id", nil, "ref", "rl1", "version", nil, "last_updated", nil)), 200, "")
+
+	// A block that exempts nothing, behind the skip that exempts the protected hostname.
+	skip := map[string]any{"id": "s1", "expression": `http.host eq "id.example.com"`, "action": "skip", "action_parameters": map[string]any{"ruleset": "current"}}
+	block := map[string]any{"id": "b1", "expression": `http.host in {"id.example.com" "app.example.com"} and ip.src eq 192.0.2.7`, "action": "block"}
+	other := map[string]any{"id": "o1", "expression": `http.host eq "app.example.com"`, "action": "block"}
+	off := map[string]any{"id": "d1", "expression": `http.host eq "id.example.com" and ip.src eq 192.0.2.8`, "action": "block", "enabled": false}
+	fw := z + "/phases/http_request_firewall_custom/entrypoint"
+	rules := map[string]any{"id": "rsf", "phase": "http_request_firewall_custom", "rules": []any{skip, block, other, off}}
+	h.cf.result("GET "+fw, rules)
+	h.cf.result("GET "+z+"/rsf", rules)
+	putFW := func(rs ...any) res { return h.call("PUT", fw, map[string]any{"rules": rs}, g("RF")) }
+	expect(t, putFW(skip, block, other, off), 200, "")
+	// The expression: the names of its http.host conditions may change, nothing beside them.
+	expect(t, putFW(skip, with(block, "expression", `http.host in {"id.example.com" "new.example.com"} and ip.src eq 192.0.2.7`), other, off), 200, "")
+	expect(t, putFW(with(skip, "expression", `http.host in {"id.example.com"}`), block, other, off), 200, "")
+	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"}`), other, off), "its expression")
+	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"} and ip.src eq 192.0.2.9`), other, off), "its expression")
+	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"} and (ip.src eq 192.0.2.7 or true)`), other, off), "its expression")
+	// The order of the rules that match the hostname; a rule that never matches it may move,
+	// and new ones may come between.
+	expectChange(putFW(block, skip, other, off), "may not change their order")
+	expectChange(putFW(skip, off, other, block), "may not change their order")
+	expect(t, putFW(other, skip, map[string]any{"expression": `http.host eq "app.example.com" and ip.src eq 192.0.2.1`, "action": "block"}, block, off), 200, "")
+
+	// One rule by PATCH: its position is part of it; a description is not.
+	patch := func(id string, body map[string]any) res { return h.call("PATCH", z+"/rsf/rules/"+id, body, g("RF")) }
+	expectChange(patch("b1", map[string]any{"position": map[string]any{"before": "s1"}}), "its position may not change")
+	expect(t, patch("b1", map[string]any{"description": "from the office"}), 200, "")
+	expect(t, patch("o1", map[string]any{"position": map[string]any{"index": 1}}), 200, "")
+	// A body that could be the whole rule is also judged as the whole rule: Cloudflare may take
+	// it so, and a field it leaves out (enabled, here) would be back at its default.
+	r := patch("d1", map[string]any{"expression": off["expression"], "action": "block"})
+	expectChange(r, "it may not become enabled")
+	if !strings.Contains(r.Body.String(), "the PATCH body read as the whole rule") {
+		t.Fatalf("%s", r.Body)
+	}
+	expect(t, patch("d1", map[string]any{"expression": off["expression"], "action": "block", "enabled": false, "description": "off"}), 200, "")
+	expect(t, patch("b1", with(block, "description", "x")), 200, "")
+	expectChange(patch("b1", map[string]any{"expression": block["expression"], "action": "block", "action_parameters": map[string]any{"response": map[string]any{"status_code": 500}}}), "its action_parameters may not change")
+	if n := h.cf.count("PUT", z) + h.cf.count("PATCH", z); n != 10 {
+		t.Fatalf("%d ruleset writes forwarded, want the 10 allowed ones", n)
+	}
+}
+
+func TestSameExprBesideHosts(t *testing.T) {
+	same := [][2]string{
+		{`true`, `true`},
+		{`http.host eq "a.example.com"`, `http.host eq "b.example.com"`},
+		{`http.host eq "a.example.com"`, `http.host in {"a.example.com" "b.example.com"}`},
+		{`http.host in {"a.example.com"} and ip.src eq 192.0.2.7`, `http.host in {"a.example.com", "c.example.com"} && ip.src   eq 192.0.2.7`},
+		{`(http.host eq "a.example.com" and ssl) and http.request.method eq "POST"`, `(http.host eq "b.example.com" and ssl) and http.request.method eq "POST"`},
+		{`http.host eq "\x61"`, `http.host eq "\x61"`}, // unjudgeable, but equal
+	}
+	for _, c := range same {
+		if !sameExprBesideHosts(c[0], c[1]) || !sameExprBesideHosts(c[1], c[0]) {
+			t.Errorf("%s / %s: should be the same beside the host names", c[0], c[1])
+		}
+	}
+	differ := [][2]string{
+		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com"`},
+		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com" and ip.src eq 192.0.2.8`},
+		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com" or ip.src eq 192.0.2.7`},
+		{`http.host eq "a.example.com"`, `http.host ne "a.example.com"`},
+		{`http.host eq "a.example.com"`, `lower(http.host) eq "a.example.com"`},
+		{`http.host eq "a.example.com" and http.request.uri.path eq "/a"`, `http.host eq "a.example.com" and http.request.uri.path eq "/b"`},
+		{`http.host eq "a.example.com" and http.request.uri.path eq "<host names>"`, `http.host eq "a.example.com" and http.host eq "b.example.com"`},
+		{`(http.host eq "a.example.com" and ssl)`, `(http.host eq "a.example.com" or ssl)`},
+		{`http.host eq "a.example.com" and not ssl`, `http.host eq "a.example.com" and ssl`},
+		{`http.host eq "\x61"`, `http.host eq "\x62"`},
+		{`true`, ``},
+	}
+	for _, c := range differ {
+		if sameExprBesideHosts(c[0], c[1]) || sameExprBesideHosts(c[1], c[0]) {
+			t.Errorf("%s / %s: should differ", c[0], c[1])
+		}
+	}
+}
+
 // fakeEntrypoints answers a zone's ruleset creation and entrypoint GETs statefully, as
 // Cloudflare does: 404 until the phase has a ruleset, and a creation in a phase that has one
 // is refused.
