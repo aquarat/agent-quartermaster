@@ -18,6 +18,9 @@ those decisions in their "owner decisions" sections.
   and `aqmas checkout` then stopped with a panic); `aqmas checkout-shell` of several sets
   checks for a shell checkout that was never checked in before the request (sets named
   outright) and before the first collection (every approved set), as the one-set form does.
+- `261224-202526-01-mcp-duplicate-request-id.md`: `aqmas mcp` refuses a `tools/call` whose
+  id belongs to a call that is still running (`-32600`); it used to replace the first call's
+  entry, after which `notifications/cancelled` withdrew neither.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

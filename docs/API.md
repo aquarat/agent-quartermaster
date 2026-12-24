@@ -534,7 +534,9 @@ flagged).
   echoed when known). Implemented: `initialize`, `notifications/initialized`, `ping`,
   `tools/list`, `tools/call`, `notifications/cancelled` (withdraws a waiting request) and,
   when the call carries `_meta.progressToken`, `notifications/progress` with the lines the
-  CLI prints while it waits (the Ref). Anything else is `-32601`. When stdin ends, calls
+  CLI prints while it waits (the Ref). Anything else is `-32601`. A `tools/call` whose id
+  belongs to a call that is still running is refused with `-32600` (the id is what
+  `notifications/cancelled` names); the id is free again once that call is answered. When stdin ends, calls
   already running get five seconds to finish; requests still waiting for the owner are then
   withdrawn. Tools:
 

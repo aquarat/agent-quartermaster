@@ -679,6 +679,48 @@ func TestMCPServer(t *testing.T) {
 	}
 }
 
+// An id that is still in flight is refused for a second call: notifications/cancelled names
+// a call by its id and must keep reaching the first one.
+func TestMCPDuplicateID(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	f.iface.sets["acme/infra/tailnet-api-key"] = []envset.Entry{{Name: "TAILNET_API_KEY", Value: "v"}}
+	f.iface.decision = "pending"
+	s := startMCP(t, e.Env)
+	const call = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aqmas_run","arguments":{"path":"acme/infra/tailnet-api-key","why":%q,"command":["true"],"approval_timeout_seconds":30}}}`
+	s.send(fmt.Sprintf(call, "first"))
+	for {
+		f.mu.Lock()
+		n := len(f.iface.releases)
+		f.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.send(fmt.Sprintf(call, "second"))
+	r := s.read(nil)
+	if string(r.ID) != "7" || r.Error == nil || r.Error.Code != -32600 {
+		t.Fatalf("second call under a running id: %+v %s", r.Error, r.Result)
+	}
+	s.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}`)
+	if r = s.read(nil); string(r.ID) != "7" || !strings.Contains(string(r.Result), `"isError":true`) || strings.Contains(string(r.Result), "approval timeout") {
+		t.Fatalf("the first call was not cancelled: %+v %s", r.Error, r.Result)
+	}
+	f.mu.Lock()
+	n, status := len(f.iface.releases), f.iface.releases["ENV0001"].Status
+	f.mu.Unlock()
+	if n != 1 || status != "cancelled" {
+		t.Fatalf("%d request(s), the first is %s", n, status)
+	}
+	// The id is free again once its call has been answered.
+	s.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aqmas_guide","arguments":{}}}`)
+	if r = s.read(nil); string(r.ID) != "7" || r.Error != nil {
+		t.Fatalf("the id could not be used again: %+v", r.Error)
+	}
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

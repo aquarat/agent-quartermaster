@@ -346,21 +346,28 @@ func (e *Env) ServeMCP(ctx context.Context, in io.Reader, out io.Writer) error {
 			if notification {
 				continue
 			}
-			cctx, stop := context.WithCancel(ctx)
 			key := string(req.ID)
 			s.mu.Lock()
+			if _, running := s.calls[key]; running {
+				// The id is what notifications/cancelled names: a second call under it would
+				// take the first one's place there, and the first to end would remove both.
+				s.mu.Unlock()
+				s.reply(req.ID, nil, &mcpError{-32600, "a tools/call with this id is still running"})
+				continue
+			}
+			cctx, stop := context.WithCancel(ctx)
 			s.calls[key] = stop
 			s.mu.Unlock()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() {
-					s.mu.Lock()
-					delete(s.calls, key)
-					s.mu.Unlock()
-					stop()
-				}()
-				s.call(cctx, req)
+				defer stop()
+				result, e := s.call(cctx, req)
+				// The id is free before its answer is written.
+				s.mu.Lock()
+				delete(s.calls, key)
+				s.mu.Unlock()
+				s.reply(req.ID, result, e)
 			}()
 		default:
 			if !notification {
@@ -418,7 +425,8 @@ func (w *progressWriter) String() string {
 	return w.buf.String()
 }
 
-func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
+// call runs one tools/call and returns its answer.
+func (s *mcpServer) call(ctx context.Context, req mcpRequest) (any, *mcpError) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -427,8 +435,7 @@ func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil {
-		s.reply(req.ID, nil, &mcpError{-32602, "invalid tools/call parameters"})
-		return
+		return nil, &mcpError{-32602, "invalid tools/call parameters"}
 	}
 	for _, t := range s.tools {
 		if t.Name != p.Name {
@@ -447,10 +454,9 @@ func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
 		if err != nil {
 			text = mcpFailure(err, notes.String())
 		}
-		s.reply(req.ID, map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, nil)
-		return
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, nil
 	}
-	s.reply(req.ID, nil, &mcpError{-32602, "unknown tool: " + sanitize(p.Name)})
+	return nil, &mcpError{-32602, "unknown tool: " + sanitize(p.Name)}
 }
 
 // errApprovalTimeout marks a wait that this server ended itself.
