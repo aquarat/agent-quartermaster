@@ -43,6 +43,22 @@ jobs:
           bash ci/toolchains.sh /opt/aqmas-tools
           echo /opt/aqmas-tools/bin >> "$GITHUB_PATH"
           echo /opt/aqmas-tools/go/bin >> "$GITHUB_PATH"
+      # Names that must not be published (make check-private). The patterns are private
+      # themselves, so they come only from the Actions secret AQMAS_PRIVATE_PATTERNS (one
+      # extended regex per line), never from the repository. Without the secret nothing is
+      # checked: the step says so and passes. With it, a match fails the build; only the
+      # names of matching files are printed, as in .github/workflows/release.yml.
+      - if: steps.version.outputs.tag != ''
+        env:
+          AQMAS_PRIVATE_PATTERNS: ${{ secrets.AQMAS_PRIVATE_PATTERNS }}
+          AQMAS_PRIVATE_QUIET: '1'
+        run: |
+          umask 022
+          if [ -z "$AQMAS_PRIVATE_PATTERNS" ]; then
+            echo 'check-private: the secret AQMAS_PRIVATE_PATTERNS is unset, so the tree was not checked for private names.'
+            exit 0
+          fi
+          make check-private
       - if: steps.version.outputs.tag != ''
         run: |
           umask 022

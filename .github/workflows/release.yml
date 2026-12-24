@@ -17,6 +17,20 @@ jobs:
           bash ci/toolchains.sh "$RUNNER_TEMP/toolchains"
           echo "$RUNNER_TEMP/toolchains/go/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/toolchains/bin" >> "$GITHUB_PATH"
+      # Names that must not be published (make check-private). The patterns are private
+      # themselves, so they come only from the Actions secret AQMAS_PRIVATE_PATTERNS (one
+      # extended regex per line), never from the repository. Without the secret nothing is
+      # checked: the step says so and passes. With it, a match fails the build; only the
+      # names of matching files are printed (this log is public for a public repository).
+      - env:
+          AQMAS_PRIVATE_PATTERNS: ${{ secrets.AQMAS_PRIVATE_PATTERNS }}
+          AQMAS_PRIVATE_QUIET: '1'
+        run: |
+          if [ -z "$AQMAS_PRIVATE_PATTERNS" ]; then
+            echo '::notice::check-private: the secret AQMAS_PRIVATE_PATTERNS is unset, so the tree was not checked for private names.'
+            exit 0
+          fi
+          make check-private
       - run: |
           go test -timeout 30m ./...
           # Fetch web dependencies (lockfile integrity-checked) before the offline release build,

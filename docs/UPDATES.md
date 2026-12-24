@@ -138,6 +138,14 @@ Its last job, `compare`, checks the published manifest against a second source *
 
 It is read from a **secret only**: GitHub prints repository *variables* in the job log, which is public for a public repository, while secrets are masked. The job prints nothing but the final HTTP status. A second source the runner cannot reach (private network, an access policy) is a notice, not a failure: the checks at install time are what count. A manifest that was served and differs fails the job, and so does a second source that serves `SHA256SUMS` but answers 404 for `SHA256SUMS.extra` (releases from 0.9.3).
 
+**Private names (`make check-private`), in both workflows.** The check that keeps an installation's own names (hosts, domains, projects) out of the tree needs patterns that are private themselves, so a workflow can only get them from its repository's settings:
+
+| Actions secret | Value |
+|---|---|
+| `AQMAS_PRIVATE_PATTERNS` | One extended regular expression per line (what the untracked `.private-patterns` file holds on a developer's machine). Blank lines are ignored. |
+
+Without the secret **nothing is checked**: the step says so (a notice on GitHub) and passes, so a fork or an installation with no such names builds as before. With it, a match fails the build before anything is published, and so does a line git cannot use as a pattern. The step prints only the names of the files that match, never the matching text or a pattern (`AQMAS_PRIVATE_QUIET`): run `make check-private` locally for the lines. Set the secret at each forge that builds; neither workflow passes it to the tests or the build. By the time a release build runs, the commit is already pushed (and mirrored), so this stops a release, not a publication: run `make vet` before pushing.
+
 **A second builder** (`.forgejo/workflows/release.yml`, optional): the generic workflow for a Forgejo/Gitea instance that hosts a copy of the repository. It names no host (it uses the instance it runs on). Its `linux-arm64` Docker job runs tests on a `VERSION` change on main, skips an existing tag, then creates the tag/release for the event commit and uploads the assets. Use the repository job token with `contents: write`. If release creation is denied, use the `RELEASE_TOKEN` Actions secret restricted to **this repository** with `write:repository`, and expire/rotate it. A failed upload leaves a draft; inspect it, verify the tag and assets, then complete it manually. Do not move a published tag.
 
 If that forge is where development happens, mirror it to GitHub with an SSH **push** mirror to `ssh://git@github.com/aquarat/agent-quartermaster.git`, branch filter `main` (tags are mirrored too), sync-on-commit plus an interval for catch-up. Select *use SSH* so the forge generates and retains the private key. Add **only the generated public key** on GitHub:

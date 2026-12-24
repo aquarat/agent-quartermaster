@@ -19,6 +19,10 @@ those decisions in their "owner decisions" sections.
   an earlier release replaces `/opt/aqmas-tools` by hand before it can install a release with
   the new pin (procedure in `UPDATES.md`); a toolchain change through the page is left to the
   owner.
+- `261224-202716-02-private-name-check-from-a-secret.md`: both release workflows run
+  `make check-private` with patterns from the Actions secret `AQMAS_PRIVATE_PATTERNS`; without
+  it the step says that nothing was checked and passes; with it a match, or a pattern git
+  cannot use, fails the build; the log gets file names only.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

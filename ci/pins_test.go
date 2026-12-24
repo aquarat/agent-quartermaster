@@ -48,3 +48,23 @@ func TestPinsAgree(t *testing.T) {
 		t.Errorf("docs/UPDATES.md (Rebuild a release) does not name Go %s and Bun %s", goV, BunVersion)
 	}
 }
+
+// What the two release workflows must keep doing. They cannot be run by a test, so this
+// reads them: the private-name check wired to its secret.
+func TestReleaseWorkflows(t *testing.T) {
+	for _, path := range []string{"../.github/workflows/release.yml", "../.forgejo/workflows/release.yml"} {
+		text := readFile(t, path)
+		for _, want := range []string{
+			"bash ci/toolchains.sh ",
+			"AQMAS_PRIVATE_PATTERNS: ${{ secrets.AQMAS_PRIVATE_PATTERNS }}",
+			"AQMAS_PRIVATE_QUIET: '1'",
+			`if [ -z "$AQMAS_PRIVATE_PATTERNS" ]; then`,
+			"make check-private",
+			"make release",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q", path, want)
+			}
+		}
+	}
+}

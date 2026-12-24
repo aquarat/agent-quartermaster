@@ -67,12 +67,21 @@ webui: web
 # put one extended regex per line in the untracked file .private-patterns, or in the
 # environment variable AQMAS_PRIVATE_PATTERNS (newline-separated). With neither, this is a
 # no-op that says so. internal/release has the same check as a test (it also sees untracked files).
+# Blank lines and the space around a pattern are dropped, as that test does. A pattern git
+# cannot use is an error, not a clean result. With AQMAS_PRIVATE_QUIET set (the release
+# workflows, whose logs can be public) only the names of matching files are printed, and
+# nothing of git's own messages, which would quote a pattern.
 check-private:
-	@set -e; f=.private-patterns; tmp=; \
-	if [ -n "$$AQMAS_PRIVATE_PATTERNS" ]; then tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; printf '%s\n' "$$AQMAS_PRIVATE_PATTERNS" > "$$tmp"; f=$$tmp; fi; \
-	if [ ! -s "$$f" ]; then echo 'check-private: no patterns (.private-patterns or AQMAS_PRIVATE_PATTERNS); nothing checked'; exit 0; fi; \
-	if git grep -nE -f "$$f" -- .; then echo 'check-private: names that must stay private are in the tree (see above)'; exit 1; fi; \
-	echo 'check-private: clean'
+	@set -e; tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+	{ if [ -n "$$AQMAS_PRIVATE_PATTERNS" ]; then printf '%s\n' "$$AQMAS_PRIVATE_PATTERNS"; elif [ -f .private-patterns ]; then cat .private-patterns; fi; } \
+	  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$$//' -e '/^$$/d' > "$$tmp"; \
+	if [ ! -s "$$tmp" ]; then echo 'check-private: no patterns (.private-patterns or AQMAS_PRIVATE_PATTERNS); nothing checked'; exit 0; fi; \
+	rc=0; if [ -n "$$AQMAS_PRIVATE_QUIET" ]; then git grep -lE -f "$$tmp" -- . 2>/dev/null || rc=$$?; else git grep -nE -f "$$tmp" -- . || rc=$$?; fi; \
+	case $$rc in \
+	  0) echo 'check-private: names that must stay private are in the tree (see above)'; exit 1 ;; \
+	  1) echo 'check-private: clean' ;; \
+	  *) echo "check-private: git grep failed with status $$rc (a line that is not an extended regex, or git cannot read this tree); nothing checked"; exit 1 ;; \
+	esac
 
 vet: check-private
 	$(GO) vet ./...
