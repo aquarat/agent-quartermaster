@@ -413,7 +413,7 @@ func (r *Runner) bastionAllow(ctx context.Context, p BastionAllowParams) (string
 		return "", errors.New("the previous list could not be withdrawn; nothing was changed that widens it")
 	}
 	r.step("Rewriting the admin account's principals file with the listed addresses")
-	if err := r.l.writePrincipals(b, p); err == nil {
+	if err = r.l.writePrincipals(b, p); err == nil {
 		err = writeOwned(AllowPath(r.l.ConfigDir), []byte(text+"\n"), 0, gid, 0640)
 	}
 	if err != nil {
