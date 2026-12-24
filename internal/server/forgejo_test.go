@@ -91,6 +91,29 @@ func (u *fjUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		w.Write([]byte(`{"name":"t"}`))
+	// By ID: repository 8 is aquarat/web and 9 aquarat/other; team 6 is aquarat's and 7
+	// otherorg's.
+	case p == "/api/v1/repositories/8":
+		w.Write([]byte(`{"full_name":"aquarat/web"}`))
+	case p == "/api/v1/repositories/9":
+		w.Write([]byte(`{"full_name":"aquarat/other"}`))
+	case p == "/api/v1/teams/6":
+		w.Write([]byte(`{"organization":{"username":"aquarat"}}`))
+	case p == "/api/v1/teams/7":
+		w.Write([]byte(`{"organization":{"username":"otherorg"}}`))
+	// Pull requests 5 and 6 on a Forgejo that answers with pages of two files whatever limit
+	// is asked for: 5 changes a workflow file on its second page, 6 none.
+	case p == "/api/v1/repos/aquarat/web/pulls/5/files", p == "/api/v1/repos/aquarat/web/pulls/6/files":
+		switch page := r.URL.Query().Get("page"); {
+		case page == "1":
+			w.Write([]byte(`[{"filename":"README.md"},{"filename":"src/a.go"}]`))
+		case page == "2" && strings.Contains(p, "/pulls/5/"):
+			w.Write([]byte(`[{"filename":".forgejo/workflows/ci.yml"}]`))
+		default:
+			w.Write([]byte(`[]`))
+		}
+	case p == "/api/v1/repos/aquarat/web/pulls/6/merge" && r.Method == http.MethodPost:
+		w.Write([]byte(`{}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte(`{"message":"not found"}`))
@@ -365,6 +388,45 @@ func TestForgejoBranchSource(t *testing.T) {
 	// A name git could read as a commit ID is refused without asking Forgejo for it.
 	if up.saw("abc123") || up.saw("gdead") {
 		t.Fatalf("a commit ID was looked up: %v", up.calls)
+	}
+}
+
+// TestForgejoLookups: a repository or team named by ID that the grant does not cover is refused
+// like an ID Forgejo does not know, with no name in the answer; and the workflow-file check of
+// a merge reads every page of the pull request's files, however short Forgejo makes them.
+func TestForgejoLookups(t *testing.T) {
+	v := newVault(t)
+	up, base := newForgejo(t, v)
+	v.fjCreate("ffffffffffffffffffffffffffffffff", "fj", base, fjaccess.DefaultBounds())
+	grant := v.fjGrant(v.fjBinding(v.agent, "client-a/paas/fj"), []string{"aquarat/web"}, "write")
+
+	if resp, body := v.fjCall(v.agent, grant, "GET", "/repositories/8", ""); resp.StatusCode != 200 || !strings.Contains(body, "aquarat/web") {
+		t.Fatalf("a granted repository by ID: %d %s", resp.StatusCode, body)
+	}
+	for _, c := range []struct{ method, path, other, unknown, secret string }{
+		{"GET", "/repositories/", "9", "10", "other"},
+		{"DELETE", "/teams/", "7", "5", "otherorg"},
+	} {
+		resp, body := v.fjCall(v.agent, grant, c.method, c.path+c.other, "")
+		none, nobody := v.fjCall(v.agent, grant, c.method, c.path+c.unknown, "")
+		if resp.StatusCode != 403 || resp.Header.Get(api.HeaderFJNeeds) != "" || strings.Contains(body, c.secret) {
+			t.Fatalf("%s %s%s names what the grant does not cover: %d %q %s", c.method, c.path, c.other, resp.StatusCode, resp.Header.Get(api.HeaderFJNeeds), body)
+		}
+		if none.StatusCode != resp.StatusCode || none.Header.Get(api.HeaderFJError) != resp.Header.Get(api.HeaderFJError) || strings.Replace(nobody, c.unknown, c.other, 1) != body {
+			t.Fatalf("%s %s: an ID outside the grant (%d %s) is told apart from an unknown one (%d %s)", c.method, c.path, resp.StatusCode, body, none.StatusCode, nobody)
+		}
+	}
+	// A team of an owner the grant names: the refusal asks for the capability only.
+	if resp, _ := v.fjCall(v.agent, grant, "DELETE", "/teams/6", ""); resp.StatusCode != 403 || resp.Header.Get(api.HeaderFJNeeds) != "--cap org" {
+		t.Fatalf("a team of a granted owner: %d %q", resp.StatusCode, resp.Header.Get(api.HeaderFJNeeds))
+	}
+
+	resp, body := v.fjCall(v.agent, grant, "POST", "/repos/aquarat/web/pulls/5/merge", `{"Do":"merge"}`)
+	if resp.StatusCode != 403 || !strings.Contains(resp.Header.Get(api.HeaderFJNeeds), "--cap workflows") || !up.saw("/pulls/5/files?limit=50&page=2 ") || up.saw("POST /api/v1/repos/aquarat/web/pulls/5/merge") {
+		t.Fatalf("a workflow file on a later, short page: %d %q %s", resp.StatusCode, resp.Header.Get(api.HeaderFJNeeds), body)
+	}
+	if resp, body := v.fjCall(v.agent, grant, "POST", "/repos/aquarat/web/pulls/6/merge", `{"Do":"merge"}`); resp.StatusCode != 200 || !up.saw("POST /api/v1/repos/aquarat/web/pulls/6/merge") {
+		t.Fatalf("a merge without workflow files: %d %s", resp.StatusCode, body)
 	}
 }
 

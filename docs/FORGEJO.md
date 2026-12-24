@@ -164,6 +164,11 @@ it, the body. Rules:
   read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits as
   `git describe` prints). Decision
   [`261224-202523-01`](decisions/261224-202523-01-forgejo-ref-sources-by-lookup.md).
+* Merging a pull request or updating its head (`POST …/pulls/{n}/merge`, `…/update`) needs
+  `workflows` when the pull request changes a workflow file. The broker reads the list of
+  changed files first, page after page until an empty one (a Forgejo set to small pages
+  answers with fewer entries than asked for); more than 1000 files or 100 pages, or a list
+  that cannot be read, refuses the call.
 
 ## 4. The CLI
 
@@ -208,7 +213,10 @@ MCP: `aqmas_forgejo_api` (method, path, body, repositories, access, caps, why) a
   attachment upload with the single part `attachment`; bodies a decision reads are
   forwarded as parsed (JSON keys equal after case folding are refused).
 * **Lookups.** A repository the grant does not name is refused before the broker asks
-  Forgejo about it, so a grant does not reveal which repositories the bot can see.
+  Forgejo about it, so a grant does not reveal which repositories the bot can see. A
+  repository or team named by ID (`/repositories/{id}`, `/teams/{id}`) has to be looked up
+  first: when the grant does not cover what the ID stands for, the refusal is the one for an
+  ID Forgejo does not know and names nothing.
 * **Runner registration tokens** are a lasting credential Forgejo makes on first read: reading
   one counts as a write (audited) and needs `admin`, `org` or `user`.
 

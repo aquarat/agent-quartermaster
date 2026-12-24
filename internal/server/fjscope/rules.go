@@ -47,11 +47,11 @@ func repoByID(c *call) (Need, error) {
 	}
 	name, err := c.res.RepoByID(c.ctx, id)
 	if err != nil {
-		return Need{}, refused("repository " + c.p["id"] + " could not be resolved")
+		return Need{}, refused("repository " + c.p["id"] + " could not be resolved, or the grant does not cover it")
 	}
 	name = strings.ToLower(name)
 	if !fjaccess.ValidName(name) {
-		return Need{}, refused("repository " + c.p["id"] + " could not be resolved")
+		return Need{}, refused("repository " + c.p["id"] + " could not be resolved, or the grant does not cover it")
 	}
 	return c.need([]string{name}), nil
 }
@@ -77,11 +77,11 @@ func (c *call) teamOrg() (string, error) {
 	}
 	o, err := c.res.TeamOrg(c.ctx, id)
 	if err != nil {
-		return "", refused("team " + c.p["id"] + " could not be resolved")
+		return "", refused("team " + c.p["id"] + " could not be resolved, or the grant covers no repository of its organisation")
 	}
 	o = strings.ToLower(o)
 	if !fjaccess.ValidOwner(o) {
-		return "", refused("team " + c.p["id"] + " could not be resolved")
+		return "", refused("team " + c.p["id"] + " could not be resolved, or the grant covers no repository of its organisation")
 	}
 	return o, nil
 }
@@ -760,8 +760,8 @@ func fromRef(field string) rule {
 }
 
 // newBranch: POST /branches starts from old_ref_name (a branch or tag) or the older
-// old_branch_name (a branch), not both. Either goes on as old_ref_name with the full name,
-// which Forgejo resolves as a ref whichever field it prefers.
+// old_branch_name (a branch), not both. Either goes on as old_ref_name with the full name, so
+// the decision does not rest on how Forgejo reads the older field.
 func newBranch(c *call) (Need, error) {
 	name, err := c.pathRepo()
 	if err != nil {

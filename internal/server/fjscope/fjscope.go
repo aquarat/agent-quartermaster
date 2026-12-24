@@ -32,9 +32,11 @@ type Resolver interface {
 	// Canonical is a repository's current lower-case owner/name (after renames and
 	// transfers); an error when there is none.
 	Canonical(ctx context.Context, name string) (string, error)
-	// RepoByID maps a repository's numeric ID to its lower-case owner/name.
+	// RepoByID maps a repository's numeric ID to its lower-case owner/name. One the grant
+	// does not cover is an error like an unknown ID: the refusal must not name it.
 	RepoByID(ctx context.Context, id int64) (string, error)
-	// TeamOrg is the lower-case name of the organisation that owns a team.
+	// TeamOrg is the lower-case name of the organisation that owns a team; an error, as for
+	// an unknown ID, when the grant covers no repository of that organisation.
 	TeamOrg(ctx context.Context, id int64) (string, error)
 	// PullFiles lists the paths a pull request changes (old and new names of a rename);
 	// an error when they cannot all be read.

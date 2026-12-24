@@ -837,7 +837,31 @@ func (r fjResolver) Canonical(ctx context.Context, name string) (string, error) 
 	return full, nil
 }
 
+// errFJNotByID is the answer for an ID that stands for a repository or an organisation the
+// grant does not cover: the same as for an ID Forgejo does not know, so that a host cannot
+// learn by ID the names of what the bot can see.
+var errFJNotByID = errors.New("no such ID, or not covered by the grant")
+
+// coversOwner reports whether the grant names a repository of this owner.
+func (r fjResolver) coversOwner(owner string) bool {
+	return slices.ContainsFunc(r.allow.Repositories, func(p string) bool {
+		po, _, _ := strings.Cut(p, "/")
+		return po == owner || p == "*/*"
+	})
+}
+
 func (r fjResolver) RepoByID(ctx context.Context, id int64) (string, error) {
+	full, err := r.repoByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(r.allow.Repositories, func(p string) bool { return fjaccess.Match(p, full) }) {
+		return "", errFJNotByID
+	}
+	return full, nil
+}
+
+func (r fjResolver) repoByID(ctx context.Context, id int64) (string, error) {
 	key := r.set + "|repo|" + strconv.FormatInt(id, 10)
 	if v, ok := r.cached(r.s.fj.byID, key); ok {
 		return v, nil
@@ -860,6 +884,17 @@ func (r fjResolver) RepoByID(ctx context.Context, id int64) (string, error) {
 }
 
 func (r fjResolver) TeamOrg(ctx context.Context, id int64) (string, error) {
+	org, err := r.teamOrg(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !r.coversOwner(org) {
+		return "", errFJNotByID
+	}
+	return org, nil
+}
+
+func (r fjResolver) teamOrg(ctx context.Context, id int64) (string, error) {
 	key := r.set + "|team|" + strconv.FormatInt(id, 10)
 	if v, ok := r.cached(r.s.fj.byID, key); ok {
 		return v, nil
@@ -890,11 +925,19 @@ func (r fjResolver) TeamOrg(ctx context.Context, id int64) (string, error) {
 	return org, nil
 }
 
-// PullFiles lists a pull request's changed paths (and old names of renames), at most 1000.
+// fjPullFilesMax and fjPullPagesMax bound what PullFiles reads of one pull request.
+const (
+	fjPullFilesMax = 1000
+	fjPullPagesMax = 100
+)
+
+// PullFiles lists a pull request's changed paths (and old names of renames), at most
+// fjPullFilesMax files. It reads on until a page comes back empty: a Forgejo set to smaller
+// pages than the 50 asked for answers with shorter ones, so a short page is not the last.
 func (r fjResolver) PullFiles(ctx context.Context, name string, n int64) ([]string, error) {
 	o, rn, _ := strings.Cut(name, "/")
 	var out []string
-	for page := 1; page <= 20; page++ {
+	for page, count := 1, 0; page <= fjPullPagesMax && count <= fjPullFilesMax; page++ {
 		if err := r.spend(); err != nil {
 			return nil, err
 		}
@@ -905,17 +948,18 @@ func (r fjResolver) PullFiles(ctx context.Context, name string, n int64) ([]stri
 		if err := r.s.fjAPI(ctx, r.set, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls/%d/files?limit=50&page=%d", url.PathEscape(o), url.PathEscape(rn), n, page), nil, &files); err != nil {
 			return nil, err
 		}
+		if len(files) == 0 {
+			return out, nil
+		}
+		count += len(files)
 		for _, f := range files {
 			out = append(out, f.Filename)
 			if f.PreviousFilename != "" {
 				out = append(out, f.PreviousFilename)
 			}
 		}
-		if len(files) < 50 {
-			return out, nil
-		}
 	}
-	return nil, errors.New("the pull request changes more than 1000 files")
+	return nil, fmt.Errorf("the pull request changes more than %d files, or its list did not end within %d pages", fjPullFilesMax, fjPullPagesMax)
 }
 
 // RefExists asks Forgejo for the branch or tag by its exact name. It is not cached: branches

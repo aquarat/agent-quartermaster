@@ -26,6 +26,12 @@ those decisions in their "owner decisions" sections.
   comments and commit messages of every repository the bot can read, and no files. Normal
   risk as before. A contributor's decision; narrowing instead (a capability of its own, or
   high risk) awaits the owner.
+- `261224-203121-01-forgejo-ids-outside-the-grant.md`: a repository or team named by ID
+  that the grant does not cover is refused with the answer for an ID Forgejo does not know,
+  and the refusal names nothing.
+- `261224-203121-02-forgejo-pull-files-until-an-empty-page.md`: the workflow-file check
+  before a merge reads the pull request's files until an empty page (one more lookup), not
+  until a page shorter than 50; at most 1000 files or 100 pages.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
