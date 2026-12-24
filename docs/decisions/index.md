@@ -37,6 +37,9 @@ those decisions in their "owner decisions" sections.
   (the list is in the record and awaits the owner's confirmation; another key is refused by
   name); `streaming_tail_consumers` is checked as `tail_consumers`, and a binding's
   `outbound.worker.service` as a service.
+- `261224-203442-01-guard-rail-card-texts.md`: what a card says `access-protected-hostname`
+  and `ruleset-protected-hostname` protect names the two additions above (Go table and the
+  page's, word for word); not in the pinned fingerprint, in no signed text.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

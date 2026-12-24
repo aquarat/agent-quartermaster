@@ -211,7 +211,7 @@ describe("Cloudflare cards", () => {
     const c = card(passCall.id);
     expect(c.classList.contains("high")).toBe(true);
     expect(c.textContent).toContain("ONE CALL: exactly this method and path, for up to 15 minutes.");
-    expect(c.querySelector(".cf-guard-pass")!.textContent).toBe("PASSES GUARD RAIL access-protected-hostname: it protects the protected hostnames (the identity provider's, at least) never get an Access app, which would break every login.");
+    expect(c.querySelector(".cf-guard-pass")!.textContent).toBe("PASSES GUARD RAIL access-protected-hostname: it protects the protected hostnames (the identity provider's, at least) never get an Access app, which would break every login, and an Access app that is on one is not changed, deleted or given other policies.");
   });
 
   test("an unknown scope: Approve is disabled and the card says why", () => {
