@@ -1143,7 +1143,8 @@ func (a *analyzer) curl(ws []cword) {
 		"data-ascii", "data-urlencode", "json", "header", "user-agent", "referer", "user", "proxy", "request", "upload-file", "form", "form-string",
 		"cookie", "cookie-jar", "config", "write-out", "connect-timeout", "max-time", "retry", "range", "cert", "key", "cacert", "capath", "resolve",
 		"connect-to", "interface", "limit-rate", "continue-at", "url", "unix-socket", "dns-servers", "dump-header", "trace", "trace-ascii", "stderr",
-		"etag-save", "hsts", "alt-svc", "netrc-file", "proto", "variable", "expand-url", "aws-sigv4", "oauth2-bearer"}, permute: true})
+		"etag-save", "hsts", "alt-svc", "netrc-file", "proto", "variable", "expand-url", "aws-sigv4", "oauth2-bearer", "url-query", "abstract-unix-socket",
+		"preproxy", "socks4", "socks4a", "socks5", "socks5-hostname"}, permute: true})
 	for _, o := range opts {
 		if o.val == nil {
 			continue
@@ -1153,10 +1154,30 @@ func (a *analyzer) curl(ws []cword) {
 		case "T", "upload-file":
 			a.add("network.upload", v.at)
 			a.readFile(v)
-		case "d", "data", "data-binary", "data-ascii", "data-urlencode", "json":
-			if i := strings.Index(v.val, "@"); i == 0 || i > 0 && v.val[i-1] == '=' {
+		case "d", "data", "data-binary", "data-ascii", "data-urlencode", "json", "url-query":
+			// @FILE and name=@FILE; --data-urlencode and --url-query also take NAME@FILE.
+			i := strings.Index(v.val, "@")
+			named := (o.name == "data-urlencode" || o.name == "url-query") && i > 0 && !strings.Contains(v.val[:i], "=")
+			if i == 0 || i > 0 && v.val[i-1] == '=' || named {
 				a.add("network.upload", v.at)
 				a.readFile(subWord(v, i+1))
+			}
+		case "variable":
+			// --variable NAME@FILE reads the file into a variable that --expand-* can send.
+			if i := strings.Index(v.val, "@"); i > 0 && !strings.Contains(v.val[:i], "=") {
+				a.add("network.upload", v.at)
+				a.readFile(subWord(v, i+1))
+			}
+		case "x", "proxy", "preproxy", "socks4", "socks4a", "socks5", "socks5-hostname":
+			// The request goes to the proxy first, whatever the URL says.
+			a.host(v, false)
+		case "unix-socket", "abstract-unix-socket":
+			// The API of a container runtime (or of snapd) is root on the host for whoever
+			// may talk to its socket.
+			for _, s := range []string{"docker.sock", "containerd.sock", "podman.sock", "crio.sock", "snapd.socket"} {
+				if path.Base(v.val) == s {
+					a.add("privilege.container", v.at)
+				}
 			}
 		case "F", "form":
 			if i := strings.Index(v.val, "=@"); i >= 0 {

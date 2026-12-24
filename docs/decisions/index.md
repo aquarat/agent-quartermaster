@@ -46,6 +46,10 @@ those decisions in their "owner decisions" sections.
 - `261224-205934-01-exec-systemctl-rules.md`: `systemctl start|restart` of a shutdown, sleep
   or rescue unit is `service.reboot`; `set-environment` and `import-environment` follow the
   rules of `env NAME=VALUE`; `daemon-reexec` is a warning; `-H` is network egress.
+- `261224-210144-01-exec-curl-rules.md`: curl's `--data-urlencode NAME@FILE`, `--url-query`
+  and `--variable` are uploads; its proxy is a host of its own; `--unix-socket` to a
+  container runtime's socket is high; hosts written as one number, in hexadecimal or octal
+  are classified as the address they are.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

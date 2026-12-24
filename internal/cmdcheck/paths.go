@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -509,7 +510,7 @@ func hostOf(v string, sshLike bool) string {
 		if host, _, err := net.SplitHostPort(h); err == nil {
 			return strings.ToLower(host)
 		}
-		if strings.Contains(h, ".") || h == "localhost" || net.ParseIP(h) != nil {
+		if strings.Contains(h, ".") || h == "localhost" || net.ParseIP(h) != nil || atonIP(h) != nil {
 			return strings.ToLower(h)
 		}
 		return ""
@@ -528,9 +529,44 @@ func hostOf(v string, sshLike bool) string {
 
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
+// atonIP reads an IPv4 address in the other forms the C library's resolver takes: one to four
+// numbers, each decimal, octal (0...) or hexadecimal (0x...), the last filling the remaining
+// bytes (2852039166, 0xa9fea9fe, 0251.0376.0251.0376, 169.254.43518). nil for anything else,
+// for a lone number below 2^24, and for the usual dotted form, which net.ParseIP reads.
+func atonIP(h string) net.IP {
+	parts := strings.Split(h, ".")
+	if len(parts) > 4 || net.ParseIP(h) != nil {
+		return nil
+	}
+	var v uint64
+	for i, p := range parts {
+		// Base 0 is C's: 0x hexadecimal, a leading 0 octal; not Go's 0b, 0o and underscores.
+		n, err := strconv.ParseUint(p, 0, 32)
+		if l := strings.ToLower(p); err != nil || strings.Contains(p, "_") || strings.HasPrefix(l, "0b") || strings.HasPrefix(l, "0o") {
+			return nil
+		}
+		last := i == len(parts)-1
+		switch {
+		case !last && n > 255, len(parts) == 1 && n < 1<<24:
+			// (A lone small number is a count or a port far more often than 0.0.x.x.)
+			return nil
+		case last && n >= 1<<(8*uint(5-len(parts))):
+			return nil
+		case last:
+			v = v<<(8*uint(5-len(parts))) | n
+		default:
+			v = v<<8 | n
+		}
+	}
+	return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+}
+
 // hostClass: "local" (this machine), "internal" (a private address or a name without a
 // public domain), or "external".
 func hostClass(h string) string {
+	if ip := atonIP(h); ip != nil {
+		h = ip.String()
+	}
 	if h == "169.254.169.254" || h == "fd00:ec2::254" || h == "metadata.google.internal" || h == "metadata" || h == "100.100.100.200" {
 		return "metadata"
 	}

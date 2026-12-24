@@ -316,16 +316,21 @@ exec request when it is made, and again wherever the broker builds the card or t
     aqmas's data (`/var/lib/aqmas`, `/etc/aqmas`, `~/.config/aqmas`, the exec state), cloud,
     registry, git, database, Kubernetes (`/etc/kubernetes/*.conf`, `k3s.yaml`), WireGuard,
     Tailscale and GnuPG credential files, `.env` files, shell histories, TLS private keys,
-    `/proc/*/environ`, `file://` URLs of these, the cloud metadata service (`169.254.169.254`),
-    files uploaded or given as configuration (`curl -d @FILE`, `-K FILE`), environment dumps
+    `/proc/*/environ`, `file://` URLs of these, the cloud metadata service (`169.254.169.254`,
+    also written as one number, in hexadecimal or octal, as the resolver takes it),
+    files uploaded or given as configuration (`curl -d @FILE`, `--data-urlencode NAME@FILE`,
+    `--url-query @FILE`, `--variable NAME@FILE`, `-K FILE`), environment dumps
     (`env` and `printenv` alone, `set` alone, `export -p`, `declare -p`, `systemctl
     show-environment`), `ps e`, `gpg --export-secret-keys`; listing such a place (`ls`, `stat`,
     ...) is a warning;
   * *network egress*: `curl`, `wget`, `nc`, `socat`, `telnet`, `ssh`, `scp`, `sftp`, `rsync`:
     to localhost or a local network (a private address, a name without a dot, `.local`,
     `.lan`, `.internal`, `.home.arpa`, ...) a note, to any other host a warning, to a host
-    computed at run time high; uploads (`curl -T`, `-d @file`, `-F f=@file`, `wget
-    --post-file`), `/dev/tcp` and `/dev/udp`, `nc -e` and `socat EXEC:` high;
+    computed at run time high; curl's proxy (`-x`, `--socks5`, ...) is a host of its own;
+    uploads (`curl -T`, `-d @file`, `-F f=@file`, `wget --post-file`), `/dev/tcp` and
+    `/dev/udp`, `nc -e` and `socat EXEC:` high; `curl --unix-socket` to a container runtime's
+    socket (`docker.sock`, `containerd.sock`, `podman.sock`, `crio.sock`) or snapd's is high,
+    as a container given the host is;
   * *service disruption*: reboot, poweroff, shutdown, `systemctl isolate|rescue|...`,
     `systemctl start|restart` of a shutdown, sleep or rescue unit (`poweroff.target`,
     `reboot.target`, `systemd-halt.service`, ...), `/proc/sysrq-trigger`; `systemctl
