@@ -32,8 +32,8 @@ import (
 
 const noteTree = "tree" // owner_notes kind
 
-// treeCallsPerMinute is how many reads and read requests one host may make in a minute. Each
-// is audited and may scan the audit log, inside the store's one writer.
+// treeCallsPerMinute is how many reads, read requests and write proposals one host may make
+// in a minute. Each is audited and may scan the audit log, inside the store's one writer.
 const treeCallsPerMinute = 60
 
 // treeState is what the tree keeps in memory.
@@ -104,7 +104,7 @@ func (s *Server) treeRateLimited(w http.ResponseWriter, r *http.Request, h *stor
 	if s.tree.allow(h.ID, s.now()) {
 		return false
 	}
-	s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("at most %d tree reads and read requests a minute from one host: wait a minute", treeCallsPerMinute)})
+	s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("at most %d tree reads, read requests and proposals a minute from one host: wait a minute", treeCallsPerMinute)})
 	return true
 }
 
@@ -391,9 +391,16 @@ func (s *Server) treeWriteRequest(w http.ResponseWriter, r *http.Request, h *sto
 		s.writeErr(w, r, errBad("missing source address"))
 		return
 	}
+	// A proposal is checked against the current values, so it counts in the host's tree rate
+	// like a read.
+	if s.treeRateLimited(w, r, h) {
+		return
+	}
 	ctx := r.Context()
 	var out store.TreeReq
+	var refused *apiErr // the proposal's own checks said no: audited below
 	err := s.store.Tx(ctx, func(q *store.Q) error {
+		refused = nil
 		now := s.now()
 		if err := requireActiveIdentity(ctx, q, h.ID); err != nil {
 			return err
@@ -408,8 +415,21 @@ func (s *Server) treeWriteRequest(w http.ResponseWriter, r *http.Request, h *sto
 		if err != nil {
 			return err
 		}
-		changes, err := s.treeProposal(ctx, q, sc, in.Writes)
+		// A refusal names a setting's current value only where a live read grant of this
+		// host, from this address, covers its path.
+		grants, err := q.TreeGrants(ctx, h.ID, peer, now)
 		if err != nil {
+			return err
+		}
+		sees := func(p treepath.Path) bool {
+			return slices.ContainsFunc(grants, func(g store.TreeReq) bool {
+				gp, err := treepath.Parse(g.R.Path)
+				return err == nil && gp.Covers(p)
+			})
+		}
+		changes, err := s.treeProposal(ctx, q, sc, in.Writes, sees)
+		if err != nil {
+			errors.As(err, &refused)
 			return err
 		}
 		n, err := s.allPending(ctx, q, h.ID, now)
@@ -431,6 +451,9 @@ func (s *Server) treeWriteRequest(w http.ResponseWriter, r *http.Request, h *sto
 		return q.Audit(ctx, now, "host:"+h.Name, "tree_write_request", "tree:"+out.R.ID, fmt.Sprintf("%s from=%s reason=%s", treeChangesText(changes), peer, wlText(in.Reason)))
 	})
 	if err != nil {
+		if refused != nil {
+			s.treeAuditRefusal(ctx, h, peer, in.Writes, refused)
+		}
 		s.writeErr(w, r, s.hostNotFound(ctx, h, err))
 		return
 	}
@@ -442,6 +465,28 @@ func (s *Server) treeWriteRequest(w http.ResponseWriter, r *http.Request, h *sto
 	s.announce(notice{Title: "aqmas: " + h.Name, Text: fmt.Sprintf("aqmas: %s wants to CHANGE %s [ref %s]", h.Name, what, ref(out.R.ID)),
 		URL: s.approveURL(out.R.ID), ID: out.R.ID, Host: h.Name, Kind: pkTreeWrite})
 	writeJSON(w, http.StatusCreated, s.treeOut(out, s.now()))
+}
+
+// treeAuditRefusal records a write proposal that was refused before a card. What a refusal
+// says depends on the current values (the wrong direction, not the value given as old, so
+// already), so refusals alone tell a host something about settings it holds no read grant
+// for: each is on record, and the tree's rate bounds how many there are. The proposal's own
+// transaction is rolled back, so the entry is written in one of its own. It names the paths
+// (those that are paths) and the answer, never text the host wrote.
+func (s *Server) treeAuditRefusal(ctx context.Context, h *store.Host, peer string, in []api.TreeWriteItem, refused *apiErr) {
+	paths := []string{}
+	for _, item := range in[:min(len(in), api.TreeMaxWrites)] {
+		if p, err := treepath.Parse(item.Path); err == nil {
+			paths = append(paths, p.String())
+		}
+	}
+	err := s.store.Tx(ctx, func(q *store.Q) error {
+		return q.Audit(ctx, s.now(), "host:"+h.Name, "tree_write_refused", "host:"+h.Name,
+			fmt.Sprintf("status=%d code=%s writes=%d paths=%s from=%s", refused.status, refused.code, len(in), strings.Join(paths, ","), peer))
+	})
+	if err != nil {
+		s.log.Warn("tree: recording a refused proposal failed", "error", err)
+	}
 }
 
 // ---- a host's own requests ----

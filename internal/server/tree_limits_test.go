@@ -252,6 +252,101 @@ func TestTreeLiveListKeepsRules(t *testing.T) {
 	}
 }
 
+// TestTreeRefusedProposals: a write proposal that is refused before a card names a setting's
+// current value only to a host with a live read grant that covers it, is audited, and counts
+// in the host's tree rate.
+func TestTreeRefusedProposals(t *testing.T) {
+	v := treeVault(t)
+	refusals := func() (n int, last string) {
+		t.Helper()
+		requireNoError(t, v.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE action='tree_write_refused'`).Scan(&n))
+		last, _ = v.treeAudited("tree_write_refused", "host:workload")
+		return n, last
+	}
+	propose := func(path, value, old string) (int, string) {
+		t.Helper()
+		w := treeW(path, value)
+		if old != "" {
+			w.Old = json.RawMessage(old)
+		}
+		_, st, body := v.treePropose(v.agent, w)
+		return st, body
+	}
+	// What each setting holds, and the refusals that used to say so.
+	probes := []struct {
+		path, value, old, holds string
+		want                    int
+	}{
+		{"catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`, "86400", 409},
+		{"catalogue/client-a/policy/soft_cap_seconds", `60`, `7`, "86400", 409},
+		{"catalogue/client-a/policy/default_seconds", `99999`, "", "3600", 403},
+		{"catalogue/client-a/windows/max_seconds", `9999`, "", "600", 403},
+		{"catalogue/client-a/policy/standing_indefinite", `true`, "", "true", 403},
+	}
+	for _, p := range probes {
+		st, body := propose(p.path, p.value, p.old)
+		if st != p.want {
+			t.Fatalf("%s=%s: %d %s, want %d", p.path, p.value, st, body, p.want)
+		}
+		var e api.Error
+		requireNoError(t, json.Unmarshal([]byte(body), &e))
+		if strings.Contains(e.Message, "is "+p.holds+" now") || strings.Contains(e.Message, "it is ") {
+			t.Errorf("without a read grant the refusal names the value of %s: %s", p.path, e.Message)
+		}
+	}
+	n, last := refusals()
+	if n != len(probes) || !strings.Contains(last, "status=403") || !strings.Contains(last, "paths=catalogue/client-a/policy/standing_indefinite") || !strings.Contains(last, "from=") {
+		t.Fatalf("%d refusals audited, the last %q", n, last)
+	}
+	// A path that is none, and text of the host's, stay out of the entry.
+	st, _ := v.treeCall(v.agent, "POST", "/v2/tree/writes", api.TreeWriteIn{Reason: "x", Writes: []api.TreeWriteItem{{Path: "catalogue/../x y", Value: json.RawMessage(`1`)}}}, nil)
+	mustStatus(t, "a path that is none", st, 400)
+	if n, last := refusals(); n != len(probes)+1 || !strings.Contains(last, "status=400") || !strings.Contains(last, "paths= ") {
+		t.Fatalf("after a path that is none: %d, %q", n, last)
+	}
+
+	// A read grant on another branch changes nothing; one that covers the path does.
+	f, _, _ := v.treeAsk(v.agent, "fleet", 600)
+	_, st, body := v.treeTap(canon.TreeReadApprove, f.ID, 600, 0, "")
+	mustStatus(t, "approve fleet "+body, st, 200)
+	if st, body := propose("catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`); st != 409 || strings.Contains(body, "86400") {
+		t.Fatalf("with a grant on another branch: %d %s", st, body)
+	}
+	g, _, _ := v.treeAsk(v.agent, "catalogue/client-a/policy", 600)
+	_, st, body = v.treeTap(canon.TreeReadApprove, g.ID, 600, 0, "")
+	mustStatus(t, "approve policy "+body, st, 200)
+	if st, body := propose("catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`); st != 409 || !strings.Contains(body, "is 86400 now") {
+		t.Fatalf("with a grant that covers it: %d %s", st, body)
+	}
+	if st, body := propose("catalogue/client-a/policy/default_seconds", `99999`, ""); st != 403 || !strings.Contains(body, "it is 3600 now") {
+		t.Fatalf("with a grant that covers it: %d %s", st, body)
+	}
+	if st, body := propose("catalogue/client-a/windows/max_seconds", `9999`, ""); st != 403 || strings.Contains(body, "600") {
+		t.Fatalf("a path beside the grant: %d %s", st, body)
+	}
+
+	// Proposals count in the host's tree rate, with reads and read requests.
+	v.clock.Advance(time.Minute)
+	for i := range treeCallsPerMinute {
+		if st, body := propose("catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`); st != 409 {
+			t.Fatalf("proposal %d: %d %s", i, st, body)
+		}
+	}
+	if st, body := propose("catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`); st != 429 || !strings.Contains(body, "rate_limited") {
+		t.Fatalf("a proposal over the rate: %d %s", st, body)
+	}
+	if _, st, _ := v.treeGet(v.agent, "fleet"); st != 429 {
+		t.Fatalf("a read after the proposals used the rate: %d", st)
+	}
+	before, _ := refusals()
+	if st, _ := propose("catalogue/client-a/policy/soft_cap_seconds", `1`, `"zz"`); st != 429 {
+		t.Fatalf("over the rate: %d", st)
+	}
+	if after, _ := refusals(); after != before {
+		t.Fatalf("a call over the rate was audited as a refusal: %d -> %d", before, after)
+	}
+}
+
 // TestTreeLimits: reads and read requests are rate limited per host; an audit read carries
 // at most about TreeAuditMaxBytes and pages back without skipping.
 func TestTreeLimits(t *testing.T) {

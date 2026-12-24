@@ -4536,7 +4536,7 @@ organisations (404 otherwise, and during a migration).
   answer); 409 when the subtree has more than 20,000 nodes. `limit` (default 200, at most 1000)
   and `before` page `audit`; one read carries about 1 MiB of entries at most (at least one), so
   page on from the last `id` returned. Each read is audited (`tree_read`). 429 `rate_limited`
-  past 60 reads and read requests a minute from one host.
+  past 60 reads, read requests and write proposals a minute from one host.
 * `POST /v2/tree/requests` `TreeReadIn {path, ttl_seconds?, reason}` → 201 `TreeRequest`
   (`kind` `read`). `ttl_seconds` 0 means 3600; otherwise `[ttl] min_seconds` to 86400 and at most
   the host class's `max_seconds`. 404 when the path does not exist for this host. Approved at
@@ -4558,7 +4558,11 @@ organisations (404 otherwise, and during a migration).
   the one asked for; 400 when a number is below the path's floor or not a whole minute, when
   a creation's title is not the new item's name (the path's segment before `title`), or
   when the organisation's policy, its approval windows or an item's bounds would not be valid
-  after the batch. Announced (push kind `tree-write`). There is no rule for writes.
+  after the batch. Announced (push kind `tree-write`). There is no rule for writes. A refusal's
+  message names a setting's current value only when a live read grant of this host and
+  address covers the path; every refused proposal is audited (`tree_write_refused`, object
+  `host:NAME`: the status, the code and the paths). 429 `rate_limited` past the rate above,
+  which proposals share with reads and read requests.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live
   read grants. `GET /v2/tree/requests/{id}[?wait=25]` → `TreeRequest` (long-poll while pending;
   another host's request is 404). Statuses: `pending`, `approved` (read), `applied` (write),
@@ -4628,5 +4632,6 @@ with `via=tree:ID`.
 
 `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`, `tree_read`,
 `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`, `tree_write_approve`,
-`tree_write_deny`, `tree_write_stale` (object `tree:ID`), plus the applied actions' own entries.
+`tree_write_deny`, `tree_write_stale` (object `tree:ID`), `tree_write_refused` (a proposal
+refused before a card; object `host:NAME`), plus the applied actions' own entries.
 New requests are announced (push kinds `tree-read`, `tree-write`); decisions go to ntfy.

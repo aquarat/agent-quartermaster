@@ -164,9 +164,14 @@ func treeWritableFor(p treepath.Path) (treeWritable, error) {
 	return treeWritable{}, errForbidden(p.String() + " is not writable by agents (docs/TREE.md lists what is)")
 }
 
-// treeNarrows checks that old → new moves in the writable's direction.
-func treeNarrows(w treeWritable, path string, old, nw []byte) error {
+// treeNarrows checks that old → new moves in the writable's direction. A refusal names the
+// current value only when sees is set: the asking host holds a read grant that covers the path
+// (a proposal), or the batch already has a card with its values (the checks at the tap).
+func treeNarrows(w treeWritable, path string, old, nw []byte, sees bool) error {
 	refuse := func(what string) error {
+		if !sees {
+			return errForbidden(fmt.Sprintf("%s: agents may only %s", path, what))
+		}
 		return errForbidden(fmt.Sprintf("%s: agents may only %s (it is %s now)", path, what, old))
 	}
 	switch {
@@ -367,8 +372,9 @@ func treeCreating(paths []string) map[string]bool {
 }
 
 // treeProposal checks a proposed batch and returns its changes, each with the value and the
-// revision it replaces. Nothing is written.
-func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in []api.TreeWriteItem) ([]api.TreeChange, error) {
+// revision it replaces. Nothing is written. sees says whether a live read grant of the host
+// covers a path: only then does a refusal name the path's current value.
+func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in []api.TreeWriteItem, sees func(treepath.Path) bool) ([]api.TreeChange, error) {
 	if len(in) == 0 || len(in) > api.TreeMaxWrites {
 		return nil, errBad(fmt.Sprintf("a batch has 1 to %d writes", api.TreeMaxWrites))
 	}
@@ -408,10 +414,13 @@ func (s *Server) treeProposal(ctx context.Context, q *store.Q, sc *treeScope, in
 		}
 		if len(item.Old) > 0 {
 			if o, err := treepath.OldValue(item.Old); err != nil || !bytes.Equal(o, old) {
+				if !sees(p) {
+					return nil, errConflict(fmt.Sprintf("%s is not %s now: read it again (a refusal names the value only under a live read grant that covers the path: aqmas tree request %s --why \"...\")", p, item.Old, p))
+				}
 				return nil, errConflict(fmt.Sprintf("%s is %s now, not %s: read it again", p, old, item.Old))
 			}
 		}
-		if err := treeNarrows(w, p.String(), old, nw); err != nil {
+		if err := treeNarrows(w, p.String(), old, nw, sees(p)); err != nil {
 			return nil, err
 		}
 		out = append(out, api.TreeChange{Action: action, New: nw, Old: old, Path: p.String(), Revision: rev})
@@ -686,7 +695,7 @@ func (s *Server) treeCAS(ctx context.Context, q *store.Q, sc *treeScope, cs []ap
 		if !bytes.Equal(old, treeRaw(c.Old)) || rev != c.Revision {
 			return &treeStale{fmt.Sprintf("%s changed since it was proposed (it is %s at revision %d, the card showed %s at revision %d)", c.Path, old, rev, treeRaw(c.Old), c.Revision)}
 		}
-		if err := treeNarrows(w, c.Path, old, c.New); err != nil {
+		if err := treeNarrows(w, c.Path, old, c.New, true); err != nil {
 			return &treeStale{err.Error()}
 		}
 	}

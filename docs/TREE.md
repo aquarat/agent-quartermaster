@@ -212,6 +212,17 @@ Before a card exists, every change is checked:
    seconds to the window's length), an item's bounds (the bounds' own `Validate`: for example
    the default length at most the longest). Otherwise `400`, saying what to lower too.
 
+These checks compare the proposal with the current values, so their outcome says something
+about a setting to a host that holds no read grant for it: an accepted `false` means the
+switch was on, "may only lower it" means the number is not above the one proposed, a refused
+`old` means the value is another. That is inherent in checking before the owner is asked, and
+an accepted proposal answers with each `old` value and puts a card in front of the owner. A
+**refused** proposal is kept as tight: it names a setting's current value only where a live
+read grant of this host, from this address, covers the path (otherwise "is not X now" and
+"may only lower it", without the value); it is audited (`tree_write_refused`, object
+`host:NAME`, with the answer's status and the paths, never text the host wrote); and
+proposals count in the host's rate with reads and read requests, 60 a minute together.
+
 The owner's card lists each path with its current value, the new value, the revision and the
 canonical action it maps to, and says what applying each action does. **Any policy write
 replaces the organisation's policy, which ends its live grants and "don't ask again" rules,
@@ -311,7 +322,8 @@ text it read.
 | A batch hides a dangerous change among harmless ones | Stage 1 has no dangerous change to hide: everything writable narrows, or (a creation) gives nothing. Changes that narrow one thing but widen another, such as vetting narrowing (less oversight), are not built (below). Stage 3 changes will never be batched (roadmap) |
 | A write bypasses the action's own checks | It goes through the action's own code (the table above: `fleetOffQ`; `catalogueApplyQ` with `validateChange`; the Vault's `vaultReview` and apply; `windowPolicyQ`; `applyQ`; `wlRevokeQ`), in the same transaction |
 | Text in the tree (titles, reasons, audit details, host reports) steers the agent | It is data. The guide, the CLI and the MCP tool say so; the CLI strips control characters; nothing in the tree is ever executed |
-| Read volume, or many cards | Every read is audited; at most 60 reads and read requests a minute per host (`429 rate_limited`); at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused; an audit read carries at most 1000 entries and about 1 MiB |
+| Read volume, or many cards | Every read is audited; at most 60 reads, read requests and write proposals a minute per host (`429 rate_limited`); at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused; an audit read carries at most 1000 entries and about 1 MiB |
+| An agent with no read grant learns settings from the refusals of write proposals | A refusal names a current value only under a live read grant that covers the path; every refused proposal is audited (`tree_write_refused`) and counts in the rate. What remains is one yes-or-no answer per audited call (is the proposal a narrowing of the current value), which checking before a card cannot avoid; test `TestTreeRefusedProposals` |
 | A narrowing write used as a denial of service (a policy or bounds write ends live grants; fleet off stops upgrades; Close all makes everything wait for a tap) | Each is the owner's tap with that consequence on the card; reversing is the owner's ordinary card |
 
 Residual risks: the owner can approve a harmful narrowing; an approved read lets the agent see
@@ -335,7 +347,7 @@ free text it wrote.
 - Canonical object `tree` (v1), key `params`.
 - Audit: `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`,
   `tree_read`, `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`,
-  `tree_write_approve`, `tree_write_deny`, `tree_write_stale`; applied actions keep their own
+  `tree_write_refused`, `tree_write_approve`, `tree_write_deny`, `tree_write_stale`; applied actions keep their own
   entries with `via=tree:ID` (`fleet_upgrade_off`, `org_policy_replace`, `vault_policy`,
   `vault_standing_cap`, `vault_ssh_key_handout`, `vault_github_bounds`, `vault_forgejo_bounds`,
   `window_policy`, `grant_revoke`, `standing_revoke`, `workload_revoke`, `seal_close_all`,

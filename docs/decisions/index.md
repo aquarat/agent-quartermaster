@@ -24,6 +24,10 @@ those decisions in their "owner decisions" sections.
   host and lets hosts list its items; elsewhere the entry stays and the detail is withheld,
   because it carries the signed change, which names items and per-item rules. By object, not
   by content.
+- `261224-203314-01-tree-refused-proposals.md`: a write proposal refused before a card names
+  a setting's current value only where a live read grant of the host covers the path, is
+  audited (`tree_write_refused`) and counts in the host's tree rate (60 a minute with reads
+  and read requests); the yes-or-no answer of the checks themselves stays, on record.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
