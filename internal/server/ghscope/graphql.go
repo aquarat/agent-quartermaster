@@ -41,6 +41,9 @@ import (
 //     owner's `repositories` list a repository may also select metadata from a closed list
 //     (repolist.go), never content.
 //   - Gists need CapGists.
+//   - Fields of an own object that need a capability (fieldCaps: collaborators and deploy keys
+//     CapAdmin, the token owner's commit e-mail addresses CapUser), and fields refused whatever
+//     the grant (refusedFields: a repository's clone token and other credentials).
 //   - Mutations: only those in mutationRules, with their capabilities; every ID-typed argument
 //     and input field is resolved and must belong to a repository (which the call then touches)
 //     or be an owner; a ProjectV2 node needs CapAccount; an organisation-owned ruleset needs
@@ -564,7 +567,11 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 			if g.scope.owner(parent) && !ownerIdentity[x.Name] {
 				g.need(ghaccess.CapAccount)
 			}
-			if c, ok := fieldCaps[parent+"."+x.Name]; ok {
+			if why, ok := refusedFields[fieldOf(parent, x)]; ok {
+				g.fail(refused("GraphQL " + fieldOf(parent, x) + " is not available through aqmas: " + why))
+				return
+			}
+			if c, ok := fieldCaps[fieldOf(parent, x)]; ok {
 				g.need(c)
 			}
 			if parent == "Ref" && x.Name == "compare" {
@@ -627,8 +634,28 @@ var repoIdentityScalars = map[string]bool{"viewerPermission": true, "sshUrl": tr
 	"hasDiscussionsEnabled": true, "hasProjectsEnabled": true, "mergeCommitAllowed": true, "rebaseMergeAllowed": true,
 	"squashMergeAllowed": true, "deleteBranchOnMerge": true}
 
-// fieldCaps are fields of an own object that need a capability to read.
-var fieldCaps = map[string]string{"Repository.collaborators": ghaccess.CapAdmin, "Repository.deployKeys": ghaccess.CapAdmin}
+// fieldCaps are fields of an own object that need a capability to read. The two e-mail fields
+// answer with the token owner's addresses, which REST keeps behind CapUser (/user/emails).
+var fieldCaps = map[string]string{"Repository.collaborators": ghaccess.CapAdmin, "Repository.deployKeys": ghaccess.CapAdmin,
+	"Repository.viewerPossibleCommitEmails": ghaccess.CapUser, "Repository.viewerDefaultCommitEmail": ghaccess.CapUser}
+
+// refusedFields are refused whatever the grant, with the reason the refusal gives. A field
+// that answers with a credential is one: the answer works without the proxy and for as long
+// as GitHub honours it, so the grant's address binding, its audit and its revocation would
+// not apply to it. TestCredentialFieldsJudged holds the embedded schema to this list.
+var refusedFields = map[string]string{
+	"Repository.tempCloneToken":                "a clone token works without aqmas and outlives the grant; clone with git through aqmas gh",
+	"EnterpriseIdentityProvider.recoveryCodes": "single sign-on recovery codes are credentials",
+}
+
+// fieldOf names a field by the type whose selection it stands in, as validation matched it
+// (the type a fragment is on, where there is one), else by the walk's parent.
+func fieldOf(parent string, x *ast.Field) string {
+	if x.ObjectDefinition != nil {
+		return x.ObjectDefinition.Name + "." + x.Name
+	}
+	return parent + "." + x.Name
+}
 
 // identity reports whether sel selects only identity fields of a repository-scoped object of
 // type t (or a connection or edge of them): identity scalars, repository { identity },

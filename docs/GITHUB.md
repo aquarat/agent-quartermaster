@@ -572,8 +572,19 @@ level and capabilities; a call that maps to nothing is refused.
     `user`, `organization`, `repositoryOwner` and `enterprise` start foreign; `rateLimit`,
     `meta`, `license(s)`, `codeOfConduct(s)` are free; `resource(url:)` is refused; any other
     top-level field needs `account` and is foreign. Gists need `gists`; `Repository.collaborators`
-    and `.deployKeys` need `admin`, as their REST reads do. `Ref.compare` with an `OWNER:` head
-    is refused.
+    and `.deployKeys` need `admin`, as their REST reads do; `Repository.viewerPossibleCommitEmails`
+    and `.viewerDefaultCommitEmail` answer with your e-mail addresses and need `user`, as
+    `/user/emails` does. `Ref.compare` with an `OWNER:` head is refused.
+  * **Fields refused whatever the grant** (decision `261224-202157-01`): a field that answers
+    with a credential, since the answer would work without the proxy (no address binding, no
+    check per call, no audit) and for as long as GitHub honours it, also after the grant is
+    revoked. Today `Repository.tempCloneToken` (a token that clones the repository straight
+    from GitHub; clone with git through `aqmas gh` instead) and
+    `EnterpriseIdentityProvider.recoveryCodes` (single sign-on recovery codes). They are
+    refused on a granted repository too, under any alias and through any fragment. A test
+    holds the embedded schema to the list: a field whose name looks like a credential
+    (`token`, `secret`, `password`, ...) must be refused or listed as looked at, so a schema
+    refresh that adds one fails until someone decides.
   * **An owner's repository list** (decision `261223-144007-01`): `repositories` of a `User`,
     an `Organization` or a `RepositoryOwner` (`viewer`, `user(login:)`, `organization(login:)`,
     `repositoryOwner(login:)`, an owner node, the owner of an own repository), with any of its
@@ -616,7 +627,8 @@ level and capabilities; a call that maps to nothing is refused.
     (a link that serves the image to whoever holds it), `viewerDefaultCommitEmail` and
     `viewerPossibleCommitEmails` (the owner's e-mail addresses: `user`), and any argument not
     named above. So of the 67 fields `gh repo list --json` offers (gh 2.103.3), 53 work and
-    those 14 are refused by name; ask for them on a granted repository with `gh repo view`.
+    those 14 are refused by name; ask for them on a granted repository with `gh repo view`
+    (the two e-mail fields need `user` there as well; `tempCloneToken` is refused everywhere).
     The list is no wider than REST already was: `GET /user/repos`, `/users/{login}/repos` and
     `/orgs/{org}/repos` need `account` and answer with GitHub's whole repository object. The
     rule is for this list only: `repository(name:)` of an owner, `starredRepositories`,
@@ -689,7 +701,11 @@ level and capabilities; a call that maps to nothing is refused.
   `account`, and with `account` the metadata of every repository in an owner's repository
   list (descriptions, topics, language sizes, dates and counts say something about a
   repository the grant does not name; its content stays out). Labels and milestones reached through a timeline event are taken to be the
-  repository's own. **Fork networks**: repositories of one fork network share git objects, so
+  repository's own. **Answers are not read**: aqmas passes GitHub's answer on as it came
+  (§3.2), so what a REST answer holds is GitHub's choice. GitHub's description of a REST
+  repository object names a `temp_clone_token` member, the twin of the GraphQL field refused
+  above; whether a classic token's answers carry a value there was not checked against
+  GitHub, and if they do, a host with `read` on that repository receives it. **Fork networks**: repositories of one fork network share git objects, so
   a call that names a commit or tree by SHA in a granted repository (the git data API, `createRef`,
   `updateRef`, `mergeBranch`, `createCommitOnBranch`'s `expectedHeadOid`, a push) can reference an
   object first written in another repository of the same network; aqmas cannot tell, and the

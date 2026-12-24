@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub: credentials in GraphQL answers, Projects, what `account` reads (security review of 0.27.0)
+
+- `261224-202157-01-github-credential-fields.md`: a GraphQL field that answers with a
+  credential is refused whatever the grant (`Repository.tempCloneToken`, which would clone
+  the repository without the proxy and after revocation, and
+  `EnterpriseIdentityProvider.recoveryCodes`); a test holds the embedded schema to the list;
+  `Repository.viewerPossibleCommitEmails` and `.viewerDefaultCommitEmail` (the owner's e-mail
+  addresses) need `user`. REST answers are passed on unread and are not filtered (noted as a
+  residual).
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on
