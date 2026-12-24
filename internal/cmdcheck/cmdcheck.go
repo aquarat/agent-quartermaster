@@ -83,6 +83,7 @@ const (
 	MaxScriptBytes = 64 << 10 // one script: as much as stdin may carry (a -c word is at most 1 KiB)
 	MaxNodes       = 60000    // syntax nodes over all scripts (a 64 KiB script of short commands)
 	MaxDepth       = 3        // a script inside a script inside a script
+	MaxWrappers    = 16       // wrapper programs in front of one command (env nice timeout ...)
 	MaxNesting     = 10       // blocks, loops and substitutions inside each other
 	WarnNesting    = 5
 	MaxLineBytes   = 512 // one script line

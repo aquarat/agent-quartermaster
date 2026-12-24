@@ -702,7 +702,11 @@ func (a *analyzer) find(ws []cword, depth int) {
 // simpleDyn analyses a command whose arguments are completed when it runs (find -exec).
 func (a *analyzer) simpleDyn(ws []cword, depth int) {
 	dyn := true
-	for guard := 0; guard < 16 && len(ws) > 0; guard++ {
+	for guard := 0; len(ws) > 0; guard++ {
+		if guard == MaxWrappers {
+			a.add("limits.wrappers", ws[0].at)
+			return
+		}
 		if !ws[0].lit {
 			a.add("dynamic.command-name", ws[0].at)
 			return

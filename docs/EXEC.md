@@ -351,7 +351,9 @@ exec request when it is made, and again wherever the broker builds the card or t
   the shell or loader run code; a script that does not parse, or is for zsh, fish, csh,
   PowerShell, ...; binary stdin fed to a shell; limits: a script over 64 KiB (all that stdin
   carries), over 60000 syntax nodes in all, a line over 512 bytes, nesting over 10, scripts
-  more than three deep, more than 32 findings (notes of one kind count at most three times).
+  more than three deep, more than 16 wrapper programs in front of one command (`env env ...`;
+  after 0.27.0, where the analysis used to stop there without a finding), more than 32
+  findings (notes of one kind count at most three times).
 * **Only up.** The analysis adds findings and at most one flag; it never removes a flag or
   lowers a tier, and it approves nothing. The classifier above is unchanged and still decides
   the other flags.

@@ -160,8 +160,12 @@ func stdinPath(v string) bool {
 // then the program's own rules apply.
 func (a *analyzer) simple(ws []cword, in input, depth int) {
 	dyn := false // arguments are appended when the command runs (xargs, find -exec)
-	for guard := 0; guard < 16 && len(ws) > 0; guard++ {
+	for guard := 0; len(ws) > 0; guard++ {
 		w0 := ws[0]
+		if guard == MaxWrappers {
+			a.add("limits.wrappers", w0.at)
+			return
+		}
 		if !w0.lit {
 			a.add("dynamic.command-name", w0.at)
 			return

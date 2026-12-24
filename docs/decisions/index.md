@@ -37,6 +37,8 @@ those decisions in their "owner decisions" sections.
   not classified again (`execspec.ValidateStoredTemplates`), so a template stored under
   shorter lists cannot make the list impossible to change; it approves nothing that is
   flagged now, and the next change must make it a tap template or remove it.
+- `261224-205557-01-exec-wrapper-limit.md`: more than 16 wrappers in front of one command is
+  refused (`limits.wrappers`) instead of ending the analysis without a finding.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

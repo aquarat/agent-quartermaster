@@ -426,6 +426,35 @@ func TestWrappersOutsideTheListsAreLookedThrough(t *testing.T) {
 	}
 }
 
+// The analysis looks through at most MaxWrappers wrappers in front of one command; behind
+// more it has read nothing, and says so by refusing instead of ending without a finding.
+func TestTooManyWrappersAreRefused(t *testing.T) {
+	wrapped := func(n int, cmd ...string) []string {
+		var argv []string
+		for i := 0; i < n; i++ {
+			argv = append(argv, "env")
+		}
+		return append(argv, cmd...)
+	}
+	r := Analyze(wrapped(MaxWrappers-1, "rm", "-rf", "/"), nil, nil)
+	if r.Refused() || !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == "destructive.rm-broad" }) {
+		t.Fatalf("%d wrappers: %v", MaxWrappers-1, r.Findings)
+	}
+	for _, argv := range [][]string{
+		wrapped(MaxWrappers, "rm", "-rf", "/"),
+		wrapped(MaxWrappers, "sh", "-c", "eval x"),
+		wrapped(MaxWrappers+20, "true"),
+		append([]string{"find", "/tmp", "-exec"}, append(wrapped(MaxWrappers, "true"), ";")...),
+		{"sh", "-c", strings.Join(wrapped(MaxWrappers, "true"), " ")},
+	} {
+		r := Analyze(argv, nil, nil)
+		if !r.Refused() || !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == "limits.wrappers" }) {
+			t.Errorf("%q: %v", argv, r.Findings)
+		}
+		checkSpans(t, argv, nil, r)
+	}
+}
+
 // Every program classify.json lists as a wrapper is looked through by the analysis: a
 // destructive command after it is still found.
 func TestEveryClassifierWrapperIsLookedThrough(t *testing.T) {
