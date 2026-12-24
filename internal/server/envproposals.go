@@ -185,7 +185,7 @@ func (s *Server) envPropose(ctx context.Context, q *store.Q, r *http.Request, h 
 		return nil, errBad("a new set is created by an import or a put")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the values are for")
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the values are for" + textNote(in.Reason, false))
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {

@@ -233,7 +233,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Note) > MaxReasonLen || !utf8.ValidString(in.Note) || hasControl(in.Note, true) {
-		s.writeErr(w, r, errBad("note too long or contains control characters"))
+		s.writeErr(w, r, errBad("note too long or contains control characters"+textNote(in.Note, true)))
 		return
 	}
 	if l := len(in.PollToken); l < 32 || l > 128 || hasControl(in.PollToken, false) {
@@ -404,7 +404,7 @@ func validRequester(rq api.Requester) error {
 	}
 	for _, f := range []string{rq.Tool, rq.SessionID, rq.CWD, rq.User} {
 		if !utf8.ValidString(f) || hasControl(f, false) {
-			return errBad("requester contains control characters")
+			return errBad("requester contains control characters" + textNote(f, false))
 		}
 	}
 	return nil
@@ -423,7 +423,7 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		return
 	}
 	if len(in.Reason) > MaxReasonLen || !utf8.ValidString(in.Reason) || hasControl(in.Reason, true) {
-		s.writeErr(w, r, errBad("reason must be at most 500 bytes of text"))
+		s.writeErr(w, r, errBad("reason must be at most 500 bytes of text"+textNote(in.Reason, true)))
 		return
 	}
 	if err := validRequester(in.Requester); err != nil {

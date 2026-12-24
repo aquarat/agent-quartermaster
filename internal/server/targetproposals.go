@@ -277,7 +277,7 @@ func (s *Server) targetPropose(ctx context.Context, q *store.Q, r *http.Request,
 		return nil, err
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the machine is and why agents need to reach it")
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the machine is and why agents need to reach it" + textNote(in.Reason, false))
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {

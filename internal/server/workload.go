@@ -258,7 +258,7 @@ func (s *Server) wlCall(role string, f wlHandler) http.Handler {
 
 func wlReason(s string) error {
 	if len(s) > MaxReasonLen || strings.TrimSpace(s) == "" || !utf8.ValidString(s) || hasControl(s, false) {
-		return errBad("a reason is required: one line of 1 to 500 characters saying what it is for")
+		return errBad("a reason is required: one line of 1 to 500 characters saying what it is for" + textNote(s, false))
 	}
 	return nil
 }
@@ -523,7 +523,7 @@ func (s *Server) wlCreate(ctx context.Context, q *store.Q, r *http.Request, h *s
 	}
 	c := p.P.Ceiling
 	if len(in.Label) > wlMaxLabel || !utf8.ValidString(in.Label) || hasControl(in.Label, false) {
-		return nil, nil, errBad(fmt.Sprintf("a label is at most %d bytes of one line (it is shown, never trusted)", wlMaxLabel))
+		return nil, nil, errBad(fmt.Sprintf("a label is at most %d bytes of one line (it is shown, never trusted)", wlMaxLabel) + textNote(in.Label, false))
 	}
 	pub, err := workload.PublicKey(in.ProofKey)
 	if err != nil {

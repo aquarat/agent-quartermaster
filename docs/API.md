@@ -35,6 +35,45 @@ on every card and the CLI prints it with every request and enrollment, so the ow
 a card to the terminal that asked (an agent relays `approve_url`, so a highlighted card alone
 proves nothing).
 
+**Plain text** (decision `261224-203937-01`). Text that a host writes and a person or another
+agent reads (a reason, an enrolment note, a requester field, a workload label, the text of an
+issue to file, a description a host proposes) is plain text: valid UTF-8 without
+
+- control characters (C0, DEL, C1; a line feed and a tab only where the field says lines are
+  allowed),
+- Unicode format characters (general category Cf: zero-width space, joiner and non-joiner,
+  left-to-right and right-to-left marks, every direction embedding, override and isolate, the
+  soft hyphen, the word joiner, the byte order mark, interlinear annotation and tag
+  characters),
+- private-use characters, the line and paragraph separators (U+2028, U+2029),
+- variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF, the Mongolian ones) and the
+  characters that draw nothing (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, U+FFA0).
+
+Letters of any script, combining accents and emoji that need none of the above are plain. An
+emoji written with a joiner or a variation selector (U+200D, U+FE0F) is not: send the text
+without it. One list (`internal/plaintext`; the page's `visibleText` has the same one, and
+`test/vectors/plaintext.json` holds the cases both are checked against) is used three ways:
+
+- **Refused at input.** The answer is 400 `bad_request`, and its message ends with the first
+  such character and where it is, in ASCII: `...; character 9 is U+200D (zero width joiner,
+  part of some emoji): only one line without control, format or invisible characters is
+  accepted; send the text without it`. Nothing is stored. A CLI of any version prints the
+  message; a current one refuses such a `--why` itself, in the same words, for SSH,
+  Cloudflare, bastion and exec requests (the commands that already checked it).
+- **Written out where a record is kept.** Text that can no longer be refused (a path, a name
+  or a hostname of a call that was already forwarded or refused) goes into its audit row on
+  one line with each such character as `⟨U+XXXX⟩`, a line feed included. The page shows text
+  already stored the same way.
+- **Replaced where the text is one short line.** A notice (ntfy, browser push) has a space
+  for it (dropped in a browser push), and the CLI prints `?` for it in everything it prints
+  that the broker or an upstream sent. The CLI never refuses what a broker sends for this.
+
+Text the owner types where its own rule is given (a refusal reason, a passkey nickname, a
+description the owner writes or edits) and the text of an exec command and of a configuration
+proposal keep those rules. The owner's fields that go through the broker's shared filter (a
+secret's note and link, a browser's label, the ntfy topic and a Forgejo address) follow this
+list.
+
 ## 1. Agent API (`https://<bastion>:8443`)
 
 TLS 1.3. The server presents **leaf + internal CA**; the leaf has the `serverAuth` EKU only
@@ -115,7 +154,7 @@ earlier broker). The listing is not audited; what a host then asks for is.
   see the enrollment (below), so someone who learns the id from the approve link or the push
   notification cannot collect the once-only certificate first. The CLI also prints the CSR
   key fingerprint (`client key: SHA256:<hex>`), which the card shows as "Client key".
-- `note`: at most 500 bytes.
+- `note`: at most 500 bytes of plain text (above; line feeds and tabs allowed).
 - `class`: `agent` (default) or `owner-device` (CLI `--owner-device`). The server stores
   the passkey-approved class with the enrollment, never trusting a class on an access request.
 - If a host of that name is enrolled, approving the enrollment **replaces** it (old client
@@ -142,8 +181,12 @@ checks it against `ca_cert_pem`.
   authorized_keys format (ephemeral, generated per request by the CLI).
 - `Requester {tool, session_id?, cwd?, pid?, user}`: self-reported (`tool` = `claude-code` /
   `opencode` / `owner-cli` / `other`); **untrusted, display only**. `session_id` at most 128
-  bytes, `cwd` 1024 (`api.Max*Bytes`; the CLI truncates on a UTF-8 boundary).
-- `reason`: at most 500 **bytes** of UTF-8, no control characters; **untrusted, display only**.
+  bytes, `cwd` 1024 (`api.Max*Bytes`; the CLI truncates on a UTF-8 boundary). Each is one
+  line of plain text (above); the CLI sends its user name, session ID and working directory
+  with any other character already written as `⟨U+XXXX⟩`, so that a directory name cannot
+  make every request from it fail.
+- `reason`: at most 500 **bytes** of plain text (above; line feeds and tabs allowed here, one
+  line in every other kind of request); **untrusted, display only**.
 - `ttl_seconds`: clamped to `[ttl.min_seconds, min(ttl.max_seconds, target max_ttl_seconds)]`
   (defaults 60 s .. 8 h; 0 means `ttl.default_seconds`, 30 min). A target with
   `source_address = false` has a `max_ttl_seconds` of at most 3600 (3600 when unset); before
@@ -2112,7 +2155,11 @@ organisation-scoped brokers only (the Vault's own condition).
 
 * `text`: at most 1000 characters (Unicode code points), plain text; line breaks (LF) are
   kept; no other control character, no U+2028/U+2029, no bidirectional embedding, override or
-  isolate control; no space or line break at either end. `""` = none.
+  isolate control; no space or line break at either end. `""` = none. That is the rule the
+  page and the broker check for the owner's own text and for stored descriptions. What a
+  **host proposes** must also be plain text in full ("Plain text" at the top: no format or
+  invisible characters in `text`, a fact's `label` or its `value`), and is refused with the
+  character named.
 * `url`: `""` or one link of at most 300 characters matching `describe.LinkRE` (the page runs
   the same expression): lower-case `http://` or `https://`; a host that is a DNS name of
   letters, digits and inner hyphens, a dotted IPv4 address or a bracketed IPv6 literal (no
@@ -2865,8 +2912,8 @@ key (400 otherwise; the page replaces the value with an `import` of the one name
 upload tickets (`aqmas set ...`) are refused for it. `secret-create` uploads the form-edit
 packet below with `operation` `import` and exactly one entry, sealed for the new set ID
 with the commitment over revision 0; one tap creates the set, the marker and revision 1.
-`note` is one line of at most 200 bytes without control characters; `url` is empty or an
-`http(s)` URL of at most 300 bytes with a host and no credentials. Both are public
+`note` is one line of at most 200 bytes of plain text ("Plain text" at the top); `url` is
+empty or an `http(s)` URL of at most 300 bytes with a host and no credentials. Both are public
 metadata and are signed. `secret-convert` marks an env set that has exactly one key (409
 otherwise); the stored value, the path and the revision stay. There is no way back in this
 release (create an env set instead).
@@ -4001,7 +4048,9 @@ Example (`github-approve`; the owner kept one of two repositories; IDs shortened
 `vault_github_approve|deny|revoke|standing_revoke|create|replace|bounds|check` (owner;
 `check` is "Check again", no tap),
 `github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
-repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
+repositories, status, ref updates), `github_call_refused` (a write the proxy refused). The
+detail of the last two is one line of plain text: a character of the caller's path or names
+that is not ("Plain text" at the top) is written as `⟨U+XXXX⟩`. Pushes: a
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
 admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
 approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
@@ -4050,8 +4099,8 @@ cleared when the version changed. Informational only: nothing is decided by them
 * `POST /v1/fleet/checkin {version, os, arch, install, autoupgrade, result?}` → 200
   `{mode, version?, asset?, sha256?, interval_seconds, note?}`. `result` is `{outcome:
   "upgraded"|"failed", from, to, error?}` after an automatic attempt; `error` is stored as one
-  line of at most 500 bytes with control and bidi characters replaced. `mode` is `off` or
-  `follow`. With `follow` and a verified release record (`latest.json`, what
+  line of at most 500 bytes with control, format and invisible characters replaced. `mode` is
+  `off` or `follow`. With `follow` and a verified release record (`latest.json`, what
   `/v1/releases/latest` serves), `version` is that record's release and `asset`/`sha256` name
   this platform's build and its verified digest (`sha256` is empty when the record has none
   for it, for example `aqmas-darwin-amd64` in a record without `SHA256SUMS.extra`, or
@@ -4156,8 +4205,8 @@ Agent API:
   `POST /v2/forgejo/grants/{grant}/end`.
 * `POST /v2/forgejo/issues` `FJIssueIn` → `FJIssue` (pending). The broker appends the footer
   `fjaccess.Footer(host, ref)`; 400 for the form (title one line ≤ 255 characters, body ≤ 64
-  KiB with the footer, ≤ 10 distinct labels, no control characters but newline and tab, no
-  bidirectional controls), 403 when the item's `issues` bound is off or the repository is
+  KiB with the footer, ≤ 10 distinct labels, all plain text ("Plain text" at the top: newline
+  and tab in the body only; the refusal names the character), 403 when the item's `issues` bound is off or the repository is
   outside its patterns, 429 past 10 an hour.
 * `GET /v2/forgejo/issues/{id}[?wait=25s]` → `FJIssue`: `pending`; `approved` while it is
   being filed; `filed` with `number` and `url`; `failed` with `error` (Forgejo's answer, for

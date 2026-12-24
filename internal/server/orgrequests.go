@@ -148,7 +148,7 @@ func (s *Server) orgRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		return nil, errBad("a title is 1 to 64 letters, digits, spaces, dots, underscores and hyphens")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the organisation is for")
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying what the organisation is for" + textNote(in.Reason, false))
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {

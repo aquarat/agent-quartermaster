@@ -217,7 +217,7 @@ func (s *Server) linRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	ask := linaccess.Access{Level: in.Level, Caps: linaccess.SortedSet(in.Caps)}
 	if err := ask.Validate(); err != nil {

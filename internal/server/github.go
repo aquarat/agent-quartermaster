@@ -333,7 +333,7 @@ func (s *Server) ghRequest(ctx context.Context, q *store.Q, r *http.Request, h *
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	ask := ghAsk(in)
 	refuse := func(msg string) error {

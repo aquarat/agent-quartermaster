@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
+	"github.com/aquarat/agent-quartermaster/internal/plaintext"
 )
 
 const maxBody = 64 << 10
@@ -86,18 +87,37 @@ func peerIP(r *http.Request) string {
 	return host
 }
 
+// hasControl reports whether s holds a character plain text may not hold (internal/plaintext:
+// control, format and invisible characters, the direction controls among them). With
+// allowNewline, line feeds and tabs pass.
 func hasControl(s string, allowNewline bool) bool {
-	for _, r := range s {
-		if (r < 0x20 && !(allowNewline && (r == '\n' || r == '\t'))) || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
-			return true
-		}
-	}
-	return false
+	_, _, bad := plaintext.Find(s, allowNewline)
+	return bad
 }
+
+// textProblem names the first character of s that hasControl refuses and where it is, in words
+// an agent can act on ("" when s holds none).
+func textProblem(s string, allowNewline bool) string { return plaintext.Problem(s, allowNewline) }
+
+// textNote ends the message of a refusal of text a host sent: when hasControl is why, it adds
+// textProblem, so that the agent can send the text again without the character ("" when the
+// text holds none and the refusal has another cause).
+func textNote(s string, allowNewline bool) string {
+	if p := textProblem(s, allowNewline); p != "" {
+		return "; " + p
+	}
+	return ""
+}
+
+// auditLine is text a requester wrote (a path, a name, an upstream's words about them) as it
+// goes into an audit row: on one line, with every character plain text may not hold written as
+// ⟨U+XXXX⟩. The call was made or refused before the row is written, so nothing can be refused
+// here; the row says what was sent.
+func auditLine(s string) string { return plaintext.Line(s) }
 
 func sanitizeLine(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if plaintext.Hidden(r) {
 			return ' '
 		}
 		return r

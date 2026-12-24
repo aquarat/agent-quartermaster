@@ -100,7 +100,7 @@ func (s *Server) itemDeleteRequest(ctx context.Context, q *store.Q, r *http.Requ
 		return nil, errBad("set_id is 32 lowercase hex characters")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters saying why the item should go")
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying why the item should go" + textNote(in.Reason, false))
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {

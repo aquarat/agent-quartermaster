@@ -163,7 +163,7 @@ func (s *Server) signRequest(ctx context.Context, q *store.Q, r *http.Request, h
 		return nil, err
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	switch {
 	case in.TTL < 0 || in.TTL > 0 && in.TTL < signer.MinGrantSeconds || in.Max < 0 || in.Max > signer.MaxGrantSignatures:

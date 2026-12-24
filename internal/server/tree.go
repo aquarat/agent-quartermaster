@@ -129,7 +129,7 @@ func (s *Server) treeOwnerRoutes(m *http.ServeMux) {
 // treeReason checks an agent's reason: required, one paragraph of text.
 func treeReason(s string) error {
 	if len(s) > MaxReasonLen || strings.TrimSpace(s) == "" || !utf8.ValidString(s) || hasControl(s, false) {
-		return errBad("reason must be 1 to 500 bytes of text on one line")
+		return errBad("reason must be 1 to 500 bytes of text on one line" + textNote(s, false))
 	}
 	return nil
 }

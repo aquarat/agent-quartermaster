@@ -97,8 +97,11 @@ bodies 8 MiB, responses 64 MiB.
 
 `POST /v2/forgejo/issues {item, binding, repository, title, body, labels, reason}` needs no
 grant. The broker checks the item's bounds (`issues` on, the repository covered), the form
-(title ≤ 255 characters on one line; body ≤ 64 KiB with the footer; ≤ 10 labels; no control
-characters but newlines and tabs; no bidirectional controls). Labels are resolved when the
+(title ≤ 255 characters on one line; body ≤ 64 KiB with the footer; ≤ 10 labels; all of it
+plain text as `docs/API.md` "Plain text" defines it: no control characters but newlines and
+tabs in the body, no format or invisible characters, so no direction controls, zero-width or
+tag characters, and no emoji written with a joiner or a variation selector; the refusal names
+the character and its position). Labels are resolved when the
 issue is filed (the item's bucket may be closed when the request arrives): a label the
 repository lacks makes filing fail after approval, with that reason. It
 appends the footer `\n\n---\n_Filed through aqmas by an agent on HOST (Ref REF)._` and puts

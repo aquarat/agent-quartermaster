@@ -237,7 +237,7 @@ func (s *Server) sshRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		return nil, errConflict("SSH key or admission changed")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	switch in.Use {
 	case signer.UseSSHAgent:

@@ -88,7 +88,7 @@ func (s *Server) envGroupParse(r *http.Request) (*http.Request, error) {
 		return r, errBad("a multi-set release is for run, checkout or checkout-shell")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return r, errBad("a reason is required: one line of 1 to 500 characters")
+		return r, errBad("a reason is required: one line of 1 to 500 characters" + textNote(in.Reason, false))
 	}
 	return r.WithContext(context.WithValue(r.Context(), groupParsedKey{}, &groupParsed{in, m})), nil
 }

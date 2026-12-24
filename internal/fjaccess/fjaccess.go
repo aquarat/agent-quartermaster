@@ -14,8 +14,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/aquarat/agent-quartermaster/internal/plaintext"
 )
 
 // Levels, in order: each includes the one before.
@@ -487,21 +488,25 @@ type Issue struct {
 	Labels     []string `json:"labels"`
 }
 
-// textOK reports whether s is valid UTF-8 without control characters other than newline and
-// tab (and, when multiline is false, without either) or bidirectional controls.
+// textOK reports whether s is valid UTF-8 without a character plain text may not hold
+// (internal/plaintext: control, format and invisible characters); newlines and tabs pass when
+// multiline. The card shows the issue's exact text and the passkey signs it: nothing in it
+// may be there without showing.
 func textOK(s string, multiline bool) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
-	for _, r := range s {
-		if multiline && (r == '\n' || r == '\t') {
-			continue
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == ' ' || r == ' ' {
-			return false
-		}
+	_, _, bad := plaintext.Find(s, multiline)
+	return !bad
+}
+
+// textNote ends a refusal by naming the character textOK refuses and where it is ("" when the
+// text holds none).
+func textNote(s string, multiline bool) string {
+	if p := plaintext.Problem(s, multiline); p != "" {
+		return "; " + p
 	}
-	return true
+	return ""
 }
 
 // Validate checks an issue's form; the body is checked with its footer.
@@ -514,11 +519,11 @@ func (i Issue) Validate() error {
 	case utf8.RuneCountInString(i.Title) > MaxIssueTitle:
 		return fmt.Errorf("the title is longer than %d characters", MaxIssueTitle)
 	case !textOK(i.Title, false):
-		return errors.New("the title contains a control character or a line break")
+		return errors.New("the title contains a control character or a line break" + textNote(i.Title, false))
 	case len(i.Body) > MaxIssueBody:
 		return fmt.Errorf("the body is longer than %d bytes", MaxIssueBody)
 	case !textOK(i.Body, true):
-		return errors.New("the body contains a control character (only newlines and tabs are allowed)")
+		return errors.New("the body contains a control character (only newlines and tabs are allowed)" + textNote(i.Body, true))
 	case len(i.Labels) > MaxIssueLabels || !slices.Equal(i.Labels, SortedSet(i.Labels)):
 		return fmt.Errorf("at most %d labels, sorted and distinct", MaxIssueLabels)
 	}

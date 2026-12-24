@@ -38,6 +38,13 @@ So:
   not `--why "access"`. It is required whenever stdin is not a terminal. Never put a
   secret in it; it is logged, and the owner may have requests (with their `--why`) described
   to LLM vetters for study. Those votes never approve or deny anything.
+- **Write plain text.** A `--why`, an issue's title and body, a description and every other
+  text the owner reads is refused when it holds an invisible or format character: zero-width
+  characters, direction marks, the soft hyphen, tag characters, and emoji written with a
+  joiner or a variation selector (many are, so leave emoji out). The refusal names the
+  character and its position (`character 9 is U+200D (zero width joiner, part of some
+  emoji)`): send the same text without it. Letters of any script and accents are fine. Text
+  pasted from a web page or a document is where these usually come from.
 - **Ask for what the task needs.** The shortest `--ttl` that covers the work; the one
   target; the one set.
 - Ctrl-C (or a cancelled tool call) withdraws a pending request.
