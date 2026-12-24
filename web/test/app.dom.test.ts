@@ -3,11 +3,12 @@
 //
 // Each test brings the page to the state it needs (signed in, on its page, its own requests)
 // and puts back what it changes in the mock, so the tests do not depend on their order.
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createApi } from "../src/api";
 import { startMock } from "../mock/server";
 import { ulidTime } from "../src/queue";
+import { PLACE_SETTLE_MS } from "../src/ready";
 import { SSH_PROFILE_UNBOUND, SSH_UNBOUND_WARNING } from "../src/canonical";
 import { fakeAuth, jarFetch } from "./helpers";
 
@@ -204,6 +205,123 @@ describe("App in a DOM", () => {
     const at = doc().activeElement as HTMLElement;
     expect(at.textContent).toBe("Deny…");
     expect(at.closest("[data-id]")!.getAttribute("data-id")).toBe(next.id);
+  });
+
+  /** Two requests of this test's own, one above the other, both ready to approve from their
+   * cards and in their places for long enough that a click by pointer counts. */
+  let auditBefore: typeof m.store.recent | null = null;
+  afterEach(() => {
+    // The mock keeps 50 audit rows: put back the ones these tests pushed out.
+    if (auditBefore) m.store.recent = auditBefore;
+    auditBefore = null;
+  });
+  async function twoReady() {
+    auditBefore = [...m.store.recent];
+    // The page forgets where the mouse pointer was in an earlier test (as after a scroll).
+    doc().dispatchEvent(new win.Event("wheel") as unknown as Event);
+    const above = await ownRequest({ requesting_host: "web-1", requesting_address: "192.0.2.10" });
+    const below = await ownRequest({ requesting_host: "build-box", requesting_address: "192.0.2.20" });
+    const tap = (id: string) => card(id)!.querySelector<HTMLButtonElement>("button.ready-tap")!;
+    for (const x of [above, below]) card(x.id)!.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+    await until(() => [above, below].every((x) => !tap(x.id).disabled && tap(x.id).textContent === "Approve with passkey"));
+    await sleep(PLACE_SETTLE_MS);
+    return { above, below, tap };
+  }
+  /** The requester withdraws its request (or it expires): gone at the next poll. */
+  async function withdrawn(item: { id: string }) {
+    const i = m.store.pending.findIndex((p) => p.id === item.id);
+    if (i >= 0) m.store.pending.splice(i, 1);
+    await until(() => !card(item.id) || (poke(), false));
+  }
+  /** A click by mouse as a browser reports it (a key press, like click(), has detail 0). */
+  const mouseClick = (el: HTMLElement) => void el.dispatchEvent(new win.PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }) as unknown as Event);
+
+  test("a card that moves up when the one above leaves by itself takes no click by pointer just then", async () => {
+    await approvals();
+    const { above, below, tap } = await twoReady();
+    const before = auth.gets.length;
+    await withdrawn(above);
+    // The click was aimed at the card that was there a moment ago.
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before);
+    expect(sheet().open).toBe(false);
+    expect(card(below.id)!.querySelector(".ready-note")!.textContent).toBe("Nothing was signed: this card appeared or moved just before the click. Check that it is the request you meant, then press the button again.");
+    expect(tap(below.id).textContent).toBe("Approve with passkey");
+    // Once the card has been in its place for a moment, the click counts, for that card.
+    await sleep(PLACE_SETTLE_MS);
+    const old = notice().firstElementChild;
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before + 1);
+    await until(() => !sheet().open && notice().firstElementChild !== old && notice().textContent!.includes("requested by build-box"));
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ id: below.id, action: "approve" });
+  });
+
+  test("a mouse pointer at rest stays aimed at the card it was on: the card the list moved under it takes no click", async () => {
+    await approvals();
+    const { above, below, tap } = await twoReady();
+    const before = auth.gets.length;
+    // The pointer rests on the upper card's button while the owner reads the card.
+    tap(above.id).dispatchEvent(new win.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    await withdrawn(above);
+    await sleep(PLACE_SETTLE_MS); // however long after
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before);
+    expect(sheet().open).toBe(false);
+    expect(card(below.id)!.querySelector(".ready-note")!.textContent).toBe("Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.");
+    // Told once: after a moment the same click counts.
+    await sleep(PLACE_SETTLE_MS);
+    const old = notice().firstElementChild;
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before + 1);
+    await until(() => !sheet().open && notice().firstElementChild !== old && notice().textContent!.includes("requested by build-box"));
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ id: below.id, action: "approve" });
+  });
+
+  test("after the owner's own approval the next card moves up under the pointer and takes the next click once it has settled", async () => {
+    await approvals();
+    const { above, below, tap } = await twoReady();
+    tap(above.id).dispatchEvent(new win.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    let old = notice().firstElementChild;
+    mouseClick(tap(above.id));
+    await until(() => !sheet().open && notice().firstElementChild !== old && notice().textContent!.includes("requested by web-1"));
+    await until(() => !card(above.id));
+    const before = auth.gets.length;
+    // A second click that was meant for the first card does not land on the next one.
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before);
+    expect(card(below.id)!.querySelector(".ready-note")!.textContent).toContain("appeared or moved just before the click");
+    // The owner expects the list to move up: no need to move the pointer away first.
+    await sleep(PLACE_SETTLE_MS);
+    old = notice().firstElementChild;
+    mouseClick(tap(below.id));
+    expect(auth.gets.length).toBe(before + 1);
+    await until(() => !sheet().open && notice().firstElementChild !== old && notice().textContent!.includes("requested by build-box"));
+    expect(m.store.applied.at(-1)!.canonical).toMatchObject({ id: below.id, action: "approve" });
+  });
+
+  test("when the focused card leaves by itself, focus goes to the card that took its place, never to its Approve with passkey", async () => {
+    await approvals();
+    const { above, below, tap } = await twoReady();
+    const before = auth.gets.length;
+    tap(above.id).focus(); // as a keyboard user who tabbed to it
+    await withdrawn(above);
+    await until(() => doc().activeElement !== doc().body);
+    // On the card, so the next key press signs nothing; Tab goes on to its buttons.
+    const at = doc().activeElement as HTMLElement;
+    expect(at.textContent).not.toBe("Approve with passkey");
+    expect(at.tagName).toBe("ARTICLE");
+    expect(at.getAttribute("data-id")).toBe(below.id);
+    expect(at.getAttribute("tabindex")).toBe("-1");
+    expect(tap(below.id).disabled).toBe(false);
+    expect(auth.gets.length).toBe(before);
+    // A button that opens a confirmation first still moves to the same button (see the test above).
+    button(card(below.id)!, "Deny…")!.focus();
+    const third = await ownRequest();
+    await withdrawn(below);
+    await until(() => doc().activeElement !== doc().body);
+    expect((doc().activeElement as HTMLElement).textContent).toBe("Deny…");
+    expect((doc().activeElement as HTMLElement).closest("[data-id]")!.getAttribute("data-id")).toBe(third.id);
+    await withdrawn(third);
   });
 
   test("a denial may carry a reason for the agent; an approval has no reason box", async () => {

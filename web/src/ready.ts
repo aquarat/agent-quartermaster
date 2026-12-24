@@ -36,6 +36,29 @@ export const INTEREST_MS = 120_000;
 export const FETCH_TIMEOUT_MS = 20_000;
 /** At most this many fetches at a time (counting those whose result will be thrown away). */
 const CONCURRENT = 2;
+/** A card that has just appeared, or whose place on the page has just changed, takes no click
+ * by pointer for this long: the click was aimed at what was there before
+ * (docs/decisions/261224-202421-01-click-bound-to-its-card.md). */
+export const PLACE_SETTLE_MS = 1500;
+/** A click this soon after the pointer went down on the button is a click by pointer, whatever
+ * the browser reports of it. */
+const POINTER_CLICK_MS = 2000;
+
+const CARD = "[data-queue], .card";
+
+/** The card an element is on (the outermost, where one card holds another). */
+function cardOf(el: Element | null | undefined): HTMLElement | null {
+  let card = el?.closest?.<HTMLElement>(CARD) ?? null;
+  for (let up = card; up; up = up.parentElement?.closest<HTMLElement>(CARD) ?? null) card = up;
+  return card;
+}
+
+/** What tells one card from another: its request's ID where it carries one (a card drawn again
+ * is a new element for the same request), else the element. */
+type CardKey = string | Element;
+function cardKey(card: Element | null): CardKey | null {
+  return card ? card.getAttribute("data-id") || card : null;
+}
 
 type State = "idle" | "fetching" | "tapping" | "failed" | "done";
 
@@ -71,10 +94,15 @@ export class ReadyTap<P extends ReadyPrep> {
   private notBefore = 0;
   /** The owner pointed at or moved focus into the card: kept ready until then. */
   interestUntil = 0;
+  /** When the card appeared or last changed place (the page says so: Readiness.moved). */
+  placedAt = Date.now();
+  /** When the pointer last went down on the button. */
+  private downAt = 0;
 
   constructor(private o: ReadyOptions<P>) {
     this.button = h("button", { class: `btn approve ready-tap ${o.cls ?? ""}`.trim(), type: "button", disabled: true }, o.label);
-    this.button.addEventListener("click", () => this.click());
+    this.button.addEventListener("pointerdown", () => (this.downAt = Date.now()), { passive: true });
+    this.button.addEventListener("click", (ev) => this.click(ev));
     this.details = h("details", { class: "signed ready-signed" }, h("summary", null, "What your passkey signs"), this.body);
     this.draw();
     ready.add(this);
@@ -152,7 +180,7 @@ export class ReadyTap<P extends ReadyPrep> {
     }
   }
 
-  private click(): void {
+  private click(ev: MouseEvent): void {
     if (this.state === "failed") {
       // "Try again": fetch now.
       this.notBefore = 0;
@@ -171,6 +199,16 @@ export class ReadyTap<P extends ReadyPrep> {
       ready.kick();
       return;
     }
+    // A click by pointer counts only for the card it was aimed at. A press of a key (detail 0)
+    // goes to the button that has focus, which stays with its card wherever the card moves.
+    if (ev.detail !== 0 || Date.now() - this.downAt < POINTER_CLICK_MS) {
+      const why = ready.misaimed(this);
+      if (why) {
+        replace(this.note, h("strong", null, why));
+        return;
+      }
+    }
+    replace(this.note);
     // A challenge is used once, whatever happens next; a fetch under way is for nothing now.
     this.gen++;
     this.prepared = null;
@@ -195,6 +233,9 @@ export class ReadyTap<P extends ReadyPrep> {
     this.card?.classList.remove("is-tapping");
     // Went through: the owner's choice is used; nothing on the card is theirs to keep any more.
     if (ok) this.card?.removeAttribute("data-chosen");
+    // The card leaves by the owner's own decision (the page tells that from a list that moved
+    // by itself).
+    if (ok) this.card?.setAttribute("data-decided", "");
     if (this.state === "tapping") this.state = ok ? "done" : "idle";
     this.draw();
     if (!ok) ready.kick();
@@ -225,6 +266,7 @@ export class ReadyTap<P extends ReadyPrep> {
 interface Schedulable {
   readonly el: HTMLElement;
   interestUntil: number;
+  placedAt: number;
   needs(now: number): boolean;
   fetch(): Promise<void>;
 }
@@ -263,8 +305,61 @@ class Readiness {
       if (hit) this.kick();
     };
     for (const type of ["pointerover", "focusin", "click"]) document.addEventListener(type, interest, { passive: true, capture: true });
+    // Which card the mouse pointer is on (a finger has no place between two touches).
+    const point = (ev: Event) => {
+      if ((ev as PointerEvent).pointerType !== "mouse") return;
+      const card = cardOf(ev.target as Element | null);
+      this.over = card;
+      const a = this.aimed;
+      if (!a || !card) return;
+      // The card the pointer found itself on after the list changed; once the pointer is on
+      // another, the owner has aimed it again.
+      if (!a.now) a.now = card;
+      else if (a.now !== card) this.aimed = null;
+    };
+    for (const type of ["pointerover", "pointermove", "pointerdown"]) document.addEventListener(type, point, { passive: true, capture: true });
+    // The owner scrolled, or took the pointer off the page: what is under the pointer next is
+    // what they brought there.
+    const forget = () => ((this.over = null), (this.aimed = null));
+    document.addEventListener("wheel", forget, { passive: true, capture: true });
+    document.documentElement?.addEventListener("pointerleave", (ev) => (ev as PointerEvent).pointerType === "mouse" && forget(), { passive: true });
     // Back to this window: prepare what it shows.
     if (typeof window !== "undefined") window.addEventListener("focus", () => this.kick());
+  }
+
+  /** The card the mouse pointer was on when it was last seen. */
+  private over: HTMLElement | null = null;
+  /** The page moved another card under the pointer: the card the pointer was on before, and
+   * the one it is on now (once the browser has said so). */
+  private aimed: { card: CardKey; now: HTMLElement | null } | null = null;
+
+  /** The page says these cards changed place (a card before them left, came or was drawn
+   * again): a click by pointer does not count on them for a moment. When the card under the
+   * mouse pointer is one of them or is gone, the pointer is still aimed at that card, however
+   * long it rests. `own`: the change follows the owner's own decision here, who expects the
+   * list to move up. */
+  moved(cards: Iterable<Element>, own = false, now = Date.now()): void {
+    const set = [...cards];
+    for (const r of this.all) if (set.some((c) => c.contains(r.el))) r.placedAt = now;
+    const over = this.over;
+    if (!over || this.aimed || (over.isConnected && !set.some((c) => c.contains(over)))) return;
+    // After the owner's own decision the pointer is aimed at nothing in particular, until it
+    // is seen again.
+    if (own) this.over = null;
+    else this.aimed = { card: cardKey(over)!, now: null };
+  }
+
+  /** Why a click by pointer on this card's button does not count, in words for the owner; null
+   * when it does. */
+  misaimed(r: Schedulable, now = Date.now()): string | null {
+    if (this.aimed && this.aimed.card !== cardKey(cardOf(r.el))) {
+      // Said once: the owner now knows which card this is, and has a moment to look.
+      this.aimed = null;
+      r.placedAt = now;
+      return "Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.";
+    }
+    if (now - r.placedAt < PLACE_SETTLE_MS) return "Nothing was signed: this card appeared or moved just before the click. Check that it is the request you meant, then press the button again.";
+    return null;
   }
 
   /** Run soon (a choice changed, a card appeared, a tap ended). */

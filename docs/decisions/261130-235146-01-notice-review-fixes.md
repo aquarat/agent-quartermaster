@@ -1,3 +1,5 @@
+Superseded in part by `261224-202421-01-click-bound-to-its-card.md` (focus that moves to another card never lands on a button that signs in one press; it goes to the card)
+
 # Result notices: fixes from the review of the no-modal change
 
 - Date: 2026-11-30

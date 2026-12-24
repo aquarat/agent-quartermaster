@@ -24,7 +24,7 @@ describe("ready to sign", async () => {
     win.close();
     for (const k of GLOBALS) G[k] = saved[k];
   });
-  const { ReadyTap, ready, READY_TOP, REFRESH_BEFORE_MS, USE_MARGIN_MS, SETTLE_MS } = await import("../src/ready");
+  const { ReadyTap, ready, READY_TOP, REFRESH_BEFORE_MS, USE_MARGIN_MS, SETTLE_MS, PLACE_SETTLE_MS } = await import("../src/ready");
   type Prep = { validUntil: number; n: number };
   let doc: Document;
   /** Every fetch a test started: the ones it left open are settled after it (in a page every
@@ -33,7 +33,13 @@ describe("ready to sign", async () => {
   beforeEach(() => {
     doc = win.document as unknown as Document;
     doc.body.replaceChildren();
+    // The scheduler forgets where the mouse pointer was (as after a scroll).
+    doc.dispatchEvent(new win.Event("wheel") as unknown as Event);
   });
+  /** A click by mouse as a browser reports it (a key press, like click(), has detail 0). */
+  const mouseClick = (el: HTMLElement) => void el.dispatchEvent(new win.PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }) as unknown as Event);
+  /** The mouse pointer seen on an element. */
+  const mouseOn = (el: HTMLElement) => void el.dispatchEvent(new win.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
   afterEach(async () => {
     doc.body.replaceChildren();
     for (const c of open.splice(0)) c.resolve({} as Prep);
@@ -188,6 +194,121 @@ describe("ready to sign", async () => {
     c.r.button.click();
     await settle();
     expect(c.calls.length).toBe(2);
+  });
+
+  /** Cards that are ready and have been in their place for a while. */
+  async function settled(n: number) {
+    const cards = Array.from({ length: n }, () => card());
+    for (let i = 0; i < 4 && cards.some((c) => c.r.button.disabled); i++) {
+      ready.run();
+      await settle();
+      for (const c of cards) c.calls.at(-1)?.resolve({} as Prep);
+      await settle();
+    }
+    for (const c of cards) c.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    return cards;
+  }
+
+  test("a click by pointer does not count on a card that has just appeared or changed place, and says so", async () => {
+    const c = card();
+    ready.run();
+    await settle();
+    c.calls[0]!.resolve({} as Prep);
+    await settle();
+    // The card has only just appeared.
+    expect(c.r.button.disabled).toBe(false);
+    mouseClick(c.r.button);
+    expect(c.taps.length).toBe(0);
+    expect(c.r.status.textContent).toBe("Nothing was signed: this card appeared or moved just before the click. Check that it is the request you meant, then press the button again.");
+    expect(c.r.button.textContent).toBe("Approve with passkey");
+    expect(c.r.button.disabled).toBe(false);
+    // In its place for long enough: the click counts, with the text prepared before.
+    c.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    mouseClick(c.r.button);
+    expect(c.taps.length).toBe(1);
+    expect(c.taps[0]!.n).toBe(1);
+    expect(c.r.status.textContent).toBe("");
+
+    // A card above left: the page says which cards changed place.
+    const [gone, d] = await settled(2);
+    gone!.el.remove();
+    ready.moved([d!.el]);
+    mouseClick(d!.r.button);
+    expect(d!.taps.length).toBe(0);
+    expect(d!.r.status.textContent).toContain("appeared or moved just before the click");
+    // A click whose press the page saw on the button is a click by pointer, whatever its detail.
+    d!.r.button.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }) as unknown as Event);
+    d!.r.button.click();
+    expect(d!.taps.length).toBe(0);
+  });
+
+  test("a key press goes to the button that has focus, wherever its card has moved", async () => {
+    const [gone, d] = await settled(2);
+    gone!.el.remove();
+    ready.moved([d!.el]);
+    d!.r.button.click(); // detail 0, as Enter or Space on the focused button
+    expect(d!.taps.length).toBe(1);
+  });
+
+  test("a card the list moved under a mouse pointer at rest takes no click, however long the pointer rests", async () => {
+    const [a, b] = await settled(2);
+    mouseOn(a!.r.button);
+    // a leaves by itself (expired, withdrawn, decided elsewhere); b takes its place.
+    a!.el.remove();
+    ready.moved([b!.el]);
+    b!.r.placedAt = Date.now() - 60_000; // a minute later
+    mouseOn(b!.r.button); // the pointer trembles on the button
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(0);
+    expect(b!.r.status.textContent).toBe("Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.");
+    // Said once; the next click counts after a moment, not at once (a double click).
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(0);
+    expect(b!.r.status.textContent).toContain("appeared or moved just before the click");
+    b!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(1);
+  });
+
+  test("a pointer that went to another card and came back is aimed again; a card that did not move stays aimed at", async () => {
+    const [a, b, c] = await settled(3);
+    mouseOn(a!.r.button);
+    a!.el.remove();
+    ready.moved([b!.el, c!.el]);
+    for (const x of [b!, c!]) x.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    mouseOn(b!.el); // where the pointer found itself
+    mouseOn(c!.el);
+    mouseOn(b!.r.button);
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(1);
+
+    // The pointer rests on the first card; one below it leaves: the first did not move.
+    doc.body.replaceChildren();
+    const [first, second, third] = await settled(3);
+    mouseOn(first!.r.button);
+    second!.el.remove();
+    ready.moved([third!.el]);
+    mouseClick(first!.r.button);
+    expect(first!.taps.length).toBe(1);
+  });
+
+  test("after the owner's own decision the card that moves up takes a click once it has settled", async () => {
+    const [a, b] = await settled(2);
+    mouseOn(a!.r.button);
+    mouseClick(a!.r.button);
+    expect(a!.taps.length).toBe(1);
+    a!.r.settled(true);
+    expect(a!.el.hasAttribute("data-decided")).toBe(true);
+    a!.el.remove();
+    ready.moved([b!.el], true);
+    // Not at once (a second click meant for the first card) ...
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(0);
+    expect(b!.r.status.textContent).toContain("appeared or moved just before the click");
+    // ... but without moving the pointer away first.
+    b!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    mouseClick(b!.r.button);
+    expect(b!.taps.length).toBe(1);
   });
 
   test("a hidden page keeps nothing ready", async () => {

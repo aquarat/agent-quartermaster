@@ -96,7 +96,9 @@ programs. Point an agent's notes or knowledge base at that command instead of co
 - **Approving.** The Approvals page lists everything that waits for the owner, of every kind,
   oldest first, then what was approved and is still live. An ordinary approval is one click on
   its card: the text the passkey signs is prepared beforehand and can be read on the card
-  first. High-risk ones keep a separate "check, then confirm". Letting a new machine join and
+  first. A click on a card that has only just appeared or moved is ignored and says so, so a
+  list that changes cannot put another request under the pointer. High-risk ones keep a
+  separate "check, then confirm". Letting a new machine join and
   admitting it to an organisation is one signature. Each browser is offered notifications once.
 - **Forgejo.** `aqmas fj` reads and writes your Forgejo through aqmas as a dedicated bot
   account (its token stays on the bastion): issues, pull requests, Actions runs and logs,

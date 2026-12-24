@@ -1116,6 +1116,14 @@ dialog.sheet::backdrop {
 .ready-note:empty {
   display: none;
 }
+/* A click that was ignored (the card had just moved): not to be missed. */
+.ready-note strong {
+  display: block;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-radius: var(--radius-ctl);
+  padding: 10px 12px;
+}
 .card-controls .approve-choices {
   display: grid;
   gap: 8px;

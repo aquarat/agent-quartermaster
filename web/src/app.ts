@@ -176,16 +176,20 @@ function focusOn(el: HTMLElement): void {
 /** Focus after a redraw or a closed sheet, never <body>: the same element if it is still
  * there; else, for a control on a card, the same button on that card redrawn or, when the
  * card is gone (decided), on the card that took its place, so a keyboard user works down the
- * queue; else the same button in the section; else the section's heading; else main. */
+ * queue; else the same button in the section; else the section's heading; else main.
+ * Never a button that starts the passkey prompt in one press (a ready card's approval, an
+ * open confirmation) on another card than the one focus was on: focus goes to that card
+ * itself, so the next key press cannot sign a request the owner did not move to
+ * (docs/decisions/261224-202421-01-click-bound-to-its-card.md). */
 function refocus(root: ParentNode, m: FocusMark): void {
   if (usable(m.el)) return focusOn(m.el);
   const sec = m.section ? root.querySelector<HTMLElement>(`#${CSS.escape(m.section)}`) : null;
-  const sameIn = (box: ParentNode) => (m.label ? [...box.querySelectorAll<HTMLElement>("button, a[href]")].find((c) => c.textContent === m.label && usable(c)) : undefined);
+  const sameIn = (box: ParentNode, signing = false) => (m.label ? [...box.querySelectorAll<HTMLElement>("button, a[href]")].find((c) => c.textContent === m.label && usable(c) && (signing || !c.matches(".ready-tap, .confirm"))) : undefined);
   if (m.card) {
     const card = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(m.card)}"]`);
     const cards = sec ? cardsIn(sec).filter((c) => usable(c)) : [];
     const next = usable(card) ? card : m.index !== undefined && cards.length ? cards[Math.min(m.index, cards.length - 1)] : undefined;
-    if (next) return focusOn(sameIn(next) ?? next);
+    if (next) return focusOn(sameIn(next, next === card) ?? next);
   } else if (sec) {
     // Not on a card (e.g. "Add a passkey" under the list).
     const same = sameIn(sec);
@@ -668,9 +672,11 @@ export class App {
   }
 
   /** The owner's own decision went through: the next redraw of the list it was on keeps focus
-   * near the decided card even if that focus was not keyboard focus. */
-  decided(): void {
+   * near the decided card even if that focus was not keyboard focus. `id`: what was decided;
+   * its card is marked, so the list tells its leaving from a change that came by itself. */
+  decided(id?: string): void {
     this.decidedAt = Date.now();
+    if (id) for (const el of this.root.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)) el.setAttribute("data-decided", "");
   }
 
   /** Is this object still live on the server, as of the last poll? undefined = can't tell. */
@@ -1617,12 +1623,26 @@ export class App {
     const want = [...next.values()].map((x) => x.el);
     if (!want.length) want.push(empty ? h("p", { class: "empty" }, empty) : h("span", { hidden: true }));
     const keep = new Set<Node>(want);
+    const placed = () => [...list.children].filter((x) => x.hasAttribute("data-queue"));
+    const before = placed();
     for (const child of [...list.childNodes]) if (!keep.has(child)) child.remove();
     // In order, moving only what is out of place (a moved element would lose focus).
     let ref: ChildNode | null = list.firstChild;
     for (const el of want) {
       if (el === ref) ref = ref.nextSibling;
       else list.insertBefore(el, ref);
+    }
+    // From the first card that left, came or was drawn again, every card after it has changed
+    // place, and so has every card further down the page: a click by pointer does not count on
+    // them for a moment, and a pointer at rest stays aimed at the card it was on (ready.ts).
+    // Cards that left by the owner's own decision here are expected to.
+    const after = placed();
+    let first = 0;
+    while (first < after.length && after[first] === before[first]) first++;
+    if (first < Math.max(before.length, after.length)) {
+      const gone = before.filter((x) => !keep.has(x));
+      const below = [...this.root.querySelectorAll("[data-queue]")].filter((x) => !list.contains(x) && list.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING);
+      ready.moved([...after.slice(first), ...below], this.drawNow || (gone.length > 0 && gone.every((x) => x.hasAttribute("data-decided"))));
     }
     this.keyed.set(name, next);
     for (const id of stale) if (!next.has(id)) stale.delete(id);
@@ -2739,7 +2759,7 @@ class Sheet {
           return;
         }
         this.app.changed();
-        this.app.decided();
+        this.app.decided(p.target.id);
         if (!this.current(seq)) {
           // The sheet was closed under the signing (another page was opened): say what happened.
           if (isAdd) this.app.notify([h("p", null, h("strong", { class: "notice-word neg" }, "Not added:"), " the page changed before the new passkey was created. Start “Add a passkey” again.")]);

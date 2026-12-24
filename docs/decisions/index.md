@@ -11,6 +11,14 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## The approval page: what a click lands on and what the owner is shown (security review of 0.27.0)
+
+- `261224-202421-01-click-bound-to-its-card.md`: a ready card that has just appeared or changed
+  place takes no click by pointer for 1.5 s and says so; a mouse pointer at rest stays aimed at
+  the card it was on when the list moves another under it; focus that moves to another card
+  never lands on a button that signs in one press (it goes to the card). A key press on a
+  focused button and the list moving up after the owner's own decision are not held back.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on
