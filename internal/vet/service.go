@@ -594,7 +594,15 @@ func (s *Service) attempt(j *job, v *vetter, price pricing, body []byte, x excha
 	row.InputTokens, row.OutputTokens, row.CacheReadTokens, row.CacheWriteTokens = res.inTok, res.outTok, res.cacheRead, res.cacheWrite
 	if v.cloud() {
 		var known bool
-		row.CostMicroUSD, known = costOf(j.vetter, price, res)
+		billed := res
+		if unanswered(x) && res.inTok+res.outTok+res.cacheRead+res.cacheWrite == 0 {
+			// The provider may have done the work and billed it, and nothing says for how
+			// much. Never 0: the most it can have been (a token per byte sent, every output
+			// token allowed), so that a cap or a replay's limit can only overcount. The row's
+			// token columns stay as reported: empty.
+			billed = result{inTok: len(body), outTok: v.outputLimit(j.params)}
+		}
+		row.CostMicroUSD, known = costOf(j.vetter, price, billed)
 		row.CostUnknown = !known
 		row.PriceVersion = price.version()
 	}

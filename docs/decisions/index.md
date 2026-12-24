@@ -18,6 +18,10 @@ those decisions in their "owner decisions" sections.
   `action.fields` and `action.body_sha256` (a short body can be confirmed from its digest),
   keeps the size, and leaves the path and query in no group (for the owner); a test builds
   every kind of input with every group withheld.
+- `261224-202433-01-vetting-unanswered-call-cost.md`: a cloud call that timed out or lost its
+  connection after carrying the request, and so reports no tokens, is costed at an upper bound
+  (a token per request byte, the whole output limit) instead of 0, so caps and a replay's
+  limit count it; not `cost_unknown`, which no cap can count (for the owner).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

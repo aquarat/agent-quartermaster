@@ -327,6 +327,24 @@ func retryable(x exchange) bool {
 	return x.status == http.StatusTooManyRequests || (x.status == http.StatusServiceUnavailable && x.retryAfter)
 }
 
+// unanswered reports whether a request may have been processed, and billed, although no answer
+// came back: a timeout or another error once a connection carried the request. These are the
+// transport errors retryable never allows a second attempt for.
+func unanswered(x exchange) bool {
+	return x.err != nil && x.connected && !x.signIn
+}
+
+// outputLimit is the most output tokens a call with these parameters can be billed for: its
+// max_tokens or max_output_tokens (thinking counts against both).
+func (v *vetter) outputLimit(params map[string]string) int {
+	k := "max_tokens"
+	if v.name == vetapi.VetterOpenAI {
+		k = "max_output_tokens"
+	}
+	n, _ := strconv.Atoi(params[k])
+	return max(n, 0)
+}
+
 // retryable is retryable() for this vetter: on the ChatGPT plan a 429 that says the plan's limit
 // is reached (or the account or request is not eligible) is final, as OpenCode treats it.
 func (v *vetter) retryable(x exchange) bool {

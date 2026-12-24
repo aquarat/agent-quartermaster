@@ -370,7 +370,8 @@ Replays have their own queue: a live call never waits behind a replay. Commands:
 could not be made (dial, TLS handshake) or an HTTP 429 (or 503 with `Retry-After`), once, after a
 short wait. A timeout or any other error is not retried, since the provider may have processed and
 billed it. Every attempt is logged as its own call row with its exact bytes, and every attempt
-counts toward spend.
+counts toward spend. An attempt of that kind (a timeout, or a connection lost once it carried
+the request) comes back without token counts; its cost is then not 0 but an upper bound, see §8.
 
 ## 8. The Shadow votes page, cost and the kill switch
 
@@ -416,6 +417,18 @@ is refused everywhere: the broker refuses to set a cap for a provider whose mode
 so first), a replay with a cost limit is refused, and should a cap and an unknown price meet
 anyway (a cap set while the service was unreachable), the service makes no such call
 (`skipped: price`) and the page says why. Calls on the ChatGPT plan cost 0 and need no price.
+
+**A call without an answer is costed at its upper bound** (decision
+[`261224-202433-01`](decisions/261224-202433-01-vetting-unanswered-call-cost.md)). When a call
+times out, or its connection breaks after carrying the request, the provider may have done the
+work and billed it, and nothing says how many tokens that was. The call is then costed at the
+model's price as if every byte of the request were an input token and the model had produced
+every output token the call allowed (`max_tokens` / `max_output_tokens`, which thinking counts
+against). That is more than it can have cost, so the spend shown is then too high, never too
+low, and a cap or a replay's cost limit stops earlier, never later. With the default limits
+(16000 output tokens) one such call counts as roughly 0.2 USD on `claude-sonnet-5-5`. The row's
+token counts stay empty, since none were reported. A connection that could not be made at all
+costs nothing (and is retried), and a model without a price stays "unknown".
 
 **Kill switch**: **Stop all vetting** on the page (no tap: it only stops data leaving; the
 service is told at once); turning it back on is signed. Root's switch `enabled = false` in

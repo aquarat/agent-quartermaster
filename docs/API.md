@@ -3558,7 +3558,12 @@ older than their scope's retention are deleted hourly; the file is vacuumed dail
 `cost_unknown` (0 or 1, added to older databases at start, with a partial index on the rows
 where it is 1) marks a call whose model had no price:
 its `cost_microusd` is 0 but not its cost, and it never reaches `spend`. `skip_reason` `price`:
-the cost would be unknown and a cap or a replay's cost limit applies.
+the cost would be unknown and a cap or a replay's cost limit applies. An attempt that may have
+reached the provider and brought back no answer (outcome `timeout`, or `http` after a
+connection carried the request) reports no token counts, and the provider may have billed it:
+its `cost_microusd` is an upper bound at the model's price, one input token for every byte of
+the request body plus the call's whole `max_tokens` / `max_output_tokens` as output, with the
+token columns left 0. It is in `spend`, so a cap and a replay's cost limit count it.
 
 ## Operator commands (on the bastion, as the vetting service's user)
 
