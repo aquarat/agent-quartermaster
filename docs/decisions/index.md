@@ -11,7 +11,7 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
-## Sealed store: what a wipe reaches (security review, after 0.27.0)
+## Sealed store: what a wipe reaches, what a database writer is caught by (security review, after 0.27.0)
 
 - `261224-202054-01-key-scalars-read-from-the-locked-page.md`: a scope key, a bucket key and
   a KEK are used from their locked page (the P-256 multiplication through `crypto/elliptic`
@@ -24,6 +24,11 @@ those decisions in their "owner decisions" sections.
 - `261224-203218-01-close-all-drops-vault-secrets-in-transit.md`: Close all, the close
   before a root session and shutdown drop the Vault's pending ceremonies (a generated key is
   cleared, an upload's key and packet released); a ceremony in progress starts again.
+- `261224-203330-01-substituted-keys-stated-not-detected.md`: a database writer's
+  substituted scope key is refused at the next open, a substituted bucket key is not, and a
+  writer who restores the row first is seen in neither case; `docs/BUCKETS.md` says so, and
+  names the one way a value is delivered under another name of its set (`s`). No code or
+  format change. Awaits the owner: a stored tag over each bucket's public key instead.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
