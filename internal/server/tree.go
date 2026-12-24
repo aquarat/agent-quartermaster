@@ -597,14 +597,24 @@ func (s *Server) treeOwnChange(w http.ResponseWriter, r *http.Request, h *store.
 
 // ---- owner side ----
 
-// treeView is GET /api/ui/tree.
-func (s *Server) treeView(w http.ResponseWriter, r *http.Request, _ string) {
+// treeOwner checks that the session is the owner's. The tree's page lists every host's
+// requests and read grants across organisations, prepares their decisions and ends any grant,
+// so a person who approves for one organisation gets none of it. (A decision itself was the
+// owner's already: treeDecide.)
+func (s *Server) treeOwner(ctx context.Context, sess string) error {
+	_, err := s.wlSessionDecider(ctx, s.store.Q(), sess, "")
+	return err
+}
+
+// treeView is GET /api/ui/tree. A session that is not the owner's gets the empty view, as on
+// a broker without the tree.
+func (s *Server) treeView(w http.ResponseWriter, r *http.Request, sess string) {
 	out := api.TreeView{Pending: []api.TreeRequest{}, Live: []api.TreeRequest{}, MaxRuleSeconds: s.treeRuleMax(api.ClassAgent)}
-	if !s.treeOn() {
+	ctx := r.Context()
+	if !s.treeOn() || s.treeOwner(ctx, sess) != nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	ctx := r.Context()
 	q := s.store.Q()
 	now := s.now()
 	pending, err := q.TreePending(ctx, now)
@@ -715,6 +725,10 @@ func (s *Server) treeChallenge(w http.ResponseWriter, r *http.Request, sess stri
 		return
 	}
 	ctx := r.Context()
+	if err := s.treeOwner(ctx, sess); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	params, _, err := s.treeDecision(ctx, s.store.Q(), in.Action, in.ID, in.TTLSeconds, in.StandingSeconds)
 	var stale *treeStale
 	if errors.As(err, &stale) {
@@ -876,8 +890,8 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 }
 
 // treeRevoke is POST /api/ui/tree/revoke {id}: end a read grant and its rule, and with a rule
-// every live grant it approved. It only takes access away, so the session is enough.
-func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, _ string) {
+// every live grant it approved. It only takes access away, so the owner's session is enough.
+func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, sess string) {
 	var in api.TreeRevokeIn
 	if err := decode(r, &in); err != nil {
 		s.writeErr(w, r, err)
@@ -888,6 +902,10 @@ func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	ctx := r.Context()
+	if err := s.treeOwner(ctx, sess); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	err := s.store.Tx(ctx, func(q *store.Q) error {
 		now := s.now()
 		issued, err := q.EndTreeGrant(ctx, in.ID, 0, "revoked by the owner", now)
@@ -901,5 +919,5 @@ func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	s.bcast.notify()
-	s.treeView(w, r, "")
+	s.treeView(w, r, sess)
 }

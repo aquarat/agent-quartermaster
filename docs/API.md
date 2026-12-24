@@ -4580,6 +4580,11 @@ all) and `rule` (the rule that approved it without a card); for a write
 
 ## Web API (owner session)
 
+The session must be the owner's on all four routes. For the session of a person who only
+approves for an organisation, `GET /api/ui/tree` answers the empty view and `challenge`,
+`decide` and `revoke` answer 403: the view and the revocation span every host and
+organisation.
+
 * `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`. `live` lists every live
   read grant and rule the owner approved, without a limit, then the grants rules approved
   (`rule` set; the newest 500).

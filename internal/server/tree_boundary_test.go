@@ -55,6 +55,44 @@ func TestTreeBoundaryMidGrant(t *testing.T) {
 	}
 }
 
+// TestTreeOwnerSessionOnly: the tree's page is the owner's. The session of a person who
+// approves for one organisation lists nothing of it, prepares no decision and ends no grant.
+func TestTreeOwnerSessionOnly(t *testing.T) {
+	v, approver := newVaultApprover(t)
+	w, st, body := v.treePropose(v.other, treeW("catalogue/client-b/policy/soft_cap_seconds", `7200`))
+	mustStatus(t, "propose "+body, st, 201)
+	r, _, _ := v.treeAsk(v.other, "catalogue/client-b", 600)
+	_, st, body = v.treeTap(canon.TreeReadApprove, r.ID, 600, 0, "")
+	mustStatus(t, "approve "+body, st, 200)
+	var view api.TreeView
+	mustStatus(t, "the owner's view", v.web("GET", "/api/ui/tree", nil, &view), 200)
+	if len(view.Pending) != 1 || len(view.Live) != 1 {
+		t.Fatalf("the owner's view: %+v", view)
+	}
+
+	v.auth = approver // approves for client-a only
+	v.login()
+	view = api.TreeView{}
+	mustStatus(t, "the approver's view", v.web("GET", "/api/ui/tree", nil, &view), 200)
+	if len(view.Pending) != 0 || len(view.Live) != 0 {
+		t.Fatalf("a session that is not the owner's lists tree requests: %+v", view)
+	}
+	for _, action := range []string{canon.TreeWriteApprove, canon.TreeWriteDeny} {
+		if st := v.web("POST", "/api/ui/tree/challenge", api.TreeChallengeIn{Action: action, ID: w.ID}, nil); st != 403 {
+			t.Fatalf("%s challenge for a session that is not the owner's: %d", action, st)
+		}
+	}
+	if st := v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: r.ID}, nil); st != 403 {
+		t.Fatalf("revoke by a session that is not the owner's: %d", st)
+	}
+	if _, st, body := v.treeGet(v.other, "catalogue/client-b"); st != 200 {
+		t.Fatalf("the grant after the refused revoke: %d %s", st, body)
+	}
+	if s := v.treeStatus(v.other, w.ID); s.Status != api.StatusPending {
+		t.Fatalf("the batch after the refused challenges: %+v", s)
+	}
+}
+
 // TestTreeAuditStopsAtListing: entries about an organisation's items are in the audit branch
 // only where the organisation lets hosts list its items, as the items themselves are.
 func TestTreeAuditStopsAtListing(t *testing.T) {

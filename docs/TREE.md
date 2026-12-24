@@ -340,7 +340,9 @@ free text it wrote.
   every other request and counted on the tab (issue #17): read cards (choose the grant's length
   and "don't ask again"), write cards (old → new per path, and what applying it does). Hosts →
   "Agents reading and changing aqmas" shows the same cards and the live read grants with End.
-  Either place takes the same passkey review; never an approval window or a batch.
+  Either place takes the same passkey review; never an approval window or a batch. The
+  panel's routes (`/api/ui/tree…`) are the owner's: a session of a person who only approves
+  for an organisation gets an empty panel and may neither prepare a decision nor end a grant.
 - A write batch that changes an organisation's policy keeps every field it does not write,
   `standing_indefinite` included (issue #23, decision `261217-120000-01`); a batch can turn
   that switch off, never on.

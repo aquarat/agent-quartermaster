@@ -28,6 +28,9 @@ those decisions in their "owner decisions" sections.
   a setting's current value only where a live read grant of the host covers the path, is
   audited (`tree_write_refused`) and counts in the host's tree rate (60 a minute with reads
   and read requests); the yes-or-no answer of the checks themselves stays, on record.
+- `261224-203555-01-tree-page-is-the-owners.md`: `/api/ui/tree`, its `challenge` and its
+  `revoke` take the owner's session only (an empty view, 403 and 403 for anyone else's);
+  what an organisation's approver may see of the tree is left for the owner.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
