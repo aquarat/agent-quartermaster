@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aquarat/agent-quartermaster/internal/maint"
@@ -164,6 +167,94 @@ func TestSetupQueue(t *testing.T) {
 	as, _ = e.auth.AssertOptions(cr.PublicKey)
 	mustStatus(t, "busy spool", e.webDo("POST", "/api/ui/setup/cutover/run", map[string]any{"challenge_id": cr.ChallengeID, "assertion": as}, nil), 409)
 	mustStatus(t, "nothing waiting", e.webDo("POST", "/api/ui/setup/cancel", map[string]any{}, nil), 409)
+}
+
+// The forge's host key is read with a session alone (no passkey tap), so the broker connects
+// only to the host of the repository this machine takes releases from, a limited number of
+// times, and audits each read (decision 261224-202043-03).
+func TestSetupHostKey(t *testing.T) {
+	e := newEnv(t)
+	e.setupOwner()
+	const repo = "ssh://git@forge.example.com:2222/example/agent-quartermaster.git"
+	const host = "[forge.example.com]:2222"
+	var mu sync.Mutex
+	var asked []string
+	e.s.hostKeys.scan = func(_ context.Context, name, port string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, name+" "+port)
+		return []byte("# forge.example.com:2222 SSH-2.0-test\n" + host + " " + bastionHostKey + "\n"), nil
+	}
+	connections := func() int { mu.Lock(); defer mu.Unlock(); return len(asked) }
+	audited := func() int {
+		t.Helper()
+		var n int
+		requireNoError(t, e.s.store.DB().QueryRow(`SELECT count(*) FROM audit WHERE actor='owner' AND action='setup_host_key' AND object='setup:enable-updates' AND detail=?`, "host="+host).Scan(&n))
+		return n
+	}
+	ask := func(repo string, out any) int {
+		t.Helper()
+		return e.webDo("POST", "/api/ui/setup/host-key", map[string]string{"repo": repo}, out)
+	}
+
+	// Nothing is configured: the machine takes releases over https, and no host is asked.
+	mustStatus(t, "before a repository is fixed", ask(repo, nil), 409)
+	e.sources = &maint.Sources{Repo: repo, GitHubAPI: "https://api.github.com/repos/example/agent-quartermaster"}
+	e.installRunner()
+	for name, c := range map[string]struct {
+		repo string
+		want int
+	}{
+		"another host":    {"ssh://git@192.0.2.61/example/agent-quartermaster.git", 409},
+		"another port":    {"ssh://git@forge.example.com:22/example/agent-quartermaster.git", 409},
+		"no port":         {"ssh://git@forge.example.com/example/agent-quartermaster.git", 409},
+		"another path":    {"ssh://git@forge.example.com:2222/example/other.git", 409},
+		"another user":    {"ssh://root@forge.example.com:2222/example/agent-quartermaster.git", 409},
+		"not ssh":         {"https://forge.example.com/example/agent-quartermaster.git", 400},
+		"not a repo":      {"forge.example.com:2222", 400},
+		"option-like":     {"ssh://git@-oProxyCommand=id/example/agent-quartermaster.git", 400},
+		"nothing at all":  {"", 400},
+		"trailing spaces": {repo + " ", 400},
+	} {
+		mustStatus(t, name, ask(c.repo, nil), c.want)
+	}
+	if connections() != 0 || audited() != 0 {
+		t.Fatalf("refused reads connected %d times and were audited %d times", connections(), audited())
+	}
+
+	// The machine's own repository: the answer is what it always was.
+	var got struct {
+		Host string
+		Keys []struct{ Line, Fingerprint string }
+	}
+	mustStatus(t, "the machine's repository", ask(repo, &got), 200)
+	raw, err := base64.StdEncoding.DecodeString(strings.Fields(bastionHostKey)[1])
+	requireNoError(t, err)
+	sum := sha256.Sum256(raw)
+	if got.Host != host || len(got.Keys) != 1 || got.Keys[0].Line != host+" "+bastionHostKey || got.Keys[0].Fingerprint != "SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]) {
+		t.Fatalf("answer %+v", got)
+	}
+	mu.Lock()
+	first := slices.Clone(asked)
+	mu.Unlock()
+	if !slices.Equal(first, []string{"forge.example.com 2222"}) || audited() != 1 {
+		t.Fatalf("asked %v, audited %d", first, audited())
+	}
+
+	// The limit holds for every session together, and passes with time.
+	for i := 1; i < hostKeyReadsMax; i++ {
+		mustStatus(t, "within the limit", ask(repo, nil), 200)
+	}
+	e.login()
+	mustStatus(t, "over the limit", ask(repo, nil), 429)
+	if connections() != hostKeyReadsMax || audited() != hostKeyReadsMax {
+		t.Fatalf("at the limit: %d connections, %d audited", connections(), audited())
+	}
+	e.clock.Advance(hostKeyReadsWindow)
+	mustStatus(t, "after the window", ask(repo, nil), 200)
+	// Not without a session.
+	e.sess = ""
+	mustStatus(t, "no session", ask(repo, nil), 401)
 }
 
 // Pasted secrets cross the broker only as a sealed packet bound by the signed text.

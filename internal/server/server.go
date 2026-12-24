@@ -105,6 +105,8 @@ type Server struct {
 	// configReads remembers which session was handed which version of the configuration
 	// file, so each is audited once (configproposal.go).
 	configReads configReadLog
+	// hostKeys limits the host-key reads a session asks for in Setup (setup.go).
+	hostKeys hostKeyReads
 	// bastionOn: the bastion tables exist and the bastion endpoints serve (normal serving
 	// only: never during a cutover, a seal import, a migration or recovery).
 	bastionOn bool

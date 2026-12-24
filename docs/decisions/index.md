@@ -22,6 +22,10 @@ those decisions in their "owner decisions" sections.
   that holds `[ntfy] topic_url` or does not parse, as `GET /v2/config` does (409, the same
   function); refused, not redacted, since no proposal can be waiting against such a file; an
   answered read is audited `config_file_read` once per session and version of the file.
+- `261224-202043-03-setup-host-key-bound.md`: `POST /api/ui/setup/host-key` connects only for
+  the repository the machine takes releases from (409 for any other), at most 10 times per 10
+  minutes for every session together, and audits each read (`setup_host_key`) before it
+  connects; the setup interop script reads the key after pinning the repository.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
