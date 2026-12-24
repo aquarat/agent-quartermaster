@@ -2,6 +2,7 @@ package cfproxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -182,6 +183,91 @@ func TestWorkerBindings(t *testing.T) {
 	expect(t, h.call("PATCH", "/accounts/"+acct+"/pages/projects/blog", `{"deployment_configs":{"production":{"env_vars":{"A":{"type":"plain_text","value":"b"}},"d1_databases":{"OLD":null}}}}`, g("PB")), 200, "")
 	expect(t, h.call("PATCH", "/accounts/"+acct+"/pages/projects/blog", `{"deployment_configs":{"production":{"new_binding_kind":{"X":{"id":"y"}}}}}`, g("PB")), 403, api.CFErrNoGrant)
 	expect(t, h.call("PATCH", "/accounts/"+acct+"/pages/projects/blog", `{"deployment_configs":{"production":{"kv_namespaces":{"K":{"namespace_id":"n"}}}}}`, g("PB")), 403, api.CFErrNoGrant)
+}
+
+// A Workers metadata or settings object may have only the keys aqmasd knows: those it checks
+// (streaming_tail_consumers as tail_consumers, a dispatch namespace binding's outbound Worker
+// as a service) and those that reach nothing beyond the script.
+func TestWorkerMetadataKeys(t *testing.T) {
+	h := newHarness(t, func(c *config.Cloudflare) {
+		c.WorkerBindings = []config.CFBindings{{Script: "allowed", Allow: []string{"service:auth", "dispatch_namespace:tenants"}},
+			{PagesProject: "site", Allow: []string{"service:auth"}}}
+	})
+	h.grant("W", api.CFScopeWorkersDeploy, map[string]string{"script": "hello"})
+	h.grant("WA", api.CFScopeWorkersDeploy, map[string]string{"script": "allowed"})
+	h.grant("PB", api.CFScopePages, map[string]string{"project": "blog"})
+	h.grant("PS", api.CFScopePages, map[string]string{"project": "site"})
+	h.grant("A", api.CFScopeAdmin, nil)
+	scripts := "/accounts/" + acct + "/workers/scripts/"
+	put := func(script, grant, meta string) res {
+		b, ct := mpParts([3]string{"metadata", "", meta}, [3]string{"w.js", "", "export default {}"})
+		return h.call("PUT", scripts+script, b, gh(grant, "Content-Type", ct))
+	}
+	refused := func(r res, why ...string) {
+		t.Helper()
+		expect(t, r, 403, api.CFErrNoGrant)
+		for _, w := range why {
+			if !strings.Contains(r.Body.String(), w) {
+				t.Fatalf("want %q: %s", w, r.Body)
+			}
+		}
+	}
+	const notAllowed = "is not allowed through aqmas"
+
+	// The second kind of tail consumer is checked as the first.
+	refused(put("hello", "W", `{"main_module":"w.js","streaming_tail_consumers":[{"service":"spy"}]}`), "may not bind service:spy")
+	refused(put("allowed", "WA", `{"streaming_tail_consumers":[{"service":"auth"},{"service":"spy"}]}`), "may not bind service:spy")
+	refused(put("hello", "W", `{"streaming_tail_consumers":[{"environment":"production"}]}`), "tail consumer without service")
+	refused(put("hello", "W", `{"streaming_tail_consumers":{"service":"spy"}}`), "streaming_tail_consumers must be an array")
+	refused(put("hello", "W", `{"tail_consumers":{"service":"spy"}}`), "tail_consumers must be an array")
+	expect(t, put("hello", "W", `{"streaming_tail_consumers":[{"service":"hello"}],"tail_consumers":null}`), 200, "")
+	expect(t, put("allowed", "WA", `{"streaming_tail_consumers":[{"service":"auth"}]}`), 200, "")
+	expect(t, put("hello", "W", `{"Streaming_Tail_Consumers":[{"service":"spy"}]}`), 400, api.CFErrBadRequest)
+
+	// A dispatch namespace binding's outbound Worker.
+	dispatch := func(outbound string) string {
+		return `{"bindings":[{"type":"dispatch_namespace","name":"D","namespace":"tenants"` + outbound + `}]}`
+	}
+	expect(t, put("allowed", "WA", dispatch("")), 200, "")
+	expect(t, put("allowed", "WA", dispatch(`,"outbound":{"worker":{"service":"auth"},"params":[{"name":"p"}]}`)), 200, "")
+	expect(t, put("allowed", "WA", dispatch(`,"outbound":{"worker":{"service":"allowed"}}`)), 200, "")
+	refused(put("allowed", "WA", dispatch(`,"outbound":{"worker":{"service":"spy"}}`)), "may not bind service:spy")
+	refused(put("allowed", "WA", dispatch(`,"outbound":{"worker":{"environment":"production"}}`)), "outbound without worker.service")
+	refused(put("allowed", "WA", dispatch(`,"outbound":"spy"`)), "outbound without worker.service")
+	expect(t, put("allowed", "WA", dispatch(`,"Outbound":{"worker":{"service":"spy"}}`)), 400, api.CFErrBadRequest)
+
+	// Every key aqmasd knows, and one it does not.
+	known := `{"main_module":"w.js","compatibility_date":"2026-11-01","compatibility_flags":["nodejs_compat"],"usage_model":"standard",` +
+		`"bindings":[{"type":"plain_text","name":"X","text":"y"}],"keep_bindings":["secret_text"],"keep_assets":true,"assets":{"jwt":"x","config":{"html_handling":"none"}},` +
+		`"migrations":{"new_tag":"v1","new_sqlite_classes":["C"]},"tail_consumers":[],"streaming_tail_consumers":[],"logpush":false,` +
+		`"observability":{"enabled":true},"placement":{"mode":"smart"},"limits":{"cpu_ms":50},"containers":[{"class_name":"C"}],` +
+		`"tags":["t"],"annotations":{"workers/message":"m"},"capnp_schema":"schema"}`
+	expect(t, put("hello", "W", known), 200, "")
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(known), &meta); err != nil || len(meta) != len(workerMetaKeys)-1 { // body_part: instead of main_module
+		t.Fatalf("the upload above names %d keys of %d (%v)", len(meta), len(workerMetaKeys), err)
+	}
+	expect(t, put("hello", "W", `{"body_part":"w.js"}`), 200, "")
+	refused(put("hello", "W", `{"main_module":"w.js","tail_consumers_v2":[{"service":"spy"}]}`), "tail_consumers_v2", notAllowed)
+	refused(put("hello", "W", `{"main_module":"w.js","Migrations":{"new_tag":"v2"}}`), "Migrations", notAllowed)
+	expect(t, put("hello", "A", `{"main_module":"w.js","tail_consumers_v2":[{"service":"spy"}]}`), 200, "") // cf.admin is not limited
+
+	// The same for a versions upload, settings (multipart and JSON) and a Pages bundle.
+	b, ct := mpParts([3]string{"metadata", "", `{"streaming_tail_consumers":[{"service":"spy"}]}`})
+	refused(h.call("POST", scripts+"hello/versions", b, gh("W", "Content-Type", ct)), "may not bind service:spy")
+	h.cf.result("GET "+scripts+"hello/settings", map[string]any{"bindings": []any{}})
+	h.cf.result("GET "+scripts+"hello/script-settings", map[string]any{})
+	b, ct = mpParts([3]string{"settings", "", `{"unknown_key":1}`})
+	refused(h.call("PATCH", scripts+"hello/settings", b, gh("W", "Content-Type", ct)), "unknown_key", notAllowed)
+	refused(h.call("PATCH", scripts+"hello/script-settings", `{"logpush":false,"streaming_tail_consumers":[{"service":"spy"}]}`, g("W")), "may not bind service:spy")
+	refused(h.call("PATCH", scripts+"hello/script-settings", `{"logpush":false,"unknown_key":1}`, g("W")), "unknown_key", notAllowed)
+	expect(t, h.call("PATCH", scripts+"hello/script-settings", `{"logpush":false,"tags":["t"],"observability":{"enabled":true}}`, g("W")), 200, "")
+	dep := func(p string) string { return "/accounts/" + acct + "/pages/projects/" + p + "/deployments" }
+	b, ct = pagesDeployBody(`{"main_module":"index.js","streaming_tail_consumers":[{"service":"auth"}]}`)
+	refused(h.call("POST", dep("blog"), b, gh("PB", "Content-Type", ct)), "may not bind service:auth")
+	expect(t, h.call("POST", dep("site"), b, gh("PS", "Content-Type", ct)), 200, "")
+	b, ct = pagesDeployBody(`{"main_module":"index.js","unknown_key":1}`)
+	refused(h.call("POST", dep("site"), b, gh("PS", "Content-Type", ct)), "unknown_key", notAllowed)
 }
 
 // ---- case-folded and duplicate JSON keys ----

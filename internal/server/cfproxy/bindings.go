@@ -131,11 +131,36 @@ func checkWorkerSettings(meta map[string]any, script string, cfg *config.Cloudfl
 	return checkBindingsMeta(meta, script, "script", allowSet(cfg.AllowedBindings(script, false)), cfg)
 }
 
-// checkBindingsMeta checks bindings[], tail_consumers[] (a tail consumer receives the
-// script's logs) and Durable Object migrations (a transfer from another script takes over its
-// objects' data) of a Workers metadata/settings object. owner is the script (or Pages project)
-// the upload is for.
+// workerMetaKeys are the keys a Workers metadata/settings object may have through a scoped
+// grant: the four checkBindingsMeta reads (bindings, tail_consumers, streaming_tail_consumers,
+// migrations) and those that reach nothing beyond the script itself. Any other key is
+// refused: a key aqmasd does not know may name another script or other data, as
+// streaming_tail_consumers did before it was read.
+var workerMetaKeys = map[string]bool{
+	"bindings": true, "tail_consumers": true, "streaming_tail_consumers": true, "migrations": true,
+	"main_module": true, "body_part": true, "compatibility_date": true, "compatibility_flags": true,
+	"usage_model": true, "capnp_schema": true, "keep_bindings": true, "keep_assets": true, "assets": true,
+	"logpush": true, "observability": true, "placement": true, "limits": true, "containers": true,
+	"tags": true, "annotations": true,
+}
+
+// checkBindingsMeta checks a Workers metadata/settings object: only known keys
+// (workerMetaKeys); bindings[]; tail_consumers[] and streaming_tail_consumers[] (a tail
+// consumer receives the script's logs); a binding's outbound Worker (it receives the requests
+// of the Workers a dispatch namespace binding dispatches to); and Durable Object migrations (a
+// transfer from another script takes over its objects' data). owner is the script (or Pages
+// project) the upload is for.
 func checkBindingsMeta(meta map[string]any, owner, what string, allow map[string]bool, cfg *config.Cloudflare) error {
+	var unknown []string
+	for k := range meta {
+		if !workerMetaKeys[k] {
+			unknown = append(unknown, asciiOnly(k))
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("metadata or settings key %q is not allowed through aqmas (aqmasd does not know what it reaches)", unknown[0])
+	}
 	var missing []string
 	if v, ok := meta["bindings"]; ok && v != nil && arr(v) == nil {
 		return errors.New("bindings must be an array")
@@ -152,14 +177,28 @@ func checkBindingsMeta(meta map[string]any, owner, what string, allow map[string
 		if n != "" && !allow[n] {
 			missing = append(missing, n)
 		}
-	}
-	for _, tc := range arr(meta["tail_consumers"]) {
-		s := str(obj(tc)["service"])
-		if s == "" {
-			return errors.New("tail consumer without service")
+		if o, ok := m["outbound"]; ok && o != nil {
+			s := str(obj(obj(o)["worker"])["service"])
+			if s == "" {
+				return fmt.Errorf("binding %q: outbound without worker.service", asciiOnly(str(m["name"])))
+			}
+			if s != owner && !allow["service:"+s] {
+				missing = append(missing, "service:"+s)
+			}
 		}
-		if s != owner && !allow["service:"+s] {
-			missing = append(missing, "service:"+s)
+	}
+	for _, key := range []string{"tail_consumers", "streaming_tail_consumers"} {
+		if v, ok := meta[key]; ok && v != nil && arr(v) == nil {
+			return fmt.Errorf("%s must be an array", key)
+		}
+		for _, tc := range arr(meta[key]) {
+			s := str(obj(tc)["service"])
+			if s == "" {
+				return errors.New("tail consumer without service")
+			}
+			if s != owner && !allow["service:"+s] {
+				missing = append(missing, "service:"+s)
+			}
 		}
 	}
 	if mig, ok := meta["migrations"]; ok && mig != nil {

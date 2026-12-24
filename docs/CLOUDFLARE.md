@@ -817,8 +817,10 @@ keeps them for `cf.admin`) naming a never-overridable one answers 400 `bad_reque
 anything is read or written. Under `cf.admin` without guard rails the header changes nothing:
 any known guard is accepted.
 **Data bindings** (cf.workers.deploy, cf.pages): the `bindings[]` of a Workers upload's
-`metadata` part or settings PATCH, its `tail_consumers[]` (a tail consumer receives the
-script's logs), its Durable Object `migrations` (every `from_script`, also inside `steps[]`,
+`metadata` part or settings PATCH, its `tail_consumers[]` and `streaming_tail_consumers[]` (a
+tail consumer receives the script's logs; another script's needs `service:<script>`), a
+binding's `outbound.worker.service` (the outbound Worker of a dispatch namespace binding,
+allowed as `service:<script>` too), its Durable Object `migrations` (every `from_script`, also inside `steps[]`,
 must be the script itself or allowed as `durable_object:<from_script>`: a transfer takes over
 the other script's objects), the `deployment_configs.{production,preview}` bindings of a Pages
 project PATCH, and the `metadata` of the `_worker.bundle` part of a Pages deployment (the
@@ -832,7 +834,14 @@ bundle carries the bindings of the project's wrangler config) may only name data
 `images`, `ratelimit`, `media`, `secret_key`, a service binding to itself, Durable Objects and
 workflows of the script itself. Unknown binding types, unknown Pages config keys and alias fields
 (`database_name`, a D1 `id` and `database_id` that differ, `id` on KV/R2/queue bindings, …)
-are refused. A Pages deployment may only have the parts `wrangler pages deploy` sends
+are refused. So is any key of the `metadata` or settings object that aqmasd does not know
+(decision `261224-203239-01`): besides the four it checks (`bindings`, `tail_consumers`,
+`streaming_tail_consumers`, `migrations`) these are accepted, as reaching nothing beyond the
+script itself: `main_module`, `body_part`, `compatibility_date`, `compatibility_flags`,
+`usage_model`, `capnp_schema`, `keep_bindings`, `keep_assets`, `assets`, `logpush`,
+`observability`, `placement`, `limits`, `containers`, `tags`, `annotations`. Another key
+(a later wrangler's, or one of wrangler's `unsafe.metadata`) answers 403 `no_grant` naming it;
+`cf.admin` is not limited. A Pages deployment may only have the parts `wrangler pages deploy` sends
 (`manifest`, `branch`, `commit_*`, `_headers`, `_redirects`, `_routes.json`, `_worker.bundle`,
 `functions-filepath-routing-config.json`, `wrangler_config_hash`, `pages_build_output_dir`).
 No entry = no data bindings. Child tokens cannot

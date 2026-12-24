@@ -32,6 +32,11 @@ those decisions in their "owner decisions" sections.
   keep their order among themselves; a rule PATCH whose body could be a whole rule is judged
   both as a merge and as the whole rule, since which Cloudflare does was not tried (awaits
   the owner's confirmation).
+- `261224-203239-01-workers-metadata-known-keys-only.md`: a Workers `metadata` or settings
+  object checked for `cf.workers.deploy` or `cf.pages` may have only the keys aqmasd knows
+  (the list is in the record and awaits the owner's confirmation; another key is refused by
+  name); `streaming_tail_consumers` is checked as `tail_consumers`, and a binding's
+  `outbound.worker.service` as a service.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
