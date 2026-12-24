@@ -2,7 +2,7 @@
 // summary and choice on the decision sheet, and the confirmation block drawn from the signed
 // text. Rendering only: what is signed is checked in canonical.ts and flows.ts.
 
-import { approvalCard, fact } from "./card";
+import { approvalCard, fact, moreBelow } from "./card";
 import { EXEC_ONCE, type ExecFacts } from "./canonical";
 import { cardFindings, findingsBlock, flaggedWords, type Finding } from "./cmdcheck";
 import { h, type Child } from "./dom";
@@ -44,8 +44,10 @@ export function analysisView(fs: readonly Finding[], argv: readonly string[], st
 }
 
 /** What stdin shows: text when it is printable UTF-8 (newlines and tabs allowed), otherwise
- * its size and digest. */
-export function stdinView(b64: string | null | undefined, sha: string): HTMLElement | null {
+ * its size and digest. On a card the text is in a box that scrolls, with a line under it when
+ * there is more than the box shows; `whole` (the confirmation) puts all of it on the page, so
+ * the passkey button comes after the last line. */
+export function stdinView(b64: string | null | undefined, sha: string, whole = false): HTMLElement | null {
   let bytes: Uint8Array;
   try {
     bytes = stdinBytes(b64 ?? "");
@@ -62,7 +64,7 @@ export function stdinView(b64: string | null | undefined, sha: string): HTMLElem
   }
   const head = h("p", { class: "exec-stdin-head" }, `Reads ${bytes.length} byte${bytes.length === 1 ? "" : "s"} on stdin`, bytes.length > MAX_STDIN ? " (over the limit)" : "", ", SHA-256 ", h("span", { class: "mono" }, vt(sha)), ":");
   if (text === null) return h("div", { class: "exec-stdin binary" }, head, h("p", { class: "warn" }, "Binary data: it cannot be shown as text. Approve only if you know these exact bytes."));
-  return h("div", { class: "exec-stdin" }, head, h("pre", { class: "exec-stdin-text" }, vt(text)));
+  return h("div", { class: "exec-stdin" }, head, h("pre", { class: `exec-stdin-text${whole ? " whole" : ""}` }, vt(text)), moreBelow(text, 8, whole));
 }
 
 /** The risk flags in this page's own words, never colour alone. */
@@ -233,7 +235,7 @@ export function execConfirmBlock(f: ExecFacts, stdinB64: string | undefined): HT
     commandWords(f.argv, false, flaggedWords(f.analysis)),
     f.cwd ? h("p", null, "In directory ", h("bdi", { class: "mono" }, vt(f.cwd))) : null,
     f.env.length ? h("ul", { class: "exec-env" }, f.env.map((e) => h("li", null, "Environment ", h("bdi", { class: "mono" }, vt(e))))) : null,
-    f.object === "request" ? stdinView(stdinB64 ?? "", f.stdinSHA256) : null,
+    f.object === "request" ? stdinView(stdinB64 ?? "", f.stdinSHA256, true) : null,
     f.object === "request" ? analysisView(f.analysis, f.argv, cardStdin(stdinB64)) : null,
   );
 }

@@ -3586,6 +3586,17 @@ dialog.search-dialog::backdrop {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* On the confirmation all of stdin is on the page: the passkey button comes after its last
+   line, not beside a box that hides most of it. */
+.exec-stdin-text.whole {
+  max-height: none;
+  overflow: visible;
+}
+/* Under a box that scrolls: there is more than it shows (card.ts moreBelow). */
+.more-below {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+}
 .exec-flags {
   margin: 6px 0;
   padding-left: 1.2em;

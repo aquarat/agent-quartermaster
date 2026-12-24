@@ -21,6 +21,10 @@ those decisions in their "owner decisions" sections.
 - `261224-203609-01-batch-review-reason-fenced.md`: a Batch or window review is one block per
   decision, in three separate parts: the page's words for the signed text, the requester's
   reason in the fenced "Agent says, unverified" box of a card, and the signed text.
+- `261224-203920-01-scroll-boxes-say-how-much.md`: under a box of requester text that scrolls
+  (a command's stdin, a Forgejo issue's body, the bytes to sign) a line gives the number of
+  lines when there is more than the box shows; on a command's confirmation stdin is on the
+  page in full, so the passkey button comes after its last line.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

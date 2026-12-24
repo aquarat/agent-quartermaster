@@ -4,7 +4,7 @@
 // visibleText; values the owner types or reveals live in form controls and <pre> text nodes
 // and are dropped on hide, save, navigation and pagehide.
 import { type Api } from "./api";
-import { approvalCard, fact, reasonBox } from "./card";
+import { approvalCard, fact, moreBelow, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import { reasonField } from "./reason";
 import type { ActionChoice, ActionTarget } from "./flows";
@@ -409,7 +409,12 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
       const pre = h("pre", { class: "mono sign-bytes" }, "checking…");
       li.append(h("details", null, h("summary", null, "The bytes that get signed"), pre));
       itemMessage(it).then(
-        (m) => (pre.textContent = m ? hexPreview(m) : ""),
+        (m) => {
+          pre.textContent = m ? hexPreview(m) : "";
+          // Rows of 16 bytes: say so when there are more than the box shows.
+          const more = moreBelow(pre.textContent, 9);
+          if (more) pre.after(more);
+        },
         () => {
           pre.textContent = "These bytes do NOT match the SHA-256 above. Do not approve.";
           pre.classList.add("error");

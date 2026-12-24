@@ -67,6 +67,23 @@ export function reasonBox(reason: string, meta: Child[] = []): HTMLElement {
   );
 }
 
+/** A line for under a box of requester text that scrolls (a command's stdin, an issue's body,
+ * the bytes to sign), when the text is longer than the box shows at once: how many lines there
+ * are, and that the rest is further down. The start of a long text must not pass for all of
+ * it, and a scroll box on a phone or a Mac shows no scrollbar until it is scrolled. `fits`:
+ * the rows the box shows for certain; a long line counts as the rows it wraps to on a narrow
+ * screen. `whole`: the box does not scroll (the text is on the page in full). Null when the
+ * text fits. */
+export function moreBelow(text: string, fits: number, whole = false): HTMLElement | null {
+  const lines = text.replace(/\n$/, "").split("\n");
+  const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 40)), 0);
+  if (rows <= fits) return null;
+  const count = `${lines.length.toLocaleString("en-GB")} line${lines.length === 1 ? "" : "s"}`;
+  return whole
+    ? h("p", { class: "more-below muted" }, `${count}, shown in full.`)
+    : h("p", { class: "more-below warn" }, `${count}: more than this box shows at once. Scroll inside it to the end before you approve.`);
+}
+
 /** The top line every card starts with. */
 export function cardTop(c: Pick<CardSpec, "kind" | "high" | "badges" | "host" | "address" | "ref" | "expires">): HTMLElement {
   return h(

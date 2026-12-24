@@ -5,7 +5,7 @@
 // this file only draws. A pasted token lives in a password input and is cleared as soon as it
 // is sealed, on Cancel and when the form is dropped.
 import { ApiError } from "./api";
-import { approvalCard, fact, reasonBox } from "./card";
+import { approvalCard, fact, moreBelow, reasonBox } from "./card";
 import { type Child, append, h, replace } from "./dom";
 import { ago, absoluteTime, countdown, duration, newestFirst, visibleText as vt } from "./format";
 import { type Bounds, CAPABILITIES, HIGH_RISK_MAX_SECONDS, LEVELS, MAX_REPOSITORIES, accessHighRisk, botNameProblem, boundsProblem, defaultBounds, isHighRisk, isWildcard, levelRank, lookupCap, normalise, sortedSet, validPattern } from "./fjaccess";
@@ -840,6 +840,7 @@ function issueCard(host: VaultHost, seal: SealView, state: VaultState, issue: FJ
     h("h4", null, "Body, exactly as it will be filed"),
     h("p", { class: "hint muted" }, "Plain text, as the agent wrote it (Forgejo shows it as Markdown once filed). Invisible and direction-changing characters are shown as ⟨U+…⟩. The last lines are the footer aqmas adds, naming the host that asked."),
     h("pre", { class: "fj-issue-body" }, vt(issue.body)),
+    moreBelow(issue.body, 14),
     h("p", { class: "muted small" }, `${bytes.toLocaleString("en-GB")} bytes · SHA-256 `, h("span", { class: "mono" }, vt(issue.body_sha256))),
     h("p", { class: "hint muted" }, "The text cannot be changed here. To have it changed, deny with a reason: the agent sees it and may ask again."),
   ];

@@ -384,6 +384,27 @@ describe("Forgejo in a DOM", () => {
     box.remove();
   });
 
+  test("an issue whose body is longer than its box says how many lines there are, under the box", async () => {
+    const id = m.store.vault.fj.addIssue(PATH, { repository: "aquarat/web", title: "Long", body: Array.from({ length: 60 }, (_, i) => `harmless line ${i + 1}`).join("\n") });
+    await refresh();
+    await settled();
+    const box = await cards();
+    const card = box.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+    const lines = state.forgejo_issues!.find((x) => x.id === id)!.body.replace(/\n$/, "").split("\n").length;
+    expect(lines).toBeGreaterThanOrEqual(60);
+    expect(card.querySelector("pre.fj-issue-body + .more-below")!.textContent).toBe(`${lines} lines: more than this box shows at once. Scroll inside it to the end before you approve.`);
+    // A body that fits has no such line.
+    const short = m.store.vault.fj.addIssue(PATH, { repository: "aquarat/web", title: "Short", body: "Two lines.\nNo more." });
+    await refresh();
+    await settled();
+    const again = await cards();
+    expect(again.querySelector(`[data-id="${short}"] pre.fj-issue-body`)).not.toBeNull();
+    expect(again.querySelector(`[data-id="${short}"] .more-below`)).toBeNull();
+    for (const x of m.store.vault.fj.issues) if (x.id === id || x.id === short) x.status = "denied";
+    again.remove();
+    box.remove();
+  });
+
   test("an issue denied with a reason: nothing is filed, the agent gets the reason", async () => {
     const id = m.store.vault.fj.addIssue(PATH, { repository: "aquarat/web", title: "Duplicate of #3", body: "Same as before." });
     await refresh();

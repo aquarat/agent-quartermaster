@@ -77,6 +77,34 @@ describe("commands in a DOM", () => {
     expect(c.querySelector(".exec-stdin-head")!.textContent).toContain("Reads 41 bytes on stdin");
   });
 
+  test("stdin longer than its box says how many lines there are; the confirmation has all of it on the page", async () => {
+    const { stdinView } = await import("../src/exec");
+    const sha = "ab".repeat(32);
+    const text = Array.from({ length: 40 }, (_, i) => `echo harmless line ${i + 1}`).join("\n") + "\n";
+    const b64 = Buffer.from(text).toString("base64");
+    const boxed = stdinView(b64, sha)!;
+    expect(boxed.querySelector(".exec-stdin-text")!.classList.contains("whole")).toBe(false);
+    expect(boxed.querySelector(".exec-stdin-text + .more-below")!.textContent).toBe("40 lines: more than this box shows at once. Scroll inside it to the end before you approve.");
+    // One long line wraps to many rows.
+    expect(stdinView(Buffer.from("x".repeat(2000)).toString("base64"), sha)!.querySelector(".more-below")!.textContent).toStartWith("1 line: more than this box shows at once.");
+    // What fits has no such line (the seeded crontab entry).
+    expect(card(STDIN).querySelector(".more-below")).toBeNull();
+    // On the confirmation nothing scrolls inside a box: the button comes after the last line.
+    const whole = stdinView(b64, sha, true)!;
+    expect(whole.querySelector(".exec-stdin-text")!.classList.contains("whole")).toBe(true);
+    expect(whole.querySelector(".more-below")!.textContent).toBe("40 lines, shown in full.");
+    const css = await Bun.file(new URL("../src/styles.css", import.meta.url)).text();
+    expect(css).toMatch(/\.exec-stdin-text\.whole \{\s*max-height: none;\s*overflow: visible;\s*\}/);
+    // The sheet's confirmation of a command with stdin draws it that way.
+    card(STDIN).querySelector<HTMLButtonElement>("button.approve")!.click();
+    const dlg = doc.querySelector<HTMLDialogElement>("dialog.sheet")!;
+    await until(() => !!dlg.querySelector("button.confirm"));
+    expect(dlg.querySelector(".exec-block .exec-stdin-text")!.classList.contains("whole")).toBe(true);
+    expect(dlg.querySelector(".exec-block .exec-stdin-text")!.textContent).toBe("17 3 * * * /usr/local/bin/backup --quiet\n");
+    button(dlg, "Cancel").click();
+    await until(() => !dlg.open);
+  });
+
   test("the high tier is red and says why in words", () => {
     const c = card(HIGH);
     expect(c.classList.contains("high")).toBe(true);

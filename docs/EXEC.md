@@ -139,7 +139,10 @@ No shell-encoding fallback: a target without the helper is refused rather than g
 The card shows, from the signed fields: organisation and target, login user, requesting host
 and address, Ref; the command one word per box (each isolated, empty words as `''`, a long
 word such as a `sh -c` script wrapped inside its box, every character shown), `cwd`, `env`,
-stdin (text, or size and SHA-256; the page checks the digest of the bytes it shows); the
+stdin (text, or size and SHA-256; the page checks the digest of the bytes it shows; on the card
+the text is in a box that scrolls and a line under it gives the number of lines when there is
+more than the box shows, and on the confirmation all of it is on the page, so the passkey
+button comes after its last line); the
 findings of the static analysis (§5.1), grouped by severity, each in the page's words with the
 exact text it points at (and the words they point into marked); the flags of §5 in words; a
 matching template ("matches template NAME", and why it did not decide);

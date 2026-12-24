@@ -102,8 +102,9 @@ characters but newlines and tabs; no bidirectional controls). Labels are resolve
 issue is filed (the item's bucket may be closed when the request arrives): a label the
 repository lacks makes filing fail after approval, with that reason. It
 appends the footer `\n\n---\n_Filed through aqmas by an agent on HOST (Ref REF)._` and puts
-up a card: the repository, the title, the body as plain text, the labels, the host and the
-reason. The owner approves or denies; the text cannot be edited (deny with a reason
+up a card: the repository, the title, the body as plain text (in a box that scrolls; when the
+body is longer than the box shows, a line under it gives the number of lines), the labels,
+the host and the reason. The owner approves or denies; the text cannot be edited (deny with a reason
 instead). The signature is a v3 vault canonical, action `forgejo-issue-approve` or
 `forgejo-issue-deny`, whose record carries the item, its revision, the bot's login, the
 host binding, the repository, the title, the labels and the SHA-256 of the body; the page
