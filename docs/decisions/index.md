@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Key rules: what ends them, and when they are in force (security review of 0.27.0)
+
+- `261224-202137-01-key-grant-revoke-ends-its-rules.md`: the owner's Revoke of an SSH login
+  grant or a signing grant (`sign-revoke`) also ends the "don't ask again" rule made by that
+  grant's approval and the rule that approved it, each with the grants it approved, as SSH,
+  Cloudflare and env already did; the signed text is unchanged, the audit row and the page's
+  confirmation name the rule; a grant the host gives back itself leaves the rule; the grant
+  whose approval made a rule is not ended by revoking a grant the rule approved (awaits the
+  owner's confirmation).
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

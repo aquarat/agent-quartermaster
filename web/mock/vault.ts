@@ -1859,6 +1859,13 @@ export class MockVault {
               this.deps.audit(sign ? "sign_standing_create" : "ssh_standing_create", "standing:" + r.id, `${r.path} host=${r.host} seconds=${st}`);
             }
           } else r.status = c.action === "sign-deny" ? "denied" : "revoked";
+          if (c.action === "sign-revoke") {
+            // As the broker does: the rule made with this grant and the rule that approved it
+            // end, with the grants they approved.
+            const ended = [r.id, r.rule];
+            this.keyRules = this.keyRules.filter((x) => !ended.includes(x.id));
+            for (const g of this.requests) if (g.rule && ended.includes(g.rule) && g.status === "approved") g.status = "revoked";
+          }
           this.deps.audit("vault_" + String(c.action).replace("-", "_"), "request:" + r.id, `${r.path} host=${r.host}`);
           return { ok: true };
         }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -217,6 +218,25 @@ func (s *Server) endSSHStanding(ctx context.Context, q *store.Q, now time.Time, 
 	}
 	s.seal.pool.release(refs...)
 	return nil
+}
+
+// endSSHStandingOf ends the rules behind a grant the owner revokes: the rule made by its
+// approval (a rule has the ID of that request) and the rule that approved it, each with the
+// grants it approved. It returns the rules that were live, for the audit row.
+func (s *Server) endSSHStandingOf(ctx context.Context, q *store.Q, now time.Time, v signer.Request) ([]string, error) {
+	var ids, live []string
+	for _, id := range []string{v.ID, v.Rule} {
+		if id == "" {
+			continue
+		}
+		ids = append(ids, id)
+		if _, err := q.SSHStandingRule(ctx, id, now); err == nil {
+			live = append(live, id)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return live, s.endSSHStanding(ctx, q, now, "", ids...)
 }
 
 // sshStandingLiveHolds are the holds the live rules of a key's bucket need.

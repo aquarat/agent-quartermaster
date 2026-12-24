@@ -66,7 +66,7 @@ describe("keys: don't ask again", () => {
 import { afterAll, beforeAll } from "bun:test";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
-import { canonicalJSON, vaultSSHStandingRevoke, vaultStandingCap, type VaultState } from "../src/vault";
+import { canonicalJSON, revokeEndsRule, vaultSSHStandingRevoke, vaultStandingCap, type VaultState } from "../src/vault";
 import { startMock } from "../mock/server";
 import { jarFetch, prfAuth } from "./helpers";
 
@@ -142,5 +142,25 @@ describe("signing rule against the mock", () => {
     await r.tap(auth);
     await refresh();
     expect(state.ssh_standing!.some((x) => x.id === single.id)).toBe(false);
+  });
+
+  test("revoking a grant ends the rule made with its approval, and the confirmation says so", async () => {
+    const timed = state.requests.find((r) => r.ttl_seconds > 0 && r.status === "pending" && r.use === undefined)!;
+    const setOf = () => state.sets.find((s) => s.set_id === timed.set)!;
+    await (await vaultStandingCap(api, seal, setOf(), 3600, rp, state.rule_max_seconds)).tap(auth);
+    await refresh();
+    await (await vaultSignDecision(api, seal, setOf(), timed, "sign-approve", 600, 5, rp, 3600, state.signing_rule_per_hour!)).tap(auth);
+    await refresh();
+    const live = state.requests.find((r) => r.id === timed.id)!;
+    expect(live.status).toBe("approved");
+    expect(state.ssh_standing!.some((x) => x.id === timed.id)).toBe(true);
+    expect(revokeEndsRule(state, live)).toContain("rule ends too");
+    // A grant the rule approved names the rule; a grant with no rule behind it names none.
+    expect(revokeEndsRule(state, { id: "another", rule: timed.id })).toContain("rule ends too");
+    expect(revokeEndsRule(state, { id: "another" })).toBe("");
+    await (await vaultSignDecision(api, seal, setOf(), live, "sign-revoke", 0, 0, rp)).tap(auth);
+    await refresh();
+    expect(state.ssh_standing!.some((x) => x.id === timed.id)).toBe(false);
+    expect(revokeEndsRule(state, live)).toBe("");
   });
 });

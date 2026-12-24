@@ -1757,6 +1757,18 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			if v.Use != "" {
 				detail, note = v.Path+" host="+v.Host+" use="+v.Use, fmt.Sprintf("SSH key %s for %s: %s", v.Path, v.Host, status)
 			}
+			if m.Action == "sign-revoke" {
+				// Revoking a grant also ends the "don't ask again" rule its approval made and
+				// the rule that approved it, as revoking an env release does: otherwise the
+				// host's next request would be approved again at once.
+				ended, err := s.endSSHStandingOf(ctx, q, now, v)
+				if err != nil {
+					return err
+				}
+				if len(ended) > 0 {
+					detail, note = detail+" rules_ended="+strings.Join(ended, ","), note+", and its don't-ask-again rule ended"
+				}
+			}
 		}
 		return q.Audit(ctx, now, "owner", auditAction, auditObject, fmt.Sprintf("passkey=%d nonce=%s %s", pk, canonNonce(c.Canonical), detail))
 	})

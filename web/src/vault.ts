@@ -222,6 +222,13 @@ export interface SSHStanding {
   /** A signing rule's cap on the signatures it approves in an hour. */
   signatures_per_hour?: number;
 }
+/** What revoking a key's grant ends beside the grant, for the confirmation: the live "don't ask
+ * again" rule made by its approval (a rule has its request's ID) or the one that approved it.
+ * The broker ends them in the same step, with the grants they approved. "" when there is none. */
+export function revokeEndsRule(state: Pick<VaultState, "ssh_standing">, req: Pick<SignRequest, "id" | "rule">): string {
+  const live = (state.ssh_standing ?? []).some((st) => st.id === req.id || st.id === req.rule);
+  return live ? " Its “don't ask again” rule ends too, with the other grants that rule approved: the host's next request asks you again." : "";
+}
 export const BIN_SECONDS = 604800;
 /** GET /api/ui/seal/vault/history: the item view's "recent activity" (0 = not in the rows read). */
 export interface SetHistory {
