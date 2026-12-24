@@ -11,6 +11,15 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Updates and the bastion's units: review fixes (unreleased)
+
+- `261224-202744-01-failed-rollback-is-a-failure.md`: a rollback that fails ends the
+  installer with an error in every pass; the runner takes a rollback journal that is still
+  there as a failed restore whatever the exit status, counts the attempts and after six sets
+  the journal aside (`pending-rollback.json.stuck`), which ends the restarts of aqmasd; no
+  new task runs until a person has dealt with it (that last part awaits the owner's
+  confirmation).
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

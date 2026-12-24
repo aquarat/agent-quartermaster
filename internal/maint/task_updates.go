@@ -568,6 +568,8 @@ func (r *Runner) upgrade(ctx context.Context, sg canon.Signed) (string, error) {
 		return "", err
 	}
 	defer os.Remove(meta)
+	// A new install starts a new count of attempts to restore the previous broker.
+	_ = os.Remove(filepath.Join(r.l.State, "pending-rollback.json.attempts"))
 	if err = r.runUpdater(ctx, meta); err != nil {
 		return "", err
 	}

@@ -226,10 +226,32 @@ func (r *Runner) Run(ctx context.Context) error {
 			return handled(err) // reported; a queued request waits for the next start
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(r.l.State, "pending-rollback.json")); err == nil {
+	pending := filepath.Join(r.l.State, "pending-rollback.json")
+	if _, err := os.Lstat(pending); err == nil {
+		// Count the attempt before trying, as for a task's journal.
+		attempts := countAttempt(pending + ".attempts")
 		r.begin(TaskUpgrade)
 		r.step("Restoring the previous broker after an interrupted upgrade")
 		err := r.runUpdater(ctx, "")
+		if _, left := os.Lstat(pending); left == nil {
+			// The installer's journal is still there: the previous broker was not restored,
+			// whatever the installer's exit status says, and the journal starts the runner
+			// again. Every pass restarts the broker, so retry a few times, slowly; then set
+			// the journal aside and leave the broker to a person at the machine.
+			if err == nil {
+				err = errors.New("The installer did not restore the previous broker.")
+			}
+			if attempts >= maxRecoveries {
+				_ = os.Rename(pending, pending+".stuck")
+				err = errors.New(err.Error() + " Automatic retries stopped. On the machine: sudo mv " + pending + ".stuck " + pending)
+				r.finish(err, "")
+				return handled(err)
+			}
+			r.finish(err, "")
+			time.Sleep(r.retryDelay)
+			return err
+		}
+		_ = os.Remove(pending + ".attempts")
 		r.finish(err, "Previous broker restored after an interrupted upgrade.")
 		if err != nil {
 			time.Sleep(r.retryDelay)
@@ -239,7 +261,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	if _, err := os.Lstat(r.l.request()); err != nil {
 		return nil
 	}
-	if _, err := os.Lstat(r.l.journal() + ".stuck"); err == nil {
+	_, rollbackStuck := os.Lstat(pending + ".stuck")
+	if _, err := os.Lstat(r.l.journal() + ".stuck"); err == nil || rollbackStuck == nil {
 		// An earlier task is half-finished and waiting for a person: nothing new may run.
 		_, _ = consume(r.l.Spool)
 		return r.refuse(errors.New("an earlier task did not finish and needs attention on the machine first (see its card)"))
@@ -364,6 +387,20 @@ func handled(err error) error {
 }
 
 const maxRecoveries = 6
+
+// countAttempt adds one to the count kept in path (root-only state) and returns it. A count
+// that cannot be recorded reads as the last attempt, so that a loop stays bounded.
+func countAttempt(path string) int {
+	n := 0
+	if b, err := os.ReadFile(path); err == nil {
+		n, _ = strconv.Atoi(string(b))
+	}
+	n = max(n, 0) + 1
+	if err := writeAtomic(path, []byte(strconv.Itoa(n)), 0600); err != nil {
+		return maxRecoveries
+	}
+	return n
+}
 
 func (r *Runner) writeJournal(j journal) error {
 	j.Started = stamp(r.now())

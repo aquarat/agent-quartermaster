@@ -230,7 +230,9 @@ embedded release installer.
 An interrupted task (crash, power loss) leaves a journal; the path unit starts the runner
 again and it either finishes (after a signed activation) or restores the previous state. If
 finishing keeps failing it retries a few times, then stops and names the one command to run
-on the machine. A task that fails or a request that is refused is reported on the page and
+on the machine. An upgrade whose automatic rollback fails is retried and stopped the same way
+([UPDATES.md](UPDATES.md) "Approval, install and recovery"); until a person has dealt with
+either, no new task runs. A task that fails or a request that is refused is reported on the page and
 is not an error for systemd: `journalctl -u aqmas-maint` has the detail.
 
 ## Sealing from the browser

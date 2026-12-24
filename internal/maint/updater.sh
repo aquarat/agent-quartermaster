@@ -14,6 +14,7 @@ export PATH=/usr/sbin:/usr/bin:/bin
 cache=$CACHE
 bin=$BIN
 [[ $EUID == 0 && $cache == /* && $bin == /* && $STATE == /* && $TOOLS == /* ]]
+# BEGIN recovery (updater_recovery_test.go runs this block and the activate block on their own)
 t=$(mktemp -d); chmod 0711 "$t"
 out=$(mktemp -d "$cache/.stage.XXXXXXXX")
 installstage=$(mktemp -d "$(dirname "$bin")/.aqmasd.XXXXXXXX")
@@ -25,7 +26,10 @@ cleanup() {
   if (( rollback )); then
     if restore; then
       status 'Update failed; restored previous binary and verified health.'
-    else status 'URGENT: automatic rollback failed; inspect aqmasd and its database.'; fi
+    else
+      # Never a clean exit: the runner must not record a restore that did not happen.
+      status 'URGENT: automatic rollback failed; inspect aqmasd and its database.'; (( rc )) || rc=1
+    fi
   elif (( rc )); then status 'Update refused or build failed; see the aqmas-maint.service journal.'; fi
   rm -rf -- "$t" "$out" "$installstage"; exit "$rc"
 }
@@ -37,6 +41,7 @@ restore() {
 }
 trap cleanup EXIT
 if [[ -e $journal ]]; then rollback=1; exit 0; fi
+# END recovery
 [[ -n $METADATA ]]
 case $REPO in
   ssh://*) [[ $DEPLOY_KEY == /* ]]; proto=ssh ;;
@@ -148,6 +153,7 @@ if (( ${#more[@]} )); then
 fi
 rm -- "$out/built.more"
 # END check-assets
+# BEGIN activate
 install -m 0755 "$out/assets/aqmasd-linux-arm64" "$installstage/new"; rm "$out/assets/aqmasd-linux-arm64"
 chmod 0755 "$out/assets"; chmod 0644 "$out/assets/"* "$out/metadata"
 # After an earlier automatic rollback the running binary and .prev are one file already
