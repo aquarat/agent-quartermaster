@@ -235,3 +235,49 @@ func TestSSHKeyDontAskAgain(t *testing.T) {
 		t.Fatalf("a 24 h 1 s rule: %v", err)
 	}
 }
+
+// A paused rule (a restart, Close all) comes back only by a tap that names it. Approving a
+// hand-out of the same key opens the key's bucket without naming the rule, so the rule stays
+// paused: the next login request is a card, and its tap re-arms the rule and says so.
+func TestKeyHandoutLeavesPausedRulesPaused(t *testing.T) {
+	v := newVault(t)
+	f := v.createSSHKey(sshID, "deploy-key", signer.SSHEd25519, true, "")
+	mustStatus(t, "limit 6 h", v.sshCap(f, 21600), 200)
+	req, st := v.askSSH(v.agent, f, signer.UseSSHAgent, 600, 5)
+	mustStatus(t, "request", st, 200)
+	r, st := v.sshApproveStanding(f, req, 300, 3, 3600)
+	mustStatus(t, "challenge with a rule", st, 200)
+	mustStatus(t, "approve with a rule", v.tap(r, nil), 200)
+
+	v.lock() // Close all pauses the rule
+	hand, st := v.askSSH(v.other, f, signer.UseSSHHandout, 0, 0)
+	mustStatus(t, "hand-out request from another host", st, 200)
+	r, st = v.sshDecision(f, hand, "sign-approve", 0, 1)
+	mustStatus(t, "hand-out challenge", st, 200)
+	if r.Open == nil || strings.Contains(r.Open.Descriptor, "re-arms") {
+		t.Fatalf("the hand-out tap opens nothing, or says it re-arms a rule: %+v", r.Open)
+	}
+	mustStatus(t, "hand-out tap", v.tap(r, nil), 200)
+	row, err := v.s.store.Q().BucketByRef(t.Context(), "signer", f.id)
+	requireNoError(t, err)
+	if !v.s.seal.pool.isOpen(bucketSealID(row)) {
+		t.Fatal("the hand-out did not open the key's bucket")
+	}
+
+	next, st := v.askSSH(v.agent, f, signer.UseSSHAgent, 600, 5)
+	mustStatus(t, "login request while the key is open for the hand-out", st, 200)
+	if got := v.sshStatus(next.ID); got.Status != "pending" || len(v.sshRules()) != 1 {
+		t.Fatalf("a paused rule approved without a tap that names it, or was lost: %+v", got)
+	}
+	r, st = v.sshDecision(f, next, "sign-approve", 300, 3)
+	mustStatus(t, "re-arming challenge", st, 200)
+	if r.Open == nil || !strings.Contains(r.Open.Descriptor, "re-arms key don't-ask-again rule") {
+		t.Fatalf("the tap does not say it re-arms the rule: %+v", r.Open)
+	}
+	mustStatus(t, "re-arming tap", v.tap(r, nil), 200)
+	again, st := v.askSSH(v.agent, f, signer.UseSSHAgent, 600, 5)
+	mustStatus(t, "after re-arming", st, 200)
+	if got := v.sshStatus(again.ID); got.Status != "approved" || got.Rule != req.ID {
+		t.Fatalf("the tap that named the rule did not re-arm it: %+v", got)
+	}
+}

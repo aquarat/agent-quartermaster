@@ -26,6 +26,13 @@ those decisions in their "owner decisions" sections.
   grant a rule came with always did); SSH, exec, Cloudflare and env already ended both; a
   workload launcher's automatic approval and policy automatic approvals are settings with
   their own off switch and are left as they are.
+- `261224-202751-01-key-rule-in-force-by-its-own-hold.md`: a key rule (SSH logins, signing)
+  approves only while its own hold is on the key's bucket, which the approval that made it,
+  a later login or signing approval for the key (its tap says "re-arms") or a reopen puts
+  there; approving a hand-out of the same key opens the bucket and re-arms nothing (it used
+  to, without the tap saying so). Not taken: listing the re-arm on the hand-out's tap, which
+  would make a break-glass delivery switch the key's unattended rules back on. Awaits the
+  owner's confirmation.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

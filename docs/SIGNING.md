@@ -121,7 +121,8 @@ it off for keys whose signatures matter beyond the moment.
   rule. A request beyond it is an ordinary card (audited
   `sign_rule_over_cap`).
 * **Paused by a restart and by Close all**: the key's bucket is then closed,
-  and the next request for the key is a card; its tap re-arms the key's rules.
+  and the next request for the key is a card; its tap re-arms the key's rules
+  and says so. A rule is in force only after a tap that names it.
 * **Ends** at its time, on **Revoke** (Approvals, a tap; the grants it
   approved end too), when you revoke the grant whose approval made it or a
   grant it approved (the rule and the other grants it approved end with that
