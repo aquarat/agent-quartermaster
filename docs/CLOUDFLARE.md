@@ -815,7 +815,13 @@ again.
 6. Audit row `cf_write` (actor `host:<name>`, object `grant:<id>`, detail: method, path and
    query, status, `before=<id> after=<id>`, warnings count, overrides, for tunnel PUTs a
    hostname diff `+a ~b -c`), and an ntfy push `aqmas: <host> <METHOD> <object> [ref <grant
-   ref>]`. A **dry run** (a `dry_run` query parameter, spelled exactly so, every value `true`
+   ref>]`. A hostname in the diff is the caller's text: one that is not a plain DNS name
+   (lower-case letters, digits, `.`, `-`, `_`, `*`) is written quoted with everything outside
+   printable ASCII escaped, as `+"x y\n[ref z]"`, in the row and in the push, so it cannot
+   read as another field, reference or notice. The detail of a `cf_write` and a `cf_refused`
+   row is one line of plain text (`docs/API.md` "Plain text"). The push of a refused call
+   (`aqmas: <host> REFUSED <METHOD> <path> (<why>)`) quotes at most 120 bytes of the path. A
+   **dry run** (a `dry_run` query parameter, spelled exactly so, every value `true`
    once percent-decoded, as Cloudflare reads it: Cloudflare checks the call and writes nothing;
    any other spelling such as `Dry_Run` or `dry%5Frun` makes the call no dry run, so a real
    write is never marked as one) goes through every step as a write and is marked: the audit

@@ -697,7 +697,7 @@ func (s *Server) handleLinProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) linAuditRefusal(ctx context.Context, h *store.Host, g store.LinReq, msg string) {
 	bg := context.WithoutCancel(ctx)
 	if err := s.store.Tx(bg, func(q *store.Q) error {
-		return q.Audit(bg, s.now(), "host:"+h.Name, "linear_call_refused", "grant:"+g.Grant, g.Binding.Path+" "+ghShortPath(msg))
+		return q.Audit(bg, s.now(), "host:"+h.Name, "linear_call_refused", "grant:"+g.Grant, auditLine(g.Binding.Path+" "+ghShortPath(msg)))
 	}); err != nil {
 		s.log.Warn("linear proxy: audit failed", "error", err)
 	}
@@ -716,7 +716,7 @@ func (s *Server) linAfterCall(ctx context.Context, h *store.Host, g *store.LinRe
 		if !need.Write {
 			return nil
 		}
-		return q.Audit(ctx, s.now(), "host:"+h.Name, "linear_call", "grant:"+g.Grant, fmt.Sprintf("%s %s level=%s caps=%s status=%d", g.Binding.Path, ghShortPath(need.Operation), need.Level, strings.Join(need.Caps, ","), status))
+		return q.Audit(ctx, s.now(), "host:"+h.Name, "linear_call", "grant:"+g.Grant, auditLine(fmt.Sprintf("%s %s level=%s caps=%s status=%d", g.Binding.Path, ghShortPath(need.Operation), need.Level, strings.Join(need.Caps, ","), status)))
 	})
 	if err != nil {
 		s.log.Warn("linear proxy: audit failed", "error", err)

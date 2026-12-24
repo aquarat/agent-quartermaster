@@ -391,7 +391,7 @@ func validCardID(id string) bool {
 // cleanLine keeps text printable and short.
 func cleanLine(h string, max int) string {
 	h = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if hasControl(string(r), false) {
 			return -1
 		}
 		return r

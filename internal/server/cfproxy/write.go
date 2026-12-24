@@ -547,7 +547,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	if hostDiff != "" {
 		detail += " hosts=" + hostDiff
 	}
-	if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_write", "grant:"+gid, clip(detail, 2000)); err != nil {
+	if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_write", "grant:"+gid, auditLine(detail, 2000)); err != nil {
 		p.log.Error("cf proxy: audit", "error", err)
 	}
 	if p.o.OnWrite != nil {
@@ -636,13 +636,13 @@ func dash(s string) string {
 func diffText(add, chg, del []string) string {
 	var parts []string
 	for _, h := range add {
-		parts = append(parts, "+"+h)
+		parts = append(parts, "+"+hostWord(h))
 	}
 	for _, h := range chg {
-		parts = append(parts, "~"+h)
+		parts = append(parts, "~"+hostWord(h))
 	}
 	for _, h := range del {
-		parts = append(parts, "-"+h)
+		parts = append(parts, "-"+hostWord(h))
 	}
 	return strings.Join(parts, " ")
 }

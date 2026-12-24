@@ -988,7 +988,7 @@ func ghScopeWarning(resp *http.Response, scopes []string) string {
 func (s *Server) ghAuditRefusal(ctx context.Context, h *store.Host, g store.GHReq, method, host, path, msg string) {
 	bg := context.WithoutCancel(ctx)
 	err := s.store.Tx(bg, func(q *store.Q) error {
-		return q.Audit(bg, s.now(), "host:"+h.Name, "github_call_refused", "grant:"+g.Grant, fmt.Sprintf("%s %s %s%s %s", g.Binding.Path, method, host, ghShortPath(path), msg))
+		return q.Audit(bg, s.now(), "host:"+h.Name, "github_call_refused", "grant:"+g.Grant, auditLine(fmt.Sprintf("%s %s %s%s %s", g.Binding.Path, method, host, ghShortPath(path), msg)))
 	})
 	if err != nil {
 		s.log.Warn("github proxy: audit failed", "error", err)
@@ -1015,7 +1015,7 @@ func (s *Server) ghAfterCall(ctx context.Context, h *store.Host, g *store.GHReq,
 		if need.Detail != "" {
 			detail += " " + need.Detail
 		}
-		return q.Audit(ctx, s.now(), "host:"+h.Name, "github_write", "grant:"+g.Grant, detail)
+		return q.Audit(ctx, s.now(), "host:"+h.Name, "github_write", "grant:"+g.Grant, auditLine(detail))
 	})
 	if err != nil {
 		s.log.Warn("github proxy: audit failed", "error", err)

@@ -507,7 +507,7 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 		if rf.guard != "" {
 			detail += " guard=" + rf.guard
 		}
-		if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_refused", obj, clip(detail, 1000)); err != nil {
+		if err := p.o.Grants.Audit(ctx, "host:"+c.HostName, "cf_refused", obj, auditLine(detail, 1000)); err != nil {
 			p.log.Error("cf proxy: audit", "error", err)
 		}
 		if call.Method != http.MethodGet {
@@ -520,7 +520,7 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 		}
 	}
 	if push {
-		p.notify("aqmas: "+c.HostName, clip(fmt.Sprintf("aqmas: %s REFUSED %s %s (%s)", c.HostName, call.Method, call.Path, rf.msg), 300))
+		p.notify("aqmas: "+c.HostName, clip(fmt.Sprintf("aqmas: %s REFUSED %s %s (%s)", c.HostName, call.Method, noticePath(call.Path), rf.msg), 300))
 	}
 }
 

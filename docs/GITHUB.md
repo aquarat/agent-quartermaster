@@ -376,7 +376,10 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 7. audits writes (`github_write`: grant, method, host, route template, repositories, status, and
    for a push its ref updates) as soon as GitHub has answered, before the answer is passed on (a
    write that cannot be audited is announced to the owner), and pushes a notice for pushes, merges
-   and approvals; reads are logged, not audited. Never logged: the token, bodies.
+   and approvals; reads are logged, not audited. Never logged: the token, bodies. The route's
+   first word and a push's object names are the caller's text: an audit row (`github_write`,
+   `github_call_refused`) is one line with every control, format or invisible character of it
+   written as `⟨U+XXXX⟩`, and a notice has a space for each (`docs/API.md` "Plain text").
 
 Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documentation_url":""}`) so
 `gh` and `git` print them.
