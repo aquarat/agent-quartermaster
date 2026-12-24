@@ -870,20 +870,21 @@ func (s *Server) handleEnrollmentItem(w http.ResponseWriter, r *http.Request, _ 
 // notifyDecision pushes what was just signed and applied, as an out-of-band check: if code on
 // the approval origin showed one action but had another signed, this push reveals it.
 func (s *Server) notifyDecision(sg canon.Signed) {
-	a := sg.Action
+	s.notify.Send("aqmas: decision", appliedText(sg.Action), s.cfg.PublicBaseURL+"/")
+}
+
+// appliedText is what the notice of an applied decision says, built from the signed action.
+func appliedText(a canon.Action) string {
 	text := fmt.Sprintf("aqmas: %s %s %s", a.Action, a.Object, a.ID)
 	switch a.Object {
 	case canon.ObjectRequest:
-		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s, ttl %ds, standing %dh", a.Action, a.Kind, a.LoginUser, a.Target, a.RequestingHost, a.TTLSeconds, a.StandingHours)
+		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s, %s, %s", a.Action, a.Kind, a.LoginUser, a.Target, a.RequestingHost, ttlWords(a), standingWords(a))
 		if a.Kind == api.KindCloudflare {
-			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, ttl %ds, standing %dh", a.Action, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost, a.TTLSeconds, a.StandingHours)
+			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, %s, %s", a.Action, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost, ttlWords(a), standingWords(a))
 		}
 		if a.Kind == api.KindExec {
 			argv, _ := execspec.DecodeList(a.Argv)
-			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s: %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, execShort(argv))
-			if a.StandingSeconds > 0 {
-				text += fmt.Sprintf(" (don't ask again for %ds)", a.StandingSeconds)
-			}
+			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s, %s: %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, standingWords(a), execShort(argv))
 		}
 	case canon.ObjectExecTemplates:
 		var c api.ExecTemplatesChange
@@ -942,7 +943,28 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 	if a.OrgID != "" {
 		text = a.OrgSlug + "/" + a.ServiceSlug + "/" + a.SetSlug + ": " + text
 	}
-	s.notify.Send("aqmas: decision", text, s.cfg.PublicBaseURL+"/")
+	return text
+}
+
+// ttlWords is how long an approval lasts, as the applied notice says it.
+func ttlWords(a canon.Action) string {
+	if a.Indefinite {
+		return "ttl INDEFINITE"
+	}
+	return fmt.Sprintf("ttl %ds", a.TTLSeconds)
+}
+
+// standingWords is the "don't ask again" rule an approval makes, as the applied notice says
+// it: the length in the unit it was signed in (standing_hours, standing_seconds) or
+// INDEFINITE; "standing 0h" when the action makes no rule.
+func standingWords(a canon.Action) string {
+	switch {
+	case a.StandingIndefinite:
+		return "standing INDEFINITE"
+	case a.StandingSeconds > 0:
+		return fmt.Sprintf("standing %ds", a.StandingSeconds)
+	}
+	return fmt.Sprintf("standing %dh", a.StandingHours)
 }
 
 // ref is the short reference the UI and CLI show: the last 6 characters of the id, upper-cased.

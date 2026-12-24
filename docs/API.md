@@ -334,7 +334,10 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   above 4 h (the UI does not offer them there).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
-  page that showed something else is noticed on the phone.
+  page that showed something else is noticed on the phone. The rule is named in the unit it
+  was signed in: `standing 1h` (`standing_hours`), `standing 3600s` (`standing_seconds`),
+  `standing INDEFINITE`; `standing 0h` means the approval made no rule. A grant until revoked
+  reads `ttl INDEFINITE`.
 
 ### Notifications (Settings → Notifications)
 
