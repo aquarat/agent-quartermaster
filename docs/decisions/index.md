@@ -34,6 +34,14 @@ those decisions in their "owner decisions" sections.
   would make a break-glass delivery switch the key's unattended rules back on. Awaits the
   owner's confirmation.
 
+## Signing keys: one key, one scheme (security review of 0.27.0)
+
+- `261224-203114-01-one-key-one-scheme.md`: creating a signing key or an SSH key with a key
+  the broker already holds under another scheme is refused (409), items in the bin included,
+  as `docs/SIGNING.md` "Schemes" says; it was accepted, and the same Ed25519 key under
+  `ed25519` and `ed25519-sha256` made the two items' signatures interchangeable. Existing
+  items are left as they are; the same scheme twice is still accepted.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

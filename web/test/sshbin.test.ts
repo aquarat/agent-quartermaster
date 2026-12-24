@@ -297,6 +297,8 @@ describe("SSH keys and the bin against the mock", () => {
     const seed = "42".repeat(32);
     await (await vaultSignerCreate(api, seal, parent(), { id: newSetId(), slug: "plain-key", title: "Plain key" }, "ed25519", "import", seed, rp)).tap(auth);
     await expect(vaultSshKeyCreate(api, seal, parent(), { id: newSetId(), slug: "same-key", title: "Same key" }, { scheme: "ssh-ed25519", source: "import", privateKey: seed, comment: "c", handout: false }, rp)).rejects.toThrow("already holds this key as a signing key");
+    // Nor is the same key held under a second signing scheme.
+    await expect(vaultSignerCreate(api, seal, parent(), { id: newSetId(), slug: "same-digest", title: "Same digest" }, "ed25519-sha256", "import", seed, rp)).rejects.toThrow("signs under one scheme only");
     const other = "17".repeat(32);
     await (await vaultSshKeyCreate(api, seal, parent(), { id: newSetId(), slug: "seed-key", title: "Seed key" }, { scheme: "ssh-ed25519", source: "import", privateKey: other, comment: "c", handout: true }, rp)).tap(auth);
     await expect(vaultSignerCreate(api, seal, parent(), { id: newSetId(), slug: "same-signer", title: "Same signer" }, "ed25519", "import", other, rp)).rejects.toThrow("already holds this key as an SSH key");

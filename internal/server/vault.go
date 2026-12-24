@@ -827,7 +827,7 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		default:
 			return "", nil, errBad("choose generate or import")
 		}
-		if err = s.oneFamilyKey(ctx, q, pub, false); err != nil {
+		if err = s.oneFamilyKey(ctx, q, pub, sc.ID); err != nil {
 			return "", nil, err
 		}
 		m = targetFields(t)

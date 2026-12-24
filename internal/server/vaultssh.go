@@ -102,7 +102,7 @@ func (s *Server) reviewSSHKeyCreate(ctx context.Context, q *store.Q, sess string
 		return nil, errBad("invalid SSH key")
 	}
 	m := targetFields(t)
-	if err = s.oneFamilyKey(ctx, q, pub, true); err != nil {
+	if err = s.oneFamilyKey(ctx, q, pub, sc.ID); err != nil {
 		return nil, err
 	}
 	m["scheme"], m["source"], m["attempt_id"], m["recipient"], m["result_revision"] = sc.ID, c.Source, c.Attempt, recipient, 0
@@ -162,19 +162,26 @@ func (s *Server) applySSHKeyCreate(ctx context.Context, q *store.Q, sess, id, se
 
 // oneFamilyKey refuses a key that the broker already holds in the other
 // family: the same private key as a signing key and as an SSH key would let
-// an ordinary signing grant produce SSH logins (or the reverse). Items in the
-// bin count.
-func (s *Server) oneFamilyKey(ctx context.Context, q *store.Q, pub []byte, ssh bool) error {
+// an ordinary signing grant produce SSH logins (or the reverse). It also
+// refuses a key held under another scheme: a key signs under one scheme only,
+// or a signature over a 32-byte message under one item would pass as a
+// signature over a file with that digest under another (docs/SIGNING.md
+// "Schemes"). Items in the bin count.
+func (s *Server) oneFamilyKey(ctx context.Context, q *store.Q, pub []byte, scheme string) error {
 	schemes, err := q.SchemesOfKey(ctx, pub)
 	if err != nil {
 		return err
 	}
+	ssh := signer.IsSSH(scheme)
 	for _, id := range schemes {
 		if signer.IsSSH(id) != ssh {
 			if ssh {
 				return errConflict("aqmas already holds this key as a signing key: an SSH key must be a key of its own")
 			}
 			return errConflict("aqmas already holds this key as an SSH key: a signing key must be a key of its own")
+		}
+		if id != scheme {
+			return errConflict("aqmas already holds this key under the scheme " + id + ": a key signs under one scheme only")
 		}
 	}
 	return nil

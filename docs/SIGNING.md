@@ -147,7 +147,9 @@ one tap at a time keeps its limit off, the default.
 
 A key is created for one scheme and signs only under it. That is what keeps a
 signature over a 32-byte message from being passed off as a signature over a
-file with that digest: use separate keys for separate schemes.
+file with that digest: use separate keys for separate schemes. aqmas refuses
+to import a key it already holds under another scheme (an item in the bin
+counts); it cannot know of a copy of the key that is used outside aqmas.
 
 **Signed manifests.** Firmware and update formats often sign a small fixed
 header that contains the image's hash, length and version, with pure Ed25519.

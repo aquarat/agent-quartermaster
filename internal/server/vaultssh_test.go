@@ -218,6 +218,15 @@ func TestSSHKeyCreate(t *testing.T) {
 	if _, _, st := v.sshKeyChallenge("5555555555555555555555555555555d", "same-key", signer.SSHEd25519, "x", false, string(edFile)); st != 409 {
 		t.Fatalf("a signing key pasted as an SSH key: %d", st)
 	}
+	// Nor is one key held under two signing schemes: a signature over a 32-byte message under
+	// one would pass as a signature over a file with that digest under the other.
+	for scheme, id := range map[string]string{"ed25519-sha256": "dddddddddddddddddddddddddddddd03", "ed25519ph": "dddddddddddddddddddddddddddddd04"} {
+		again, _ := json.Marshal(map[string]string{"private_key": hex.EncodeToString(seed)})
+		a, e, c := v.sealUpload("signer-import", id, again)
+		if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "signer-create", "id": id, "service_id": v.service, "set_slug": "same-seed", "set_title": "Release key", "scheme": scheme, "source": "import", "attempt_id": a, "enc": e, "ciphertext": c}, nil); st != 409 {
+			t.Fatalf("a signing key pasted again under %s: %d", scheme, st)
+		}
+	}
 	plain, _ := json.Marshal(map[string]string{"private_key": string(file)})
 	a, e, c := v.sealUpload("signer-import", "dddddddddddddddddddddddddddddd02", plain)
 	if st := v.web("POST", "/api/ui/seal/vault/challenge", map[string]any{"action": "signer-create", "id": "dddddddddddddddddddddddddddddd02", "service_id": v.service, "set_slug": "same-ec", "set_title": "Release key", "scheme": "ecdsa-p256-sha256", "source": "import", "attempt_id": a, "enc": e, "ciphertext": c}, nil); st != 409 {

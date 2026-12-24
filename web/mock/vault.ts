@@ -597,12 +597,16 @@ export class MockVault {
     const { set: _set, ...rest } = d;
     return { ...rest, path_taken: this.sets.some((s) => s.service_id === d.service_id && s.set_slug === d.set_slug) };
   }
-  /** One private key is a signing key or an SSH key, never both (binned items count). */
-  private oneFamily(pub: Uint8Array, ssh: boolean): void {
+  /** One private key is a signing key or an SSH key, never both, and is held under one scheme
+   * only (binned items count). */
+  private oneFamily(pub: Uint8Array, ssh: boolean, scheme: string): void {
     const key = b64url(Buffer.from(pub));
-    for (const s of [...this.sets, ...this.deleted.map((d) => d.set)])
-      if (s.public_key === key && (s.kind === "ssh-key") !== ssh && (s.kind === "ssh-key" || s.kind === "signer"))
+    for (const s of [...this.sets, ...this.deleted.map((d) => d.set)]) {
+      if (s.public_key !== key || (s.kind !== "ssh-key" && s.kind !== "signer")) continue;
+      if ((s.kind === "ssh-key") !== ssh)
         this.deps.fail(409, "conflict", ssh ? "aqmas already holds this key as a signing key: an SSH key must be a key of its own" : "aqmas already holds this key as an SSH key: a signing key must be a key of its own");
+      if (s.scheme !== scheme) this.deps.fail(409, "conflict", `aqmas already holds this key under the scheme ${s.scheme}: a key signs under one scheme only`);
+    }
   }
   /** What the broker's sweeper does: destroy what has been in the bin for seven days. */
   private sweepBin(): void {
@@ -1130,7 +1134,7 @@ export class MockVault {
             return fail(400, "bad_request", `not an unencrypted ${scheme.key} private key (hex seed, PKCS#8, SEC1 or OpenSSH PEM)`);
           }
         } else return fail(400, "bad_request", "choose generate or import");
-        this.oneFamily(pub, false);
+        this.oneFamily(pub, false, scheme.id);
         Object.assign(facts, { attempt_id: attempt, public_key: b64url(pub), fingerprint: hex(sha256(pub)), public_hex: hex(pub), public_pem: spki(pub) });
         return {
           meta: { org_id: parent.org_id, org_slug: parent.org_slug, org_title: parent.org_title, service_id: parent.service_id, service_slug: parent.service_slug, service_title: parent.service_title, set_id: c.id, set_slug: c.set_slug, set_title: c.set_title, kind: "signer", revision: 0, scheme: scheme.id, source: c.source, attempt_id: attempt, public_key: b64url(pub), fingerprint: hex(sha256(pub)), result_revision: 0, recipient },
@@ -1168,7 +1172,7 @@ export class MockVault {
             return fail(400, "bad_request", `not an unencrypted ${type.title} private key (hex seed, PKCS#8, SEC1 or OpenSSH PEM)`);
           }
         } else return fail(400, "bad_request", "choose generate or import");
-        this.oneFamily(pub, true);
+        this.oneFamily(pub, true, type.id);
         const line = sshPub(type.id, pub, c.comment);
         Object.assign(facts, { attempt_id: attempt, public_key: b64url(pub), ...line });
         return {
