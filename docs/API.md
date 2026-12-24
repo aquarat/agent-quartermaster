@@ -1733,7 +1733,10 @@ commit requires a new release. TTL bounds collection, not upstream validity.
   first). `checkin PATH` (`ci`) removes it and ends the grant.
   What the file can hold is under "Checkout files" below; a set it cannot hold is
   refused before the owner is asked. A detached holder polls for
-  revocation, expires locally and cleans up on loss of contact. A killed
+  revocation, expires locally and cleans up on loss of contact. It is started with
+  `HOME`, `USER`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `AQMAS_CONFIG_DIR` and
+  `AQMAS_CACHE_DIR` only, not with the environment of the shell that ran the checkout
+  (it lives as long as the checkout and would keep a copy of what was exported there). A killed
   holder leaves its target until a subsequent checkout reaps it or the mount
   disappears. Exclude that mount from backups; disable persistent swap,
   hibernation and core dumps. macOS file mode refuses and points to `run`.

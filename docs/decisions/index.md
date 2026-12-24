@@ -36,6 +36,10 @@ those decisions in their "owner decisions" sections.
   is asked unless `--print` is given, and never writes a value holding control characters
   (escape sequences) to a terminal; captured or redirected output is unchanged. Awaits the
   owner's confirmation.
+- `261224-203552-01-checkout-holder-environment.md`: the detached holder of a checkout is
+  started with `HOME`, `USER`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `AQMAS_CONFIG_DIR` and
+  `AQMAS_CACHE_DIR` only; it used to keep a copy of the caller's whole environment for the
+  life of the checkout.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

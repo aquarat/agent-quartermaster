@@ -325,6 +325,7 @@ func (e *Env) grantFiles(slot string, r checkoutRecord, dir string, values []env
 	defer ready.Close()
 	defer ack.Close()
 	cmd.ExtraFiles = []*os.File{gd, ack}
+	cmd.Env = holderEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err = cmd.Start(); err != nil {
 		return nil, err
@@ -340,6 +341,21 @@ func (e *Env) grantFiles(slot string, r checkoutRecord, dir string, values []env
 	_ = cmd.Process.Release()
 	ok = true
 	return g, nil
+}
+
+// holderEnv is the environment of a checkout's holder: what locates the configuration, the
+// cache and the RAM directory (DefaultPaths, ramRoot), and nothing else. The holder lives as
+// long as the checkout, detached from the command that started it; with that command's whole
+// environment it would keep a copy of everything exported there, the values of an earlier
+// checkout-shell among it, after the shell had unset them or ended.
+func holderEnv() []string {
+	env := []string{}
+	for _, n := range []string{"HOME", "USER", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "AQMAS_CONFIG_DIR", "AQMAS_CACHE_DIR"} {
+		if v, ok := os.LookupEnv(n); ok {
+			env = append(env, n+"="+v)
+		}
+	}
+	return env
 }
 
 // writeFiles writes file entries into gd's new files/ directory, each mode 600.
