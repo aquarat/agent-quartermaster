@@ -744,6 +744,18 @@ func TestRunGroup(t *testing.T) {
 	if err := e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors([]string{"acme/stack/web-credentials"}, "^acme/stack/worker.*"), Mode: "process", Why: "x", Command: []string{"true"}, Run: run}); err == nil || !strings.Contains(err.Error(), "not the ones asked for") {
 		t.Fatalf("smuggled: %v", err)
 	}
+	// Text a regex selector matches but that is no set path: refused like any other set that
+	// was not asked for, before anything is collected.
+	f.iface.smuggle = "acme/x"
+	before = len(f.iface.releases)
+	if err := e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors(nil, "^acme/.*"), Mode: "process", Why: "x", Command: []string{"true"}, Run: run}); err == nil || !strings.Contains(err.Error(), "not the ones asked for") {
+		t.Fatalf("a path that is no set path: %v", err)
+	}
+	for _, r := range f.iface.releases {
+		if r.Consumed && r.ID > fmt.Sprintf("ENV%04d", before) {
+			t.Fatal("a set was collected beside a path that is no set path")
+		}
+	}
 	f.iface.smuggle = ""
 	// Two organisations, get, a regex without its organisation: usage errors, no request.
 	n := len(f.iface.groups)
@@ -777,6 +789,54 @@ func TestRunGroup(t *testing.T) {
 	}
 }
 
+// Several sets to a shell: a set that is still checked out to a shell is found before the
+// owner is asked when it was named outright, and otherwise before anything is collected.
+func TestGroupShellAlreadyCheckedOut(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	const free, held = "acme/stack/web-credentials", "acme/stack/worker-credentials"
+	f.iface.sets[free] = []envset.Entry{{Name: "WEB_TOKEN", Value: "w"}}
+	f.iface.sets[held] = []envset.Entry{{Name: "WORKER_TOKEN", Value: "k"}}
+	cfg, _, err := e.authedClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, err := e.envSlot(cfg, held, "shell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.saveShell(slot, checkoutRecord{Path: held, Mode: "shell", Grant: "GRANT0001abcdef", Names: []string{"WORKER_TOKEN"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	const want = held + " is already checked out to a shell"
+	err = e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors([]string{free, held}, ""), Mode: "shell", Why: "x"})
+	if err == nil || !strings.Contains(err.Error(), want) || len(f.iface.groups) != 0 {
+		t.Fatalf("named outright: %v (%d requests)", err, len(f.iface.groups))
+	}
+	err = e.EnvGroup(ctx, GroupOptions{Selectors: SplitSelectors([]string{"acme/stack/*-credentials"}, ""), Mode: "shell", Why: "x"})
+	if err == nil || !strings.Contains(err.Error(), want) || len(f.iface.groups) != 1 {
+		t.Fatalf("matched by a glob: %v (%d requests)", err, len(f.iface.groups))
+	}
+	for _, r := range f.iface.releases {
+		if r.Consumed {
+			t.Fatalf("%s was collected", r.Path)
+		}
+	}
+	d, err := trustedDir(e.Paths.ConfigDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if slot, err = e.envSlot(cfg, free, "shell"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRecord(d, slot); err == nil || e.stdout.Len() != 0 {
+		t.Fatalf("a record of %s was left, or something was printed: %q", free, e.stdout)
+	}
+}
+
 func TestGroupFileNames(t *testing.T) {
 	b := func(p string) collected { return collected{b: envset.Binding{Path: p}} }
 	got, err := fileNames([]collected{b("acme/web/dev"), b("acme/api/dev"), b("acme/api/prod")})
@@ -787,6 +847,12 @@ func TestGroupFileNames(t *testing.T) {
 	got, err = fileNames([]collected{b("acme/x/foo"), b("acme/y/foo"), b("acme/z/x-foo")})
 	if err != nil || !slices.Equal(got, []string{"x.foo.env", "y.foo.env", "x-foo.env"}) {
 		t.Fatal(got, err)
+	}
+	// A path that is not org/service/set is an error wherever it stands in the list.
+	for _, set := range [][]string{{"acme/a/b", "acme/x"}, {"acme/x", "acme/a/b"}, {"acme/a/b", "acme/a/b/c"}} {
+		if names, err := fileNames([]collected{b(set[0]), b(set[1])}); err == nil {
+			t.Fatalf("%v: %v", set, names)
+		}
 	}
 	// Whatever the paths, no two sets of one request share a file.
 	for _, set := range [][]string{{"a/b-c/d", "a/b/c-d", "a/x/d", "a/b/d"}, {"a/s/b.c", "a/b/c"}} {

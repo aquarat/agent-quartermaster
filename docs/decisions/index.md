@@ -11,6 +11,14 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## CLI and MCP server: fixes from an independent review (after 0.27.0)
+
+- `261224-202252-01-env-groups-paths-and-shell-records.md`: in a multi-set release the CLI
+  refuses an approved path that is not `org/service/set` (a regex selector could match one,
+  and `aqmas checkout` then stopped with a panic); `aqmas checkout-shell` of several sets
+  checks for a shell checkout that was never checked in before the request (sets named
+  outright) and before the first collection (every approved set), as the one-set form does.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

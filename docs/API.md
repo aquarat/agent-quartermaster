@@ -1919,9 +1919,12 @@ counts as a selector; a single exact path is the classic single-set request);
 `aqmas checkout P P ... [--set-regex RE] [--file-dir DIR] [--quote]` writes one RAM file per set,
 `SET.env` (`SERVICE.SET.env` when two sets share a name), in DIR or the working directory under
 the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
-takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set outside
+takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a path that is
+not `ORG/SERVICE/SET`, a set outside
 the selectors' organisation or not matched by them, or in a mode it did not ask for; for run and
-checkout-shell it refuses key names two sets share before collecting. MCP `aqmas_run` takes
+checkout-shell it refuses key names two sets share before collecting. `aqmas checkout-shell`
+also refuses a set that is still checked out to a shell (`aqmas checkin-shell` it first): one
+named outright before the request is made, any other before the first collection. MCP `aqmas_run` takes
 `sets` and/or `set_regex` instead of `path`.
 
 **Mixed versions.** A broker before 0.15.0 answers `POST /v2/env/groups` with 404: the CLI says
