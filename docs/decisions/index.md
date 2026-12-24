@@ -25,6 +25,10 @@ those decisions in their "owner decisions" sections.
   (a command's stdin, a Forgejo issue's body, the bytes to sign) a line gives the number of
   lines when there is more than the box shows; on a command's confirmation stdin is on the
   page in full, so the passkey button comes after its last line.
+- `261224-204601-01-every-drawn-string-marked.md`: the page's DOM builder draws every string
+  through `visibleText` (a revealed value and a textarea's value excepted, explicitly); every
+  format character (Cf) is marked, and now also the space separators other than the space,
+  U+2800 and U+1D159.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

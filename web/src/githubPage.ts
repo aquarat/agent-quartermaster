@@ -764,7 +764,7 @@ function card(host: VaultHost, seal: SealView, state: VaultState, req: GHOwnerRe
     minutes.max = String(hi ? Math.min(maxMin, HIGH_RISK_MAX_SECONDS / 60) : maxMin);
     const p = choiceProblem(req, choice());
     blunt.className = p ? "error" : hi ? "bad" : "warn";
-    blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as ${set.login} on ${c.repositories.length ? c.repositories.join(", ") : "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
+    blunt.textContent = vt(p ? "Not possible: " + p : `${req.host} may act as ${set.login} on ${c.repositories.length ? c.repositories.join(", ") : "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`);
   };
   // A request with no high-risk capability is approved from the card, its text prepared
   // beforehand (decision 261210-140000-01); narrowing only lowers the risk. One that asks for a

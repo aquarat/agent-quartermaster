@@ -621,7 +621,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: LinO
     minutes.max = String(hi ? Math.min(maxMin, HIGH_RISK_MAX_SECONDS / 60) : maxMin);
     const p = choiceProblem(req, c);
     blunt.className = p ? "error" : hi ? "bad" : "warn";
-    blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as you in Linear at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
+    blunt.textContent = vt(p ? "Not possible: " + p : `${req.host} may act as you in Linear at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`);
   };
   // A request with no high-risk capability is approved from the card, its text prepared
   // beforehand (decision 261210-140000-01); narrowing only lowers the risk. One that asks for a

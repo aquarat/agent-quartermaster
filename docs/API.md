@@ -504,7 +504,10 @@ chose and the card showed (action, object, id, host, kind, target, login user, k
 fingerprint, `replaces`, TTL, standing hours, passkey nickname and new nickname). The text
 shown at confirmation is rendered from the canonical fields only (each value isolated in
 `<bdi>`, invisible/bidi characters shown as `⟨U+XXXX⟩`, names outside `[A-Za-z0-9._-]`
-flagged).
+flagged). The markers are not particular to the confirmation: every string the page draws
+goes through the same filter (every character of category Cf, control and private-use
+characters, variation selectors and fillers, and the characters that draw as blank but are
+not the space), except a revealed value, which is drawn exactly.
 
 ## 3. CLI (`aqmas`)
 

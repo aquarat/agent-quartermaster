@@ -48,6 +48,39 @@ describe("format", () => {
     expect(visibleText("café")).toBe("café");
   });
 
+  test("visibleText marks every format character (general category Cf), as the broker's filters refuse them", () => {
+    // Written out, not taken from the expression under test: soft hyphen, Arabic and Syriac
+    // format marks, the Mongolian vowel separator, zero-width and bidi characters, the
+    // invisible operators, the deprecated format characters, the BOM, the interlinear
+    // annotation marks, Kaithi, Egyptian hieroglyph and shorthand format controls, the
+    // musical format characters, the language tag and the tag characters.
+    const cf: [number, number][] = [
+      [0x00ad, 0x00ad], [0x0600, 0x0605], [0x061c, 0x061c], [0x06dd, 0x06dd], [0x070f, 0x070f], [0x0890, 0x0891], [0x08e2, 0x08e2], [0x180e, 0x180e],
+      [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2064], [0x2066, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb],
+      [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x13438], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0001, 0xe0001], [0xe0020, 0xe007f],
+    ];
+    let n = 0;
+    for (const [from, to] of cf)
+      for (let cp = from; cp <= to; cp++, n++) expect(visibleText(`a${String.fromCodePoint(cp)}b`)).toBe(`a⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩b`);
+    expect(n).toBe(163);
+  });
+
+  test("visibleText marks what draws as blank but is not the space; space, tab and newline stay", () => {
+    const blank = [0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000, 0x2800, 0x3164, 0xffa0, 0x115f, 0x1160, 0x1d159];
+    for (const cp of blank) expect(visibleText(`a${String.fromCodePoint(cp)}b`)).toBe(`a⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩b`);
+    expect(visibleText("two  spaces\tand a tab\nand a line")).toBe("two  spaces\tand a tab\nand a line");
+    // Padding that would push the rest of a value out of sight is counted out in the open.
+    expect(visibleText("ok" + "\u00a0".repeat(3) + "rm -rf")).toBe("ok⟨U+00A0⟩⟨U+00A0⟩⟨U+00A0⟩rm -rf");
+    // Letters, digits, punctuation and symbols of any script are text, not marks.
+    expect(visibleText("Grüße, 日本語 · “quoted” → 1 ≤ 2 ✓")).toBe("Grüße, 日本語 · “quoted” → 1 ≤ 2 ✓");
+  });
+
+  test("visibleText applied twice changes nothing (the DOM builder applies it to every string)", () => {
+    const s = "a\u202eb\u00a0c\u200bd" + String.fromCodePoint(0xe0041) + "e" + "\u0301".repeat(9) + "\r\n\tend";
+    expect(visibleText(visibleText(s))).toBe(visibleText(s));
+    expect(visibleText(s)).toBe("a⟨U+202E⟩b⟨U+00A0⟩c⟨U+200B⟩d⟨U+E0041⟩e\u0301\u0301⟨…⟩⟨U+000D⟩\n\tend");
+  });
+
   test("isPlainName", () => {
     expect(isPlainName("gw-host-2")).toBe(true);
     expect(isPlainName("alice")).toBe(true);

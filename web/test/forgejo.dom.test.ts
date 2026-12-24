@@ -384,6 +384,26 @@ describe("Forgejo in a DOM", () => {
     box.remove();
   });
 
+  test("hidden and blank characters in a request's names are marked wherever the card draws them", async () => {
+    const id = m.store.vault.fj.addRequest(PATH, { repositories: ["aquarat/web"], level: "read" });
+    await refresh();
+    await settled();
+    const { forgejoCards } = await import("../src/forgejoPage");
+    const odd: VaultState = JSON.parse(JSON.stringify(state));
+    const req = odd.forgejo!.find((x) => x.id === id)!;
+    req.login = "aqmas\u200b-agent"; // a zero-width space: not the item's bot
+    req.host = "build\u00a0-1"; // a no-break space
+    const box = win.document.createElement("div") as unknown as HTMLElement;
+    box.append(...forgejoCards(host, seal, odd));
+    const card = box.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+    // A sentence built as one string, and the summary line set as text: neither called visibleText.
+    expect(card.querySelector("p.error")!.textContent).toBe("This request names the bot aqmas⟨U+200B⟩-agent, but the item acts as aqmas-agent. Reload; do not approve.");
+    expect(card.textContent).toContain("build⟨U+00A0⟩-1 may act as the bot aqmas⟨U+200B⟩-agent on aquarat/web at read");
+    expect(card.textContent).not.toContain("\u200b");
+    expect(card.textContent).not.toContain("\u00a0");
+    for (const x of m.store.vault.fj.requests) if (x.id === id) x.status = "denied";
+  });
+
   test("an issue whose body is longer than its box says how many lines there are, under the box", async () => {
     const id = m.store.vault.fj.addIssue(PATH, { repository: "aquarat/web", title: "Long", body: Array.from({ length: 60 }, (_, i) => `harmless line ${i + 1}`).join("\n") });
     await refresh();

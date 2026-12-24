@@ -89,14 +89,21 @@ export function ttlChoices(requested: number, max: number): { options: number[];
   return { options, def };
 }
 
-// Invisible and direction-changing characters (bidi overrides/isolates, zero-width, BOM, tag
-// characters, variation selectors, private use, control characters other than tab/newline).
+// Invisible and direction-changing characters: every character of the general category Cf
+// (format: bidi overrides and isolates, zero-width characters, the BOM, the soft hyphen, tag
+// characters; the rule the broker applies to text it must show, internal/maint/spec.go), the
+// variation selectors, fillers, private use, and control characters other than tab/newline.
 // Untrusted text could use them to make what is displayed differ from what it is, so they are
-// shown as visible <U+XXXX> markers instead. Runs of combining marks (which can draw over
-// neighbouring text) are cut to two.
-const INVISIBLE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+// shown as visible <U+XXXX> markers instead. So are the characters that draw as blank but are
+// not the space: every other space separator (no-break, en and em, thin, ideographic, ...),
+// the blank Braille pattern and the null notehead, which can pad a value or push part of it
+// out of sight. Runs of combining marks (which can draw over neighbouring text) are cut to two.
+const INVISIBLE = /(?![\n\t ])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0\u{1D159}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 const MARK_RUN = /(\p{M}{2})\p{M}+/gu;
 
+/** Text as the page draws it: every character above made visible. Every string given to the
+ * DOM builder goes through this (dom.ts), so a call site cannot forget it; text put in by
+ * another way (textContent) is passed through it by hand. Applying it twice changes nothing. */
 export function visibleText(s: unknown): string {
   const str = typeof s === "string" ? s : s === undefined || s === null ? "" : String(s);
   return str

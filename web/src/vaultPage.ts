@@ -5,7 +5,7 @@
 // and are dropped on hide, save, navigation and pagehide.
 import { type Api } from "./api";
 import { approvalCard, fact, moreBelow, reasonBox } from "./card";
-import { type Child, append, h, replace } from "./dom";
+import { type Child, append, asIs, h, replace } from "./dom";
 import { reasonField } from "./reason";
 import type { ActionChoice, ActionTarget } from "./flows";
 import { countdown, duration, newestFirst, visibleText as vt } from "./format";
@@ -281,7 +281,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
     handout
       ? `Hand out the private key of ${set.set_title} to ${req.host}, once. It leaves aqmas and cannot be recalled; to end its use, remove its public line wherever it is installed.`
       : `SSH logins with key ${set.set_title} from host ${req.host} for ${duration(c.ttl)}: at most ${c.max} login${c.max === 1 ? "" : "s"}, to any server that accepts its public line. Each one is logged.${c.ttl > req.soft_cap_seconds ? " BEYOND SOFT CAP." : ""}${c.standing > 0 ? ` DON'T ASK AGAIN for ${duration(c.standing)}: the same request from ${req.host} at ${req.address} gets the same logins without asking you (you can stop it on Approvals).` : ""}`;
-  const describe = () => (blunt.textContent = grantText(choice()));
+  const describe = () => (blunt.textContent = vt(grantText(choice())));
   const controls: Child[] = [];
   if (!handout) {
     const maxMin = Math.max(1, Math.floor(req.ttl_seconds / 60));
@@ -479,7 +479,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
     const c = choice();
     minutes.disabled = count.disabled = once.checked;
     blunt.className = c.ttl === 0 && c.standing === 0 ? "muted" : "warn";
-    blunt.textContent = grantText(c);
+    blunt.textContent = vt(grantText(c));
   };
   const controls: Child[] = [];
   if (timed) {
@@ -1132,7 +1132,7 @@ export class VaultForms {
                       if (f && isFile(f)) download(f.file, f.bytes);
                     }),
                   )
-                : h("div", { class: "revealed-item" }, h("div", { class: "revealed-name" }, h("span", { class: "mono" }, vt(e.name)), copyButton(() => text(i))), h("pre", { class: "mono revealed-value", tabindex: "0" }, e.value)),
+                : h("div", { class: "revealed-item" }, h("div", { class: "revealed-name" }, h("span", { class: "mono" }, vt(e.name)), copyButton(() => text(i))), h("pre", { class: "mono revealed-value", tabindex: "0" }, asIs(e.value))),
             ),
           );
           timer = window.setInterval(() => {

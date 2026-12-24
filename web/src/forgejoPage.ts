@@ -688,7 +688,7 @@ function grantCard(host: VaultHost, seal: SealView, state: VaultState, req: FJOw
     const p = choiceProblem(req, choice());
     blunt.className = p ? "error" : hi ? "bad" : "warn";
     const on = [c.repositories.join(", "), c.registry?.length ? `the registry of ${c.registry.join(", ")}` : ""].filter(Boolean).join(" and ");
-    blunt.textContent = p ? "Not possible: " + p : `${req.host} may act as the bot ${req.login} on ${on || "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`;
+    blunt.textContent = vt(p ? "Not possible: " + p : `${req.host} may act as the bot ${req.login} on ${on || "no repository"} at ${c.level}${c.caps.length ? ` with ${c.caps.join(", ")}` : ""} for ${duration(c.ttl_seconds)}.`);
   };
   // A request with no high-risk capability is approved from the card, its text prepared
   // beforehand (decision 261210-140000-01); narrowing only lowers the risk. One that asks for a

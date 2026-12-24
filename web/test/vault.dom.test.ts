@@ -123,12 +123,14 @@ describe("Vault tab in a DOM", () => {
     expect(box.querySelector("script")).toBeNull();
     expect(box.textContent).toContain('<img src=x onerror="window.pwned=1">');
     expect(box.textContent).toContain("⟨U+202E⟩");
-    // A value with markup, saved through the form and revealed again.
+    // A value with markup, a no-break space, a zero-width space and a bidi override, saved
+    // through the form and revealed again.
+    const SECRET = EVIL + "\u00a0\u200b\u202eend";
     click(page.el, "Add a key");
     const row = page.el.querySelector(".kv-row")!;
     const name = row.querySelector("input")!, value = row.querySelector("textarea")!;
     name.value = "APP_HTML";
-    value.value = EVIL;
+    value.value = SECRET;
     value.dispatchEvent(new win.Event("input") as unknown as Event);
     expect(page.el.querySelector(".vault-changes")!.textContent).toContain("APP_HTML added");
     click(page.el, "Review and save…");
@@ -142,7 +144,9 @@ describe("Vault tab in a DOM", () => {
     await until(() => !!page.el.querySelector(".vault-confirm .confirm"));
     click(page.el, "Reveal with passkey");
     await until(() => !!page.el.querySelector(".revealed-value"));
-    expect(page.el.querySelector(".revealed-value")!.textContent).toBe(EVIL);
+    // A revealed value is drawn exactly as it is (the owner may select and copy it): its
+    // characters are the secret's own, so none is replaced by a marker.
+    expect(page.el.querySelector(".revealed-value")!.textContent).toBe(SECRET);
     expect(page.el.querySelector("img")).toBeNull();
     expect(page.el.querySelector("script")).toBeNull();
     expect((win as unknown as { pwned?: number }).pwned).toBeUndefined();

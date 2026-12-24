@@ -1,6 +1,11 @@
 // Tiny DOM builder. Text always goes in through text nodes (never HTML parsing), attributes
 // through setAttribute with an allow-list, events through addEventListener. Nothing in this
 // app assigns innerHTML/outerHTML or uses insertAdjacentHTML (a test enforces that).
+//
+// Every string child is drawn through visibleText (format.ts): invisible, direction-changing
+// and blank characters show as markers whether or not the call site thought of it. Text that
+// must be drawn exactly as it is goes in as asIs(text).
+import { visibleText } from "./format";
 
 export type Child = Node | string | number | null | undefined | false | Child[];
 
@@ -37,11 +42,19 @@ const ALLOWED = new Set([
   "enterkeyhint", "spellcheck", "tabindex", "dir", "datetime", "placeholder", "maxlength",
 ]);
 
+/** Text drawn exactly as it is, every character the value's own: for the few places where
+ * the owner selects or copies what is shown (a revealed secret). Everything else is marked. */
+export function asIs(text: string): Text {
+  return document.createTextNode(text);
+}
+
 export function append(parent: Node, children: Child[]): void {
+  // A textarea's text is its value (what the owner edits and sends back), not something drawn.
+  const drawn = parent.nodeName !== "TEXTAREA";
   for (const c of children) {
     if (c === null || c === undefined || c === false) continue;
     if (Array.isArray(c)) append(parent, c);
-    else if (typeof c === "string" || typeof c === "number") parent.appendChild(document.createTextNode(String(c)));
+    else if (typeof c === "string" || typeof c === "number") parent.appendChild(document.createTextNode(drawn ? visibleText(c) : String(c)));
     else parent.appendChild(c);
   }
 }
