@@ -128,6 +128,8 @@ ceiling; one set under a higher ceiling is kept when the ceiling is lowered, but
 card stop at the ceiling (decision `261217-163555-01`). A rule matches the
 same enrolment and address, item revision, a level not above and capabilities a subset, and a
 TTL within the approved one; it keeps the item's bucket open while it lives (BUCKETS.md §5).
+It ends at its time, on its own Revoke, and when the owner revokes the grant it came with or a
+grant it approved (the other grants it approved end too).
 Batches and approval windows never decide Linear requests.
 
 | Bound | Default | Range |

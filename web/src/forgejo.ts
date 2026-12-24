@@ -274,7 +274,7 @@ export function decisionWords(set: VaultSet, req: FJOwnerRequest, action: FJDeci
   const reg = (rec.registry as string[] | undefined) ?? [];
   const repos = [(rec.repositories as string[]).join(", "), reg.length ? `the CONTAINER REGISTRY of ${reg.join(", ")} (${rec.level === "write" ? "push and pull" : "pull"})` : ""].filter(Boolean).join(" and ") || "no repository";
   const caps = (rec.caps as string[]).filter((c) => !(c === "registry" && reg.length)).map((c) => (isHighRisk(c) ? c.toUpperCase() : c)).join(", ");
-  if (action === "forgejo-revoke") return `End ${who}'s ${rec.level} grant on ${repos}${caps ? ` with ${caps}` : ""} now${req.standing_until ? ", and its “don't ask again” rule" : ""}. The next call through aqmas is refused.`;
+  if (action === "forgejo-revoke") return `End ${who}'s ${rec.level} grant on ${repos}${caps ? ` with ${caps}` : ""} now${req.standing_until ? ", and its “don't ask again” rule" : req.rule ? ", and the “don't ask again” rule that approved it, with that rule's other grants" : ""}. The next call through aqmas is refused.`;
   if (action === "forgejo-standing-revoke") return `Stop “don't ask again” for ${who} on ${repos}. The current grant runs on until it ends.`;
   const ttl = rec.ttl_seconds as number, st = rec.standing_seconds as number;
   return `${who} may act AS THE BOT ${req.login} on Forgejo, ${rec.level === "write" ? "reading and WRITING" : "reading"} ${repos}${caps ? `, with ${caps}` : ""}, for ${Math.round(ttl / 60)} min${rec.beyond_soft_cap ? " — BEYOND SOFT CAP" : ""}${st ? `; the same request from this host is approved without asking you for ${Math.round(st / 3600)} h` : ""}.${rec.high_risk ? " HIGH RISK." : ""}`;

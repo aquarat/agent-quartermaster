@@ -20,6 +20,12 @@ those decisions in their "owner decisions" sections.
   confirmation name the rule; a grant the host gives back itself leaves the rule; the grant
   whose approval made a rule is not ended by revoking a grant the rule approved (awaits the
   owner's confirmation).
+- `261224-202505-01-proxy-grant-revoke-ends-the-rule-that-approved-it.md`: the same for
+  GitHub, Forgejo and Linear: revoking a grant that a rule approved (`github-revoke`,
+  `forgejo-revoke`, `linear-revoke`) also ends that rule and its other grants (revoking the
+  grant a rule came with always did); SSH, exec, Cloudflare and env already ended both; a
+  workload launcher's automatic approval and policy automatic approvals are settings with
+  their own off switch and are left as they are.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

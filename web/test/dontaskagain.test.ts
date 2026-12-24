@@ -62,6 +62,30 @@ describe("keys: don't ask again", () => {
   });
 });
 
+// Revoking a grant ends the rule behind it, and the confirmation names that rule: the one the
+// grant came with, or the one that approved it (the broker ends both kinds).
+import { decisionWords as ghWords, type GHOwnerRequest } from "../src/github";
+import { decisionWords as fjWords } from "../src/forgejo";
+import { decisionWords as linWords } from "../src/linear";
+import type { FJOwnerRequest, LinOwnerRequest } from "../src/types";
+
+describe("GitHub, Forgejo, Linear: what a revoke ends", () => {
+  const set = {} as VaultSet;
+  const rec = { repositories: ["acme/web"], level: "read", caps: [] };
+  const req = (extra: object) => ({ host: "h", address: "192.0.2.1", ...extra }) as unknown;
+  test("the confirmation names the rule that ends with the grant", () => {
+    for (const words of [
+      (r: unknown) => ghWords(set, r as GHOwnerRequest, "github-revoke", rec),
+      (r: unknown) => fjWords(set, r as FJOwnerRequest, "forgejo-revoke", rec),
+      (r: unknown) => linWords(set, r as LinOwnerRequest, "linear-revoke", rec),
+    ]) {
+      expect(words(req({}))).not.toContain("don't ask again");
+      expect(words(req({ standing_until: Date.now() + 60_000 }))).toContain("and its “don't ask again” rule");
+      expect(words(req({ rule: "01RULE" }))).toContain("and the “don't ask again” rule that approved it, with that rule's other grants");
+    }
+  });
+});
+
 // ---- the signing rule end to end against the mock: what the passkey signs ----
 import { afterAll, beforeAll } from "bun:test";
 import { createApi } from "../src/api";

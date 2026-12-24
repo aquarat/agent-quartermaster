@@ -3982,7 +3982,9 @@ in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level`
 and standing revoke sign the approved values (`repositories`, `level`, `caps` as granted,
 `ttl_seconds` the granted TTL, `high_risk` of the granted access, `beyond_soft_cap` from that
 TTL) with `standing_seconds` 0; standing revoke adds `standing_until` (ms). Revoke ends the grant,
-its rule and the grants the rule approved; standing revoke ends the rule and the grants it
+its rule and the grants the rule approved; revoking a grant that a rule approved also ends that
+rule and the other grants it approved (the audit row adds `rule_ended=`; the same for
+`forgejo-revoke` and `linear-revoke`); standing revoke ends the rule and the grants it
 approved, not the grant it came with. The reason is never signed.
 
 Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):

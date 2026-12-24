@@ -269,7 +269,8 @@ A call is checked when it starts and runs to its end even if the grant expires m
 each new call needs a live grant. The owner's **Revoke** cuts the grant's calls in flight at
 once. Every 15 seconds a call in flight also looks at its grant again and is cut when the
 owner has taken it back by any other route: Revoke of the "don't ask again" grant that
-approved it, the host's enrolment revoked, its admission or the organisation's policy
+approved it or of another grant that rule approved (either ends the rule and every grant it
+approved), the host's enrolment revoked, its admission or the organisation's policy
 changed, the item's bounds or token changed, or the item deleted. Only the grant's natural
 end and the host's own `aqmas fj end` let calls run on. The CLI asks for the next grant
 before the current one ends (§6.5).

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -474,12 +475,23 @@ func (s *Server) applyGitHub(ctx context.Context, q *store.Q, sess, action, id s
 		if err != nil {
 			return nil, "", "", "", err
 		}
+		ended := ""
 		switch action {
 		case "github-deny":
 			err = q.DecideGH(ctx, id, "denied", "", ghaccess.Access{}, 0, 0, 0)
 		case "github-revoke":
 			err = q.EndGH(ctx, id)
 			s.seal.pool.release("gh:"+id, "ghstanding:"+id)
+			if err == nil && v.Rule != "" {
+				// The rule that approved this grant ends with it, as the rule its own approval
+				// made does: otherwise the host's next request would be approved again at once.
+				if err = q.StopGHStanding(ctx, v.Rule, now); err == nil {
+					ended = " rule_ended=" + v.Rule
+				} else if errors.Is(err, store.ErrConflict) {
+					err = nil // that rule had ended already
+				}
+				s.seal.pool.release("ghstanding:" + v.Rule)
+			}
 		default:
 			err = q.StopGHStanding(ctx, id, now)
 			s.seal.pool.release("ghstanding:" + id)
@@ -487,7 +499,7 @@ func (s *Server) applyGitHub(ctx context.Context, q *store.Q, sess, action, id s
 		if err != nil {
 			return nil, "", "", "", errConflict("the request changed; reload")
 		}
-		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host, fmt.Sprintf("GitHub for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "github-")), nil
+		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host + ended, fmt.Sprintf("GitHub for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "github-")), nil
 	}
 	return nil, "", "", "", errBad("unknown vault action")
 }

@@ -263,6 +263,9 @@ keep it, not raise it), but rules and the card stop at the ceiling (decision
 address, item revision, repositories covered by the approved ones, a level not above, capabilities
 a subset and a TTL within the approved one. It keeps the item's bucket open while it lives
 (BUCKETS.md §5); after a restart the first matching request is a card whose tap re-arms it.
+It ends at its time, on its own Revoke, and when the owner revokes the grant it came with or a
+grant it approved (the other grants it approved end too; Forgejo and Linear items alike). A
+grant the host ends itself leaves the rule.
 Batches and approval windows never decide GitHub requests.
 
 Bounds, signed at `github-create` and changed by `github-bounds` (one tap, revision bump that

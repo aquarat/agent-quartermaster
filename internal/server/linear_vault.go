@@ -677,12 +677,23 @@ func (s *Server) applyLinear(ctx context.Context, q *store.Q, sess, action, id s
 		if err != nil {
 			return nil, "", "", "", err
 		}
+		ended := ""
 		switch action {
 		case "linear-deny":
 			err = q.DecideLin(ctx, id, "denied", "", linaccess.Access{}, 0, 0, 0)
 		case "linear-revoke":
 			err = q.EndLin(ctx, id)
 			s.seal.pool.release("lin:"+id, "linstanding:"+id)
+			if err == nil && v.Rule != "" {
+				// The rule that approved this grant ends with it, as the rule its own approval
+				// made does: otherwise the host's next request would be approved again at once.
+				if err = q.StopLinStanding(ctx, v.Rule, now); err == nil {
+					ended = " rule_ended=" + v.Rule
+				} else if errors.Is(err, store.ErrConflict) {
+					err = nil // that rule had ended already
+				}
+				s.seal.pool.release("linstanding:" + v.Rule)
+			}
 		default:
 			err = q.StopLinStanding(ctx, id, now)
 			s.seal.pool.release("linstanding:" + id)
@@ -690,7 +701,7 @@ func (s *Server) applyLinear(ctx context.Context, q *store.Q, sess, action, id s
 		if err != nil {
 			return nil, "", "", "", errConflict("the request changed; reload")
 		}
-		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host, fmt.Sprintf("Linear for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "linear-")), nil
+		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host + ended, fmt.Sprintf("Linear for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "linear-")), nil
 	}
 	return nil, "", "", "", errBad("unknown vault action")
 }
