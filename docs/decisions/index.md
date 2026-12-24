@@ -11,6 +11,15 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Toolchain and release workflows (security review of 0.27.0)
+
+- `261224-202716-01-go-1-27-5-toolchain-pin.md`: Go 1.27.5 is the pinned toolchain (six
+  standard-library advisories in 1.27.4) and `go.mod` follows the pin; the installer builds
+  with the toolchains already on the bastion and never with the candidate's, so a bastion on
+  an earlier release replaces `/opt/aqmas-tools` by hand before it can install a release with
+  the new pin (procedure in `UPDATES.md`); a toolchain change through the page is left to the
+  owner.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

@@ -60,7 +60,7 @@ Dropping a second source is a decision for the owner at the machine, never a sid
 
 ## Rebuild a release
 
-Use a clean checkout of the exact tag, a clean environment, Go 1.27.4 and Bun 1.4.4. `bash ci/toolchains.sh /path/to/new-directory` installs the pinned Linux distributions after checking their archive SHA-256. Add its `go/bin` and `bin` to `PATH`. The version comes from `VERSION`; the separate commit stamp identifies the source for diffs. Go targets are explicit (`CGO_ENABLED=0`, baseline ISA, `-trimpath -buildvcs=false`, stripped symbols). The release web build has no runtime npm dependencies and uses the frozen lockfile in production/offline mode. Development/web tests need `cd web && bun install --frozen-lockfile`.
+Use a clean checkout of the exact tag, a clean environment, Go 1.27.5 and Bun 1.4.4 (releases up to 0.27.0: Go 1.27.4; the tag's own `ci/toolchains.sh` and `make pins` say which). `bash ci/toolchains.sh /path/to/new-directory` installs the pinned Linux distributions after checking their archive SHA-256. Add its `go/bin` and `bin` to `PATH`. The version comes from `VERSION`; the separate commit stamp identifies the source for diffs. Go targets are explicit (`CGO_ENABLED=0`, baseline ISA, `-trimpath -buildvcs=false`, stripped symbols). The release web build has no runtime npm dependencies and uses the frozen lockfile in production/offline mode. Development/web tests need `cd web && bun install --frozen-lockfile`.
 
 ```sh
 make release
@@ -210,7 +210,51 @@ cache or the pins. Give `/var/lib/aqmas/update.git` its own size-limited filesys
 project quota so remote git objects cannot fill the credential database volume. Rehearse an
 update and rollback on a disposable bastion before relying on it. A failed build or check
 needs a fresh approval; `journalctl -u aqmas-maint.service` has the detail. A pinned
-toolchain bump or a changed unit file is still a manual change on the machine.
+toolchain bump or a changed unit file is still a manual change on the machine
+(for the toolchains: [the next section](#a-release-that-changes-the-pinned-toolchains)).
+
+### A release that changes the pinned toolchains
+
+The installer builds with the toolchains that are already on the machine: `/opt/aqmas-tools`,
+mounted read-only into the sandbox, with `GOTOOLCHAIN=local` and no network while it builds.
+"Enable self-update" put them there from the pins compiled into the broker that ran it. An
+update does not touch them, and the installer never takes a toolchain from the release it is
+building: that would be the candidate choosing its own compiler.
+
+A release whose `ci/toolchains.sh` names another Go or Bun can therefore not be installed
+until the machine has that toolchain. The attempt stops before anything is changed and the
+page reports "Update refused or build failed"; the journal has the reason: for a newer Go,
+`go: go.mod requires go >= X (running go Y; GOTOOLCHAIN=local)` at the dependency step,
+otherwise `need Go X and Bun Y` from `make pins`. (Built with another toolchain, the binaries
+would not have the published hashes anyway.)
+
+**Releases up to 0.27.0 pin Go 1.27.4; later releases pin Go 1.27.5** (six standard-library
+advisories fixed; Bun stays 1.4.4). Before approving the first upgrade across a pin change, on
+the bastion:
+
+1. Take `ci/toolchains.sh` from a clean checkout of the tag you are about to install and
+   read its change: the upgrade card's diff shows it, and it should be the version in the
+   download address and one archive checksum per architecture, nothing else. Go publishes
+   its checksums at <https://go.dev/dl/>. The script runs as root in the next step, outside
+   any sandbox, as it does in "Enable self-update".
+2. Replace the toolchains (the last line is what "Enable self-update" does after installing:
+   the unprivileged builder must be able to read them, and only root to write):
+
+   ```sh
+   sudo mv /opt/aqmas-tools /opt/aqmas-tools.before-upgrade
+   sudo bash ci/toolchains.sh /opt/aqmas-tools
+   sudo chmod -R a+rX,go-w /opt/aqmas-tools
+   ```
+
+3. Approve the upgrade. Do not run "Enable self-update" in between: the broker still running
+   would put its own pins back. Once the new release runs and is healthy, remove
+   `/opt/aqmas-tools.before-upgrade`; its "Enable self-update" finds its pins installed and
+   leaves them.
+
+An upgrade approved before this was done fails as described and changes nothing; replace the
+toolchains and approve again. The automatic rollback right after an install is unaffected,
+and the toolchains need not go back with the binary: they are used only to build newer
+releases. Fleet CLIs build nothing and need nothing.
 
 ### Upgrading from 0.8.1
 

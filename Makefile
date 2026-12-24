@@ -18,7 +18,7 @@ all: build
 
 .PHONY: release verify-release pins
 pins:
-	@test "$$($(GO) env GOVERSION)" = go1.27.4 && test "$$($(BUN) --version)" = 1.4.4 || { echo 'need Go 1.27.4 and Bun 1.4.4'; exit 1; }
+	@test "$$($(GO) env GOVERSION)" = go1.27.5 && test "$$($(BUN) --version)" = 1.4.4 || { echo 'need Go 1.27.5 and Bun 1.4.4'; exit 1; }
 	@test '$(VERSION)' = "$$(cat VERSION)" && grep -Exq '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' VERSION
 	@test $$(wc -l < VERSION) -eq 1 && test $$(printf %s '$(COMMIT)' | wc -c) -eq 40
 

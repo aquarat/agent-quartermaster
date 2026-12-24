@@ -10,6 +10,6 @@ var Toolchains string
 
 // GoVersion and BunVersion are what toolchains.sh installs (and `make pins` requires).
 const (
-	GoVersion  = "go1.27.4"
+	GoVersion  = "go1.27.5"
 	BunVersion = "1.4.4"
 )
