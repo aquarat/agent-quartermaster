@@ -37,13 +37,15 @@ import (
 //     may select identity fields only (id, url, number, title, name, state, oid, ...); anything
 //     more is refused, with or without CapAccount.
 //   - Owners (users, organisations, bots, teams, ...): identity fields are free; any other field
-//     of an owner needs CapAccount (lists: repositories, organisations, stars, ...). In an
+//     of an owner needs CapAccount (lists: repositories, organisations, stars, ...), inside a
+//     fragment on an interface the owner shares with other types too (under). In an
 //     owner's `repositories` list a repository may also select metadata from a closed list
 //     (repolist.go), never content.
 //   - Gists need CapGists.
 //   - Fields of an own object that need a capability (fieldCaps: collaborators and deploy keys
 //     CapAdmin, the token owner's commit e-mail addresses CapUser), and fields refused whatever
-//     the grant (refusedFields: a repository's clone token and other credentials).
+//     the grant (refusedFields: a repository's clone token and other credentials, the
+//     administration data of an organisation or an enterprise).
 //   - Mutations: only those in mutationRules, with their capabilities; every ID-typed argument
 //     and input field is resolved and must belong to a repository (which the call then touches)
 //     or be an owner; a ProjectV2 node needs CapAccount; an organisation-owned ruleset needs
@@ -604,11 +606,7 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 				return
 			}
 		case *ast.InlineFragment:
-			cond := x.TypeCondition
-			if cond == "" {
-				cond = parent
-			}
-			g.walk(x.SelectionSet, cond, own, depth+1)
+			g.walk(x.SelectionSet, g.under(parent, x.TypeCondition), own, depth+1)
 		case *ast.FragmentSpread:
 			if x.Definition == nil {
 				continue
@@ -618,9 +616,20 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 				continue
 			}
 			g.memo[key] = true
-			g.walk(x.Definition.SelectionSet, x.Definition.TypeCondition, own, depth+1)
+			g.walk(x.Definition.SelectionSet, g.under(parent, x.Definition.TypeCondition), own, depth+1)
 		}
 	}
+}
+
+// under is the type a fragment's selection is judged as: the type the fragment is on, except
+// that an owner stays an owner inside a fragment on a type that is not one, such as an
+// interface it shares with repository-scoped types (ProjectV2Owner, PackageOwner, Node). The
+// object there is still the owner, so its fields need CapAccount like its others.
+func (g *gqlWalk) under(parent, cond string) string {
+	if cond == "" || g.scope.owner(parent) && !g.scope.owner(cond) {
+		return parent
+	}
+	return cond
 }
 
 var identityScalars = map[string]bool{"id": true, "__typename": true, "url": true, "resourcePath": true, "number": true,
@@ -644,11 +653,20 @@ var fieldCaps = map[string]string{"Repository.collaborators": ghaccess.CapAdmin,
 // refusedFields are refused whatever the grant, with the reason the refusal gives. A field
 // that answers with a credential is one: the answer works without the proxy and for as long
 // as GitHub honours it, so the grant's address binding, its audit and its revocation would
-// not apply to it. TestCredentialFieldsJudged holds the embedded schema to this list.
+// not apply to it. TestCredentialFieldsJudged holds the embedded schema to this list. The
+// administration data of an organisation or an enterprise is another: over REST its like
+// needs CapOrg for an owner of a granted repository, and the walk does not know which
+// organisation a selection stands under, so CapAccount would read it for every one.
 var refusedFields = map[string]string{
 	"Repository.tempCloneToken":                "a clone token works without aqmas and outlives the grant; clone with git through aqmas gh",
 	"EnterpriseIdentityProvider.recoveryCodes": "single sign-on recovery codes are credentials",
+	"Organization.samlIdentityProvider":        orgAdminData,
+	"Organization.ipAllowListEntries":          orgAdminData,
+	"Organization.domains":                     orgAdminData,
+	"Enterprise.ownerInfo":                     "an enterprise's administration data (administrators, single sign-on, allow lists, policies) is outside what a grant describes",
 }
+
+const orgAdminData = "an organisation's single sign-on identities, IP allow list and verified domains are administration data, outside what account reads"
 
 // fieldOf names a field by the type whose selection it stands in, as validation matched it
 // (the type a fragment is on, where there is one), else by the walk's parent.

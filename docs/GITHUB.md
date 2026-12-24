@@ -570,7 +570,10 @@ level and capabilities; a call that maps to nothing is refused.
   * **Owners** (users, organisations, bots, teams, mannequins, enterprises and interfaces of
     them): identity fields (`id`, `login`, `name`, `databaseId`, `url`, `avatarUrl`, `slug`,
     a team's `organization`) are free; any other field of an owner needs `account` (lists:
-    repositories, organisations, stars, ...), and what it reaches is foreign. `viewer`,
+    repositories, organisations, stars, ...), and what it reaches is foreign. An owner stays
+    an owner inside a fragment on a type it shares with repository-scoped ones (`... on
+    ProjectV2Owner`, `... on PackageOwner`, `... on Node`): what is selected there needs
+    `account` as it does without the fragment (decision `261224-202927-01`). `viewer`,
     `user`, `organization`, `repositoryOwner` and `enterprise` start foreign; `rateLimit`,
     `meta`, `license(s)`, `codeOfConduct(s)` are free; `resource(url:)` is refused; any other
     top-level field needs `account` and is foreign. Gists need `gists`; `Repository.collaborators`
@@ -586,7 +589,14 @@ level and capabilities; a call that maps to nothing is refused.
     refused on a granted repository too, under any alias and through any fragment. A test
     holds the embedded schema to the list: a field whose name looks like a credential
     (`token`, `secret`, `password`, ...) must be refused or listed as looked at, so a schema
-    refresh that adds one fails until someone decides.
+    refresh that adds one fails until someone decides. Refused in the same way (decision
+    `261224-202927-01`): an organisation's `samlIdentityProvider` (single sign-on settings and
+    the identities of its members), `ipAllowListEntries` and `domains`, and an enterprise's
+    `ownerInfo` (its administrators, sign-on, allow lists and policies). They are
+    administration data; over REST the like needs `org` for an organisation that owns a
+    granted repository, and the walk cannot tell which organisation a selection stands under,
+    so `account` would have read them for every organisation. The rest of an organisation
+    (profile, members, teams by name) reads with `account` as before.
   * **An owner's repository list** (decision `261223-144007-01`): `repositories` of a `User`,
     an `Organization` or a `RepositoryOwner` (`viewer`, `user(login:)`, `organization(login:)`,
     `repositoryOwner(login:)`, an owner node, the owner of an own repository), with any of its

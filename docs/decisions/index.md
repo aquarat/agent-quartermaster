@@ -26,6 +26,12 @@ those decisions in their "owner decisions" sections.
   resolves to the repository of what it holds, a draft to none); the other nineteen
   Projects mutations the table held (delete, publish, copy, fields, drafts, item values)
   are refused whatever the grant, as `gh project` is.
+- `261224-202927-01-github-account-owner-reads.md`: an owner stays an owner inside a
+  fragment on an interface it shares with repository-scoped types (`... on ProjectV2Owner`,
+  `... on PackageOwner`), so its projects and packages need `account` there too; an
+  organisation's `samlIdentityProvider`, `ipAllowListEntries` and `domains` and an
+  enterprise's `ownerInfo` are refused whatever the grant (administration data that
+  `account` read for every organisation).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

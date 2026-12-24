@@ -92,6 +92,75 @@ func TestCommitEmailsNeedUser(t *testing.T) {
 		want{repos: web, level: ghaccess.LevelWrite, caps: []string{"user"}, write: true})
 }
 
+// An organisation's single sign-on identities, IP allow list and verified domains, and an
+// enterprise's owner information, are administration data: `account` does not read them,
+// however the organisation was reached.
+func TestOwnerAdministrationRefused(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"allow list":             {`{ organization(login:"acme") { ipAllowListEntries(first:100) { nodes { allowListValue name isActive } } } }`, "Organization.ipAllowListEntries"},
+		"single sign-on":         {`{ organization(login:"acme") { samlIdentityProvider { ssoUrl issuer externalIdentities(first:100) { nodes { samlIdentity { nameId } user { login } } } } } }`, "Organization.samlIdentityProvider"},
+		"domains":                {`{ organization(login:"acme") { domains(first:10) { nodes { domain verificationToken } } } }`, "Organization.domains"},
+		"enterprise":             {`{ enterprise(slug:"acme") { ownerInfo { admins(first:5) { totalCount } } } }`, "Enterprise.ownerInfo"},
+		"enterprise sign-on":     {`{ enterprise(slug:"acme") { ownerInfo { samlIdentityProvider { recoveryCodes } } } }`, "Enterprise.ownerInfo"},
+		"under an alias":         {`{ organization(login:"acme") { repositories: domains(first:1) { totalCount } } }`, "Organization.domains"},
+		"by node":                {`{ node(id:"O_acme") { ... on Organization { domains(first:1) { totalCount } } } }`, "Organization.domains"},
+		"the owner's own":        {`{ viewer { organizations(first:5) { nodes { login samlIdentityProvider { ssoUrl } } } } }`, "Organization.samlIdentityProvider"},
+		"a repository's owner":   {`{ repository(owner:"acme", name:"web") { owner { ... on Organization { ipAllowListEntries(first:1) { totalCount } } } } }`, "Organization.ipAllowListEntries"},
+		"repositoryOwner":        {`{ repositoryOwner(login:"acme") { ... on Organization { domains(first:1) { totalCount } } } }`, "Organization.domains"},
+		"named fragment":         {`{ organization(login:"acme") { ...O } } fragment O on Organization { login domains(first:1) { totalCount } }`, "Organization.domains"},
+		"nested inline fragment": {`{ organization(login:"acme") { ... on Node { ... on Organization { domains(first:1) { totalCount } } } } }`, "Organization.domains"},
+	} {
+		if msg := refusalFor(t, name, gql(c[0], nil, "")); !strings.Contains(msg, c[1]+" is not available through aqmas") {
+			t.Errorf("%s: refused for another reason: %q", name, msg)
+		}
+	}
+	// The rest of an organisation reads with account, as before.
+	check(t, "organisation", gql(`{ organization(login:"acme") { login name description membersWithRole(first:5) { totalCount } teams(first:5) { nodes { name slug } } } }`, nil, ""), want{caps: []string{"account"}})
+	check(t, "enterprise", gql(`{ enterprise(slug:"acme") { name slug } }`, nil, ""), want{})
+}
+
+// An owner stays an owner inside a fragment on an interface it shares with repository-scoped
+// types: what is selected there needs `account`, as it does without the fragment.
+func TestOwnerUnderSharedInterface(t *testing.T) {
+	acct := want{caps: []string{"account"}}
+	for _, c := range []struct {
+		name, q string
+		w       want
+	}{
+		{"projects, plain", `{ viewer { projectsV2(first:50) { nodes { title number url } } } }`, acct},
+		{"projects", `{ viewer { ... on ProjectV2Owner { projectsV2(first:50) { nodes { title number url } } } } }`, acct},
+		{"packages", `{ viewer { ... on PackageOwner { packages(first:50) { nodes { name id } } } } }`, acct},
+		{"one project", `{ viewer { ... on ProjectV2Owner { projectV2(number:1) { title } } } }`, acct},
+		{"named fragment", `{ viewer { ...P } } fragment P on ProjectV2Owner { projectsV2(first:5) { nodes { title } } }`, acct},
+		{"nested fragments", `{ viewer { ... on Node { ... on ProjectV2Owner { projectsV2(first:5) { nodes { title } } } } } }`, acct},
+		{"a named fragment inside an inline one", `{ viewer { ... on Node { ...P } } } fragment P on ProjectV2Owner { projectsV2(first:5) { nodes { title } } }`, acct},
+		{"a user", `{ user(login:"alice") { ... on ProjectV2Owner { projectsV2(first:5) { nodes { title } } } } }`, acct},
+		{"an organisation", `{ organization(login:"acme") { ... on ProjectV2Owner { projectsV2(first:5) { nodes { title } } } } }`, acct},
+		{"a repository owner", `{ repositoryOwner(login:"acme") { ... on ProjectV2Recent { recentProjects(first:5) { nodes { title } } } } }`, acct},
+		{"an owner node", `{ node(id:"U_alice") { ... on PackageOwner { packages(first:5) { nodes { name } } } } }`, acct},
+		{"the owner of a granted repository", `{ repository(owner:"acme", name:"web") { owner { ... on ProjectV2Owner { projectsV2(first:5) { nodes { title } } } } } }`, want{repos: web, caps: []string{"account"}}},
+		{"back to the owner's own type", `{ organization(login:"acme") { ... on Node { ... on Organization { description } } } }`, acct},
+		// Identity fields stay free there, and content stays refused.
+		{"identity", `{ viewer { login ... on Node { id } ... on ProjectV2Owner { id } } }`, want{}},
+		{"beyond identity", `{ viewer { ... on ProjectV2Owner { projectsV2(first:5) { nodes { items(first:5) { nodes { id } } } } } } }`, want{status: 403}},
+		// The same interface on a repository's own object is that object's, as before.
+		{"an issue's projects", `{ repository(owner:"acme", name:"web") { issue(number:1) { ... on ProjectV2Owner { projectsV2(first:5) { nodes { title } } } } } }`, want{repos: web}},
+		{"a repository's packages", `{ repository(owner:"acme", name:"web") { ... on PackageOwner { packages(first:5) { nodes { name } } } } }`, want{repos: web}},
+	} {
+		check(t, c.name, gql(c.q, nil, ""), c.w)
+		if slices.Equal(c.w.caps, []string{"account"}) {
+			n := needOf(t, c.name, gql(c.q, nil, ""))
+			g := ghaccess.Access{Repositories: []string{"acme/web"}, Level: ghaccess.LevelWrite, Caps: []string{ghaccess.CapGists}}
+			if g.Allows(n) {
+				t.Errorf("%s: allowed without account", c.name)
+			}
+			if m := ghaccess.Missing(g, n); m != "--cap account" {
+				t.Errorf("%s: missing %q", c.name, m)
+			}
+		}
+	}
+}
+
 // The two tables name fields of the embedded schema.
 func TestFieldTablesInSchema(t *testing.T) {
 	sch, err := Schema()
