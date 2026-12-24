@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -165,6 +166,183 @@ func TestClassifier(t *testing.T) {
 	}
 	if !High([]string{FlagIndirect}) || High([]string{}) || High([]string{""}) {
 		t.Fatal("tiers")
+	}
+}
+
+// A wrapper the lists do not name must not give what follows it the ordinary tier: after a
+// first word that is in no list, every later word is a command position. The wrappers the
+// lists do name are flagged by their own name.
+func TestClassifierUnknownFirstWord(t *testing.T) {
+	high := map[string][]string{
+		"shell":                {"frobnicate", "sh", "-c", "id"},
+		"shell after options":  {"frobnicate", "--limit=3", "-v", "bash", "-c", "id"},
+		"shell by path":        {"/opt/tools/frobnicate", "x", "/bin/dash", "-c", "id"},
+		"interpreter":          {"frobnicate", "python3", "-c", "1"},
+		"interpreter version":  {"frobnicate", "perl5.36", "-e", "1"},
+		"editor":               {"frobnicate", "vim", "-c", ":!id"},
+		"privilege tool":       {"frobnicate", "sudo", "id"},
+		"listed wrapper":       {"frobnicate", "env", "A=1", "id"},
+		"upper case":           {"frobnicate", "BASH", "-c", "id"},
+		"option value":         {"frobnicate", "--interp=python3", "x"},
+		"option command line":  {"frobnicate", "--do=sh -c id"},
+		"abbreviated option":   {"sort", "--compress-prog=sh", "x"},
+		"two unknown":          {"frobnicate", "twiddle", "sh", "-c", "id"},
+		"setarch":              {"setarch", "-R", "true"},
+		"setarch link":         {"linux64", "true"},
+		"prlimit":              {"prlimit", "--nofile=1024", "true"},
+		"runcon":               {"runcon", "unconfined_t", "true"},
+		"logsave":              {"logsave", "out", "true"},
+		"systemd-inhibit":      {"systemd-inhibit", "true"},
+		"systemd-cat":          {"systemd-cat", "true"},
+		"dbus-run-session":     {"dbus-run-session", "true"},
+		"split":                {"split", "--filter=true", "f"},
+		"sort compress":        {"sort", "--compress-program", "true", "f"},
+		"install strip":        {"install", "-s", "--strip-program=true", "a", "b"},
+		"wget askpass":         {"wget", "--use-askpass=true", "http://example.com/"},
+		"dbus-daemon":          {"frobnicate", "--dbus-daemon", "true"},
+		"wrapper, plain after": {"chronic", "ls"},
+	}
+	for name, a := range high {
+		if f := Flags("alice", false, a, nil, false); !High(f) {
+			t.Errorf("%s: %q not high (%v)", name, a, f)
+		}
+	}
+	if got := FlagText(Flags("alice", false, []string{"frobnicate", "sh", "-c", "id"}, nil, false)); got != "interpreter" {
+		t.Errorf("an unknown first word before a shell: %q", got)
+	}
+	// A first word the lists know to take plain arguments leaves them plain, and so does an
+	// unknown one before words that name no listed program.
+	ordinary := [][]string{
+		{"systemctl", "status", "mysql", "--no-pager"},
+		{"journalctl", "-u", "node", "-e", "-n", "100"},
+		{"grep", "sudo", "/var/log/auth.log"},
+		{"grep", "-c", "bash", "/etc/shells"},
+		{"pgrep", "-a", "python3"},
+		{"pidof", "node"},
+		{"which", "bash", "zsh"},
+		{"id", "git"},
+		{"getent", "group", "docker", "sudo"},
+		{"ufw", "allow", "ssh"},
+		{"kill", "-HUP", "1234"},
+		{"/usr/bin/ls", "env"},
+		{"frobnicate", "status", "nginx"},
+		{"frobnicate", "--mode=fast", "--name=web", "restart"},
+		{"/srv/app/bin/manage", "migrate", "--noinput"},
+		{"nginx", "-t"},
+		{"sort", "-k", "2", "data.txt"},
+	}
+	for _, a := range ordinary {
+		if f := Flags("alice", false, a, nil, false); len(f) != 0 {
+			t.Errorf("%q: %v", a, f)
+		}
+	}
+	// Every listed wrapper is flagged by its own name, and no plain program is flagged.
+	for _, w := range classify.Wrappers {
+		if !listed(w) || !High(Flags("alice", false, []string{w, "true"}, nil, false)) {
+			t.Errorf("wrapper %q is not flagged by its own name", w)
+		}
+	}
+	for _, p := range classify.Plain {
+		if listed(p) || UnknownProgram(p) || len(Flags("alice", false, []string{p, "bash", "sudo", "env"}, nil, false)) != 0 {
+			t.Errorf("plain program %q", p)
+		}
+	}
+	if !UnknownProgram("/opt/x/frobnicate") || UnknownProgram("/usr/bin/LS") || UnknownProgram("bash") || !ListedProgram("/bin/Bash") || ListedProgram("ls") {
+		t.Error("UnknownProgram or ListedProgram")
+	}
+	// The program a first word resolves to on the target is classified by its own name; the
+	// rule for an unknown first word stays with the command as it was asked.
+	if f := ResolvedFlags("alice", false, []string{"/usr/bin/coreutils", "bash"}, nil, false); len(f) != 0 {
+		t.Errorf("a known program that resolves to another name: %v", f)
+	}
+	if got := FlagText(ResolvedFlags("alice", false, []string{"/usr/bin/dash", "-c", "id"}, nil, false)); got != "interpreter" {
+		t.Errorf("resolves to a shell: %q", got)
+	}
+	if got := FlagText(ResolvedFlags("alice", false, []string{"/usr/bin/env", "sh"}, nil, false)); got != "indirect,interpreter" {
+		t.Errorf("resolves to a wrapper: %q", got)
+	}
+	if got := FlagText(ResolvedFlags("alice", false, []string{"/usr/bin/find", "/tmp", "-delete"}, nil, false)); got != "indirect" {
+		t.Errorf("resolves to find: %q", got)
+	}
+}
+
+// vectorCommands are the commands of the shared classifier vectors: every rule of Flags, the
+// plain arguments it must leave alone, and the rule for a first word the lists do not know.
+var vectorCommands = [][]string{
+	{"systemctl", "status", "--no-pager", "nginx.service"}, {"journalctl", "-u", "nginx.service", "--since=-2h"}, {"df", "-h"},
+	{"find", "/var/log", "-name", "*.gz"}, {"cat", "/etc/os-release"}, {"ls", "/srv/app"}, {"systemctl", "status", "info"},
+	{"journalctl", "-u", "time"}, {"ls", "bash"}, {"grep", "-e", "sudo", "/etc/group"}, {"systemctl", "status", "exec", "at.service", "Sh"},
+	{"frobnicate", "run bash now"}, {"env", "FOO=1", "id"}, {"nice", "-n", "5", "bash", "-c", "id"}, {"timeout", "5", "id"},
+	{"/usr/bin/nohup", "id"}, {"chroot", "/", "id"}, {"doas", "id"}, {"docker", "exec", "c", "id"}, {"kubectl", "exec", "pod", "--", "id"},
+	{"find", "/", "-exec", "id", ";"}, {"find", "/tmp/x", "-delete"}, {"xargs", "id"}, {"ssh", "other", "id"},
+	{"git", "-c", "core.sshCommand=id", "fetch"}, {"git", "log", "--author", "bash"}, {"awk", "BEGIN{system(\"id\")}"},
+	{"tar", "--to-command=id", "-xf", "a.tar"}, {"rsync", "-e", "ssh -i k", "a", "b:"}, {"crontab", "-l"}, {"systemd-run", "--user", "id"},
+	{"/usr/bin/BASH", "-c", "id"}, {"pypy3.10", "-c", "1"}, {"busybox", "sh"}, {"vim", "-c", ":!id"}, {"less", "/etc/hosts"},
+	{"perl5.36", "-e", "1"}, {"/lib64/ld-linux-x86-64.so.2", "/bin/id"}, {"/usr/bin/env", "sudo", "id"},
+	{"frobnicate", "--to-command=/bin/sh"}, {"frobnicate", "-o", "ProxyCommand=nc -x p %h %p"}, {"frobnicate", "-oProxyCommand=cat"},
+	{"frobnicate", "--exec", "cat"}, {"frobnicate", "-c", "core.pager=cat", "log"}, {"frobnicate", "-c", "alias.x=!id"},
+	{"frobnicate", "/bin/bash"}, {"frobnicate", "/usr/bin/sudo"}, {"tee", "/home/alice/.bashrc"}, {"cp", "/dev/stdin", "/tmp/x"}, {"wc", "-l"}, {"id"},
+	// A first word the lists do not know.
+	{"frobnicate", "sh", "-c", "id"}, {"frobnicate", "--limit=3", "-v", "bash", "-c", "id"}, {"/opt/tools/frobnicate", "x", "/bin/dash", "-c", "id"},
+	{"frobnicate", "python3", "-c", "1"}, {"frobnicate", "perl5.36", "-e", "1"}, {"frobnicate", "vim", "-c", ":!id"}, {"frobnicate", "sudo", "id"},
+	{"frobnicate", "env", "A=1", "id"}, {"frobnicate", "BASH", "-c", "id"}, {"frobnicate", "--interp=python3", "x"}, {"frobnicate", "--do=sh -c id"},
+	{"frobnicate", "--name=web", "x=sh"}, {"frobnicate", "twiddle", "sh", "-c", "id"}, {"frobnicate", "status", "nginx"},
+	{"frobnicate", "--mode=fast", "--name=web", "restart"}, {"frobnicate", "tee"}, {"/srv/app/bin/manage", "migrate", "--noinput"}, {"nginx", "-t"},
+	{"sort", "-k", "2", "data.txt"}, {"sort", "--compress-prog=sh", "x"}, {"sort", "--compress-program", "true", "f"}, {"ip", "netns", "exec", "blue", "sh"},
+	// Programs the lists know to take plain arguments.
+	{"systemctl", "status", "mysql", "--no-pager"}, {"journalctl", "-u", "node", "-e", "-n", "100"}, {"grep", "sudo", "/var/log/auth.log"},
+	{"grep", "-c", "bash", "/etc/shells"}, {"pgrep", "-a", "python3"}, {"pidof", "node"}, {"which", "bash", "zsh"}, {"id", "git"},
+	{"getent", "group", "docker", "sudo"}, {"ufw", "allow", "ssh"}, {"kill", "-HUP", "1234"}, {"/usr/bin/LS", "env"}, {"curl", "-sS", "http://localhost:8080/sh"},
+	// Wrappers and options that take a command.
+	{"setarch", "-R", "true"}, {"linux64", "true"}, {"x86_64", "true"}, {"prlimit", "--nofile=1024", "true"}, {"runcon", "unconfined_t", "true"},
+	{"logsave", "out", "true"}, {"systemd-inhibit", "true"}, {"systemd-cat", "true"}, {"dbus-run-session", "true"}, {"chronic", "ls"},
+	{"split", "--filter=true", "f"}, {"split", "-l", "1000", "big.csv"}, {"install", "-s", "--strip-program=true", "a", "b"},
+	{"wget", "--use-askpass=true", "http://example.com/"}, {"frobnicate", "--dbus-daemon", "true"},
+}
+
+// TestFlagVectors keeps test/vectors/execflags.json (the page's test input: web/test/exec.test.ts)
+// in step with Flags. AQMAS_UPDATE_VECTORS=1 rewrites it.
+func TestFlagVectors(t *testing.T) {
+	const path = "../../test/vectors/execflags.json"
+	type vector struct {
+		User     string   `json:"user"`
+		HighRisk bool     `json:"high_risk"`
+		Argv     []string `json:"argv"`
+		Env      []string `json:"env"`
+		Stdin    bool     `json:"stdin"`
+		Flags    []string `json:"flags"`
+	}
+	var want []vector
+	add := func(user string, highRisk bool, argv, env []string, stdin bool) {
+		want = append(want, vector{user, highRisk, argv, env, stdin, Flags(user, highRisk, argv, env, stdin)})
+	}
+	for _, a := range vectorCommands {
+		add("alice", false, a, []string{}, false)
+		add("alice", false, a, []string{}, true)
+	}
+	add("root", true, []string{"sudo", "bash"}, []string{"APP_X=1"}, true)
+	add("root", false, []string{"id"}, []string{}, false)
+	add("alice", true, []string{"id"}, []string{"NO_COLOR=1", "COLUMNS=80"}, false)
+	add("alice", false, []string{"frobnicate", "status"}, []string{"APP_MODE=x"}, false)
+	if os.Getenv("AQMAS_UPDATE_VECTORS") != "" {
+		out, _ := json.MarshalIndent(want, "", "  ")
+		if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	var got []vector
+	if err != nil || json.Unmarshal(raw, &got) != nil || len(got) != len(want) {
+		t.Fatal("test/vectors/execflags.json is missing or stale: run with AQMAS_UPDATE_VECTORS=1", err)
+	}
+	for i := range want {
+		if got[i].User != want[i].User || got[i].HighRisk != want[i].HighRisk || got[i].Stdin != want[i].Stdin ||
+			!slices.Equal(got[i].Argv, want[i].Argv) || !slices.Equal(got[i].Env, want[i].Env) || !slices.Equal(got[i].Flags, want[i].Flags) {
+			t.Fatalf("test/vectors/execflags.json is stale at %q: run with AQMAS_UPDATE_VECTORS=1", want[i].Argv)
+		}
+	}
+	if len(want) < 200 {
+		t.Fatalf("only %d vectors", len(want))
 	}
 }
 
@@ -369,5 +547,33 @@ func TestTemplates(t *testing.T) {
 		if err := ValidateTemplate(x); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// After a program the lists do not know, a word or enum value that names a listed program
+	// is a command position: such a template can only be a tap template.
+	unknown := testTemplate()
+	unknown.Argv = []string{"frobnicate", "restart", "--lines={lines}", "{unit}"}
+	unknown.Params = append([]api.ExecParam{}, unknown.Params...)
+	if err := ValidateTemplate(unknown); err != nil {
+		t.Errorf("an unknown program with plain words: %v", err)
+	}
+	unknown.Params[1].Values = []string{"api", "node"}
+	if err := ValidateTemplate(unknown); err == nil {
+		t.Error("an auto template whose enum value names an interpreter after an unknown program")
+	}
+	// A list stored under older lists stays readable as the list a change replaces; as a new
+	// list it is refused until the template is a tap template.
+	if err := ValidateStoredTemplates([]api.ExecTemplate{unknown}); err != nil {
+		t.Errorf("stored list: %v", err)
+	}
+	if err := ValidateTemplates([]api.ExecTemplate{unknown}); err == nil {
+		t.Error("new list with a flagged auto template")
+	}
+	unknown.Approval = ApprovalTap
+	if err := ValidateTemplates([]api.ExecTemplate{unknown}); err != nil {
+		t.Errorf("as a tap template: %v", err)
+	}
+	unknown.Users = []string{"root"}
+	if err := ValidateStoredTemplates([]api.ExecTemplate{unknown}); err == nil {
+		t.Error("a stored list is still checked for everything else")
 	}
 }

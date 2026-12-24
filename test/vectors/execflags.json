@@ -1,0 +1,2797 @@
+[
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "--no-pager",
+      "nginx.service"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "--no-pager",
+      "nginx.service"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "nginx.service",
+      "--since=-2h"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "nginx.service",
+      "--since=-2h"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "df",
+      "-h"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "df",
+      "-h"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/var/log",
+      "-name",
+      "*.gz"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/var/log",
+      "-name",
+      "*.gz"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "cat",
+      "/etc/os-release"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "cat",
+      "/etc/os-release"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ls",
+      "/srv/app"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ls",
+      "/srv/app"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "info"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "info"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "time"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "time"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ls",
+      "bash"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ls",
+      "bash"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "-e",
+      "sudo",
+      "/etc/group"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "-e",
+      "sudo",
+      "/etc/group"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "exec",
+      "at.service",
+      "Sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "exec",
+      "at.service",
+      "Sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "run bash now"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "run bash now"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "env",
+      "FOO=1",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "env",
+      "FOO=1",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "nice",
+      "-n",
+      "5",
+      "bash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect",
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "nice",
+      "-n",
+      "5",
+      "bash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "timeout",
+      "5",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "timeout",
+      "5",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/nohup",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/nohup",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "chroot",
+      "/",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "chroot",
+      "/",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "doas",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "doas",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "docker",
+      "exec",
+      "c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "docker",
+      "exec",
+      "c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "kubectl",
+      "exec",
+      "pod",
+      "--",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "kubectl",
+      "exec",
+      "pod",
+      "--",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/",
+      "-exec",
+      "id",
+      ";"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/",
+      "-exec",
+      "id",
+      ";"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/tmp/x",
+      "-delete"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "find",
+      "/tmp/x",
+      "-delete"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "xargs",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "xargs",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ssh",
+      "other",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ssh",
+      "other",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "git",
+      "-c",
+      "core.sshCommand=id",
+      "fetch"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "git",
+      "-c",
+      "core.sshCommand=id",
+      "fetch"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "git",
+      "log",
+      "--author",
+      "bash"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "git",
+      "log",
+      "--author",
+      "bash"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "awk",
+      "BEGIN{system(\"id\")}"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "awk",
+      "BEGIN{system(\"id\")}"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "tar",
+      "--to-command=id",
+      "-xf",
+      "a.tar"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "tar",
+      "--to-command=id",
+      "-xf",
+      "a.tar"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "rsync",
+      "-e",
+      "ssh -i k",
+      "a",
+      "b:"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "rsync",
+      "-e",
+      "ssh -i k",
+      "a",
+      "b:"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "crontab",
+      "-l"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "crontab",
+      "-l"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-run",
+      "--user",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-run",
+      "--user",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "privilege",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/BASH",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/BASH",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pypy3.10",
+      "-c",
+      "1"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pypy3.10",
+      "-c",
+      "1"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "busybox",
+      "sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "busybox",
+      "sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "vim",
+      "-c",
+      ":!id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "vim",
+      "-c",
+      ":!id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "less",
+      "/etc/hosts"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "less",
+      "/etc/hosts"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "perl5.36",
+      "-e",
+      "1"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "perl5.36",
+      "-e",
+      "1"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/lib64/ld-linux-x86-64.so.2",
+      "/bin/id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/lib64/ld-linux-x86-64.so.2",
+      "/bin/id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/env",
+      "sudo",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect",
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/env",
+      "sudo",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--to-command=/bin/sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect",
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--to-command=/bin/sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-o",
+      "ProxyCommand=nc -x p %h %p"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-o",
+      "ProxyCommand=nc -x p %h %p"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-oProxyCommand=cat"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-oProxyCommand=cat"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--exec",
+      "cat"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--exec",
+      "cat"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-c",
+      "core.pager=cat",
+      "log"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-c",
+      "core.pager=cat",
+      "log"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-c",
+      "alias.x=!id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "-c",
+      "alias.x=!id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "/bin/bash"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "/bin/bash"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "/usr/bin/sudo"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "/usr/bin/sudo"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "tee",
+      "/home/alice/.bashrc"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "tee",
+      "/home/alice/.bashrc"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "cp",
+      "/dev/stdin",
+      "/tmp/x"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "cp",
+      "/dev/stdin",
+      "/tmp/x"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "wc",
+      "-l"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "wc",
+      "-l"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "sh",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "sh",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--limit=3",
+      "-v",
+      "bash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--limit=3",
+      "-v",
+      "bash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/opt/tools/frobnicate",
+      "x",
+      "/bin/dash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/opt/tools/frobnicate",
+      "x",
+      "/bin/dash",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "python3",
+      "-c",
+      "1"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "python3",
+      "-c",
+      "1"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "perl5.36",
+      "-e",
+      "1"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "perl5.36",
+      "-e",
+      "1"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "vim",
+      "-c",
+      ":!id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "vim",
+      "-c",
+      ":!id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "sudo",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "sudo",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "privilege"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "env",
+      "A=1",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "env",
+      "A=1",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "BASH",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "BASH",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--interp=python3",
+      "x"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--interp=python3",
+      "x"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--do=sh -c id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--do=sh -c id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--name=web",
+      "x=sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--name=web",
+      "x=sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "twiddle",
+      "sh",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "twiddle",
+      "sh",
+      "-c",
+      "id"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "status",
+      "nginx"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "status",
+      "nginx"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--mode=fast",
+      "--name=web",
+      "restart"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--mode=fast",
+      "--name=web",
+      "restart"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "tee"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "tee"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/srv/app/bin/manage",
+      "migrate",
+      "--noinput"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/srv/app/bin/manage",
+      "migrate",
+      "--noinput"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "nginx",
+      "-t"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "nginx",
+      "-t"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "-k",
+      "2",
+      "data.txt"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "-k",
+      "2",
+      "data.txt"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "--compress-prog=sh",
+      "x"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "--compress-prog=sh",
+      "x"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "--compress-program",
+      "true",
+      "f"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "sort",
+      "--compress-program",
+      "true",
+      "f"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ip",
+      "netns",
+      "exec",
+      "blue",
+      "sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ip",
+      "netns",
+      "exec",
+      "blue",
+      "sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "mysql",
+      "--no-pager"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemctl",
+      "status",
+      "mysql",
+      "--no-pager"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "node",
+      "-e",
+      "-n",
+      "100"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "journalctl",
+      "-u",
+      "node",
+      "-e",
+      "-n",
+      "100"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "sudo",
+      "/var/log/auth.log"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "sudo",
+      "/var/log/auth.log"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "-c",
+      "bash",
+      "/etc/shells"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "grep",
+      "-c",
+      "bash",
+      "/etc/shells"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pgrep",
+      "-a",
+      "python3"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pgrep",
+      "-a",
+      "python3"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pidof",
+      "node"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "pidof",
+      "node"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "which",
+      "bash",
+      "zsh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "which",
+      "bash",
+      "zsh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "id",
+      "git"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "id",
+      "git"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "getent",
+      "group",
+      "docker",
+      "sudo"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "getent",
+      "group",
+      "docker",
+      "sudo"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ufw",
+      "allow",
+      "ssh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "ufw",
+      "allow",
+      "ssh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "kill",
+      "-HUP",
+      "1234"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "kill",
+      "-HUP",
+      "1234"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/LS",
+      "env"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "/usr/bin/LS",
+      "env"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": []
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "curl",
+      "-sS",
+      "http://localhost:8080/sh"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "curl",
+      "-sS",
+      "http://localhost:8080/sh"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "interpreter"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "setarch",
+      "-R",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "setarch",
+      "-R",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "linux64",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "linux64",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "x86_64",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "x86_64",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "prlimit",
+      "--nofile=1024",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "prlimit",
+      "--nofile=1024",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "runcon",
+      "unconfined_t",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "runcon",
+      "unconfined_t",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "logsave",
+      "out",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "logsave",
+      "out",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-inhibit",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-inhibit",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-cat",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "systemd-cat",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "dbus-run-session",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "dbus-run-session",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "chronic",
+      "ls"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "chronic",
+      "ls"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "split",
+      "--filter=true",
+      "f"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "split",
+      "--filter=true",
+      "f"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "split",
+      "-l",
+      "1000",
+      "big.csv"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "split",
+      "-l",
+      "1000",
+      "big.csv"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "install",
+      "-s",
+      "--strip-program=true",
+      "a",
+      "b"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "install",
+      "-s",
+      "--strip-program=true",
+      "a",
+      "b"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect",
+      "stdin-write"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "wget",
+      "--use-askpass=true",
+      "http://example.com/"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "wget",
+      "--use-askpass=true",
+      "http://example.com/"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--dbus-daemon",
+      "true"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "--dbus-daemon",
+      "true"
+    ],
+    "env": [],
+    "stdin": true,
+    "flags": [
+      "indirect"
+    ]
+  },
+  {
+    "user": "root",
+    "high_risk": true,
+    "argv": [
+      "sudo",
+      "bash"
+    ],
+    "env": [
+      "APP_X=1"
+    ],
+    "stdin": true,
+    "flags": [
+      "env",
+      "high-risk-target",
+      "interpreter",
+      "privilege",
+      "root"
+    ]
+  },
+  {
+    "user": "root",
+    "high_risk": false,
+    "argv": [
+      "id"
+    ],
+    "env": [],
+    "stdin": false,
+    "flags": [
+      "root"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": true,
+    "argv": [
+      "id"
+    ],
+    "env": [
+      "NO_COLOR=1",
+      "COLUMNS=80"
+    ],
+    "stdin": false,
+    "flags": [
+      "high-risk-target"
+    ]
+  },
+  {
+    "user": "alice",
+    "high_risk": false,
+    "argv": [
+      "frobnicate",
+      "status"
+    ],
+    "env": [
+      "APP_MODE=x"
+    ],
+    "stdin": false,
+    "flags": [
+      "env"
+    ]
+  }
+]

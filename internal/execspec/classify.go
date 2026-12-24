@@ -23,6 +23,7 @@ type classifyData struct {
 	Indirect            []string            `json:"indirect"`
 	IndirectWith        map[string][]string `json:"indirect_with"`
 	Wrappers            []string            `json:"wrappers"`
+	Plain               []string            `json:"plain"`
 	CommandOptions      []string            `json:"command_options"`
 	CommandSettings     []string            `json:"command_settings"`
 	StdinWriters        []string            `json:"stdin_writers"`
@@ -115,6 +116,25 @@ func CommandSetting(w string) bool { return commandSetting(w) }
 // The static analysis (internal/cmdcheck) looks through every one of them; its tests check it.
 func Wrappers() []string { return slices.Clone(classify.Wrappers) }
 
+// listed reports whether a program (lower-cased base name) is flagged by its own name: an
+// interpreter, a privilege tool, or a program that runs another one.
+func listed(b string) bool {
+	return isInterpreter(b) || slices.Contains(classify.Privileged, b) || slices.Contains(classify.Indirect, b)
+}
+
+// ListedProgram reports whether the program a word names (its lower-cased base name) is
+// flagged by its own name: a shell, an interpreter, a privilege tool, a wrapper, ...
+func ListedProgram(word string) bool { return listed(wordBase(word)) }
+
+// UnknownProgram reports whether the lists say nothing about the program a word names:
+// it is neither flagged by its own name nor known to take plain arguments (classify.json
+// plain). After such a first word every later word is a command position: it may be a
+// wrapper the lists do not name.
+func UnknownProgram(word string) bool {
+	b := wordBase(word)
+	return !listed(b) && !slices.Contains(classify.Plain, b)
+}
+
 // commandNames are the program names in a value that is a command line: its first field, and
 // any field with a slash.
 func commandNames(v string) []string {
@@ -137,17 +157,41 @@ func commandNames(v string) []string {
 // and the word after such an option); and any word with a slash (a path that may be a
 // program). A plain argument that equals a program name ("systemctl status info") does not
 // count. An option or setting that takes a command makes the request indirect by itself.
+//
+// After a first word the lists do not know (UnknownProgram: not one that takes plain
+// arguments, not flagged by its own name) every later word is a command position, and so is
+// the value of an option written -name=value: the first word may be a wrapper the lists do
+// not name, and what follows it the command it runs ("frobnicate sh -c ..." is interpreter).
 func Flags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin bool) []string {
+	return flags(loginUser, highRiskTarget, argv, env, hasStdin, false)
+}
+
+// ResolvedFlags is Flags for a command whose first word was replaced by the file the program
+// resolves to on the target (the exec helper, after the PATH lookup and symbolic links). That
+// file is classified by its name, as every word is; the rule for an unknown first word is not
+// applied to it: it belongs to the command as it was asked (Flags), and a known program may
+// resolve to a file of another name (a multi-call binary, an alternative).
+func ResolvedFlags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin bool) []string {
+	return flags(loginUser, highRiskTarget, argv, env, hasStdin, true)
+}
+
+func flags(loginUser string, highRiskTarget bool, argv, env []string, hasStdin, resolved bool) []string {
 	set := map[string]bool{}
 	cmdPos := map[int]bool{0: true}
 	afterWrapper := false
+	unknown := !resolved && len(argv) > 0 && UnknownProgram(argv[0])
 	for i, w := range argv {
 		var names []string
-		if afterWrapper {
+		if afterWrapper || unknown && i > 0 {
 			cmdPos[i] = true
 		}
 		if cmdPos[i] || strings.Contains(w, "/") {
 			names = append(names, commandNames(w)...)
+		}
+		if unknown && i > 0 && strings.HasPrefix(w, "-") {
+			if _, v, ok := strings.Cut(w, "="); ok {
+				names = append(names, commandNames(v)...)
+			}
 		}
 		if commandOption(w) || commandSetting(w) {
 			set[FlagIndirect] = true

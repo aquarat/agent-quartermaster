@@ -20,6 +20,23 @@ those decisions in their "owner decisions" sections.
   are replaced by what they name; a path is judged as it resolves and as it is written (never
   lower); under a `cwd` a relative dot path is also read as in a home (awaits the owner);
   wildcards in a relative pattern skip dot files as the shell does.
+- `261224-205121-01-exec-unknown-first-word.md`: a new list `plain` (programs that take plain
+  arguments and run none of them; its content awaits the owner); after a first word that is
+  neither in it nor flagged by its own name, every later word (and the value of
+  `-name=value`) is a command position, so a wrapper the lists do not name no longer gives a
+  shell, interpreter, privilege tool or wrapper the ordinary tier; the page mirrors the rule
+  (shared vectors `test/vectors/execflags.json`); in the argv the analysis reads the command
+  behind such a word; the helper classifies the resolved file by its name only
+  (`execspec.ResolvedFlags`). Supersedes `261130-140158-01` in part.
+- `261224-205121-02-exec-wrappers-added.md`: `setarch` and its common links, `prlimit`,
+  `runcon`, `logsave`, `systemd-inhibit`, `systemd-cat`, `dbus-run-session` and others are
+  wrappers (flagged, looked through); `split` is `indirect` by its name (`--filter`);
+  `compress-program`, `strip-program`, `use-askpass` and `dbus-daemon` are options that take
+  a command.
+- `261224-205121-03-exec-stored-templates.md`: the list a signed template change replaces is
+  not classified again (`execspec.ValidateStoredTemplates`), so a template stored under
+  shorter lists cannot make the list impossible to change; it approves nothing that is
+  flagged now, and the next change must make it a tap template or remove it.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

@@ -773,6 +773,67 @@ func TestExecCommandAnalysis(t *testing.T) {
 	}
 }
 
+// A wrapper program must not give the command after it the ordinary tier, whether the lists
+// name it or not: the request is high tier, the script behind it is read (an unreadable one
+// is refused), and no rule or template approves it.
+func TestExecWrappersAreHighTier(t *testing.T) {
+	x := newExecEnv(t)
+	_, _, st := x.ask("db-1", "alice", []string{"frobnicate", "sh", "-c", "eval \"$X\""}, nil)
+	mustStatus(t, "an unreadable script behind a program in no list", st, 400)
+	_, _, st = x.ask("db-1", "alice", []string{"setarch", "-R", "sh", "-c", "eval \"$X\""}, nil)
+	mustStatus(t, "an unreadable script behind a listed wrapper", st, 400)
+	// An SSH standing rule covers ordinary exec on its target, and none of these.
+	ssh1, _, st := x.request(x.agent, "web-1", "alice", 600)
+	mustStatus(t, "ssh request", st, 201)
+	_, st = x.decideExec(ssh1.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600})
+	mustStatus(t, "ssh approve", st, 200)
+	if covered, _, _ := x.ask("web-1", "alice", []string{"frobnicate", "status"}, nil); covered.Status != api.StatusApproved {
+		t.Fatal("the SSH standing rule did not cover an ordinary exec of a program in no list")
+	}
+	for _, c := range []struct {
+		argv []string
+		flag string
+	}{
+		{[]string{"frobnicate", "sh", "-c", "uptime"}, "interpreter"},
+		{[]string{"frobnicate", "--quiet", "sudo", "uptime"}, "privilege"},
+		{[]string{"linux64", "uptime"}, "indirect"},
+		{[]string{"prlimit", "--nofile=1024", "uptime"}, "indirect"},
+		{[]string{"systemd-inhibit", "uptime"}, "indirect"},
+		{[]string{"split", "--filter", "cat >/dev/null", "f"}, "indirect"},
+		{[]string{"sort", "--compress-program", "true", "f"}, "indirect"},
+	} {
+		rc, _, st := x.ask("web-1", "alice", c.argv, nil)
+		mustStatus(t, "ask", st, 201)
+		var item api.PendingItem
+		mustStatus(t, "card", x.webDo("GET", "/api/ui/requests/"+rc.ID, nil, &item), 200)
+		if rc.Status != api.StatusPending || item.Risk != "high" || item.Exec.Tier != "high" || !slices.Contains(item.Exec.Flags, c.flag) {
+			t.Fatalf("%q: status %s card %+v", c.argv, rc.Status, item.Exec)
+		}
+		if _, _, st := x.scopedChallenge("/api/ui/requests/"+rc.ID, api.ChallengeRequest{Action: "approve", StandingSeconds: 3600}); st/100 == 2 {
+			t.Fatalf("%q: don't ask again offered", c.argv)
+		}
+		_, st = x.decideExec(rc.ID, api.ChallengeRequest{Action: "deny"})
+		mustStatus(t, "deny", st, 200)
+	}
+	// An auto template for a program in no list approves its plain words only: a value that
+	// names a listed program makes the request high tier, which no template decides.
+	cat := x.catalogue()
+	tp := api.ExecTemplate{ID: strings.Repeat("3", 32), Name: "frobnicate-restart", Targets: []string{x.setID(cat, "db-1")}, Users: []string{"alice"},
+		Argv: []string{"frobnicate", "restart", "{svc}"}, Params: []api.ExecParam{{Name: "svc", Type: "name", MaxLen: 32}}, Approval: "auto", MaxPerHour: 10}
+	mustStatus(t, "templates", x.replaceTemplates([]api.ExecTemplate{tp}), 200)
+	if plain, _, _ := x.ask("db-1", "alice", []string{"frobnicate", "restart", "api"}, nil); plain.Status != api.StatusApproved {
+		t.Fatal("the template did not approve a plain value")
+	}
+	if shell, _, _ := x.ask("db-1", "alice", []string{"frobnicate", "restart", "bash"}, nil); shell.Status != api.StatusPending {
+		t.Fatal("the template approved a value that names a shell")
+	}
+	// As an enum value it cannot be part of an auto template at all.
+	tp.Params = []api.ExecParam{{Name: "svc", Type: "enum", Values: []string{"api", "bash"}}}
+	if st := x.replaceTemplates([]api.ExecTemplate{tp}); st != 400 {
+		t.Fatalf("an auto template with a shell among its values after a program in no list: %d", st)
+	}
+}
+
 // The analysis reads a relative path against the request's working directory (the login
 // user's home without one): the same file is high tier however it is spelled, and never gets
 // "don't ask again".

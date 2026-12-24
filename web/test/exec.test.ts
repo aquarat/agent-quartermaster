@@ -11,6 +11,8 @@ import { decodeFindings, encodeFindings } from "../src/cmdcheck";
 import { startMock } from "../mock/server";
 import type { ExecTemplate, PendingItem } from "../src/types";
 import { fakeAuth, jarFetch } from "./helpers";
+// Generated from execspec.Flags (internal/execspec TestFlagVectors).
+import execflags from "../../test/vectors/execflags.json";
 
 const NONCE = "A".repeat(43);
 type Fields = Record<string, unknown>;
@@ -187,6 +189,22 @@ describe("canonical text of a command decision", () => {
     expect(execFlags("root", true, ["sudo", "bash"], ["APP_X=1"], true)).toEqual(["env", "high-risk-target", "interpreter", "privilege", "root"]);
   });
 
+  test("after a first word the lists do not know, every later word is a command position", () => {
+    expect(execFlags("alice", false, ["frob", "sh", "-c", "id"], [], false)).toEqual(["interpreter"]);
+    expect(execFlags("alice", false, ["frob", "--quiet", "sudo", "id"], [], false)).toEqual(["privilege"]);
+    expect(execFlags("alice", false, ["frob", "--interp=python3", "x"], [], false)).toEqual(["interpreter"]);
+    expect(execFlags("alice", false, ["frob", "status", "nginx"], [], false)).toEqual([]);
+    // A wrapper the lists name is flagged by its own name; a plain program's words stay plain.
+    expect(execFlags("alice", false, ["prlimit", "--nofile=1024", "uptime"], [], false)).toEqual(["indirect"]);
+    expect(execFlags("alice", false, ["linux64", "sh", "-c", "id"], [], false)).toEqual(["indirect", "interpreter"]);
+    expect(execFlags("alice", false, ["pidof", "node"], [], false)).toEqual([]);
+  });
+
+  test("flags: the shared vectors (test/vectors/execflags.json)", () => {
+    expect(execflags.length).toBeGreaterThan(200);
+    for (const v of execflags) expect([v.argv, v.stdin, execFlags(v.user, v.high_risk, v.argv, v.env, v.stdin)]).toEqual([v.argv, v.stdin, v.flags]);
+  });
+
   test("env names mirror execspec.ValidEnvName", () => {
     for (const n of ["APP_MODE", "NO_COLOR", "SYSTEMD_COLORS", "COLUMNS"]) expect(validEnvName(n)).toBe(true);
     for (const n of ["PATH", "LESSOPEN", "SYSTEMD_PAGER", "HTTPS_PROXY", "APP_PROXY", "OPENSSL_CONF", "KUBECONFIG", "GLIBC_TUNABLES", "APP_PATH", "app_x"]) expect(validEnvName(n)).toBe(false);
@@ -247,6 +265,10 @@ describe("command template plan", () => {
     expect(templateProblem(tpl())).toBeNull();
     expect(templateProblem(tpl({ users: ["root"] }))).toContain("never root");
     expect(templateProblem(tpl({ argv: ["sudo", "{unit}", "--lines={lines}"] }))).toContain("only be a tap template");
+    // After a program the lists do not know, an enum value that names a listed program counts.
+    const frob = { argv: ["frob", "restart", "--lines={lines}", "{unit}"] };
+    expect(templateProblem(tpl(frob))).toBeNull();
+    expect(templateProblem(tpl({ ...frob, params: [{ name: "lines", type: "int", min: 1, max: 500 }, { name: "unit", type: "enum", values: ["api", "node"] }] }))).toContain("only be a tap template");
     expect(templateProblem(tpl({ argv: ["systemctl", "{unit}"] }))).toContain("exactly one word");
     expect(templateProblem(tpl({ argv: ["systemctl", "{unit}{lines}"] }))).toContain("at most one");
     expect(matchWords(tpl(), ["systemctl", "status", "--lines=50", "nginx.service"])).toBe(true);

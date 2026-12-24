@@ -199,7 +199,9 @@ func ExecHelper(args []string, h ExecHelperEnv) int {
 		real = prog
 	}
 	words := append([]string{real}, t.Argv[1:]...)
-	if t.Tier == execspec.TierOrdinary && execspec.High(execspec.Flags(t.User, false, words, t.Env, t.StdinBytes > 0)) {
+	// (The command as asked was classified when the ticket was parsed, by this helper's own
+	// lists; here the resolved file is classified by its name, with the approved arguments.)
+	if t.Tier == execspec.TierOrdinary && execspec.High(execspec.ResolvedFlags(t.User, false, words, t.Env, t.StdinBytes > 0)) {
 		return refuse("%s resolves to %s, which needs an individual approval (high tier); this ticket was approved as ordinary", t.Argv[0], real)
 	}
 	// The static analysis too (docs/EXEC.md §5.1), on the command as asked and as it resolves:

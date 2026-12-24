@@ -14,6 +14,9 @@ import (
 // dyn: more arguments are appended when it runs (xargs, find -exec).
 func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn bool) {
 	args := ws[1:]
+	if depth == 0 && execspec.UnknownProgram(ws[0].val) {
+		a.trailing(ws, in, dyn)
+	}
 	a.argChecks(name, args)
 	a.commandValues(name, args, depth)
 	if strings.HasPrefix(path.Clean(ws[0].val), "/etc/init.d/") && len(args) > 0 {
@@ -195,6 +198,21 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 		for _, w := range ops {
 			a.write(w)
 		}
+	case "split":
+		// --filter=COMMAND: the shell runs COMMAND for every piece. split has no other long
+		// option that starts with f, so getopt takes any abbreviation of it.
+		for i, w := range args {
+			if !w.lit || !strings.HasPrefix(w.val, "--f") {
+				continue
+			}
+			if n, _, eq := strings.Cut(w.val[2:], "="); !strings.HasPrefix("filter", n) {
+				continue
+			} else if eq {
+				a.scriptWord(subWord(w, 3+len(n)), syntax.LangBash, input{}, depth+1)
+			} else if i+1 < len(args) {
+				a.scriptWord(args[i+1], syntax.LangBash, input{}, depth+1)
+			}
+		}
 	case "cp", "install", "ln", "mv":
 		a.copyLike(name, ws)
 	case "rsync":
@@ -323,6 +341,28 @@ func (a *analyzer) program(name string, ws []cword, in input, depth int, dyn boo
 	}
 	if strings.HasPrefix(name, "mkfs") {
 		a.add("destructive.mkfs", ws[0].at)
+	}
+}
+
+// trailing: the argv's first word is a program the lists do not know (execspec.UnknownProgram),
+// so it may be a wrapper they do not name, and the classifier counts every later word as a
+// command position (docs/EXEC.md §5). The first later word that names a listed program (a
+// shell, an interpreter, a privilege tool, a wrapper, ...) is read as the start of the command
+// the first word runs: a script given to a shell there is parsed, and refused when it cannot
+// be read. A listed name that ends the argv has nothing to read unless stdin or the arguments
+// that are appended when it runs can be its script.
+func (a *analyzer) trailing(ws []cword, in input, dyn bool) {
+	for i := 1; i < len(ws); i++ {
+		if !ws[i].lit || !execspec.ListedProgram(ws[i].val) {
+			continue
+		}
+		switch {
+		case dyn:
+			a.simpleDyn(ws[i:], 0)
+		case i+1 < len(ws) || in.kind == inTop:
+			a.simple(ws[i:], in, 0)
+		}
+		return
 	}
 }
 

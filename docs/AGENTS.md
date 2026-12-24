@@ -188,7 +188,9 @@ exactly that form (`--lines=50`, not `--lines 50`) and the command runs at once.
 root, on high-risk targets, or that involve a shell, an interpreter, an editor or pager,
 `sudo`, or a program that runs another one (`env`, `nice`, `xargs`, `git`, `docker`, `find
 -exec`, ...) as the command or as a command it runs, or that set environment variables, always wait for the owner, and
-so do commands that write stdin somewhere (`tee`, `crontab -`). A target without the exec
+so do commands that write stdin somewhere (`tee`, `crontab -`). After a program aqmas has in
+none of its lists, a word that names one of those (`mytool sh -c ...`, `mytool restart node`)
+counts as a command it runs: high risk too. A target without the exec
 helper refuses `aqmas exec`; use `aqmas ssh` there.
 
 #### Writing commands that pass

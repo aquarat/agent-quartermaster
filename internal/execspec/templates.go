@@ -151,7 +151,10 @@ func sortedUnique(l []string) bool {
 }
 
 // ValidateTemplate checks one template on its own (the broker also checks targets).
-func ValidateTemplate(t api.ExecTemplate) error {
+func ValidateTemplate(t api.ExecTemplate) error { return validateTemplate(t, true) }
+
+// validateTemplate: with tier, an auto template whose words carry a flag is refused.
+func validateTemplate(t api.ExecTemplate, tier bool) error {
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("template %s: %s", t.Name, fmt.Sprintf(format, a...))
 	}
@@ -206,8 +209,8 @@ func ValidateTemplate(t api.ExecTemplate) error {
 	if t.Approval != ApprovalAuto && t.Approval != ApprovalTap {
 		return bad("approval is auto or tap")
 	}
-	if t.Approval == ApprovalAuto && slices.ContainsFunc(templateVariants(t), func(argv []string) bool { return High(Flags("", false, argv, nil, false)) }) {
-		return bad("a command that runs a shell, an interpreter, a privilege tool or another program (with any of its enum values) can only be a tap template")
+	if tier && t.Approval == ApprovalAuto && slices.ContainsFunc(templateVariants(t), func(argv []string) bool { return High(Flags("", false, argv, nil, false)) }) {
+		return bad("a command that runs a shell, an interpreter, a privilege tool or another program (with any of its enum values), or that names one after a program aqmas does not know, can only be a tap template")
 	}
 	for i, p := range t.Params {
 		if err := validParam(p); err != nil {
@@ -268,13 +271,23 @@ func templateVariants(t api.ExecTemplate) [][]string {
 
 // ValidateTemplates checks a whole list: each template, at most 64, sorted by id, distinct
 // names.
-func ValidateTemplates(l []api.ExecTemplate) error {
+func ValidateTemplates(l []api.ExecTemplate) error { return validateTemplates(l, true) }
+
+// ValidateStoredTemplates checks the list a signed change replaces: everything
+// ValidateTemplates checks except that an auto template's words carry no flag. The lists the
+// flags come from grow between versions, and a template stored under older lists must not
+// make the list impossible to change. Such a template approves nothing the lists flag now (a
+// flagged request never reaches template matching), and the new list of every change is
+// checked in full, so the next change has to make it a tap template or remove it.
+func ValidateStoredTemplates(l []api.ExecTemplate) error { return validateTemplates(l, false) }
+
+func validateTemplates(l []api.ExecTemplate, tier bool) error {
 	if len(l) > MaxTemplates {
 		return fmt.Errorf("at most %d templates", MaxTemplates)
 	}
 	names := map[string]bool{}
 	for i, t := range l {
-		if err := ValidateTemplate(t); err != nil {
+		if err := validateTemplate(t, tier); err != nil {
 			return err
 		}
 		if i > 0 && l[i-1].ID >= t.ID {

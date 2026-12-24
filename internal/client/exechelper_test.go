@@ -251,6 +251,28 @@ func TestExecHelperResolution(t *testing.T) {
 	if code, out, _ := f.run(tok, ""); code != 0 || out != "/home/alice/.ssh/id_ed25519" {
 		t.Fatalf("high-tier ticket with the same finding: %d %q", code, out)
 	}
+	// The helper classifies the command as asked by its own lists (when it parses the ticket):
+	// an ordinary ticket, from a broker with older lists, for a shell behind a program that is
+	// in no list does not run.
+	os.WriteFile(filepath.Join(bin, "frobnicate"), []byte("#!/bin/sh\nexec \"$@\"\n"), 0o755)
+	tok = f.ticket(func(t *execspec.Ticket) {
+		t.Argv, t.Tier = []string{"frobnicate", "sh", "-c", "echo pwned"}, execspec.TierOrdinary
+	})
+	if code, out, errs := f.run(tok, ""); code != execHelperRefused || out != "" || !strings.Contains(errs, "its tier does not match its command") {
+		t.Fatalf("a shell behind an unlisted wrapper ran as ordinary: %d %q %q", code, out, errs)
+	}
+	tok = f.ticket(func(t *execspec.Ticket) { t.Argv = []string{"frobnicate", "printf", "%s", "plain"} })
+	if code, out, errs := f.run(tok, ""); code != 0 || out != "plain" {
+		t.Fatalf("an unlisted program with plain words: %d %q %q", code, out, errs)
+	}
+	// A program the lists know may resolve to a file of another name (a multi-call binary, an
+	// alternative): its arguments stay plain.
+	os.WriteFile(filepath.Join(bin, "multicall"), []byte("#!/bin/sh\nprintf '%s' \"$1\"\n"), 0o755)
+	os.Symlink(filepath.Join(bin, "multicall"), filepath.Join(bin, "basename"))
+	tok = f.ticket(func(t *execspec.Ticket) { t.Argv = []string{"basename", "bash"} })
+	if code, out, errs := f.run(tok, ""); code != 0 || out != "bash" {
+		t.Fatalf("a listed plain program that resolves to another name: %d %q %q", code, out, errs)
+	}
 	// The analysis reads a relative path against the working directory the command runs in:
 	// the home by default, or the ticket's cwd.
 	tok = f.ticket(func(t *execspec.Ticket) {

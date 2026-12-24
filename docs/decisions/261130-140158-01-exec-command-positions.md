@@ -1,3 +1,6 @@
+Superseded in part by `261224-205121-01-exec-unknown-first-word.md` (after a first word that
+is in no list, every later word is a command position).
+
 # Exec classification: program names count only in command positions
 
 - Date: 2026-11-30

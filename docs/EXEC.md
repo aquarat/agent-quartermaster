@@ -95,7 +95,11 @@ The certificate's `force-command` critical option is
   5. **the tier of what actually runs**: the program after the PATH lookup and every symlink is
      classified again (§5); a ticket approved as ordinary whose program classifies higher (a
      `status` that links to a shell, a `PATH` entry pointing at busybox) is refused, and so is
-     an ordinary ticket whose command the static analysis (§5.1) finds high or refuses;
+     an ordinary ticket whose command the static analysis (§5.1) finds high or refuses. The
+     command as asked is classified by the helper's own lists when it reads the ticket; the
+     resolved file is classified by its name only (the rule of §5 for a first word the lists
+     do not know is not applied to it: `ls` may resolve to a multi-call binary of another
+     name);
   6. the nonce is unused (single use: an `O_EXCL` file per nonce hash in the state directory,
      default `~/.local/state/aqmas/exec`, kept a day).
 
@@ -171,18 +175,27 @@ counts only in a **command position**:
   git's `core.pager=`, `core.sshCommand=`, `core.fsmonitor=`, `alias.*=`, ...). Such an option
   or setting is `indirect` by itself; of its value, the first field and any field with a slash
   are classified;
-* any word containing a slash (`/bin/bash` as an argument).
+* any word containing a slash (`/bin/bash` as an argument);
+* **every word after a first word the lists do not know** (after 0.27.0), and the value of an
+  option written `-name=value` there. The lists know a program when it is flagged by its own
+  name (the table below) or is in `plain`: programs that take plain arguments and run none of
+  them (`ls`, `cat`, `grep`, `systemctl`, `journalctl`, `ps`, `cp`, `rm`, `curl`, ...). Any
+  other first word may be a wrapper the lists do not name, and what follows it the command it
+  runs: `frobnicate sh -c ...` is `interpreter`, `frobnicate sudo id` is `privilege`,
+  `frobnicate --interp=python3` is `interpreter`. The first word itself gets no flag:
+  `frobnicate status nginx` and `nginx -t` are ordinary.
 
-A plain argument that equals a program name does not count: `systemctl status info`,
-`journalctl -u time` and `ls bash` are ordinary. The lists are data,
+A plain argument of a program in `plain` that equals a program name does not count:
+`systemctl status info`, `journalctl -u time` and `ls bash` are ordinary. The lists are data,
 `internal/execspec/classify.json` (the page's `web/src/execclassify.json` is a byte-identical
-copy, checked by a test):
+copy, checked by a test; `test/vectors/execflags.json` holds commands and their flags, which
+the Go and the page's classifier must both give):
 
 | Flag | When |
 |---|---|
 | `interpreter` | a shell (sh, bash, dash, zsh, ksh, ash, rbash, yash, fish, csh, tcsh, elvish, nu, xonsh, busybox, toybox, ...), a script interpreter (python, pypy, perl, ruby, node, php, lua, awk, sed, ... with version suffixes), an editor or pager that can run commands (ed, ex, vi, vim, nvim, emacs, nano, less, more, man), a database shell (sqlite3, psql, mysql, ...), make, gdb, or the dynamic loader |
 | `privilege` | sudo, su, doas, pkexec, run0, runuser, setpriv, chroot, nsenter, unshare, systemd-run, mount, modprobe, ... |
-| `indirect` | a program that runs another program or code it is given: env, nice, nohup, timeout, stdbuf, setsid, xargs, parallel, ssh, rsync, git, docker, podman, kubectl, tar, zip, crontab, at, strace, package managers, gpg, openssl, ...; `find` with `-exec`, `-execdir`, `-ok`, `-delete`, `-fprint*` |
+| `indirect` | a program that runs another program or code it is given: env, nice, nohup, timeout, stdbuf, setsid, setarch (and `linux32`, `linux64`, `x86_64`, ...), prlimit, runcon, logsave, systemd-inhibit, systemd-cat, dbus-run-session, chronic, fakeroot, xargs, parallel, split, ssh, rsync, git, docker, podman, kubectl, tar, zip, crontab, at, strace, package managers, gpg, openssl, ...; `find` with `-exec`, `-execdir`, `-ok`, `-delete`, `-fprint*`; an option that takes a command (`sort --compress-program`, `install --strip-program`, `wget --use-askpass`, ...) |
 | `stdin-write` | stdin, and a program that writes it somewhere (tee, dd, cp, install, patch, crontab, at, systemd-run, ...) or a word naming `/dev/stdin` |
 | `env` | any env variable except `NO_COLOR`, `SYSTEMD_COLORS`, `COLUMNS`, `LINES` |
 | `root` | login user `root` |
@@ -190,7 +203,11 @@ copy, checked by a test):
 | `analysis` | the static analysis (§5.1) has a finding of severity high; added by the broker, signed with the findings |
 
 **Every flag puts the request in the high tier.** A word with a slash that happens to end in a
-program name (`/var/log/time`) is the remaining false positive: it costs a tap, never safety.
+program name (`/var/log/time`), and an argument that equals one after a program that is in no
+list (`frobnicate restart node`), are the remaining false positives: they cost a tap, never
+safety. A program is added to `plain` only when none of its arguments or options can name a
+program or code that it runs (which is why `sort`, `ip`, `wget`, `install` and `nginx` are not
+in it).
 
 | Tier | Requests | Decided by |
 |---|---|---|
@@ -217,10 +234,16 @@ exec request when it is made, and again wherever the broker builds the card or t
   `sg`, `env`, `nice`, `timeout`, `nohup`, `setsid`, `runuser`, `chroot`, `nsenter`,
   `unshare`, `systemd-run`, `systemd-nspawn`, `machinectl shell`, `bwrap`, `firejail`, `proot`,
   `chpst`, `strace`, `perf`, `xargs`, `parallel`, `find -exec`, `tmux new`, `screen`,
-  `busybox`, ...; also `docker`/`podman exec|run`, `kubectl exec`, `rsh`, `mosh`, `sshpass`.
+  `busybox`, `setarch` and its links, `prlimit`, `runcon`, `logsave`, `systemd-inhibit`,
+  `systemd-cat`, `dbus-run-session`, `chronic`, `faketime`, `xvfb-run`, ...; also
+  `docker`/`podman exec|run`, `kubectl exec`, `rsh`, `mosh`, `sshpass`. **After a first word
+  the lists do not know** (§5), in the argv itself, the first later word that names a listed
+  program is read as the command that word runs: `frobnicate sh -c SCRIPT` has its script
+  parsed (and refused when it is unreadable), `frobnicate sudo rm -rf /` is found. Inside a
+  script, only the wrappers above are looked through.
   Every shell script in it is parsed with `mvdan.cc/sh/v3/syntax` (bash, POSIX sh, mksh):
   `sh|bash|dash|ksh -c SCRIPT` (also `bash -lc`, `bash -cO extglob`, `busybox sh -c`), `su -c`,
-  `flock -c`, `script -c`, `sg`, `watch`'s and `tmux`'s commands, ssh's remote command (the
+  `flock -c`, `script -c`, `sg`, `split --filter`, `watch`'s and `tmux`'s commands, ssh's remote command (the
   words after the host, joined as the remote shell joins them; OpenSSH's options after the
   host are skipped as ssh skips them), command-valued options and settings (`ProxyCommand=`,
   `--rsh=`, `--to-command=`, `core.pager=`, `alias.x=`), a script a shell reads on stdin
@@ -432,7 +455,12 @@ template change if it still applies (`decisions/261130-150000-02-release-review-
 * `targets` are explicit SSH target sets of the organisation that have the helper; `users` are
   login users of every listed target, never `root`. `approval`: `auto` or `tap` (a labelled
   card). An `auto` template cannot name a high-risk target, and none of its literal words or
-  enum values may carry a flag of §5 (a shell, a privilege tool, `nice`, `git`, ...). `max_per_hour` 1-600 (default 60).
+  enum values may carry a flag of §5 (a shell, a privilege tool, `nice`, `git`, ...; after a
+  program that is in no list, any word or enum value that names one). `max_per_hour` 1-600 (default 60).
+  A template stored before an upgrade that lengthened the lists keeps working for what is
+  still ordinary and approves nothing the lists flag now (a flagged request never reaches
+  template matching); the list can still be changed, and the next change must make such a
+  template a tap template or remove it.
   The static analysis (§5.1) is not part of the template check (the page cannot run it): a
   request whose own analysis has a high finding is high tier and never matched, so an auto
   template `systemctl stop {unit}` approves `nginx.service` and asks the owner for
@@ -488,9 +516,13 @@ minute would let that same certificate run its same command again until the minu
 needs both an approved deletion and a second login within 60 s, and only repeats an approved
 command.
 
-**Classification has false negatives too.** The lists name programs; a program they do not name
-that runs code it is given (a site-specific tool, a renamed interpreter that is not a symlink)
-is ordinary tier. Templates should name the programs they intend.
+**Classification has false negatives too.** The lists name programs. A program they do not
+name that runs a listed one (`frobnicate sh -c ...`) is high tier by what follows it (§5); it
+is ordinary tier when it runs code it is given some other way: a site-specific tool that takes
+a script name or its own language, a renamed interpreter that is not a symlink, a wrapper in
+no list before a program that is not flagged (`frobnicate rm -rf x` is read as `frobnicate`'s
+arguments, without `rm`'s rules), a command in a `NAME=value` word. A program in `plain` is
+trusted to run none of its arguments. Templates should name the programs they intend.
 
 **The path rules read text.** They resolve a relative path against the working directory and
 replace the `/proc` names of the root and of that directory (§5.1), and no more: a symbolic
@@ -506,14 +538,19 @@ path after a `cd` inside a script are judged by their spelling only.
   encoding and its checks, the page's copy of the codes, and a fuzz target (no panic, spans
   always inside the command, findings that decode); `review_test.go`: every bypass an
   independent review confirmed, ordinary commands those fixes must leave alone, every
-  `classify.json` wrapper looked through, and paths read against the working directory
+  `classify.json` wrapper looked through, wrappers in no list looked through in the argv
+  (a script behind one read and refused), and paths read against the working directory
   (relative spellings in the home and under a `cwd`, the `/proc` names, what stays ordinary).
 * `internal/execspec`: rules, the classifier on a bypass list (env, nice, timeout, nohup,
   stdbuf, chroot, setsid, doas, docker/podman/kubectl, find -exec, xargs, ssh, git -c, awk, sed,
   tar --to-command, rsync -e, crontab, at, systemd-run, upper case, versioned names, the
   loader, option values, command-line values) and its false positives (`systemctl status
-  info`, `journalctl -u time`, `ls bash` stay ordinary), env names, ticket signing, tier and size,
-  forced command, templates (whole-argv classification), the web copy of the lists.
+  info`, `journalctl -u time`, `ls bash` stay ordinary), a first word in no list before a
+  shell, an interpreter, a privilege tool or a wrapper, every listed wrapper flagged by its
+  own name, no `plain` program flagged, the resolved program's flags, env names, ticket
+  signing, tier and size, forced command, templates (whole-argv classification, a stored list
+  that carries a flag by today's lists), the web copy of the lists, and the shared vectors
+  (`test/vectors/execflags.json`, which `web/test` checks against the page's classifier).
 * `internal/client`: the helper (single use, concurrent replay, refusals incl. wrong target
   and extra stdin bytes, ownership check, environment allowlist, resolved-program tier,
   `PATH` without `.`, the analysis re-run on an ordinary ticket, exit codes 126/127) and the
