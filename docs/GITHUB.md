@@ -544,7 +544,8 @@ level and capabilities; a call that maps to nothing is refused.
   `Resolver.Canonical`, since GitHub serves an old name from the repository it moved to: the
   call touches both names; a name that does not resolve is refused): `info/refs?service=git-upload-pack`
   and `git-upload-pack` → `read`; `git-receive-pack` → `write`. **LFS** batch: `download` →
-  `read`, `upload` → `write`; locks → `write`. Other `github.com` paths (the website) are refused.
+  `read`, `upload` → `write`; locks → `write`. A repository's `archive/...`, `raw/...` and
+  `releases/download/...` (GET/HEAD) → `read`. Other `github.com` paths (the website) are refused.
 * **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
   schema (octokit/graphql-schema, MIT). Before validation the document's size after expanding
   fragments (memoised, so a fragment bomb costs linear time) is limited to 2000 selections and
@@ -707,7 +708,7 @@ level and capabilities; a call that maps to nothing is refused.
     own definitions. `__schema`, a lookup beside any other field, and `__type` anywhere but
     the top of a query are refused.
   * ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with
-    `ghscope.ParseNodes`) with the main token, cached for 10 minutes; it resolves every node type
+    `ghscope.ParseNodes`) with the main token, cached for one minute; it resolves every node type
     the mutation table accepts (repository-scoped types by their repository, labels, milestones,
     refs, checks, deployments and their statuses, releases and assets, review threads, discussion
     comments, commits, trees, tags, workflow runs, linked branches, rulesets by their source,
