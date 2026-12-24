@@ -517,7 +517,10 @@ level and capabilities; a call that maps to nothing is refused.
   `repo:`". So `repo:acme/web OR fix` and `(repo:acme/web OR fix) is:open` are not limited,
   and `( fix OR repo:acme/api ) repo:acme/web` is. A limited issue, repository, code or
   commit search needs `read` on **every** repository a `repo:` qualifier names, inside groups
-  too; user
+  too. Each name is resolved to the repository's current name (`Resolver.Canonical`, as for
+  git and GraphQL: GitHub may answer an old name with the repository it moved to), so the
+  search touches both names; a name that does not resolve is refused, and a search may name
+  at most 16 (decision `261224-202935-01`). User
   and topic search need `account` whatever the qualifiers (`repo:` does not limit them);
   otherwise issue and repository search need `account`, and **code and commit search are
   refused** (they return repository content). Anything else is refused.

@@ -255,7 +255,7 @@ func (g *gqlWalk) search(f *ast.Field, t string) {
 	g.walk(f.SelectionSet, t, true, 1)
 }
 
-// maxSearchRepos bounds the repositories one GraphQL search may name (each is resolved).
+// maxSearchRepos bounds the repositories one limited search may name (each is resolved).
 const maxSearchRepos = 16
 
 // quotedPhrase: exactly "..." with no quote or backslash inside.

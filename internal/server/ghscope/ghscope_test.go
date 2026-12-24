@@ -511,6 +511,40 @@ func TestRESTWrites(t *testing.T) {
 	check(t, "sub-issue priority", api("PATCH", "/repos/acme/web/issues/1/sub_issues/priority"), want{status: 403})
 }
 
+// TestRESTSearchResolved: a REST search limited by repo: qualifiers touches the repository
+// each name resolves to as well as the name written, as a GraphQL search and a git URL do
+// (acme/old was renamed to acme/web); a name that does not resolve is refused.
+func TestRESTSearchResolved(t *testing.T) {
+	both := []string{"acme/old", "acme/web"}
+	for _, kind := range []string{"issues", "code", "commits", "repositories"} {
+		check(t, kind+" by an old name", searchQ(kind, "fix repo:acme/old"), want{repos: both})
+		check(t, kind+" by a name that does not resolve", searchQ(kind, "fix repo:missing/none"), want{status: 403})
+		check(t, kind+" by both names", searchQ(kind, "fix repo:acme/old repo:acme/web"), want{repos: both})
+	}
+	check(t, "advanced, old name in a group", searchQ("issues", "(repo:acme/old OR repo:acme/api) fix", "advanced_search", "true"), want{repos: []string{"acme/api", "acme/old", "acme/web"}})
+	// A search that repo: does not limit resolves nothing: account, as before.
+	account := want{caps: []string{"account"}}
+	check(t, "users", searchQ("users", "repo:missing/none"), account)
+	check(t, "widened by org:", searchQ("issues", "repo:missing/none org:acme"), account)
+	check(t, "negated", searchQ("issues", "-repo:missing/none"), account)
+	// A grant for the old name alone does not cover the search.
+	n := needOf(t, "old name", searchQ("issues", "fix repo:acme/old"))
+	if g := (ghaccess.Access{Repositories: []string{"acme/old"}, Level: ghaccess.LevelRead}); g.Allows(n) {
+		t.Error("a grant for the old name alone allows a search that names it")
+	}
+	if g := (ghaccess.Access{Repositories: both, Level: ghaccess.LevelRead}); !g.Allows(n) {
+		t.Error("a grant for both names does not allow the search")
+	}
+	// Each name is a lookup: at most maxSearchRepos of them.
+	var names, quals []string
+	for i := range maxSearchRepos {
+		names = append(names, fmt.Sprintf("acme/r%02d", i))
+		quals = append(quals, "repo:"+names[i])
+	}
+	check(t, "as many names as allowed", searchQ("issues", strings.Join(quals, " ")), want{repos: names})
+	check(t, "one name more", searchQ("issues", strings.Join(quals, " ")+" repo:acme/web"), want{status: 403})
+}
+
 func attach(q string) Request { return attachAs(q, "Content-Type", "application/octet-stream") }
 
 // attachAs is an attachment upload with the given headers (name, value, ...).

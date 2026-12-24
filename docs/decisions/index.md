@@ -11,6 +11,12 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GitHub REST search: names resolved (after 0.27.0)
+
+- `261224-202935-01-github-rest-search-resolves-names.md`: a REST search limited by `repo:`
+  resolves each name as git and GraphQL do and touches the repository it moved to as well;
+  a name that does not resolve is refused; at most 16 names.
+
 ## GitHub REST: writes under a repository, a closed list (after 0.27.0)
 
 - `261224-202332-01-github-rest-write-routes-listed.md`: under `/repos/{owner}/{repo}` (and

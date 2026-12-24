@@ -743,7 +743,21 @@ func (c *call) search() (Need, error) {
 		return withQuery(c.need(route, []string{name}))
 	}
 	if limited && kind != "users" && kind != "topics" { // repo: does not limit those
-		return withQuery(c.need(route, repos))
+		// As for a GraphQL search: a name GitHub would answer with the repository it moved to
+		// touches that repository too, and one that does not resolve is refused.
+		if len(repos) > maxSearchRepos {
+			return Need{}, refused("search names too many repositories")
+		}
+		var all []string
+		for _, r := range repos {
+			canon, err := c.res.Canonical(c.ctx, r)
+			canon = ghaccess.Normalise(canon)
+			if err != nil || !ghaccess.ValidName(canon) {
+				return Need{}, refused("search: repository " + r + " could not be resolved")
+			}
+			all = append(all, r, canon)
+		}
+		return withQuery(c.need(route, all))
 	}
 	if kind == "code" || kind == "commits" {
 		return Need{}, refused("code and commit search return repository content: limit it with repo: qualifiers naming granted repositories")
