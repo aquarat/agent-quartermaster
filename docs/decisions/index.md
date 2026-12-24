@@ -13,6 +13,11 @@ those decisions in their "owner decisions" sections.
 
 ## What a web session does without a passkey tap (review of 0.27.0)
 
+- `261224-202043-01-sign-out-everywhere.md`: `POST /api/ui/logout/all` (Settings → Sessions)
+  ends every web session, the calling one included, and every approval window; a session is
+  enough, no passkey tap, because it only takes access away and a signed-out owner signs in
+  first (awaits the owner's confirmation); audited `logout_all` and announced with where it
+  came from; the notices' "sign out everywhere" now names it.
 - `261224-202043-02-config-file-owner-route.md`: `GET /api/ui/config/file` refuses a file
   that holds `[ntfy] topic_url` or does not parse, as `GET /v2/config` does (409, the same
   function); refused, not redacted, since no proposal can be waiting against such a file; an

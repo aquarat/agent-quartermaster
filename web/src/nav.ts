@@ -52,6 +52,7 @@ export const PAGES: Record<PageId, PageDef> = {
     tab: "settings",
     sections: [
       ["notifications", "Notifications"],
+      ["sessions", "Sessions"],
       ["config", "Configuration"],
       ["setup", "Setup and upgrades"],
       ["bastion", "Bastion access"],

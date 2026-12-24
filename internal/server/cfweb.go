@@ -1619,7 +1619,7 @@ func (s *Server) cfConfirm(ctx context.Context, r *http.Request, pl *cfPlan, pk 
 	s.cfPersonalChanged(ctx, nil, pl.old)
 	s.reconcileHolds(ctx)
 	s.bcast.notify()
-	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: the Cloudflare configuration found after a rollback (%s) was confirmed on the approval page %s; every Cloudflare grant ended. If this was not you, remove Cloudflare in the Vault and sign out everywhere.", ref(rb.SHA), s.whereFrom(r)), "/#/vault", "")
+	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: the Cloudflare configuration found after a rollback (%s) was confirmed on the approval page %s; every Cloudflare grant ended. If this was not you, remove Cloudflare in the Vault and sign out everywhere (Settings).", ref(rb.SHA), s.whereFrom(r)), "/#/vault", "")
 	return &api.CFApplied{OK: true, Action: "confirm", PinnedSHA: rb.SHA, Restart: restart}, nil
 }
 
@@ -1705,7 +1705,7 @@ func (s *Server) cfAnnounce(r *http.Request, pl *cfPlan, windows []string) {
 	case "remove":
 		what = fmt.Sprintf("Cloudflare was removed (account %s, token digest %s); every Cloudflare grant ended", acct, addressWord(pl.oldToken.Digest))
 	}
-	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: %s, on the approval page %s. If this was not you, remove Cloudflare in the Vault, delete the token at Cloudflare and sign out everywhere.", what, s.whereFrom(r)), "/#/vault/new-cloudflare", "")
+	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: %s, on the approval page %s. If this was not you, remove Cloudflare in the Vault, delete the token at Cloudflare and sign out everywhere (Settings).", what, s.whereFrom(r)), "/#/vault/new-cloudflare", "")
 }
 
 // cfLookup is the finish of a Look up: the tap opened the bucket for an instant.

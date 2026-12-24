@@ -247,7 +247,8 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 | `GET /api/ui/session` (no session needed) | | `UISession {authenticated, owner: {name, passkeys}}` |
 | `POST /api/ui/login/begin` | `{}` | `CeremonyBegin {challenge_id, public_key}`; 409 `conflict` when no passkey exists yet (UI shows the enroll-code form) |
 | `POST /api/ui/login/finish` | `LoginFinish {challenge_id, assertion}` | `OK {ok}` + session cookie |
-| `POST /api/ui/logout` | `{}` | `OK` |
+| `POST /api/ui/logout` | `{}` | `OK`; ends the calling session only |
+| `POST /api/ui/logout/all` | `{}` | `{ok, sessions}`: "Sign out everywhere" (below); `sessions` is how many ended |
 | `POST /api/ui/passkeys/register/begin` | `RegisterBegin`: first passkey `{enroll_code}`; later ones (session) `{challenge_id, assertion}` for a signed `passkey add` | `CeremonyBegin` (creation options; `residentKey` and UV required, `credProps` requested) |
 | `POST /api/ui/passkeys/register/finish` | `RegisterFinish {challenge_id, credential, name?}` (`name` = nickname) | `RegisterResult {ok, passkey: PasskeyInfo}` |
 | `POST /api/ui/passkeys/challenge` | `{action: "add", nickname?}` | `ChallengeResponse` (object `passkey`, id `new`, `new_nickname` = the nickname) |
@@ -335,6 +336,15 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
   page that showed something else is noticed on the phone.
+- **Sign out everywhere** (`POST /api/ui/logout/all`, Settings → Sessions; decision
+  `261224-202043-01`): ends every web session, the calling one included (its cookie is
+  cleared), and with them every approval window, what the sessions staged for the Vault and
+  their env drafts. It needs a session and the usual POST guards, no passkey tap: it only takes
+  access away, and an owner without a session gets one by signing in. Passkeys, hosts, grants,
+  rules, open buckets and notification channels are not touched. Audited `logout_all` (object
+  the passkey of the calling session, detail `sessions=N`) and announced on ntfy and to every
+  enabled browser with where it came from. It works in every mode `logout` works in. The
+  notices that say "sign out everywhere" mean this.
 
 ### Notifications (Settings → Notifications)
 

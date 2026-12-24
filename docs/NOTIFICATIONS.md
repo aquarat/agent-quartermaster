@@ -99,7 +99,7 @@ Changes to the channels themselves are announced too, on ntfy and as a separate 
 on every other enabled browser: a browser added ("notifications enabled on a new browser"),
 one removed, and one whose push service forgot it. Each says where the change came from (the
 address and country Cloudflare saw) and when. If you did not add that browser, remove it and
-sign out. A browser re-registering itself (its push service rotated its subscription) is not
+sign out everywhere (below). A browser re-registering itself (its push service rotated its subscription) is not
 announced: it proves it is the same browser with its previous endpoint, which the page never
 shows. At most 5 browsers can be added or removed per 10 minutes, and one test push is sent
 per 5 seconds.
@@ -318,7 +318,28 @@ works, and fails, on its own.
   device gets no more alerts, not even for requests already waiting. Other devices and the
   browsers are untouched. If the app on it registers again, that is a new device: announced,
   counted and listed under a new id. So a device registered with a stolen session can be
-  removed without having it; sign out everywhere as well, or it can come back.
+  removed without having it; sign out everywhere as well (below), or it can come back.
 - **The provider key** is a file outside the database (`[apns] key_file`), owned by aqmasd's
   user, mode 0600 or 0400; anything else stops the start. Device tokens, and where each
   device was registered from, are in the database, not sealed (BUCKETS.md §9).
+
+## Sign out everywhere
+
+Several notices end with "If this was not you, ... sign out everywhere (Settings)": a browser
+or an Apple device added or removed, the ntfy topic shown, the address phones subscribe at
+changed, Cloudflare set up, changed or removed. Each of these can be done, or begun, with a
+web session, so a change you did not make means someone else holds one of your sessions (a
+stolen cookie, a browser left signed in).
+
+**Settings → Sessions → Sign out everywhere…** ends every session at once: every browser and
+the app, the one you are using included, and every approval window. It asks once ("Yes, sign
+out everywhere") and needs no passkey, because it only takes access away; if you are signed
+out, sign in first (that is the passkey tap). Afterwards every device signs in again with a
+passkey, which the holder of a stolen cookie does not have. It is audited (`logout_all`) and
+announced on ntfy and to every enabled browser with where it came from, so a sign-out you did
+not make shows up too (decision `decisions/261224-202043-01-sign-out-everywhere.md`).
+
+It does not undo what the notice was about: remove the browser or device the notice names,
+choose a new topic, or remove the Cloudflare item, as the notice says. Do that first, then
+sign out everywhere, so the other session cannot put it back. A session lasts 8 hours at
+most; the header's **Sign out** ends only the session of the browser you click it in.

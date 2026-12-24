@@ -229,7 +229,7 @@ func (s *Server) ntfySubscribeFinish(ctx context.Context, r *http.Request, sess 
 	if m.New == "" {
 		what = fmt.Sprintf("the address phones subscribe at was cleared (was %s): phones subscribe at the server the broker publishes to", m.Old)
 	}
-	s.settingsNotice(fmt.Sprintf("aqmas: %s, changed on the approval page %s. If this was not you, clear it in Settings → Notifications, sign out everywhere, and do not type the topic name into that server.", what, s.whereFrom(r)), "")
+	s.settingsNotice(fmt.Sprintf("aqmas: %s, changed on the approval page %s. If this was not you, clear it in Settings → Notifications, sign out everywhere (Settings), and do not type the topic name into that server.", what, s.whereFrom(r)), "")
 	return api.NtfySubscribeChanged{SubscribeAt: m.New, Revision: m.Revision}, nil
 }
 

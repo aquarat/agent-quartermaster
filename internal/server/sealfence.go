@@ -17,7 +17,7 @@ func (s *Server) guardedWeb(next http.Handler) http.Handler {
 		}
 		p := r.URL.Path
 		switch {
-		case strings.HasPrefix(p, "/api/ui/seal/"), p == "/api/ui/login/begin", p == "/api/ui/login/finish", p == "/api/ui/session", p == "/api/ui/logout":
+		case strings.HasPrefix(p, "/api/ui/seal/"), p == "/api/ui/login/begin", p == "/api/ui/login/finish", p == "/api/ui/session", p == "/api/ui/logout", p == "/api/ui/logout/all":
 		case r.Method == http.MethodGet && (p == "/api/ui/state" || p == "/api/ui/help" || p == "/api/ui/setup"):
 		case r.Method == http.MethodPost && p == "/api/ui/setup/cancel":
 		default:

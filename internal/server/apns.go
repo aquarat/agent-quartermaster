@@ -231,7 +231,7 @@ func (s *Server) mobileDevice(w http.ResponseWriter, r *http.Request, _ string) 
 		switch {
 		case rotated:
 		case op == "register":
-			s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications enabled on a new iPhone or iPad, %s [%s]. If this was not you, sign out everywhere: that device gets an alert with a request id for every new request.", s.whereFrom(r), appleRef(in.Installation)), "")
+			s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications enabled on a new iPhone or iPad, %s [%s]. If this was not you, sign out everywhere (Settings): that device gets an alert with a request id for every new request.", s.whereFrom(r), appleRef(in.Installation)), "")
 		default:
 			s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications turned off on an iPhone or iPad, %s [%s].", s.whereFrom(r), appleRef(in.Installation)), "")
 		}
@@ -293,7 +293,7 @@ func (s *Server) handleAppleRemove(w http.ResponseWriter, r *http.Request, _ str
 		s.writeErr(w, r, err)
 		return
 	}
-	s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications turned off for an iPhone or iPad in Settings → Notifications, %s [%s]. If this was not you, sign out everywhere.", s.whereFrom(r), appleRef(d.Installation)), "")
+	s.settingsNotice(fmt.Sprintf("aqmas: Apple notifications turned off for an iPhone or iPad in Settings → Notifications, %s [%s]. If this was not you, sign out everywhere (Settings).", s.whereFrom(r), appleRef(d.Installation)), "")
 	writeJSON(w, http.StatusOK, api.OK{OK: true})
 }
 

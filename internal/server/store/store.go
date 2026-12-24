@@ -1248,3 +1248,12 @@ func (q *Q) DeleteSession(ctx context.Context, hash string) error {
 	_, err := q.q.ExecContext(ctx, "DELETE FROM web_sessions WHERE hash = ?", hash)
 	return err
 }
+
+// DeleteAllSessions removes every web session and returns how many there were.
+func (q *Q) DeleteAllSessions(ctx context.Context) (int64, error) {
+	res, err := q.q.ExecContext(ctx, "DELETE FROM web_sessions")
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
