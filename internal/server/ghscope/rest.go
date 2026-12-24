@@ -392,7 +392,7 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		return Need{}, refused("unknown variant analysis route")
 	case r0 == "merge-upstream":
 		return Need{}, refused("merge-upstream reads the fork's parent, which aqmas cannot attribute; fetch the parent and push instead")
-	case r0 == "compare" && len(raw) >= 2:
+	case r0 == "compare" && len(raw) >= 2 && c.read():
 		// base...head, each side a branch of this repository, OWNER:BRANCH (a fork of OWNER)
 		// or OWNER:REPO:BRANCH: the other repository is touched too.
 		others, err := compareRepos(name, strings.Join(raw[1:], "/"))
@@ -417,7 +417,141 @@ func (c *call) repo(name string, at int, base string) (Need, error) {
 		(r0 == "check-suites" || r0 == "check-runs") && len(rest) == 3 && rest[2] == "rerequest":
 		return c.need(route, repos, ghaccess.CapActions), nil
 	}
+	// A write no rule above decides is a plain write only on a listed route and method.
+	if !plainWrite(m, rest) {
+		return Need{}, refused("this write is not one the catalogue lists under /repos/{owner}/{repo}: aqmas passes on only the write routes and methods it knows")
+	}
 	return c.need(route, repos), nil
+}
+
+// plainWrites lists the writes under /repos/{owner}/{repo} (and /repositories/{id}) that need
+// `write` and no capability: routes and methods of GitHub's REST API that act on the
+// repository in the path and name no other repository and no object by a global ID. A write
+// that no rule of repo() decides and that is not listed is refused, as a GraphQL mutation
+// outside the table is: the body of a route the catalogue does not know is passed on unread,
+// and it may name anything (decision 261224-202332-01). In a route "#" is a number, "*" one
+// segment, and "**" one or more segments (a ref, a branch, a label or a file path, which may
+// hold "/"). Segments are compared in lower case, as everywhere in repo().
+var plainWrites = writeRoutes(
+	// Issues: their comments, assignees, labels, locks and reactions.
+	"POST issues",
+	"PATCH issues/#",
+	"POST issues/#/comments",
+	"PATCH,DELETE issues/comments/#",
+	"POST,DELETE issues/#/assignees",
+	"POST,PUT,DELETE issues/#/labels",
+	"DELETE issues/#/labels/*",
+	"PUT,DELETE issues/#/lock",
+	"POST issues/#/reactions",
+	"DELETE issues/#/reactions/#",
+	"POST issues/comments/#/reactions",
+	"DELETE issues/comments/#/reactions/#",
+	// Labels and milestones.
+	"POST labels",
+	"PATCH,DELETE labels/**",
+	"POST milestones",
+	"PATCH,DELETE milestones/#",
+	// Pull requests (POST pulls and the review routes are decided on their bodies above).
+	// update-branch merges the base branch into the pull request's head branch, which is in
+	// a fork when the head is one: as the GraphQL updatePullRequestBranch, not attributed.
+	"PATCH pulls/#",
+	"PUT pulls/#/merge",
+	"PUT pulls/#/update-branch",
+	"POST,DELETE pulls/#/requested_reviewers",
+	"PUT,DELETE pulls/#/reviews/#",
+	"PUT pulls/#/reviews/#/dismissals",
+	"POST pulls/#/comments",
+	"POST pulls/#/comments/#/replies",
+	"PATCH,DELETE pulls/comments/#",
+	"POST pulls/comments/#/reactions",
+	"DELETE pulls/comments/#/reactions/#",
+	// Commits: comments, statuses, merging one branch into another, renaming a branch.
+	"POST commits/**/comments",
+	"PATCH,DELETE comments/#",
+	"POST comments/#/reactions",
+	"DELETE comments/#/reactions/#",
+	"POST statuses/*",
+	"POST merges",
+	"POST branches/**/rename",
+	// Git objects and refs; files (a workflow file by PUT or DELETE is decided above).
+	"POST git/blobs",
+	"POST git/commits",
+	"POST git/tags",
+	"POST git/trees",
+	"POST git/refs",
+	"PATCH,DELETE git/refs/**",
+	"PUT,DELETE contents/**",
+	// Releases and their assets (uploaded on uploads.github.com).
+	"POST releases",
+	"PATCH,DELETE releases/#",
+	"POST releases/generate-notes",
+	"PATCH,DELETE releases/assets/#",
+	"POST releases/#/reactions",
+	"DELETE releases/#/reactions/#",
+	// Checks reported for a commit (a rerequest needs actions, above).
+	"POST check-runs",
+	"PATCH check-runs/#",
+	"POST check-suites",
+	// Security findings of the repository: alerts, analyses, advisories, attestations.
+	"PATCH code-scanning/alerts/#",
+	"POST code-scanning/alerts/#/autofix",
+	"POST code-scanning/alerts/#/autofix/commits",
+	"DELETE code-scanning/analyses/#",
+	"DELETE code-scanning/codeql/databases/*",
+	"POST code-scanning/sarifs",
+	"PATCH secret-scanning/alerts/#",
+	"PATCH dependabot/alerts/#",
+	"POST dependency-graph/snapshots",
+	"POST security-advisories",
+	"POST security-advisories/reports",
+	"PATCH security-advisories/*",
+	"POST security-advisories/*/cve",
+	"POST attestations",
+	// The owner's own watching of the repository and its notifications.
+	"PUT notifications",
+	"PUT,DELETE subscription",
+)
+
+// writeRoutes indexes "METHOD[,METHOD] route" lines by method, each route as its segments.
+func writeRoutes(lines ...string) map[string][][]string {
+	out := map[string][][]string{}
+	for _, l := range lines {
+		methods, route, _ := strings.Cut(l, " ")
+		for _, m := range strings.Split(methods, ",") {
+			out[m] = append(out[m], strings.Split(route, "/"))
+		}
+	}
+	return out
+}
+
+// plainWrite reports whether method m on rest, the lower-case segments after the repository,
+// is a route of plainWrites.
+func plainWrite(m string, rest []string) bool {
+	for _, route := range plainWrites[m] {
+		if routeMatch(route, rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// routeMatch reports whether segs is the route: "#" a number, "*" any one segment, "**" one
+// or more segments, any other word itself.
+func routeMatch(route, segs []string) bool {
+	for i, w := range route {
+		if w == "**" {
+			for j := i + 1; j <= len(segs); j++ {
+				if routeMatch(route[i+1:], segs[j:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if i >= len(segs) || w == "#" && !isNumeric(segs[i]) || w != "#" && w != "*" && w != segs[i] {
+			return false
+		}
+	}
+	return len(route) == len(segs)
 }
 
 // workflowPath reports whether a repository path is a workflow file (or the directory).

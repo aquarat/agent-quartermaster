@@ -207,6 +207,45 @@ func TestGitHubWritesNamingOthers(t *testing.T) {
 	}
 }
 
+// TestGitHubUnlistedWrite: under a repository a write on a route or method the catalogue does
+// not list is refused before GitHub and recorded as a refusal; a listed one is forwarded and
+// audited; an unknown read stays a read (decision 261224-202332-01).
+func TestGitHubUnlistedWrite(t *testing.T) {
+	v := newVault(t)
+	up := &ghWire{}
+	grant := ghWireGrant(t, v, up)
+	for _, c := range []struct{ method, path string }{
+		{"POST", "/repos/acme/web/frobnicate"},
+		{"POST", "/repos/acme/web/security-advisories/GHSA-aaaa-bbbb-cccc/forks"},
+		{"PATCH", "/repos/acme/web/contents/.github/workflows/ci.yml"},
+		{"PUT", "/repos/acme/web/codespaces"},
+		{"POST", "/repos/acme/web/issues/1/frobnicate"},
+	} {
+		resp, body := v.ghCall(v.agent, grant, c.method, "api.github.com", c.path, `{}`)
+		if resp.StatusCode != 403 || resp.Header.Get(api.HeaderGHError) != "refused" {
+			t.Fatalf("%s %s: %d %s (%s)", c.method, c.path, resp.StatusCode, body, resp.Header.Get(api.HeaderGHError))
+		}
+	}
+	if got := up.seen(); len(got) != 0 {
+		t.Fatalf("refused writes reached GitHub: %q", got)
+	}
+	if !v.audited("github_call_refused", "not one the catalogue lists") {
+		t.Fatal("the refusal of an unlisted write was not audited")
+	}
+	if resp, body := v.ghCall(v.agent, grant, "POST", "api.github.com", "/repos/acme/web/issues/1/comments", `{"body":"b"}`); resp.StatusCode != 200 {
+		t.Fatalf("a listed write: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := v.ghCall(v.agent, grant, "GET", "api.github.com", "/repos/acme/web/frobnicate", ""); resp.StatusCode != 200 {
+		t.Fatalf("an unknown read: %d %s", resp.StatusCode, body)
+	}
+	if got := up.seen(); len(got) != 2 || got[0] != "POST /api.github.com/repos/acme/web/issues/1/comments" {
+		t.Fatalf("GitHub got %q", got)
+	}
+	if !v.audited("github_write", "POST api.github.com/repos/{o}/{r}/issues/…") {
+		t.Fatal("the listed write was not audited")
+	}
+}
+
 // TestGitHubForwardedHeaders: GitHub gets the listed request headers and no other, Time-Zone
 // and GraphQL-Features only with values the list allows (decision 261223-144245-01).
 func TestGitHubForwardedHeaders(t *testing.T) {

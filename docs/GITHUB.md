@@ -417,8 +417,30 @@ level and capabilities; a call that maps to nothing is refused.
   wherever `protection` follows the first segment of the branch's name. An encoded slash
   anywhere else, and on `github.com` and `uploads.github.com`, is refused (400 `bad_path`).
 * **REST under `/repos/{owner}/{repo}/...`** (and `/repositories/{id}/...`, mapped to the name
-  through a cached lookup): the repository is the path's. GET/HEAD need `read`, other methods
-  `write`, except the capability routes: reading `hooks` (with their deliveries), deploy `keys`,
+  through a cached lookup): the repository is the path's. GET/HEAD need `read`, on any route:
+  a read the catalogue has no rule for is a read of the repository. Other methods need `write`
+  and pass **only on a route and method the catalogue knows** (decision `261224-202332-01`):
+  the capability routes below, the routes decided on their body, and a closed list of plain
+  writes (`plainWrites` in `rest.go`, one line per route with its methods): issues with their
+  comments, assignees, labels, locks and reactions; labels and milestones; pull requests
+  (update, merge, `update-branch`, requested reviewers, review comments and replies, updating,
+  deleting and dismissing a review); commit comments and statuses, `merges`,
+  `branches/{branch}/rename`; git blobs, commits, tags, trees and refs; `PUT|DELETE
+  contents/...`; releases, their assets and generated notes; check runs and suites; code
+  scanning, secret scanning and Dependabot alerts, code scanning analyses and SARIF uploads,
+  dependency snapshots, security advisories and attestations; the owner's `subscription` to
+  the repository and its `notifications`. In the list a number must be a number (`issues/{n}`
+  does not match `issues/anything`). Any other write under a repository is refused (403
+  `refused`), as a GraphQL mutation outside the table is, because its body would be passed on
+  unread: a route GitHub adds later, another method on a known route (`POST` or `PATCH` on
+  `contents/...`, `PUT` on `codespaces`, `POST` on `compare/...`), a route word with a suffix
+  or an escape left in it (`issues.json`), and routes left off the list because they reach
+  beyond `write` on the repository (`security-advisories/{id}/forks` creates a repository;
+  `secret-scanning/push-protection-bypasses`; `check-suites/preferences`). One listed route
+  writes outside the path's repository: `pulls/{n}/update-branch` merges the base branch into
+  the pull request's head branch, which is in a fork when the head is one; like the GraphQL
+  `updatePullRequestBranch` it is attributed to the base repository alone. The capability
+  routes: reading `hooks` (with their deliveries), deploy `keys`,
   `collaborators`, `invitations`, `teams` and `actions/runners` → `admin` even for GET;
   settings (`PATCH /repos/{o}/{r}`), visibility and
   archiving, `hooks`, `keys`, `collaborators`, `invitations`, `branches/{branch}/protection`
@@ -756,7 +778,10 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 * **Mis-attribution in the proxy** is the main design risk: a route or GraphQL field reaching a
   repository the grant does not cover. Hence attribution by path for REST and git, a schema and
   identity-only traversal for GraphQL, resolution of every mutation ID, and refusal of anything
-  unattributable or unknown. One route is attributed by a query parameter alone (an
+  unattributable or unknown (a GraphQL field or mutation outside the schema and the table, a
+  REST write under a repository outside the list of §3.3; REST reads under a repository are
+  the exception: an unknown one is a read of that repository). One route is attributed by a
+  query parameter alone (an
   attachment's `repository_id`, §3.3): there the query is exactly three known parameters,
   rebuilt for GitHub, and the body may only be the file's bytes, so that nothing else in the
   call can name another repository to GitHub. An encoded slash (`%2F`) is accepted only in
@@ -779,7 +804,9 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
   stands for the three hosts.
 * `ghscope` tables: every rule, capability and level; path tricks; search; GraphQL vectors including
-  gh's own queries and traversal and mutation attacks. Encoded slashes (`encodedslash_test.go`):
+  gh's own queries and traversal and mutation attacks. REST writes under a repository
+  (`TestRESTWrites`): every listed route and method, and a table of writes that must be
+  refused. Encoded slashes (`encodedslash_test.go`):
   gh's own paths, the refusals, and every listed route, method and tail classified the same
   with `%2F` as with `/`.
 * Server: grant selection, address binding, 423 after restart and Reopen, revocation at the next

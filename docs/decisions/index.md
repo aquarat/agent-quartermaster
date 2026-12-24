@@ -11,8 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
-## GitHub REST: writes that name what the path does not (after 0.27.0)
+## GitHub REST: writes under a repository, a closed list (after 0.27.0)
 
+- `261224-202332-01-github-rest-write-routes-listed.md`: under `/repos/{owner}/{repo}` (and
+  by ID) a write that no rule decides passes as a plain `write` only on a route and method in
+  a closed list (`plainWrites`: issues, pull requests, commits, git data, files, releases,
+  checks, security findings); any other is refused, as a GraphQL mutation outside the table
+  is, so a route GitHub adds, another method on a known route and a route word with a suffix
+  no longer pass with their bodies unread. Reads stay allowed by default. The capability
+  rules are unchanged; `pulls/{n}/update-branch` stays listed and is documented as reaching a
+  fork's head branch (for the owner to confirm, with the list itself).
 - `261224-201847-01-github-issue-dependencies-and-variant-analyses.md`: writes under
   `issues/{n}/dependencies` (the blocking issue is named by an ID aqmas cannot attribute, as
   for sub-issues) and under `code-scanning/codeql/variant-analyses` (the body names the

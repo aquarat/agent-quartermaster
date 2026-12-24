@@ -400,6 +400,117 @@ func TestREST(t *testing.T) {
 	}
 }
 
+// TestRESTWrites: under a repository a write passes on a route and method the catalogue
+// knows, and on no other (decision 261224-202332-01).
+func TestRESTWrites(t *testing.T) {
+	write := want{repos: web, level: ghaccess.LevelWrite, write: true}
+	// Every listed plain write, one path each: `write` on the repository, no capability.
+	listed := []struct{ m, tail string }{
+		{"POST", "issues"}, {"PATCH", "issues/1"}, {"POST", "issues/1/comments"},
+		{"PATCH", "issues/comments/5"}, {"DELETE", "issues/comments/5"},
+		{"POST", "issues/1/assignees"}, {"DELETE", "issues/1/assignees"},
+		{"POST", "issues/1/labels"}, {"PUT", "issues/1/labels"}, {"DELETE", "issues/1/labels"}, {"DELETE", "issues/1/labels/bug"},
+		{"PUT", "issues/1/lock"}, {"DELETE", "issues/1/lock"},
+		{"POST", "issues/1/reactions"}, {"DELETE", "issues/1/reactions/7"},
+		{"POST", "issues/comments/5/reactions"}, {"DELETE", "issues/comments/5/reactions/7"},
+		{"POST", "labels"}, {"PATCH", "labels/bug"}, {"DELETE", "labels/kind/bug"},
+		{"POST", "milestones"}, {"PATCH", "milestones/2"}, {"DELETE", "milestones/2"},
+		{"PATCH", "pulls/3"}, {"PUT", "pulls/3/merge"}, {"PUT", "pulls/3/update-branch"},
+		{"POST", "pulls/3/requested_reviewers"}, {"DELETE", "pulls/3/requested_reviewers"},
+		{"PUT", "pulls/3/reviews/9"}, {"DELETE", "pulls/3/reviews/9"}, {"PUT", "pulls/3/reviews/9/dismissals"},
+		{"POST", "pulls/3/comments"}, {"POST", "pulls/3/comments/5/replies"},
+		{"PATCH", "pulls/comments/5"}, {"DELETE", "pulls/comments/5"},
+		{"POST", "pulls/comments/5/reactions"}, {"DELETE", "pulls/comments/5/reactions/7"},
+		{"POST", "commits/0123abc/comments"}, {"POST", "commits/feat/x/comments"},
+		{"PATCH", "comments/5"}, {"DELETE", "comments/5"}, {"POST", "comments/5/reactions"}, {"DELETE", "comments/5/reactions/7"},
+		{"POST", "statuses/0123abc"}, {"POST", "merges"}, {"POST", "branches/main/rename"}, {"POST", "branches/feat/x/rename"},
+		{"POST", "git/blobs"}, {"POST", "git/commits"}, {"POST", "git/tags"}, {"POST", "git/trees"}, {"POST", "git/refs"},
+		{"PATCH", "git/refs/heads/main"}, {"DELETE", "git/refs/tags/v1"},
+		{"PUT", "contents/README.md"}, {"DELETE", "contents/docs/a.md"},
+		{"POST", "releases"}, {"PATCH", "releases/7"}, {"DELETE", "releases/7"}, {"POST", "releases/generate-notes"},
+		{"PATCH", "releases/assets/8"}, {"DELETE", "releases/assets/8"}, {"POST", "releases/7/reactions"}, {"DELETE", "releases/7/reactions/9"},
+		{"POST", "check-runs"}, {"PATCH", "check-runs/5"}, {"POST", "check-suites"},
+		{"PATCH", "code-scanning/alerts/4"}, {"POST", "code-scanning/alerts/4/autofix"}, {"POST", "code-scanning/alerts/4/autofix/commits"},
+		{"DELETE", "code-scanning/analyses/6"}, {"DELETE", "code-scanning/codeql/databases/go"}, {"POST", "code-scanning/sarifs"},
+		{"PATCH", "secret-scanning/alerts/4"}, {"PATCH", "dependabot/alerts/4"}, {"POST", "dependency-graph/snapshots"},
+		{"POST", "security-advisories"}, {"POST", "security-advisories/reports"},
+		{"PATCH", "security-advisories/GHSA-aaaa-bbbb-cccc"}, {"POST", "security-advisories/GHSA-aaaa-bbbb-cccc/cve"},
+		{"POST", "attestations"}, {"PUT", "notifications"}, {"PUT", "subscription"}, {"DELETE", "subscription"},
+	}
+	for _, c := range listed {
+		check(t, c.m+" "+c.tail, api(c.m, "/repos/acme/web/"+c.tail), write)
+		check(t, c.m+" "+c.tail+" by id", api(c.m, "/repositories/42/"+c.tail), write)
+		if !plainWrite(c.m, strings.Split(c.tail, "/")) {
+			t.Errorf("%s %s is not decided by the list", c.m, c.tail)
+		}
+	}
+	// Each route and method of the list has a case above, so a route added to the list is
+	// added there too; the list holds write methods only.
+	for m, routes := range plainWrites {
+		if !slices.Contains([]string{"POST", "PUT", "PATCH", "DELETE"}, m) {
+			t.Errorf("method %q in the list", m)
+		}
+		for _, route := range routes {
+			if !slices.ContainsFunc(listed, func(c struct{ m, tail string }) bool {
+				return c.m == m && routeMatch(route, strings.Split(c.tail, "/"))
+			}) {
+				t.Errorf("%s %s is listed and has no case here", m, strings.Join(route, "/"))
+			}
+		}
+	}
+
+	// Anything else is refused: routes GitHub has that reach beyond the repository or that
+	// no rule reads, other methods on known routes, and routes that do not exist.
+	for _, c := range []struct{ name, m, tail string }{
+		{"unknown first word", "POST", "frobnicate"},
+		{"unknown first word, deeper", "PUT", "frobnicate/1/x"},
+		{"a route word with a suffix", "POST", "issues.json"},
+		{"a route word encoded twice", "POST", "%2569ssues"},
+		{"an advisory's temporary private fork", "POST", "security-advisories/GHSA-aaaa-bbbb-cccc/forks"},
+		{"a push protection bypass", "POST", "secret-scanning/push-protection-bypasses"},
+		{"check suite preferences", "PATCH", "check-suites/preferences"},
+		{"an unknown route under issues", "POST", "issues/1/frobnicate"},
+		{"an unknown route under an issue, by PUT", "PUT", "issues/1/frobnicate/2"},
+		{"an unknown route beside issue numbers", "POST", "issues/import"},
+		{"an issue that is no number", "PATCH", "issues/bulk"},
+		{"an unknown route under pulls", "POST", "pulls/3/frobnicate"},
+		{"an unknown route under releases", "POST", "releases/7/frobnicate"},
+		{"an unknown route under git", "POST", "git/frobnicate"},
+		{"an unknown route under code scanning", "POST", "code-scanning/frobnicate"},
+		{"issues by PUT", "PUT", "issues"},
+		{"issues by DELETE", "DELETE", "issues/1"},
+		{"merge by POST", "POST", "pulls/3/merge"},
+		{"merge by PATCH", "PATCH", "pulls/3/merge"},
+		{"a file by POST", "POST", "contents/src/main.go"},
+		{"a file by PATCH", "PATCH", "contents/src/main.go"},
+		{"a workflow file by POST", "POST", "contents/.github/workflows/ci.yml"},
+		{"a workflow file by PATCH", "PATCH", "contents/.github/workflows/ci.yml"},
+		{"codespaces by PUT", "PUT", "codespaces"},
+		{"codespaces by PATCH", "PATCH", "codespaces"},
+		{"a pull request's codespaces by PUT", "PUT", "pulls/3/codespaces"},
+		{"compare by POST", "POST", "compare/main...fix"},
+		{"compare with another repository by POST", "POST", "compare/main...evil:other:fix"},
+		{"a release by POST", "POST", "releases/7"},
+		{"a ref by PUT", "PUT", "git/refs/heads/main"},
+		{"rename without a branch", "POST", "branches/rename"},
+		{"a branch by POST", "POST", "branches/main"},
+		{"labels by DELETE", "DELETE", "labels"},
+		{"contents without a path", "PUT", "contents"},
+		{"a longer path on a fixed route", "POST", "merges/x"},
+		{"a fork with a longer path", "POST", "forks/x"},
+	} {
+		check(t, c.name, api(c.m, "/repos/acme/web/"+c.tail), want{status: 403})
+		check(t, c.name+" by id", api(c.m, "/repositories/42/"+c.tail), want{status: 403})
+	}
+	// Reads are not listed: a route the catalogue does not know is a read of the repository.
+	check(t, "unknown read", api("GET", "/repos/acme/web/frobnicate/1"), want{repos: web})
+	check(t, "unknown read by HEAD", api("HEAD", "/repos/acme/web/issues/1/frobnicate"), want{repos: web})
+	// The rules that decide a write before the list keep deciding it.
+	check(t, "admin route, any shape", api("POST", "/repos/acme/web/hooks/1/frobnicate"), want{repos: web, level: ghaccess.LevelWrite, caps: []string{"admin"}, write: true})
+	check(t, "actions route, any shape", api("POST", "/repos/acme/web/actions/frobnicate"), want{repos: web, level: ghaccess.LevelWrite, caps: []string{"actions"}, write: true})
+	check(t, "sub-issue priority", api("PATCH", "/repos/acme/web/issues/1/sub_issues/priority"), want{status: 403})
+}
+
 func attach(q string) Request { return attachAs(q, "Content-Type", "application/octet-stream") }
 
 // attachAs is an attachment upload with the given headers (name, value, ...).
