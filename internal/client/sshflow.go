@@ -106,6 +106,11 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
+	// Before the owner is asked: the SSH CA the new certificate has to be signed by.
+	caKey, err := e.sshCA(ctx, c)
+	if err != nil {
+		return nil, err
+	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -147,14 +152,6 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 			e.cancelRequest(c, created)
 		}
 		return nil, err
-	}
-	// Check the certificate is signed by the SSH CA the server publishes (best effort: an
-	// unreachable endpoint only warns; a different CA is refused).
-	var caKey ssh.PublicKey
-	if ca, err := c.SSHCA(ctx); err != nil {
-		e.logf("warning: could not fetch the SSH CA to check the certificate's signer: %v", err)
-	} else if caKey, _, _, _, err = ssh.ParseAuthorizedKey([]byte(ca.PublicKey)); err != nil {
-		return nil, fmt.Errorf("server sent an unreadable SSH CA key: %w", err)
 	}
 	if st.Grant == nil || st.Grant.SSH == nil || st.Grant.SSH.TargetAddress != resolved.Address || st.Grant.SSH.TargetPort != resolved.Port {
 		return nil, fmt.Errorf("grant does not match resolved SSH destination")

@@ -110,6 +110,8 @@ type fakeServer struct {
 	sshCA    ssh.Signer
 	// publishedSSHCA, when set, is what GET /v1/ssh-ca returns instead of sshCA.
 	publishedSSHCA ssh.Signer
+	// sshCAStatus, when set, is the HTTP status GET /v1/ssh-ca fails with.
+	sshCAStatus int
 
 	mu sync.Mutex
 	// enrollment behaviour
@@ -408,6 +410,10 @@ func (f *fakeServer) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeServer) handleSSHCA(w http.ResponseWriter, r *http.Request) {
 	if _, ok := f.host(w, r); !ok {
+		return
+	}
+	if f.sshCAStatus != 0 {
+		apiErr(w, f.sshCAStatus, "internal", "the SSH CA is not available")
 		return
 	}
 	ca := f.sshCA

@@ -426,6 +426,33 @@ func TestSSHWrongCASigner(t *testing.T) {
 	}
 }
 
+// Every new certificate is checked against the SSH CA the server publishes. When the CA
+// cannot be had, no request is made: nothing for the owner to approve, nothing kept unchecked.
+func TestSSHCAUnavailable(t *testing.T) {
+	f := newFakeServer(t)
+	f.sshCAStatus, f.bastion.rootAllowed = 500, true
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	ctx := context.Background()
+	if _, err := e.EnsureSSHCert(ctx, sshOpts("x")); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.created != 0 {
+		t.Fatalf("ssh: %v (%d request(s))", err, f.created)
+	}
+	if _, err := os.Lstat(filepath.Join(e.Paths.CacheDir, "alice@db-1", "current")); !os.IsNotExist(err) {
+		t.Error("a certificate was saved although its signer could not be checked")
+	}
+	if _, err := e.EnsureBastionInspect(ctx, BastionOptions{Host: "bastion", Why: "x"}); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.bastion.created != 0 {
+		t.Fatalf("inspect: %v (%d request(s))", err, f.bastion.created)
+	}
+	if _, err := e.BastionRoot(ctx, BastionOptions{Host: "bastion", Why: "x"}, func([]string) (int, error) { return 0, nil }); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.bastion.created != 0 {
+		t.Fatalf("root: %v (%d request(s))", err, f.bastion.created)
+	}
+	// With the CA back, the same commands work.
+	f.sshCAStatus = 0
+	if _, err := e.EnsureSSHCert(ctx, sshOpts("x")); err != nil || f.created != 1 {
+		t.Fatalf("ssh with the CA: %v", err)
+	}
+}
+
 func TestVerifyCertSignerForged(t *testing.T) {
 	f := newFakeServer(t)
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)

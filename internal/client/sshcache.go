@@ -236,8 +236,7 @@ func (e *Env) loadCached(tdir string, t Target) (*Prepared, error) {
 
 // storeGrant validates an approved grant against what was asked for, writes key, cert,
 // known_hosts and grant.json (all 0600) into a new directory tdir/g-<request id> (0700) and
-// then points tdir/current at it.
-// storeGrant validates and caches an approved grant. caKey, when not nil, must have signed
+// then points tdir/current at it. caKey, the SSH CA the server publishes, must have signed
 // the certificate.
 func (e *Env) storeGrant(tdir string, t Target, requestID string, priv ed25519.PrivateKey, g *api.Grant, caKey ssh.PublicKey) (*Prepared, error) {
 	if g == nil || g.SSH == nil {
@@ -261,10 +260,11 @@ func (e *Env) storeGrant(tdir string, t Target, requestID string, priv ed25519.P
 	if err != nil {
 		return nil, fmt.Errorf("server sent an unusable certificate: %w", err)
 	}
-	if caKey != nil {
-		if err := VerifyCertSigner(cert, caKey); err != nil {
-			return nil, err
-		}
+	if caKey == nil {
+		return nil, errors.New("no SSH CA key to check the certificate's signer against")
+	}
+	if err := VerifyCertSigner(cert, caKey); err != nil {
+		return nil, err
 	}
 	var known []byte
 	if sg.KnownHostsLine != "" {

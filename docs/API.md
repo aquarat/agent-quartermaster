@@ -183,7 +183,10 @@ deprecated MCP tool `aqmas_ssh_exec` refuses such a target.
 ### GET /v1/ssh-ca
 
 -> `SSHCA {public_key, fingerprint}`: the SSH user CA (authorized_keys format, `SHA256:...`).
-The CLI checks every new grant's certificate signature against it.
+The CLI checks every new grant's certificate signature against it. It reads the key before
+it makes the request (`aqmas ssh`, `aqmas cert`, `aqmas exec`, a bastion session) and makes
+no request when the key cannot be had or read, so no certificate is kept unchecked and a
+failure costs the owner no tap.
 
 ### The SSH certificate
 

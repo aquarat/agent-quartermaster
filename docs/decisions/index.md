@@ -44,6 +44,10 @@ those decisions in their "owner decisions" sections.
   the pinned CA does not vouch for is still exit 5 but says so, is not retried while
   waiting, and no cached SSH or inspect certificate is used in its place (an unreachable
   server still allows that). Awaits the owner's confirmation.
+- `261224-204321-01-ssh-ca-before-the-request.md`: `aqmas ssh`, `aqmas cert` and a bastion
+  session read the SSH CA before they make their request and make none without it, as
+  `aqmas exec` does; a certificate is never stored without its signer checked (a failed
+  fetch used to be a warning).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

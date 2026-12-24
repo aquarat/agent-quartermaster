@@ -267,11 +267,13 @@ func (e *Env) cancelBastion(c *APIClient, created *api.RequestCreated) {
 	}
 }
 
+// sshCA fetches the SSH CA key that the signer of every new certificate is checked against.
+// The flows ask for it before they make their request: a failure then costs the owner no
+// tap, and no certificate is ever kept unchecked.
 func (e *Env) sshCA(ctx context.Context, c *APIClient) (ssh.PublicKey, error) {
 	ca, err := c.SSHCA(ctx)
 	if err != nil {
-		e.logf("warning: could not fetch the SSH CA to check the certificate's signer: %v", err)
-		return nil, nil
+		return nil, fmt.Errorf("cannot check a new certificate without the server's SSH CA: %w", err)
 	}
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(ca.PublicKey))
 	if err != nil {
@@ -330,11 +332,11 @@ func (e *Env) EnsureBastionInspect(ctx context.Context, o BastionOptions) (*Prep
 			return p, nil
 		}
 	}
-	created, st, priv, err := e.requestBastion(ctx, cfg, c, info, api.LevelInspect, why, ttl)
+	caKey, err := e.sshCA(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	caKey, err := e.sshCA(ctx, c)
+	created, st, priv, err := e.requestBastion(ctx, cfg, c, info, api.LevelInspect, why, ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +452,10 @@ func (e *Env) BastionRoot(ctx context.Context, o BastionOptions, run RunSSH) (in
 	if ttl == 0 {
 		ttl = min(30*time.Minute, time.Duration(info.RootMaxSeconds)*time.Second)
 	}
+	caKey, err := e.sshCA(ctx, c)
+	if err != nil {
+		return 0, err
+	}
 	e.logf("This asks for ROOT on the bastion as %s; the owner will see a red card and approves it twice.", info.AdminUser)
 	created, st, priv, err := e.requestBastion(ctx, cfg, c, info, api.LevelRoot, why, ttl)
 	if err != nil {
@@ -461,10 +467,6 @@ func (e *Env) BastionRoot(ctx context.Context, o BastionOptions, run RunSSH) (in
 			note = "the server sent no certificate"
 		}
 		return 0, fmt.Errorf("root session approved, but %s; ask again", sanitize(note))
-	}
-	caKey, err := e.sshCA(ctx, c)
-	if err != nil {
-		return 0, err
 	}
 	if err := ensurePrivateDir(e.Paths.CacheDir); err != nil {
 		return 0, err
