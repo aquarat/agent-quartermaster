@@ -165,6 +165,13 @@ describe("cf.call: one exact call (Forgejo #25)", () => {
     expect(d.warnings.join(" ")).toMatch(/keeps working after the grant ends: aqmas cannot revoke it/);
     expect(d.details!.map(partsText)).toEqual(["Method: POST", "Path: /user/tokens", "Mode: through the aqmas proxy"]);
   });
+  test("the card says that a secret in a field aqmas always hides still comes back hidden", () => {
+    // The response redaction applies to a cf.call grant too: the call creates the credential
+    // at Cloudflare, and its secret (client_secret, token, ...) does not reach the agent.
+    const cannot = cfScope("cf.call")!.cannot.join(" ");
+    expect(cannot).toMatch(/Receive a secret that Cloudflare answers in a field aqmas always hides \(secret, client_secret, tunnel_secret, token, password, private_key\)/);
+    expect(cannot).toMatch(/the credential exists at Cloudflare, but its secret comes back hidden/);
+  });
   test("never longer than an hour, never don't ask again, never a token, method from the closed set", () => {
     expect(() => parse({ ...call, ttl_seconds: 7200 })).toThrow(/at most 1 hour/);
     expect(() => parse({ ...call, standing_hours: 1 })).toThrow(/never allows auto-approval/);

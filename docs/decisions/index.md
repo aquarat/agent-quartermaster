@@ -34,6 +34,12 @@ those decisions in their "owner decisions" sections.
   page says that cf.read returns configuration as written (people named in Access policies
   and email rules, values typed into rules) and no longer "no personal data"; the other
   cf.read routes are unchanged.
+- `261224-201923-04-cf-call-answers-stay-redacted.md`: a `cf.call` grant's answer keeps the
+  response redaction, so a credential call is made and a secret answered as `client_secret`,
+  `token`, `secret` and the like comes back hidden (an Access service token, a new tunnel, a
+  rotated Turnstile secret), while an API token's `value` and a tunnel's run token come
+  through; the documents and the page's text now say so and no longer send a service token
+  to `cf.call`; passing such a secret through, or refusing the request, is left to the owner.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

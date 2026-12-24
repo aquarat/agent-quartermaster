@@ -676,7 +676,11 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
   and may also keep writes in a shape the guard rails do not check (DNS batch or import, page
   rules, custom hostnames, deleting a whole ruleset, ...) for a card of their own. A
   credential you get that way keeps working after the grant ends; say in `--why` what it is
-  for and how long it is needed, and tell the owner when you are done with it.
+  for and how long it is needed, and tell the owner when you are done with it. Not every
+  credential can be had this way: a secret Cloudflare answers as `client_secret`, `secret`,
+  `token` or `tunnel_secret` (an Access service token, a new tunnel, a rotated Turnstile
+  secret) comes back as `[redacted by aqmas]` although the call created it. Do not make such
+  a call; ask the owner to create the credential in the dashboard.
 - **Guard rails.** `cf.admin` runs without them unless the owner keeps them; the other scopes
   run them. When one refuses a write (`guard_rail`, exit 3), first change the call so that it
   passes: the rail is usually right. Only when this exact call is what the task needs, ask

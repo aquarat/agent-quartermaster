@@ -83,7 +83,9 @@ Every write scope also includes the GETs of the objects it writes, so one grant 
 
 Deferred (not in M2): `cf.token.ci:{repo}` (minting long-lived CI deploy tokens into a CI
 secret store); `cf.access.service-tokens` (the response carries `client_secret`; rare, done
-by the owner in the dashboard; creating one needs a `cf.call` grant for that call, §2.2).
+by the owner in the dashboard. A `cf.call` grant for the creating call does not help: the
+call is made and the token exists at Cloudflare, but its `client_secret` comes back
+redacted, §2.2 and §3.3).
 
 ### 2.1 Route tables
 
@@ -454,6 +456,17 @@ such a call says why. The built-in list (`cfscope.ExactCallOnly`):
   …/containers/registries/*/credentials`); Pub/Sub broker credentials. No named scope's route
   is among them. Left out on purpose: the short-lived upload JWTs that `cf.pages` and
   `cf.workers.deploy` deploys need (scoped to one project or script).
+  **The response redaction (§3.3) applies to a `cf.call` grant as to every grant.** A
+  credential Cloudflare answers in one of the fields it always replaces (`secret`,
+  `client_secret`, `tunnel_secret`, `token`, `private_key`, `password`, `credentials_file`)
+  arrives redacted, although the call was made and the credential now exists at Cloudflare:
+  an Access service token's `client_secret`, a new tunnel's `token`, `credentials_file` and
+  `tunnel_secret`, a rotated Turnstile `secret`, a Calls app's or TSIG key's `secret`. Nobody
+  holds that secret then, so such a credential is created in the dashboard, not through
+  aqmas; the page's text for `cf.call` says so. A credential answered under another name or as
+  a bare value comes through (an API token's `value`, a tunnel's run token). Whether a card
+  for a credential call should pass its secret through is open (decision
+  `261224-201923-04`).
 - **Past the item's account boundary**: `/graphql` (a GraphQL query names the zones and
   accounts it reads in its body, so the boundary does not check it; a user parent token may
   reach other accounts).

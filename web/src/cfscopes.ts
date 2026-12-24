@@ -331,7 +331,13 @@ const SCOPES: CFScopeDesc[] = [
     ],
     phrase: (p) => (p["override"] ? ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"]), ", PASSING the guard rail ", v(p["override"])] : ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"])]),
     can: ["Make exactly this call (with any query string), as often as the agent likes until the grant ends.", "Make a call no other scope covers, including one that creates or returns a credential.", "Pass the guard rails the card names, for this call only (at most 15 minutes)."],
-    cannot: ["Make any other call, or this one with another method or below this path.", "Pass any other guard rail, or your deny-list.", "Last longer than 1 hour, be auto-approved or approved again without asking."],
+    cannot: [
+      "Make any other call, or this one with another method or below this path.",
+      "Pass any other guard rail, or your deny-list.",
+      "Last longer than 1 hour, be auto-approved or approved again without asking.",
+      // The response redaction applies to this grant as to every other (docs/CLOUDFLARE.md 3.3).
+      "Receive a secret that Cloudflare answers in a field aqmas always hides (secret, client_secret, tunnel_secret, token, password, private_key): the call is made and the credential exists at Cloudflare, but its secret comes back hidden. Create such a credential in the Cloudflare dashboard instead.",
+    ],
   },
 ];
 
