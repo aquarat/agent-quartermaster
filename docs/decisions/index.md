@@ -20,6 +20,12 @@ those decisions in their "owner decisions" sections.
   is; aqmasd says which calls it treated as dry runs in `X-Aqmas-Dry-Run`, and the CLI marks
   from that header, not from the query; refusing the parameter elsewhere was not done (an
   account ruleset plan under `cf.admin` sends it), which the owner may reverse.
+- `261224-201923-02-r2-admin-objects.md`: `cf.r2.admin` no longer switches a bucket's public
+  `r2.dev` address (read only; `cf.admin` or `cf.call` for the switch); lifecycle rules and
+  custom domains stay in the scope, and the page's text says that a lifecycle rule deletes
+  objects and a custom domain makes a bucket public, on any bucket of the account, instead
+  of "no object data"; the pinned description is not reworded (fingerprint); a `bucket`
+  parameter, a higher risk tier and taking the two out as well are left to the owner.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

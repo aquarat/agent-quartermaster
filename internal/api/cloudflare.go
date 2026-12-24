@@ -40,7 +40,7 @@ const (
 	CFScopeWorkersDeploy  = "cf.workers.deploy"  // script, optional zone
 	CFScopePages          = "cf.pages"           // project
 	CFScopeD1             = "cf.d1"              // db, access read|migrate
-	CFScopeR2Admin        = "cf.r2.admin"        // buckets, no object data
+	CFScopeR2Admin        = "cf.r2.admin"        // bucket settings (lifecycle rules delete, custom domains publish)
 	CFScopeR2Objects      = "cf.r2.objects"      // bucket, access read|write
 	CFScopeEmail          = "cf.email"           // zone (routing rules) + account addresses/sending
 	CFScopeAdmin          = "cf.admin"           // break-glass, 1 h, never auto, never standing

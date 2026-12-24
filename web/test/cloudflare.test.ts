@@ -244,6 +244,22 @@ describe("cloudflare describe()", () => {
     expect(head("cf.email", "zone=example.net")).toContain("change email routing and sending for zone example.net");
   });
 
+  test("cf.r2.admin says what its settings do to a bucket's objects", () => {
+    // No object passes through the scope, but a lifecycle rule deletes objects and a custom
+    // domain publishes them: the card says so, and no longer "no object data".
+    const h = head("cf.r2.admin");
+    expect(h).toContain("lifecycle rules and custom domains, which can delete or publish a bucket's objects");
+    expect(h).not.toContain("no object data");
+    const r2 = cfScope("cf.r2.admin")!;
+    const can = r2.can.join(" ");
+    const cannot = r2.cannot.join(" ");
+    expect(can).toMatch(/lifecycle rule deletes objects/);
+    expect(can).toMatch(/custom domain makes the bucket public/);
+    expect(can).toMatch(/any bucket/);
+    expect(cannot).toMatch(/Turn a bucket's public r2\.dev address on or off/);
+    expect(cannot).not.toMatch(/Read or write objects\./);
+  });
+
   test("cf.admin is loud", () => {
     const d = describeAction(parse({ ...req, scope: "cf.admin", scope_params: "", ttl_seconds: 3600 }));
     expect(d.headline).toBe(

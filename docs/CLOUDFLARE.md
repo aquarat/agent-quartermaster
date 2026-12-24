@@ -328,9 +328,19 @@ Export is denied (section 3).
 
 **`cf.r2.admin`**: GET/POST `/accounts/{acct}/r2/buckets`, GET `…/buckets/{bucket*}`,
 GET/PUT/DELETE `…/buckets/{bucket*}/cors|lifecycle`, GET/POST `…/buckets/{bucket*}/domains/custom`,
-GET/PUT/DELETE `…/domains/custom/{name}`, GET/PUT `…/domains/managed`. Custom-domain writes
+GET/PUT/DELETE `…/domains/custom/{name}`, GET `…/domains/managed`. Custom-domain writes
 (G:r2-domain): the domain must lie in a configured zone (and `zoneId`, when given, be its id;
-scope check) and never touch a protected hostname.
+scope check) and never touch a protected hostname. The scope has no `bucket` parameter: it
+reaches every bucket of the account. No object passes through it, but two of its settings
+reach every object of a bucket, and the approval page's text says so (decision
+`261224-201923-02`): a **lifecycle rule** deletes objects (one that expires the empty prefix
+empties the bucket), and a **custom domain** makes the bucket public (anyone who knows or
+guesses a key reads the object at that domain, outside aqmas and its audit). The bucket's
+public `r2.dev` address (`PUT …/domains/managed`), which does the same without a zone, is not
+in the scope: it is read only here, and switching it needs `cf.admin` or a `cf.call` grant for
+that call. The scope's pinned description still ends "No object data" (it is in every
+installation's fingerprint and is not reworded); this paragraph and the page's own text are
+what hold.
 
 **`cf.r2.objects`** (bucket, access): GET `/accounts/{acct}/r2/buckets/{bucket}/objects`,
 GET `…/objects/{key...}`; with `access=write` also PUT (U) / DELETE `…/objects/{key...}`.

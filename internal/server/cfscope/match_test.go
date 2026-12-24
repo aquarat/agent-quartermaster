@@ -158,6 +158,45 @@ func TestMatchRestAndWhen(t *testing.T) {
 	}
 }
 
+// cf.r2.admin reads a bucket's public r2.dev address and never turns it on or off: that
+// publishes (or unpublishes) every object, which the scope's texts do not name. cf.admin or a
+// grant for the exact call makes it. Lifecycle rules, CORS and custom domains stay.
+func TestR2AdminManagedDomainReadOnly(t *testing.T) {
+	c := mustCat(t, matchCfg())
+	r2 := grant(t, c, api.CFScopeR2Admin, nil)
+	b := "/accounts/" + tAcct + "/r2/buckets/photos"
+	if _, ok := c.Match(r2, call("GET", b+"/domains/managed")); !ok {
+		t.Error("GET domains/managed")
+	}
+	for _, m := range []string{"PUT", "POST", "PATCH", "DELETE"} {
+		if rt, ok := c.Match(r2, call(m, b+"/domains/managed")); ok {
+			t.Errorf("%s domains/managed matched %+v", m, rt)
+		}
+	}
+	if h := c.NeedsScope(call("PUT", b+"/domains/managed")); h != api.CFScopeAdmin {
+		t.Errorf("PUT domains/managed: hint %q", h)
+	}
+	if _, ok := c.Match(grant(t, c, api.CFScopeAdmin, nil), call("PUT", b+"/domains/managed")); !ok {
+		t.Error("cf.admin PUT domains/managed")
+	}
+	for _, w := range []struct{ m, p string }{
+		{"POST", "/accounts/" + tAcct + "/r2/buckets"},
+		{"PUT", b + "/cors"}, {"DELETE", b + "/cors"},
+		{"PUT", b + "/lifecycle"}, {"DELETE", b + "/lifecycle"},
+	} {
+		if _, ok := c.Match(r2, call(w.m, w.p)); !ok {
+			t.Errorf("%s %s", w.m, w.p)
+		}
+	}
+	for _, w := range []struct{ m, p string }{
+		{"POST", b + "/domains/custom"}, {"PUT", b + "/domains/custom/files.example.com"}, {"DELETE", b + "/domains/custom/files.example.com"},
+	} {
+		if rt, ok := c.Match(r2, call(w.m, w.p)); !ok || rt.Guard != GuardR2Domain {
+			t.Errorf("%s %s: %+v %v", w.m, w.p, rt, ok)
+		}
+	}
+}
+
 // presetCfg is matchCfg with the preset (aqmas's former built-in deny-list) on.
 func presetCfg() *config.Cloudflare {
 	c := matchCfg()

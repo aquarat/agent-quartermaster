@@ -253,9 +253,21 @@ const SCOPES: CFScopeDesc[] = [
     standing: true,
     token: false,
     params: [],
-    phrase: () => ["manage R2 buckets (create buckets, CORS, lifecycle, custom domains; no object data)"],
-    can: ["List and create R2 buckets; change bucket CORS, lifecycle rules and custom domains."],
-    cannot: ["Read or write objects.", "Create temporary S3 credentials."],
+    // No object passes through this scope, but two of its settings reach every object of a
+    // bucket, and the card must say so: a lifecycle rule deletes, a custom domain publishes.
+    phrase: () => ["manage R2 buckets (create buckets, CORS, lifecycle rules and custom domains, which can delete or publish a bucket's objects)"],
+    can: [
+      "List and create R2 buckets, and change the CORS rules of any bucket on the account.",
+      "Set and remove the lifecycle rules of any bucket. A lifecycle rule deletes objects: one that expires everything empties the bucket.",
+      "Add, change and remove custom domains of any bucket, in your configured zones. A custom domain makes the bucket public: anyone who knows or guesses an object's key can read it there, without aqmas.",
+      "See whether a bucket's public r2.dev address is on.",
+    ],
+    cannot: [
+      "Read, list or upload objects itself (it can only make them public or have them deleted, as above).",
+      "Turn a bucket's public r2.dev address on or off.",
+      "Put a custom domain on a protected hostname or outside your configured zones (guard rail).",
+      "Create temporary S3 credentials.",
+    ],
   },
   {
     name: "cf.r2.objects",

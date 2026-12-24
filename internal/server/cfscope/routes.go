@@ -405,7 +405,10 @@ var scopeRoutes = map[string][]rdef{
 		rt("POST", "/accounts/{acct}/r2/buckets/{bucket*}/domains/custom", optG(GuardR2Domain)),
 		rt("GET", "/accounts/{acct}/r2/buckets/{bucket*}/domains/custom/{name}"),
 		rt("PUT|DELETE", "/accounts/{acct}/r2/buckets/{bucket*}/domains/custom/{name}", optG(GuardR2Domain)),
-		rt("GET|PUT", "/accounts/{acct}/r2/buckets/{bucket*}/domains/managed"),
+		// The bucket's public r2.dev address: read only here. Turning it on makes every object
+		// readable by anyone who knows its key, and nothing the scope shows the owner names
+		// it, so the PUT is cf.admin's or a cf.call grant's (docs/CLOUDFLARE.md 2.1).
+		rt("GET", "/accounts/{acct}/r2/buckets/{bucket*}/domains/managed"),
 	},
 
 	api.CFScopeR2Objects: {
