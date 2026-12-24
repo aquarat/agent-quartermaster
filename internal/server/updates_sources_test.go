@@ -56,21 +56,25 @@ func newUpdateLab(t *testing.T) *updateLab {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	commit := func(version, note string) string {
+	commit := func(version, note, script string) string {
 		if err := os.WriteFile(filepath.Join(work, "VERSION"), []byte(version+"\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(work, "NOTES"), []byte(note+"\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		git(work, "add", "VERSION", "NOTES")
+		if err := os.WriteFile(filepath.Join(work, "run.sh"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		git(work, "add", "VERSION", "NOTES", "run.sh")
 		git(work, "commit", "-q", "-m", "release "+version)
 		return git(work, "rev-parse", "HEAD")
 	}
 	git(dir, "init", "-q", "-b", "main", work)
 	l := &updateLab{sums: release.Sums{}}
-	l.running = commit("1.0.0", "first")
-	l.tagged = commit("1.0.1", "second")
+	// The release's script has a NUL byte: git takes it for binary, a shell still runs it.
+	l.running = commit("1.0.0", "first", "#!/bin/sh\necho one\n")
+	l.tagged = commit("1.0.1", "second", "#!/bin/sh\n: \x00\necho one\necho two\n")
 	git(work, "tag", "v1.0.0", l.running)
 	git(work, "tag", "v1.0.1", l.tagged)
 	bare := filepath.Join(dir, "srv", "example", "aqmas.git")
@@ -159,6 +163,12 @@ func TestUpdateDiscoveryGitHubOnly(t *testing.T) {
 		t.Fatalf("sources %v", v.Sources)
 	case !strings.Contains(v.Diff, "+1.0.1") || !strings.Contains(v.Diff, "-first") || !strings.Contains(v.Stat, "VERSION"):
 		t.Fatalf("diff:\n%s\n%s", v.Stat, v.Diff)
+	// The script's change is in the diff although git takes the file for binary, and the
+	// view says that it changed from text to binary.
+	case len(v.Binary) != 1 || v.Binary[0] != (binaryChange{Path: "run.sh", Was: "text", Now: "binary", Shown: true}):
+		t.Fatalf("binary files %+v", v.Binary)
+	case !strings.HasPrefix(v.Diff, "diff --git a/run.sh b/run.sh\n") || !strings.Contains(v.Diff, "\n+: \\x00\n") || !strings.Contains(v.Diff, "\n+echo two\n") || strings.Contains(v.Diff, "Binary files"):
+		t.Fatalf("the script's change is not in the diff:\n%s", v.Diff)
 	}
 	path := "/api/ui/updates/" + l.tagged
 	mustStatus(t, "approve", e.approve(path, "decide", api.ChallengeRequest{Action: "approve"}), 200)

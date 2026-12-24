@@ -32,8 +32,10 @@ type updateView struct {
 	Sources []string `json:"sources"`
 	Stat    string   `json:"stat"`
 	Diff    string   `json:"diff"`
-	Error   string   `json:"error"`
-	Status  string   `json:"status"`
+	// Binary lists the changed files git takes for binary on either side (releaseDiff).
+	Binary []binaryChange `json:"binary"`
+	Error  string         `json:"error"`
+	Status string         `json:"status"`
 	// checked is set once a discovery pass has finished (with or without an error): until
 	// then nothing is known about newer releases, which is not the same as "up to date".
 	checked bool
@@ -116,6 +118,142 @@ func quotePatch(text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// binaryChange is a changed file that git takes for binary in the running release, in the
+// candidate or in both. Git decides by content (a NUL byte among the first 8000), not by
+// name, so a script with one NUL byte counts, and a shell still runs it. Was and Now are
+// "text", "binary" or "absent". Shown says that the file's change is in the diff as text:
+// true for every such file except an image (by name) that is text on neither side.
+type binaryChange struct {
+	Path  string `json:"path"` // escaped like a line of the patch
+	Was   string `json:"was"`
+	Now   string `json:"now"`
+	Shown bool   `json:"shown"`
+}
+
+// imageName matches the files whose content the card leaves out when git takes them for binary.
+var imageName = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|ico)$`)
+
+// maxBinaryChanges bounds the paths handed to git as arguments.
+const maxBinaryChanges = 100
+
+// numstat reads `git diff --numstat -z` (renames off): every path listed, and whether git
+// takes the pair for binary ("-" for both counts).
+func numstat(out string) (paths []string, binary map[string]bool, err error) {
+	binary = map[string]bool{}
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		f := strings.SplitN(rec, "\t", 3)
+		if len(f) != 3 || f[2] == "" {
+			return nil, nil, errors.New("unexpected git numstat output")
+		}
+		paths = append(paths, f[2])
+		binary[f[2]] = f[0] == "-" && f[1] == "-"
+	}
+	return paths, binary, nil
+}
+
+// releaseDiff is what the update card shows of the change from one commit to another: git's
+// stat, the patch, and the files git takes for binary. Git leaves the content of a binary
+// file out of a patch ("Binary files differ"), which would keep a change to a script out of
+// the owner's review. So every such file except an image has its change in the patch as
+// text (--text), ahead of the other files and in the order of the list. Stat and patch are
+// escaped per line.
+func releaseDiff(git func(limit int64, args ...string) (string, error), from, to string) (stat, patch string, binary []binaryChange, e error) {
+	diff := func(limit int64, mode []string, a, b string, paths ...string) (string, error) {
+		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=none"}, mode...)
+		return git(limit, append(append(args, a, b, "--"), paths...)...)
+	}
+	incomplete := func(e error) (string, string, []binaryChange, error) {
+		return "", "", nil, fmt.Errorf("cannot display complete diff: %w", e)
+	}
+	if stat, e = diff(32<<10, []string{"--stat"}, from, to); e != nil {
+		return "", "", nil, e
+	}
+	out, e := diff(1<<20, []string{"--numstat", "-z"}, from, to)
+	if e != nil {
+		return incomplete(e)
+	}
+	paths, pair, e := numstat(out)
+	if e != nil {
+		return incomplete(e)
+	}
+	var literal []string
+	for _, p := range paths {
+		if pair[p] {
+			literal = append(literal, ":(literal)"+p)
+		}
+	}
+	if len(literal) > maxBinaryChanges {
+		return incomplete(errors.New("too many binary files changed"))
+	}
+	var shown, others []string
+	if len(literal) > 0 {
+		// Which side is binary: each commit against the empty tree, for these paths only.
+		empty, e := git(128, "hash-object", "-t", "tree", "/dev/null")
+		if e != nil {
+			return incomplete(e)
+		}
+		side := func(commit string) (map[string]bool, error) {
+			out, e := diff(1<<20, []string{"--numstat", "-z"}, strings.TrimSpace(empty), commit, literal...)
+			if e != nil {
+				return nil, e
+			}
+			_, m, e := numstat(out)
+			return m, e
+		}
+		was, e := side(from)
+		if e != nil {
+			return incomplete(e)
+		}
+		now, e := side(to)
+		if e != nil {
+			return incomplete(e)
+		}
+		state := func(m map[string]bool, p string) string {
+			switch b, ok := m[p]; {
+			case !ok:
+				return "absent"
+			case b:
+				return "binary"
+			}
+			return "text"
+		}
+		for _, p := range paths {
+			if !pair[p] {
+				continue
+			}
+			quoted := strconv.QuoteToASCII(p)
+			c := binaryChange{Path: quoted[1 : len(quoted)-1], Was: state(was, p), Now: state(now, p)}
+			c.Shown = !imageName.MatchString(p) || c.Was == "text" || c.Now == "text"
+			if c.Shown {
+				shown, others = append(shown, ":(literal)"+p), append(others, ":(exclude,literal)"+p)
+			}
+			binary = append(binary, c)
+		}
+	}
+	if len(shown) == 0 {
+		// Images appear in the stat and as "Binary files differ".
+		if patch, e = diff(4<<20, []string{"--patch"}, from, to); e != nil {
+			return incomplete(e)
+		}
+		return quotePatch(stat), quotePatch(patch), binary, nil
+	}
+	text, e := diff(4<<20, []string{"--text", "--patch"}, from, to, shown...)
+	if e != nil {
+		return incomplete(e)
+	}
+	rest, e := diff(4<<20, []string{"--patch"}, from, to, append([]string{"."}, others...)...)
+	if e != nil {
+		return incomplete(e)
+	}
+	if len(text)+len(rest) > 4<<20 {
+		return incomplete(errors.New("release data too large"))
+	}
+	return quotePatch(stat), quotePatch(text + rest), binary, nil
+}
+
 func (s *Server) discover(ctx context.Context, v *updateView) error {
 	cfg := s.cfg.Updates
 	src := cfg.Sources()
@@ -191,17 +329,9 @@ func (s *Server) discover(ctx context.Context, v *updateView) error {
 			return errors.New("tag is not on the running commit to main ancestry path")
 		}
 	}
-	diff := func(mode string, limit int64) (string, error) {
-		return git(limit, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=none", mode, release.Commit, sha, "--")
-	}
-	if v.Stat, e = diff("--stat", 32<<10); e != nil {
+	if v.Stat, v.Diff, v.Binary, e = releaseDiff(git, release.Commit, sha); e != nil {
 		return e
 	}
-	// Text patch only: binary files (images) appear in the stat and as "Binary files differ".
-	if v.Diff, e = diff("--patch", 4<<20); e != nil {
-		return fmt.Errorf("cannot display complete diff: %w", e)
-	}
-	v.Stat, v.Diff = quotePatch(v.Stat), quotePatch(v.Diff)
 	// Every configured source must answer and agree: a second source that is configured but
 	// unreachable blocks the update instead of quietly leaving GitHub as the only one.
 	if e = src.Fill(ctx, &v.Candidate); e != nil {

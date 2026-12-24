@@ -13,6 +13,12 @@ those decisions in their "owner decisions" sections.
 
 ## Updates and the bastion's units: review fixes (unreleased)
 
+- `261224-203611-01-update-diff-binary-files.md`: git treats a file with one NUL byte as
+  binary and leaves its content out of a patch, while a shell still runs it; the update card
+  now has the change of every such file in its diff as text, first, names those files above
+  the diff and warns about one that changed between text and binary (new API field `binary`);
+  only images, by name, stay listed by size (awaits the owner's confirmation, as does showing
+  such a release instead of refusing it).
 - `261224-202744-01-failed-rollback-is-a-failure.md`: a rollback that fails ends the
   installer with an error in every pass; the runner takes a rollback journal that is still
   there as a failed restore whatever the exit status, counts the attempts and after six sets
