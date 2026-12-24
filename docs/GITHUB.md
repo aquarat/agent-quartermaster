@@ -202,14 +202,16 @@ tap and without `--why`, until it expires or is revoked.
 Levels (on the granted repositories only): **`read`**, every read; **`write`**, `read` plus
 ordinary writes: push, branches, tags, contents, releases and assets, LFS, issues, pull requests
 (create, edit, comment, review without approving, merge), files attached to them (`gh ...
---attach`), labels, milestones, checks, statuses, reactions, projects. The `write` card warns
+--attach`), labels, milestones, checks, statuses, reactions. Of Projects, `write` together
+with `account` puts an issue or pull request of a granted repository on a project and takes it
+off again; nothing else about a project can be changed (§3.3). The `write` card warns
 that pushes start workflows, which may use the repository's secrets.
 
 Capabilities add what a level does not:
 
 | Capability | Allows | Risk |
 |---|---|---|
-| `account` | account-wide lists and harmless account state: your repositories and organisations by name, the metadata of the repositories in an owner's repository list (description, visibility, dates, languages, topics, licence, settings, counts: what `gh repo list` shows, §3.3), notifications, stars, watches, follows, issue and repository search, other users' public data; never the content of repositories outside the grant (code search and GraphQL traversal stay limited to granted repositories) | normal |
+| `account` | account-wide lists and harmless account state: your repositories and organisations by name, the metadata of the repositories in an owner's repository list (description, visibility, dates, languages, topics, licence, settings, counts: what `gh repo list` shows, §3.3), notifications, stars, watches, follows, issue and repository search, other users' public data, projects by name, and with `write` putting an issue or pull request of a granted repository on a project or taking it off (no other change to a project, §3.3); never the content of repositories outside the grant (code search and GraphQL traversal stay limited to granted repositories) | normal |
 | `gists` | your gists: read, create, edit, delete | normal |
 | `forks` | fork a granted repository (the fork must also be granted for pushes) | normal |
 | `approve` | approve pull requests as you | **high** |
@@ -645,12 +647,24 @@ level and capabilities; a call that maps to nothing is refused.
     environments, branch protection → `admin`; `create|update|deleteRepositoryRuleset` → `admin`
     for a repository's ruleset, `org` for an organisation's (decided by the resolved source or
     ruleset); `createCommitOnBranch` touching `.github/workflows/` → `workflows`; deployments and
-    re-requested check suites → `actions`; ProjectV2 mutations, stars and follows → `account`;
+    re-requested check suites → `actions`; stars and follows → `account`;
     `changeUserStatus` → `user`; organisation settings mutations → `org`; the rest of repository
     content → `write`). Every `ID` argument (inside `input` too) is resolved and must belong to a
     repository (which the call then touches), or be an owner, a ProjectV2 node (`account`) or an
     organisation's ruleset (`org`); anything that resolves to neither, and an ID that is not a
-    non-empty string, is refused. `createPullRequest` with `headRepositoryId` touches that
+    non-empty string, is refused. **Projects** (decision `261224-202607-01`): a project belongs
+    to a user or an organisation, no repository names it, and the token's `project` scope
+    reaches every project the owner can write. So only what ties a call to the grant is
+    forwarded, which is what gh's issue and pull request commands send for `--project`,
+    `--add-project` and `--remove-project`: `addProjectV2ItemById`, whose `contentId` must be
+    an issue or a pull request, and `deleteProjectV2Item`, whose `itemId` must be an item that
+    holds one. Both need `account` and `write` on the repository of that issue or pull
+    request (an item resolves to it; a draft exists in the project alone, resolves to no
+    repository and cannot be removed). `createIssue` with `projectV2Ids` is the same thing in
+    one call. Every other Projects mutation is refused whatever the grant: creating, editing
+    (title, description, visibility, closing), copying, deleting or templating a project,
+    linking it to a repository, its fields, its drafts, archiving and ordering items and
+    setting their field values. `gh project` stays refused (its reads are, above). `createPullRequest` with `headRepositoryId` touches that
     repository; a `headRefName` `OWNER:BRANCH` must name the owner of the head repository
     (`headRepositoryId`, else the base repository) and is refused otherwise, as is a
     `baseRefName` with `:`. `requestReviewsByLogin` and `replaceActorsForAssignable` (gh's
@@ -691,7 +705,9 @@ level and capabilities; a call that maps to nothing is refused.
     the mutation table accepts (repository-scoped types by their repository, labels, milestones,
     refs, checks, deployments and their statuses, releases and assets, review threads, discussion
     comments, commits, trees, tags, workflow runs, linked branches, rulesets by their source,
-    projects by their owner's login, actors by login, teams by organisation). A field or mutation
+    projects by their owner's login, a project's item by the repository of the issue or pull
+    request it holds (a draft, like a project's fields and views, by the project's owner),
+    actors by login, teams by organisation). A field or mutation
     the embedded schema does not know is refused (owner: acceptable); the schema is refreshed with
     releases.
 * **Accepted residual.** What an own object returns as its own data is read in full, and some of

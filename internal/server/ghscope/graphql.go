@@ -49,6 +49,8 @@ import (
 //     or be an owner; a ProjectV2 node needs CapAccount; an organisation-owned ruleset needs
 //     CapOrg for that organisation. URL-typed arguments are refused except plain links
 //     (homepage, details, target). Payloads are own (they show what the mutation touched).
+//     Of Projects only an issue or pull request of a granted repository can be put on a project
+//     or taken off it (projectItem); every other Projects mutation is refused.
 //   - Introspection: __typename anywhere; a query made only of __type(name:) lookups, limited
 //     to one type's own definition each (introFields), needs nothing of a grant. __schema and
 //     anything else are refused.
@@ -1130,6 +1132,34 @@ func renameRepo(g *gqlWalk, args map[string]any) {
 	})
 }
 
+// projectItem: of Projects the proxy forwards what gh's issue and pull request commands send
+// (--project, --add-project, --remove-project): addProjectV2ItemById and deleteProjectV2Item.
+// A project belongs to a user or an organisation, not to a repository, so the call is tied to
+// the grant through the issue or pull request: the ID in field must resolve to one of types in
+// a repository, which the call then touches (level write there), and the project's node needs
+// CapAccount. An item is resolved to the repository of the issue or pull request it holds
+// (nodes.go); a draft, which exists in the project alone, resolves to none and stays where
+// it is.
+func projectItem(field string, types ...string) func(g *gqlWalk, args map[string]any) {
+	return func(g *gqlWalk, args map[string]any) {
+		id, _ := input(args)[field].(string)
+		g.posts = append(g.posts, func(nodes map[string]Node) {
+			if n := nodes[id]; n.Repository == "" || !slices.Contains(types, n.Type) {
+				what := "an issue or a pull request of a repository"
+				if field == "itemId" {
+					what = "a project item that holds " + what + " (a draft is not supported)"
+				}
+				g.fail(refused("Projects through aqmas: " + field + " must name " + what))
+			}
+		})
+	}
+}
+
+// projectsRefusal: every other Projects mutation creates, changes, publishes, copies or
+// deletes a project, its fields, drafts or item values. No repository names what such a call
+// touches, and it reaches every project the token can write, so no grant describes it.
+const projectsRefusal = "changing a project, its fields, drafts or item values is not supported through aqmas; with write and account an issue or pull request of a granted repository can be put on a project (addProjectV2ItemById) or taken off it (deleteProjectV2Item)"
+
 // mutationRules: every mutation the proxy forwards, with its capabilities (level write).
 var mutationRules = map[string]mutRule{
 	// Pull requests and reviews.
@@ -1171,18 +1201,10 @@ var mutationRules = map[string]mutRule{
 	"createDeployment": caps(ghaccess.CapActions), "createDeploymentStatus": caps(ghaccess.CapActions),
 	"approveDeployments": caps(ghaccess.CapActions), "rejectDeployments": caps(ghaccess.CapActions),
 	"deleteDeployment": caps(ghaccess.CapActions),
-	// Projects (owned by users and organisations: account).
-	"addProjectV2DraftIssue": caps(ghaccess.CapAccount), "addProjectV2ItemById": caps(ghaccess.CapAccount),
-	"archiveProjectV2Item": caps(ghaccess.CapAccount), "unarchiveProjectV2Item": caps(ghaccess.CapAccount),
-	"clearProjectV2ItemFieldValue": caps(ghaccess.CapAccount), "convertProjectV2DraftIssueItemToIssue": caps(ghaccess.CapAccount),
-	"deleteProjectV2Item": caps(ghaccess.CapAccount), "updateProjectV2ItemFieldValue": caps(ghaccess.CapAccount),
-	"updateProjectV2ItemPosition": caps(ghaccess.CapAccount), "updateProjectV2DraftIssue": caps(ghaccess.CapAccount),
-	"createProjectV2": caps(ghaccess.CapAccount), "updateProjectV2": caps(ghaccess.CapAccount),
-	"deleteProjectV2": caps(ghaccess.CapAccount), "linkProjectV2ToRepository": caps(ghaccess.CapAccount),
-	"unlinkProjectV2FromRepository": caps(ghaccess.CapAccount), "createProjectV2Field": caps(ghaccess.CapAccount),
-	"updateProjectV2Field": caps(ghaccess.CapAccount), "deleteProjectV2Field": caps(ghaccess.CapAccount),
-	"copyProjectV2": caps(ghaccess.CapAccount), "markProjectV2AsTemplate": caps(ghaccess.CapAccount),
-	"unmarkProjectV2AsTemplate": caps(ghaccess.CapAccount),
+	// Projects: an issue or pull request of a granted repository put on a project or taken
+	// off it (projectItem), nothing else (projectsRefusal).
+	"addProjectV2ItemById": {caps: []string{ghaccess.CapAccount}, special: projectItem("contentId", "Issue", "PullRequest")},
+	"deleteProjectV2Item":  {caps: []string{ghaccess.CapAccount}, special: projectItem("itemId", "ProjectV2Item")},
 	// Account state.
 	"addStar": caps(ghaccess.CapAccount), "removeStar": caps(ghaccess.CapAccount),
 	"followUser": caps(ghaccess.CapAccount), "unfollowUser": caps(ghaccess.CapAccount),
@@ -1233,6 +1255,10 @@ func (g *gqlWalk) mutation(sel ast.SelectionSet) {
 			continue
 		}
 		rule, ok := mutationRules[f.Name]
+		if !ok && strings.Contains(f.Name, "ProjectV2") {
+			g.fail(refused("GraphQL mutation " + f.Name + ": " + projectsRefusal))
+			return
+		}
 		if !ok {
 			g.fail(refused("GraphQL mutation " + f.Name + " is not one aqmas knows how to attribute"))
 			return

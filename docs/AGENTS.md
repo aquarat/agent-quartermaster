@@ -743,7 +743,8 @@ call against one grant the owner approved and adds the token on the bastion.
   to them with `gh ... --attach`, merging, releases; a push starts the repository's
   workflows). `--cap NAME` adds a capability: `account` (account-wide reads such as
   `gh repo list`, which shows names and metadata but no repository's content; search across
-  GitHub), `gists`, `forks`, and the **high-risk** ones
+  GitHub; with `write`, `--project`, `--add-project` and `--remove-project` on gh's issue
+  and pull request commands), `gists`, `forks`, and the **high-risk** ones
   `approve` (approve pull requests as the owner), `actions`, `workflows` (files under
   `.github/workflows`), `secrets`, `admin`, `delete`, `create`, `org`, `user`. A high-risk
   capability is a red card for the owner and lasts at most an hour: ask for one only when
@@ -756,6 +757,10 @@ call against one grant the owner approved and adds the token on the bastion.
   it`). If that is really needed, run the command again with those flags and an honest
   `--why`; do not try to reach GitHub another way. A request outside what the owner allows
   for the item at all is refused at once (exit 3): tell the owner.
+- Some calls are refused whatever the grant, and no flag changes that: `gh project` and any
+  other change to a project (creating, editing, deleting or copying one, its fields, drafts
+  and item values), and a repository's clone token (`tempCloneToken` in GraphQL; clone with
+  `git` under `aqmas gh` instead). If the task needs one of them, tell the owner.
 - A warning that the token lacks a scope means the owner's token cannot do that: tell the
   owner, do not retry.
 - Only some request headers reach GitHub: `Accept`, `Content-Type`, `X-GitHub-Api-Version`,

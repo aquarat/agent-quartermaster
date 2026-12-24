@@ -20,6 +20,12 @@ those decisions in their "owner decisions" sections.
   `Repository.viewerPossibleCommitEmails` and `.viewerDefaultCommitEmail` (the owner's e-mail
   addresses) need `user`. REST answers are passed on unread and are not filtered (noted as a
   residual).
+- `261224-202607-01-github-projects-mutations.md`: of Projects, a grant with `write` and
+  `account` puts an issue or pull request of a granted repository on a project
+  (`addProjectV2ItemById`) and takes such an item off (`deleteProjectV2Item`; an item
+  resolves to the repository of what it holds, a draft to none); the other nineteen
+  Projects mutations the table held (delete, publish, copy, fields, drafts, item values)
+  are refused whatever the grant, as `gh project` is.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

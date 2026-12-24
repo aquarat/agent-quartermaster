@@ -24,7 +24,9 @@ var nodePaths = []string{
 	`... on LinkedBranch { aqLinkRef: ref { aqRepo: repository { nameWithOwner } } }`,
 	`... on RepositoryRuleset { aqSource: source { __typename ... on Repository { nameWithOwner } ... on Organization { login } } }`,
 	`... on ProjectV2 { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } }`,
-	`... on ProjectV2Item { aqItemProject: project { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } } }`,
+	// An item that holds an issue or a pull request belongs to that one's repository; a draft
+	// (or content the token cannot see) leaves it with the project's owner.
+	`... on ProjectV2Item { aqItemContent: content { __typename ... on Issue { aqRepo: repository { nameWithOwner } } ... on PullRequest { aqRepo: repository { nameWithOwner } } } aqItemProject: project { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } } }`,
 	`... on ProjectV2Field { aqFieldProject: project { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } } }`,
 	`... on ProjectV2SingleSelectField { aqSelProject: project { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } } }`,
 	`... on ProjectV2IterationField { aqIterProject: project { aqOwner: owner { __typename ... on User { login } ... on Organization { login } } } }`,
