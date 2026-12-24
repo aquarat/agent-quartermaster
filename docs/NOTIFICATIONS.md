@@ -178,6 +178,17 @@ client-a/dns/example-com: aqmas: approve cloudflare cf.dns.edit (proxy) for host
 personal/fleet/db-1: aqmas: approve exec on db-1 as alice for hosta, standing 0h [ref ABC123]: uname -a
 ```
 
+A decision that was not a tap of its own is announced the same way, with how it was made
+after the Ref (decision `decisions/261224-203757-01-batch-window-renewal-notices.md`):
+
+- A **batch** sends one notice for each member (title `aqmas: batch`), ending `in batch
+  9F2C11 (2 of 5)`. An env release or an accepted description in a batch names its item, the
+  action, the host, the duration and the Ref.
+- A click under an **approval window** sends the notice with the title `aqmas: window
+  decision`, ending `under window opened by passkey … at … [window …]`.
+- **Renewing an automatic approval** is announced with the time it now ends: `aqmas: automatic
+  approval renewed until 2026-12-25 20:40 UTC [ref ABC123]: exec template uptime`.
+
 The text of an ntfy notice is at most 1000 bytes (ntfy takes 4096 for a message).
 
 ### 1. Choose a topic

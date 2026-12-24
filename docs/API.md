@@ -1619,6 +1619,9 @@ advance idle. Close/reload drops secrets, logout ends that session's windows,
 and a signed authority change fences old windows in SQLite. Security → Buckets can close
 from another live owner session. A forwarded HTTP request or issued grant is
 not recalled by closing a window. A window click is not a passkey signature.
+Each applied click, and each member of an applied batch, is announced on ntfy with what was
+applied, as a tap's decision is, and with its window or batch
+(NOTIFICATIONS.md "After a decision: what was applied").
 # Env sets: immutable revisions and collection
 
 The sealed runtime resolves `GET /v2/env/set?path=org/service/set` only for
@@ -3144,7 +3147,8 @@ upgrade, from the first start of 0.24.0. Then matching requests are pending requ
   `params` = the compact JSON of `{kind, key, org_id, organisation, what, seconds}`; 409 when
   the setting is not on in its policy. `POST /api/ui/auto-approvals/renew {challenge_id,
   assertion}` → `{ok}`, re-checked against the policy in the transaction; audited
-  `auto_approval_renew`.
+  `auto_approval_renew` and announced on ntfy with the time it now ends (`aqmas: automatic
+  approval renewed until 2026-12-25 20:40 UTC [ref ABC123]: exec template uptime`).
 * `POST /api/ui/auto-approvals/off {id}` → `{ok}`, no tap (it only takes access away; the
   owner or an approver of the setting's organisation); 409 when it lapsed or is off already
   (one with no time limit yet, listed `live` with `expires_at` 0, gets one and is turned off).

@@ -604,7 +604,7 @@ func (s *Server) windowConfirm(ctx context.Context, r *http.Request, sess string
 	p := &s.seal.windows
 	p.Lock()
 	defer p.Unlock()
-	var who string
+	var who, under string
 	var applied *window
 	var approved canon.Action
 	err := s.store.Tx(ctx, func(q *store.Q) error {
@@ -626,7 +626,8 @@ func (s *Server) windowConfirm(ctx context.Context, r *http.Request, sess string
 		if err != nil || !w.allows(sg.Action) {
 			return errForbidden("outside signed window")
 		}
-		who = fmt.Sprintf("%s under window opened by passkey %s at %s [window %s]", strings.Title(sg.Action.Action), w.opener, w.opened.UTC().Format(time.RFC3339), w.terms.ID)
+		under = fmt.Sprintf("under window opened by passkey %s at %s [window %s]", w.opener, w.opened.UTC().Format(time.RFC3339), w.terms.ID)
+		who = strings.Title(sg.Action.Action) + " " + under
 		if err = s.applyOrdinary(ctx, q, sess, w.row, v.canonical, who); err != nil {
 			return err
 		}
@@ -643,7 +644,8 @@ func (s *Server) windowConfirm(ctx context.Context, r *http.Request, sess string
 	s.addDecisionHolds(ctx, approved)
 	applied.idle = s.now().Add(secs(applied.terms.Idle))
 	s.bcast.notify()
-	s.notify.Send("aqmas: window decision", who, s.cfg.PublicBaseURL+"/")
+	// What was applied, as for a tap, and that it was a click under this window.
+	s.notify.Send("aqmas: window decision", appliedNoticeBy(approved, under), s.cfg.PublicBaseURL+"/")
 	return api.OK{OK: true}, nil
 }
 func (s *Server) windowPresence(ctx context.Context, r *http.Request, sess string) (any, error) {

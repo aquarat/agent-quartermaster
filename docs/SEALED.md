@@ -162,8 +162,9 @@ credential, window generation, deadline, membership, admission, policy, eligibil
 target fields before apply. A stale proposal needs new review; no automatic fallback to a
 click on a passkey route. Attribute each action as e.g. **Approved under window opened by
 passkey X at T**, with exact canonical, opener assertion reference, org, Ref, time and
-result. Applied-action pushes distinguish window, batch and direct tap. Never describe a
-window click as a WebAuthn signature.
+result. Applied-action pushes distinguish window, batch and direct tap, and each says what
+was applied (action, kind, target, host, duration, Ref; NOTIFICATIONS.md "After a decision:
+what was applied"). Never describe a window click as a WebAuthn signature.
 
 **What the owner gives up.** Malicious page code can confirm eligible requests (or deny them)
 with no click and no further tap. A hostile edge can serve such code. The tab key prevents
