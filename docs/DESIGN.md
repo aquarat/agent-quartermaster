@@ -145,7 +145,10 @@ service; nothing there is granted to a host.
   CA keys under `/var/lib/aqmas/ca/` (mode 600, user `aqmas`). Audit log table, append-only.
 - **Runtime on the bastion:** system user `aqmas`, systemd unit with hardening
   (`deploy/bastion/aqmasd.service`); agent API on `:8443` (TLS 1.3, client certs required except
-  for enrollment; firewall it to the LAN), web UI on `127.0.0.1:8080` (its own cloudflared
+  for enrollment). That is every interface, IPv4 and IPv6, and aqmas does not restrict it:
+  keeping the port to the LAN is the operator's step, by binding one address in
+  `listen_agent` or by installing `deploy/bastion/aqmas-firewall.nft` with its unit (the
+  installer prints the steps and performs none of them). Web UI on `127.0.0.1:8080` (its own cloudflared
   connector → it, running as an unprivileged account of its own:
   `deploy/bastion/cloudflared-aqmas.service`). Web API guards: `X-Aqmas` header, `Origin`/`Sec-Fetch-Site` checks, strict
   CSP, optional Cloudflare Access JWT validation bound to the owner's identity.

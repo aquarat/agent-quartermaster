@@ -82,7 +82,17 @@ cat <<'NEXT'
 
 Next steps (by hand, on the bastion):
   1. Edit /etc/aqmas/config.toml: targets (+ host_key pins), ntfy topic, access.team_domain/aud.
-  2. Open the agent API to the LAN only:
+  2. Limit the agent API (TCP 8443) to the LAN. Nothing in this installer does it: with the
+     example's listen_agent = ":8443" aqmasd listens on every interface, IPv4 and IPv6, and
+     that port takes enrolment requests without a client certificate. Either give it one
+     address (listen_agent = "<LAN address>:8443" in config.toml), or install the shipped rule
+     set, which drops every other source, all of IPv6 included. Put the LAN's range in
+     aqmas-firewall.nft in place of the example range first:
+       install -o root -g root -m 0644 aqmas-firewall.nft /etc/aqmas/aqmas-firewall.nft
+       install -o root -g root -m 0644 aqmas-firewall.service /etc/systemd/system/
+       systemctl daemon-reload && systemctl enable --now aqmas-firewall
+     Where firewalld runs and its zone does not admit the port, also open it for the LAN.
+     This rule only opens the port; by itself it keeps nobody out:
        firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<LAN CIDR> port port=8443 protocol=tcp accept'
        firewall-cmd --reload
   3. systemctl enable --now aqmasd && journalctl -u aqmasd -n 20

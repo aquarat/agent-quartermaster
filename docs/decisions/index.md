@@ -13,6 +13,11 @@ those decisions in their "owner decisions" sections.
 
 ## Updates and the bastion's units: review fixes (unreleased)
 
+- `261224-204213-01-agent-port-restriction-is-the-operators.md`: nothing in the installer
+  keeps the agent API's port to the LAN (the printed firewalld rule only opens it, the example
+  listens on every interface, the shipped nft table is installed by nothing); the installer's
+  text, the example and DESIGN.md now say so and give the two ways to do it; the installer
+  still performs no network step (the owner's to decide).
 - `261224-204036-01-tunnel-unit-unprivileged.md`: `cloudflared-aqmas.service` runs cloudflared
   as an unprivileged dynamic account and hands it its configuration and tunnel credentials as
   systemd credentials (the files stay root's; the credentials file gets a fixed name), with

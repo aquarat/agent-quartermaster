@@ -1,3 +1,5 @@
+# Loads /etc/aqmas/aqmas-firewall.nft. Installed by hand: install.sh prints the steps and
+# performs none of them, and nothing else enables this unit.
 [Unit]
 Description=aqmas agent API firewall (TCP 8443 from the LAN only)
 Before=aqmasd.service network-pre.target
