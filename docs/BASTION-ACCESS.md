@@ -136,8 +136,9 @@ block. The public repository names no real host: the policy file remains the pla
 site names its own.
 
 **"Allow aqmas access to the bastion"** (`bastion-access`; runner, root, fixed). Signed
-parameters `{"name","address","port","admin_user","ssh_ca"}`; `ssh_ca` is the SHA-256
-fingerprint of the SSH user CA, shown on the card. The runner:
+parameters `{"name","address","port","admin_user","ssh_ca","exec"}`; `ssh_ca` is the SHA-256
+fingerprint of the SSH user CA, shown on the card, and `exec` (true or false) is whether
+agents may also ask to run exact commands as root here ("Commands as root" below). The runner:
 
 1. checks `admin_user` is an existing non-system account (uid ≥ 1000) and none of the
    reserved names;
@@ -186,7 +187,8 @@ bastion gain nothing: without a principals file a certificate login is refused.
 
 **"Set who may ask for root on the bastion"** (`bastion-allow`). Signed parameters
 `{"hosts":[{"id","name","address"}]}`: the complete new list, sorted by enrollment ID, at
-most 32, empty to allow nobody. The runner writes `/etc/aqmas/bastion-allow.json` and the
+most 32, empty to allow nobody; or `{"hosts":[],"any_personal":true}` for any host admitted
+to Personal (§4 rule 1). The runner writes `/etc/aqmas/bastion-allow.json` and the
 admin principals file `/etc/ssh/aqmas_principals/<admin_user>`:
 
 ```
@@ -195,7 +197,10 @@ from="192.0.2.21,192.0.2.22" alice@bastion
 
 (removed when the list is empty). No restart: sshd and the broker read both files on use. The
 list binds the immutable enrollment ID *and* one address: a re-enrolled host has a new ID and
-is not on the list, and a listed host asking from another address is refused.
+is not on the list, and a listed host asking from another address is refused. The old list is
+withdrawn from both files before the new one is written; if either file then cannot be
+written, the task ends as failed ("the list could not be written; nobody may ask for root
+now") with both withdrawn.
 
 **"Remove aqmas access to the bastion"** (`bastion-access-remove`, no parameters): removes the
 `[bastion]` table, restarts the broker, removes the admin principals file and the allowlist,
@@ -371,9 +376,9 @@ parameter text.
 
 | Task | `params` (keys in this order) |
 |---|---|
-| `bastion-access` | `{"name","address","port","admin_user","ssh_ca"}` |
+| `bastion-access` | `{"name","address","port","admin_user","ssh_ca","exec"}` |
 | `bastion-access-remove` | `{}` |
-| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` sorted by `id` |
+| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` sorted by `id`, or `{"hosts":[],"any_personal":true}` |
 | `os-update` | `{"kernel":bool}` |
 | `reboot`, `restart-cloudflared`, `restart-broker`, `disk-usage` | `{}` |
 | `journal-vacuum` | `{"keep_days":1…365}` |

@@ -195,8 +195,9 @@ broker (or anything that can alter the page in transit, such as the party termin
 for the tunnel) can therefore turn any passkey tap, even a login, into an approval of any
 task on this page: replace the pins with its own key, start a sealing, approve an upgrade.
 It can also show the browser another key to seal pasted secrets to. What it still cannot do
-is make root run anything that is not compiled in, or install a build that the two release
-sources pinned at the machine do not both publish. So the root boundary holds against a broker bug or a
+is make root run anything that is not compiled in, or install a build that the release
+sources decided at the machine (GitHub alone by default, a second source where one is
+configured) do not all publish. So the root boundary holds against a broker bug or a
 stolen database; against a broker you have reason to distrust, the defence is not to tap.
 Rebuild it instead.
 
@@ -347,8 +348,8 @@ extra whitespace; `secrets_sha256` is the SHA-256 of the raw secrets packet, or 
 | `buckets` | `{"purge_backups"}` | none |
 | `enable-updates` | `{"repo","github_api","second_api","known_hosts":[sorted lines],"github_token":bool,"second_token":bool}`; `second_api` is `""` without a second source, `known_hosts` is `[]` unless `repo` is `ssh://` | `github_token` and/or `second_token` as flagged |
 | `sync-passkeys` | `{"pins":[{"id","key_sha256"}]}` | none |
-| `bastion-access` | `{"name","address","port","admin_user","ssh_ca"}` | none |
-| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` (sorted by `id`) | none |
+| `bastion-access` | `{"name","address","port","admin_user","ssh_ca","exec"}` | none |
+| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` (sorted by `id`), or `{"hosts":[],"any_personal":true}` for any host admitted to Personal | none |
 | `bastion-access-remove`, `reboot`, `restart-cloudflared`, `restart-broker`, `disk-usage` | `{}` | none |
 | `os-update` | `{"kernel"}` | none |
 | `journal-vacuum` | `{"keep_days"}` | none |

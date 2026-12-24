@@ -100,10 +100,10 @@ as `SHA256SUMS` (exactly `aqmas-darwin-amd64`). Builds added from 0.18.0 on are 
 `SHA256SUMS.more` (from 0.18.0: `aqmas-linux-arm`, the 32-bit ARM Linux CLI), in the same
 format, and that file is read differently so that a third file is never needed:
 
-- Every line is `<sha256>  <name>`, with a lowercase 64-hex digest and a name of the form
-  `aqmas[d]-<os>-<arch>[.exe]` (lowercase letters and digits) that is not in `SHA256SUMS` or
-  `SHA256SUMS.extra`; no name twice, at least one line. A malformed line refuses the whole
-  file, so does a known name with a bad digest.
+- Every line is `<sha256>  <name>`, with a lowercase 64-hex digest and a plain file name (a
+  letter or digit, then up to 127 letters, digits, `.`, `_`, `+` or `-`) that is not in
+  `SHA256SUMS` or `SHA256SUMS.extra`; no name twice, at least one line, at most 4096 bytes in
+  all. A malformed line refuses the whole file, so does a known name with a bad digest.
 - A reader records the names it knows (0.18.0: `aqmas-linux-arm`) and skips other well-formed
   names. A later release adds a build as one more line: brokers and CLIs that do not know it
   keep working and only do not learn about it.
@@ -146,7 +146,7 @@ If that forge is where development happens, mirror it to GitHub with an SSH **pu
 gh repo deploy-key add mirror.pub -R aquarat/agent-quartermaster --allow-write --title aqmas-push-mirror
 ```
 
-Verify GitHub's SSH host key at the forge. Check mirror status after syncing. This key can write code and tags in one repository. It is not a cross-account PAT and must never enter a job, the broker, or the bastion. On tag push, GitHub independently builds and publishes all five files.
+Verify GitHub's SSH host key at the forge. Check mirror status after syncing. This key can write code and tags in one repository. It is not a cross-account PAT and must never enter a job, the broker, or the bastion. On tag push, GitHub independently builds and publishes all nine files (the six binaries and the three checksum files).
 
 ## Bastion: one-time setup by the owner
 
