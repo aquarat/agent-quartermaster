@@ -363,12 +363,12 @@ func (e *Env) ServeMCP(ctx context.Context, in io.Reader, out io.Writer) error {
 			go func() {
 				defer wg.Done()
 				defer stop()
-				result, e := s.call(cctx, req)
+				result, rpcErr := s.call(cctx, req)
 				// The id is free before its answer is written.
 				s.mu.Lock()
 				delete(s.calls, key)
 				s.mu.Unlock()
-				s.reply(req.ID, result, e)
+				s.reply(req.ID, result, rpcErr)
 			}()
 		default:
 			if !notification {

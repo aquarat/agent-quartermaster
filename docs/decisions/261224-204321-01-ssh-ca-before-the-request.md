@@ -25,8 +25,10 @@ says and correcting the sentence. The code now does what it says:
 A cached certificate is reused without asking for the key again: it was checked when it was
 stored.
 
-**Mixed versions.** `GET /v1/ssh-ca` is a route of the first API version with the same
-admission rule as the request route, so a broker that takes the request also answers it. One more GET goes out
-before the request instead of after it.
+**Mixed versions.** `GET /v1/ssh-ca` is a route of the first API version with the admission
+rule of `GET /v1/ssh-target` and of the bastion routes, which these flows have to pass
+first, and it answers the public key whether or not the CA's bucket is open. So a broker
+that lets the flow get as far as its request also answers it. The GET goes out before the
+request instead of after it.
 
 **Test.** `TestSSHCAUnavailable`; `TestSSHWrongCASigner` as before.

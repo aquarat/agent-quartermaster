@@ -27,8 +27,9 @@ compare it with anything. The bearer stays where a proxy credential belongs, in
 output; `docs/GITHUB.md` §5 says so. The placeholder is recognisable and of another shape
 than the value before (64 hex digits): gh and git do not look at its form.
 
-**Not exercised.** Real `gh` against the proxy is covered by the package's `gh` test where
-`gh` is installed, and by the interop run; no call to GitHub itself was made.
+**Not exercised.** Real `gh` with the placeholder: the package's `gh` test and the interop
+scenario run `gh` only where it is installed, and it was not installed where this change
+was tested (git and curl through the proxy were). No call to GitHub itself was made.
 
 **Test.** `TestGitHubThroughProxy` (the value given as `GH_TOKEN` is refused as proxy
 credentials and is not part of the proxy URL).
