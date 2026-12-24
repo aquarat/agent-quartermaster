@@ -102,7 +102,7 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 	if err := commandRefusal(report, spec.Argv, spec.Stdin); err != nil {
 		// Each refusal is audited and asks nobody: an hourly bound per host (hostlimit.go).
 		if !s.hourly.execRefused.take(h.ID, now, execRefusedPerHour) {
-			s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("the broker refused %d commands of this host in the last hour as unreadable: stop, and write the command plainly (docs/EXEC.md)", execRefusedPerHour)})
+			s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("the broker refused %d commands of this host in the last hour as too hard to read: stop sending such commands and see `aqmas guide`, \"Writing commands that pass\"", execRefusedPerHour)})
 			return
 		}
 		_ = s.store.Tx(ctx, func(q *store.Q) error {
