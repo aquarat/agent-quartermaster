@@ -918,6 +918,37 @@ func (r fjResolver) PullFiles(ctx context.Context, name string, n int64) ([]stri
 	return nil, errors.New("the pull request changes more than 1000 files")
 }
 
+// RefExists asks Forgejo for the branch or tag by its exact name. It is not cached: branches
+// and tags come and go, and the answer decides what a new branch, tag or release starts from.
+func (r fjResolver) RefExists(ctx context.Context, name, ref string) (bool, error) {
+	kind, short, ok := "branches", "", false
+	if short, ok = strings.CutPrefix(ref, "refs/heads/"); !ok {
+		if short, ok = strings.CutPrefix(ref, "refs/tags/"); !ok {
+			return false, errors.New("not the full name of a branch or tag")
+		}
+		kind = "tags"
+	}
+	if err := r.spend(); err != nil {
+		return false, err
+	}
+	o, rn, _ := strings.Cut(name, "/")
+	segs := strings.Split(short, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	var out struct {
+		Name string `json:"name"`
+	}
+	err := r.s.fjAPI(ctx, r.set, http.MethodGet, "/repos/"+url.PathEscape(o)+"/"+url.PathEscape(rn)+"/"+kind+"/"+strings.Join(segs, "/"), nil, &out)
+	if fe := (*fjError)(nil); errors.As(err, &fe) && fe.Status == http.StatusNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return out.Name == short, nil
+}
+
 // ---- the proxy ----
 
 func isFJProxyPath(r *http.Request) bool {

@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Forgejo: scope checks after the review of 0.27.0
+
+- `261224-202523-01-forgejo-ref-sources-by-lookup.md`: what a new branch, tag or release
+  starts from (`old_ref_name`, `old_branch_name`, `target`, `target_commitish`) must be a
+  branch or tag Forgejo confirms by name, and goes to Forgejo as its full name
+  (`refs/heads/NAME`, `refs/tags/NAME`; `old_branch_name` as `old_ref_name`); a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits) is refused
+  whatever exists. A contributor's decision; the full name in a release's target and the
+  refusal of hex-like names await the owner's confirmation.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

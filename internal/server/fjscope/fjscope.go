@@ -39,6 +39,9 @@ type Resolver interface {
 	// PullFiles lists the paths a pull request changes (old and new names of a rename);
 	// an error when they cannot all be read.
 	PullFiles(ctx context.Context, name string, n int64) ([]string, error)
+	// RefExists reports whether the repository has exactly this branch (ref is
+	// refs/heads/NAME) or tag (refs/tags/NAME) now; an error when Forgejo could not say.
+	RefExists(ctx context.Context, name, ref string) (bool, error)
 }
 
 // Refusal is a call the proxy will not forward. Status is the HTTP status (400 for a

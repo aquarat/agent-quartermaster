@@ -15,8 +15,22 @@ import (
 )
 
 // fakeRes: aquarat/old was renamed to aquarat/new; aquarat/missing does not exist; repository
-// 42 is aquarat/x; every team belongs to MyOrg.
+// 42 is aquarat/x; every team belongs to MyOrg; every repository has the branches and tags of
+// fakeRefs, and a lookup of the branch "unreachable" fails.
 type fakeRes struct{}
+
+var fakeRefs = []string{
+	"refs/heads/main", "refs/heads/dev", "refs/heads/feature/y", "refs/tags/v1", "refs/tags/dev",
+	// Names git could read as commit IDs: refused although they exist.
+	"refs/heads/abc123", "refs/heads/x-1-gdeadbeef12", "refs/tags/2024",
+}
+
+func (fakeRes) RefExists(_ context.Context, _, ref string) (bool, error) {
+	if ref == "refs/heads/unreachable" {
+		return false, errors.New("no answer")
+	}
+	return slices.Contains(fakeRefs, ref), nil
+}
 
 func (fakeRes) Canonical(_ context.Context, name string) (string, error) {
 	switch name {
@@ -283,6 +297,18 @@ func TestClassify(t *testing.T) {
 		// Branches, tags and releases from a branch or tag; a merge that lands a workflow file.
 		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":"refs/heads/main"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/heads/main"}`}},
 		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v1"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/tags", true, `{"tag_name":"v1"}`}},
+		// What they start from goes on as the full name of a branch or tag the repository has
+		// (a plain name is the branch when both exist), under the field's exact name.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":"main"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/heads/main"}`}},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","OLD_REF_NAME":"v1"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/tags/v1"}`}},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":"dev"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/heads/dev"}`}},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":"refs/tags/dev"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/tags/dev"}`}},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_branch_name":"feature/y","old_ref_name":""}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":"refs/heads/feature/y"}`}},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"b","old_ref_name":null}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/branches", true, `{"new_branch_name":"b","old_ref_name":null}`}},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v2","target":"main"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/tags", true, `{"tag_name":"v2","target":"refs/heads/main"}`}},
+		{"POST", "/repos/aquarat/x/releases", "", `{"tag_name":"v2","target_commitish":"v1"}`, want{W, nil, x, nil, "POST /repos/{o}/{r}/releases", true, `{"tag_name":"v2","target_commitish":"refs/tags/v1"}`}},
+		{"PATCH", "/repos/aquarat/x/releases/3", "", `{"Target_Commitish":"main"}`, want{W, nil, x, nil, "PATCH /repos/{o}/{r}/releases/{release}", true, `{"target_commitish":"refs/heads/main"}`}},
+		{"PATCH", "/repos/aquarat/x/releases/3", "", `{"name":"n"}`, want{W, nil, x, nil, "PATCH /repos/{o}/{r}/releases/{release}", true, `{"name":"n"}`}},
 		{"POST", "/repos/aquarat/x/pulls/5/merge", "", "", want{W, nil, x, nil, "POST /repos/{o}/{r}/pulls/{n}/merge", true, ""}},
 		{"POST", "/repos/aquarat/x/pulls/66/merge", "", "", want{W, []string{"workflows"}, x, nil, "POST /repos/{o}/{r}/pulls/{n}/merge", true, ""}},
 		{"POST", "/repos/aquarat/x/pulls/66/update", "", "", want{W, []string{"workflows"}, x, nil, "POST /repos/{o}/{r}/pulls/{n}/update", true, ""}},
@@ -455,6 +481,41 @@ func TestRefusals(t *testing.T) {
 		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v1","target":"refs/pull/5/head"}`, "refused", 403},
 		{"POST", "/repos/aquarat/x/releases", "", `{"tag_name":"v1","target_commitish":"0123456789abcdef0123456789abcdef01234567"}`, "refused", 403},
 		{"PATCH", "/repos/aquarat/x/releases/3", "", `{"target_commitish":"refs/pull/1/head"}`, "refused", 403},
+		// A commit ID as git abbreviates it (4 or more hex digits) or as git describe prints it
+		// (…-gHEX), plain or after refs/heads/, also where a branch or tag has that name.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"abcd"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"abc123"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/heads/abc123"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"x-gdeadbeef12"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"x-1-gdeadbeef12"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/heads/x-1-gdeadbeef12"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/heads/x-1-gdead"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"v1-1-g0123456789abcdef0123456789abcdef01234567"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_branch_name":"abc123"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v9","target":"refs/tags/2024"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v9","target":"x-gdeadbeef12"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/releases", "", `{"tag_name":"v9","target_commitish":"abc123"}`, "refused", 403},
+		{"PATCH", "/repos/aquarat/x/releases/3", "", `{"target_commitish":"x-1-gdeadbeef12"}`, "refused", 403},
+		// A name that is no branch or tag of the repository, whatever else git finds under it.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"FETCH_HEAD"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"HEAD"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"notes/commits"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"remotes/origin/main"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"heads/main"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"Pull/5/head"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/heads/nosuch"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"refs/tags/main"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"main/"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"feature//y"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"./main"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"main\n"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_branch_name":"v1"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_branch_name":"refs/tags/v1"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/tags", "", `{"tag_name":"v9","target":"nosuch"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/releases", "", `{"tag_name":"v9","target_commitish":"tags/v1"}`, "refused", 403},
+		// A lookup that fails is no answer.
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"unreachable"}`, "refused", 403},
+		{"POST", "/repos/aquarat/x/branches", "", `{"new_branch_name":"t","old_ref_name":"main","old_branch_name":"dev"}`, "bad_request", 400},
 		{"POST", "/repos/aquarat/x/pulls/67/merge", "", "", "refused", 403},
 		// Path attacks.
 		{"GET", "/repos/aquarat/x/../y/issues", "", "", "bad_path", 400},

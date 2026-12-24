@@ -145,6 +145,16 @@ it, the body. Rules:
   paths), `PATCH /repos/{o}/{r}` (`name` → `delete`), pull request reviews (`event`
   `APPROVED` → `approve`), and the creating calls (the new repository's name must be in the
   grant).
+* What a new branch, tag or release starts from (`old_ref_name` or the older
+  `old_branch_name`, `target`, `target_commitish`) must be a branch or tag the repository
+  has. The broker asks Forgejo for it by name (the branch, then the tag; a plain name is the
+  branch when both exist) and forwards its full name (`refs/heads/NAME` or
+  `refs/tags/NAME`), which is what Forgejo's answer then shows; `old_branch_name` goes on as
+  `old_ref_name`, and both at once are refused. Empty is the default branch. Refused
+  whatever exists: a pull request's or AGit ref, a revision expression, and a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits as
+  `git describe` prints). Decision
+  [`261224-202523-01`](decisions/261224-202523-01-forgejo-ref-sources-by-lookup.md).
 
 ## 4. The CLI
 
@@ -181,6 +191,9 @@ MCP: `aqmas_forgejo_api` (method, path, body, repositories, access, caps, why) a
   change workflow files. So branches, tags and releases are made only from a branch or tag
   of the repository by name (never a pull request's ref, an AGit ref or a commit ID), and
   merging or updating a pull request whose files include a workflow file needs `workflows`.
+  Git reads a plain name in several ways and reads some names as commit IDs, so the broker
+  confirms with Forgejo that the name is a branch or tag, sends the full ref name, and
+  refuses a name git could read as a commit ID even where a branch or tag has it (§3.1).
 * **Bodies Forgejo reads differently.** Forgejo takes a token or `sudo` from a form or
   multipart body as well as the query: form bodies are never forwarded, multipart only to an
   attachment upload with the single part `attachment`; bodies a decision reads are

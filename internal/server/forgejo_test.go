@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ type fjUpstream struct {
 	calls  []string // "METHOD /path?query auth"
 	issues []string // bodies of created issues
 	labels string   // GET labels answer
+	posted []string // bodies of created branches
 }
 
 func (u *fjUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +77,20 @@ func (u *fjUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/v1/repos/aquarat/web/issues/1/comments" && r.Method == http.MethodPost:
 		w.WriteHeader(http.StatusCreated)
 		w.Write([]byte(`{"id":9}`))
+	// aquarat/web has the branches main and release/1.x and the tag v1; "alias" is answered
+	// with another branch.
+	case p == "/api/v1/repos/aquarat/web/branches/main", p == "/api/v1/repos/aquarat/web/branches/alias":
+		w.Write([]byte(`{"name":"main"}`))
+	case p == "/api/v1/repos/aquarat/web/branches/release/1.x":
+		w.Write([]byte(`{"name":"release/1.x"}`))
+	case p == "/api/v1/repos/aquarat/web/tags/v1":
+		w.Write([]byte(`{"name":"v1"}`))
+	case p == "/api/v1/repos/aquarat/web/branches" && r.Method == http.MethodPost:
+		u.mu.Lock()
+		u.posted = append(u.posted, string(b))
+		u.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"name":"t"}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte(`{"message":"not found"}`))
@@ -299,6 +315,56 @@ func TestForgejoGrantsAndProxy(t *testing.T) {
 	mustStatus(t, "revoke", v.fjDecide("forgejo-revoke", req.ID, nil, ""), 200)
 	if resp, _ := v.fjCall(v.agent, grant, "GET", "/repos/aquarat/web/issues", ""); resp.StatusCode != 403 {
 		t.Fatalf("after revoke: %d", resp.StatusCode)
+	}
+}
+
+// fjGrant asks for a grant on repos at level and approves it as asked: the grant's ID.
+func (v *vaultEnv) fjGrant(b api.FJBinding, repos []string, level string) string {
+	v.t.Helper()
+	var req, got api.FJRequest
+	mustStatus(v.t, "request", v.host(v.agent, "POST", "/v2/forgejo/requests", api.FJRequestIn{Binding: b, Reason: "test forgejo", Repositories: repos, Level: level, TTLSeconds: 1800}, &req), 200)
+	mustStatus(v.t, "approve", v.fjDecide("forgejo-approve", req.ID, map[string]any{"repositories": repos, "level": level, "ttl_seconds": 900}, ""), 200)
+	mustStatus(v.t, "status", v.host(v.agent, "GET", "/v2/forgejo/requests/"+req.ID, nil, &got), 200)
+	if got.Status != "approved" || got.Grant == nil {
+		v.t.Fatalf("grant %+v", got)
+	}
+	return got.Grant.ID
+}
+
+// TestForgejoBranchSource: what a new branch starts from is looked up as a branch or tag of
+// the repository and goes to Forgejo under its full name; a name that is neither, or that git
+// could read as a commit ID, is refused and the call is not made.
+func TestForgejoBranchSource(t *testing.T) {
+	v := newVault(t)
+	up, base := newForgejo(t, v)
+	v.fjCreate("ffffffffffffffffffffffffffffffff", "fj", base, fjaccess.DefaultBounds())
+	grant := v.fjGrant(v.fjBinding(v.agent, "client-a/paas/fj"), []string{"aquarat/web"}, "write")
+	posted := func() []string {
+		up.mu.Lock()
+		defer up.mu.Unlock()
+		return slices.Clone(up.posted)
+	}
+	for _, c := range []struct{ from, lookup, sent string }{
+		{"main", "GET /api/v1/repos/aquarat/web/branches/main ", "refs/heads/main"},
+		{"refs/heads/release/1.x", "GET /api/v1/repos/aquarat/web/branches/release/1.x ", "refs/heads/release/1.x"},
+		{"v1", "GET /api/v1/repos/aquarat/web/tags/v1 ", "refs/tags/v1"},
+	} {
+		resp, body := v.fjCall(v.agent, grant, "POST", "/repos/aquarat/web/branches", `{"new_branch_name":"t","old_ref_name":"`+c.from+`"}`)
+		want := `{"new_branch_name":"t","old_ref_name":"` + c.sent + `"}`
+		if p := posted(); resp.StatusCode != 201 || !up.saw(c.lookup) || len(p) == 0 || p[len(p)-1] != want {
+			t.Fatalf("from %s: %d %s; Forgejo was sent %v", c.from, resp.StatusCode, body, p)
+		}
+	}
+	made := len(posted())
+	for _, from := range []string{"nosuch", "alias", "refs/tags/main", "abc123", "x-1-gdeadbeef12", "refs/heads/x-1-gdead", "refs/pull/5/head"} {
+		resp, body := v.fjCall(v.agent, grant, "POST", "/repos/aquarat/web/branches", `{"new_branch_name":"t","old_ref_name":"`+from+`"}`)
+		if resp.StatusCode != 403 || resp.Header.Get(api.HeaderFJError) != "refused" || len(posted()) != made {
+			t.Fatalf("from %s: %d %s; Forgejo was sent %v", from, resp.StatusCode, body, posted())
+		}
+	}
+	// A name git could read as a commit ID is refused without asking Forgejo for it.
+	if up.saw("abc123") || up.saw("gdead") {
+		t.Fatalf("a commit ID was looked up: %v", up.calls)
 	}
 }
 

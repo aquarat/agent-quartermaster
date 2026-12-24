@@ -2,6 +2,7 @@ package fjscope
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -616,11 +617,12 @@ func asWrite(r rule) rule {
 	}
 }
 
-// refOK checks a ref a branch, tag or release is made from: a branch or tag of this repository,
-// by name (plain, refs/heads/ or refs/tags/), or the default branch when empty. A pull
-// request's refs (refs/pull/, AGit refs/for/) and commit IDs are refused: they can carry
+// refOK checks the form of a ref a branch, tag or release is made from: a branch or tag of this
+// repository, by name (plain, refs/heads/ or refs/tags/), or the default branch when empty. A
+// pull request's refs (refs/pull/, AGit refs/for/) and commit IDs are refused: they can carry
 // workflow files no check has seen, and a branch or tag made from them is a push in this
-// repository, which runs its workflows with its secrets.
+// repository, which runs its workflows with its secrets. A name git could read as a commit ID
+// is refused whether or not a branch or tag has it (hexLike, describeLike).
 func refOK(field, ref string) error {
 	r := ref
 	for _, p := range []string{"refs/heads/", "refs/tags/"} {
@@ -636,15 +638,37 @@ func refOK(field, ref string) error {
 		return refused(field + ": name a branch or tag of this repository (pull request refs are not accepted)")
 	case strings.ContainsAny(r, "~^:@{}\\ ") || strings.Contains(r, "..") || !utf8.ValidString(r):
 		return refused(field + ": name a branch or tag of this repository, not a revision expression")
-	case hexLike(r):
-		return refused(field + ": name a branch or tag of this repository, not a commit ID")
+	case hexLike(r) || describeLike(r):
+		return refused(field + ": name a branch or tag of this repository, not a commit ID (a name of 4 or more hex digits, or ending in -g and hex digits, is read as one)")
+	case badRefName(r):
+		return refused(field + ": not the name of a branch or tag")
 	}
 	return nil
 }
 
-// hexLike reports a string that git could read as a commit ID (7 or more hex digits).
+// badRefName reports a name no branch or tag has and that must not reach a lookup's path: an
+// empty, "." or ".." segment, or a control character.
+func badRefName(s string) bool {
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return hasControl(s)
+}
+
+// describeLike reports a string git reads as git-describe output: whatever ends in "-g" and an
+// abbreviated commit ID names that commit, after refs/heads/ or refs/tags/ too when no ref has
+// the name.
+func describeLike(s string) bool {
+	i := strings.LastIndex(s, "-g")
+	return i >= 0 && hexLike(s[i+2:])
+}
+
+// hexLike reports a string that git could read as a commit ID: 4 or more hex digits, git's
+// shortest abbreviation.
 func hexLike(s string) bool {
-	if len(s) < 7 {
+	if len(s) < 4 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -656,8 +680,61 @@ func hexLike(s string) bool {
 	return true
 }
 
-// fromRef: creating a branch, tag or release, whose body names what it starts from (fields).
-func fromRef(fields ...string) rule {
+// sourceRef is the full name (refs/heads/NAME or refs/tags/NAME; a branch only unless tags) of
+// the branch or tag of repo that field names in ref, or "" for an empty ref (the default
+// branch). The form is checked (refOK) and Forgejo is asked whether the repository has that
+// branch or tag: git reads a plain name in several ways (a ref of the same name outside
+// refs/heads and refs/tags comes first) and a full name in one, so the full name is what the
+// proxy forwards. A plain name is the branch when there is one, else the tag.
+func (c *call) sourceRef(repo, field, ref string, tags bool) (string, error) {
+	if err := refOK(field, ref); err != nil || ref == "" {
+		return "", err
+	}
+	try := []string{"refs/heads/" + ref, "refs/tags/" + ref}
+	if strings.HasPrefix(ref, "refs/") {
+		try = []string{ref}
+	}
+	for _, full := range try {
+		if !tags && strings.HasPrefix(full, "refs/tags/") {
+			continue
+		}
+		ok, err := c.res.RefExists(c.ctx, repo, full)
+		var rf *Refusal
+		if errors.As(err, &rf) {
+			return "", rf
+		}
+		if err != nil {
+			return "", refused(field + ": the branch or tag could not be looked up, so what the call starts from cannot be checked")
+		}
+		if ok {
+			return full, nil
+		}
+	}
+	if !tags {
+		return "", refused(field + ": the repository has no branch of that name")
+	}
+	return "", refused(field + ": the repository has no branch or tag of that name")
+}
+
+// setField puts v under name, in place of the member field finds there.
+func setField(m map[string]any, name string, v any) {
+	dropField(m, name)
+	m[name] = v
+}
+
+// dropField removes the member field finds under name, null or not.
+func dropField(m map[string]any, name string) {
+	want := foldKey(name)
+	for k := range m {
+		if foldKey(k) == want || strings.ToLower(k) == name {
+			delete(m, k)
+		}
+	}
+}
+
+// fromRef: creating a tag or a release, whose body names what it starts from (field). The
+// body goes on with the branch's or tag's full name there.
+func fromRef(field string) rule {
 	return func(c *call) (Need, error) {
 		name, err := c.pathRepo()
 		if err != nil {
@@ -667,17 +744,57 @@ func fromRef(fields ...string) rule {
 		if err != nil {
 			return Need{}, err
 		}
-		for _, f := range fields {
-			v, _, err := str(body, f)
-			if err != nil {
-				return Need{}, err
-			}
-			if err := refOK(f, v); err != nil {
-				return Need{}, err
-			}
+		v, _, err := str(body, field)
+		if err != nil {
+			return Need{}, err
+		}
+		full, err := c.sourceRef(name, field, v, true)
+		if err != nil {
+			return Need{}, err
+		}
+		if full != "" {
+			setField(body, field, full)
 		}
 		return withBody(c.need([]string{name}), body)
 	}
+}
+
+// newBranch: POST /branches starts from old_ref_name (a branch or tag) or the older
+// old_branch_name (a branch), not both. Either goes on as old_ref_name with the full name,
+// which Forgejo resolves as a ref whichever field it prefers.
+func newBranch(c *call) (Need, error) {
+	name, err := c.pathRepo()
+	if err != nil {
+		return Need{}, err
+	}
+	body, err := c.object(false)
+	if err != nil {
+		return Need{}, err
+	}
+	ref, _, err := str(body, "old_ref_name")
+	if err != nil {
+		return Need{}, err
+	}
+	old, _, err := str(body, "old_branch_name")
+	if err != nil {
+		return Need{}, err
+	}
+	field, tags := "old_ref_name", true
+	switch {
+	case ref != "" && old != "":
+		return Need{}, badReq("name what the branch starts from in old_ref_name or old_branch_name, not both")
+	case old != "":
+		field, ref, tags = "old_branch_name", old, false
+	}
+	full, err := c.sourceRef(name, field, ref, tags)
+	if err != nil {
+		return Need{}, err
+	}
+	if full != "" {
+		dropField(body, "old_branch_name")
+		setField(body, "old_ref_name", full)
+	}
+	return withBody(c.need([]string{name}), body)
 }
 
 // mergePull: merging a pull request, or updating its head from its base, lands its changes in
