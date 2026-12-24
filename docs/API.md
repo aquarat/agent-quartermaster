@@ -552,10 +552,23 @@ flagged).
   | `aqmas_guide` | none | no |
   | `aqmas_status` | none: enrolment, admission, listing on/off, cached certificates, active grants | no |
   | `aqmas_list_credentials`, `aqmas_list_targets` | none: `GET /v2/catalogue`; with listing off the result is the sentence "discovery is disabled by the owner ..." (not an error) | no |
-  | `aqmas_run` | `path, why, command[]`, optional `env, cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds` | yes |
+  | `aqmas_run` | `why, command[]` and `path`, or `sets[]` and/or `set_regex` for several sets of one organisation ("Multi-set env releases"); optional `env, only[], files, cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds` (`env`, `only` and `files` go with `path` only) | yes |
   | `aqmas_sign` | `path, why`, `files[]` or `digest`, optional `force, approval_timeout_seconds` | yes |
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
+  | `aqmas_describe` | `path, why`, optional `text, url, facts[{label, value}], approval_timeout_seconds`: a description proposal, as `aqmas describe` | yes |
+  | `aqmas_delete_item` | `path, why`, optional `env_set_only, approval_timeout_seconds`: a deletion request, as `aqmas item delete` (`env_set_only`: as `aqmas set delete`) | yes |
+  | `aqmas_propose_target` | `name, address, users[], why`, optional `port, aliases[], host_key, exec_helper, high_risk, max_ttl_seconds, approval_timeout_seconds`: an SSH target proposal, as `aqmas target propose` | yes |
+  | `aqmas_propose_config` | `file, why`, optional `base, approval_timeout_seconds`: a configuration proposal ("Configuration proposals") | yes |
+  | `aqmas_tree_read` | `path`, optional `before, limit` (audit only): a branch of aqmas's own data, as `aqmas tree get` | no (needs a live read grant) |
+  | `aqmas_tree_request` | `path, why`, optional `ttl_seconds, approval_timeout_seconds`: a read grant for one branch | unless a "don't ask again" rule covers it |
+  | `aqmas_tree_propose` | `writes[{path, value, old?}], why`, optional `approval_timeout_seconds`: narrowing changes to settings, applied together or not at all | yes |
+  | `aqmas_tree_end` | `id`: ends this host's read grant | no |
+  | `aqmas_workload_propose` | `role, name, why`, optional `organisations[], projects[], audiences[], resources[], operations[], max_ttl_seconds, max_uses, audience, approval_timeout_seconds`: a workload principal, as `aqmas workload propose` | yes |
+  | `aqmas_workload_create` | `organisation, project`, optional `label, launcher`: a fresh workload of this host's launcher | no |
+  | `aqmas_workload_grant` | `workload, audience, resource, operation, why`, optional `ttl_seconds, uses, approval_timeout_seconds` | unless that part of the launcher's ceiling is automatic |
+  | `aqmas_workload_end` | `workload` | no |
+  | `aqmas_workload_status` | none: this host's workload principals, workloads and grants; key files by path only | no |
   | `aqmas_list_orgs` | none: `GET /v2/orgs` ("Organisation requests"): `organisations` (with `admitted`), `others_hidden` and a note saying whether other organisations are listed | no |
   | `aqmas_request_org`, `aqmas_create_org` | `org, why`, optional `approval_timeout_seconds` (and `title` for create): an organisation request ("Organisation requests") | yes |
   | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |

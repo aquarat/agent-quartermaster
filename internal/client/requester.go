@@ -59,7 +59,6 @@ func (e *Env) Requester() api.Requester {
 	return r
 }
 
-// truncate caps s at n runes.
 // truncateBytes cuts s to at most n bytes without splitting a UTF-8 sequence (the server's
 // limits are in bytes).
 func truncateBytes(s string, n int) string {
