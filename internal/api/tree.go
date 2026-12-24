@@ -144,7 +144,8 @@ type TreeChallengeIn struct {
 	StandingSeconds int    `json:"standing_seconds,omitempty"` // read-approve: "don't ask again"
 }
 
-// TreeRevokeIn is POST /api/ui/tree/revoke: end a read grant and its rule (session only).
+// TreeRevokeIn is POST /api/ui/tree/revoke: end a read grant and its rule, and with a rule
+// the grants it approved (the owner's session, no passkey).
 type TreeRevokeIn struct {
 	ID string `json:"id"`
 }

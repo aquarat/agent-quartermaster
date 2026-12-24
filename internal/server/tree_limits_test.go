@@ -185,6 +185,60 @@ func TestTreeRuleGrants(t *testing.T) {
 	}
 }
 
+// TestTreeRevokedGrantEndsItsRule: the owner's End on a grant that a rule approved ends that
+// rule and the other grants it approved, so the host's next request is a card again; the grant
+// the rule came with stays. The host's own end of such a grant ends that grant only.
+func TestTreeRevokedGrantEndsItsRule(t *testing.T) {
+	v := treeVault(t)
+	r, _, _ := v.treeAsk(v.agent, "catalogue/client-a", 1800)
+	_, st, body := v.treeTap(canon.TreeReadApprove, r.ID, 1800, 7200, "")
+	mustStatus(t, "rule "+body, st, 200)
+	ask := func(path string) api.TreeRequest {
+		t.Helper()
+		a, st, body := v.treeAsk(v.agent, path, 600)
+		if st != 201 {
+			t.Fatalf("ask %s: %d %s", path, st, body)
+		}
+		return a
+	}
+	a, b := ask("catalogue/client-a/policy"), ask("catalogue/client-a/title")
+	if a.Rule != r.ID || b.Rule != r.ID {
+		t.Fatalf("under the rule: %+v %+v", a, b)
+	}
+	// The host ends one of them: that grant only, and the rule approves the path again.
+	st, body = v.treeCall(v.agent, "POST", "/v2/tree/requests/"+a.ID+"/end", struct{}{}, nil)
+	mustStatus(t, "the host ends a grant "+body, st, 200)
+	a2 := ask("catalogue/client-a/policy")
+	if a2.Status != api.StatusApproved || a2.Rule != r.ID || a2.ID == a.ID {
+		t.Fatalf("after the host's own end the rule approves again: %+v", a2)
+	}
+
+	// The owner ends it: the rule ends, and the other grant it approved.
+	var view api.TreeView
+	mustStatus(t, "the owner ends a grant of the rule", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: a2.ID}, &view), 200)
+	if again := ask("catalogue/client-a/policy"); again.Status != api.StatusPending {
+		t.Fatalf("the rule approved the path again after the owner's End: %+v", again)
+	}
+	if len(view.Live) != 1 || view.Live[0].ID != r.ID || view.Live[0].StandingUntil != 0 || view.Live[0].Status != api.StatusApproved {
+		t.Fatalf("live after the owner's End: %+v", view.Live)
+	}
+	if s := v.treeStatus(v.agent, b.ID); s.Status != api.StatusRevoked {
+		t.Fatalf("the rule's other grant: %+v", s)
+	}
+	if d, ok := v.treeAudited("tree_revoke", "tree:"+a2.ID); !ok || !strings.Contains(d, "rule_ended="+r.ID) || !strings.Contains(d, "rule_grants_ended=1") {
+		t.Fatalf("tree_revoke: %q", d)
+	}
+	// The grant the rule came with is the owner's own approval: it still reads, until the
+	// owner ends it too.
+	if g, st, body := v.treeGet(v.agent, "catalogue/client-a/policy"); st != 200 || g.Grant != r.ID {
+		t.Fatalf("under the grant the rule came with: %d %s", st, body)
+	}
+	mustStatus(t, "the owner ends the first grant", v.web("POST", "/api/ui/tree/revoke", api.TreeRevokeIn{ID: r.ID}, nil), 200)
+	if _, st, _ := v.treeGet(v.agent, "catalogue/client-a/policy"); st != 403 {
+		t.Fatalf("after every grant was ended: %d", st)
+	}
+}
+
 // TestTreeLiveListKeepsRules: no number of live grants pushes a rule, or what the owner approved
 // for another host, off the owner's list; ending the rule ends every grant that names it, listed
 // or not; and a grant whose rule has been ended reads nothing even while its own row says
@@ -249,6 +303,13 @@ func TestTreeLiveListKeepsRules(t *testing.T) {
 	requireNoError(t, err)
 	if _, st, body := v.treeGet(v.agent, "audit"); st != 403 {
 		t.Fatalf("a grant read under a revoked rule: %d %s", st, body)
+	}
+	mustStatus(t, "tree view", v.web("GET", "/api/ui/tree", nil, &view), 200)
+	var own api.TreeRequests
+	st, body = v.treeCall(v.agent, "GET", "/v2/tree/requests", nil, &own)
+	mustStatus(t, "the host's list "+body, st, 200)
+	if len(view.Live) != 1 || len(own.Requests) != 0 {
+		t.Fatalf("a grant under a revoked rule is listed as live: the owner's list %d rows, the host's %d", len(view.Live), len(own.Requests))
 	}
 }
 

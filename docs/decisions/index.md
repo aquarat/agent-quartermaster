@@ -11,13 +11,17 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
-## Data tree: what a read rule leaves behind, what the audit branch and a refusal say (security review of 0.27.0)
+## Data tree: a read rule's grants, the audit branch, refused proposals, the owner's routes (security review of 0.27.0)
 
 - `261224-202545-01-tree-rule-grants.md`: ending a "don't ask again" rule for reads ends
   every live grant it approved, and a grant reads only while its rule has not been ended; a
   rule holds one live grant per path (a repeat renews it) and at most 16 at once (`429`
   beyond, no card); the owner's list shows everything the owner approved without a cut,
   before the grants rules approved. No schema change (the `rule` column since 0.24.0).
+- `261224-204535-01-tree-revoked-grant-ends-its-rule.md`: the owner's End on a grant that a
+  rule approved ends that rule and the other grants it approved (the host's next request is
+  a card again), not the grant the rule came with; the host's own end of such a grant ends
+  that grant only.
 - `261224-202959-01-tree-audit-details-stop-at-listing.md`: in the `audit` branch, the
   entries about an organisation (`organisation:`, `org_policy:`) and about the host's
   admissions (`org_host:`) come with their detail only where that organisation admits the

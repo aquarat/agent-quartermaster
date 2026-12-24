@@ -4571,7 +4571,8 @@ organisations (404 otherwise, and during a migration).
   (read grant ended), `stale` (write that could no longer apply; `note` says why).
 * `POST /v2/tree/requests/{id}/cancel` withdraws a pending request (409 otherwise).
   `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now, and with
-  a rule every live grant it approved (409 when nothing is live). Neither needs the owner.
+  a rule every live grant it approved (409 when nothing is live); for a grant a rule approved
+  it ends that grant only. Neither needs the owner.
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
@@ -4601,7 +4602,9 @@ organisation.
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
 * `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
-  a rule every live grant it approved, listed or not. The owner's session, no passkey.
+  a rule every live grant it approved, listed or not. For a grant a rule approved (`rule`
+  set) it also ends that rule and the other grants the rule approved, not the grant the rule
+  came with. The owner's session, no passkey.
 
 ## Canonical text (object `tree`, version 1)
 

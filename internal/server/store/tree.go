@@ -128,13 +128,18 @@ func (q *Q) TreeLive(ctx context.Context, now time.Time) ([]TreeReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	issued, err := q.treeList(ctx, `kind='read' AND status='approved' AND rule<>'' AND until_ms>?`, ms(now))
+	issued, err := q.treeList(ctx, `kind='read' AND status='approved' AND rule<>'' AND until_ms>?`+treeRuleNotEnded, ms(now))
 	return append(out, issued...), err
 }
 
+// treeRuleNotEnded: a grant a rule approved is live only while that rule has not been ended.
+// EndTreeGrant ends both together; the condition also holds for a grant left by a rule that
+// was ended before it did.
+const treeRuleNotEnded = ` AND (rule='' OR NOT EXISTS(SELECT 1 FROM tree_requests r WHERE r.id=tree_requests.rule AND r.status='revoked'))`
+
 // TreeOfHost is one host's pending requests and live grants and rules.
 func (q *Q) TreeOfHost(ctx context.Context, host int64, now time.Time) ([]TreeReq, error) {
-	return q.treeList(ctx, `host=? AND (status='pending' AND deadline>? OR kind='read' AND status='approved' AND (until_ms>? OR standing_until>?))`, host, ms(now), ms(now), ms(now))
+	return q.treeList(ctx, `host=? AND (status='pending' AND deadline>? OR kind='read' AND status='approved' AND (until_ms>? OR standing_until>?))`+treeRuleNotEnded, host, ms(now), ms(now), ms(now))
 }
 
 // TreePendingOf counts a host's requests waiting for the owner.
@@ -147,11 +152,10 @@ func (q *Q) TreePendingOf(ctx context.Context, host int64, now time.Time) (int, 
 	return n, err
 }
 
-// TreeGrants are a host's live read grants for calls from peer. A grant a rule approved reads
-// only while that rule has not been ended: EndTreeGrant ends both together, and the condition
-// here also holds for a grant left live by a rule that was ended before it did.
+// TreeGrants are a host's live read grants for calls from peer (treeRuleNotEnded: a grant a
+// rule approved reads only while that rule has not been ended).
 func (q *Q) TreeGrants(ctx context.Context, host int64, peer string, now time.Time) ([]TreeReq, error) {
-	return q.treeList(ctx, `host=? AND peer=? AND kind='read' AND status='approved' AND until_ms>? AND (rule='' OR NOT EXISTS(SELECT 1 FROM tree_requests r WHERE r.id=tree_requests.rule AND r.status='revoked'))`, host, peer, ms(now))
+	return q.treeList(ctx, `host=? AND peer=? AND kind='read' AND status='approved' AND until_ms>?`+treeRuleNotEnded, host, peer, ms(now))
 }
 
 // TreeRuleGrants are the live read grants a host's rule approved (rule: the rule's request ID).
@@ -202,8 +206,23 @@ func (q *Q) EndTreeGrant(ctx context.Context, id string, host int64, note string
 		ms(now), note, id, host, host, ms(now), ms(now))); err != nil {
 		return 0, err
 	}
+	return q.endTreeRuleGrants(ctx, id, note, now)
+}
+
+// EndTreeRule ends a "don't ask again" rule now, and every live grant the rule approved: it
+// returns how many of those. The grant the rule came with (the rule's own row, which the
+// owner approved on a card) is left as it is. A rule that has ended already is no error.
+func (q *Q) EndTreeRule(ctx context.Context, rule, note string, now time.Time) (int, error) {
+	if _, err := q.q.ExecContext(ctx, `UPDATE tree_requests SET standing_until=0 WHERE id=? AND kind='read' AND standing_until>?`, rule, ms(now)); err != nil {
+		return 0, err
+	}
+	return q.endTreeRuleGrants(ctx, rule, note, now)
+}
+
+// endTreeRuleGrants ends the live grants a rule approved.
+func (q *Q) endTreeRuleGrants(ctx context.Context, rule, note string, now time.Time) (int, error) {
 	res, err := q.q.ExecContext(ctx, `UPDATE tree_requests SET status='revoked',until_ms=min(until_ms,?),note=? WHERE host=(SELECT host FROM tree_requests WHERE id=?) AND rule=? AND kind='read' AND status='approved' AND until_ms>?`,
-		ms(now), note+" (with the rule that approved it)", id, id, ms(now))
+		ms(now), note+" (with the rule that approved it)", rule, rule, ms(now))
 	if err != nil {
 		return 0, err
 	}

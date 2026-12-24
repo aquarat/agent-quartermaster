@@ -467,10 +467,11 @@ func (s *Server) treeWriteRequest(w http.ResponseWriter, r *http.Request, h *sto
 	writeJSON(w, http.StatusCreated, s.treeOut(out, s.now()))
 }
 
-// treeAuditRefusal records a write proposal that was refused before a card. What a refusal
-// says depends on the current values (the wrong direction, not the value given as old, so
-// already), so refusals alone tell a host something about settings it holds no read grant
-// for: each is on record, and the tree's rate bounds how many there are. The proposal's own
+// treeAuditRefusal records a write proposal that was refused before a card. Whether a
+// proposal is refused depends on the current values (it does not narrow them, the value given
+// as old is not the current one, the setting is already as asked), so refusals alone tell a
+// host something about settings it holds no read grant for: each is on record, and the
+// tree's rate bounds how many there are. The proposal's own
 // transaction is rolled back, so the entry is written in one of its own. It names the paths
 // (those that are paths) and the answer, never text the host wrote.
 func (s *Server) treeAuditRefusal(ctx context.Context, h *store.Host, peer string, in []api.TreeWriteItem, refused *apiErr) {
@@ -890,7 +891,8 @@ func (s *Server) treeDecide(w http.ResponseWriter, r *http.Request, sess string)
 }
 
 // treeRevoke is POST /api/ui/tree/revoke {id}: end a read grant and its rule, and with a rule
-// every live grant it approved. It only takes access away, so the owner's session is enough.
+// every live grant it approved; for a grant a rule approved, that rule as well. It only takes
+// access away, so the owner's session is enough.
 func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, sess string) {
 	var in api.TreeRevokeIn
 	if err := decode(r, &in); err != nil {
@@ -912,7 +914,20 @@ func (s *Server) treeRevoke(w http.ResponseWriter, r *http.Request, sess string)
 		if err != nil {
 			return conflictOr(err, "nothing live to revoke (already ended, or unknown): reload")
 		}
-		return q.Audit(ctx, now, "owner", "tree_revoke", "tree:"+in.ID, fmt.Sprintf("by=owner session rule_grants_ended=%d", issued))
+		detail := fmt.Sprintf("by=owner session rule_grants_ended=%d", issued)
+		// The owner ended a grant that a rule approved: the rule ends too, and the other
+		// grants it approved, or the host's next request would bring the grant back without a
+		// card. The grant the rule came with is the owner's own approval and stays.
+		if t, err := q.TreeRequestByID(ctx, in.ID); err != nil {
+			return err
+		} else if t.R.Rule != "" {
+			n, err := q.EndTreeRule(ctx, t.R.Rule, "revoked by the owner", now)
+			if err != nil {
+				return err
+			}
+			detail = fmt.Sprintf("by=owner session rule_ended=%s rule_grants_ended=%d", t.R.Rule, n)
+		}
+		return q.Audit(ctx, now, "owner", "tree_revoke", "tree:"+in.ID, detail)
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
