@@ -136,8 +136,8 @@ var imageName = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|ico)$`)
 // maxBinaryChanges bounds the paths handed to git as arguments.
 const maxBinaryChanges = 100
 
-// numstat reads `git diff --numstat -z` (renames off): every path listed, and whether git
-// takes the pair for binary ("-" for both counts).
+// numstat reads `git diff --numstat -z` (renames off): every path listed, once, and whether
+// git takes the pair for binary ("-" for both counts).
 func numstat(out string) (paths []string, binary map[string]bool, err error) {
 	binary = map[string]bool{}
 	for _, rec := range strings.Split(out, "\x00") {
@@ -148,8 +148,10 @@ func numstat(out string) (paths []string, binary map[string]bool, err error) {
 		if len(f) != 3 || f[2] == "" {
 			return nil, nil, errors.New("unexpected git numstat output")
 		}
-		paths = append(paths, f[2])
-		binary[f[2]] = f[0] == "-" && f[1] == "-"
+		if _, seen := binary[f[2]]; !seen {
+			paths = append(paths, f[2])
+		}
+		binary[f[2]] = binary[f[2]] || f[0] == "-" && f[1] == "-"
 	}
 	return paths, binary, nil
 }

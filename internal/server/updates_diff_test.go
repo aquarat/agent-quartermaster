@@ -166,6 +166,24 @@ func TestReleaseDiffShowsFilesGitTakesForBinary(t *testing.T) {
 	if _, patch, binary, err = d.diff(next, text); err != nil || binary != nil || !strings.Contains(patch, "\n+plain 4\n") {
 		t.Fatalf("text only: %v %+v\n%s", err, binary, patch)
 	}
+	// Such a file replaced by a link is listed once, and both halves of the change are text.
+	if err := os.Remove(filepath.Join(d.src, "new.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("docs/plain.md", filepath.Join(d.src, "new.sh")); err != nil {
+		t.Fatal(err)
+	}
+	link := d.commit(nil)
+	_, patch, binary, err = d.diff(text, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []binaryChange{{Path: "new.sh", Was: "binary", Now: "text", Shown: true}}; !reflect.DeepEqual(binary, want) {
+		t.Fatalf("binary files: %+v", binary)
+	}
+	if !strings.Contains(patch, "\n-echo ADDED\n") || !strings.Contains(patch, "\n+docs/plain.md\n") || strings.Contains(patch, "Binary files") {
+		t.Fatalf("patch:\n%s", patch)
+	}
 }
 
 // What cannot be shown in full blocks the candidate instead of being cut short.

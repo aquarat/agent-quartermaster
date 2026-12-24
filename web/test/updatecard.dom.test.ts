@@ -79,6 +79,8 @@ describe("the upgrade card and files git treats as binary", () => {
   test("a path is shown as the broker escaped it, with invisible characters marked", () => {
     const card = updateCard(view(block("x.sh", "@@ -1 +1 @@\n-a\n+b"), [{ path: "x\u202e.sh", was: "binary", now: "text", shown: true }]), () => {});
     expect(card.querySelector('[data-binary="flipped"] li')!.textContent).toBe("x⟨U+202E⟩.sh (was binary, now text)");
+    // No block is taken for that file's unless its heading names exactly that path.
+    expect(card.querySelector("details[data-binary]")).toBeNull();
   });
 
   test("without such files, or from a broker that does not report them, the card is as before", () => {

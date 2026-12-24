@@ -38,7 +38,7 @@ systemctl() {
   restart)
     echo restart >> "$LAB/restarts"
     if [[ -e $LAB/pid ]]; then kill -KILL "$(cat "$LAB/pid")" 2>/dev/null || true; rm -f "$LAB/pid"; fi
-    "$bin" -c 'read -r -t 60 _ <> "$1"' broker "$LAB/fifo" < /dev/null > /dev/null 2>&1 &
+    "$bin" -c 'read -r -t 300 _ <> "$1"' broker "$LAB/fifo" < /dev/null > /dev/null 2>&1 &
     echo $! > "$LAB/pid"; disown $!
     for _ in {1..500}; do [[ /proc/$!/exe -ef $bin ]] && break; command sleep 0.01; done ;;
   esac

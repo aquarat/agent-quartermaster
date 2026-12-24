@@ -55,9 +55,11 @@ export function updateCard(view: UpdateView,approve:(target:ActionTarget)=>void)
       h('p',null,'Their changes are in the diff below as text: bytes that are not printable are written as escapes such as \\x00.'),files(plain)),
     images>0 && h('p',{'data-binary':'images'},`${images} image${images===1?'':'s'} changed: listed by size, contents not shown.`),
   ];
-  const blocks=view.diff.split(/^(?=diff --git )/m).filter(Boolean).map((p,i)=>{
-    const b=shown[i], flip=!!b&&flipped(b);
-    return h('details',{open:flip,'data-binary':b?(flip?'flipped':'shown'):undefined},h('summary',null,show(p.split('\n')[0]!)),h('pre',null,show(p)));
+  const blocks=view.diff.split(/^(?=diff --git )/m).filter(Boolean).map(p=>{
+    // A plain path heads its block exactly like this; git quotes any other, and such a
+    // block stays closed (it is still among the first, and its file is named above).
+    const head=p.split('\n')[0]!, b=shown.find(x=>head===`diff --git a/${x.path} b/${x.path}`), flip=!!b&&flipped(b);
+    return h('details',{open:flip,'data-binary':b?(flip?'flipped':'shown'):undefined},h('summary',null,show(head)),h('pre',null,show(p)));
   });
   // Shown inside the “Upgrade aqmas” card of Settings → Setup.
   return h('div',{class:'update'},h('p',null,`Running ${view.current} (${view.commit})`),
