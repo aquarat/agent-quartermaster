@@ -1645,8 +1645,10 @@ Metadata is the complete reviewed draft or release
 record (immutable IDs, path/title, revisions, admission, identity, manifest,
 mode, address and policy limits); the untrusted free-form reason is blank
 in the signed release. Approving a release opens the set's bucket until the
-values are collected (10 minutes at most). Every decision is a fresh individual tap, including
-denials; no window or batch approves an env release. Rotation
+values are collected (10 minutes at most). Every decision is a fresh tap, including
+denials: an individual one, or since 0.15.0 one Batch tap over the complete signed texts of
+several ordinary releases of one host ("Env releases in a Batch" above); no approval window
+decides an env release. Rotation
 means replacing the value at its provider as well as importing the new set.
 
 **Delivery modes.** `process` (`aqmas run`), `file` (`aqmas checkout`), `shell`
@@ -1663,7 +1665,8 @@ release needed its own tap. The owner relaxed that on purpose: an approval may c
 `standing_seconds` (the page offers 3600, 21600 and 86400; "just this once" is the
 default and nothing is preselected), at least 60 and at most the set's **longest don't
 ask again** (`standing_cap_seconds`: one hour unless the owner changes it with the vault
-action `standing-cap`, 0 turns it off, 86400 is the most), and only with a finite TTL.
+action `standing-cap`, 0 turns it off, the most is `ttl.rule_max_hours`, 24 hours unless
+set), and only with a finite TTL.
 The approval then also records a rule, under the ID of the approved release. A later
 `POST /v2/env/requests` is approved without a tap when all of this holds:
 
@@ -1981,8 +1984,8 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
   result that would not fit an env set (64 keys, 8192 bytes a value, 24 KiB together; checked
   against the set as it is, so a `put` onto a full set is refused at once), 429 when the host
   already has five things pending (proposals count with requests, env releases and signing
-  requests). The request body is limited to 64 KiB like every agent route; a set near its
-  24 KiB limit whose values need heavy JSON escaping may not fit in one import.
+  requests). The request body is limited to 512 KiB, as on the other routes that carry a
+  set's values (`POST /v2/env/upload`, the collect); every other agent route takes 64 KiB.
 * `GET /v2/env/proposals/{id}[?wait=SECONDS]` → the Proposal (long-poll like
   `GET /v1/requests/{id}`: it answers as soon as the proposal is no longer pending), only to
   the proposing host at the address it proposed from; 404 otherwise. The host can read the
