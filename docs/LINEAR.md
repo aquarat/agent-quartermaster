@@ -236,7 +236,12 @@ Deny by default:
   allowed), a team's `securitySettings`, `scimManaged` and `scimGroupName`, and the Slack
   integration's `slackChannelName`, `slackNewIssue`, `slackIssueComments`,
   `slackIssueStatuses` and `createOnSyncedSlackThread: true`. Arguments nested deeper than
-  32 levels are refused.
+  32 levels are refused. A mutation's arguments are read as GraphQL's input coercion gives
+  them to Linear (decision `261224-202254-01`): one value given where the schema has a list
+  (`issueBatchCreate` with one issue for `issues`, not a list of one) is the list of that
+  value, written in the document or passed in a variable or a variable's default, at any
+  depth, and its fields count as a list item's do. Arguments aqmas cannot read in that form
+  are refused, never passed over.
 * **Every selected field, at any depth**, is checked by the type it returns and by its name:
   a never-proxied type (an integration, a webhook, an invite, a paid subscription, …) is
   refused however it is reached, initiative types need `initiatives` and the account's types

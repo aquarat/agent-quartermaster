@@ -36,6 +36,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/gqlargs"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/formatter"
@@ -500,9 +501,20 @@ func (w *walk) root(sel ast.SelectionSet, kind string, rules map[string]rule, na
 			return
 		}
 		w.need(x.level, x.caps...)
+		// The arguments as Linear reads them (gqlargs): one value given where the schema has a
+		// list is the list of one that GraphQL's input coercion makes of it, as a literal or
+		// through a variable, so the checks below see every field Linear will.
+		var args map[string]any
+		if kind == "M" || x.check != nil {
+			var err error
+			if args, err = gqlargs.Of(w.sch, f, w.vars); err != nil {
+				w.fail(refused(f.Name + ": " + err.Error()))
+				return
+			}
+		}
 		if kind == "M" {
 			caps := map[string]bool{}
-			if why := scanArgs(map[string]any(f.ArgumentMap(w.vars)), 0, caps); why != "" {
+			if why := scanArgs(args, 0, caps); why != "" {
 				w.fail(refused(f.Name + ": " + why))
 				return
 			}
@@ -511,7 +523,7 @@ func (w *walk) root(sel ast.SelectionSet, kind string, rules map[string]rule, na
 			}
 		}
 		if x.check != nil {
-			caps, why := x.check(f.ArgumentMap(w.vars))
+			caps, why := x.check(args)
 			if why != "" {
 				w.fail(refused(f.Name + ": " + why))
 				return

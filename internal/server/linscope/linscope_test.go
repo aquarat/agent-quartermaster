@@ -318,6 +318,70 @@ func TestMutationRefusals(t *testing.T) {
 	wantRefused(t, "eleven mutations", many.String(), nil, "at most 10")
 }
 
+// TestOneValueForAList: GraphQL reads one value given where the schema has a list as the list
+// of that value (input coercion). Its fields count like those of a list's item, as a literal
+// and through a variable.
+func TestOneValueForAList(t *testing.T) {
+	const (
+		byInput = `mutation($input: IssueBatchCreateInput!) { issueBatchCreate(input:$input) { success } }`
+		byList  = `mutation($i: [IssueCreateInput!]!) { issueBatchCreate(input:{issues:$i}) { success } }`
+	)
+	issue := func(kv ...string) map[string]any {
+		m := map[string]any{"teamId": "t", "title": "x"}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	input := func(issues any) map[string]any { return map[string]any{"input": map[string]any{"issues": issues}} }
+
+	// One issue and a list of one need the same, and the variables go on as they were sent.
+	n := wantNeed(t, "one issue in the input", byInput, input(issue()), "write")
+	if !strings.Contains(string(n.Body), `"issues":{`) {
+		t.Fatalf("one issue in the input: forwarded as %s", n.Body)
+	}
+	wantNeed(t, "a list in the input", byInput, input([]any{issue()}), "write")
+	wantNeed(t, "one issue as the list", byList, map[string]any{"i": issue()}, "write")
+	wantNeed(t, "a list as the list", byList, map[string]any{"i": []any{issue(), issue()}}, "write")
+	wantNeed(t, "one literal issue", `mutation { issueBatchCreate(input:{issues:{teamId:"t", title:"x"}}) { success } }`, nil, "write")
+	undelegated := issue()
+	undelegated["delegateId"] = nil
+	wantNeed(t, "one issue with a null delegate", byInput, input(undelegated), "write")
+
+	for _, c := range []struct {
+		name  string
+		issue map[string]any
+		say   string
+	}{
+		{"delegate", issue("delegateId", "agent"), "agent session"},
+		{"icon", issue("createAsUser", "x", "displayIconUrl", "https://example.com/i.png"), "displayIconUrl"},
+	} {
+		wantRefused(t, c.name+": a list in the input", byInput, input([]any{c.issue}), c.say)
+		wantRefused(t, c.name+": one issue in the input", byInput, input(c.issue), c.say)
+		wantRefused(t, c.name+": the second of a list", byInput, input([]any{issue(), c.issue}), c.say)
+		wantRefused(t, c.name+": a list as the list", byList, map[string]any{"i": []any{c.issue}}, c.say)
+		wantRefused(t, c.name+": one issue as the list", byList, map[string]any{"i": c.issue}, c.say)
+	}
+	wantRefused(t, "delegate: one literal issue", `mutation { issueBatchCreate(input:{issues:{teamId:"t", title:"x", delegateId:"agent"}}) { success } }`, nil, "agent session")
+	wantRefused(t, "delegate: a variable in one literal issue", `mutation($d: String) { issueBatchCreate(input:{issues:{teamId:"t", title:"x", delegateId:$d}}) { success } }`, map[string]any{"d": "agent"}, "agent session")
+	wantRefused(t, "delegate: one issue in the variable's default", `mutation($input: IssueBatchCreateInput! = {issues:{teamId:"t", title:"x", delegateId:"agent"}}) { issueBatchCreate(input:$input) { success } }`, nil, "agent session")
+	wantRefused(t, "icon: one literal issue", `mutation { issueBatchCreate(input:{issues:{teamId:"t", title:"x", createAsUser:"x", displayIconUrl:"https://example.com/i.png"}}) { success } }`, nil, "displayIconUrl")
+
+	// scanArgs refuses a value in a Go type it does not know (gqlargs never hands it one)
+	// where it once passed over it.
+	for name, v := range map[string]any{
+		"a list of another type":    map[string]any{"input": map[string]any{"issues": []map[string]any{{"delegateId": "agent"}}}},
+		"an object of another type": map[string]any{"input": map[string]map[string]any{"issue": {"delegateId": "agent"}}},
+	} {
+		if why := scanArgs(v, 0, map[string]bool{}); why == "" {
+			t.Errorf("scanArgs passed over %s", name)
+		}
+	}
+	if why := scanArgs(map[string]any{"a": []any{"s", true, int64(1), 1.5, nil, map[string]any{}}}, 0, map[string]bool{}); why != "" {
+		t.Errorf("scanArgs refused plain values: %s", why)
+	}
+}
+
 func TestDocumentRefusals(t *testing.T) {
 	wantRefused(t, "unknown field", `query { viewer { noSuchField } }`, nil, "noSuchField")
 	wantRefused(t, "unknown root", `query { noSuchRoot { id } }`, nil, "noSuchRoot")

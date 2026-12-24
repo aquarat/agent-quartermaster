@@ -11,6 +11,18 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## GraphQL proxies: one value where the schema has a list (security review of 0.27.0)
+
+- `261224-202254-01-graphql-arguments-as-coerced.md`: a GraphQL classifier reads a field's
+  arguments through one function (`internal/server/gqlargs`) in the form GraphQL's input
+  coercion gives them to the server: one value at a list-typed position is the list of
+  that value, as a literal, through a variable or a variable's default, at any depth; a
+  value that fits no form the schema gives it refuses the call. In Linear, `scanArgs` sees
+  the fields of one issue given for `issueBatchCreate`'s `issues` (`delegateId`,
+  `displayIconUrl` refused) and refuses a value of a type it does not know. Read as a list
+  and not refused, because one value for a list is ordinary GraphQL; awaits the owner's
+  confirmation.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

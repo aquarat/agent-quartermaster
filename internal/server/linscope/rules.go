@@ -1,6 +1,7 @@
 package linscope
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/aquarat/agent-quartermaster/internal/linaccess"
@@ -107,7 +108,9 @@ var inputRules = map[string]inputRule{
 const maxArgDepth = 32
 
 // scanArgs checks a mutation's coerced arguments, at any depth: a URL Linear would load, and
-// inputRules. It returns the capabilities they add, or why the call is refused.
+// inputRules. It returns the capabilities they add, or why the call is refused. The arguments
+// come from gqlargs.Of, which leaves only objects, lists and scalars in them; a value of any
+// other Go type is refused, never passed over.
 func scanArgs(v any, depth int, caps map[string]bool) string {
 	if depth > maxArgDepth {
 		return "its arguments are nested too deeply for aqmas to check"
@@ -136,6 +139,9 @@ func scanArgs(v any, depth int, caps map[string]bool) string {
 				return why
 			}
 		}
+	case nil, string, bool, int, int64, float64, json.Number:
+	default:
+		return "its arguments have a form aqmas cannot check"
 	}
 	return ""
 }
