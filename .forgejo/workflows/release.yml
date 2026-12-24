@@ -14,6 +14,8 @@ on:
 jobs:
   build:
     runs-on: linux-arm64
+    # Named by tag, not yet by digest (docs/UPDATES.md, "CI"). To pin it, read the digest
+    # from the registry and write node:24-bookworm@sha256:... here and in the publish job.
     container: node:24-bookworm
     permissions:
       contents: read
@@ -70,11 +72,16 @@ jobs:
           git -C "$work/src" checkout --quiet --detach "$GITHUB_SHA"
           chown -R node:node "$work"
           usermod --password "$(openssl rand -base64 48 | openssl passwd -6 -stdin)" node
-          runuser -u node -- env HOME=/home/node PATH="$PATH" bash -ec '
+          # env -i: the tests, the dependencies they load and the build see nothing of the
+          # job's environment (runner tokens and addresses included), only what is named
+          # here. No package script runs at install. With the web dependencies there, the
+          # tests that run the page's own code against the broker (TestUIFlows*) are not
+          # skipped. (make vet repeats check-private without patterns: see the step above.)
+          runuser -u node -- env -i HOME=/home/node PATH="$PATH" bash -ec '
             cd "$1/src"
-            (cd web && bun install --frozen-lockfile && bun test && bun run build)
+            (cd web && bun install --frozen-lockfile --ignore-scripts && bun test && bun run build)
             make vet
-            go test -race -timeout 30m ./...
+            AQMAS_WEB_DIR="$PWD/web" go test -race -timeout 30m ./...
             make interop interop-cf
             make release
           ' bash "$work"

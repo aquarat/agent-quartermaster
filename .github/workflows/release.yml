@@ -32,10 +32,12 @@ jobs:
           fi
           make check-private
       - run: |
-          go test -timeout 30m ./...
           # Fetch web dependencies (lockfile integrity-checked) before the offline release build,
           # exactly as the Forgejo workflow does; the release build itself installs with --offline.
           (cd web && bun install --frozen-lockfile --ignore-scripts)
+          # With the dependencies there, the tests that run the page's own code against the
+          # broker (TestUIFlows*) are not skipped.
+          AQMAS_WEB_DIR="$PWD/web" go test -timeout 30m ./...
           make release
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

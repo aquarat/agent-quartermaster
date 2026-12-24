@@ -50,10 +50,34 @@ func TestPinsAgree(t *testing.T) {
 }
 
 // What the two release workflows must keep doing. They cannot be run by a test, so this
-// reads them: the private-name check wired to its secret.
+// reads them: no package script at install, the tests that run the page's own code against
+// the broker not skipped, the private-name check wired to its secret, and the second
+// builder's tests started without the job's environment.
 func TestReleaseWorkflows(t *testing.T) {
+	goTest := regexp.MustCompile(`(^|[\s;&(])go test `)
 	for _, path := range []string{"../.github/workflows/release.yml", "../.forgejo/workflows/release.yml"} {
 		text := readFile(t, path)
+		tests := 0
+		for i, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			if strings.Contains(line, "bun install") && !strings.Contains(line, "bun install --frozen-lockfile --ignore-scripts") {
+				t.Errorf("%s:%d: bun install without --frozen-lockfile --ignore-scripts", path, i+1)
+			}
+			if goTest.MatchString(line) {
+				tests++
+				if !strings.Contains(line, `AQMAS_WEB_DIR="$PWD/web" go test `) {
+					t.Errorf("%s:%d: go test without AQMAS_WEB_DIR (TestUIFlows* would be skipped)", path, i+1)
+				}
+			}
+		}
+		if tests != 1 {
+			t.Errorf("%s: %d go test lines, want 1", path, tests)
+		}
+		if strings.Index(text, "bun install") > strings.Index(text, "go test ") {
+			t.Errorf("%s: go test runs before the web dependencies are installed", path)
+		}
 		for _, want := range []string{
 			"bash ci/toolchains.sh ",
 			"AQMAS_PRIVATE_PATTERNS: ${{ secrets.AQMAS_PRIVATE_PATTERNS }}",
@@ -66,5 +90,12 @@ func TestReleaseWorkflows(t *testing.T) {
 				t.Errorf("%s: no %q", path, want)
 			}
 		}
+	}
+	if !strings.Contains(readFile(t, "../.forgejo/workflows/release.yml"), `runuser -u node -- env -i HOME=/home/node PATH="$PATH" bash -ec '`) {
+		t.Error("the second builder's tests do not start with an empty environment (env -i)")
+	}
+	// `make test` names the checkout's web/ once its dependencies are installed.
+	if !strings.Contains(readFile(t, "../Makefile"), "\t$(if $(wildcard web/node_modules),AQMAS_WEB_DIR='$(CURDIR)/web' )$(GO) test ./...\n") {
+		t.Error("make test does not set AQMAS_WEB_DIR")
 	}
 }

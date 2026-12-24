@@ -52,7 +52,9 @@ aqmas:
 	# 32-bit ARM Linux for older SSH targets: GOARM=6 (hard-float) runs on ARMv6 and later.
 	GOOS=linux GOARCH=arm GOARM=6 $(GOBUILD) -o bin/aqmas-linux-arm ./cmd/aqmas
 
-# Build the TypeScript UI into web/dist (embedded into aqmasd by the webui target).
+# Build the TypeScript UI into web/dist (embedded into aqmasd by the webui target). No
+# package script runs at install: nothing here needs one (make release passes its own flags).
+WEB_INSTALL ?= --ignore-scripts
 web:
 	cd web && $(BUN) install --frozen-lockfile $(WEB_INSTALL) && $(BUN) run build
 
@@ -89,8 +91,12 @@ vet: check-private
 	GOOS=linux GOARCH=arm GOARM=6 $(GO) vet ./cmd/aqmas ./internal/client/... ./internal/release ./internal/execspec ./internal/api
 	@test -z "$$(gofmt -l cmd internal deploy test)" || { gofmt -l cmd internal deploy test; echo "gofmt needed"; exit 1; }
 
+# TestUIFlows* (internal/server) run the page's own code from web/src against the Go broker
+# under Bun, and are skipped without AQMAS_WEB_DIR. They need the web dependencies, so the
+# variable is set once those are installed (cd web && bun install --frozen-lockfile).
 test: vet
-	$(GO) test ./...
+	@[ -d web/node_modules ] || echo 'test: web/node_modules is missing (cd web && bun install --frozen-lockfile); the UI flow tests are skipped'
+	$(if $(wildcard web/node_modules),AQMAS_WEB_DIR='$(CURDIR)/web' )$(GO) test ./...
 
 # Real binaries end to end: aqmasd + aqmas + a throwaway sshd on 127.0.0.1 (test/interop/run.sh),
 # the Setup runner (run-setup.sh) and the move of a store sealed by the real v0.4.1 (built from its

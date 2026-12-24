@@ -23,6 +23,10 @@ those decisions in their "owner decisions" sections.
   `make check-private` with patterns from the Actions secret `AQMAS_PRIVATE_PATTERNS`; without
   it the step says that nothing was checked and passes; with it a match, or a pattern git
   cannot use, fails the build; the log gets file names only.
+- `261224-202716-03-release-workflow-tests-and-second-builder-environment.md`: both
+  workflows run the UI flow tests (`AQMAS_WEB_DIR`) and install web dependencies without
+  package scripts; the second builder's tests start with an empty environment (`env -i`); its
+  image stays named by tag until the owner pins a digest read from the registry.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
