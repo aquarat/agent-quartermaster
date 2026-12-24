@@ -162,8 +162,10 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	}
 	// A dry run (?dry_run=true: Cloudflare validates and writes nothing) is still a write here:
 	// the same scope checks, guard rails, snapshots and audit, so it gets the real write's
-	// answer. It is marked in the audit row, the push and the log.
-	dry := api.CFDryRun(call.Query)
+	// answer. It is marked in the audit row, the push and the log, on zone ruleset writes only:
+	// Cloudflare documents dry_run there and the snapshots are compared below. On any other
+	// route Cloudflare may ignore the parameter, so the call is reported as the write it is.
+	dry := api.CFDryRun(call.Query) && route.RulesetWrite()
 	if route.DryRunOnly && call.Query != api.CFDryRunQuery {
 		refuseW(refuse(http.StatusForbidden, api.CFErrNoGrant, "this grant allows the call only as a dry run (?"+api.CFDryRunQuery+")"), true)
 		return
@@ -534,7 +536,7 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	if spec != nil && spec.key != "" {
 		objName = spec.key
 	}
-	detail := fmt.Sprintf("%s %s status=%d before=%s after=%s warnings=%d", call.Method, callTarget(call), resp.StatusCode, dash(beforeID), dash(afterID), len(warnings))
+	detail := fmt.Sprintf("%s %s status=%d before=%s after=%s warnings=%d", call.Method, callTarget(call, dry), resp.StatusCode, dash(beforeID), dash(afterID), len(warnings))
 	switch {
 	case dryChanged:
 		detail += " dry_run_changed"
@@ -585,6 +587,9 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 	// 7. Response.
 	h := w.Header()
 	h.Set(api.CFGrantUsedHeader, gid)
+	if dry {
+		h.Set(api.CFDryRunHeader, "true")
+	}
 	if beforeID != "" {
 		h.Set(api.CFSnapshotBeforeHeader, beforeID)
 	}
@@ -598,13 +603,15 @@ func (p *Proxy) serveWrite(w http.ResponseWriter, r *http.Request, c Caller, cal
 }
 
 // callTarget is the path and query of a call as audit rows show it, marked when it is a dry
-// run: "PUT /zones/{zone}/rulesets/{id}?dry_run=true (dry run)".
-func callTarget(call cfscope.Call) string {
+// run: "PUT /zones/{zone}/rulesets/{id}?dry_run=true (dry run)". dry is the proxy's own
+// verdict (a zone ruleset write whose query asks for a dry run), never the query alone: any
+// other call keeps its query and gets no mark.
+func callTarget(call cfscope.Call, dry bool) string {
 	t := call.Path
 	if call.Query != "" {
 		t += "?" + call.Query
 	}
-	if api.CFDryRun(call.Query) {
+	if dry {
 		t += " (dry run)"
 	}
 	return t

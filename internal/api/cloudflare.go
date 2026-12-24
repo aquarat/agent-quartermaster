@@ -111,6 +111,11 @@ const (
 	// item of the offered grants, else the host's only item); every grant offered must belong
 	// to it. aqmasd sets it on every answer the proxy gives for an item, refusals included.
 	CFItemHeader = "X-Aqmas-Item"
+	// CFDryRunHeader (response): "true" when aqmasd treated the call as a dry run, on answers
+	// and refusals alike: a zone ruleset write whose query asks Cloudflare for one. A dry_run
+	// parameter on any other call does not set it. The CLI marks its lines from this header,
+	// not from the query.
+	CFDryRunHeader = "X-Aqmas-Dry-Run"
 )
 
 // CFDryRunQuery is the exact query string with which cf.read may send a ruleset write as a
@@ -122,7 +127,9 @@ const CFDryRunQuery = "dry_run=true"
 // is "true" (Cloudflare accepts only true and false). A parameter that spells dry_run in any
 // other way (Dry_Run, dry%5Frun) or does not decode makes it no dry run, so that a real write
 // is never marked as one. Such a call is still treated as a write (scope, guard rails,
-// snapshots, audit); it is only marked.
+// snapshots, audit); it is only marked, and only where Cloudflare documents the parameter:
+// aqmasd marks zone ruleset writes and no other call (CFDryRunHeader), since elsewhere the
+// query alone does not say that nothing is written.
 func CFDryRun(rawQuery string) bool {
 	n := 0
 	for _, kv := range strings.Split(rawQuery, "&") {

@@ -1,3 +1,5 @@
+Superseded in part by `261224-201923-01-dry-run-mark-ruleset-writes-only.md` (§2: a call is marked as a dry run only on zone ruleset writes, not on every route; `aqmas cf env` follows the broker's `X-Aqmas-Dry-Run` header)
+
 # Ruleset rules paired by ref; dry runs marked, and allowed under cf.read; origin-rule and redirect targets judged
 
 - Date: 2026-12-17

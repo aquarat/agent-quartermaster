@@ -931,7 +931,10 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   JWT-passthrough upload routes).
 - Responses are Cloudflare's (status, body after redaction, whitelisted headers) plus
   `X-Aqmas-Grant-Used`, and for writes `X-Aqmas-Snapshot-Before`/`-After` and repeated
-  `X-Aqmas-Warning`.
+  `X-Aqmas-Warning`. `X-Aqmas-Dry-Run: true` (answers and refusals) marks a call aqmasd treated
+  as a dry run: a zone ruleset write whose query asks Cloudflare for one (`docs/CLOUDFLARE.md`
+  4.1). A `dry_run` parameter on any other call does not set it; the CLI marks `(dry run)` from
+  this header only.
 - aqmasd's own refusals are Cloudflare-shaped so tools print them:
   `{"success":false,"errors":[{"code":10403,"message":"aqmas <code>: <text>"}],"messages":[],"result":null}`
   with `X-Aqmas-Error: <code>`: `no_grant` (403: no offered grant covers the call, "no grant

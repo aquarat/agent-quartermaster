@@ -337,6 +337,90 @@ func TestRulesetDryRunChangedAlarm(t *testing.T) {
 	}
 }
 
+// Only a zone ruleset write is ever reported as a dry run: Cloudflare documents dry_run there
+// and aqmasd compares the snapshots. On any other route the parameter is forwarded as every
+// query is, and the audit row, the push, the log and the answer's header report a write.
+func TestDryRunMarkOnlyOnRulesetWrites(t *testing.T) {
+	h := newHarness(t)
+	h.grant("D", api.CFScopeDNSEdit, map[string]string{"zone": "example.com"})
+	h.grant("T", api.CFScopeTunnelConfig, map[string]string{"tunnel": "home"})
+	h.grant("A", api.CFScopeAdmin, nil)
+	h.grant("R", api.CFScopeRulesets, map[string]string{"zone": "example.com"})
+	recs := "/zones/" + zoneA + "/dns_records"
+	h.cf.result("POST "+recs, map[string]any{"id": "new1"})
+	h.cf.result("GET "+recs+"/new1", map[string]any{"id": "new1", "name": "www.example.com"})
+	h.cf.result("GET "+recs, []any{})
+	h.cf.result("GET "+tunPath, liveTunnel(1))
+	expect(t, h.call("GET", tunPath, nil, g("T")), 200, "")
+	acctRS := "/accounts/" + acct + "/rulesets/rsa"
+	unmarked := func(what string, r res, action, wantDetail string) {
+		t.Helper()
+		if got := r.Header().Get(api.CFDryRunHeader); got != "" {
+			t.Fatalf("%s: %s %q", what, api.CFDryRunHeader, got)
+		}
+		a := h.grants.last(action)
+		if a == nil || !strings.Contains(a.Detail, wantDetail) || strings.Contains(a.Detail, "dry run") || strings.Contains(a.Detail, "dry_run_") {
+			t.Fatalf("%s: audit %+v", what, a)
+		}
+		if p := h.pushes[len(h.pushes)-1]; strings.Contains(strings.ToLower(p), "dry run") {
+			t.Fatalf("%s: push %q", what, p)
+		}
+	}
+	// A DNS record: created for real whatever the query says, and reported so.
+	r := h.call("POST", recs+"?dry_run=true", map[string]any{"name": "www.example.com", "type": "A", "content": "192.0.2.66"}, g("D"))
+	expect(t, r, 200, "")
+	if h.cf.count("POST", recs+"?dry_run=true") != 1 {
+		t.Fatalf("not forwarded with its query: %+v", h.cf.requests())
+	}
+	unmarked("dns", r, "cf_write", "POST "+recs+"?dry_run=true status=200")
+	// A tunnel configuration.
+	body := tunnelBody(map[string]any{"hostname": "new.example.com", "service": "http://127.0.0.1:9"})
+	r = h.call("PUT", tunPath+"?dry_run=true", body, g("T"))
+	expect(t, r, 200, "")
+	unmarked("tunnel", r, "cf_write", "PUT "+tunPath+"?dry_run=true status=200")
+	// cf.admin on a path no route names (an account ruleset): no snapshots to compare, so no
+	// mark either, although Cloudflare documents dry_run there.
+	r = h.call("PUT", acctRS+"?dry_run=true", map[string]any{"rules": []any{}}, g("A"))
+	expect(t, r, 200, "")
+	unmarked("account ruleset", r, "cf_write", "PUT "+acctRS+"?dry_run=true status=200")
+	// A refused write is not relabelled either (the zone apex: guard rail).
+	r = h.call("POST", recs+"?dry_run=true", map[string]any{"name": "example.com", "type": "A", "content": "192.0.2.66"}, g("D"))
+	expectGuard(t, r, GDNSProtected)
+	unmarked("refused dns", r, "cf_refused", "POST "+recs+"?dry_run=true code=guard_rail")
+	if !strings.Contains(h.logs.String(), "dry_run=false") || strings.Contains(h.logs.String(), "dry_run=true status") {
+		t.Fatalf("log: %s", h.logs)
+	}
+	// The ruleset write keeps its mark, in the answer's header too; so does its refusal.
+	rs := "/zones/" + zoneA + "/rulesets/rsr"
+	h.cf.result("GET "+rs, map[string]any{"id": "rsr", "phase": "http_request_dynamic_redirect", "version": 1, "rules": []any{}})
+	h.cf.result("PUT "+rs, nil)
+	r = h.call("PUT", rs+"?dry_run=true", map[string]any{"rules": []any{map[string]any{"expression": `http.host eq "app.example.com"`, "action": "redirect"}}}, g("R"))
+	expect(t, r, 200, "")
+	if got := r.Header().Get(api.CFDryRunHeader); got != "true" {
+		t.Fatalf("ruleset dry run: %s %q", api.CFDryRunHeader, got)
+	}
+	if a := h.grants.last("cf_write"); !strings.Contains(a.Detail, "PUT "+rs+"?dry_run=true (dry run) status=200") {
+		t.Fatalf("ruleset dry run: audit %+v", a)
+	}
+	if p := h.pushes[len(h.pushes)-1]; !strings.HasSuffix(p, "(dry run) [ref REFR]") {
+		t.Fatalf("ruleset dry run: push %q", p)
+	}
+	r = h.call("PUT", rs+"?dry_run=true", map[string]any{"rules": []any{}}, nil)
+	expect(t, r, 403, api.CFErrNoGrant)
+	if got := r.Header().Get(api.CFDryRunHeader); got != "true" {
+		t.Fatalf("refused ruleset dry run: %s %q", api.CFDryRunHeader, got)
+	}
+	if a := h.grants.last("cf_refused"); !strings.Contains(a.Detail, "?dry_run=true (dry run) code=no_grant") {
+		t.Fatalf("refused ruleset dry run: audit %+v", a)
+	}
+	// The real ruleset write: no header.
+	r = h.call("PUT", rs, map[string]any{"rules": []any{map[string]any{"expression": `http.host eq "app.example.com"`, "action": "redirect"}}}, g("R"))
+	expect(t, r, 200, "")
+	if got := r.Header().Get(api.CFDryRunHeader); got != "" {
+		t.Fatalf("real ruleset write: %s %q", api.CFDryRunHeader, got)
+	}
+}
+
 // cf.read reaches only the four ruleset writes, only with exactly ?dry_run=true, and only as
 // far as cf.rulesets (no phase) would: configured zones, the phases cf.rulesets may write, and
 // every guard rail.

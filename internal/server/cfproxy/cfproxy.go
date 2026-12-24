@@ -496,6 +496,10 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 	if grantID != "" {
 		w.Header().Set(api.CFGrantUsedHeader, grantID)
 	}
+	dry := p.cat.DryRun(call)
+	if dry {
+		w.Header().Set(api.CFDryRunHeader, "true")
+	}
 	writeRefusal(w, rf)
 	p.log.Info("cf proxy refused", "method", call.Method, "path", call.Path, "query", call.Query, "code", rf.code, "guard", rf.guard, "status", rf.status, "grant", grantID, "host", c.HostName)
 	if audit {
@@ -503,7 +507,7 @@ func (p *Proxy) refused(ctx context.Context, w http.ResponseWriter, c Caller, ca
 		if grantID != "" {
 			obj = "grant:" + grantID
 		}
-		detail := fmt.Sprintf("%s %s code=%s", call.Method, callTarget(call), rf.code)
+		detail := fmt.Sprintf("%s %s code=%s", call.Method, callTarget(call, dry), rf.code)
 		if rf.guard != "" {
 			detail += " guard=" + rf.guard
 		}

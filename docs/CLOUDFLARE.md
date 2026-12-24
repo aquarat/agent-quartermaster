@@ -184,7 +184,8 @@ Everything else stays as for cf.rulesets without a `phase`: a configured `{zone}
 `cf.rulesets` may write (from the path, the before-snapshot or, for a creation, the body), the
 creation rules of `cf.rulesets`, every guard rail, both snapshots and the `cf_write` audit row,
 so a dry run gets the answer the real write would get. The rule PATCH and DELETE are not among
-them, nor any other write. aqmasd compares the ruleset's before- and after-snapshots of every
+them, nor any other write. Only zone ruleset writes are ever reported as dry runs (§4.1 step
+6): `dry_run` on any other route is a parameter Cloudflare may ignore. aqmasd compares the ruleset's before- and after-snapshots of every
 ruleset dry run (any scope): if they differ, Cloudflare did not honour the flag (or another
 client changed the ruleset meanwhile), and the answer carries a warning, the audit row
 `dry_run_changed` and the push `DRY RUN CHANGED IT`; if there is no after-snapshot to compare,
@@ -815,13 +816,20 @@ again.
 6. Audit row `cf_write` (actor `host:<name>`, object `grant:<id>`, detail: method, path and
    query, status, `before=<id> after=<id>`, warnings count, overrides, for tunnel PUTs a
    hostname diff `+a ~b -c`), and an ntfy push `aqmas: <host> <METHOD> <object> [ref <grant
-   ref>]`. A **dry run** (a `dry_run` query parameter, spelled exactly so, every value `true`
-   once percent-decoded, as Cloudflare reads it: Cloudflare checks the call and writes nothing;
-   any other spelling such as `Dry_Run` or `dry%5Frun` makes the call no dry run, so a real
-   write is never marked as one) goes through every step as a write and is marked: the audit
+   ref>]`. A **dry run** is a zone ruleset write (the routes with S:ruleset or
+   S:ruleset-entrypoint, under any scope) whose query has a `dry_run` parameter, spelled
+   exactly so, every value `true` once percent-decoded, as Cloudflare reads it: Cloudflare
+   checks the call and writes nothing. Any other spelling such as `Dry_Run` or `dry%5Frun`
+   makes the call no dry run, and so does any other route (decision `261224-201923-01`):
+   Cloudflare documents `dry_run` on the Rulesets API only and performs every other write
+   whatever the query says, so `POST /zones/{zone}/dns_records?dry_run=true`, a tunnel
+   configuration PUT or a `cf.admin` call on a path no route names is forwarded with its query
+   and reported as the write it is. A real write is never marked as a dry run. A dry run goes
+   through every step as a write and is marked: the audit
    detail reads `PUT /zones/…?dry_run=true (dry run) status=…` (also on `cf_refused` rows), the
-   push ends `(dry run)`, the log line has `dry_run=true`, and `aqmas cf env` prints the call
-   with its query and `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
+   push ends `(dry run)`, the log line has `dry_run=true`, the answer carries
+   `X-Aqmas-Dry-Run: true` (refusals too), and `aqmas cf env` prints the call with its query
+   and, when the answer has that header, `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
    is flagged `dry_run_changed` in the audit row, with a warning and the push
    `… DRY RUN CHANGED IT`; one without an after-snapshot to compare, `dry_run_unconfirmed` and
    the push `… (dry run, unconfirmed: compare the snapshots)`.
@@ -831,7 +839,8 @@ again.
    only, and not for JWT asset uploads or `access=read` D1 queries (audited, not pushed) unless
    an override was used. Reads: not in the audit table; one structured log line each (method,
    path, status, grant, host, duration).
-7. Response with `X-Aqmas-Grant-Used`, `X-Aqmas-Snapshot-Before/After`, `X-Aqmas-Warning`.
+7. Response with `X-Aqmas-Grant-Used`, `X-Aqmas-Snapshot-Before/After`, `X-Aqmas-Warning`, and
+   `X-Aqmas-Dry-Run: true` for a dry run (step 6).
 
 Never logged anywhere: the parent token, child-token values, request or response bodies.
 
@@ -985,7 +994,10 @@ list. Unmodified wrangler, curl and scripts work through it. On stderr it prints
 command's own output would not show: refusals (with the `aqmas cf request` command that would
 help), the snapshots of writes and guard-rail warnings, each naming the call with its query; a
 dry run (`?dry_run=true`, such as OpenTofu's plan sends) is marked `(dry run)`, e.g. `cf env: PUT
-/zones/…/rulesets/…?dry_run=true (dry run): snapshot before …, after …`.
+/zones/…/rulesets/…?dry_run=true (dry run): snapshot before …, after …`. The mark is aqmasd's
+(`X-Aqmas-Dry-Run: true` on the answer, §4.1 step 6), so only a zone ruleset write gets it: a
+`dry_run` parameter on any other call is a real write and is printed as one. A broker before
+this header marks nothing.
 
 `aqmas cf end PATH [--grant ID]... [--json]` ends the host's active grants on the item at once,
 or only those named, without an owner tap (it only takes access away, as `aqmas gh --end` and

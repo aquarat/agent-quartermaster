@@ -170,6 +170,53 @@ func TestCFDryRun(t *testing.T) {
 	}
 }
 
+// A call is a dry run to aqmasd only when its query asks for one and it is a zone ruleset write
+// (where Cloudflare documents dry_run): on every other call the parameter says nothing about
+// whether Cloudflare writes.
+func TestDryRunOnlyZoneRulesetWrites(t *testing.T) {
+	c := mustCat(t, matchCfg())
+	q := func(method, path, query string) Call {
+		cl := call(method, path)
+		cl.Query = query
+		return cl
+	}
+	z := "/zones/" + tZone + "/rulesets"
+	for _, w := range []struct{ m, p string }{
+		{"PUT", z + "/phases/http_request_dynamic_redirect/entrypoint"},
+		{"POST", z},
+		{"POST", z + "/abc/rules"},
+		{"PATCH", z + "/abc/rules/r1"},
+		{"DELETE", z + "/abc/rules/r1"},
+		{"PUT", z + "/abc"},
+		{"PUT", "/zones/" + tUnconf + "/rulesets/abc"}, // cf.admin reaches unconfigured zones
+	} {
+		if !c.DryRun(q(w.m, w.p, api.CFDryRunQuery)) || !c.DryRun(q(w.m, w.p, "x=1&dry_run=true")) {
+			t.Errorf("%s %s: not a dry run", w.m, w.p)
+		}
+		for _, query := range []string{"", "dry_run=false", "dry_run=true&dry%5Frun=false", "Dry_Run=true"} {
+			if c.DryRun(q(w.m, w.p, query)) {
+				t.Errorf("%s %s?%s: a dry run", w.m, w.p, query)
+			}
+		}
+	}
+	for _, w := range []struct{ m, p string }{
+		{"GET", z + "/abc"},
+		{"POST", "/zones/" + tZone + "/dns_records"},
+		{"DELETE", "/zones/" + tZone + "/dns_records/abc"},
+		{"PATCH", "/zones/" + tZone + "/settings/ssl"},
+		{"POST", "/zones/" + tZone + "/purge_cache"},
+		{"PUT", "/accounts/" + tAcct + "/cfd_tunnel/" + tTunnel + "/configurations"},
+		{"PUT", "/accounts/" + tAcct + "/workers/scripts/api"},
+		{"PUT", "/accounts/" + tAcct + "/rulesets/abc"}, // no route, so no snapshots to compare
+		{"POST", "/accounts/" + tAcct + "/access/apps"},
+		{"DELETE", "/user/tokens/abc"},
+	} {
+		if c.DryRun(q(w.m, w.p, api.CFDryRunQuery)) {
+			t.Errorf("%s %s: a dry run", w.m, w.p)
+		}
+	}
+}
+
 // Every route redaction is one cfproxy knows (it refuses an answer with an unknown one).
 func TestRouteRedactions(t *testing.T) {
 	for scope, rs := range scopeRoutes {

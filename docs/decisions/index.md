@@ -11,6 +11,16 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Cloudflare: what the owner is told a call or a scope does (security review of 0.27.0)
+
+- `261224-201923-01-dry-run-mark-ruleset-writes-only.md`: a call is reported as a dry run
+  (audit rows, push, log, `aqmas cf env`) only when its query asks for one and it is a zone
+  ruleset write, where Cloudflare documents `dry_run` and aqmasd compares the snapshots; a
+  `dry_run` parameter on any other route is forwarded and the call reported as the write it
+  is; aqmasd says which calls it treated as dry runs in `X-Aqmas-Dry-Run`, and the CLI marks
+  from that header, not from the query; refusing the parameter elsewhere was not done (an
+  account ruleset plan under `cf.admin` sends it), which the owner may reverse.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

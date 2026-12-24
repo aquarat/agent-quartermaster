@@ -705,7 +705,9 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - **OpenTofu or Terraform on zone rules**: `tofu plan` sends each ruleset change as a dry run
   (`?dry_run=true`: Cloudflare checks it and changes nothing). `cf.read` is enough for those,
   under the same checks as the change; `tofu apply` needs `cf.rulesets`. `aqmas cf env` marks
-  them `(dry run)` in what it prints. Give every rule a `ref` in the configuration: aqmas
+  them `(dry run)` in what it prints. Only zone rule changes have a dry run: on any other call
+  (a DNS record, a tunnel, a Worker) `dry_run` is not a Cloudflare parameter, the change is
+  made, and aqmas reports it to the owner as a change. Give every rule a `ref` in the configuration: aqmas
   knows a changed rule from a replaced one by its `ref`, and refuses an update that drops one.
 - **OpenTofu or Terraform on the account** (rulesets, lists, Workers, Pages, D1, Access,
   Turnstile, notifications, members): `cf.read` reads the configuration (a Turnstile widget's

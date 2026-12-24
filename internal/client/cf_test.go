@@ -875,6 +875,17 @@ func TestShimMarksDryRuns(t *testing.T) {
 	if se := e.stderr.String(); !strings.Contains(se, "PUT "+ep+"?dry_run=false: snapshot") || strings.Contains(se, "(dry run)") {
 		t.Errorf("dry_run=false line: %s", se)
 	}
+	// The mark is aqmasd's verdict, not the query: a write aqmasd does not report as a dry run
+	// (any call but a zone ruleset write; Cloudflare may ignore dry_run there) is not marked.
+	reset(e)
+	recs := "/zones/" + testZoneID + "/dns_records"
+	resp, _ = shimDo(t, s, http.MethodPost, recs+"?dry_run=true", s.Bearer(), strings.NewReader(`{"type":"A","name":"a.example.com","content":"192.0.2.1"}`), ct)
+	if resp.StatusCode != 200 || resp.Header.Get(api.CFDryRunHeader) != "" {
+		t.Fatalf("dns write: %d, %s %q", resp.StatusCode, api.CFDryRunHeader, resp.Header.Get(api.CFDryRunHeader))
+	}
+	if se := e.stderr.String(); !strings.Contains(se, "POST "+recs+"?dry_run=true: snapshot") || strings.Contains(se, "(dry run)") {
+		t.Errorf("a write with dry_run in its query marked as a dry run: %s", se)
+	}
 }
 
 func TestShimRandomBearer(t *testing.T) {

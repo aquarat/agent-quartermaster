@@ -256,6 +256,18 @@ func (c *Catalogue) annotate(call Call) (*rdef, map[string]string, bool) {
 	return nil, nil, false
 }
 
+// DryRun reports whether aqmasd reports the call as a dry run: its query asks Cloudflare for
+// one (api.CFDryRun) and its method and path are a zone ruleset write (Route.RulesetWrite),
+// whatever grant serves or refuses it. A dry_run parameter on any other call is one Cloudflare
+// may ignore, so such a call is never marked.
+func (c *Catalogue) DryRun(call Call) bool {
+	if !IsWrite(call.Method) || !api.CFDryRun(call.Query) {
+		return false
+	}
+	rd, _, ok := c.annotate(call)
+	return ok && rulesetSnapshot(rd.snapshot)
+}
+
 // Match returns the first route of the grant's scope (with its resolved parameters) that
 // allows the call, or ok=false. Calls the owner's deny-list or the scope's extra_deny refuses
 // never match; a call on the exact-call-only list matches only a cf.call grant for it; a named
