@@ -11,6 +11,18 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Agent API: target key readings and limits (security review of 0.27.0)
+
+- `261224-202706-01-target-key-reading-address-and-words.md`: the broker's own reading of a
+  proposed target's host key checks the address of every connection it makes, after the name
+  was resolved on the bastion (no loopback, link-local, multicast or unspecified address;
+  `localhost` and names under it are refused at the proposal); such an address cannot be
+  approved whatever key the agent gave; a failed reading is one of the broker's own fixed
+  sentences with its kind in `scan_result`, and nothing the machine sent is repeated; the
+  agent's key may still be pinned unchecked when a machine answered without a key, and the
+  card says so (the owner's to confirm, with the fixed sentences); a key the broker reads is
+  held to the 2048-bit RSA floor; a second reading only when a machine answered.
+
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 
 - `261223-160000-01-github-settings-method-and-push-exemption.md`: `POST` and `PUT` on

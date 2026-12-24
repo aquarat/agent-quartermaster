@@ -268,7 +268,9 @@ aqmas target propose frame-2 --address 192.0.2.98 --user root \
 
 It prints a Ref and waits for the owner (Ctrl-C withdraws). The broker reads the machine's
 host key itself when the owner opens the card: a `--host-key` that differs cannot be
-approved, so give the key you actually read, or none. Approving adds the target at once; ask
+approved, so give the key you actually read, or none. Give the machine's own LAN or public
+address: one that is, or as a name resolves on the bastion to, loopback or link-local cannot
+be approved. Approving adds the target at once; ask
 for access to it as for any other (`aqmas exec`, `aqmas ssh`). `--exec-helper
 /usr/local/bin/aqmas` offers bound commands when aqmas is installed root-owned there;
 `--port`, `--alias`, `--high-risk` and `--max-ttl SECONDS` are the other settings an agent may

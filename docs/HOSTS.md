@@ -169,7 +169,12 @@ listing `USER@NAME`, sshd reloaded) can propose it: `aqmas target propose NAME -
 organisation. The card on Approvals shows the target; **Review…** has the broker read the
 machine's host key itself and shows the exact configuration change. One passkey tap pins it
 and the broker serves the target at once. A key the broker reads that differs from the
-agent's cannot be approved. Such targets live in the pinned configuration, not in
+agent's cannot be approved. The broker reads the key only from an address a target may have:
+an address that is, or as a name resolves on the bastion to, loopback, link-local, multicast
+or unspecified cannot be approved (propose the machine's own address). When the broker reads
+no key, the card says in the broker's own words whether nothing answered or a machine
+answered without a key it could read; either way approving then pins the agent's key,
+unchecked. Such targets live in the pinned configuration, not in
 `config.toml`: Settings → Configuration lists them with **Remove…**, and a target of the same
 name added to the file replaces one at the next start. Agents may propose only `address`,
 `port`, `users`, `aliases`, `host_key`, an absolute `exec_helper`, `high_risk` and

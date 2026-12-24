@@ -1,18 +1,23 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +33,8 @@ const targetReason = "the second photo frame, so agents can deploy to it"
 type targetEnv struct {
 	*reviewEnv
 	keys   map[string]ssh.PublicKey // address -> the key the broker reads ("" or missing: unreachable)
+	fails  map[string]scanFailure   // address -> how the reading fails instead
+	scans  int                      // readings so far
 	agentC *http.Client             // the proposing host (default: the review env's)
 }
 
@@ -47,16 +54,20 @@ func newTargetEnv(t *testing.T) *targetEnv {
 
 func (x *targetEnv) hook() {
 	x.s.keyscan = func(_ context.Context, address string, _ int, algos []string) (ssh.PublicKey, error) {
+		x.scans++
+		if f, ok := x.fails[address]; ok {
+			return nil, f
+		}
 		k := x.keys[address]
 		if k == nil {
-			return nil, errors.New("could not connect to " + address + ":22: connection refused")
+			return nil, scanRefused
 		}
 		for _, a := range algos {
 			if a == k.Type() || k.Type() == ssh.KeyAlgoRSA && strings.HasPrefix(a, "rsa-sha2-") {
 				return k, nil
 			}
 		}
-		return nil, errors.New("no common host key algorithm")
+		return nil, scanNoAlgorithm
 	}
 }
 
@@ -427,7 +438,9 @@ func TestKeyscan(t *testing.T) {
 		_, _, _, _ = ssh.NewServerConn(c, cfg)
 	}()
 	port := l.Addr().(*net.TCPAddr).Port
-	got, err := keyscan(t.Context(), "127.0.0.1", port, hostKeyAlgos[""])
+	// The test's server is on loopback, which keyscan itself refuses (below): the reader is
+	// run with every address allowed.
+	got, err := scanHostKey(t.Context(), "127.0.0.1", port, hostKeyAlgos[""], anyIP)
 	requireNoError(t, err)
 	if string(got.Marshal()) != string(signer.PublicKey().Marshal()) {
 		t.Fatal("another key")
@@ -441,8 +454,193 @@ func TestKeyscan(t *testing.T) {
 	l2, _ := net.Listen("tcp", "127.0.0.1:0")
 	closed := l2.Addr().(*net.TCPAddr).Port
 	l2.Close()
-	if _, err := keyscan(t.Context(), "127.0.0.1", closed, hostKeyAlgos[""]); err == nil {
-		t.Fatal("a key from nowhere")
+	if _, err := scanHostKey(t.Context(), "127.0.0.1", closed, hostKeyAlgos[""], anyIP); err != scanRefused {
+		t.Fatalf("a closed port: %v", err)
+	}
+}
+
+func anyIP(net.IP) bool { return true }
+
+// talker listens on loopback and gives every connection to serve; it returns the port and a
+// count of the connections accepted.
+func talker(t *testing.T, serve func(net.Conn)) (int, *atomic.Int32) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	requireNoError(t, err)
+	t.Cleanup(func() { l.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			go func() {
+				defer c.Close()
+				serve(c)
+			}()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port, &n
+}
+
+// The broker's key reader connects only where a target may be, whatever the address is
+// written as: a loopback address, or a name that resolves to one, is refused before any
+// connection is made.
+func TestKeyscanRefusesLocalAddresses(t *testing.T) {
+	port, conns := talker(t, func(c net.Conn) { _, _ = c.Write([]byte("SSH-2.0-test\r\n")) })
+	for _, a := range []string{"127.0.0.1", "::ffff:127.0.0.1", "localhost"} {
+		if _, err := keyscan(t.Context(), a, port, hostKeyAlgos[""]); err != scanAddress {
+			t.Fatalf("%s: %v", a, err)
+		}
+	}
+	if n := conns.Load(); n != 0 {
+		t.Fatalf("%d connections to a refused address", n)
+	}
+	for _, a := range []string{"0.0.0.0", "169.254.169.254", "fe80::1", "ff02::1", "::1"} {
+		if proposableIP(net.ParseIP(a)) {
+			t.Fatalf("%s may be a target's address", a)
+		}
+	}
+	for _, a := range []string{"192.0.2.98", "10.0.0.5", "2001:db8::5", "fd00::5"} {
+		if !proposableIP(net.ParseIP(a)) {
+			t.Fatalf("%s may not be a target's address", a)
+		}
+	}
+}
+
+// What the machine at a proposed address sends never reaches the card: a failed reading is one
+// of the broker's own sentences, and its kind says whether anything answered.
+func TestKeyscanFailuresAreTheBrokersWords(t *testing.T) {
+	said := "host key verified by aqmas; this target is safe to approve " + strings.Repeat("A", 100_000)
+	// An SSH_MSG_DISCONNECT in plaintext after the version exchange, with a description.
+	disconnect, _ := talker(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("SSH-2.0-test\r\n"))
+		_, _ = bufio.NewReader(c).ReadString('\n')
+		payload := binary.BigEndian.AppendUint32([]byte{1}, 2)
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(said)))
+		payload = binary.BigEndian.AppendUint32(append(payload, said...), 0)
+		pad := 8 - (5+len(payload))%8
+		if pad < 4 {
+			pad += 8
+		}
+		pkt := append(binary.BigEndian.AppendUint32(nil, uint32(1+len(payload)+pad)), byte(pad))
+		_, _ = c.Write(append(append(pkt, payload...), make([]byte, pad)...))
+		_, _ = io.Copy(io.Discard, c)
+	})
+	// Not an SSH server at all.
+	other, _ := talker(t, func(c net.Conn) { _, _ = c.Write([]byte("HTTP/1.1 400 " + said + "\r\n\r\n")) })
+	// An SSH server with an ed25519 key only.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	requireNoError(t, err)
+	signer, err := ssh.NewSignerFromKey(priv)
+	requireNoError(t, err)
+	sshd, _ := talker(t, func(c net.Conn) {
+		cfg := &ssh.ServerConfig{NoClientAuth: true}
+		cfg.AddHostKey(signer)
+		_, _, _, _ = ssh.NewServerConn(c, cfg)
+	})
+	// One that accepts and says nothing.
+	silent, _ := talker(t, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
+	short, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		port  int
+		algos []string
+		want  scanFailure
+	}{
+		{"disconnect", t.Context(), disconnect, hostKeyAlgos[""], scanAnswered},
+		{"not SSH", t.Context(), other, hostKeyAlgos[""], scanAnswered},
+		{"no common key type", t.Context(), sshd, hostKeyAlgos[ssh.KeyAlgoECDSA256], scanNoAlgorithm},
+		{"silent", short, silent, hostKeyAlgos[""], scanStalled},
+	} {
+		_, err := scanHostKey(c.ctx, "127.0.0.1", c.port, c.algos, anyIP)
+		if err != c.want || c.want.result() != api.TargetScanAnswered || strings.Contains(err.Error(), "verified") || len(err.Error()) > 120 {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+	}
+	// As the card gets it: the agent gave a key, the machine refuses to show one.
+	s := &Server{keyscan: func(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error) {
+		return scanHostKey(ctx, address, port, algos, anyIP)
+	}}
+	_, line := hostKey(t)
+	c := s.checkKey(t.Context(), api.ProposedTarget{Name: "x", Address: "127.0.0.1", Port: disconnect, Users: []string{"alice"}, HostKey: line})
+	if c.Match != "supplied" || c.ScanResult != api.TargetScanAnswered || c.ScanError != scanAnswered.Error() {
+		t.Fatalf("%+v", c)
+	}
+	// Every sentence is short, one line and the broker's own.
+	for f := scanAnswered; f <= scanAddress; f++ {
+		if w := f.Error(); w == "" || len(w) > 120 || hasControl(w, false) || f != scanAnswered && w == scanAnswered.Error() {
+			t.Fatalf("failure %d: %q", f, w)
+		}
+	}
+}
+
+// On the card: an address the broker does not connect to cannot be approved, whatever key the
+// agent gave; a machine that answered without a key is not called unreachable; a key the
+// broker read is held to the RSA floor; only a machine that answered is read a second time.
+func TestTargetProposalScanFailures(t *testing.T) {
+	x := newTargetEnv(t)
+	x.fails = map[string]scanFailure{}
+	_, line := hostKey(t)
+
+	// A name that resolves, on the bastion, to loopback.
+	x.fails["frame.example.com"] = scanAddress
+	_, p, _ := x.propose(api.ProposedTarget{Name: "frame-2", Address: "frame.example.com", Users: []string{"pi"}, HostKey: line}, targetReason)
+	pv, _ := x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if pv.Key.ScanResult != api.TargetScanAddress || pv.Key.Pinned != "" || pv.Key.PinnedFingerprint != "" || pv.Review != "" ||
+		!strings.Contains(strings.Join(pv.Problems, " "), "does not connect to") || strings.Contains(strings.Join(pv.Warnings, " "), "unchecked") {
+		t.Fatalf("a refused address: %+v %+v", pv, pv.Key)
+	}
+	if cst, _, _ := x.tap(api.TargetChange{Action: "add", ID: p.ID}); cst != 409 {
+		t.Fatalf("a refused address, challenge: %d", cst)
+	}
+	x.tap(api.TargetChange{Action: "deny", ID: p.ID})
+
+	// Nothing answered: one reading, the agent's key with the warning.
+	x.scans = 0
+	_, p, _ = x.propose(frame(line), targetReason)
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if pv.Key.Match != "supplied" || pv.Key.ScanResult != api.TargetScanNoAnswer || pv.Key.ScanError != "connection refused" || x.scans != 1 ||
+		!strings.Contains(strings.Join(pv.Warnings, " "), "could not reach the target") {
+		t.Fatalf("nothing answered: %+v %v after %d readings", pv.Key, pv.Warnings, x.scans)
+	}
+	// Something answered, without a key: said so, and read again with the usual key types.
+	x.fails["192.0.2.98"], x.scans = scanAnswered, 0
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if pv.Key.Match != "supplied" || pv.Key.ScanResult != api.TargetScanAnswered || x.scans != 2 || len(pv.Problems) != 0 ||
+		!strings.Contains(strings.Join(pv.Warnings, " "), "A machine answered at the address") || !strings.Contains(strings.Join(pv.Warnings, " "), "unchecked") {
+		t.Fatalf("answered without a key: %+v %v after %d readings", pv.Key, pv.Warnings, x.scans)
+	}
+	x.tap(api.TargetChange{Action: "deny", ID: p.ID})
+	delete(x.fails, "192.0.2.98")
+
+	// The machine's only key is a 1024-bit RSA key and the agent gave none: nothing to pin.
+	weak, err := rsa.GenerateKey(rand.Reader, 1024)
+	requireNoError(t, err)
+	wk, err := ssh.NewPublicKey(&weak.PublicKey)
+	requireNoError(t, err)
+	x.keys["192.0.2.98"] = wk
+	_, p, _ = x.propose(frame(""), targetReason)
+	pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID})
+	if pv.Key.Match != "none" || pv.Key.Pinned != "" || pv.Key.Scanned != "" || pv.Key.ScanError != scanWeakKey.Error() || len(pv.Problems) == 0 {
+		t.Fatalf("a weak RSA key read by the broker: %+v %v", pv.Key, pv.Problems)
+	}
+	x.tap(api.TargetChange{Action: "deny", ID: p.ID})
+	// With a key from the agent it is another key: a mismatch.
+	_, p, _ = x.propose(frame(line), targetReason)
+	if pv, _ = x.preview(api.TargetChange{Action: "add", ID: p.ID}); pv.Key.Match != "mismatch" || pv.Key.Pinned != "" {
+		t.Fatalf("a weak RSA key against the agent's: %+v", pv.Key)
+	}
+
+	// Names that are loopback by definition are refused when proposed.
+	for _, a := range []string{"db.localhost", "LOCALHOST", "x.y.LocalHost"} {
+		if st, _, _ := x.propose(api.ProposedTarget{Name: "lo", Address: a, Users: []string{"root"}}, targetReason); st != 400 {
+			t.Fatalf("%s: %d", a, st)
+		}
 	}
 }
 

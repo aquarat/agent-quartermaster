@@ -53,6 +53,10 @@ export interface KeyCheck {
   scanned?: string;
   scanned_fingerprint?: string;
   scan_error?: string;
+  /** How the broker's own reading failed (absent from an earlier broker): nothing answered, a
+   * machine answered without a key the broker could read, or the address is one the broker
+   * does not connect to. */
+  scan_result?: "no_answer" | "answered" | "address";
   supplied?: string;
   supplied_fingerprint?: string;
   match: "match" | "mismatch" | "scanned" | "supplied" | "none";
@@ -108,10 +112,16 @@ function keyBox(k: KeyCheck): HTMLElement {
     supplied: "The broker could not reach the machine to read its key: approving pins the key the agent gave, unchecked.",
     none: "The broker could not read the key and the agent gave none: there is nothing to pin.",
   };
+  // The agent's key alone has two causes, and an address the broker does not connect to is
+  // never approvable: say which.
+  const refused = k.scan_result === "address";
+  let say = words[k.match];
+  if (refused) say = "The broker does not connect to this address, so it read no key. This cannot be approved.";
+  else if (k.match === "supplied" && k.scan_result === "answered") say = "A machine answered at the address, but the broker could not read its host key: approving pins the key the agent gave, unchecked.";
   return h(
     "div",
-    { class: `target-key ${k.match === "mismatch" || k.match === "none" ? "error" : k.match === "supplied" ? "warn" : ""}`, "data-key-check": k.match },
-    h("p", null, words[k.match]),
+    { class: `target-key ${refused || k.match === "mismatch" || k.match === "none" ? "error" : k.match === "supplied" ? "warn" : ""}`, "data-key-check": k.match },
+    h("p", null, say),
     h(
       "dl",
       { class: "facts" },

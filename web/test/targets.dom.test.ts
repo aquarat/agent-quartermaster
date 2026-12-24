@@ -72,6 +72,30 @@ describe("card", () => {
     expect(approve.disabled).toBe(true);
   });
 
+  test("the key box says why the broker read no key", async () => {
+    const show = async (key: TargetPreview["key"], problems: string[]) => {
+      const pv: TargetPreview = { action: "add", key, pinned_sha256: "aa", problems, warnings: [] };
+      const el = targetProposalCard(prop, { ...deps, api: { targetPost: async () => pv } as unknown as Api });
+      [...el.querySelectorAll("button")].find((b) => b.textContent === "Review…")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      return el.querySelector("[data-key-check]") as HTMLElement;
+    };
+    const fixed = "the machine answered, but not with an SSH host key the broker could read";
+    const answered = await show({ match: "supplied", scan_result: "answered", scan_error: fixed, supplied_fingerprint: "SHA256:bbb", pinned_fingerprint: "SHA256:bbb" }, []);
+    expect(answered.textContent).toContain("A machine answered at the address");
+    expect(answered.textContent).not.toContain("could not reach");
+    expect(answered.textContent).toContain(fixed);
+    expect(answered.classList.contains("warn")).toBe(true);
+    const silent = await show({ match: "supplied", scan_result: "no_answer", scan_error: "connection refused", supplied_fingerprint: "SHA256:bbb", pinned_fingerprint: "SHA256:bbb" }, []);
+    expect(silent.textContent).toContain("could not reach the machine");
+    // An earlier broker sends no scan_result: the words are as before.
+    expect((await show({ match: "supplied", scan_error: "x", supplied_fingerprint: "SHA256:bbb" }, [])).textContent).toContain("could not reach the machine");
+    const refused = await show({ match: "supplied", scan_result: "address", scan_error: "the address resolves to loopback", supplied_fingerprint: "SHA256:bbb" }, ["the address is not one the broker connects to"]);
+    expect(refused.textContent).toContain("does not connect to this address");
+    expect(refused.textContent).not.toContain("approving pins");
+    expect(refused.classList.contains("error")).toBe(true);
+  });
+
   test("the Settings list offers Remove only when nothing blocks it", () => {
     const v: OwnerTargets = { proposals: [], web: [{ ...prop.target, host_key_fingerprint: "SHA256:ccc" }], pinned_sha256: "aa" };
     const el = webTargetsPanel(v, deps)!;
