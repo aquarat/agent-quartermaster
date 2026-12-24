@@ -1,0 +1,257 @@
+{
+  "about": "Plain text: the characters that text written by somebody else may not hold (internal/plaintext in Go, visibleText in web/src/format.ts). Every such character is written here as a JSON escape, so this file holds none itself. For each case: 'at' and 'code' are the first character refused when the text must be one line (at counts characters, not bytes or UTF-16 units, from 1; 0 and \"\" when the text is accepted); 'at_lines' and 'code_lines' are the same when line feeds and tabs are allowed; 'visible' is the text as it is shown when it can no longer be refused (line feeds and tabs kept: Go's plaintext.Text and the page's visibleText); 'line' is the same for a one-line record (Go's plaintext.Line).",
+  "cases": [
+    {
+      "name": "ASCII",
+      "text": "deploy the staging site",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "deploy the staging site",
+      "line": "deploy the staging site"
+    },
+    {
+      "name": "precomposed accents",
+      "text": "caf\u00e9 r\u00e9sum\u00e9",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "caf\u00e9 r\u00e9sum\u00e9",
+      "line": "caf\u00e9 r\u00e9sum\u00e9"
+    },
+    {
+      "name": "one combining mark",
+      "text": "cafe\u0301",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "cafe\u0301",
+      "line": "cafe\u0301"
+    },
+    {
+      "name": "other scripts, right-to-left letters among them",
+      "text": "\u65e5\u672c\u8a9e \u0639\u0631\u0628\u064a \u05e2\u05d1\u05e8\u05d9\u05ea",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "\u65e5\u672c\u8a9e \u0639\u0631\u0628\u064a \u05e2\u05d1\u05e8\u05d9\u05ea",
+      "line": "\u65e5\u672c\u8a9e \u0639\u0631\u0628\u064a \u05e2\u05d1\u05e8\u05d9\u05ea"
+    },
+    {
+      "name": "an emoji without a joiner or a selector",
+      "text": "\ud83d\ude80 deploy",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "\ud83d\ude80 deploy",
+      "line": "\ud83d\ude80 deploy"
+    },
+    {
+      "name": "a no-break space is a space",
+      "text": "a\u00a0b",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "a\u00a0b",
+      "line": "a\u00a0b"
+    },
+    {
+      "name": "text that spells a mark is itself",
+      "text": "see \u27e8U+202E\u27e9 and <b>&amp;</b>",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "see \u27e8U+202E\u27e9 and <b>&amp;</b>",
+      "line": "see \u27e8U+202E\u27e9 and <b>&amp;</b>"
+    },
+    {
+      "name": "line feed and tab",
+      "text": "line1\nline2\tend",
+      "at": 6, "code": "U+000A", "at_lines": 0, "code_lines": "",
+      "visible": "line1\nline2\tend",
+      "line": "line1\u27e8U+000A\u27e9line2\u27e8U+0009\u27e9end"
+    },
+    {
+      "name": "carriage return",
+      "text": "a\r\nb",
+      "at": 2, "code": "U+000D", "at_lines": 2, "code_lines": "U+000D",
+      "visible": "a\u27e8U+000D\u27e9\nb",
+      "line": "a\u27e8U+000D\u27e9\u27e8U+000A\u27e9b"
+    },
+    {
+      "name": "escape sequence",
+      "text": "\u001b[31mred",
+      "at": 1, "code": "U+001B", "at_lines": 1, "code_lines": "U+001B",
+      "visible": "\u27e8U+001B\u27e9[31mred",
+      "line": "\u27e8U+001B\u27e9[31mred"
+    },
+    {
+      "name": "NUL and DEL",
+      "text": "a\u0000b\u007fc",
+      "at": 2, "code": "U+0000", "at_lines": 2, "code_lines": "U+0000",
+      "visible": "a\u27e8U+0000\u27e9b\u27e8U+007F\u27e9c",
+      "line": "a\u27e8U+0000\u27e9b\u27e8U+007F\u27e9c"
+    },
+    {
+      "name": "C1 control",
+      "text": "a\u009bb",
+      "at": 2, "code": "U+009B", "at_lines": 2, "code_lines": "U+009B",
+      "visible": "a\u27e8U+009B\u27e9b",
+      "line": "a\u27e8U+009B\u27e9b"
+    },
+    {
+      "name": "zero width space",
+      "text": "pass\u200bword",
+      "at": 5, "code": "U+200B", "at_lines": 5, "code_lines": "U+200B",
+      "visible": "pass\u27e8U+200B\u27e9word",
+      "line": "pass\u27e8U+200B\u27e9word"
+    },
+    {
+      "name": "zero width non-joiner",
+      "text": "a\u200cb",
+      "at": 2, "code": "U+200C", "at_lines": 2, "code_lines": "U+200C",
+      "visible": "a\u27e8U+200C\u27e9b",
+      "line": "a\u27e8U+200C\u27e9b"
+    },
+    {
+      "name": "zero width joiner inside an emoji",
+      "text": "\ud83d\udc68\u200d\ud83d\udcbb",
+      "at": 2, "code": "U+200D", "at_lines": 2, "code_lines": "U+200D",
+      "visible": "\ud83d\udc68\u27e8U+200D\u27e9\ud83d\udcbb",
+      "line": "\ud83d\udc68\u27e8U+200D\u27e9\ud83d\udcbb"
+    },
+    {
+      "name": "direction marks",
+      "text": "a\u200eb\u200fc\u061cd",
+      "at": 2, "code": "U+200E", "at_lines": 2, "code_lines": "U+200E",
+      "visible": "a\u27e8U+200E\u27e9b\u27e8U+200F\u27e9c\u27e8U+061C\u27e9d",
+      "line": "a\u27e8U+200E\u27e9b\u27e8U+200F\u27e9c\u27e8U+061C\u27e9d"
+    },
+    {
+      "name": "bidirectional override",
+      "text": "user\u202etxt.exe",
+      "at": 5, "code": "U+202E", "at_lines": 5, "code_lines": "U+202E",
+      "visible": "user\u27e8U+202E\u27e9txt.exe",
+      "line": "user\u27e8U+202E\u27e9txt.exe"
+    },
+    {
+      "name": "bidirectional embeddings",
+      "text": "\u202aa\u202bb\u202cc\u202d",
+      "at": 1, "code": "U+202A", "at_lines": 1, "code_lines": "U+202A",
+      "visible": "\u27e8U+202A\u27e9a\u27e8U+202B\u27e9b\u27e8U+202C\u27e9c\u27e8U+202D\u27e9",
+      "line": "\u27e8U+202A\u27e9a\u27e8U+202B\u27e9b\u27e8U+202C\u27e9c\u27e8U+202D\u27e9"
+    },
+    {
+      "name": "bidirectional isolates",
+      "text": "\u2066a\u2067b\u2068c\u2069",
+      "at": 1, "code": "U+2066", "at_lines": 1, "code_lines": "U+2066",
+      "visible": "\u27e8U+2066\u27e9a\u27e8U+2067\u27e9b\u27e8U+2068\u27e9c\u27e8U+2069\u27e9",
+      "line": "\u27e8U+2066\u27e9a\u27e8U+2067\u27e9b\u27e8U+2068\u27e9c\u27e8U+2069\u27e9"
+    },
+    {
+      "name": "line and paragraph separators",
+      "text": "a\u2028b\u2029c",
+      "at": 2, "code": "U+2028", "at_lines": 2, "code_lines": "U+2028",
+      "visible": "a\u27e8U+2028\u27e9b\u27e8U+2029\u27e9c",
+      "line": "a\u27e8U+2028\u27e9b\u27e8U+2029\u27e9c"
+    },
+    {
+      "name": "soft hyphen",
+      "text": "co\u00adoperate",
+      "at": 3, "code": "U+00AD", "at_lines": 3, "code_lines": "U+00AD",
+      "visible": "co\u27e8U+00AD\u27e9operate",
+      "line": "co\u27e8U+00AD\u27e9operate"
+    },
+    {
+      "name": "word joiner and invisible operators",
+      "text": "a\u2060b\u2062c\u2064d",
+      "at": 2, "code": "U+2060", "at_lines": 2, "code_lines": "U+2060",
+      "visible": "a\u27e8U+2060\u27e9b\u27e8U+2062\u27e9c\u27e8U+2064\u27e9d",
+      "line": "a\u27e8U+2060\u27e9b\u27e8U+2062\u27e9c\u27e8U+2064\u27e9d"
+    },
+    {
+      "name": "byte order mark",
+      "text": "\ufeffhello",
+      "at": 1, "code": "U+FEFF", "at_lines": 1, "code_lines": "U+FEFF",
+      "visible": "\u27e8U+FEFF\u27e9hello",
+      "line": "\u27e8U+FEFF\u27e9hello"
+    },
+    {
+      "name": "interlinear annotation",
+      "text": "a\ufff9b\ufffbc",
+      "at": 2, "code": "U+FFF9", "at_lines": 2, "code_lines": "U+FFF9",
+      "visible": "a\u27e8U+FFF9\u27e9b\u27e8U+FFFB\u27e9c",
+      "line": "a\u27e8U+FFF9\u27e9b\u27e8U+FFFB\u27e9c"
+    },
+    {
+      "name": "a format character that is drawn (Arabic number sign)",
+      "text": "\u0600123",
+      "at": 1, "code": "U+0600", "at_lines": 1, "code_lines": "U+0600",
+      "visible": "\u27e8U+0600\u27e9123",
+      "line": "\u27e8U+0600\u27e9123"
+    },
+    {
+      "name": "tag characters",
+      "text": "ok\udb40\udc01\udb40\udc41\udb40\udc7f",
+      "at": 3, "code": "U+E0001", "at_lines": 3, "code_lines": "U+E0001",
+      "visible": "ok\u27e8U+E0001\u27e9\u27e8U+E0041\u27e9\u27e8U+E007F\u27e9",
+      "line": "ok\u27e8U+E0001\u27e9\u27e8U+E0041\u27e9\u27e8U+E007F\u27e9"
+    },
+    {
+      "name": "an unassigned code point of the tag block",
+      "text": "a\udb40\udc00b",
+      "at": 2, "code": "U+E0000", "at_lines": 2, "code_lines": "U+E0000",
+      "visible": "a\u27e8U+E0000\u27e9b",
+      "line": "a\u27e8U+E0000\u27e9b"
+    },
+    {
+      "name": "emoji variation selector",
+      "text": "\u26a0\ufe0f careful",
+      "at": 2, "code": "U+FE0F", "at_lines": 2, "code_lines": "U+FE0F",
+      "visible": "\u26a0\u27e8U+FE0F\u27e9 careful",
+      "line": "\u26a0\u27e8U+FE0F\u27e9 careful"
+    },
+    {
+      "name": "variation selectors of both blocks",
+      "text": "a\ufe00b\udb40\udd00c",
+      "at": 2, "code": "U+FE00", "at_lines": 2, "code_lines": "U+FE00",
+      "visible": "a\u27e8U+FE00\u27e9b\u27e8U+E0100\u27e9c",
+      "line": "a\u27e8U+FE00\u27e9b\u27e8U+E0100\u27e9c"
+    },
+    {
+      "name": "fillers that draw nothing",
+      "text": "a\u3164b\u115fc\u1160d\uffa0e",
+      "at": 2, "code": "U+3164", "at_lines": 2, "code_lines": "U+3164",
+      "visible": "a\u27e8U+3164\u27e9b\u27e8U+115F\u27e9c\u27e8U+1160\u27e9d\u27e8U+FFA0\u27e9e",
+      "line": "a\u27e8U+3164\u27e9b\u27e8U+115F\u27e9c\u27e8U+1160\u27e9d\u27e8U+FFA0\u27e9e"
+    },
+    {
+      "name": "combining grapheme joiner, Khmer inherent vowels, Mongolian selectors",
+      "text": "a\u034fb\u17b4c\u17b5d\u180be\u180ef\u180fg",
+      "at": 2, "code": "U+034F", "at_lines": 2, "code_lines": "U+034F",
+      "visible": "a\u27e8U+034F\u27e9b\u27e8U+17B4\u27e9c\u27e8U+17B5\u27e9d\u27e8U+180B\u27e9e\u27e8U+180E\u27e9f\u27e8U+180F\u27e9g",
+      "line": "a\u27e8U+034F\u27e9b\u27e8U+17B4\u27e9c\u27e8U+17B5\u27e9d\u27e8U+180B\u27e9e\u27e8U+180E\u27e9f\u27e8U+180F\u27e9g"
+    },
+    {
+      "name": "private use, in the basic plane and above it",
+      "text": "a\ue000b\udb80\udc00c",
+      "at": 2, "code": "U+E000", "at_lines": 2, "code_lines": "U+E000",
+      "visible": "a\u27e8U+E000\u27e9b\u27e8U+F0000\u27e9c",
+      "line": "a\u27e8U+E000\u27e9b\u27e8U+F0000\u27e9c"
+    },
+    {
+      "name": "two combining marks are kept",
+      "text": "e\u0301\u0302",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "e\u0301\u0302",
+      "line": "e\u0301\u0302"
+    },
+    {
+      "name": "a run of combining marks is accepted and shown cut to two",
+      "text": "e\u0301\u0301\u0301\u0301\u0301x",
+      "at": 0, "code": "", "at_lines": 0, "code_lines": "",
+      "visible": "e\u0301\u0301\u27e8\u2026\u27e9x",
+      "line": "e\u0301\u0301\u27e8\u2026\u27e9x"
+    },
+    {
+      "name": "marks either side of a hidden character are two runs",
+      "text": "e\u0301\u0301\u200b\u0301\u0301\u0301",
+      "at": 4, "code": "U+200B", "at_lines": 4, "code_lines": "U+200B",
+      "visible": "e\u0301\u0301\u27e8U+200B\u27e9\u0301\u0301\u27e8\u2026\u27e9",
+      "line": "e\u0301\u0301\u27e8U+200B\u27e9\u0301\u0301\u27e8\u2026\u27e9"
+    },
+    {
+      "name": "marks either side of a line feed are two runs",
+      "text": "a\u0301\u0301\n\u0301\u0301",
+      "at": 4, "code": "U+000A", "at_lines": 0, "code_lines": "",
+      "visible": "a\u0301\u0301\n\u0301\u0301",
+      "line": "a\u0301\u0301\u27e8U+000A\u27e9\u0301\u0301"
+    }
+  ]
+}
