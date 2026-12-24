@@ -22,6 +22,13 @@ those decisions in their "owner decisions" sections.
   `displayIconUrl` refused) and refuses a value of a type it does not know. Read as a list
   and not refused, because one value for a list is ordinary GraphQL; awaits the owner's
   confirmation.
+- `261224-202544-01-github-graphql-one-value-for-a-list.md`: the GitHub classifier reads
+  every argument the same way (`repository`, `compare`, `search`, ID and URL collection, each
+  mutation's rule). One file change given for `createCommitOnBranch`'s `additions` or
+  `deletions` is checked for `.github/workflows/` like a list of one (as a literal it was
+  passed over), and that rule refuses file changes it cannot read. One ID for a list of IDs
+  is resolved and attributed in every form; in a variable it was refused and is accepted
+  now, needing what the list of one needs (awaits the owner's confirmation).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

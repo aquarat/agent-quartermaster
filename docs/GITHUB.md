@@ -659,6 +659,15 @@ level and capabilities; a call that maps to nothing is refused.
     touches, an owner adds nothing, a ProjectV2 node needs `account`, and an ID that resolves
     to nothing refuses the call. An attributed argument opens nothing: what the selection
     reads is judged by the own-and-foreign rules above.
+  * **Arguments are read as GraphQL's input coercion gives them to GitHub** (decisions
+    `261224-202254-01` and `261224-202544-01`): one value written where the schema has a list
+    is the list of that value, as a literal and through a variable or a variable's default,
+    at any depth. Every argument the walk reads is first put in that form, in queries and
+    mutations alike: one file change of `createCommitOnBranch` given without brackets is
+    checked for `.github/workflows/` like a list of one, and one ID given for a list of IDs
+    is resolved and attributed like a list of one. Arguments that cannot be put in the form
+    the schema gives them refuse the call (400), and `createCommitOnBranch` refuses file
+    changes it cannot read, never passes over them.
   * **Type lookups** (decision `261223-143804-01`). gh asks what a type has before it builds
     a query (`PullRequest: __type(name: "PullRequest") { fields(includeDeprecated: true) {
     name } }` before `pr merge`, `pr checks`, `pr status`, `release list`, `issue develop` and

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/aquarat/agent-quartermaster/internal/ghaccess"
+	"github.com/aquarat/agent-quartermaster/internal/server/gqlargs"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/gqlerror"
@@ -488,7 +489,7 @@ func (g *gqlWalk) query(sel ast.SelectionSet) {
 		case strings.HasPrefix(f.Name, "__"):
 			g.fail(refused(introRefusal + ": " + f.Name + " is not supported"))
 		case f.Name == "repository":
-			args := f.ArgumentMap(g.vars)
+			args := g.argMap(f)
 			owner, _ := args["owner"].(string)
 			name, _ := args["name"].(string)
 			repo, err := repoName(owner, name)
@@ -568,7 +569,7 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 				g.need(c)
 			}
 			if parent == "Ref" && x.Name == "compare" {
-				if h, _ := x.ArgumentMap(g.vars)["headRef"].(string); strings.Contains(h, ":") {
+				if h, _ := g.argMap(x)["headRef"].(string); strings.Contains(h, ":") {
 					g.fail(refused("GraphQL compare with OWNER:BRANCH names a fork aqmas cannot attribute"))
 					return
 				}
@@ -751,6 +752,20 @@ func (g *gqlWalk) ownerOnly(sel ast.SelectionSet, depth int) bool {
 
 // ---- arguments: IDs and URLs ----
 
+// argMap is a field's arguments as GitHub reads them: variables substituted and every value in
+// the shape its schema type gives it (gqlargs), so one value written where the schema has a
+// list is the list of one that GraphQL's input coercion makes of it, as a literal or through a
+// variable, at any depth. Every read of an argument goes through it. Arguments it cannot shape
+// refuse the call.
+func (g *gqlWalk) argMap(f *ast.Field) map[string]any {
+	args, err := gqlargs.Of(g.sch, f, g.vars)
+	if err != nil {
+		g.fail(badReq("GraphQL arguments of " + f.Name + ": " + err.Error()))
+		return map[string]any{}
+	}
+	return args
+}
+
 // args collects the ID-typed values of a field's arguments (resolved later; after resolution a
 // new one is refused) and refuses URL-typed arguments that are not plain links.
 func (g *gqlWalk) args(f *ast.Field) {
@@ -765,7 +780,7 @@ func (g *gqlWalk) idArgs(f *ast.Field) []string {
 	if f.Definition == nil {
 		return nil
 	}
-	args := f.ArgumentMap(g.vars)
+	args := g.argMap(f)
 	var out []string
 	for _, a := range f.Definition.Arguments {
 		g.collectIDs(a.Name, a.Type, args[a.Name], &out, 0)
@@ -1036,12 +1051,28 @@ func commitOnBranch(g *gqlWalk, args map[string]any) {
 			g.repos = append(g.repos, r)
 		}
 	}
-	fc, _ := in["fileChanges"].(map[string]any)
+	// argMap has made a list of whatever was written for additions and deletions (one object
+	// is the list of it). Anything else here is refused, never passed over: every path GitHub
+	// reads is checked.
+	fc, ok := in["fileChanges"].(map[string]any)
+	if !ok && in["fileChanges"] != nil {
+		g.fail(badReq("createCommitOnBranch: fileChanges must be an object"))
+		return
+	}
 	for _, k := range []string{"additions", "deletions"} {
-		list, _ := fc[k].([]any)
+		list, ok := fc[k].([]any)
+		if !ok && fc[k] != nil {
+			g.fail(badReq("createCommitOnBranch: fileChanges." + k + " must be a list"))
+			return
+		}
 		for _, e := range list {
 			m, _ := e.(map[string]any)
-			if p, _ := m["path"].(string); workflowPath(p) {
+			p, ok := m["path"].(string)
+			if !ok {
+				g.fail(badReq("createCommitOnBranch: each of fileChanges." + k + " needs a path"))
+				return
+			}
+			if workflowPath(p) {
 				g.need(ghaccess.CapWorkflows)
 			}
 		}
@@ -1218,7 +1249,7 @@ func (g *gqlWalk) mutation(sel ast.SelectionSet) {
 		}
 		g.args(f)
 		if rule.special != nil {
-			rule.special(g, f.ArgumentMap(g.vars))
+			rule.special(g, g.argMap(f))
 		}
 		if f.Definition != nil {
 			// The payload shows what the mutation touched: own.

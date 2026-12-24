@@ -210,7 +210,7 @@ func (s *searchScan) word(t string) (bound bool, err error) {
 
 // search walks a GraphQL search(query:, type:) field, whose result type is t.
 func (g *gqlWalk) search(f *ast.Field, t string) {
-	args := f.ArgumentMap(g.vars)
+	args := g.argMap(f)
 	q, _ := args["query"].(string)
 	typ, _ := args["type"].(string)
 	// ISSUE_ADVANCED asks for the advanced grammar; every other type may be read in the
