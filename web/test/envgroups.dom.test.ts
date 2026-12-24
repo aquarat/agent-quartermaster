@@ -182,7 +182,7 @@ describe("the multi-set card in a DOM", () => {
     expect(envOrdinary({ ...r, ttl_seconds: -1 })).toBe(false);
     const { releaseMetadata } = await import("../src/envsets");
     const item = (o: Record<string, unknown>) => canonicalJSON({ v: 3, object: "env", action: "approve", id: r.id, installation: seal.installation, epoch: seal.epoch, issued_at: "2026-12-02T10:00:00Z", nonce: "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY", metadata: releaseMetadata(r), ttl_seconds: 300, ...o });
-    expect(checkEnvItem(item({}), { release: r, action: "approve", ttl_seconds: 300 }, seal)).toContain(`${STAGING} revision 7`);
+    expect(checkEnvItem(item({}), { release: r, action: "approve", ttl_seconds: 300 }, seal).head).toContain(`${STAGING} revision 7`);
     for (const bad of [{ ttl_seconds: 600 }, { standing_seconds: 3600 }, { metadata: releaseMetadata({ ...r, revision: 6 }) }, { action: "deny" }])
       expect(() => checkEnvItem(item(bad), { release: r, action: "approve", ttl_seconds: 300 }, seal)).toThrow();
     // Beyond what was asked: refused before anything is sent.

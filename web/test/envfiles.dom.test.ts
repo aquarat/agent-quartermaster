@@ -145,8 +145,12 @@ describe("only, files and file entries on the page", () => {
     expect(envOrdinary(r)).toBe(true);
     const item = canonicalJSON({ v: 3, object: "env", action: "approve", id: r.id, installation: seal.installation, epoch: seal.epoch, issued_at: "2026-12-08T10:00:00Z", nonce: "eF7Z5L1MoLqoPME89_ZWb0B7oxVojEHlFqUgjiNAtzY", metadata: goRelease(r), ttl_seconds: 300 });
     const shown = checkEnvItem(item, { release: r, action: "approve", ttl_seconds: 300 }, seal);
-    expect(shown).toContain("Only these 2 of the set's 3 keys; not released: TLS_KEY.");
-    expect(shown).toContain("Files: TLS_CERT");
+    expect(shown.head).toContain("Only these 2 of the set's 3 keys; not released: TLS_KEY.");
+    expect(shown.head).toContain("Files: TLS_CERT");
+    // The requester's reason and the signed text are parts of their own, never in the words.
+    expect(shown.reason).toBe(r.reason);
+    expect(shown.text).toBe(item);
+    expect(shown.head).not.toContain(r.reason);
     const without = JSON.parse(goRelease(r)) as Record<string, unknown>;
     delete without["only"];
     expect(() => checkEnvItem(canonicalJSON({ ...JSON.parse(item), metadata: JSON.stringify(without) }), { release: r, action: "approve", ttl_seconds: 300 }, seal)).toThrow();

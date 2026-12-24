@@ -8,6 +8,7 @@ import { type PendingItem, type PasskeyInfo } from "./types";
 import { mismatches, parseCanonical, describe, sshUnbound } from "./canonical";
 import { targetForPending } from "./flows";
 import { h, replace } from "./dom";
+import { reasonBox } from "./card";
 import { newestFirst, visibleText } from "./format";
 import { isHigh, splitFlags } from "./execspec";
 import { commandWords } from "./exec";
@@ -151,16 +152,29 @@ function checkOrdinary(text: string, s: Selection) {
     throw Error("Decision does not match the selected card");
   return c;
 }
-const facts = (text: string, s: Selection) => {
+/** One decision of a Batch or window review, in three parts that are drawn apart
+ * (reviewBlocks): this page's words for the signed text, the requester's own words (never
+ * checked; up to 500 bytes that may hold line breaks), and the signed text itself. */
+export interface ReviewItem {
+  head: string;
+  reason: string;
+  text: string;
+}
+const facts = (text: string, s: Selection): ReviewItem => {
   const d = describe(checkOrdinary(text, s));
-  return [
-    `Ref ${s.item.id.slice(-6)} · ${d.headline}`,
-    ...d.fields.map(([k, v]) => `${k}: ${v}`),
-    ...d.warnings,
-    `Requester explanation (unverified): ${s.item.reason}`,
+  return {
+    head: [`Ref ${s.item.id.slice(-6)} · ${d.headline}`, ...d.fields.map(([k, v]) => `${k}: ${v}`), ...d.warnings].join("\n"),
+    reason: s.item.reason,
     text,
-  ].join("\n");
+  };
 };
+/** A review as it is drawn: one block per decision, the requester's reason in the fenced
+ * "Agent says, unverified" box of a card. Inside one block of text its line breaks could draw
+ * lines that read as the page's own (another Ref, a field, a warning, a copy of the signed
+ * text). */
+export function reviewBlocks(items: ReviewItem[]): HTMLElement[] {
+  return items.map((x) => h("div", { class: "review-item" }, h("pre", { class: "review-head" }, visibleText(x.head)), reasonBox(x.reason), h("pre", { class: "review-signed" }, visibleText(x.text))));
+}
 /** An env release in a Batch (0.15.0): ordinary risk only — a finite duration within what
  * was asked and the set's soft cap, no "don't ask again", never aqmas get. */
 export type EnvSelection = {
@@ -176,17 +190,17 @@ const envChoice = (s: EnvSelection) => ({ id: s.release.id, action: s.action, tt
 /** A description proposal accepted exactly as proposed (docs/API.md "Description proposals
  * in a Batch"): editing or discarding one is an individual tap. */
 export type DescribeSelection = { proposal: DescribeProposal; items: DescribeItem[] | undefined };
-export function checkDescribeItem(text: string, s: DescribeSelection, v: SealView) {
+export function checkDescribeItem(text: string, s: DescribeSelection, v: SealView): ReviewItem {
   checkReviewText(text, batchExpectation(s.items, s.proposal, v));
   const p = s.proposal;
-  return [`Ref ${p.id.slice(-6)} · accept the description ${p.host} proposed for ${p.path}`, `Requester explanation (unverified): ${p.reason}`, text].join("\n"); // shown in a <pre> through visibleText
+  return { head: `Ref ${p.id.slice(-6)} · accept the description ${p.host} proposed for ${p.path}`, reason: p.reason, text };
 }
-export function checkEnvItem(text: string, s: EnvSelection, v: SealView) {
+export function checkEnvItem(text: string, s: EnvSelection, v: SealView): ReviewItem {
   const r = s.release, ttl = envChoice(s).ttl_seconds;
   if (!envOrdinary(r) || (s.action === "approve" && (ttl < 1 || ttl > r.ttl_seconds || (r.soft_cap_seconds > 0 && ttl > r.soft_cap_seconds))))
     throw Error("This env release needs its own tap");
   checkReviewText(text, { v: 3, object: "env", action: s.action, id: r.id, installation: v.installation, epoch: v.epoch, metadata: releaseMetadata(r), ttl_seconds: ttl });
-  return [`Ref ${r.id.slice(-6)} · ${s.action === "approve" ? `approve for ${ttl} seconds` : "deny"} · ${r.path} revision ${r.revision}`, modeWords(r.mode, r.host, releasedNames(r)), onlyWords(r), filesWords(r.files), `Requester explanation (unverified): ${r.reason}`, text].filter(Boolean).join("\n");
+  return { head: [`Ref ${r.id.slice(-6)} · ${s.action === "approve" ? `approve for ${ttl} seconds` : "deny"} · ${r.path} revision ${r.revision}`, modeWords(r.mode, r.host, releasedNames(r)), onlyWords(r), filesWords(r.files)].filter(Boolean).join("\n"), reason: r.reason, text };
 }
 export async function batchReview(
   api: Api,
@@ -255,7 +269,8 @@ export async function batchReview(
     rp,
   );
   return {
-    text: details.join("\n\n"),
+    /** One per decision, in the order of the signed list. */
+    items: details,
     /** What the tap opens, for the card (format 2). */
     opens: tap.lines,
     tap: async (auth: Authenticator) =>
@@ -357,7 +372,7 @@ export class TabWindow {
       )
     )
       throw Error("Proposal exceeds the signed window");
-    const text = facts(p.canonical, s),
+    const item = facts(p.canonical, s),
       bytes = msg(
         c.install,
         c.r.id,
@@ -368,7 +383,7 @@ export class TabWindow {
         ),
       );
     return {
-      text,
+      item,
       confirm: async () => {
         if (this.current !== c) throw Error("Window ended");
         const proof = encode(
@@ -451,7 +466,7 @@ export function multiPanel(
       replace(
         review,
         opensList(p.opens),
-        h("pre", null, visibleText(p.text)),
+        reviewBlocks(p.items),
         button(
           `Decide ${selected.length + env.length + desc.length} with passkey`,
           async () => {
@@ -511,7 +526,7 @@ export function multiPanel(
               const p = await tab.prepare(selection());
               replace(
                 review,
-                h("pre", null, visibleText(p.text)),
+                reviewBlocks([p.item]),
                 button(
                   "Confirm under window",
                   async () => {

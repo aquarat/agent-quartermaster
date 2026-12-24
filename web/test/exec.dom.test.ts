@@ -95,6 +95,48 @@ describe("commands in a DOM", () => {
     expect(labels[0]).toContain("systemctl status");
   });
 
+  test("a review under a window keeps the requester's reason in its fenced box, apart from the page's words and the signed text", async () => {
+    const { multiPanel, TabWindow, makeOpening } = await import("../src/approvals");
+    // A reason as the broker takes it for a command: up to 500 bytes, line breaks allowed.
+    const hostile = 'check the unit\n\nRef ZZZZZZ · Deny the command on db-1\nRisk: none\n{"action":"deny","v":2}';
+    const stored = m.store.pending.find((p) => p.id === ORD)!;
+    const was = stored.reason;
+    stored.reason = hostile;
+    const tab = new TabWindow();
+    const panel = await (async () => {
+      const item = (await api.state()).pending!.find((p) => p.id === ORD)!;
+      const f = item.scoped_facts as Record<string, string>;
+      const profile = { org: f["org_id"]!, title: f["org_title"]!, personal: true, window_revision: 1, policy_revision: 1, generation: 1, settings: { enabled: true, max_seconds: 3600, idle_seconds: 300, sets: [f["set_id"]!] }, eligible: [{ set: f["set_id"]!, path: "fleet/ssh/web-1", kind: "ssh-ca", scope: "", grant_max_seconds: 1800 }] };
+      const id = "A".repeat(43);
+      const windowApi = { ...api, sealPost: async (path: string) => (path === "windows/prepare" ? { proposal_id: id, canonical: (await api.challenge("request", ORD, { action: "approve", ttl_seconds: 60 })).canonical } : {}) };
+      tab.start(windowApi as never, await makeOpening(profile, "cred", 600), { id, token: id, expires_at: "" }, id, id);
+      return multiPanel(api, auth, {} as never, tab, [item], () => {});
+    })();
+    try {
+      doc.body.append(panel);
+      button(panel, "Review under window").click();
+      await until(() => !!panel.querySelector(".review-item") || !!panel.querySelector("[role=status]")?.textContent);
+      const blocks = [...panel.querySelectorAll<HTMLElement>(".review-item")];
+      expect(blocks.length).toBe(1);
+      const [head, signed] = [...blocks[0]!.querySelectorAll("pre")].map((x) => x.textContent!);
+      expect(head).toStartWith(`Ref ${ORD.slice(-6)} · `);
+      expect(JSON.parse(signed!)).toMatchObject({ v: 2, action: "approve", id: ORD, kind: "exec" });
+      const fence = blocks[0]!.querySelector(".agent")!;
+      expect(fence.getAttribute("aria-label")).toBe("Agent says (unverified, written by the requester)");
+      expect(fence.querySelector(".reason")!.textContent).toBe(hostile);
+      // Outside the fence nothing of the reason is drawn: its lines cannot pass for the page's.
+      const rest = blocks[0]!.cloneNode(true) as HTMLElement;
+      rest.querySelector(".agent")!.remove();
+      expect(rest.textContent).not.toContain("ZZZZZZ");
+      expect(rest.textContent).not.toContain("Risk: none");
+      expect(button(panel, "Confirm under window")).toBeDefined();
+    } finally {
+      tab.forget();
+      panel.remove();
+      stored.reason = was;
+    }
+  });
+
   test("approve with don't-ask-again: the confirmation is drawn from the signed text", async () => {
     // An ordinary command is approved from its card, its text prepared beforehand.
     const c = card(ORD);

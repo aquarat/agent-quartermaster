@@ -1926,6 +1926,9 @@ a.btn {
 .badge.buckets-open.open, .bucket .badge.open { background: var(--warn-bg); color: var(--warn-ink); }
 .open-lines { margin: 0.5rem 0; padding: 0.5rem 0.75rem 0.5rem 1.75rem; background: var(--warn-bg); color: var(--warn-ink); border-radius: 6px; }
 p.open-lines { padding-left: 0.75rem; background: none; color: var(--muted); }
+/* A Batch or window review: one block per decision, the requester's reason in its fence. */
+.review-item { display: grid; gap: 0.5rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+.review-item pre { margin: 0; }
 .buckets .scope { border-top: 1px solid var(--line); padding-top: 0.5rem; margin-top: 0.5rem; }
 .buckets .scope-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .buckets .scope-head h3 { margin: 0; }

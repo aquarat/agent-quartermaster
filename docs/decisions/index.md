@@ -18,6 +18,9 @@ those decisions in their "owner decisions" sections.
   the card it was on when the list moves another under it; focus that moves to another card
   never lands on a button that signs in one press (it goes to the card). A key press on a
   focused button and the list moving up after the owner's own decision are not held back.
+- `261224-203609-01-batch-review-reason-fenced.md`: a Batch or window review is one block per
+  decision, in three separate parts: the page's words for the signed text, the requester's
+  reason in the fenced "Agent says, unverified" box of a card, and the signed text.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

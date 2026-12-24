@@ -256,7 +256,9 @@ describe("Descriptions in a DOM", () => {
     const { canonicalJSON } = await import("../src/vault");
     const exp = batchExpectation(state.descriptions, p, seal);
     const text = canonicalJSON({ ...exp, issued_at: "2026-12-05T10:00:00Z", nonce: "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ" });
-    expect(checkDescribeItem(text, { proposal: p, items: state.descriptions }, seal)).toContain("accept the description laptop proposed for club/website/deploy");
+    const shown = checkDescribeItem(text, { proposal: p, items: state.descriptions }, seal);
+    expect(shown.head).toContain("accept the description laptop proposed for club/website/deploy");
+    expect(shown).toMatchObject({ reason: p.reason, text });
     // An edited accept is not a batch item.
     const it = itemOf(state.descriptions, p.set_id)!;
     const edited = describeMetadata({ action: "describe-accept", target: it, path: p.path, old: p.old, old_revision: p.old_revision, proposed: p.proposed, new: { ...p.proposed, text: "other" }, host: p.host, enrollment: p.enrollment, address: p.address });
