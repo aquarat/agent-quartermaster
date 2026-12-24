@@ -155,6 +155,11 @@ checks it against `ca_cert_pem`.
 - At most 5 pending requests per host (429 `rate_limited`). Undecided requests expire after
   `ttl.pending_expiry_seconds` (10 min). Requests from a revoked or replaced host cannot be
   approved and are expired on revoke.
+- At most 120 requests an hour from one host that wait for the owner (429 `rate_limited`),
+  whatever became of them, counted over SSH, exec, Cloudflare and bastion requests together:
+  each one notifies the owner, and a withdrawn request frees its pending slot at once. A
+  request approved as it is made (a standing approval, an exec template or rule, an automatic
+  Cloudflare scope) is not counted and never refused by this limit.
 - `approve_url` = `<public_base_url>/#r=<id>` (the UI scrolls to and highlights that card).
 
 ### GET /v1/requests/{id}  (long-poll)
@@ -3189,7 +3194,8 @@ generic request endpoints (`/v1/requests…`, batches, windows) answer 404 or re
 * `POST /v1/bastion/requests {level, public_key, reason, ttl_seconds, requester}` → 201
   `RequestCreated`. `level`: `inspect` | `root`. `reason` is required. `ttl_seconds` 0 means
   the default (inspect 3600, root 1800); it is clamped to the level's maximum (root 3600).
-  `root` from a host or address that is not on root's allowlist → 403, nothing queued.
+  `root` from a host or address that is not on root's allowlist → 403, nothing queued. The
+  limits of `POST /v1/requests` apply (5 pending, 120 an hour that wait for the owner).
 * `GET /v1/bastion/requests/{id}?wait=` → `RequestStatus`. The grant is `{id, kind:"bastion",
   not_before, not_after, ssh{certificate, principals, target_host, target_address,
   target_port, login_user, known_hosts_line}}`. Inspect: the certificate on every poll. Root:
@@ -3728,7 +3734,9 @@ and templates: `internal/execspec`. Exec exists only after the organisation cut-
   never pending; the message is one line: `the command is too hard to read to put before the
   owner: <where>: <what>; ... Write a plainer command: ...` (where: `word N "text"`, `word N at
   "text"` or `stdin line N "text"`). Audited `exec_refused` (host, login user, target, argv,
-  stdin size, the findings). A high finding adds the flag `analysis`: high tier.
+  stdin size, the findings). After 60 refusals of one host in an hour, a further refused
+  command is 429 `rate_limited` and not audited (the count is kept in memory; a restart of the
+  broker starts it again). A high finding adds the flag `analysis`: high tier.
 * `201 RequestCreated`; `status` is already `approved` when a template, an exec "don't ask
   again" rule or an SSH standing rule decided it (never for the high tier).
 
@@ -4079,7 +4087,9 @@ cleared when the version changed. Informational only: nothing is decided by them
   from the process that replaced itself). A result is recorded, audited
   (`fleet_upgrade_upgraded` / `fleet_upgrade_failed`, actor `host:<name>`) and announced to
   open pages when it differs from the host's last one or that one is an hour old; the same
-  outcome again within the hour only counts as a check-in. 503 `unavailable` while the broker
+  outcome again within the hour only counts as a check-in. At most 12 outcomes of one host
+  are recorded in an hour (one per check-in interval), whatever they say: a report beyond
+  that only counts as a check-in too (the count is kept in memory). 503 `unavailable` while the broker
   is not serving normally (maintenance, migration): the CLI retries later. A bastion before
   0.13.0 answers 404: the CLI then does nothing.
 

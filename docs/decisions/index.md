@@ -22,6 +22,12 @@ those decisions in their "owner decisions" sections.
   agent's key may still be pinned unchecked when a machine answered without a key, and the
   card says so (the owner's to confirm, with the fixed sentences); a key the broker reads is
   held to the 2048-bit RSA floor; a second reading only when a machine answered.
+- `261224-203153-01-per-host-hourly-bounds.md`: one host may make 120 requests an hour that
+  wait for the owner (SSH, exec, Cloudflare and bastion together, whatever became of them;
+  requests approved as they are made are not counted), have 12 upgrade outcomes an hour
+  recorded with its fleet check-ins, and have 60 commands an hour refused by the static
+  analysis before the answer is 429; the last two counts are in memory; no configuration key
+  and no schema change; the numbers are the owner's to confirm.
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

@@ -100,6 +100,11 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 	// refused before the owner is asked; a high finding makes the request high tier.
 	report := execAnalysis(spec)
 	if err := commandRefusal(report, spec.Argv, spec.Stdin); err != nil {
+		// Each refusal is audited and asks nobody: an hourly bound per host (hostlimit.go).
+		if !s.hourly.execRefused.take(h.ID, now, execRefusedPerHour) {
+			s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("the broker refused %d commands of this host in the last hour as unreadable: stop, and write the command plainly (docs/EXEC.md)", execRefusedPerHour)})
+			return
+		}
 		_ = s.store.Tx(ctx, func(q *store.Q) error {
 			return q.Audit(ctx, now, "host:"+h.Name, "exec_refused", "host:"+h.Name, truncUTF8(fmt.Sprintf("exec %s@%s argv=%s stdin=%d findings=%s",
 				e.LoginUser, tgt.Name, execspec.EncodeArgv(spec.Argv), len(spec.Stdin), cmdcheck.Encode(report.Findings)), 12<<10))
@@ -169,6 +174,9 @@ func (s *Server) handleCreateExec(w http.ResponseWriter, r *http.Request, h *sto
 				return err
 			} else if n >= MaxPendingPerHost {
 				return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending requests from this host"}
+			}
+			if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
+				return err
 			}
 			if err := q.InsertPersonalRequest(ctx, req); err != nil {
 				return err

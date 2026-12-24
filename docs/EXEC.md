@@ -306,7 +306,8 @@ exec request when it is made, and again wherever the broker builds the card or t
   refused part and what to do (plain argv, no eval or command substitution, literal names and
   paths, one step per request; AGENTS.md "Writing commands that pass"). The CLI and the MCP
   tool run the same analysis first and refuse with exit 2. A refusal is audited
-  (`exec_refused`).
+  (`exec_refused`); after 60 refusals of one host in an hour the broker answers 429
+  `rate_limited` to a further refused command, and does not audit it.
 * **Refused** (never shown to the owner): `eval`; a computed, spliced, escaped, globbed or
   non-ASCII program name; a computed script, sourced file or decoded/downloaded code run by a
   shell or interpreter (also `xargs sh -c` without a script); a file the command wrote and then

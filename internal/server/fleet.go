@@ -147,7 +147,20 @@ func (s *Server) fleetCheckin(w http.ResponseWriter, r *http.Request, h *store.H
 	}
 	ctx := r.Context()
 	now := s.now()
+	// An outcome that differs from the last one is recorded whatever it says, so equality
+	// bounds nothing by itself: past fleetReportsPerHour recorded outcomes in an hour, a
+	// report only counts as a check-in too. The place is taken here and given back when
+	// nothing was recorded.
+	took := in.Result != nil && s.hourly.fleetReports.take(h.ID, now, fleetReportsPerHour)
+	if !took {
+		in.Result = nil
+	}
 	recorded := false
+	defer func() {
+		if took && !recorded {
+			s.hourly.fleetReports.giveBack(h.ID, now)
+		}
+	}()
 	if err := s.store.Tx(ctx, func(q *store.Q) error {
 		if res := in.Result; res != nil {
 			// The same outcome again (a release that keeps failing) is recorded, audited and

@@ -439,6 +439,18 @@ func (q *Q) CountPendingRequests(ctx context.Context, hostID int64, now time.Tim
 	return n, err
 }
 
+// CountWaitedRequests counts the requests of one host made after t that waited for the owner,
+// whatever became of them. A request approved in the transaction that made it (a standing
+// rule, a template, an automatic scope) is the only kind whose decision carries the time of
+// its creation while it is approved (or its grant revoked): the owner's tap always comes
+// later, and a request cancelled, denied or expired counts whatever its times.
+func (q *Q) CountWaitedRequests(ctx context.Context, hostID int64, t time.Time) (int, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM requests WHERE host_id = ? AND created_at > ?
+		AND NOT (status IN ('approved','revoked') AND decided_at IS NOT NULL AND decided_at = created_at)`, hostID, ms(t)).Scan(&n)
+	return n, err
+}
+
 // DecideEnrollment moves a pending, unexpired enrollment to approved/denied.
 func (q *Q) DecideEnrollment(ctx context.Context, id, status, note, certPEM string, now time.Time) error {
 	return one(q.q.ExecContext(ctx, `UPDATE enrollments SET status = ?, decision_note = ?, cert_pem = ?, decided_at = ?

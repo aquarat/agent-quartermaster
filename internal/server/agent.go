@@ -587,6 +587,9 @@ func (s *Server) handleCreateRequest(w http.ResponseWriter, r *http.Request, h *
 		} else if n >= MaxPendingPerHost {
 			return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending requests from this host"}
 		}
+		if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
+			return err
+		}
 		if err := q.InsertPersonalRequest(ctx, req); err != nil {
 			return err
 		}

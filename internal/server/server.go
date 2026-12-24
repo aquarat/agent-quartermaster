@@ -138,6 +138,8 @@ type Server struct {
 	// only); fleet throttles recording what each host's CLI reports (fleet.go).
 	fleetOn bool
 	fleet   fleetState
+	// hourly are the hourly per-host counts kept in memory (hostlimit.go).
+	hourly hostLimits
 	// wl throttles the audit of workload check refusals (workload.go).
 	wl wlState
 	// tree holds the "don't ask again" rules for tree reads armed in this process, and the

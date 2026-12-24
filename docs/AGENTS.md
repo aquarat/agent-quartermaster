@@ -1046,7 +1046,8 @@ Messages you may see:
   after the bastion restarted). The request is fine; the owner needs one more tap.
 - "refusing to replace inherited NAME": that variable is already set in your environment;
   unset it or use `--env`.
-- `rate_limited`: too many pending requests. Wait for the owner; do not add more.
+- `rate_limited`: too many pending requests, or too many in the last hour (the message says
+  which). Wait for the owner; do not add more, and do not ask and withdraw in a loop.
 - `no_grant` (`aqmas tree get`): no live read grant of this host covers that path; ask with
   `aqmas tree request PATH --why "..."`. From the Cloudflare proxy: no grant you offered covers
   the call; ask with the request aqmas prints (Cloudflare above).
