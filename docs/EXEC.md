@@ -333,13 +333,15 @@ exec request when it is made, and again wherever the broker builds the card or t
     as a container given the host is;
   * *service disruption*: reboot, poweroff, shutdown, `systemctl isolate|rescue|...`,
     `systemctl start|restart` of a shutdown, sleep or rescue unit (`poweroff.target`,
-    `reboot.target`, `systemd-halt.service`, ...), `/proc/sysrq-trigger`; `systemctl
+    `reboot.target`, `systemd-halt.service`, ..., or a unit pattern that matches one, `'*'`
+    included), `/proc/sysrq-trigger`; `systemctl
     daemon-reexec` (a warning); `systemctl set-environment|import-environment` of a name the
     exec request itself may not set (refused, as after `env`); `systemctl -H HOST` is network
     egress to that host; `systemctl stop|disable|mask|kill` (and `service ... stop`) of a unit
     the host needs to stay reachable (sshd, aqmasd, networking, NetworkManager, resolved, dbus,
     docker, tailscaled, cloudflared, the firewall, ...) high, of another unit a note; restarting
-    such a unit a warning (a unit pattern such as `'*'` counts as such a unit);
+    such a unit a warning (a unit pattern that matches one, such as `'ssh*'`, counts as such a
+    unit);
     `iptables -F|-X|-P`, a `DROP`/`REJECT` rule without a source or on port 22, `nft flush` or
     a drop rule, `iptables-restore`, `ufw disable|reset|default deny|deny 22`; interfaces,
     addresses or routes taken down (`ip route del|replace default`, `tailscale down`, `wg-quick

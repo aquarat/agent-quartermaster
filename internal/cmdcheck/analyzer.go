@@ -106,6 +106,7 @@ type analyzer struct {
 	funcs    map[string]bool // functions and aliases defined in the scripts so far
 	written  map[string]bool // literal paths the command writes (to refuse running them)
 	cwd      string          // the working directory of the command ("" is the login user's home)
+	trails   int             // commands read behind a first word that is in no list (rules.go trailing)
 }
 
 func (a *analyzer) add(code string, at span) {

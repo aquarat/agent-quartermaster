@@ -472,6 +472,7 @@ func TestSystemctlVerbsAndOptions(t *testing.T) {
 		{argv: []string{"systemctl", "restart", "reboot.target"}, codes: []string{"service.reboot"}},
 		{argv: []string{"systemctl", "reload-or-restart", "rescue.target"}, codes: []string{"service.reboot"}},
 		{argv: []string{"systemctl", "start", "power*.target"}, codes: []string{"service.reboot"}},
+		{argv: []string{"systemctl", "restart", "*"}, codes: []string{"service.reboot"}},
 		{argv: []string{"sudo", "systemctl", "start", "poweroff.target"}, codes: []string{"service.reboot"}},
 		{argv: []string{"systemctl", "set-environment", "LD_PRELOAD=/tmp/x.so"}, codes: []string{"dynamic.env-change"}},
 		{argv: []string{"systemctl", "--user", "set-environment", "PATH=/tmp/bin"}, codes: []string{"dynamic.path-change"}},
@@ -570,6 +571,8 @@ func TestTooManyWrappersAreRefused(t *testing.T) {
 		wrapped(MaxWrappers+20, "true"),
 		append([]string{"find", "/tmp", "-exec"}, append(wrapped(MaxWrappers, "true"), ";")...),
 		{"sh", "-c", strings.Join(wrapped(MaxWrappers, "true"), " ")},
+		// Programs in no list between the wrappers: each is read through once, and no more.
+		strings.Fields(strings.Repeat("frobnicate env ", MaxWrappers+1) + "true"),
 	} {
 		r := Analyze(argv, nil, nil)
 		if !r.Refused() || !slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Code == "limits.wrappers" }) {

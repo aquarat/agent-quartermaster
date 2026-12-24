@@ -356,6 +356,11 @@ func (a *analyzer) trailing(ws []cword, in input, dyn bool) {
 		if !ws[i].lit || !execspec.ListedProgram(ws[i].val) {
 			continue
 		}
+		// Each such reading may find another one behind it: no more of them than wrappers.
+		if a.trails++; a.trails > MaxWrappers {
+			a.add("limits.wrappers", ws[i].at)
+			return
+		}
 		switch {
 		case dyn:
 			a.simpleDyn(ws[i:], 0)
