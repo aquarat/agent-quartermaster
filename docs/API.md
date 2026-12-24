@@ -4456,7 +4456,8 @@ the raw key.
   max_ttl_seconds, max_uses, operations, organisations, projects, resources}`; every list 1 to
   32 names, each in the launcher's ceiling; `max_ttl_seconds` 60 up to the ceiling's;
   `max_uses` 1 up to the ceiling's; `max_grants_per_hour` 1 to 600; `duration_seconds` 60 to
-  86400; 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
+  `ttl.auto_approval_hours` in seconds (86400 unless set, at most 2592000; the page offers up
+  to 86400); 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
   (or, for `automatic-on`, the launcher is not active), and for an approval when the host's
   enrolment ended, the launcher was revoked, the workload ended, the grant no longer fits the
   ceiling or the admission, or (0.24.0) a launcher's project is not a project tag on a live
@@ -4591,8 +4592,8 @@ organisation.
 * `POST /api/ui/tree/challenge` `{action, id, ttl_seconds?, standing_seconds?}` →
   `ChallengeResponse`. `action` `read-approve`, `read-deny`, `write-approve`, `write-deny`. For
   `read-approve`: `ttl_seconds` 1 to what was asked, `standing_seconds` 0 or at least
-  `ttl_seconds` and at most `max_rule_seconds` (the smaller of a day and the class's
-  `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
+  `ttl_seconds` and at most `max_rule_seconds` (the smaller of `ttl.rule_max_hours`, a day
+  unless set, and the class's `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
   or the host's enrolment ended; for `write-approve`, 409 when any value or revision changed
   since the proposal, and the batch becomes `stale`.
 * `POST /api/ui/tree/decide` `DecideRequest {challenge_id, assertion, note?}` → the decided
@@ -4600,7 +4601,7 @@ organisation.
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
 * `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
-  a rule every live grant it approved, listed or not. Session only.
+  a rule every live grant it approved, listed or not. The owner's session, no passkey.
 
 ## Canonical text (object `tree`, version 1)
 
@@ -4608,7 +4609,9 @@ Keys: the common ones and `params`, the compact JSON of the record (encoding/jso
 alphabetical order, no HTML escaping) whose `request` equals `id`:
 
 * `read-approve`, `read-deny`: `{address, enrollment, host, path, request, standing_seconds,
-  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 86400, always 0 for a
+  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 2592000 (what the text's
+  own check and the page accept: `ttl.rule_max_hours` at its highest; the broker holds an
+  approval to `max_rule_seconds`, 86400 unless the configuration allows more), always 0 for a
   refusal (which signs the length that was asked).
 * `write-approve`, `write-deny`: `{address, enrollment, host, request, writes}`; each write
   `{action, new, old, path, revision}` with `action` one of `fleet:off`, `org_policy:replace`,
