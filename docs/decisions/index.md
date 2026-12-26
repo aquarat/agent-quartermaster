@@ -22,6 +22,223 @@ those decisions in their "owner decisions" sections.
   now on every line it logs; emoji written with a joiner or a variation selector are refused
   (awaits the owner's confirmation); the owner's own text, exec commands and configuration
   proposals keep their rules; shared cases in `test/vectors/plaintext.json`.
+## Exec: the risk tier after an independent security review (after 0.27.0)
+
+- `261224-203815-01-exec-paths-working-directory.md`: the command analysis is told where the
+  command runs (`cmdcheck.AnalyzeIn`; the login user's home without a `cwd`) and reads a
+  relative path against it, so `.ssh/id_ed25519`, `.bashrc` and `../../etc/shadow` are judged
+  as their absolute spellings are; the `/proc` names of the root and of the working directory
+  are replaced by what they name; a path is judged as it resolves and as it is written (never
+  lower); under a `cwd` a relative dot path is also read as in a home (awaits the owner);
+  wildcards in a relative pattern skip dot files as the shell does.
+- `261224-205121-01-exec-unknown-first-word.md`: a new list `plain` (programs that take plain
+  arguments and run none of them; its content awaits the owner); after a first word that is
+  neither in it nor flagged by its own name, every later word (and the value of
+  `-name=value`) is a command position, so a wrapper the lists do not name no longer gives a
+  shell, interpreter, privilege tool or wrapper the ordinary tier; the page mirrors the rule
+  (shared vectors `test/vectors/execflags.json`); in the argv the analysis reads the command
+  behind such a word; the helper classifies the resolved file by its name only
+  (`execspec.ResolvedFlags`). Supersedes `261130-140158-01` in part.
+- `261224-205121-02-exec-wrappers-added.md`: `setarch` and its common links, `prlimit`,
+  `runcon`, `logsave`, `systemd-inhibit`, `systemd-cat`, `dbus-run-session` and others are
+  wrappers (flagged, looked through); `split` is `indirect` by its name (`--filter`);
+  `compress-program`, `strip-program`, `use-askpass` and `dbus-daemon` are options that take
+  a command.
+- `261224-205121-03-exec-stored-templates.md`: the list a signed template change replaces is
+  not classified again (`execspec.ValidateStoredTemplates`), so a template stored under
+  shorter lists cannot make the list impossible to change; it approves nothing that is
+  flagged now, and the next change must make it a tap template or remove it.
+- `261224-205557-01-exec-wrapper-limit.md`: more than 16 wrappers in front of one command is
+  refused (`limits.wrappers`) instead of ending the analysis without a finding.
+- `261224-205754-01-exec-packaged-names.md`: shells, interpreters and editors are classified
+  under the names distributions install them by (`vim.tiny`, `emacs-nox`, `bash-static`,
+  `zsh-5.9`, `python3.11-dbg`, `perl5.36-x86_64-linux-gnu`), as patterns in the shared data;
+  the pagers `zless` and friends, `java`, `ftp`, `lftp` and a few more names are interpreters.
+- `261224-205934-01-exec-systemctl-rules.md`: `systemctl start|restart` of a shutdown, sleep
+  or rescue unit is `service.reboot`; `set-environment` and `import-environment` follow the
+  rules of `env NAME=VALUE`; `daemon-reexec` is a warning; `-H` is network egress.
+- `261224-210144-01-exec-curl-rules.md`: curl's `--data-urlencode NAME@FILE`, `--url-query`
+  and `--variable` are uploads; its proxy is a host of its own; `--unix-socket` to a
+  container runtime's socket is high; hosts written as one number, in hexadecimal or octal
+  are classified as the address they are.
+## LLM vetting: fixes from a security review (after 0.27.0)
+
+- `261224-202123-01-vetting-cloudflare-bodies-group.md`: withholding `cloudflare-bodies` did
+  nothing since write bodies became the allow-listed `action.fields`; it now replaces
+  `action.fields` and `action.body_sha256` (a short body can be confirmed from its digest),
+  keeps the size, and leaves the path and query in no group (for the owner); a test builds
+  every kind of input with every group withheld.
+- `261224-202433-01-vetting-unanswered-call-cost.md`: a cloud call that timed out or lost its
+  connection after carrying the request, and so reports no tokens, is costed at an upper bound
+  (a token per request byte, the whole output limit) instead of 0, so caps and a replay's
+  limit count it; not `cost_unknown`, which no cap can count (for the owner).
+- `261224-202715-01-vetting-cloudflare-writes-per-host.md`: of one host's Cloudflare writes at
+  most 20 forwarded and 20 refused ones per ten minutes become vetting inputs (a refused write
+  needs no grant, and one host could keep every vetter's queue full); the rest are dropped
+  before queueing and counted; the proxy's write hook recovers from a panic; the numbers are
+  constants (for the owner).
+## What a web session does without a passkey tap (review of 0.27.0)
+
+- `261224-202043-01-sign-out-everywhere.md`: `POST /api/ui/logout/all` (Settings → Sessions)
+  ends every web session, the calling one included, and every approval window; a session is
+  enough, no passkey tap, because it only takes access away and a signed-out owner signs in
+  first (awaits the owner's confirmation); audited `logout_all` and announced with where it
+  came from; the notices' "sign out everywhere" now names it.
+- `261224-202043-02-config-file-owner-route.md`: `GET /api/ui/config/file` refuses a file
+  that holds `[ntfy] topic_url` or does not parse, as `GET /v2/config` does (409, the same
+  function); refused, not redacted, since no proposal can be waiting against such a file; an
+  answered read is audited `config_file_read` once per session and version of the file.
+- `261224-202043-03-setup-host-key-bound.md`: `POST /api/ui/setup/host-key` connects only for
+  the repository the machine takes releases from (409 for any other), at most 10 times per 10
+  minutes for every session together, and audits each read (`setup_host_key`) before it
+  connects; the setup interop script reads the key after pinning the repository.
+## Notices of what was applied (security review of 0.27.0)
+
+- `261224-202650-01-applied-notice-text.md`: the notice of an applied decision is built in two
+  parts: a fixed part (item, action, what for, host, TTL, the rule, the Ref, `INDEFINITE`,
+  `beyond soft cap`) in one order and never cut, then the text the requester chose (Cloudflare
+  scope parameters, a command), which alone is shortened; a rule is named in the unit it was
+  signed in (`standing 4h`, `standing 3600s`, `standing INDEFINITE`); an ntfy text is at most
+  1000 bytes (was 300), cut between characters. Awaits the owner's confirmation.
+- `261224-203244-01-github-write-notices.md`: what a GitHub write is announced as (push,
+  merge, approval) is set by the rule that recognises the call, not read from the route text,
+  so a pull request merged over REST or GraphQL is announced; a pull request set to merge
+  automatically or queued to merge is announced too (awaits the owner's confirmation); the
+  audit route of a GraphQL mutation names mutations spread from a fragment.
+- `261224-203757-01-batch-window-renewal-notices.md`: a batch sends one notice for each member
+  and a window click one for its decision, each with what was applied (as a tap's notice) and
+  the batch or window; renewing an automatic approval is announced with the time it now ends.
+  One notice per member awaits the owner's confirmation.
+- `261224-204016-01-github-push-detail.md`: a gzip-coded push is inflated to read its ref
+  updates for the audit row and the notice (another content coding on a push is refused); a
+  list of ref updates not read to its end says so. Reading instead of refusing gzip awaits
+  the owner's confirmation.
+## Data tree: a read rule's grants, the audit branch, refused proposals, the owner's routes (security review of 0.27.0)
+
+- `261224-202545-01-tree-rule-grants.md`: ending a "don't ask again" rule for reads ends
+  every live grant it approved, and a grant reads only while its rule has not been ended; a
+  rule holds one live grant per path (a repeat renews it) and at most 16 at once (`429`
+  beyond, no card); the owner's list shows everything the owner approved without a cut,
+  before the grants rules approved. No schema change (the `rule` column since 0.24.0).
+- `261224-204535-01-tree-revoked-grant-ends-its-rule.md`: the owner's End on a grant that a
+  rule approved ends that rule and the other grants it approved (the host's next request is
+  a card again), not the grant the rule came with; the host's own end of such a grant ends
+  that grant only.
+- `261224-202959-01-tree-audit-details-stop-at-listing.md`: in the `audit` branch, the
+  entries about an organisation (`organisation:`, `org_policy:`) and about the host's
+  admissions (`org_host:`) come with their detail only where that organisation admits the
+  host and lets hosts list its items; elsewhere the entry stays and the detail is withheld,
+  because it carries the signed change, which names items and per-item rules. By object, not
+  by content.
+- `261224-203314-01-tree-refused-proposals.md`: a write proposal refused before a card names
+  a setting's current value only where a live read grant of the host covers the path, is
+  audited (`tree_write_refused`) and counts in the host's tree rate (60 a minute with reads
+  and read requests); the yes-or-no answer of the checks themselves stays, on record.
+- `261224-203555-01-tree-page-is-the-owners.md`: `/api/ui/tree`, its `challenge` and its
+  `revoke` take the owner's session only (an empty view, 403 and 403 for anyone else's);
+  what an organisation's approver may see of the tree is left for the owner.
+## Key rules: what ends them, and when they are in force (security review of 0.27.0)
+
+- `261224-202137-01-key-grant-revoke-ends-its-rules.md`: the owner's Revoke of an SSH login
+  grant or a signing grant (`sign-revoke`) also ends the "don't ask again" rule made by that
+  grant's approval and the rule that approved it, each with the grants it approved, as SSH,
+  Cloudflare and env already did; the signed text is unchanged, the audit row and the page's
+  confirmation name the rule; a grant the host gives back itself leaves the rule; the grant
+  whose approval made a rule is not ended by revoking a grant the rule approved (awaits the
+  owner's confirmation).
+- `261224-202505-01-proxy-grant-revoke-ends-the-rule-that-approved-it.md`: the same for
+  GitHub, Forgejo and Linear: revoking a grant that a rule approved (`github-revoke`,
+  `forgejo-revoke`, `linear-revoke`) also ends that rule and its other grants (revoking the
+  grant a rule came with always did); SSH, exec, Cloudflare and env already ended both; a
+  workload launcher's automatic approval and policy automatic approvals are settings with
+  their own off switch and are left as they are.
+- `261224-202751-01-key-rule-in-force-by-its-own-hold.md`: a key rule (SSH logins, signing)
+  approves only while its own hold is on the key's bucket, which the approval that made it,
+  a later login or signing approval for the key (its tap says "re-arms") or a reopen puts
+  there; approving a hand-out of the same key opens the bucket and re-arms nothing (it used
+  to, without the tap saying so). Not taken: listing the re-arm on the hand-out's tap, which
+  would make a break-glass delivery switch the key's unattended rules back on. Awaits the
+  owner's confirmation.
+
+## Signing keys: one key, one scheme (security review of 0.27.0)
+
+- `261224-203114-01-one-key-one-scheme.md`: creating a signing key or an SSH key with a key
+  the broker already holds under another scheme is refused (409), items in the bin included,
+  as `docs/SIGNING.md` "Schemes" says; it was accepted, and the same Ed25519 key under
+  `ed25519` and `ed25519-sha256` made the two items' signatures interchangeable. Existing
+  items are left as they are; the same scheme twice is still accepted.
+## Cloudflare: what the owner is told a call or a scope does (security review of 0.27.0)
+
+- `261224-201923-01-dry-run-mark-ruleset-writes-only.md`: a call is reported as a dry run
+  (audit rows, push, log, `aqmas cf env`) only when its query asks for one and it is a zone
+  ruleset write, where Cloudflare documents `dry_run` and aqmasd compares the snapshots; a
+  `dry_run` parameter on any other route is forwarded and the call reported as the write it
+  is; aqmasd says which calls it treated as dry runs in `X-Aqmas-Dry-Run`, and the CLI marks
+  from that header, not from the query; refusing the parameter elsewhere was not done (an
+  account ruleset plan under `cf.admin` sends it), which the owner may reverse.
+- `261224-201923-02-r2-admin-objects.md`: `cf.r2.admin` no longer switches a bucket's public
+  `r2.dev` address (read only; `cf.admin` or `cf.call` for the switch); lifecycle rules and
+  custom domains stay in the scope, and the page's text says that a lifecycle rule deletes
+  objects and a custom domain makes a bucket public, on any bucket of the account, instead
+  of "no object data"; the pinned description is not reworded (fingerprint); a `bucket`
+  parameter, a higher risk tier and taking the two out as well are left to the owner.
+- `261224-201923-03-cf-read-pages.md`: the automatic `cf.read` lists Pages projects reduced to
+  id, name, subdomain, domains, production branch and creation date (an allow-list,
+  R:pages-projects; Cloudflare's list answers whole projects with their plain-text environment
+  variables, bindings, build configuration and source); a project's deployments and build
+  logs move to `cf.read.private` beside the single project (`cf.pages` keeps its own); the
+  page says that cf.read returns configuration as written (people named in Access policies
+  and email rules, values typed into rules) and no longer "no personal data"; the other
+  cf.read routes are unchanged.
+- `261224-201923-04-cf-call-answers-stay-redacted.md`: a `cf.call` grant's answer keeps the
+  response redaction, so a credential call is made and a secret answered as `client_secret`,
+  `token`, `secret` and the like comes back hidden (an Access service token, a new tunnel, a
+  rotated Turnstile secret), while an API token's `value` and a tunnel's run token come
+  through; the documents and the page's text now say so and no longer send a service token
+  to `cf.call`; passing such a secret through, or refusing the request, is left to the owner.
+## Forgejo: scope checks after the review of 0.27.0
+
+- `261224-202523-01-forgejo-ref-sources-by-lookup.md`: what a new branch, tag or release
+  starts from (`old_ref_name`, `old_branch_name`, `target`, `target_commitish`) must be a
+  branch or tag Forgejo confirms by name, and goes to Forgejo as its full name
+  (`refs/heads/NAME`, `refs/tags/NAME`; `old_branch_name` as `old_ref_name`); a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits) is refused
+  whatever exists. A contributor's decision; the full name in a release's target and the
+  refusal of hex-like names await the owner's confirmation.
+- `261224-202807-01-forgejo-account-card.md`: `account` keeps its routes (issue search,
+  notifications, activity feeds, tracked time) and its card no longer says "never the content
+  of repositories outside the grant": it says that these calls return issues, pull requests,
+  comments and commit messages of every repository the bot can read, and no files. Normal
+  risk as before. A contributor's decision; narrowing instead (a capability of its own, or
+  high risk) awaits the owner.
+- `261224-203121-01-forgejo-ids-outside-the-grant.md`: a repository or team named by ID
+  that the grant does not cover is refused with the answer for an ID Forgejo does not know,
+  and the refusal names nothing.
+- `261224-203121-02-forgejo-pull-files-until-an-empty-page.md`: the workflow-file check
+  before a merge reads the pull request's files until an empty page (one more lookup), not
+  until a page shorter than 50; at most 1000 files or 100 pages.
+## GitHub REST search: names resolved (after 0.27.0)
+
+- `261224-202935-01-github-rest-search-resolves-names.md`: a REST search limited by `repo:`
+  resolves each name as git and GraphQL do and touches the repository it moved to as well;
+  a name that does not resolve is refused; at most 16 names.
+
+## GitHub REST: writes under a repository, a closed list (after 0.27.0)
+
+- `261224-202332-01-github-rest-write-routes-listed.md`: under `/repos/{owner}/{repo}` (and
+  by ID) a write that no rule decides passes as a plain `write` only on a route and method in
+  a closed list (`plainWrites`: issues, pull requests, commits, git data, files, releases,
+  checks, security findings); any other is refused, as a GraphQL mutation outside the table
+  is, so a route GitHub adds, another method on a known route and a route word with a suffix
+  no longer pass with their bodies unread. Reads stay allowed by default. The capability
+  rules are unchanged; `pulls/{n}/update-branch` stays listed and is documented as reaching a
+  fork's head branch (for the owner to confirm, with the list itself).
+- `261224-201847-01-github-issue-dependencies-and-variant-analyses.md`: writes under
+  `issues/{n}/dependencies` (the blocking issue is named by an ID aqmas cannot attribute, as
+  for sub-issues) and under `code-scanning/codeql/variant-analyses` (the body names the
+  repositories a query runs over) are refused; a variant analysis result read by another
+  repository's name touches that repository too; reading dependency lists and an analysis'
+  summary stays a read of the path's repository (residual, for the owner to confirm).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

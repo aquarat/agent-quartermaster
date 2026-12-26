@@ -95,6 +95,7 @@ import { readiness, readinessHeadline, readinessPanel } from './readiness';
 import { SearchBox } from './search';
 import { NotificationOffer, NotificationsPanel, closePendingNotifications, startServiceWorker } from './notifications';
 import { Tray } from './tray';
+import { sessionsCard } from './sessions';
 import { configPinSummary, configReviewCard, type ConfigView } from './configReview';
 import { targetProposalCard, webTargetsPanel, type OwnerTargets } from './targetProposals';
 import { kindBusy, kindContext, kindItems, kindWaiting, loadKinds, type KindDeps } from './queueKinds';
@@ -747,6 +748,15 @@ export class App {
     this.showSignin(message);
   }
 
+  /** Settings → Sessions ended every session, this one too: back to sign-in, saying so. */
+  private signedOutEverywhere(ended?: number): void {
+    this.sheet.close(true);
+    this.vaultView?.clearSecrets();
+    this.vaultView = undefined;
+    this.tab.forget();
+    this.showSignin(undefined, ended === undefined ? "Signed out everywhere." : `Signed out everywhere: ${ended} session${ended === 1 ? "" : "s"} ended.`);
+  }
+
   /** Header button: ends this session on the server (its windows close, held values drop) and
    * shows the sign-in page. A failure says so and leaves the session as it is. */
   private signOutButton(): HTMLButtonElement {
@@ -1161,6 +1171,7 @@ export class App {
         // The reveal policy lines sign against the broker's current epoch.
         if (this.vaultState && seal) (this.vaultView ??= new VaultView(this.vaultHost())).forms.bind(this.vaultState, seal);
         this.section('notifications',!!this.notifyPanel,()=>this.notifyPanel?[this.notifyPanel.el]:[h('p',{class:'empty'},'This server has no notification settings.')],false,false,0);
+        this.section('sessions',!!this.api.logoutAll,()=>this.api.logoutAll?[sessionsCard(this.api,(n)=>this.signedOutEverywhere(n))]:[],!this.api.logoutAll,false,0);
         this.section('config',[this.configView,seal?.epoch,this.targetsView?.web,this.targetsView?.reason],()=>{const v=this.configView,tv=this.targetsView;return v?[configPinSummary(v),v.review&&configReviewCard(v.review,{api:this.api,auth:this.auth,seal:seal?{installation:seal.installation,epoch:seal.epoch}:null,refresh:()=>this.changed()}),tv&&webTargetsPanel(tv,this.targetDeps(tv))]:[];},!this.configView,!!this.root.querySelector('#sec-config button:disabled, #sec-config .target-review > *'),0);
         this.section('setup',[this.setupView],()=>[h('article',{class:'card'},h('p',null,setupSummary(this.setupView)),h('p',{class:'muted'},'Upgrades, maintenance passkeys and any setup steps still open: each is one passkey approval.'),h('div',{class:'actions'},(()=>{const a=nav('Open Setup','#/setup','Setup');a.className='btn approve';return a;})()))],false,false,0);
         this.section('bastion',!!this.bastionPanel,()=>this.bastionPanel?[this.bastionPanel.el]:[h('p',{class:'empty'},'This server has no bastion access.')],false,false,0);

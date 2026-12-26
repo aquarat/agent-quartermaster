@@ -83,7 +83,9 @@ Every write scope also includes the GETs of the objects it writes, so one grant 
 
 Deferred (not in M2): `cf.token.ci:{repo}` (minting long-lived CI deploy tokens into a CI
 secret store); `cf.access.service-tokens` (the response carries `client_secret`; rare, done
-by the owner in the dashboard; creating one needs a `cf.call` grant for that call, §2.2).
+by the owner in the dashboard. A `cf.call` grant for the creating call does not help: the
+call is made and the token exists at Cloudflare, but its `client_secret` comes back
+redacted, §2.2 and §3.3).
 
 ### 2.1 Route tables
 
@@ -139,8 +141,7 @@ beyond the global set (section 3.3), for that scope only.
 /accounts/{acct}/workers/scripts   /accounts/{acct}/workers/domains   /accounts/{acct}/workers/subdomain
 /accounts/{acct}/workers/account-settings   /accounts/{acct}/workers/scripts/{script*}/versions
 /accounts/{acct}/workers/scripts/{script*}/deployments
-/accounts/{acct}/pages/projects   /accounts/{acct}/pages/projects/{project*}/deployments
-/accounts/{acct}/pages/projects/{project*}/deployments/{id}   …/deployments/{id}/history/logs
+/accounts/{acct}/pages/projects                                                    (R:pages-projects)
 /accounts/{acct}/pages/projects/{project*}/domains
 /accounts/{acct}/r2/buckets   /accounts/{acct}/r2/buckets/{bucket*}
 /accounts/{acct}/d1/database   /accounts/{acct}/d1/database/{db}
@@ -159,7 +160,11 @@ above (Forgejo #27, decision `261218-160157-01`), each checked against the
 IP, hostname, ASN and redirect lists and their items (the provider pages the items with
 `?per_page=500&cursor=…`; any query is passed on); a Worker's cron triggers and its service
 metadata (`workers/services/{script}`, which the provider reads before the settings; never the
-script's source); a Worker custom domain by id and a Pages custom domain by name. **R:turnstile**
+script's source); a Worker custom domain by id and a Pages custom domain by name. **R:pages-projects**
+= the list of Pages projects is reduced to each project's id, name, subdomain, domains,
+production branch and creation date (section 3.3): Cloudflare's list answers whole projects,
+which are `cf.read.private`'s, as are a project's deployments and build logs (they were
+cf.read's up to 0.27.0; decision `261224-201923-03`). **R:turnstile**
 = a Turnstile widget's `secret` is redacted (section 3.3). The single widget, `GET
 /accounts/{acct}/challenges/widgets/{id}`, is on the preset and on the built-in exact-call-only
 list (§2.2) because its answer carries the secret: with the secret redacted cf.read may read it,
@@ -184,7 +189,8 @@ Everything else stays as for cf.rulesets without a `phase`: a configured `{zone}
 `cf.rulesets` may write (from the path, the before-snapshot or, for a creation, the body), the
 creation rules of `cf.rulesets`, every guard rail, both snapshots and the `cf_write` audit row,
 so a dry run gets the answer the real write would get. The rule PATCH and DELETE are not among
-them, nor any other write. aqmasd compares the ruleset's before- and after-snapshots of every
+them, nor any other write. Only zone ruleset writes are ever reported as dry runs (§4.1 step
+6): `dry_run` on any other route is a parameter Cloudflare may ignore. aqmasd compares the ruleset's before- and after-snapshots of every
 ruleset dry run (any scope): if they differ, Cloudflare did not honour the flag (or another
 client changed the ruleset meanwhile), and the answer carries a warning, the audit row
 `dry_run_changed` and the push `DRY RUN CHANGED IT`; if there is no after-snapshot to compare,
@@ -196,6 +202,9 @@ extra_deny = ["PUT /zones/*/rulesets", "POST /zones/*/rulesets"]`.
 `/accounts/{acct}/access/users[/{id}[/active_sessions|/last_seen_identity]]`,
 `/accounts/{acct}/access/identity_providers[/{id}]`,
 `/accounts/{acct}/email/routing/addresses[/{id}]`, `/accounts/{acct}/pages/projects/{project*}`,
+`/accounts/{acct}/pages/projects/{project*}/deployments[/{id}[/history/logs]]` (a deployment
+repeats the project's environment variables, build configuration and source, with the commit
+message; the build log prints whatever the build prints),
 `/accounts/{acct}/workers/scripts/{script*}/settings`, `/accounts/{acct}/audit_logs`;
 since Forgejo #27, `/accounts/{acct}/members[/{id}]` (names, email addresses, roles),
 `/accounts/{acct}/alerting/v3/policies[/{id}]` (notification policies: recipients' email
@@ -206,11 +215,23 @@ GETs are on the preset (§3): while the preset is on they stay `denied` for ever
 So a full OpenTofu plan of an account root needs `cf.read` and `cf.read.private` together
 (`aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h --why "..." -- tofu
 plan`: one tap, for `cf.read.private`); a zone, or the account without members,
-notifications, identity providers, a Pages project or a Worker's settings, needs `cf.read`
-alone. Not offered by either, so still `cf.admin` (or `cf.call`): a Worker's source (`GET
+notifications, identity providers, a Pages project (its deployments and build logs included)
+or a Worker's settings, needs `cf.read` alone. For a path of one Pages project the refusal's
+hint is `cf.pages project=<name>`, the lower-risk scope that has it; `cf.read.private` reads
+it too. Not offered by either, so still `cf.admin` (or `cf.call`): a Worker's source (`GET
 …/workers/scripts/{script}/content/v2`, which the provider's Worker resource reads too, so
 planning a `cloudflare_workers_script` needs more than the read scopes), and every write,
 account ruleset dry runs included (cf.read's dry runs are zone rulesets only).
+
+What `cf.read` returns without a tap is configuration as it was written, and the approval
+page says so: Access policies and groups name the people they allow (email addresses), email
+routing rules name the addresses mail is forwarded to, a Worker's versions and deployments
+name who made them (`author_email`), DNS records include TXT values, and a
+rule's expression or a header-transform value holds whatever was typed into it (decision
+`261218-160157-01`). Not in it: what Cloudflare stores as a credential (API and tunnel
+tokens, Worker and Pages secrets, a Turnstile secret, a service token's secret), a Pages
+project's environment variables, bindings, build configuration, deployments and build logs,
+a Worker's settings and source, Access logs and users, and object data.
 
 **`cf.dns.edit`** (zone, name?): GET `/zones/{zone}`, `/zones/{zone}/dns_records[/{id}]`;
 `POST /zones/{zone}/dns_records` (S:dns-name, G:dns); `PUT|PATCH|DELETE
@@ -327,9 +348,19 @@ Export is denied (section 3).
 
 **`cf.r2.admin`**: GET/POST `/accounts/{acct}/r2/buckets`, GET `…/buckets/{bucket*}`,
 GET/PUT/DELETE `…/buckets/{bucket*}/cors|lifecycle`, GET/POST `…/buckets/{bucket*}/domains/custom`,
-GET/PUT/DELETE `…/domains/custom/{name}`, GET/PUT `…/domains/managed`. Custom-domain writes
+GET/PUT/DELETE `…/domains/custom/{name}`, GET `…/domains/managed`. Custom-domain writes
 (G:r2-domain): the domain must lie in a configured zone (and `zoneId`, when given, be its id;
-scope check) and never touch a protected hostname.
+scope check) and never touch a protected hostname. The scope has no `bucket` parameter: it
+reaches every bucket of the account. No object passes through it, but two of its settings
+reach every object of a bucket, and the approval page's text says so (decision
+`261224-201923-02`): a **lifecycle rule** deletes objects (one that expires the empty prefix
+empties the bucket), and a **custom domain** makes the bucket public (anyone who knows or
+guesses a key reads the object at that domain, outside aqmas and its audit). The bucket's
+public `r2.dev` address (`PUT …/domains/managed`), which does the same without a zone, is not
+in the scope: it is read only here, and switching it needs `cf.admin` or a `cf.call` grant for
+that call. The scope's pinned description still ends "No object data" (it is in every
+installation's fingerprint and is not reworded); this paragraph and the page's own text are
+what hold.
 
 **`cf.r2.objects`** (bucket, access): GET `/accounts/{acct}/r2/buckets/{bucket}/objects`,
 GET `…/objects/{key...}`; with `access=write` also PUT (U) / DELETE `…/objects/{key...}`.
@@ -426,6 +457,17 @@ such a call says why. The built-in list (`cfscope.ExactCallOnly`):
   …/containers/registries/*/credentials`); Pub/Sub broker credentials. No named scope's route
   is among them. Left out on purpose: the short-lived upload JWTs that `cf.pages` and
   `cf.workers.deploy` deploys need (scoped to one project or script).
+  **The response redaction (§3.3) applies to a `cf.call` grant as to every grant.** A
+  credential Cloudflare answers in one of the fields it always replaces (`secret`,
+  `client_secret`, `tunnel_secret`, `token`, `private_key`, `password`, `credentials_file`)
+  arrives redacted, although the call was made and the credential now exists at Cloudflare:
+  an Access service token's `client_secret`, a new tunnel's `token`, `credentials_file` and
+  `tunnel_secret`, a rotated Turnstile `secret`, a Calls app's or TSIG key's `secret`. Nobody
+  holds that secret then, so such a credential is created in the dashboard, not through
+  aqmas; the page's text for `cf.call` says so. A credential answered under another name or as
+  a bare value comes through (an API token's `value`, a tunnel's run token). Whether a card
+  for a credential call should pass its secret through is open (decision
+  `261224-201923-04`).
 - **Past the item's account boundary**: `/graphql` (a GraphQL query names the zones and
   accounts it reads in its body, so the boundary does not check it; a user parent token may
   reach other accounts).
@@ -589,7 +631,20 @@ Routes marked **R:turnstile** (cf.read's Turnstile widgets, Forgejo #27) also re
 string; null and `""` stay), and refuse an answer that is not JSON in the same way. The widget's
 secret key is what a site's server sends to Cloudflare to check a visitor's token: a credential,
 which no grant gets through aqmas (the global set redacts it for `cf.admin` and `cf.call` too).
-The OpenTofu provider keeps `secret` as a computed value, so a refresh stores the marker. **Any write whose body contains the string
+The OpenTofu provider keeps `secret` as a computed value, so a refresh stores the marker.
+
+The route marked **R:pages-projects** (cf.read's list of Pages projects, decision
+`261224-201923-03`) is reduced to what names each project. Cloudflare's list answers whole
+project objects, the same as the single GET: `deployment_configs` with every plain-text
+environment variable and data binding, `build_config`, `source` and the latest deployments.
+Of each object in `result` only `id`, `name`, `subdomain`, `domains`, `production_branch` and
+`created_on` stay, spelled exactly so and only with a plain value (a string, number, boolean,
+null, or a list of those); every other field is dropped, one Cloudflare adds later included.
+An entry of `result` that is no object becomes the marker, a top-level key outside
+Cloudflare's envelope (`success`, `errors`, `messages`, `result_info`) is dropped, and an
+answer that is not JSON answers 502. The dropped fields are counted in `X-Aqmas-Warning:
+redacted N fields`. `cf.admin` gets the list as Cloudflare answers it (the global set
+applies). **Any write whose body contains the string
 `[redacted by aqmas]` is refused** (the guard rail `redacted-write`: `X-Aqmas-Override` cannot
 pass it, only a card for that exact call, §2.2; `cf.admin` without guard rails, §2.1, is not
 checked): writing a redacted object back would destroy the secret.
@@ -821,13 +876,20 @@ again.
    read as another field, reference or notice. The detail of a `cf_write` and a `cf_refused`
    row is one line of plain text (`docs/API.md` "Plain text"). The push of a refused call
    (`aqmas: <host> REFUSED <METHOD> <path> (<why>)`) quotes at most 120 bytes of the path. A
-   **dry run** (a `dry_run` query parameter, spelled exactly so, every value `true`
-   once percent-decoded, as Cloudflare reads it: Cloudflare checks the call and writes nothing;
-   any other spelling such as `Dry_Run` or `dry%5Frun` makes the call no dry run, so a real
-   write is never marked as one) goes through every step as a write and is marked: the audit
+   **dry run** is a zone ruleset write (the routes with S:ruleset or
+   S:ruleset-entrypoint, under any scope) whose query has a `dry_run` parameter, spelled
+   exactly so, every value `true` once percent-decoded, as Cloudflare reads it: Cloudflare
+   checks the call and writes nothing. Any other spelling such as `Dry_Run` or `dry%5Frun`
+   makes the call no dry run, and so does any other route (decision `261224-201923-01`):
+   Cloudflare documents `dry_run` on the Rulesets API only and performs every other write
+   whatever the query says, so `POST /zones/{zone}/dns_records?dry_run=true`, a tunnel
+   configuration PUT or a `cf.admin` call on a path no route names is forwarded with its query
+   and reported as the write it is. A real write is never marked as a dry run. A dry run goes
+   through every step as a write and is marked: the audit
    detail reads `PUT /zones/…?dry_run=true (dry run) status=…` (also on `cf_refused` rows), the
-   push ends `(dry run)`, the log line has `dry_run=true`, and `aqmas cf env` prints the call
-   with its query and `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
+   push ends `(dry run)`, the log line has `dry_run=true`, the answer carries
+   `X-Aqmas-Dry-Run: true` (refusals too), and `aqmas cf env` prints the call with its query
+   and, when the answer has that header, `(dry run)`. A ruleset dry run whose before- and after-snapshots differ
    is flagged `dry_run_changed` in the audit row, with a warning and the push
    `… DRY RUN CHANGED IT`; one without an after-snapshot to compare, `dry_run_unconfirmed` and
    the push `… (dry run, unconfirmed: compare the snapshots)`.
@@ -837,7 +899,8 @@ again.
    only, and not for JWT asset uploads or `access=read` D1 queries (audited, not pushed) unless
    an override was used. Reads: not in the audit table; one structured log line each (method,
    path, status, grant, host, duration).
-7. Response with `X-Aqmas-Grant-Used`, `X-Aqmas-Snapshot-Before/After`, `X-Aqmas-Warning`.
+7. Response with `X-Aqmas-Grant-Used`, `X-Aqmas-Snapshot-Before/After`, `X-Aqmas-Warning`, and
+   `X-Aqmas-Dry-Run: true` for a dry run (step 6).
 
 Never logged anywhere: the parent token, child-token values, request or response bodies.
 
@@ -991,7 +1054,10 @@ list. Unmodified wrangler, curl and scripts work through it. On stderr it prints
 command's own output would not show: refusals (with the `aqmas cf request` command that would
 help), the snapshots of writes and guard-rail warnings, each naming the call with its query; a
 dry run (`?dry_run=true`, such as OpenTofu's plan sends) is marked `(dry run)`, e.g. `cf env: PUT
-/zones/…/rulesets/…?dry_run=true (dry run): snapshot before …, after …`.
+/zones/…/rulesets/…?dry_run=true (dry run): snapshot before …, after …`. The mark is aqmasd's
+(`X-Aqmas-Dry-Run: true` on the answer, §4.1 step 6), so only a zone ruleset write gets it: a
+`dry_run` parameter on any other call is a real write and is printed as one. A broker before
+this header marks nothing.
 
 `aqmas cf end PATH [--grant ID]... [--json]` ends the host's active grants on the item at once,
 or only those named, without an owner tap (it only takes access away, as `aqmas gh --end` and

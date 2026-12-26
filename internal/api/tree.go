@@ -28,6 +28,7 @@ const (
 	TreeMaxNodes          = 20000   // a read of a larger subtree is refused: read a narrower path
 	TreeMaxStringValue    = 32      // a written string value is an enumerated word
 	TreeMaxPendingPerHost = 5
+	TreeMaxRuleGrants     = 16 // live read grants one "don't ask again" rule holds at once (one per path)
 )
 
 // TreeNode is one node of the tree as a host reads it: a value, children, or both. Values
@@ -143,7 +144,8 @@ type TreeChallengeIn struct {
 	StandingSeconds int    `json:"standing_seconds,omitempty"` // read-approve: "don't ask again"
 }
 
-// TreeRevokeIn is POST /api/ui/tree/revoke: end a read grant and its rule (session only).
+// TreeRevokeIn is POST /api/ui/tree/revoke: end a read grant and its rule, and with a rule
+// the grants it approved (the owner's session, no passkey).
 type TreeRevokeIn struct {
 	ID string `json:"id"`
 }
