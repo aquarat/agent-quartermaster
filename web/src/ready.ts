@@ -312,10 +312,13 @@ class Readiness {
       this.over = card;
       const a = this.aimed;
       if (!a || !card) return;
-      // The card the pointer found itself on after the list changed; once the pointer is on
-      // another, the owner has aimed it again.
-      if (!a.now) a.now = card;
-      else if (a.now !== card) this.aimed = null;
+      const key = cardKey(card)!;
+      // The card the pointer found itself on after the list changed (told by its key, so the
+      // same request redrawn in place is still the same card); once the pointer is on another,
+      // or back on the card it was aimed at, the owner has aimed it again.
+      if (key === a.card) this.aimed = null;
+      else if (a.now === null) a.now = key;
+      else if (a.now !== key) this.aimed = null;
     };
     for (const type of ["pointerover", "pointermove", "pointerdown"]) document.addEventListener(type, point, { passive: true, capture: true });
     // The owner scrolled, or took the pointer off the page: what is under the pointer next is
@@ -330,22 +333,25 @@ class Readiness {
   /** The card the mouse pointer was on when it was last seen. */
   private over: HTMLElement | null = null;
   /** The page moved another card under the pointer: the card the pointer was on before, and
-   * the one it is on now (once the browser has said so). */
-  private aimed: { card: CardKey; now: HTMLElement | null } | null = null;
+   * the one it is on now (once the browser has said so), each by its key. */
+  private aimed: { card: CardKey; now: CardKey | null } | null = null;
 
   /** The page says these cards changed place (a card before them left, came or was drawn
    * again): a click by pointer does not count on them for a moment. When the card under the
-   * mouse pointer is one of them or is gone, the pointer is still aimed at that card, however
-   * long it rests. `own`: the change follows the owner's own decision here, who expects the
-   * list to move up. */
+   * mouse pointer is one of them or is gone, the pointer is still aimed at the card it was
+   * originally on, however many times the list shifts under it. `own`: the change follows the
+   * owner's own decision here, who expects the list to move up. */
   moved(cards: Iterable<Element>, own = false, now = Date.now()): void {
     const set = [...cards];
     for (const r of this.all) if (set.some((c) => c.contains(r.el))) r.placedAt = now;
+    if (own) {
+      this.over = null;
+      this.aimed = null;
+      return;
+    }
     const over = this.over;
-    if (!over || this.aimed || (over.isConnected && !set.some((c) => c.contains(over)))) return;
-    // After the owner's own decision the pointer is aimed at nothing in particular, until it
-    // is seen again.
-    if (own) this.over = null;
+    if (!over || (over.isConnected && !set.some((c) => c.contains(over)))) return;
+    if (this.aimed) this.aimed.now = null;
     else this.aimed = { card: cardKey(over)!, now: null };
   }
 

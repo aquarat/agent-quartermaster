@@ -47,10 +47,13 @@ describe("ready to sign", async () => {
   });
 
   /** A card with a ready tap whose fetches are counted and resolved by hand. */
-  function card(life = 120_000) {
+  function card(life = 120_000, id?: string) {
     const calls: { resolve: (p: Prep) => void; reject: (e: Error) => void }[] = [];
     const taps: Prep[] = [];
     let n = 0;
+    const el = doc.createElement("article");
+    el.setAttribute("data-queue", "request");
+    if (id) el.setAttribute("data-id", id);
     const r = new ReadyTap<Prep>({
       label: "Approve with passkey",
       prepare: () =>
@@ -62,8 +65,6 @@ describe("ready to sign", async () => {
       details: (p) => [`text ${p.n}`],
       tap: (p) => void taps.push(p),
     });
-    const el = doc.createElement("article");
-    el.setAttribute("data-queue", "request");
     el.append(r.button, r.status, r.details);
     doc.body.append(el);
     return { r, el, calls, taps };
@@ -197,8 +198,8 @@ describe("ready to sign", async () => {
   });
 
   /** Cards that are ready and have been in their place for a while. */
-  async function settled(n: number) {
-    const cards = Array.from({ length: n }, () => card());
+  async function settled(n: number, ids?: string[]) {
+    const cards = Array.from({ length: n }, (_, i) => card(120_000, ids?.[i]));
     for (let i = 0; i < 4 && cards.some((c) => c.r.button.disabled); i++) {
       ready.run();
       await settle();
@@ -309,6 +310,87 @@ describe("ready to sign", async () => {
     b!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
     mouseClick(b!.r.button);
     expect(b!.taps.length).toBe(1);
+  });
+
+  test("several cards leaving one after another under a mouse pointer at rest still leave the third card unclickable", async () => {
+    const pressAndClick = (el: HTMLElement) => {
+      el.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      el.dispatchEvent(new win.PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      mouseClick(el);
+    };
+    const [a, b, c] = await settled(3, ["req-a", "req-b", "req-c"]);
+    mouseOn(a!.r.button);
+    // First poll: a leaves; the browser reports pointerover on b, now under the resting cursor.
+    a!.el.remove();
+    ready.moved([b!.el, c!.el]);
+    b!.r.button.dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    // Second poll: b leaves as well; c moves under the still-stationary cursor.
+    b!.el.remove();
+    ready.moved([c!.el]);
+    c!.r.placedAt = Date.now() - 60_000;
+    pressAndClick(c!.r.button);
+    expect(c!.taps.length).toBe(0);
+    expect(c!.r.status.textContent).toBe("Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.");
+    // Once told and settled, the next click counts.
+    c!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    pressAndClick(c!.r.button);
+    expect(c!.taps.length).toBe(1);
+  });
+
+  test("rebuilding the shifted card in place with the same data-id does not clear the stationary-pointer guard", async () => {
+    const pressAndClick = (el: HTMLElement) => {
+      el.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      el.dispatchEvent(new win.PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      mouseClick(el);
+    };
+    const [a, b1] = await settled(2, ["req-a", "req-b"]);
+    mouseOn(a!.r.button);
+    a!.el.remove();
+    ready.moved([b1!.el]);
+    b1!.r.button.dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    // Next poll rebuilds req-b in place (new DOM element, same data-id).
+    b1!.el.remove();
+    const [b2] = await settled(1, ["req-b"]);
+    ready.moved([b2!.el]);
+    b2!.r.placedAt = Date.now() - 60_000;
+    pressAndClick(b2!.r.button);
+    expect(b2!.taps.length).toBe(0);
+    expect(b2!.r.status.textContent).toBe("Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.");
+
+    // Conversely, rebuilding the originally aimed-at card itself in place keeps it aimed once settled.
+    doc.dispatchEvent(new win.Event("wheel") as unknown as Event);
+    doc.body.replaceChildren();
+    const [orig1] = await settled(1, ["req-same"]);
+    mouseOn(orig1!.r.button);
+    orig1!.el.remove();
+    const [orig2] = await settled(1, ["req-same"]);
+    ready.moved([orig2!.el]);
+    orig2!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    pressAndClick(orig2!.r.button);
+    expect(orig2!.taps.length).toBe(1);
+  });
+
+  test("an owner-initiated move clears an earlier stationary-pointer hold", async () => {
+    const pressAndClick = (el: HTMLElement) => {
+      el.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      el.dispatchEvent(new win.PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+      mouseClick(el);
+    };
+    const [a, b, c] = await settled(3, ["req-a", "req-b", "req-c"]);
+    mouseOn(a!.r.button);
+    // a leaves by itself: aimed holds on req-a while b sits under the cursor.
+    a!.el.remove();
+    ready.moved([b!.el, c!.el], false);
+    b!.r.button.dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    // The owner then decides b (e.g. by keyboard or sheet): own = true clears aimed.
+    b!.el.remove();
+    ready.moved([c!.el], true);
+    pressAndClick(c!.r.button);
+    expect(c!.taps.length).toBe(0);
+    expect(c!.r.status.textContent).toContain("appeared or moved just before the click");
+    c!.r.placedAt = Date.now() - PLACE_SETTLE_MS;
+    pressAndClick(c!.r.button);
+    expect(c!.taps.length).toBe(1);
   });
 
   test("a hidden page keeps nothing ready", async () => {

@@ -277,6 +277,33 @@ describe("App in a DOM", () => {
     expect(m.store.applied.at(-1)!.canonical).toMatchObject({ id: below.id, action: "approve" });
   });
 
+  test("a mouse pointer at rest stays aimed even when two cards above leave one after another", async () => {
+    await approvals();
+    auditBefore = [...m.store.recent];
+    doc().dispatchEvent(new win.Event("wheel") as unknown as Event);
+    const above = await ownRequest({ requesting_host: "web-1", requesting_address: "192.0.2.10" });
+    const middle = await ownRequest({ requesting_host: "build-box", requesting_address: "192.0.2.20" });
+    const third = await ownRequest({ requesting_host: "db-box", requesting_address: "192.0.2.30" });
+    const tap = (id: string) => card(id)!.querySelector<HTMLButtonElement>("button.ready-tap")!;
+    for (const x of [above, middle, third]) card(x.id)!.dispatchEvent(new win.Event("pointerover", { bubbles: true }) as unknown as Event);
+    await until(() => [above, middle, third].every((x) => !tap(x.id).disabled && tap(x.id).textContent === "Approve with passkey"));
+    await sleep(PLACE_SETTLE_MS);
+    const before = auth.gets.length;
+    tap(above.id).dispatchEvent(new win.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    await withdrawn(above);
+    // Browser hit-test reports pointerover on the middle card now under the stationary cursor.
+    tap(middle.id).dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    await withdrawn(middle);
+    await sleep(PLACE_SETTLE_MS);
+    // Real browser click sequence: pointerdown, pointerup, then click on the third card now under the cursor.
+    tap(third.id).dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    tap(third.id).dispatchEvent(new win.PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }) as unknown as Event);
+    mouseClick(tap(third.id));
+    expect(auth.gets.length).toBe(before);
+    expect(card(third.id)!.querySelector(".ready-note")!.textContent).toBe("Nothing was signed: the list moved, and this is not the card the pointer was on. Check that it is the request you meant, then press the button again.");
+    await withdrawn(third);
+  }, 15_000);
+
   test("after the owner's own approval the next card moves up under the pointer and takes the next click once it has settled", async () => {
     await approvals();
     const { above, below, tap } = await twoReady();
