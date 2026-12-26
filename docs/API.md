@@ -1648,8 +1648,10 @@ Metadata is the complete reviewed draft or release
 record (immutable IDs, path/title, revisions, admission, identity, manifest,
 mode, address and policy limits); the untrusted free-form reason is blank
 in the signed release. Approving a release opens the set's bucket until the
-values are collected (10 minutes at most). Every decision is a fresh individual tap, including
-denials; no window or batch approves an env release. Rotation
+values are collected (10 minutes at most). Every decision is a fresh tap, including
+denials: an individual one, or since 0.15.0 one Batch tap over the complete signed texts of
+several ordinary releases of one host ("Env releases in a Batch" above); no approval window
+decides an env release. Rotation
 means replacing the value at its provider as well as importing the new set.
 
 **Delivery modes.** `process` (`aqmas run`), `file` (`aqmas checkout`), `shell`
@@ -1666,7 +1668,8 @@ release needed its own tap. The owner relaxed that on purpose: an approval may c
 `standing_seconds` (the page offers 3600, 21600 and 86400; "just this once" is the
 default and nothing is preselected), at least 60 and at most the set's **longest don't
 ask again** (`standing_cap_seconds`: one hour unless the owner changes it with the vault
-action `standing-cap`, 0 turns it off, 86400 is the most), and only with a finite TTL.
+action `standing-cap`, 0 turns it off, the most is `ttl.rule_max_hours`, 24 hours unless
+set), and only with a finite TTL.
 The approval then also records a rule, under the ID of the approved release. A later
 `POST /v2/env/requests` is approved without a tap when all of this holds:
 
@@ -1984,8 +1987,8 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
   result that would not fit an env set (64 keys, 8192 bytes a value, 24 KiB together; checked
   against the set as it is, so a `put` onto a full set is refused at once), 429 when the host
   already has five things pending (proposals count with requests, env releases and signing
-  requests). The request body is limited to 64 KiB like every agent route; a set near its
-  24 KiB limit whose values need heavy JSON escaping may not fit in one import.
+  requests). The request body is limited to 512 KiB, as on the other routes that carry a
+  set's values (`POST /v2/env/upload`, the collect); every other agent route takes 64 KiB.
 * `GET /v2/env/proposals/{id}[?wait=SECONDS]` → the Proposal (long-poll like
   `GET /v1/requests/{id}`: it answers as soon as the proposal is no longer pending), only to
   the proposing host at the address it proposed from; 404 otherwise. The host can read the
@@ -2818,7 +2821,7 @@ set_title, kind, revision`.
 | `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID of an env set, a secret or (0.24.0) an SSH key or a signing key | `standing_cap_seconds` (0 to `ttl.rule_max_hours`, 24 hours unless set, for every kind; whole minutes. Since 0.25.0 an env set or a secret may go above 24 hours too: kept in `set_standing_long`, with `set_standing` at 86400) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end (for a key, with the grants they approved) |
-| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md) |
+| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md). `sign-revoke` also ends the rule made by that request's approval and the rule that approved it (`rule`), each with the grants it approved; the audit row names the rules that were live (`rules_ended=`) |
 | `ssh-standing-revoke`, rule ID (0.24.0) | none | the key's target fields, `rule_id, host, enrollment, address, max_ttl_seconds, max_signatures, expires_at`, and for a signing rule `signatures_per_hour` | `{ok}`; the rule and the grants it approved end; 409 when the rule is not live |
 | `ssh-key-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme` (`ssh-ed25519` or `ssh-ecdsa-p256`), `source` (`generate` or `import`), `comment, handout`; for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `ssh-key`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, authorized_key, comment, handout, result_revision` (0) | `{set_id, path, scheme, public_key, fingerprint, authorized_key, comment, handout}` |
 | `ssh-key-handout`, set ID | `handout` (must differ from the current value) | target fields, `fingerprint, old_handout, handout` | `{ok}`; turning it off ends hand-out requests that are waiting or approved and not collected |
@@ -2899,6 +2902,9 @@ the algorithm and **this key's** public blob, with nothing after it. Anything el
 the key is not a signing oracle; `POST /v2/sign/requests` for such a key is 400 and names
 `aqmas ssh-agent`. A private key is a signing key or an SSH key, never both: creating
 either with a key the broker already holds as the other (binned items included) is 409.
+A key is also held under one scheme only: `signer-create` with a key the broker already holds
+under another signing scheme (`ed25519` and `ed25519-sha256`, say) is 409, binned items
+included.
 The key is generated by the broker or parsed from the sealed import
 packet (`{"private_key": text}`, purpose `signer-import`: an unencrypted OpenSSH, PKCS#8 or
 SEC1 PEM, or a hex seed). `comment` is 1 to 100 printable ASCII characters without a space
@@ -3985,7 +3991,9 @@ in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level`
 and standing revoke sign the approved values (`repositories`, `level`, `caps` as granted,
 `ttl_seconds` the granted TTL, `high_risk` of the granted access, `beyond_soft_cap` from that
 TTL) with `standing_seconds` 0; standing revoke adds `standing_until` (ms). Revoke ends the grant,
-its rule and the grants the rule approved; standing revoke ends the rule and the grants it
+its rule and the grants the rule approved; revoking a grant that a rule approved also ends that
+rule and the other grants it approved (the audit row adds `rule_ended=`; the same for
+`forgejo-revoke` and `linear-revoke`); standing revoke ends the rule and the grants it
 approved, not the grant it came with. The reason is never signed.
 
 Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):

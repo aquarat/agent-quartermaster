@@ -11,6 +11,36 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Key rules: what ends them, and when they are in force (security review of 0.27.0)
+
+- `261224-202137-01-key-grant-revoke-ends-its-rules.md`: the owner's Revoke of an SSH login
+  grant or a signing grant (`sign-revoke`) also ends the "don't ask again" rule made by that
+  grant's approval and the rule that approved it, each with the grants it approved, as SSH,
+  Cloudflare and env already did; the signed text is unchanged, the audit row and the page's
+  confirmation name the rule; a grant the host gives back itself leaves the rule; the grant
+  whose approval made a rule is not ended by revoking a grant the rule approved (awaits the
+  owner's confirmation).
+- `261224-202505-01-proxy-grant-revoke-ends-the-rule-that-approved-it.md`: the same for
+  GitHub, Forgejo and Linear: revoking a grant that a rule approved (`github-revoke`,
+  `forgejo-revoke`, `linear-revoke`) also ends that rule and its other grants (revoking the
+  grant a rule came with always did); SSH, exec, Cloudflare and env already ended both; a
+  workload launcher's automatic approval and policy automatic approvals are settings with
+  their own off switch and are left as they are.
+- `261224-202751-01-key-rule-in-force-by-its-own-hold.md`: a key rule (SSH logins, signing)
+  approves only while its own hold is on the key's bucket, which the approval that made it,
+  a later login or signing approval for the key (its tap says "re-arms") or a reopen puts
+  there; approving a hand-out of the same key opens the bucket and re-arms nothing (it used
+  to, without the tap saying so). Not taken: listing the re-arm on the hand-out's tap, which
+  would make a break-glass delivery switch the key's unattended rules back on. Awaits the
+  owner's confirmation.
+
+## Signing keys: one key, one scheme (security review of 0.27.0)
+
+- `261224-203114-01-one-key-one-scheme.md`: creating a signing key or an SSH key with a key
+  the broker already holds under another scheme is refused (409), items in the bin included,
+  as `docs/SIGNING.md` "Schemes" says; it was accepted, and the same Ed25519 key under
+  `ed25519` and `ed25519-sha256` made the two items' signatures interchangeable. Existing
+  items are left as they are; the same scheme twice is still accepted.
 ## Cloudflare: what the owner is told a call or a scope does (security review of 0.27.0)
 
 - `261224-201923-01-dry-run-mark-ruleset-writes-only.md`: a call is reported as a dry run
