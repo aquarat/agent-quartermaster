@@ -314,7 +314,11 @@ All under a signed-in session. `GET` works in every mode, with every bucket clos
 * `GET /api/ui/setup/cutover/preview` → `{id, plan}`: the plan the cutover would propose now.
 * `POST /api/ui/setup/host-key {repo}` → `{host, keys:[{line, fingerprint}]}`: the forge's SSH
   host keys as the broker sees them, for you to compare (an `ssh://` repository only). They
-  only count once signed.
+  only count once signed. The route needs a session and no passkey tap, so the broker connects
+  only for `update_sources.repo`, the repository this machine takes releases from (409 for any
+  other; the page sends no other), at most 10 times per 10 minutes for every session together
+  (429 `rate_limited`), and audits each read before it connects (`setup_host_key`, object
+  `setup:enable-updates`, detail `host=…`; decision `261224-202043-03`).
 * `POST /api/ui/setup/{task}/challenge {params, secrets_sha256}` → the usual
   `{challenge_id, canonical, public_key}`.
 * `POST /api/ui/setup/{task}/run {challenge_id, assertion, secrets, request?}` → `{ok}`; the

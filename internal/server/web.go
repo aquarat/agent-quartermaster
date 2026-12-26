@@ -41,6 +41,7 @@ func (s *Server) WebHandler() http.Handler {
 	api.HandleFunc("POST /api/ui/passkeys/register/finish", s.handleRegisterFinish)
 	// Session required.
 	api.Handle("POST /api/ui/logout", s.requireSession(s.handleLogout))
+	api.Handle("POST /api/ui/logout/all", s.requireSession(s.handleLogoutAll))
 	api.Handle("GET /api/ui/state", s.requireSession(s.handleState))
 	api.Handle("GET /api/ui/mobile/inbox", s.requireSession(s.mobileInbox))
 	api.Handle("POST /api/ui/mobile/{action}", s.requireSession(s.mobileDevice))
@@ -138,7 +139,7 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.maintenance && r.Method != "GET" {
 			p := r.URL.Path
-			allowed := p == "/api/ui/login/begin" || p == "/api/ui/login/finish" || p == "/api/ui/logout" || p == "/api/ui/setup/cancel"
+			allowed := p == "/api/ui/login/begin" || p == "/api/ui/login/finish" || p == "/api/ui/logout" || p == "/api/ui/logout/all" || p == "/api/ui/setup/cancel"
 			if s.cutover != nil {
 				prefix := "/api/ui/migrations/" + s.cutover.ID + "/"
 				allowed = allowed || p == prefix+"challenge" || p == prefix+"activate"

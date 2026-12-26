@@ -11,6 +11,21 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## What a web session does without a passkey tap (review of 0.27.0)
+
+- `261224-202043-01-sign-out-everywhere.md`: `POST /api/ui/logout/all` (Settings → Sessions)
+  ends every web session, the calling one included, and every approval window; a session is
+  enough, no passkey tap, because it only takes access away and a signed-out owner signs in
+  first (awaits the owner's confirmation); audited `logout_all` and announced with where it
+  came from; the notices' "sign out everywhere" now names it.
+- `261224-202043-02-config-file-owner-route.md`: `GET /api/ui/config/file` refuses a file
+  that holds `[ntfy] topic_url` or does not parse, as `GET /v2/config` does (409, the same
+  function); refused, not redacted, since no proposal can be waiting against such a file; an
+  answered read is audited `config_file_read` once per session and version of the file.
+- `261224-202043-03-setup-host-key-bound.md`: `POST /api/ui/setup/host-key` connects only for
+  the repository the machine takes releases from (409 for any other), at most 10 times per 10
+  minutes for every session together, and audits each read (`setup_host_key`) before it
+  connects; the setup interop script reads the key after pinning the repository.
 ## Notices of what was applied (security review of 0.27.0)
 
 - `261224-202650-01-applied-notice-text.md`: the notice of an applied decision is built in two
