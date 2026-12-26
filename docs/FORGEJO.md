@@ -68,7 +68,7 @@ statuses, tracked time, notifications of the granted repositories.
 
 | Capability | Allows | Risk |
 |---|---|---|
-| `account` | the bot's account-wide lists and searches: its repositories and organisations by name, notifications, stars and watches, issue, repository and user search, other users' and organisations' public data | normal |
+| `account` | the bot's account-wide lists and searches: its repositories with their metadata, organisations and teams by name, notifications, stars and watches, activity feeds (the bot's, a team's, another user's), its tracked time, an owner's packages by name, issue, repository and user search, other users' and organisations' public data; at `write` marking notifications read, starring and following. Not limited to the granted repositories (below) | normal |
 | `forks` | fork a granted repository | normal |
 | `approve` | approve pull requests as the bot | **high** |
 | `actions` | dispatch, re-run and cancel workflows; delete runs and artifacts | **high** |
@@ -83,6 +83,15 @@ statuses, tracked time, notifications of the granted repositories.
 | `registry` | the container registry of the owners the grant names (§6): pull at `read`, push at `write` | normal |
 
 Site administration (`/admin/…`) and ActivityPub are never proxied.
+
+**`account` reaches beyond the repositories a grant names.** Its calls name no repository,
+and Forgejo answers them from everything the bot can read: issue search returns issues and
+pull requests with their text, and notifications, activity feeds and tracked time carry
+titles, comment text and commit messages. It returns no file contents and opens no
+`/repos/{owner}/{repo}/…` route. The card says so. What limits it is what the bot can see on
+Forgejo, and the item's bounds: leave `account` out of them where a host must see only the
+repositories it is granted. It is normal risk, so a "don't ask again" grant may include it.
+Decision [`261224-202807-01`](decisions/261224-202807-01-forgejo-account-card.md).
 
 ### 2.5 Bounds and limits
 
@@ -145,6 +154,21 @@ it, the body. Rules:
   paths), `PATCH /repos/{o}/{r}` (`name` → `delete`), pull request reviews (`event`
   `APPROVED` → `approve`), and the creating calls (the new repository's name must be in the
   grant).
+* What a new branch, tag or release starts from (`old_ref_name` or the older
+  `old_branch_name`, `target`, `target_commitish`) must be a branch or tag the repository
+  has. The broker asks Forgejo for it by name (the branch, then the tag; a plain name is the
+  branch when both exist) and forwards its full name (`refs/heads/NAME` or
+  `refs/tags/NAME`), which is what Forgejo's answer then shows; `old_branch_name` goes on as
+  `old_ref_name`, and both at once are refused. Empty is the default branch. Refused
+  whatever exists: a pull request's or AGit ref, a revision expression, and a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits as
+  `git describe` prints). Decision
+  [`261224-202523-01`](decisions/261224-202523-01-forgejo-ref-sources-by-lookup.md).
+* Merging a pull request or updating its head (`POST …/pulls/{n}/merge`, `…/update`) needs
+  `workflows` when the pull request changes a workflow file. The broker reads the list of
+  changed files first, page after page until an empty one (a Forgejo set to small pages
+  answers with fewer entries than asked for); more than 1000 files or 100 pages, or a list
+  that cannot be read, refuses the call.
 
 ## 4. The CLI
 
@@ -181,12 +205,18 @@ MCP: `aqmas_forgejo_api` (method, path, body, repositories, access, caps, why) a
   change workflow files. So branches, tags and releases are made only from a branch or tag
   of the repository by name (never a pull request's ref, an AGit ref or a commit ID), and
   merging or updating a pull request whose files include a workflow file needs `workflows`.
+  Git reads a plain name in several ways and reads some names as commit IDs, so the broker
+  confirms with Forgejo that the name is a branch or tag, sends the full ref name, and
+  refuses a name git could read as a commit ID even where a branch or tag has it (§3.1).
 * **Bodies Forgejo reads differently.** Forgejo takes a token or `sudo` from a form or
   multipart body as well as the query: form bodies are never forwarded, multipart only to an
   attachment upload with the single part `attachment`; bodies a decision reads are
   forwarded as parsed (JSON keys equal after case folding are refused).
 * **Lookups.** A repository the grant does not name is refused before the broker asks
-  Forgejo about it, so a grant does not reveal which repositories the bot can see.
+  Forgejo about it, so a grant does not reveal which repositories the bot can see. A
+  repository or team named by ID (`/repositories/{id}`, `/teams/{id}`) has to be looked up
+  first: when the grant does not cover what the ID stands for, the refusal is the one for an
+  ID Forgejo does not know and names nothing.
 * **Runner registration tokens** are a lasting credential Forgejo makes on first read: reading
   one counts as a write (audited) and needs `admin`, `org` or `user`.
 
@@ -269,7 +299,8 @@ A call is checked when it starts and runs to its end even if the grant expires m
 each new call needs a live grant. The owner's **Revoke** cuts the grant's calls in flight at
 once. Every 15 seconds a call in flight also looks at its grant again and is cut when the
 owner has taken it back by any other route: Revoke of the "don't ask again" grant that
-approved it, the host's enrolment revoked, its admission or the organisation's policy
+approved it or of another grant that rule approved (either ends the rule and every grant it
+approved), the host's enrolment revoked, its admission or the organisation's policy
 changed, the item's bounds or token changed, or the item deleted. Only the grant's natural
 end and the host's own `aqmas fj end` let calls run on. The CLI asks for the next grant
 before the current one ends (§6.5).

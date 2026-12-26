@@ -286,7 +286,7 @@ export function decisionWords(set: VaultSet, req: LinOwnerRequest, action: LinDe
   const who = `${req.host} (${req.address})`;
   if (action === "linear-deny") return `Deny ${who} Linear access through ${pathOf(set)}.`;
   const caps = (rec.caps as string[]).map((c) => (isHighRisk(c) ? c.toUpperCase() : c)).join(", ");
-  if (action === "linear-revoke") return `End ${who}'s Linear ${rec.level} grant${caps ? ` with ${caps}` : ""} now${req.standing_until ? ", and its “don't ask again” rule" : ""}. The next call through aqmas is refused.`;
+  if (action === "linear-revoke") return `End ${who}'s Linear ${rec.level} grant${caps ? ` with ${caps}` : ""} now${req.standing_until ? ", and its “don't ask again” rule" : req.rule ? ", and the “don't ask again” rule that approved it, with that rule's other grants" : ""}. The next call through aqmas is refused.`;
   if (action === "linear-standing-revoke") return `Stop “don't ask again” for ${who} on Linear. The current grant runs on until it ends.`;
   const ttl = rec.ttl_seconds as number, st = rec.standing_seconds as number;
   const teams = set.linear ? ` (teams ${teamsText(set.linear.teams)})` : "";

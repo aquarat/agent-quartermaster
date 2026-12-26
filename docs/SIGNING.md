@@ -78,8 +78,10 @@ it is open. Two kinds of approval:
 | Single use (default) | Signatures over exactly the artifacts on the card, once, collected within ten minutes. |
 | Time-boxed (`--ttl`) | Up to N signatures for M minutes over **anything that host submits**, not only what the card lists. You can lower N and M, or turn it into a single-use approval. Above the organisation's soft cap the card says so. 24 hours at most; never indefinite. |
 
-A grant ends when it is used up, at its deadline, on **Revoke**, and when the
-host's admission, the organisation's policy or the set changes. Signing needs
+A grant ends when it is used up, at its deadline, on **Revoke** (which also
+ends the "don't ask again" rule made with it and the rule that approved it,
+below), and when the host's admission, the organisation's policy or the set
+changes. Signing needs
 an unlocked broker; requests queue while it is locked. Every signature is in
 the activity log with the key, scheme, digest, artifact name and size,
 requesting host and address. Signing approvals are always an individual
@@ -119,10 +121,15 @@ it off for keys whose signatures matter beyond the moment.
   rule. A request beyond it is an ordinary card (audited
   `sign_rule_over_cap`).
 * **Paused by a restart and by Close all**: the key's bucket is then closed,
-  and the next request for the key is a card; its tap re-arms the key's rules.
+  and the next request for the key is a card; its tap re-arms the key's rules
+  and says so. A rule is in force only after a tap that names it.
 * **Ends** at its time, on **Revoke** (Approvals, a tap; the grants it
-  approved end too), when the key's limit changes, and when the key, its
-  revision, the host's admission or the organisation's policy changes.
+  approved end too), when you revoke the grant whose approval made it or a
+  grant it approved (the rule and the other grants it approved end with that
+  grant, and the confirmation says so), when the key's limit changes, and when
+  the key, its revision, the host's admission or the organisation's policy
+  changes. A grant the host gives back itself (`--end`) leaves the rule as it
+  is.
 * **Audited**: `sign_standing_create`, every `sign_auto_approve` (the
   digests, the rule, the hour's count so far), and each signature as always.
 
@@ -140,7 +147,9 @@ one tap at a time keeps its limit off, the default.
 
 A key is created for one scheme and signs only under it. That is what keeps a
 signature over a 32-byte message from being passed off as a signature over a
-file with that digest: use separate keys for separate schemes.
+file with that digest: use separate keys for separate schemes. aqmas refuses
+to import a key it already holds under another scheme (an item in the bin
+counts); it cannot know of a copy of the key that is used outside aqmas.
 
 **Signed manifests.** Firmware and update formats often sign a small fixed
 header that contains the image's hash, length and version, with pure Ed25519.

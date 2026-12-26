@@ -541,7 +541,7 @@ func TestCFApproveStandingAndRevoke(t *testing.T) {
 	if decided.Status != "approved" || decided.Grant != nil {
 		t.Fatalf("decide %+v", decided)
 	}
-	e.pushes.waitFor(t, "aqmas: approve cloudflare cf.dns.edit "+sp+" (proxy) for hosta, ttl 3600s, standing 2h [ref "+ref(rc.ID)+"]")
+	e.pushes.waitFor(t, "aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 3600s, standing 2h [ref "+ref(rc.ID)+"]: "+sp+"\n")
 	rs, _ := e.status(a, rc.ID, "")
 	if rs.Grant == nil || rs.Grant.Cloudflare.ScopeParams != sp || rs.Grant.NotAfter.Sub(rs.Grant.NotBefore) != time.Hour {
 		t.Fatalf("grant %+v", rs.Grant)
@@ -624,7 +624,7 @@ func TestCFApproveStandingAndRevoke(t *testing.T) {
 		t.Fatalf("grant canonical %s", cr.Canonical)
 	}
 	mustStatus(t, "revoke grant", e.decide("/api/ui/grants/"+gid, "revoke", cr, nil), 200)
-	e.pushes.waitFor(t, "aqmas: revoke grant cloudflare cf.dns.edit "+sp+" (proxy) for hosta [ref "+ref(gid)+"]")
+	e.pushes.waitFor(t, "aqmas: revoke grant cloudflare cf.dns.edit (proxy) for hosta [ref "+ref(gid)+"]: "+sp+"\n")
 	if gs, _ := src.ProxyGrants(context.Background(), ha.ID, []string{gid}, e.clock.Now()); len(gs) != 0 {
 		t.Fatal("revoked grant still offered to the proxy")
 	}

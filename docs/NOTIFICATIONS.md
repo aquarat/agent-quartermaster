@@ -99,7 +99,7 @@ Changes to the channels themselves are announced too, on ntfy and as a separate 
 on every other enabled browser: a browser added ("notifications enabled on a new browser"),
 one removed, and one whose push service forgot it. Each says where the change came from (the
 address and country Cloudflare saw) and when. If you did not add that browser, remove it and
-sign out. A browser re-registering itself (its push service rotated its subscription) is not
+sign out everywhere (below). A browser re-registering itself (its push service rotated its subscription) is not
 announced: it proves it is the same browser with its previous endpoint, which the page never
 shows. At most 5 browsers can be added or removed per 10 minutes, and one test push is sent
 per 5 seconds.
@@ -155,6 +155,42 @@ links the apps, and says how to choose a topic and where it is configured; with 
 (section 3). When the broker publishes to an address phones cannot reach (its own ntfy server
 over the LAN), set the address phones subscribe at ("Phones subscribe at", below).
 
+### After a decision: what was applied
+
+After every decision the broker publishes what it applied (title `aqmas: decision`), built
+from the signed action and from nothing the page sent. It is the check against a page that
+showed one thing and had another signed (DESIGN.md "Approval channel"): compare it with the
+card you approved. The text has two parts (decision
+`decisions/261224-202650-01-applied-notice-text.md`):
+
+- First, always whole and in this order: the item (`organisation/service/item:`, on a broker
+  with organisations), the action, what it is for, the requesting host, how long (`ttl 600s`,
+  or `ttl INDEFINITE`), the "don't ask again" rule (`standing 4h` or `standing 3600s`, in the
+  unit that was signed; `standing INDEFINITE`; `standing 0h` when the approval made no rule),
+  the Ref (`[ref ABC123]`), then `INDEFINITE until revoked` and `(beyond soft cap)` when so.
+- Then, after `: `, the text whose length the requester chose: a Cloudflare request's scope
+  parameters, or the words of a command. Only this part is shortened (it then ends in `…`), so
+  a long path or name cannot push the duration, the rule or the Ref out of the notice.
+
+```
+personal/fleet/db-1: aqmas: approve ssh alice@db-1 for hosta, ttl 600s, standing 3600s [ref ABC123]
+client-a/dns/example-com: aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 3600s, standing 0h [ref ABC123]: name=*.example.com;zone=example.com
+personal/fleet/db-1: aqmas: approve exec on db-1 as alice for hosta, standing 0h [ref ABC123]: uname -a
+```
+
+A decision that was not a tap of its own is announced the same way, with how it was made
+after the Ref (decision `decisions/261224-203757-01-batch-window-renewal-notices.md`):
+
+- A **batch** sends one notice for each member (title `aqmas: batch`), ending `in batch
+  9F2C11 (2 of 5)`. An env release or an accepted description in a batch names its item, the
+  action, the host, the duration and the Ref.
+- A click under an **approval window** sends the notice with the title `aqmas: window
+  decision`, ending `under window opened by passkey … at … [window …]`.
+- **Renewing an automatic approval** is announced with the time it now ends: `aqmas: automatic
+  approval renewed until 2026-12-25 20:40 UTC [ref ABC123]: exec template uptime`.
+
+The text of an ntfy notice is at most 1000 bytes (ntfy takes 4096 for a message).
+
 ### 1. Choose a topic
 
 - On the public server: `https://ntfy.sh/<long random name>`, for example
@@ -174,7 +210,10 @@ over the LAN), set the address phones subscribe at ("Phones subscribe at", below
 topic_url = "https://ntfy.sh/aqmas-<random>"
 ```
 
-then `sudo systemctl restart aqmasd`.
+then `sudo systemctl restart aqmasd`. While the file holds the topic, the broker hands the file
+to nobody: not to a host (`aqmas config show`) and not to the approval page, so configuration
+proposals are not available (API.md "Configuration proposals"; decision
+`decisions/261224-202043-02-config-file-owner-route.md`).
 
 **Sealed broker** (per-credential buckets): the configuration must not carry the topic (the
 broker refuses to start with it); the topic lives in the database's unsealed
@@ -315,7 +354,28 @@ works, and fails, on its own.
   device gets no more alerts, not even for requests already waiting. Other devices and the
   browsers are untouched. If the app on it registers again, that is a new device: announced,
   counted and listed under a new id. So a device registered with a stolen session can be
-  removed without having it; sign out everywhere as well, or it can come back.
+  removed without having it; sign out everywhere as well (below), or it can come back.
 - **The provider key** is a file outside the database (`[apns] key_file`), owned by aqmasd's
   user, mode 0600 or 0400; anything else stops the start. Device tokens, and where each
   device was registered from, are in the database, not sealed (BUCKETS.md §9).
+
+## Sign out everywhere
+
+Several notices end with "If this was not you, ... sign out everywhere (Settings)": a browser
+or an Apple device added or removed, the ntfy topic shown, the address phones subscribe at
+changed, Cloudflare set up, changed or removed. Each of these can be done, or begun, with a
+web session, so a change you did not make means someone else holds one of your sessions (a
+stolen cookie, a browser left signed in).
+
+**Settings → Sessions → Sign out everywhere…** ends every session at once: every browser and
+the app, the one you are using included, and every approval window. It asks once ("Yes, sign
+out everywhere") and needs no passkey, because it only takes access away; if you are signed
+out, sign in first (that is the passkey tap). Afterwards every device signs in again with a
+passkey, which the holder of a stolen cookie does not have. It is audited (`logout_all`) and
+announced on ntfy and to every enabled browser with where it came from, so a sign-out you did
+not make shows up too (decision `decisions/261224-202043-01-sign-out-everywhere.md`).
+
+It does not undo what the notice was about: remove the browser or device the notice names,
+choose a new topic, or remove the Cloudflare item, as the notice says. Do that first, then
+sign out everywhere, so the other session cannot put it back. A session lasts 8 hours at
+most; the header's **Sign out** ends only the session of the browser you click it in.

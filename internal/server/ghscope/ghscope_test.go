@@ -1,6 +1,8 @@
 package ghscope
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -279,6 +281,24 @@ func TestREST(t *testing.T) {
 		{"sub issue add", apiBody("POST", "/repos/acme/web/issues/1/sub_issues", map[string]any{"sub_issue_id": 9}), want{status: 403}},
 		{"sub issue remove", apiBody("DELETE", "/repos/acme/web/issues/1/sub_issue", map[string]any{"sub_issue_id": 9}), want{status: 403}},
 		{"sub issue read", api("GET", "/repos/acme/web/issues/1/sub_issues"), want{repos: web}},
+		// Issue dependencies name the other issue by its ID, as sub-issues do: no write.
+		{"issue dependency add", apiBody("POST", "/repos/acme/web/issues/1/dependencies/blocked_by", map[string]any{"issue_id": 9}), want{status: 403}},
+		{"issue dependency remove", api("DELETE", "/repos/acme/web/issues/1/dependencies/blocked_by/9"), want{status: 403}},
+		{"issue dependency by PUT", apiBody("PUT", "/repos/acme/web/issues/1/dependencies", map[string]any{"issue_id": 9}), want{status: 403}},
+		{"issue dependency route case", apiBody("POST", "/repos/acme/web/Issues/1/Dependencies/blocked_by", map[string]any{"issue_id": 9}), want{status: 403}},
+		{"issue dependency by id", apiBody("POST", "/repositories/42/issues/1/dependencies/blocked_by", map[string]any{"issue_id": 9}), want{status: 403}},
+		{"issue dependency read", api("GET", "/repos/acme/web/issues/1/dependencies/blocked_by"), want{repos: web}},
+		// A CodeQL variant analysis names the repositories it runs over in its body: no write,
+		// and one repository's result touches that repository too.
+		{"variant analysis", apiBody("POST", "/repos/acme/web/code-scanning/codeql/variant-analyses", map[string]any{"language": "go", "repositories": []string{"evil/other"}}), want{status: 403}},
+		{"variant analysis by PUT", api("PUT", "/repos/acme/web/code-scanning/codeql/variant-analyses/1"), want{status: 403}},
+		{"variant analysis by id", api("POST", "/repositories/42/code-scanning/codeql/variant-analyses"), want{status: 403}},
+		{"variant analysis read", api("GET", "/repos/acme/web/code-scanning/codeql/variant-analyses/1"), want{repos: web}},
+		{"variant analysis result", api("GET", "/repos/acme/web/code-scanning/codeql/variant-analyses/1/repos/Evil/Other"), want{repos: []string{"acme/web", "evil/other"}}},
+		{"variant analysis own result", api("GET", "/repos/acme/web/code-scanning/codeql/variant-analyses/1/repos/acme/web"), want{repos: web}},
+		{"variant analysis result without a name", api("GET", "/repos/acme/web/code-scanning/codeql/variant-analyses/1/repos/evil"), want{status: 403}},
+		{"variant analysis deeper", api("GET", "/repos/acme/web/code-scanning/codeql/variant-analyses/1/repos/evil/other/x"), want{status: 403}},
+		{"code scanning alerts read", api("GET", "/repos/acme/web/code-scanning/alerts"), want{repos: web}},
 		{"org migration", api("GET", "/orgs/acme/migrations/1/archive"), want{caps: []string{"org"}, owners: []string{"acme"}}},
 		{"dup query", apiQ("GET", "/repos/acme/web/issues", "state=open&state=closed"), want{status: 400}},
 		{"array query", apiQ("GET", "/repos/acme/web/issues", "labels%5B%5D=a"), want{status: 400}},
@@ -382,6 +402,151 @@ func TestREST(t *testing.T) {
 	}
 }
 
+// TestRESTWrites: under a repository a write passes on a route and method the catalogue
+// knows, and on no other (decision 261224-202332-01).
+func TestRESTWrites(t *testing.T) {
+	write := want{repos: web, level: ghaccess.LevelWrite, write: true}
+	// Every listed plain write, one path each: `write` on the repository, no capability.
+	listed := []struct{ m, tail string }{
+		{"POST", "issues"}, {"PATCH", "issues/1"}, {"POST", "issues/1/comments"},
+		{"PATCH", "issues/comments/5"}, {"DELETE", "issues/comments/5"},
+		{"POST", "issues/1/assignees"}, {"DELETE", "issues/1/assignees"},
+		{"POST", "issues/1/labels"}, {"PUT", "issues/1/labels"}, {"DELETE", "issues/1/labels"}, {"DELETE", "issues/1/labels/bug"},
+		{"PUT", "issues/1/lock"}, {"DELETE", "issues/1/lock"},
+		{"POST", "issues/1/reactions"}, {"DELETE", "issues/1/reactions/7"},
+		{"POST", "issues/comments/5/reactions"}, {"DELETE", "issues/comments/5/reactions/7"},
+		{"POST", "labels"}, {"PATCH", "labels/bug"}, {"DELETE", "labels/kind/bug"},
+		{"POST", "milestones"}, {"PATCH", "milestones/2"}, {"DELETE", "milestones/2"},
+		{"PATCH", "pulls/3"}, {"PUT", "pulls/3/merge"}, {"PUT", "pulls/3/update-branch"},
+		{"POST", "pulls/3/requested_reviewers"}, {"DELETE", "pulls/3/requested_reviewers"},
+		{"PUT", "pulls/3/reviews/9"}, {"DELETE", "pulls/3/reviews/9"}, {"PUT", "pulls/3/reviews/9/dismissals"},
+		{"POST", "pulls/3/comments"}, {"POST", "pulls/3/comments/5/replies"},
+		{"PATCH", "pulls/comments/5"}, {"DELETE", "pulls/comments/5"},
+		{"POST", "pulls/comments/5/reactions"}, {"DELETE", "pulls/comments/5/reactions/7"},
+		{"POST", "commits/0123abc/comments"}, {"POST", "commits/feat/x/comments"},
+		{"PATCH", "comments/5"}, {"DELETE", "comments/5"}, {"POST", "comments/5/reactions"}, {"DELETE", "comments/5/reactions/7"},
+		{"POST", "statuses/0123abc"}, {"POST", "merges"}, {"POST", "branches/main/rename"}, {"POST", "branches/feat/x/rename"},
+		{"POST", "git/blobs"}, {"POST", "git/commits"}, {"POST", "git/tags"}, {"POST", "git/trees"}, {"POST", "git/refs"},
+		{"PATCH", "git/refs/heads/main"}, {"DELETE", "git/refs/tags/v1"},
+		{"PUT", "contents/README.md"}, {"DELETE", "contents/docs/a.md"},
+		{"POST", "releases"}, {"PATCH", "releases/7"}, {"DELETE", "releases/7"}, {"POST", "releases/generate-notes"},
+		{"PATCH", "releases/assets/8"}, {"DELETE", "releases/assets/8"}, {"POST", "releases/7/reactions"}, {"DELETE", "releases/7/reactions/9"},
+		{"POST", "check-runs"}, {"PATCH", "check-runs/5"}, {"POST", "check-suites"},
+		{"PATCH", "code-scanning/alerts/4"}, {"POST", "code-scanning/alerts/4/autofix"}, {"POST", "code-scanning/alerts/4/autofix/commits"},
+		{"DELETE", "code-scanning/analyses/6"}, {"DELETE", "code-scanning/codeql/databases/go"}, {"POST", "code-scanning/sarifs"},
+		{"PATCH", "secret-scanning/alerts/4"}, {"PATCH", "dependabot/alerts/4"}, {"POST", "dependency-graph/snapshots"},
+		{"POST", "security-advisories"}, {"POST", "security-advisories/reports"},
+		{"PATCH", "security-advisories/GHSA-aaaa-bbbb-cccc"}, {"POST", "security-advisories/GHSA-aaaa-bbbb-cccc/cve"},
+		{"POST", "attestations"}, {"PUT", "notifications"}, {"PUT", "subscription"}, {"DELETE", "subscription"},
+	}
+	for _, c := range listed {
+		check(t, c.m+" "+c.tail, api(c.m, "/repos/acme/web/"+c.tail), write)
+		check(t, c.m+" "+c.tail+" by id", api(c.m, "/repositories/42/"+c.tail), write)
+		if !plainWrite(c.m, strings.Split(c.tail, "/")) {
+			t.Errorf("%s %s is not decided by the list", c.m, c.tail)
+		}
+	}
+	// Each route and method of the list has a case above, so a route added to the list is
+	// added there too; the list holds write methods only.
+	for m, routes := range plainWrites {
+		if !slices.Contains([]string{"POST", "PUT", "PATCH", "DELETE"}, m) {
+			t.Errorf("method %q in the list", m)
+		}
+		for _, route := range routes {
+			if !slices.ContainsFunc(listed, func(c struct{ m, tail string }) bool {
+				return c.m == m && routeMatch(route, strings.Split(c.tail, "/"))
+			}) {
+				t.Errorf("%s %s is listed and has no case here", m, strings.Join(route, "/"))
+			}
+		}
+	}
+
+	// Anything else is refused: routes GitHub has that reach beyond the repository or that
+	// no rule reads, other methods on known routes, and routes that do not exist.
+	for _, c := range []struct{ name, m, tail string }{
+		{"unknown first word", "POST", "frobnicate"},
+		{"unknown first word, deeper", "PUT", "frobnicate/1/x"},
+		{"a route word with a suffix", "POST", "issues.json"},
+		{"a route word encoded twice", "POST", "%2569ssues"},
+		{"an advisory's temporary private fork", "POST", "security-advisories/GHSA-aaaa-bbbb-cccc/forks"},
+		{"a push protection bypass", "POST", "secret-scanning/push-protection-bypasses"},
+		{"check suite preferences", "PATCH", "check-suites/preferences"},
+		{"an unknown route under issues", "POST", "issues/1/frobnicate"},
+		{"an unknown route under an issue, by PUT", "PUT", "issues/1/frobnicate/2"},
+		{"an unknown route beside issue numbers", "POST", "issues/import"},
+		{"an issue that is no number", "PATCH", "issues/bulk"},
+		{"an unknown route under pulls", "POST", "pulls/3/frobnicate"},
+		{"an unknown route under releases", "POST", "releases/7/frobnicate"},
+		{"an unknown route under git", "POST", "git/frobnicate"},
+		{"an unknown route under code scanning", "POST", "code-scanning/frobnicate"},
+		{"issues by PUT", "PUT", "issues"},
+		{"issues by DELETE", "DELETE", "issues/1"},
+		{"merge by POST", "POST", "pulls/3/merge"},
+		{"merge by PATCH", "PATCH", "pulls/3/merge"},
+		{"a file by POST", "POST", "contents/src/main.go"},
+		{"a file by PATCH", "PATCH", "contents/src/main.go"},
+		{"a workflow file by POST", "POST", "contents/.github/workflows/ci.yml"},
+		{"a workflow file by PATCH", "PATCH", "contents/.github/workflows/ci.yml"},
+		{"codespaces by PUT", "PUT", "codespaces"},
+		{"codespaces by PATCH", "PATCH", "codespaces"},
+		{"a pull request's codespaces by PUT", "PUT", "pulls/3/codespaces"},
+		{"compare by POST", "POST", "compare/main...fix"},
+		{"compare with another repository by POST", "POST", "compare/main...evil:other:fix"},
+		{"a release by POST", "POST", "releases/7"},
+		{"a ref by PUT", "PUT", "git/refs/heads/main"},
+		{"rename without a branch", "POST", "branches/rename"},
+		{"a branch by POST", "POST", "branches/main"},
+		{"labels by DELETE", "DELETE", "labels"},
+		{"contents without a path", "PUT", "contents"},
+		{"a longer path on a fixed route", "POST", "merges/x"},
+		{"a fork with a longer path", "POST", "forks/x"},
+	} {
+		check(t, c.name, api(c.m, "/repos/acme/web/"+c.tail), want{status: 403})
+		check(t, c.name+" by id", api(c.m, "/repositories/42/"+c.tail), want{status: 403})
+	}
+	// Reads are not listed: a route the catalogue does not know is a read of the repository.
+	check(t, "unknown read", api("GET", "/repos/acme/web/frobnicate/1"), want{repos: web})
+	check(t, "unknown read by HEAD", api("HEAD", "/repos/acme/web/issues/1/frobnicate"), want{repos: web})
+	// The rules that decide a write before the list keep deciding it.
+	check(t, "admin route, any shape", api("POST", "/repos/acme/web/hooks/1/frobnicate"), want{repos: web, level: ghaccess.LevelWrite, caps: []string{"admin"}, write: true})
+	check(t, "actions route, any shape", api("POST", "/repos/acme/web/actions/frobnicate"), want{repos: web, level: ghaccess.LevelWrite, caps: []string{"actions"}, write: true})
+	check(t, "sub-issue priority", api("PATCH", "/repos/acme/web/issues/1/sub_issues/priority"), want{status: 403})
+}
+
+// TestRESTSearchResolved: a REST search limited by repo: qualifiers touches the repository
+// each name resolves to as well as the name written, as a GraphQL search and a git URL do
+// (acme/old was renamed to acme/web); a name that does not resolve is refused.
+func TestRESTSearchResolved(t *testing.T) {
+	both := []string{"acme/old", "acme/web"}
+	for _, kind := range []string{"issues", "code", "commits", "repositories"} {
+		check(t, kind+" by an old name", searchQ(kind, "fix repo:acme/old"), want{repos: both})
+		check(t, kind+" by a name that does not resolve", searchQ(kind, "fix repo:missing/none"), want{status: 403})
+		check(t, kind+" by both names", searchQ(kind, "fix repo:acme/old repo:acme/web"), want{repos: both})
+	}
+	check(t, "advanced, old name in a group", searchQ("issues", "(repo:acme/old OR repo:acme/api) fix", "advanced_search", "true"), want{repos: []string{"acme/api", "acme/old", "acme/web"}})
+	// A search that repo: does not limit resolves nothing: account, as before.
+	account := want{caps: []string{"account"}}
+	check(t, "users", searchQ("users", "repo:missing/none"), account)
+	check(t, "widened by org:", searchQ("issues", "repo:missing/none org:acme"), account)
+	check(t, "negated", searchQ("issues", "-repo:missing/none"), account)
+	// A grant for the old name alone does not cover the search.
+	n := needOf(t, "old name", searchQ("issues", "fix repo:acme/old"))
+	if g := (ghaccess.Access{Repositories: []string{"acme/old"}, Level: ghaccess.LevelRead}); g.Allows(n) {
+		t.Error("a grant for the old name alone allows a search that names it")
+	}
+	if g := (ghaccess.Access{Repositories: both, Level: ghaccess.LevelRead}); !g.Allows(n) {
+		t.Error("a grant for both names does not allow the search")
+	}
+	// Each name is a lookup: at most maxSearchRepos of them.
+	var names, quals []string
+	for i := range maxSearchRepos {
+		names = append(names, fmt.Sprintf("acme/r%02d", i))
+		quals = append(quals, "repo:"+names[i])
+	}
+	check(t, "as many names as allowed", searchQ("issues", strings.Join(quals, " ")), want{repos: names})
+	check(t, "one name more", searchQ("issues", strings.Join(quals, " ")+" repo:acme/web"), want{status: 403})
+}
+
 func attach(q string) Request { return attachAs(q, "Content-Type", "application/octet-stream") }
 
 // attachAs is an attachment upload with the given headers (name, value, ...).
@@ -474,8 +639,72 @@ func TestPushDetail(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q", got)
 	}
-	if PushDetail([]byte("zzzz")) != "" || PushDetail(nil) != "" || PushDetail([]byte(body[:30])) != "" {
-		t.Fatal("garbage must give nothing")
+	// A list that does not end in a flush packet was not read to its end, and says so: a body
+	// that is no push, none at all, a command cut short, and commands past what was read.
+	for _, b := range []string{"zzzz", "", body[:30]} {
+		if got := PushDetail([]byte(b)); got != pushUnread {
+			t.Fatalf("%q: got %q", b, got)
+		}
+	}
+	first := pkt("2222222222222222222222222222222222222222 3333333333333333333333333333333333333333 refs/heads/main\n")
+	if got := PushDetail([]byte(first + body[:30])); got != "refs/heads/main 2222222..3333333 "+pushUnread {
+		t.Fatalf("a list cut short: got %q", got)
+	}
+	many := strings.Repeat(first, PeekBytes/len(first)+1)[:PeekBytes]
+	if got := PushDetail([]byte(many)); !strings.HasPrefix(got, "refs/heads/main 2222222..3333333 ") || !strings.HasSuffix(got, " more) "+pushUnread) {
+		t.Fatalf("more commands than were read: got %q", got)
+	}
+	// A push with nothing but the flush packet (git's probe before a large push) names no ref.
+	if got := PushDetail([]byte("0000")); got != "" {
+		t.Fatalf("a flush alone: got %q", got)
+	}
+}
+
+// A push's body may be gzip-coded: its ref updates are read from the inflated start, the
+// whole of it or what the bytes read hold. A coding the proxy cannot read is refused.
+func TestPushDetailOfACodedBody(t *testing.T) {
+	pack := make([]byte, 512) // bytes that do not compress, standing in for the pack
+	for i, x := 0, uint32(1); i < len(pack); i++ {
+		x = x*1664525 + 1013904223
+		pack[i] = byte(x >> 24)
+	}
+	plain := pkt("0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/x\x00report-status\n") + "0000PACK" + string(pack)
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	zw.Write([]byte(plain))
+	zw.Close()
+	classify := func(body []byte, coding ...string) (Need, error) {
+		r := gitReq("POST", "/acme/web.git/git-receive-pack", "", body)
+		r.Header, r.Login, r.Complete = http.Header{}, "owner", true
+		for _, c := range coding {
+			r.Header.Add("Content-Encoding", c)
+		}
+		return Classify(context.Background(), r, newRes())
+	}
+	for _, c := range []struct {
+		name   string
+		body   []byte
+		coding []string
+		want   string
+	}{
+		{"as it is", []byte(plain), nil, "refs/heads/x new 1111111"},
+		{"identity", []byte(plain), []string{"identity"}, "refs/heads/x new 1111111"},
+		{"gzip", zipped.Bytes(), []string{"gzip"}, "refs/heads/x new 1111111"},
+		{"x-gzip", zipped.Bytes(), []string{"X-GZIP"}, "refs/heads/x new 1111111"},
+		{"gzip, the stream cut short", zipped.Bytes()[:zipped.Len()-12], []string{"gzip"}, "refs/heads/x new 1111111"},
+		{"called gzip, sent as it is", []byte(plain), []string{"gzip"}, pushUnread},
+		{"gzip, sent without the header", zipped.Bytes(), nil, pushUnread},
+	} {
+		n, err := classify(c.body, c.coding...)
+		if err != nil || n.Detail != c.want || !n.Write {
+			t.Errorf("%s: detail %q, %v; want %q", c.name, n.Detail, err, c.want)
+		}
+	}
+	for _, coding := range [][]string{{"deflate"}, {"br"}, {"zstd"}, {"gzip, gzip"}, {"gzip", "gzip"}, {"gzip", "identity"}} {
+		var rf *Refusal
+		if _, err := classify(zipped.Bytes(), coding...); !errors.As(err, &rf) || rf.Status != 400 {
+			t.Errorf("Content-Encoding %q: %v, want a 400", coding, err)
+		}
 	}
 }
 

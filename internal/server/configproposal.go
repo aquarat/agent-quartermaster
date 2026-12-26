@@ -9,10 +9,12 @@ package server
 // Configuration, as for a hand edit.
 
 import (
-	"errors"
+	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
 	"github.com/aquarat/agent-quartermaster/internal/maint"
@@ -85,7 +87,11 @@ func (s *Server) handleConfigShow(w http.ResponseWriter, r *http.Request, h *sto
 }
 
 // ownerConfigFile is GET /api/ui/config/file: the same for the owner's page, which shows a
-// proposal's difference against it and checks its digest against the signed old_sha256.
+// proposal's difference against it and checks its digest against the signed old_sha256. A
+// session is refused what a host is refused: a file that holds the notification topic URL
+// (the page shows the topic only after a passkey tap of its own), or one that does not parse
+// and so cannot be checked for it. No proposal can be waiting against such a file. The read
+// is audited (decision 261224-202043-02).
 func (s *Server) ownerConfigFile(w http.ResponseWriter, r *http.Request, sess string) {
 	// After the switch to organisations, the global owner; before it every session is the
 	// owner's (as for the Setup page).
@@ -99,11 +105,59 @@ func (s *Server) ownerConfigFile(w http.ResponseWriter, r *http.Request, sess st
 		s.writeErr(w, r, errNotFound())
 		return
 	}
-	raw, err := os.ReadFile(s.configPath)
+	raw, _, err := s.configFile()
 	if err != nil {
-		s.writeErr(w, r, errors.New("the configuration file cannot be read"))
+		s.writeErr(w, r, err)
+		return
+	}
+	sum := sha256Hex(raw)
+	if err := s.auditConfigRead(r.Context(), sess, sum); err != nil {
+		s.writeErr(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, api.ConfigFile{Text: string(raw), SHA256: sha256Hex(raw), Path: config.DefaultPath, MaxBytes: maint.ConfigApplyMax})
+	writeJSON(w, 200, api.ConfigFile{Text: string(raw), SHA256: sum, Path: config.DefaultPath, MaxBytes: maint.ConfigApplyMax})
+}
+
+// configReadsKept bounds the memory of which session read which version of the file.
+const configReadsKept = 256
+
+// configReadLog is that memory. The zero value is ready.
+type configReadLog struct {
+	mu   sync.Mutex
+	seen map[string]bool // session hash + " " + the file's SHA-256
+}
+
+func (l *configReadLog) has(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seen[key]
+}
+
+func (l *configReadLog) add(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen == nil || len(l.seen) >= configReadsKept {
+		l.seen = map[string]bool{}
+	}
+	l.seen[key] = true
+}
+
+// auditConfigRead records that this session was handed the configuration file: once per
+// session and version of the file, so a page that draws the card again adds no rows.
+func (s *Server) auditConfigRead(ctx context.Context, sess, sum string) error {
+	key := sess + " " + sum
+	if s.configReads.has(key) {
+		return nil
+	}
+	q := s.store.Q()
+	pk, err := q.SessionPasskeyID(ctx, sess)
+	if err != nil {
+		return err
+	}
+	if err := q.Audit(ctx, s.now(), "owner", "config_file_read", "config", fmt.Sprintf("sha256=%s passkey=%d", sum, pk)); err != nil {
+		return err
+	}
+	s.configReads.add(key)
+	return nil
 }
