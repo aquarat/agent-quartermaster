@@ -38,8 +38,9 @@ func init() {
 		"ref", "host_header", "sni", "from_value", "from_list", "target_url",
 		// Workers, Pages, R2 domains
 		"script", "zone_id", "zone_name", "zoneId", "pattern", "origins", "environment", "bindings",
-		"tail_consumers", "streaming_tail_consumers", "outbound", "worker", "script_name", "class_name", "namespace_id", "bucket_name", "database_id",
-		"queue_name", "index_name", "dataset", "store_id", "secret_name", "namespace", "certificate_id",
+		"tail_consumers", "streaming_tail_consumers", "outbound", "worker", "from_script",
+		"script_name", "class_name", "namespace_id", "bucket_name", "bucket", "database_id", "database_name", "uuid",
+		"queue_name", "queue", "hyperdrive_id", "index_name", "dataset", "store_id", "secret_name", "namespace", "certificate_id",
 		"workflow_name", "pipeline", "deployment_configs", "production", "preview", "d1_databases",
 		"kv_namespaces", "r2_buckets", "services", "queue_producers", "durable_object_namespaces",
 		"analytics_engine_datasets", "hyperdrive_bindings", "vectorize_bindings", "mtls_certificates",

@@ -49,10 +49,20 @@ type exprTok struct {
 	str bool // a string literal (s is its value)
 }
 
+// exprOps are the operator tokens exprTokens accepts from "=!<>&|^~". Unary "!" is kept
+// separate from a preceding binary operator ("||!ssl" -> "||", "!", "ssl") so "||!" and
+// "^^!" are never hidden from conjuncts; any unrecognised run (such as "|||" or "|") makes
+// the expression unjudgeable (ok=false).
+var exprOps = map[string]bool{
+	"==": true, "===": true, "!=": true, "!==": true, "!~": true,
+	"<": true, "<=": true, ">": true, ">=": true,
+	"&&": true, "||": true, "^^": true, "&": true, "~": true,
+}
+
 // exprTokens tokenises a Cloudflare rules expression (wirefilter): strings ("..." with only
 // \" and \\ escapes), punctuation and operators, words. ok=false (unjudgeable: the rule
 // counts as covering every protected hostname) for an unterminated string, any other escape,
-// or a raw string.
+// an unrecognised operator run, or a raw string.
 func exprTokens(e string) ([]exprTok, bool) {
 	var out []exprTok
 	for i := 0; i < len(e); {
@@ -84,12 +94,30 @@ func exprTokens(e string) ([]exprTok, bool) {
 		case strings.IndexByte("(){}[],", c) >= 0:
 			out = append(out, exprTok{s: string(c)})
 			i++
-		case strings.IndexByte("=!<>&|^~", c) >= 0:
+		case c == '!':
+			switch {
+			case strings.HasPrefix(e[i:], "!=="):
+				out = append(out, exprTok{s: "!=="})
+				i += 3
+			case strings.HasPrefix(e[i:], "!="), strings.HasPrefix(e[i:], "!~"):
+				out = append(out, exprTok{s: e[i : i+2]})
+				i += 2
+			case i+1 < len(e) && strings.IndexByte("=<>&|^~", e[i+1]) >= 0:
+				return nil, false
+			default:
+				out = append(out, exprTok{s: "!"})
+				i++
+			}
+		case strings.IndexByte("=<>&|^~", c) >= 0:
 			j := i + 1
-			for j < len(e) && strings.IndexByte("=!<>&|^~", e[j]) >= 0 {
+			for j < len(e) && strings.IndexByte("=<>&|^~", e[j]) >= 0 {
 				j++
 			}
-			out = append(out, exprTok{s: e[i:j]})
+			op := e[i:j]
+			if !exprOps[op] {
+				return nil, false
+			}
+			out = append(out, exprTok{s: op})
 			i = j
 		default:
 			goto word
@@ -109,8 +137,8 @@ func exprTokens(e string) ([]exprTok, bool) {
 	return out, true
 }
 
-// conjuncts splits tokens at top-level "and"/"&&"; ok=false when the top level has any other
-// boolean operator (or, xor, ||, ^^).
+// conjuncts splits tokens at top-level "and"/"&&"; ok=false when brackets are unbalanced or
+// the top level has any other boolean operator (or, xor, ||, ^^).
 func conjuncts(toks []exprTok) ([][]exprTok, bool) {
 	var out [][]exprTok
 	depth, start := 0, 0
@@ -123,6 +151,9 @@ func conjuncts(toks []exprTok) ([][]exprTok, bool) {
 			depth++
 		case ")", "}", "]":
 			depth--
+			if depth < 0 {
+				return nil, false
+			}
 		}
 		if depth != 0 {
 			continue
@@ -138,10 +169,35 @@ func conjuncts(toks []exprTok) ([][]exprTok, bool) {
 	return append(out, toks[start:]), depth == 0
 }
 
+// isWrapped reports whether c is enclosed in a matching outer "(" ... ")" pair (and not,
+// say, "(A) == (B)" or "(A) or (B)", where the opening "(" closes before len(c)-1).
+func isWrapped(c []exprTok) bool {
+	if len(c) < 2 || c[0].str || c[0].s != "(" || c[len(c)-1].str || c[len(c)-1].s != ")" {
+		return false
+	}
+	depth := 0
+	for i, t := range c {
+		if t.str {
+			continue
+		}
+		switch t.s {
+		case "(", "{", "[":
+			depth++
+		case ")", "}", "]":
+			depth--
+			if depth <= 0 && i < len(c)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
 // hostRestriction: the names of an `http.host eq|== "x"` or `http.host in {...}` conjunct
-// (ok=false for anything else). A conjunct wrapped in parentheses is a nested conjunction.
+// (ok=false for anything else). A conjunct wrapped in matching parentheses is a nested
+// conjunction.
 func hostRestrictions(c []exprTok) [][]string {
-	if len(c) >= 2 && !c[0].str && c[0].s == "(" && !c[len(c)-1].str && c[len(c)-1].s == ")" {
+	if isWrapped(c) {
 		inner, ok := conjuncts(c[1 : len(c)-1])
 		if !ok {
 			return nil
@@ -260,6 +316,11 @@ func protectedRuleChange(r, old map[string]any) string {
 		switch {
 		case ruleFreeKeys[k]:
 		case k == "enabled":
+			if v, ok := r["enabled"]; ok {
+				if _, isBool := v.(bool); !isBool {
+					return "enabled"
+				}
+			}
 			if ruleEnabled(r) && !ruleEnabled(old) {
 				return "enabled state (it may not become enabled)"
 			}
@@ -293,9 +354,8 @@ func exprShape(toks []exprTok) []exprTok {
 		if i > 0 {
 			out = append(out, exprTok{s: "and"})
 		}
-		wrapped := len(c) >= 2 && !c[0].str && c[0].s == "(" && !c[len(c)-1].str && c[len(c)-1].s == ")"
 		switch {
-		case wrapped:
+		case isWrapped(c):
 			out = append(out, c[0])
 			out = append(out, exprShape(c[1:len(c)-1])...)
 			out = append(out, c[len(c)-1])

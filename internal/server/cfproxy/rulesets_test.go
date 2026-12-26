@@ -31,6 +31,15 @@ func TestExprCovers(t *testing.T) {
 		`http.host eq r"app.example.com"`,
 		`http.host eq "\x69d.example.com"`,
 		`http.host eq "app.example.com" and http.request.uri.path eq "\u{2f}"`,
+		`http.host eq "id.example.com" ||!ssl and http.host eq "safe.example.com"`,
+		`http.host eq "id.example.com" ^^!ssl and http.host eq "safe.example.com"`,
+		`http.host eq "id.example.com" ||!(http.host eq "safe.example.com") and http.host eq "safe.example.com"`,
+		`(http.host eq "safe.example.com") or (http.request.uri.path eq "/")`,
+		`((http.host eq "safe.example.com") or (http.request.uri.path eq "/"))`,
+		`(http.host eq "safe.example.com") == (ssl and not ssl and http.host eq "safe.example.com")`,
+		`http.host eq "safe.example.com" ||| ssl`,
+		`http.host eq "safe.example.com" | ssl`,
+		`) and http.host eq "safe.example.com" and (`,
 	}
 	for _, e := range covers {
 		if c := exprCovers(e, prot); !c["id.example.com"] {
@@ -41,6 +50,9 @@ func TestExprCovers(t *testing.T) {
 		`http.host eq "app.example.com"`,
 		`http.host in {"a.example.com" "b.example.com"} and http.request.uri.path eq "/"`,
 		`(http.host eq "app.example.com" and ssl) and http.request.method eq "POST"`,
+		`(http.host eq "app.example.com") and (http.request.method eq "POST")`,
+		`((http.host eq "app.example.com") and (http.request.method eq "POST"))`,
+		`http.host eq "app.example.com" &&!ssl`,
 		`http.request.uri.path eq "/" && http.host in {"a.example.com", "b.example.com"}`,
 		`http.host in {"app.example.com" "id.example.com"} and http.host eq "app.example.com"`,
 	}
@@ -171,6 +183,24 @@ func TestRulesetProtectedRuleUnchanged(t *testing.T) {
 	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"}`), other, off), "its expression")
 	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"} and ip.src eq 192.0.2.9`), other, off), "its expression")
 	expectChange(putFW(skip, with(block, "expression", `http.host in {"id.example.com" "app.example.com"} and (ip.src eq 192.0.2.7 or true)`), other, off), "its expression")
+	// Unary "!" after "||"/"^^" and non-matching outer parens may not smuggle a rule change or
+	// a new rule covering the protected hostname.
+	for _, expr := range []string{
+		`http.host eq "id.example.com" ||!ssl and http.host eq "safe.example.com"`,
+		`http.host eq "id.example.com" ^^!ssl and http.host eq "safe.example.com"`,
+		`(http.host eq "safe.example.com") or (ip.src eq 192.0.2.7)`,
+		`(http.host eq "safe.example.com") == (ssl and not ssl and http.host eq "safe.example.com")`,
+	} {
+		expectGuard(t, putRL("RL", map[string]any{"id": "rl1", "expression": expr, "action": "block", "ratelimit": limit(1)}), GRulesetProtected)
+		expectGuard(t, h.call("POST", z+"/rsf/rules", map[string]any{"expression": expr, "action": "block"}, g("RF")), GRulesetProtected)
+		expectChange(putFW(skip, with(block, "expression", expr), other, off), "its expression")
+		expectChange(putFW(skip, with(block, "expression", expr, "action_parameters", map[string]any{"response": map[string]any{"status_code": 500}}), other, off), "its action_parameters may not change")
+	}
+	// Non-boolean "enabled" values (null, 0, "false") are refused on a protected rule.
+	for _, bad := range []string{`null`, `0`, `"false"`, `"true"`} {
+		expectChange(h.call("PATCH", z+"/rsf/rules/b1", `{"enabled":`+bad+`}`, g("RF")), "its enabled may not change")
+		expectChange(h.call("PATCH", z+"/rsf/rules/d1", `{"enabled":`+bad+`}`, g("RF")), "its enabled may not change")
+	}
 	// The order of the rules that match the hostname; a rule that never matches it may move,
 	// and new ones may come between.
 	expectChange(putFW(block, skip, other, off), "may not change their order")
@@ -204,6 +234,9 @@ func TestSameExprBesideHosts(t *testing.T) {
 		{`http.host eq "a.example.com"`, `http.host in {"a.example.com" "b.example.com"}`},
 		{`http.host in {"a.example.com"} and ip.src eq 192.0.2.7`, `http.host in {"a.example.com", "c.example.com"} && ip.src   eq 192.0.2.7`},
 		{`(http.host eq "a.example.com" and ssl) and http.request.method eq "POST"`, `(http.host eq "b.example.com" and ssl) and http.request.method eq "POST"`},
+		{`(http.host eq "a.example.com") and (http.request.method eq "POST")`, `(http.host eq "b.example.com") and (http.request.method eq "POST")`},
+		{`((http.host eq "a.example.com") and (ssl))`, `((http.host eq "b.example.com") and (ssl))`},
+		{`http.host eq "a.example.com" &&!ssl`, `http.host eq "b.example.com" and !ssl`},
 		{`http.host eq "\x61"`, `http.host eq "\x61"`}, // unjudgeable, but equal
 	}
 	for _, c := range same {
@@ -215,6 +248,10 @@ func TestSameExprBesideHosts(t *testing.T) {
 		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com"`},
 		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com" and ip.src eq 192.0.2.8`},
 		{`http.host eq "a.example.com" and ip.src eq 192.0.2.7`, `http.host eq "a.example.com" or ip.src eq 192.0.2.7`},
+		{`http.host eq "a.example.com" && !ssl`, `http.host eq "a.example.com" ||!ssl`},
+		{`http.host eq "a.example.com" && !ssl`, `http.host eq "a.example.com" ^^!ssl`},
+		{`(http.host eq "a.example.com") and (ssl)`, `(http.host eq "a.example.com") or (ssl)`},
+		{`(http.host eq "a.example.com") == (ssl and http.host eq "a.example.com")`, `(http.host eq "b.example.com") == (ssl and http.host eq "b.example.com")`},
 		{`http.host eq "a.example.com"`, `http.host ne "a.example.com"`},
 		{`http.host eq "a.example.com"`, `lower(http.host) eq "a.example.com"`},
 		{`http.host eq "a.example.com" and http.request.uri.path eq "/a"`, `http.host eq "a.example.com" and http.request.uri.path eq "/b"`},

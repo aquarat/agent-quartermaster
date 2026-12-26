@@ -49,6 +49,9 @@ func TestWorkersMigrationsAndAliases(t *testing.T) {
 	expect(t, workerPut(h, "W", "evil", `{"bindings":[{"type":"d1","name":"DB","id":"`+dbTT+`","database_id":"`+dbTT+`"}]}`), 200, "")
 	expect(t, workerPut(h, "W", "evil", `{"bindings":[{"type":"d1","name":"DB","id":"`+dbTT+`","database_name":"other"}]}`), 403, api.CFErrNoGrant)
 	expect(t, workerPut(h, "W", "evil", `{"bindings":[{"type":"kv_namespace","name":"K","namespace_id":"ok","id":"victimkv"}]}`), 403, api.CFErrNoGrant)
+	// Case-folded spellings of from_script and binding alias keys are refused by checkJSONKeys.
+	expect(t, workerPut(h, "W", "evil", `{"migrations":{"new_tag":"v2","transferred_classes":[{"from":"Vault","From_Script":"victim","to":"Vault"}]}}`), 400, api.CFErrBadRequest)
+	expect(t, workerPut(h, "W", "evil", `{"bindings":[{"type":"d1","name":"DB","id":"`+dbTT+`","Database_Name":"other"}]}`), 400, api.CFErrBadRequest)
 }
 
 func TestMultipartDifferential(t *testing.T) {
