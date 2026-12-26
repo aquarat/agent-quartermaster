@@ -31,9 +31,28 @@ const (
 type UnreachableError struct{ Err error }
 
 func (e *UnreachableError) Error() string {
+	if untrusted(e.Err) {
+		return "the server's certificate was refused (this is not an outage: what answered is not vouched for by the pinned CA): " + e.Err.Error()
+	}
 	return "server unreachable or TLS failure: " + e.Err.Error()
 }
 func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// untrusted reports a failure of trust: something answered at the server's address with a
+// certificate the pinned CA does not vouch for (TrustError).
+func untrusted(err error) bool {
+	var te *TrustError
+	return errors.As(err, &te)
+}
+
+// offline reports an outage: the server could not be reached. A server that answered with a
+// certificate the pinned CA does not vouch for is not that, although both are an
+// UnreachableError (and exit 5): nothing falls back to a cache or waits it out as it does
+// during an outage.
+func offline(err error) bool {
+	var ue *UnreachableError
+	return errors.As(err, &ue) && !untrusted(err)
+}
 
 // APIError is a non-2xx response carrying api.Error.
 type APIError struct {
@@ -55,7 +74,7 @@ func notAgentAPI(server, what string) string {
 // lockedNotice is what the CLI prints while a bucket it needs is closed (423
 // "locked"): the broker's own words when it names the bucket, else a generic line.
 func lockedNotice(e *APIError) string {
-	if e != nil && strings.Contains(e.Message, "waiting for the owner") && len(e.Message) <= 200 && !strings.ContainsFunc(e.Message, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+	if e != nil && strings.Contains(e.Message, "waiting for the owner") && len(e.Message) <= 200 && !strings.ContainsFunc(e.Message, hidden) {
 		return e.Message
 	}
 	return "waiting for the owner to reopen the credential's bucket"
@@ -340,13 +359,14 @@ func (c *APIClient) CancelRequest(ctx context.Context, id string) (*api.RequestS
 	return &out, nil
 }
 
-// SSHCA fetches the SSH user CA public key (GET /v1/ssh-ca).
+// Resolve asks what a target name stands for (GET /v1/ssh-target).
 func (c *APIClient) Resolve(ctx context.Context, t Target) (api.ResolvedTarget, error) {
 	var out api.ResolvedTarget
 	err := c.do(ctx, "GET", "/v1/ssh-target?"+url.Values{"target": {t.Host}, "user": {t.User}}.Encode(), nil, &out)
 	return out, err
 }
 
+// SSHCA fetches the SSH user CA public key (GET /v1/ssh-ca).
 func (c *APIClient) SSHCA(ctx context.Context) (*api.SSHCA, error) {
 	var out api.SSHCA
 	if err := c.do(ctx, http.MethodGet, "/v1/ssh-ca", nil, &out); err != nil {
@@ -453,8 +473,10 @@ func waitQuery(wait time.Duration) string {
 // server-controlled text such as certificate names).
 func Sanitize(s string) string { return sanitize(s) }
 
-// sanitize strips control characters (terminal escape injection) from server- or
-// user-supplied text before it is printed, and caps its length.
+// sanitize replaces the characters plain text may not hold (hidden: terminal escapes, direction
+// controls, invisible characters) in server- or user-supplied text before it is printed, and
+// caps its length. It never refuses: what a broker of any version sends is still printed, with
+// a "?" where such a character was.
 func sanitize(s string) string {
 	var b strings.Builder
 	n := 0
@@ -466,7 +488,7 @@ func sanitize(s string) string {
 		switch {
 		case r == '\t':
 			b.WriteRune(' ')
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == ' ' || r == ' ' || (r >= '‪' && r <= '‮') || (r >= '⁦' && r <= '⁩'):
+		case hidden(r):
 			b.WriteRune('?')
 		default:
 			b.WriteRune(r)

@@ -616,9 +616,10 @@ func TestVaultCommitBinding(t *testing.T) {
 	}
 	// A review cannot be finished twice, and its attempt is gone afterwards.
 	mustStatus(t, "replayed commit", v.tap(first, nil), 409)
-	// Writes are tapless: a commit needs no open bucket and opens none.
-	third, _ := v.commitChallenge(envset.Edit{Op: "merge", Entries: []envset.Entry{{Name: "APP_ID", Value: "4"}}}, []string{"APP_SECRET", "APP_TOKEN"})
+	// Writes are tapless: a commit needs no open bucket and opens none. (Closing comes
+	// before the review: Close all also ends a review that waits for its tap.)
 	v.lock()
+	third, _ := v.commitChallenge(envset.Edit{Op: "merge", Entries: []envset.Entry{{Name: "APP_ID", Value: "4"}}}, []string{"APP_SECRET", "APP_TOKEN"})
 	if third.Open != nil {
 		t.Fatal("a commit offered an open")
 	}
@@ -961,6 +962,51 @@ func TestSignerGrantsAndSchemes(t *testing.T) {
 	}
 	if _, st := v.askSign(v.other, ed, 0, 0, first); st != 429 {
 		t.Fatal("pending cap not applied")
+	}
+}
+
+// Close all (and with it the close before a root session on the bastion) leaves no
+// vault secret in transit: a generated key waiting for its signature is cleared, an
+// upload's recipient key and bound packet are let go, and both ceremonies start again.
+func TestCloseAllDropsVaultSecretsInTransit(t *testing.T) {
+	v := newVault(t)
+	id := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	create := func(kv ...any) int {
+		return v.web("POST", "/api/ui/seal/vault/challenge", with(map[string]any{"action": "signer-create", "id": id, "service_id": v.service, "set_slug": "release-key", "set_title": "Release key", "scheme": "ed25519", "source": "generate"}, kv...), nil)
+	}
+	mustStatus(t, "generate", create(), 200)
+	plain, _ := json.Marshal(map[string]string{"private_key": hex.EncodeToString(bytes.Repeat([]byte{0x42}, 32))})
+	a, e, c := v.sealUpload("signer-import", id, plain)
+	mustStatus(t, "import", create("source", "import", "attempt_id", a, "enc", e, "ciphertext", c), 200)
+
+	p := &v.s.seal.vault
+	var held []*vaultPending
+	generated := 0
+	p.mu.Lock()
+	for _, x := range p.m {
+		held = append(held, x)
+		if x.purpose == "signer-generate" && !bytes.Equal(x.priv, make([]byte, len(x.priv))) {
+			generated++
+		}
+	}
+	p.mu.Unlock()
+	if len(held) != 2 || generated != 1 {
+		t.Fatalf("%d secrets in transit, %d generated keys", len(held), generated)
+	}
+	v.s.closeAll()
+	p.mu.Lock()
+	n := len(p.m)
+	for _, x := range held {
+		if x.recipient != nil || x.enc != nil || x.ct != nil || !bytes.Equal(x.priv, make([]byte, len(x.priv))) {
+			t.Errorf("Close all left a %q secret in transit", x.purpose)
+		}
+	}
+	p.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d secrets in transit after Close all", n)
+	}
+	if st := create("source", "import", "attempt_id", a, "enc", e, "ciphertext", c); st != 409 {
+		t.Fatalf("the upload was accepted after Close all: %d", st)
 	}
 }
 

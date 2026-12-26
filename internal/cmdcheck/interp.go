@@ -105,8 +105,10 @@ var interpreters = map[string]interpSpec{
 	"ipython":   {code: []string{"c"}, module: []string{"m"}, opts: optSpec{short: "cm"}},
 }
 
-// interpreterName: a script interpreter, also with a version suffix (python3.12, perl5.36).
+// interpreterName: a script interpreter, also with a version or build suffix (python3.12,
+// perl5.36, python3.11-dbg).
 func interpreterName(name string) (string, bool) {
+	name = stem(name)
 	if _, ok := interpreters[name]; ok {
 		return name, true
 	}

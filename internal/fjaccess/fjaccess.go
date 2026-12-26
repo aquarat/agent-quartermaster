@@ -14,8 +14,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/aquarat/agent-quartermaster/internal/plaintext"
 )
 
 // Levels, in order: each includes the one before.
@@ -33,7 +34,7 @@ func LevelRank(l string) int { return slices.Index(Levels, l) }
 // Capabilities beyond a level. High-risk ones need an individual red-card tap, a grant of at
 // most HighRiskMaxSeconds and never "don't ask again".
 const (
-	CapAccount   = "account"   // the bot's account-wide lists and searches (normal)
+	CapAccount   = "account"   // the bot's account-wide lists and searches, over every repository it can read (normal)
 	CapForks     = "forks"     // fork a granted repository (normal)
 	CapApprove   = "approve"   // approve pull requests (high)
 	CapActions   = "actions"   // dispatch, re-run and cancel workflows; delete runs and artifacts (high)
@@ -57,7 +58,7 @@ type Capability struct {
 
 // Capabilities is the catalogue, in the order cards list them.
 var Capabilities = []Capability{
-	{CapAccount, "the bot's account-wide lists and searches: its repositories and organisations by name, notifications, issue, repository and user search; never the content of repositories outside the grant", false},
+	{CapAccount, "the bot's account-wide lists and searches: its repositories with their metadata, organisations and teams, notifications, activity feeds, packages by name, issue, repository and user search. Not limited to the granted repositories: they return issues, pull requests, comments and commit messages of every repository the bot can read, but no files. At write: mark notifications read, star, follow", false},
 	{CapForks, "fork the granted repositories into the bot's account or an organisation", false},
 	{CapApprove, "approve pull requests as the bot", true},
 	{CapActions, "dispatch, re-run and cancel workflows; delete runs and artifacts", true},
@@ -487,21 +488,25 @@ type Issue struct {
 	Labels     []string `json:"labels"`
 }
 
-// textOK reports whether s is valid UTF-8 without control characters other than newline and
-// tab (and, when multiline is false, without either) or bidirectional controls.
+// textOK reports whether s is valid UTF-8 without a character plain text may not hold
+// (internal/plaintext: control, format and invisible characters); newlines and tabs pass when
+// multiline. The card shows the issue's exact text and the passkey signs it: nothing in it
+// may be there without showing.
 func textOK(s string, multiline bool) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
-	for _, r := range s {
-		if multiline && (r == '\n' || r == '\t') {
-			continue
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == ' ' || r == ' ' {
-			return false
-		}
+	_, _, bad := plaintext.Find(s, multiline)
+	return !bad
+}
+
+// textNote ends a refusal by naming the character textOK refuses and where it is ("" when the
+// text holds none).
+func textNote(s string, multiline bool) string {
+	if p := plaintext.Problem(s, multiline); p != "" {
+		return "; " + p
 	}
-	return true
+	return ""
 }
 
 // Validate checks an issue's form; the body is checked with its footer.
@@ -514,11 +519,11 @@ func (i Issue) Validate() error {
 	case utf8.RuneCountInString(i.Title) > MaxIssueTitle:
 		return fmt.Errorf("the title is longer than %d characters", MaxIssueTitle)
 	case !textOK(i.Title, false):
-		return errors.New("the title contains a control character or a line break")
+		return errors.New("the title contains a control character or a line break" + textNote(i.Title, false))
 	case len(i.Body) > MaxIssueBody:
 		return fmt.Errorf("the body is longer than %d bytes", MaxIssueBody)
 	case !textOK(i.Body, true):
-		return errors.New("the body contains a control character (only newlines and tabs are allowed)")
+		return errors.New("the body contains a control character (only newlines and tabs are allowed)" + textNote(i.Body, true))
 	case len(i.Labels) > MaxIssueLabels || !slices.Equal(i.Labels, SortedSet(i.Labels)):
 		return fmt.Errorf("at most %d labels, sorted and distinct", MaxIssueLabels)
 	}

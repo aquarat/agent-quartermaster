@@ -226,8 +226,9 @@ One JSON document per event, `aqmas.vet.input/1`, built by the broker from **com
 | `claims` | the requester, **not enforced** | `reason` (`--why`), `requester` {tool, session_id, cwd, user, pid}, artifact names |
 | `context` | the broker | the requesting host's last 24 hours as structure (kinds, targets or paths, TTLs, outcomes, ages, counts), never earlier free text. Each history item carries its own scope and that scope's allowed vetters; the vetting service shows an item to a vetter only if the item's scope allows that vetter (when built, and still at call time) and removes both tags before sending, so one organisation's history never reaches a vetter that organisation does not allow |
 
-Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (each write through the proxy, forwarded or
-refused, after the fact), `bastion`, `setup`, `env-release`, `env-proposal`, `sign`, `ssh-key`,
+Kinds: `ssh`, `exec`, `cloudflare`, `cf-write` (a write through the proxy, forwarded or
+refused, after the fact; per host up to the bound in §4), `bastion`, `setup`, `env-release`,
+`env-proposal`, `sign`, `ssh-key`,
 `enrollment`. `github` is a known kind name (`vetapi.KindGitHub`) but nothing builds or sends
 it yet: its fields and a withholding group for repository names are a follow-up. Per-kind fields: [API.md](API.md#vetting-input-aqmasvetinput1).
 
@@ -245,9 +246,16 @@ it yet: its fields and a withholding group for repository names are a follow-up.
   parameters, email routing, Workers and Pages uploads and settings (secret bindings), secrets,
   keys, header-rule values (`action_parameters`), R2, and any route added later. A rule expression
   that tests a header or a cookie has its string literals replaced, since such a comparison can
-  hold a shared secret. The fields are capped at 16 KiB when the write is queued.
-* Untrusted strings are valid UTF-8 with control characters replaced, and capped; a cut field is
-  named in `truncated`.
+  hold a shared secret. The fields are capped at 16 KiB when the write is queued. The fields
+  and the digest are the field group `cloudflare-bodies` (§6): a scope that withholds it sends
+  neither, only the size, the method, the path and query, and the matched route.
+* The requester's free-text fields (the reason, the requester details, an exec request's
+  `action.command`, artifact names, a write's path and query) are valid UTF-8 with control
+  characters replaced, and capped; a cut field is named in `truncated`. Structured values are
+  passed on as the JSON the broker stored, bounded by the limits of the request that carried
+  them and not by the builder: an exec request's `action.parsed` (which repeats the argv
+  uncut), a Setup task's `action.params`, a Cloudflare request's `scope_params` and a write's
+  `fields`.
 * `exec`: the feeder builds its input through a lookup the `exec` kind installs
   (`vetFeed.execLookup`, `Server.vetExecLookup` in exec.go: target, login user, the exact
   command as the owner signs it, the kind's own analysis as `parsed`, reason, requester), and
@@ -280,6 +288,17 @@ and after every change, and attaches labels. It keeps a small ledger (`vet_objec
 broker's database: kind, ID, host, scope, a short label such as the target or path, TTL,
 outcome; kept 8 days) for two things: the history in later inputs, and which objects still need
 a label. History therefore covers requests since vetting was installed.
+
+**Cloudflare writes are bounded per host** (decision
+[`261224-202715-01`](decisions/261224-202715-01-vetting-cloudflare-writes-per-host.md)). The
+proxy allows a host hundreds of calls a minute, and a write it refuses needs no grant, while
+every input costs a model call per vetter and prompt. So of one host's writes at most 20
+forwarded and 20 refused ones per ten minutes become inputs (`vetWriteLimit`, `vetWriteWindow`);
+the rest are dropped before they are queued and counted with the dropped events the page
+shows. The two are counted apart, so refused writes cannot use up the room of the host's
+forwarded ones, and one host's writes never use up another's. The audit rows of the writes are
+not affected: this bounds what is vetted, not what is recorded. The hook runs in the proxy's
+request goroutine and recovers from a panic like the feeder's steps.
 
 **Labels** come from stored state, without hooks in the decision code: every minute the feeder
 reads the oldest objects that are not final, at most 200 and for at most 2 seconds a pass (the
@@ -333,7 +352,13 @@ it stays, per scope:
   organisation's policy revision, so neither ends grants or rules;
 * field groups: `paths` (replaced by stable per-installation pseudonyms `p-<12 hex>`), `key-names`,
   `reason`, `requester`, `commands`, `cloudflare-bodies`, `artifact-names`; withheld values are
-  `"[withheld]"` and named in the input's `withheld`.
+  `"[withheld]"` and named in the input's `withheld`. `cloudflare-bodies` is everything a
+  `cf-write` input takes from the request body: the allow-listed fields and the body's SHA-256
+  (a short body can be confirmed from its digest); the body's size stays, and so do the path and
+  the query string, which are not part of the body and belong to no group (decision
+  [`261224-202123-01`](decisions/261224-202123-01-vetting-cloudflare-bodies-group.md)). A test
+  builds an input of every kind with each group withheld and checks that nothing the group
+  names is left in it (`TestVettingWithheldGroupsEveryKind`).
 
 **At the providers** their default retention applies for now (no zero-data-retention agreement):
 Anthropic deletes API inputs and outputs within 30 days by default (up to 2 years for content its
@@ -362,7 +387,8 @@ Replays have their own queue: a live call never waits behind a replay. Commands:
 could not be made (dial, TLS handshake) or an HTTP 429 (or 503 with `Retry-After`), once, after a
 short wait. A timeout or any other error is not retried, since the provider may have processed and
 billed it. Every attempt is logged as its own call row with its exact bytes, and every attempt
-counts toward spend.
+counts toward spend. An attempt of that kind (a timeout, or a connection lost once it carried
+the request) comes back without token counts; its cost is then not 0 but an upper bound, see §8.
 
 ## 8. The Shadow votes page, cost and the kill switch
 
@@ -408,6 +434,18 @@ is refused everywhere: the broker refuses to set a cap for a provider whose mode
 so first), a replay with a cost limit is refused, and should a cap and an unknown price meet
 anyway (a cap set while the service was unreachable), the service makes no such call
 (`skipped: price`) and the page says why. Calls on the ChatGPT plan cost 0 and need no price.
+
+**A call without an answer is costed at its upper bound** (decision
+[`261224-202433-01`](decisions/261224-202433-01-vetting-unanswered-call-cost.md)). When a call
+times out, or its connection breaks after carrying the request, the provider may have done the
+work and billed it, and nothing says how many tokens that was. The call is then costed at the
+model's price as if every byte of the request were an input token and the model had produced
+every output token the call allowed (`max_tokens` / `max_output_tokens`, which thinking counts
+against). That is more than it can have cost, so the spend shown is then too high, never too
+low, and a cap or a replay's cost limit stops earlier, never later. With the default limits
+(16000 output tokens) one such call counts as roughly 0.2 USD on `claude-sonnet-5-5`. The row's
+token counts stay empty, since none were reported. A connection that could not be made at all
+costs nothing (and is retried), and a model without a price stays "unknown".
 
 **Kill switch**: **Stop all vetting** on the page (no tap: it only stops data leaving; the
 service is told at once); turning it back on is signed. Root's switch `enabled = false` in

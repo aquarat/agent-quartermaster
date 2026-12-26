@@ -391,7 +391,7 @@ func validCardID(id string) bool {
 // cleanLine keeps text printable and short.
 func cleanLine(h string, max int) string {
 	h = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
+		if hasControl(string(r), false) {
 			return -1
 		}
 		return r
@@ -661,7 +661,7 @@ func (s *Server) ntfyRevealFinish(ctx context.Context, r *http.Request, sess str
 	}
 	// A tripwire, like a browser added: whoever listens on the topic, and every enabled
 	// browser, learns that it was shown, and where from.
-	s.settingsNotice(fmt.Sprintf("aqmas: the ntfy topic was shown on the approval page, %s. If this was not you, choose a new topic (docs/NOTIFICATIONS.md) and sign out everywhere.", s.whereFrom(r)), "")
+	s.settingsNotice(fmt.Sprintf("aqmas: the ntfy topic was shown on the approval page, %s. If this was not you, choose a new topic (docs/NOTIFICATIONS.md) and sign out everywhere (Settings).", s.whereFrom(r)), "")
 	return map[string]string{"topic_url": topic, "host": m.Host}, nil
 }
 
@@ -791,7 +791,7 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, _ s
 	if out.Created {
 		// A tripwire, like "passkey added": a browser the owner did not add shows up on ntfy
 		// and on the browsers already enabled, with where it was added from.
-		s.settingsNotice(fmt.Sprintf("aqmas: notifications enabled on a new browser, %q, %s [id %s]. If this was not you, remove it in Settings → Notifications and sign out everywhere.", label, s.whereFrom(r), ref(out.ID)), out.ID)
+		s.settingsNotice(fmt.Sprintf("aqmas: notifications enabled on a new browser, %q, %s [id %s]. If this was not you, remove it in Settings → Notifications and sign out everywhere (Settings).", label, s.whereFrom(r), ref(out.ID)), out.ID)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

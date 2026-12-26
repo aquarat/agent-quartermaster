@@ -432,10 +432,48 @@ func (q *Q) CountPendingEnrollmentsFrom(ctx context.Context, peer string, now ti
 	return n, err
 }
 
+// EnrollmentPeer is the source of one enrollment that counts against the enrollment limits.
+type EnrollmentPeer struct {
+	Address string
+	Pending bool // undecided and unexpired; otherwise refused or lapsed since the time asked for
+}
+
+// EnrollmentPeers lists the enrollments that count against the limits at now: the undecided,
+// unexpired ones, and those made after since that were not approved (denied, expired).
+func (q *Q) EnrollmentPeers(ctx context.Context, now, since time.Time) ([]EnrollmentPeer, error) {
+	rows, err := q.q.QueryContext(ctx, `SELECT peer_address, status = 'pending' AND expires_at > ?1 FROM enrollments
+		WHERE (status = 'pending' AND expires_at > ?1) OR (status <> 'approved' AND created_at > ?2)`, ms(now), ms(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EnrollmentPeer
+	for rows.Next() {
+		var p EnrollmentPeer
+		if err := rows.Scan(&p.Address, &p.Pending); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // CountPendingRequests counts undecided, unexpired requests of one host.
 func (q *Q) CountPendingRequests(ctx context.Context, hostID int64, now time.Time) (int, error) {
 	var n int
 	err := q.q.QueryRowContext(ctx, "SELECT count(*) FROM requests WHERE status = 'pending' AND expires_at > ? AND host_id = ?", ms(now), hostID).Scan(&n)
+	return n, err
+}
+
+// CountWaitedRequests counts the requests of one host made after t that waited for the owner,
+// whatever became of them. A request approved in the transaction that made it (a standing
+// rule, a template, an automatic scope) is the only kind whose decision carries the time of
+// its creation while it is approved (or its grant revoked): the owner's tap always comes
+// later, and a request cancelled, denied or expired counts whatever its times.
+func (q *Q) CountWaitedRequests(ctx context.Context, hostID int64, t time.Time) (int, error) {
+	var n int
+	err := q.q.QueryRowContext(ctx, `SELECT count(*) FROM requests WHERE host_id = ? AND created_at > ?
+		AND NOT (status IN ('approved','revoked') AND decided_at IS NOT NULL AND decided_at = created_at)`, hostID, ms(t)).Scan(&n)
 	return n, err
 }
 
@@ -1247,4 +1285,13 @@ func (q *Q) SessionValid(ctx context.Context, hash, accessSub string, now time.T
 func (q *Q) DeleteSession(ctx context.Context, hash string) error {
 	_, err := q.q.ExecContext(ctx, "DELETE FROM web_sessions WHERE hash = ?", hash)
 	return err
+}
+
+// DeleteAllSessions removes every web session and returns how many there were.
+func (q *Q) DeleteAllSessions(ctx context.Context) (int64, error) {
+	res, err := q.q.ExecContext(ctx, "DELETE FROM web_sessions")
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
