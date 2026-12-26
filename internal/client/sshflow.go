@@ -69,8 +69,9 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 		}
 	}
 	if resolveErr != nil {
-		var offline *UnreachableError
-		if !errors.As(resolveErr, &offline) || o.Fresh || !hostNameRE.MatchString(canonical.Host) {
+		// A cached certificate is used during an outage only (never when what answered is
+		// not the pinned server).
+		if !offline(resolveErr) || o.Fresh || !hostNameRE.MatchString(canonical.Host) {
 			return nil, resolveErr
 		}
 	} else {
@@ -104,6 +105,11 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 
 	if resolveErr != nil {
 		return nil, resolveErr
+	}
+	// Before the owner is asked: the SSH CA the new certificate has to be signed by.
+	caKey, err := e.sshCA(ctx, c)
+	if err != nil {
+		return nil, err
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -147,14 +153,6 @@ func (e *Env) EnsureSSHCert(ctx context.Context, o SSHOptions) (*Prepared, error
 		}
 		return nil, err
 	}
-	// Check the certificate is signed by the SSH CA the server publishes (best effort: an
-	// unreachable endpoint only warns; a different CA is refused).
-	var caKey ssh.PublicKey
-	if ca, err := c.SSHCA(ctx); err != nil {
-		e.logf("warning: could not fetch the SSH CA to check the certificate's signer: %v", err)
-	} else if caKey, _, _, _, err = ssh.ParseAuthorizedKey([]byte(ca.PublicKey)); err != nil {
-		return nil, fmt.Errorf("server sent an unreadable SSH CA key: %w", err)
-	}
 	if st.Grant == nil || st.Grant.SSH == nil || st.Grant.SSH.TargetAddress != resolved.Address || st.Grant.SSH.TargetPort != resolved.Port {
 		return nil, fmt.Errorf("grant does not match resolved SSH destination")
 	}
@@ -177,8 +175,7 @@ func (e *Env) stillGranted(ctx context.Context, c *APIClient, p *Prepared) bool 
 	}
 	st, err := c.RequestStatus(ctx, p.Grant.RequestID, 0)
 	if err != nil {
-		var ue *UnreachableError
-		if errors.As(err, &ue) {
+		if offline(err) {
 			e.logf("warning: cannot check grant %s with the server (%v); using the cached certificate", p.Grant.GrantID, err)
 			return true
 		}
@@ -187,6 +184,7 @@ func (e *Env) stillGranted(ctx context.Context, c *APIClient, p *Prepared) bool 
 	}
 	if st.Status != api.StatusApproved {
 		e.logf("cached grant %s is %s on the server; requesting a new one", p.Grant.GrantID, sanitize(st.Status))
+		e.dropCachedGrant(p)
 		return false
 	}
 	return true
@@ -214,11 +212,11 @@ func (e *Env) cancelRequestNote(c *APIClient, created *api.RequestCreated, note 
 	}
 }
 
-// transient reports errors worth retrying while waiting: the server unreachable, or a
-// 502-504 (aqmasd answers 502 when minting a child token failed; polling again retries it).
+// transient reports errors worth retrying while waiting: the server unreachable (not one
+// whose certificate was refused), or a 502-504 (aqmasd answers 502 when minting a child token
+// failed; polling again retries it).
 func transient(err error) bool {
-	var ue *UnreachableError
-	if errors.As(err, &ue) {
+	if offline(err) {
 		return true
 	}
 	var ae *APIError

@@ -377,7 +377,9 @@ Use it only when a tool cannot take the value from its environment. Do not echo 
 write it to a file that outlives the task, do not put it in a command line (other users can
 read those), and never paste it into a message, a commit, a log or a knowledge base. The
 owner can turn `get` off for an organisation; then the request is refused and `run` is the
-way.
+way. `get` is for capturing (`$(...)`) or redirecting: when its output is a terminal it
+refuses before the owner is asked, unless a person adds `--print` to see the value there,
+and it never writes a value that holds control characters (escape sequences) to a terminal.
 
 ### Files and shells that need the values
 
@@ -1072,7 +1074,7 @@ aqmas workload status [--json]
 | 2 | usage | fix the command; `aqmas help` |
 | 3 | denied, or refused by a guard rail | **stop.** Do not rephrase and retry. Tell the owner what you wanted and why. If the message ends with `The owner's reason: "…"`, those are the owner's words: act on them (they may say what was out of scope, or what to ask for instead). A Cloudflare guard rail is the one exception: see Cloudflare above (change the call; ask with the command aqmas prints only when this exact call is needed) |
 | 4 | expired: nobody decided in time | the owner is probably away. Ask once more only if the task is worth another notification; otherwise report and continue with something else |
-| 5 | server unreachable or TLS failure | the bastion or the network is down. Do not look for another way in; report it. Cached SSH certificates keep working until they expire |
+| 5 | server unreachable or TLS failure | the bastion or the network is down. Do not look for another way in; report it. Cached SSH certificates keep working until they expire. If the message says "the server's certificate was refused", it is not an outage: what answered at the bastion's address did not present a certificate the pinned CA vouches for (the message says why). Stop, do not retry, and tell the owner |
 | 130 | cancelled | |
 
 Messages you may see:
@@ -1163,6 +1165,14 @@ output contains it, so do not print it. `aqmas_run` takes `only` (the keys to re
 (deliver file entries as files whose paths are in their variables) like `--only` and `--files`. `aqmas_with_ssh_key` runs your command with an SSH
 key through the agent socket described above (`aqmas_list_credentials` shows the key's
 public line); no tool hands out a private key.
+
+A command these tools run on this host (`aqmas_run`, `aqmas_with_ssh_key`,
+`aqmas_with_github`, `aqmas_with_linear`, `aqmas_ssh_exec`) has no terminal: a tool that
+prompts fails instead of waiting. When `timeout_seconds` passes, or the call is cancelled,
+the command is stopped together with every process it started (`timed_out: true`). A
+command that has ended is a finished call even if a process it started still holds its
+output: the result has the exit code, the output so far and a `warning` saying so. That is
+not a failure; do not call again to repeat it.
 
 The CLI and the MCP server do the same things with the same approvals; use whichever your
 harness makes easier.

@@ -11,6 +11,53 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## CLI and MCP server: fixes from an independent review (after 0.27.0)
+
+- `261224-202252-01-env-groups-paths-and-shell-records.md`: in a multi-set release the CLI
+  refuses an approved path that is not `org/service/set` (a regex selector could match one,
+  and `aqmas checkout` then stopped with a panic); `aqmas checkout-shell` of several sets
+  checks for a shell checkout that was never checked in before the request (sets named
+  outright) and before the first collection (every approved set), as the one-set form does.
+- `261224-202526-01-mcp-duplicate-request-id.md`: `aqmas mcp` refuses a `tools/call` whose
+  id belongs to a call that is still running (`-32600`); it used to replace the first call's
+  entry, after which `notifications/cancelled` withdrew neither.
+- `261224-202844-01-mcp-command-session-and-timeout.md`: a command an MCP tool runs on the
+  host leads a session of its own; `timeout_seconds` and a cancelled call kill its whole
+  process group; a command that ended while a process it started holds its output is a
+  completed call with a `warning` (that process is left running); an error that comes back
+  after the approval deadline is an approval timeout only when the wait itself was ended.
+  The session (rather than a group only) and leaving the process running await the owner's
+  confirmation.
+- `261224-203128-01-enable-updates-stale-token-copies.md`: "Enable self-update" removes
+  `.old` copies of release-reading tokens that an earlier run left behind before it stages
+  new ones; a run that failed before its own switch used to roll back to them (an older
+  token, or none).
+- `261224-203350-01-get-to-a-terminal.md`: `aqmas get` refuses a terminal before the owner
+  is asked unless `--print` is given, and never writes a value holding control characters
+  (escape sequences) to a terminal; captured or redirected output is unchanged. Awaits the
+  owner's confirmation.
+- `261224-203552-01-checkout-holder-environment.md`: the detached holder of a checkout is
+  started with `HOME`, `USER`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `AQMAS_CONFIG_DIR` and
+  `AQMAS_CACHE_DIR` only; it used to keep a copy of the caller's whole environment for the
+  life of the checkout.
+- `261224-203901-01-refused-server-certificate-is-not-an-outage.md`: a server certificate
+  the pinned CA does not vouch for is still exit 5 but says so, is not retried while
+  waiting, and no cached SSH or inspect certificate is used in its place (an unreachable
+  server still allows that). Awaits the owner's confirmation.
+- `261224-204321-01-ssh-ca-before-the-request.md`: `aqmas ssh`, `aqmas cert` and a bastion
+  session read the SSH CA before they make their request and make none without it, as
+  `aqmas exec` does; a certificate is never stored without its signer checked (a failed
+  fetch used to be a warning).
+- `261224-204452-01-revoked-grant-leaves-the-cache.md`: a cached SSH or inspect grant that
+  the server reports as no longer approved is removed from the cache at once, key included;
+  expired certificates of targets nobody asks for again are still not swept.
+- `261224-204656-01-config-show-out-files.md`: `aqmas config show --out FILE` writes FILE
+  and FILE.base as new files of mode 0600 (an existing file's mode is not kept, a link is
+  replaced and not written through).
+- `261224-204859-01-github-placeholder-token.md`: `aqmas gh` gives the command a per-run
+  placeholder as `GH_TOKEN` and `GITHUB_TOKEN`; the local proxy's bearer is in the proxy URL
+  only (it used to be both, and a tool that sent or printed its GitHub token gave away what
+  opens the proxy).
 ## Agent API: target key readings and limits (security review of 0.27.0)
 
 - `261224-202706-01-target-key-reading-address-and-words.md`: the broker's own reading of a

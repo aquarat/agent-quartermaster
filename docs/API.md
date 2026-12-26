@@ -241,7 +241,10 @@ deprecated MCP tool `aqmas_ssh_exec` refuses such a target.
 ### GET /v1/ssh-ca
 
 -> `SSHCA {public_key, fingerprint}`: the SSH user CA (authorized_keys format, `SHA256:...`).
-The CLI checks every new grant's certificate signature against it.
+The CLI checks every new grant's certificate signature against it. It reads the key before
+it makes the request (`aqmas ssh`, `aqmas cert`, `aqmas exec`, a bastion session) and makes
+no request when the key cannot be had or read, so no certificate is kept unchecked and a
+failure costs the owner no tap.
 
 ### The SSH certificate
 
@@ -593,10 +596,14 @@ flagged).
   "enrolled but not admitted" message; a broker without the route is named as such.
 * `aqmas run PATH --why R [--env NAME] -- COMMAND`: `--env` delivers a secret (or a one-key
   set) under another variable name; it must pass the same name rules as a stored key.
-* `aqmas get PATH --why R [--ttl D]` prints one secret's value and a newline to stdout
+* `aqmas get PATH --why R [--ttl D] [--print]` prints one secret's value and a newline to stdout
   (delivery mode `get`, "Env sets" below). Refused for a set with several keys before any
   request is made, and by the broker for a set that is not a secret or when the
-  organisation's policy has `deny_get`.
+  organisation's policy has `deny_get`. When stdout is a terminal it is refused before any
+  request is made unless `--print` is given (as `aqmas cf token` prints a token to a terminal
+  only with `--print`); and a value, or a file entry's text, that holds a control character
+  other than a line break or a tab is never written to a terminal, with or without
+  `--print` (the release is used up by then: capture or redirect such a value).
 * `aqmas ssh-agent PATH --why R [--ttl 10m] [--count N] -- COMMAND` runs COMMAND with
   `SSH_AUTH_SOCK` set to a private agent socket that offers one SSH key held by aqmas, and
   `aqmas ssh-key PATH --public | --why R [--out FILE] [--force]` prints its public line or,
@@ -607,7 +614,9 @@ flagged).
   echoed when known). Implemented: `initialize`, `notifications/initialized`, `ping`,
   `tools/list`, `tools/call`, `notifications/cancelled` (withdraws a waiting request) and,
   when the call carries `_meta.progressToken`, `notifications/progress` with the lines the
-  CLI prints while it waits (the Ref). Anything else is `-32601`. When stdin ends, calls
+  CLI prints while it waits (the Ref). Anything else is `-32601`. A `tools/call` whose id
+  belongs to a call that is still running is refused with `-32600` (the id is what
+  `notifications/cancelled` names); the id is free again once that call is answered. When stdin ends, calls
   already running get five seconds to finish; requests still waiting for the owner are then
   withdrawn. Tools:
 
@@ -616,10 +625,23 @@ flagged).
   | `aqmas_guide` | none | no |
   | `aqmas_status` | none: enrolment, admission, listing on/off, cached certificates, active grants | no |
   | `aqmas_list_credentials`, `aqmas_list_targets` | none: `GET /v2/catalogue`; with listing off the result is the sentence "discovery is disabled by the owner ..." (not an error) | no |
-  | `aqmas_run` | `path, why, command[]`, optional `env, cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds` | yes |
+  | `aqmas_run` | `why, command[]` and `path`, or `sets[]` and/or `set_regex` for several sets of one organisation ("Multi-set env releases"); optional `env, only[], files, cwd, ttl_seconds, timeout_seconds, approval_timeout_seconds` (`env`, `only` and `files` go with `path` only) | yes |
   | `aqmas_sign` | `path, why`, `files[]` or `digest`, optional `force, approval_timeout_seconds` | yes |
   | `aqmas_with_ssh_key` | `path, why, command[]`, optional `cwd, ttl_seconds, count, timeout_seconds, approval_timeout_seconds`: the command runs with the agent socket of `aqmas ssh-agent` | unless a login grant for the key is still open |
   | `aqmas_store_env` | `path, file, why`, optional `create, title, approval_timeout_seconds`: an import proposal ("Env proposals") | yes |
+  | `aqmas_describe` | `path, why`, optional `text, url, facts[{label, value}], approval_timeout_seconds`: a description proposal, as `aqmas describe` | yes |
+  | `aqmas_delete_item` | `path, why`, optional `env_set_only, approval_timeout_seconds`: a deletion request, as `aqmas item delete` (`env_set_only`: as `aqmas set delete`) | yes |
+  | `aqmas_propose_target` | `name, address, users[], why`, optional `port, aliases[], host_key, exec_helper, high_risk, max_ttl_seconds, approval_timeout_seconds`: an SSH target proposal, as `aqmas target propose` | yes |
+  | `aqmas_propose_config` | `file, why`, optional `base, approval_timeout_seconds`: a configuration proposal ("Configuration proposals") | yes |
+  | `aqmas_tree_read` | `path`, optional `before, limit` (audit only): a branch of aqmas's own data, as `aqmas tree get` | no (needs a live read grant) |
+  | `aqmas_tree_request` | `path, why`, optional `ttl_seconds, approval_timeout_seconds`: a read grant for one branch | unless a "don't ask again" rule covers it |
+  | `aqmas_tree_propose` | `writes[{path, value, old?}], why`, optional `approval_timeout_seconds`: narrowing changes to settings, applied together or not at all | yes |
+  | `aqmas_tree_end` | `id`: ends this host's read grant | no |
+  | `aqmas_workload_propose` | `role, name, why`, optional `organisations[], projects[], audiences[], resources[], operations[], max_ttl_seconds, max_uses, audience, approval_timeout_seconds`: a workload principal, as `aqmas workload propose` | yes |
+  | `aqmas_workload_create` | `organisation, project`, optional `label, launcher`: a fresh workload of this host's launcher | no |
+  | `aqmas_workload_grant` | `workload, audience, resource, operation, why`, optional `ttl_seconds, uses, approval_timeout_seconds` | unless that part of the launcher's ceiling is automatic |
+  | `aqmas_workload_end` | `workload` | no |
+  | `aqmas_workload_status` | none: this host's workload principals, workloads and grants; key files by path only | no |
   | `aqmas_list_orgs` | none: `GET /v2/orgs` ("Organisation requests"): `organisations` (with `admitted`), `others_hidden` and a note saying whether other organisations are listed | no |
   | `aqmas_request_org`, `aqmas_create_org` | `org, why`, optional `approval_timeout_seconds` (and `title` for create): an organisation request ("Organisation requests") | yes |
   | `aqmas_exec` | `target, why, command[]`, optional `cwd, env[], stdin, timeout_seconds, approval_timeout_seconds`: one command, bound into the certificate ("Exec") | unless a command template or a standing rule covers it |
@@ -632,9 +654,17 @@ flagged).
   A tool that needs the owner blocks until the decision or `approval_timeout_seconds`
   (default 600, at most 3600), then withdraws the request; its description says so. Results
   are one text item; a failure has `isError: true`, the CLI's message, `exit code: N` and
-  what to do. `aqmas_run` and `aqmas_exec` return `{exit_code, stdout, stderr,
+  what to do. The failure is "the owner did not decide within the approval timeout" only
+  when the wait itself was ended by that timeout; an error that arrives after it (the
+  command ran past it and failed) is reported as itself. `aqmas_run` and `aqmas_exec` return `{exit_code, stdout, stderr,
   truncated?, timed_out?, note}` with each stream cut at 64 KiB, as does
-  `aqmas_with_ssh_key`. **No tool returns a secret's value or a private key** (there is no
+  `aqmas_with_ssh_key`. A command run on this host (`aqmas_run`, `aqmas_with_ssh_key`,
+  `aqmas_with_github`, `aqmas_with_linear`, `aqmas_ssh_exec`) leads a session of its own,
+  without a controlling terminal: at `timeout_seconds`, or when the call is cancelled, its
+  whole process group is killed (`timed_out: true`, `exit_code: -1`), not the first process
+  only. A command that has ended while a process it started still holds its stdout or stderr
+  five seconds later is a completed call: the result carries its exit code, the output until
+  then and `warning`; that process is left running. **No tool returns a secret's value or a private key** (there is no
   `get` tool and no hand-out tool); the output of a command is returned as printed,
   so a command that prints the secret puts it in the result, and the result says so.
 
@@ -781,8 +811,11 @@ Creates the client key
   certificate for (user, host) from `$XDG_RUNTIME_DIR/aqmas/` (or `~/.cache/aqmas/`) while at
   least 2 min remain, whichever aqmas process of the same Unix user requested it (the owner
   approved access for the host, not for one agent session), after asking the server that its
-  request is still `approved` (a revoked grant is not reused; if the server is unreachable the
-  cached certificate is used with a warning); otherwise generates an Ed25519 key,
+  request is still `approved` (a revoked grant is not reused, and its key and certificate are
+  removed from the cache then; if the server is unreachable the
+  cached certificate is used with a warning; a server that answers with a certificate the
+  pinned CA does not vouch for is not an outage: the command fails with exit 5, says that the
+  certificate was refused, and does not use the cache); otherwise generates an Ed25519 key,
   `POST /v1/requests`, prints the approve URL and a one-line summary with the Ref, long-polls
   (Ctrl-C cancels the request), checks the grant (target, user, address, port, certificate
   key, validity, signer = `GET /v1/ssh-ca`), saves it (0600, one directory per grant, `current`
@@ -803,7 +836,11 @@ Creates the client key
 - `aqmas status [ID]`, `aqmas list [--json]`, `aqmas version`.
 - Exit codes: 0 / ssh's own, 1 error, 2 usage, 3 denied or revoked, 4 expired, 5 server
   unreachable / TLS failure / HTTP 502-504, 130 cancelled (Ctrl-C, or the request was cancelled).
-  Transient network errors while waiting are retried 5 times with backoff, then exit 5.
+  Transient network errors while waiting are retried 5 times with backoff, then exit 5. A
+  server certificate that the pinned CA does not vouch for is exit 5 too, but it is a
+  failure of trust, not an outage: it is not retried, no cached certificate is used in its
+  place (`aqmas ssh`, `aqmas cert`, the bastion's inspect session), and the message says
+  "the server's certificate was refused".
 - Requester context: tool from env (`CLAUDECODE` -> `claude-code`, any `OPENCODE*` ->
   `opencode`, a terminal -> `owner-cli`, else `other`); `session_id` from `CLAUDE_SESSION_ID`,
   `CLAUDE_CODE_SESSION_ID` or `AQMAS_SESSION_ID`; `pid` is aqmas's own pid.
@@ -1803,7 +1840,10 @@ commit requires a new release. TTL bounds collection, not upstream validity.
   first). `checkin PATH` (`ci`) removes it and ends the grant.
   What the file can hold is under "Checkout files" below; a set it cannot hold is
   refused before the owner is asked. A detached holder polls for
-  revocation, expires locally and cleans up on loss of contact. A killed
+  revocation, expires locally and cleans up on loss of contact. It is started with
+  `HOME`, `USER`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `AQMAS_CONFIG_DIR` and
+  `AQMAS_CACHE_DIR` only, not with the environment of the shell that ran the checkout
+  (it lives as long as the checkout and would keep a copy of what was exported there). A killed
   holder leaves its target until a subsequent checkout reaps it or the mount
   disappears. Exclude that mount from backups; disable persistent swap,
   hibernation and core dumps. macOS file mode refuses and points to `run`.
@@ -2003,9 +2043,12 @@ counts as a selector; a single exact path is the classic single-set request);
 `aqmas checkout P P ... [--set-regex RE] [--file-dir DIR] [--quote]` writes one RAM file per set,
 `SET.env` (`SERVICE.SET.env` when two sets share a name), in DIR or the working directory under
 the rules `--file` uses, each preflighted before anything is collected; `aqmas checkout-shell`
-takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a set outside
+takes the same. `aqmas checkin` each path. The CLI refuses an approval that names a path that is
+not `ORG/SERVICE/SET`, a set outside
 the selectors' organisation or not matched by them, or in a mode it did not ask for; for run and
-checkout-shell it refuses key names two sets share before collecting. MCP `aqmas_run` takes
+checkout-shell it refuses key names two sets share before collecting. `aqmas checkout-shell`
+also refuses a set that is still checked out to a shell (`aqmas checkin-shell` it first): one
+named outright before the request is made, any other before the first collection. MCP `aqmas_run` takes
 `sets` and/or `set_regex` instead of `path`.
 
 **Mixed versions.** A broker before 0.15.0 answers `POST /v2/env/groups` with 404: the CLI says
@@ -2851,7 +2894,8 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   only trusts setup signatures, and a re-pin needs the SSH CA opened by its own tap).
 
 CLI: `aqmas config show [--out FILE]` (also writes `FILE.base`, the SHA-256 the edit is based
-on), `aqmas config propose --from FILE [--base SHA256] --why TEXT` (waits like `aqmas bastion
+on; both are written as new files of mode 0600 that replace whatever had those names, so an
+existing file's wider mode is not kept and a link is not written through), `aqmas config propose --from FILE [--base SHA256] --why TEXT` (waits like `aqmas bastion
 task`: exit 0 applied, 1 failed or refused, 3 denied, 4 expired). MCP `aqmas_propose_config`
 `{file, base?, why, approval_timeout_seconds?}`.
 

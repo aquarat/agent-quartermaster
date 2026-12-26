@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/aquarat/agent-quartermaster/internal/api"
@@ -346,21 +347,28 @@ func (e *Env) ServeMCP(ctx context.Context, in io.Reader, out io.Writer) error {
 			if notification {
 				continue
 			}
-			cctx, stop := context.WithCancel(ctx)
 			key := string(req.ID)
 			s.mu.Lock()
+			if _, running := s.calls[key]; running {
+				// The id is what notifications/cancelled names: a second call under it would
+				// take the first one's place there, and the first to end would remove both.
+				s.mu.Unlock()
+				s.reply(req.ID, nil, &mcpError{-32600, "a tools/call with this id is still running"})
+				continue
+			}
+			cctx, stop := context.WithCancel(ctx)
 			s.calls[key] = stop
 			s.mu.Unlock()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() {
-					s.mu.Lock()
-					delete(s.calls, key)
-					s.mu.Unlock()
-					stop()
-				}()
-				s.call(cctx, req)
+				defer stop()
+				result, rpcErr := s.call(cctx, req)
+				// The id is free before its answer is written.
+				s.mu.Lock()
+				delete(s.calls, key)
+				s.mu.Unlock()
+				s.reply(req.ID, result, rpcErr)
 			}()
 		default:
 			if !notification {
@@ -418,7 +426,8 @@ func (w *progressWriter) String() string {
 	return w.buf.String()
 }
 
-func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
+// call runs one tools/call and returns its answer.
+func (s *mcpServer) call(ctx context.Context, req mcpRequest) (any, *mcpError) {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -427,8 +436,7 @@ func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil {
-		s.reply(req.ID, nil, &mcpError{-32602, "invalid tools/call parameters"})
-		return
+		return nil, &mcpError{-32602, "invalid tools/call parameters"}
 	}
 	for _, t := range s.tools {
 		if t.Name != p.Name {
@@ -447,10 +455,9 @@ func (s *mcpServer) call(ctx context.Context, req mcpRequest) {
 		if err != nil {
 			text = mcpFailure(err, notes.String())
 		}
-		s.reply(req.ID, map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, nil)
-		return
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}, nil
 	}
-	s.reply(req.ID, nil, &mcpError{-32602, "unknown tool: " + sanitize(p.Name)})
+	return nil, &mcpError{-32602, "unknown tool: " + sanitize(p.Name)}
 }
 
 // errApprovalTimeout marks a wait that this server ended itself.
@@ -478,6 +485,8 @@ func mcpFailure(err error, notes string) string {
 		b.WriteString("What to do: stop. Do not rephrase and retry; tell the owner what you wanted and why.")
 	case code == ExitExpired:
 		b.WriteString("What to do: the owner is probably away. Ask once more only if the task is worth another notification; otherwise report it and continue with something else.")
+	case untrusted(err):
+		b.WriteString("What to do: stop and tell the owner. This is not an outage: what answered at the bastion's address did not present a certificate the pinned CA vouches for (the message says why). Do not retry and do not look for another way in.")
 	case code == ExitUnreachable:
 		b.WriteString("What to do: the bastion or the network is down. Do not look for another way in; report it.")
 	case isCommandRefused(err):
@@ -520,7 +529,10 @@ func approval(ctx context.Context, timeout time.Duration, fn func(context.Contex
 	actx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := fn(actx)
-	if err != nil && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	// Only a wait the deadline ended: an error that merely comes back after the deadline (the
+	// owner approved, the command ran past it and then failed) is reported as what it is.
+	ended := errors.Is(err, ErrCancelled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	if ended && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		return errApprovalTimeout
 	}
 	return err
@@ -549,10 +561,17 @@ type runResult struct {
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated,omitempty"`
 	TimedOut  bool   `json:"timed_out,omitempty"`
+	Warning   string `json:"warning,omitempty"` // the command ended, but something it started still holds its output
 	Note      string `json:"note,omitempty"`
 }
 
-// runCaptured runs one command to its end (or its timeout) and returns what it printed.
+// runWaitDelay is how long a command's output may stay open after the command has ended.
+var runWaitDelay = 5 * time.Second
+
+// runCaptured runs one command to its end (or its timeout) and returns what it printed. The
+// command leads a session of its own: a timeout or a cancelled call stops its whole process
+// group, not the first process only, and nothing in it can prompt on the terminal this
+// server was started from (there is nobody at it).
 func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, env []string, dir string) (runResult, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -560,7 +579,15 @@ func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, e
 	cmd.Args, cmd.Env, cmd.Dir = argv, env, dir
 	var so, se capped
 	cmd.Stdout, cmd.Stderr = &so, &se
-	cmd.WaitDelay = 5 * time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone // nothing of the group is left
+		}
+		return err
+	}
+	cmd.WaitDelay = runWaitDelay
 	err := cmd.Run()
 	res := runResult{Stdout: strings.ToValidUTF8(so.buf.String(), "�"), Stderr: strings.ToValidUTF8(se.buf.String(), "�"), Truncated: so.dropped+se.dropped > 0}
 	var ee *exec.ExitError
@@ -569,6 +596,9 @@ func runCaptured(ctx context.Context, timeout time.Duration, exe string, argv, e
 		res.ExitCode, res.TimedOut = -1, true
 	case errors.As(err, &ee):
 		res.ExitCode = ee.ExitCode()
+	case errors.Is(err, exec.ErrWaitDelay):
+		// The command itself ended with status 0: that is the result, not a failure.
+		res.Warning = fmt.Sprintf("The command exited, but a process it started still held its output open %s later and may still be running. What that process printed after that is not in this result.", runWaitDelay)
 	case err != nil:
 		return res, err
 	}

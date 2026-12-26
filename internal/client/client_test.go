@@ -426,6 +426,33 @@ func TestSSHWrongCASigner(t *testing.T) {
 	}
 }
 
+// Every new certificate is checked against the SSH CA the server publishes. When the CA
+// cannot be had, no request is made: nothing for the owner to approve, nothing kept unchecked.
+func TestSSHCAUnavailable(t *testing.T) {
+	f := newFakeServer(t)
+	f.sshCAStatus, f.bastion.rootAllowed = 500, true
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	ctx := context.Background()
+	if _, err := e.EnsureSSHCert(ctx, sshOpts("x")); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.created != 0 {
+		t.Fatalf("ssh: %v (%d request(s))", err, f.created)
+	}
+	if _, err := os.Lstat(filepath.Join(e.Paths.CacheDir, "alice@db-1", "current")); !os.IsNotExist(err) {
+		t.Error("a certificate was saved although its signer could not be checked")
+	}
+	if _, err := e.EnsureBastionInspect(ctx, BastionOptions{Host: "bastion", Why: "x"}); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.bastion.created != 0 {
+		t.Fatalf("inspect: %v (%d request(s))", err, f.bastion.created)
+	}
+	if _, err := e.BastionRoot(ctx, BastionOptions{Host: "bastion", Why: "x"}, func([]string) (int, error) { return 0, nil }); err == nil || !strings.Contains(err.Error(), "without the server's SSH CA") || f.bastion.created != 0 {
+		t.Fatalf("root: %v (%d request(s))", err, f.bastion.created)
+	}
+	// With the CA back, the same commands work.
+	f.sshCAStatus = 0
+	if _, err := e.EnsureSSHCert(ctx, sshOpts("x")); err != nil || f.created != 1 {
+		t.Fatalf("ssh with the CA: %v", err)
+	}
+}
+
 func TestVerifyCertSignerForged(t *testing.T) {
 	f := newFakeServer(t)
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
@@ -835,6 +862,49 @@ func TestSSHRevokedGrantNotReused(t *testing.T) {
 	f.srv.Close() // server gone: the valid cached certificate is still used
 	if p, err := e.EnsureSSHCert(context.Background(), sshOpts("server down")); err != nil || !p.Reused {
 		t.Fatalf("cached certificate not used while the server is down: %v", err)
+	}
+}
+
+// A grant the server reports as revoked is removed from the cache at once, key included,
+// also when no new grant takes its place.
+func TestSSHRevokedGrantRemoved(t *testing.T) {
+	f := newFakeServer(t)
+	e := newTestEnv(t)
+	enroll(t, f, e)
+	p, err := e.EnsureSSHCert(context.Background(), sshOpts("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.requests["REQ0001"].revoked = true
+	f.requestDecision = api.StatusDenied
+	f.mu.Unlock()
+	if _, err := e.EnsureSSHCert(context.Background(), sshOpts("after revoke")); ExitCode(err) != ExitDenied {
+		t.Fatalf("the new request: %v", err)
+	}
+	tdir := filepath.Join(e.Paths.CacheDir, "alice@db-1")
+	for _, path := range []string{p.KeyPath, p.CertPath, p.Dir, filepath.Join(tdir, "current")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there (%v)", path, err)
+		}
+	}
+	// The same for the bastion's inspect certificate.
+	f.mu.Lock()
+	f.requestDecision = api.StatusApproved
+	f.mu.Unlock()
+	ip, err := e.EnsureBastionInspect(context.Background(), BastionOptions{Host: "bastion", Why: "look at the logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.bastion.reqs["BAS0001"].revoked = true
+	f.bastion.decision = api.StatusDenied
+	f.mu.Unlock()
+	if _, err := e.EnsureBastionInspect(context.Background(), BastionOptions{Host: "bastion", Why: "again"}); ExitCode(err) != ExitDenied {
+		t.Fatalf("the new inspect request: %v", err)
+	}
+	if _, err := os.Lstat(ip.KeyPath); !os.IsNotExist(err) {
+		t.Errorf("the revoked inspect key is still there (%v)", err)
 	}
 }
 
