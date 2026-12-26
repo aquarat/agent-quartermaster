@@ -11,6 +11,22 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## LLM vetting: fixes from a security review (after 0.27.0)
+
+- `261224-202123-01-vetting-cloudflare-bodies-group.md`: withholding `cloudflare-bodies` did
+  nothing since write bodies became the allow-listed `action.fields`; it now replaces
+  `action.fields` and `action.body_sha256` (a short body can be confirmed from its digest),
+  keeps the size, and leaves the path and query in no group (for the owner); a test builds
+  every kind of input with every group withheld.
+- `261224-202433-01-vetting-unanswered-call-cost.md`: a cloud call that timed out or lost its
+  connection after carrying the request, and so reports no tokens, is costed at an upper bound
+  (a token per request byte, the whole output limit) instead of 0, so caps and a replay's
+  limit count it; not `cost_unknown`, which no cap can count (for the owner).
+- `261224-202715-01-vetting-cloudflare-writes-per-host.md`: of one host's Cloudflare writes at
+  most 20 forwarded and 20 refused ones per ten minutes become vetting inputs (a refused write
+  needs no grant, and one host could keep every vetter's queue full); the rest are dropped
+  before queueing and counted; the proxy's write hook recovers from a panic; the numbers are
+  constants (for the owner).
 ## What a web session does without a passkey tap (review of 0.27.0)
 
 - `261224-202043-01-sign-out-everywhere.md`: `POST /api/ui/logout/all` (Settings → Sessions)

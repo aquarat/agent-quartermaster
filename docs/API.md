@@ -3510,7 +3510,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `ssh` | target {name, high_risk, max_ttl_seconds, `not_address_bound` (only when true: a target with `source_address = false`)}, login_user, login_is_root, ttl_seconds, cert_profile (`no-source-address;…` for such a target) | — | — |
 | `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision, analysis (the signed findings, 0.18.0)}; command and parsed both group `commands` | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
-| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
+| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; at most 16 KiB, else left out and named in `truncated`). `fields` and `body_sha256` are group `cloudflare-bodies`: both are `"[withheld]"` when a scope withholds it. Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
 | `setup` | task | params | — |
 | `env-release` | path (group `paths`), item_kind, revision, key_names (group `key-names`), mode, ttl_seconds, indefinite | — | — |
@@ -3595,7 +3595,12 @@ older than their scope's retention are deleted hourly; the file is vacuumed dail
 `cost_unknown` (0 or 1, added to older databases at start, with a partial index on the rows
 where it is 1) marks a call whose model had no price:
 its `cost_microusd` is 0 but not its cost, and it never reaches `spend`. `skip_reason` `price`:
-the cost would be unknown and a cap or a replay's cost limit applies.
+the cost would be unknown and a cap or a replay's cost limit applies. An attempt that may have
+reached the provider and brought back no answer (outcome `timeout`, or `http` after a
+connection carried the request) reports no token counts, and the provider may have billed it:
+its `cost_microusd` is an upper bound at the model's price, one input token for every byte of
+the request body plus the call's whole `max_tokens` / `max_output_tokens` as output, with the
+token columns left 0. It is in `spend`, so a cap and a replay's cost limit count it.
 
 ## Operator commands (on the bastion, as the vetting service's user)
 
@@ -3653,7 +3658,9 @@ older service sends none of them (and never calls a cloud vetter without a confi
 
 * `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
   "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped, builtin_prices}`
-  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form). `configured` is
+  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form;
+  `dropped`: events the broker did not hand over since it started, because its queue was full or
+  because a host's Cloudflare writes were over the per-host bound, LLM-VETTING.md §4). `configured` is
   false without `[vetting] socket`; then every other route answers 409. Archived organisations
   are listed (and pushed to the service) with `archived: true`: their data keeps its retention
   and can be purged.
