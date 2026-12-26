@@ -14,9 +14,9 @@ on:
 jobs:
   build:
     runs-on: linux-arm64
-    # Named by tag, not yet by digest (docs/UPDATES.md, "CI"). To pin it, read the digest
-    # from the registry and write node:24-bookworm@sha256:... here and in the publish job.
-    container: node:24-bookworm
+    # Pinned by multi-arch index digest (docs/UPDATES.md, "CI"); renew both container: lines
+    # from the registry when updating the image.
+    container: node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
     permissions:
       contents: read
     outputs:
@@ -100,7 +100,7 @@ jobs:
     needs: build
     if: needs.build.outputs.tag != ''
     runs-on: linux-arm64
-    container: node:24-bookworm
+    container: node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
     permissions:
       contents: write
     steps:
