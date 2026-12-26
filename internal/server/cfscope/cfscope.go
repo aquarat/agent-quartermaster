@@ -105,6 +105,17 @@ type Route struct {
 	DryRunOnly bool
 }
 
+// RulesetWrite reports whether the route is a zone ruleset write: where Cloudflare documents
+// the dry_run query parameter, and where cfproxy compares the ruleset's snapshots after a dry
+// run. Only such a write is ever reported as a dry run (docs/CLOUDFLARE.md 4.1).
+func (rt Route) RulesetWrite() bool {
+	return rt.Write && rulesetSnapshot(rt.Snapshot)
+}
+
+func rulesetSnapshot(typ string) bool {
+	return typ == SnapRuleset || typ == SnapRulesetEntrypoint
+}
+
 // IsWrite reports whether method m changes state.
 func IsWrite(m string) bool {
 	return m != http.MethodGet && m != http.MethodHead

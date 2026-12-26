@@ -196,6 +196,94 @@ func redactTurnstile(v any) int {
 	return n
 }
 
+// pagesListKeys: what cf.read's Pages project list keeps of each project
+// (cfscope.RedactPagesProjects): what names it and where it is served. Everything else a
+// project object carries (deployment_configs with its environment variables and bindings,
+// build_config, source, latest_deployment, canonical_deployment, and any field added later)
+// is the single project's, under cf.read.private.
+var pagesListKeys = map[string]bool{
+	"id": true, "name": true, "subdomain": true, "domains": true, "production_branch": true, "created_on": true,
+}
+
+// pagesEnvelopeKeys: the keys of Cloudflare's answer envelope beside "result".
+var pagesEnvelopeKeys = map[string]bool{"success": true, "errors": true, "messages": true, "result_info": true}
+
+// plainJSON reports whether v is a string, number, boolean or null, or a list of those.
+func plainJSON(v any) bool {
+	scalar := func(e any) bool {
+		switch e.(type) {
+		case nil, string, bool, json.Number, float64:
+			return true
+		}
+		return false
+	}
+	if l, ok := v.([]any); ok {
+		for _, e := range l {
+			if !scalar(e) {
+				return false
+			}
+		}
+		return true
+	}
+	return scalar(v)
+}
+
+// redactPagesProjects reduces a Pages project list in place (cfscope.RedactPagesProjects) and
+// returns how many fields it dropped. Of each project only pagesListKeys stay, spelled exactly
+// so, and only with a plain value. What this does not know is not passed on: an entry of
+// "result" that is no object is replaced by the marker, and a top-level key outside
+// Cloudflare's envelope is dropped. (The global set has already run: a string it replaced is
+// the marker and counts as plain.)
+func redactPagesProjects(v any) int {
+	project := func(o map[string]any) int {
+		n := 0
+		for k, val := range o {
+			if pagesListKeys[k] && plainJSON(val) {
+				continue
+			}
+			delete(o, k)
+			n++
+		}
+		return n
+	}
+	doc, ok := v.(map[string]any)
+	if !ok {
+		return 0
+	}
+	n := 0
+	for k, val := range doc {
+		lk := strings.ToLower(k)
+		if pagesEnvelopeKeys[lk] {
+			continue
+		}
+		if lk != "result" {
+			delete(doc, k)
+			n++
+			continue
+		}
+		switch x := val.(type) {
+		case nil:
+		case []any:
+			for i, e := range x {
+				if o, ok := e.(map[string]any); ok {
+					n += project(o)
+				} else if e != nil && e != RedactedMarker {
+					x[i] = RedactedMarker
+					n++
+				}
+			}
+		case map[string]any:
+			n += project(x)
+		default:
+			if val != RedactedMarker {
+				doc[k] = RedactedMarker
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // redactRoute applies a route's own redactions (cfscope.Route.Redact). An unknown name is an
 // error, so the answer is not passed on unchecked.
 func redactRoute(v any, names []string) (int, error) {
@@ -206,6 +294,8 @@ func redactRoute(v any, names []string) (int, error) {
 			n += redactDCV(v)
 		case cfscope.RedactTurnstile:
 			n += redactTurnstile(v)
+		case cfscope.RedactPagesProjects:
+			n += redactPagesProjects(v)
 		default:
 			return 0, constErr("unknown route redaction " + name)
 		}

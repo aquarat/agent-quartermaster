@@ -11,6 +11,35 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Cloudflare: what the owner is told a call or a scope does (security review of 0.27.0)
+
+- `261224-201923-01-dry-run-mark-ruleset-writes-only.md`: a call is reported as a dry run
+  (audit rows, push, log, `aqmas cf env`) only when its query asks for one and it is a zone
+  ruleset write, where Cloudflare documents `dry_run` and aqmasd compares the snapshots; a
+  `dry_run` parameter on any other route is forwarded and the call reported as the write it
+  is; aqmasd says which calls it treated as dry runs in `X-Aqmas-Dry-Run`, and the CLI marks
+  from that header, not from the query; refusing the parameter elsewhere was not done (an
+  account ruleset plan under `cf.admin` sends it), which the owner may reverse.
+- `261224-201923-02-r2-admin-objects.md`: `cf.r2.admin` no longer switches a bucket's public
+  `r2.dev` address (read only; `cf.admin` or `cf.call` for the switch); lifecycle rules and
+  custom domains stay in the scope, and the page's text says that a lifecycle rule deletes
+  objects and a custom domain makes a bucket public, on any bucket of the account, instead
+  of "no object data"; the pinned description is not reworded (fingerprint); a `bucket`
+  parameter, a higher risk tier and taking the two out as well are left to the owner.
+- `261224-201923-03-cf-read-pages.md`: the automatic `cf.read` lists Pages projects reduced to
+  id, name, subdomain, domains, production branch and creation date (an allow-list,
+  R:pages-projects; Cloudflare's list answers whole projects with their plain-text environment
+  variables, bindings, build configuration and source); a project's deployments and build
+  logs move to `cf.read.private` beside the single project (`cf.pages` keeps its own); the
+  page says that cf.read returns configuration as written (people named in Access policies
+  and email rules, values typed into rules) and no longer "no personal data"; the other
+  cf.read routes are unchanged.
+- `261224-201923-04-cf-call-answers-stay-redacted.md`: a `cf.call` grant's answer keeps the
+  response redaction, so a credential call is made and a secret answered as `client_secret`,
+  `token`, `secret` and the like comes back hidden (an Access service token, a new tunnel, a
+  rotated Turnstile secret), while an API token's `value` and a tunnel's run token come
+  through; the documents and the page's text now say so and no longer send a service token
+  to `cf.call`; passing such a secret through, or refusing the request, is left to the owner.
 ## Forgejo: scope checks after the review of 0.27.0
 
 - `261224-202523-01-forgejo-ref-sources-by-lookup.md`: what a new branch, tag or release

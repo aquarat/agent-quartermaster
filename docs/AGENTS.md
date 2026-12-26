@@ -676,7 +676,11 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
   and may also keep writes in a shape the guard rails do not check (DNS batch or import, page
   rules, custom hostnames, deleting a whole ruleset, ...) for a card of their own. A
   credential you get that way keeps working after the grant ends; say in `--why` what it is
-  for and how long it is needed, and tell the owner when you are done with it.
+  for and how long it is needed, and tell the owner when you are done with it. Not every
+  credential can be had this way: a secret Cloudflare answers as `client_secret`, `secret`,
+  `token` or `tunnel_secret` (an Access service token, a new tunnel, a rotated Turnstile
+  secret) comes back as `[redacted by aqmas]` although the call created it. Do not make such
+  a call; ask the owner to create the credential in the dashboard.
 - **Guard rails.** `cf.admin` runs without them unless the owner keeps them; the other scopes
   run them. When one refuses a write (`guard_rail`, exit 3), first change the call so that it
   passes: the rail is usually right. Only when this exact call is what the task needs, ask
@@ -705,12 +709,16 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - **OpenTofu or Terraform on zone rules**: `tofu plan` sends each ruleset change as a dry run
   (`?dry_run=true`: Cloudflare checks it and changes nothing). `cf.read` is enough for those,
   under the same checks as the change; `tofu apply` needs `cf.rulesets`. `aqmas cf env` marks
-  them `(dry run)` in what it prints. Give every rule a `ref` in the configuration: aqmas
+  them `(dry run)` in what it prints. Only zone rule changes have a dry run: on any other call
+  (a DNS record, a tunnel, a Worker) `dry_run` is not a Cloudflare parameter, the change is
+  made, and aqmas reports it to the owner as a change. Give every rule a `ref` in the configuration: aqmas
   knows a changed rule from a replaced one by its `ref`, and refuses an update that drops one.
 - **OpenTofu or Terraform on the account** (rulesets, lists, Workers, Pages, D1, Access,
   Turnstile, notifications, members): `cf.read` reads the configuration (a Turnstile widget's
-  secret comes back redacted); members, notification policies, webhook destinations, identity
-  providers, a Pages project and a Worker's settings need `cf.read.private` (a tap). Ask for
+  secret comes back redacted; the list of Pages projects carries their names and domains
+  only); members, notification policies, webhook destinations, identity providers, a Pages
+  project with its deployments and build logs, and a Worker's settings need
+  `cf.read.private` (a tap). Ask for
   both in one run: `aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h
   --why "..." -- tofu plan`. A Worker's source is in neither: a plan of a Worker script stops
   there with `no_grant`. A refusal names the scope that has the path.
