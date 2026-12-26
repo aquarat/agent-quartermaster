@@ -62,11 +62,35 @@ describe("keys: don't ask again", () => {
   });
 });
 
+// Revoking a grant ends the rule behind it, and the confirmation names that rule: the one the
+// grant came with, or the one that approved it (the broker ends both kinds).
+import { decisionWords as ghWords, type GHOwnerRequest } from "../src/github";
+import { decisionWords as fjWords } from "../src/forgejo";
+import { decisionWords as linWords } from "../src/linear";
+import type { FJOwnerRequest, LinOwnerRequest } from "../src/types";
+
+describe("GitHub, Forgejo, Linear: what a revoke ends", () => {
+  const set = {} as VaultSet;
+  const rec = { repositories: ["acme/web"], level: "read", caps: [] };
+  const req = (extra: object) => ({ host: "h", address: "192.0.2.1", ...extra }) as unknown;
+  test("the confirmation names the rule that ends with the grant", () => {
+    for (const words of [
+      (r: unknown) => ghWords(set, r as GHOwnerRequest, "github-revoke", rec),
+      (r: unknown) => fjWords(set, r as FJOwnerRequest, "forgejo-revoke", rec),
+      (r: unknown) => linWords(set, r as LinOwnerRequest, "linear-revoke", rec),
+    ]) {
+      expect(words(req({}))).not.toContain("don't ask again");
+      expect(words(req({ standing_until: Date.now() + 60_000 }))).toContain("and its “don't ask again” rule");
+      expect(words(req({ rule: "01RULE" }))).toContain("and the “don't ask again” rule that approved it, with that rule's other grants");
+    }
+  });
+});
+
 // ---- the signing rule end to end against the mock: what the passkey signs ----
 import { afterAll, beforeAll } from "bun:test";
 import { createApi } from "../src/api";
 import { completeLogin, prepareLogin } from "../src/flows";
-import { canonicalJSON, vaultSSHStandingRevoke, vaultStandingCap, type VaultState } from "../src/vault";
+import { canonicalJSON, revokeEndsRule, vaultSSHStandingRevoke, vaultStandingCap, type VaultState } from "../src/vault";
 import { startMock } from "../mock/server";
 import { jarFetch, prfAuth } from "./helpers";
 
@@ -142,5 +166,25 @@ describe("signing rule against the mock", () => {
     await r.tap(auth);
     await refresh();
     expect(state.ssh_standing!.some((x) => x.id === single.id)).toBe(false);
+  });
+
+  test("revoking a grant ends the rule made with its approval, and the confirmation says so", async () => {
+    const timed = state.requests.find((r) => r.ttl_seconds > 0 && r.status === "pending" && r.use === undefined)!;
+    const setOf = () => state.sets.find((s) => s.set_id === timed.set)!;
+    await (await vaultStandingCap(api, seal, setOf(), 3600, rp, state.rule_max_seconds)).tap(auth);
+    await refresh();
+    await (await vaultSignDecision(api, seal, setOf(), timed, "sign-approve", 600, 5, rp, 3600, state.signing_rule_per_hour!)).tap(auth);
+    await refresh();
+    const live = state.requests.find((r) => r.id === timed.id)!;
+    expect(live.status).toBe("approved");
+    expect(state.ssh_standing!.some((x) => x.id === timed.id)).toBe(true);
+    expect(revokeEndsRule(state, live)).toContain("rule ends too");
+    // A grant the rule approved names the rule; a grant with no rule behind it names none.
+    expect(revokeEndsRule(state, { id: "another", rule: timed.id })).toContain("rule ends too");
+    expect(revokeEndsRule(state, { id: "another" })).toBe("");
+    await (await vaultSignDecision(api, seal, setOf(), live, "sign-revoke", 0, 0, rp)).tap(auth);
+    await refresh();
+    expect(state.ssh_standing!.some((x) => x.id === timed.id)).toBe(false);
+    expect(revokeEndsRule(state, live)).toBe("");
   });
 });

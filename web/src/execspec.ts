@@ -144,6 +144,10 @@ const fields = (s: string) => s.split(" ").filter((x) => x !== "");
 const trimDashes = (s: string) => s.replace(/^-+/, "");
 
 const isInterpreter = (b: string) => classify.interpreters.includes(b) || INTERPRETER_RE.some((re) => re.test(b));
+/** execspec.listed: a program flagged by its own name. */
+const listed = (b: string) => isInterpreter(b) || classify.privileged.includes(b) || classify.indirect.includes(b);
+/** execspec.UnknownProgram: the lists say nothing about the program a word names. */
+const unknownProgram = (w: string) => !listed(wordBase(w)) && !classify.plain.includes(wordBase(w));
 
 /** execspec.commandOption: "--to-command", "-exec", "--rsh=..." */
 function commandOption(w: string): boolean {
@@ -170,15 +174,22 @@ function commandNames(v: string): string[] {
 
 /** execspec.Flags: the risk flags of a command, sorted. Program names count only in command
  * positions: argv[0], every word after a wrapper, the value of an option or setting that takes
- * a command (and the word after such an option), and any word with a slash. */
+ * a command (and the word after such an option), and any word with a slash. After a first word
+ * the lists do not know, every later word is a command position, and so is the value of an
+ * option written -name=value: the first word may be a wrapper the lists do not name. */
 export function execFlags(loginUser: string, highRiskTarget: boolean, argv: readonly string[], env: readonly string[], hasStdin: boolean): string[] {
   const set = new Set<string>();
   const cmdPos = new Set<number>([0]);
   let afterWrapper = false;
+  const unknown = argv.length > 0 && unknownProgram(argv[0]!);
   argv.forEach((w, i) => {
     const names: string[] = [];
-    if (afterWrapper) cmdPos.add(i);
+    if (afterWrapper || (unknown && i > 0)) cmdPos.add(i);
     if (cmdPos.has(i) || w.includes("/")) names.push(...commandNames(w));
+    if (unknown && i > 0 && w.startsWith("-")) {
+      const e = w.indexOf("=");
+      if (e >= 0) names.push(...commandNames(w.slice(e + 1)));
+    }
     if (commandOption(w) || commandSetting(w)) {
       set.add(FLAG_INDIRECT);
       const e = w.indexOf("=");
@@ -365,7 +376,7 @@ export function templateProblem(t: ExecTemplate): string | null {
   if (a0.prefix === "" || a0.prefix.startsWith("-")) return bad("argv[0] is a program name, not starting with '-'");
   if (t.approval !== "auto" && t.approval !== "tap") return bad("approval is auto or tap");
   if (t.approval === "auto" && templateVariants(t).some((argv) => isHigh(execFlags("", false, argv, [], false))))
-    return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value) can only be a tap template");
+    return bad("a command that runs a shell, an interpreter, a privilege tool or another program (in any word, or any enum value), or that names one after a program aqmas does not know, can only be a tap template");
   for (const p of t.params) {
     const problem = paramProblem(p);
     if (problem) return bad(problem);

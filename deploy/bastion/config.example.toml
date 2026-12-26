@@ -1,6 +1,8 @@
 # /etc/aqmas/config.toml (root:aqmas 0640). No secrets belong here: keys are generated into
 # data_dir on first start; the ntfy topic URL is the only capability-like value.
 
+# ":8443" is every interface, IPv4 and IPv6. Nothing here keeps the port to the LAN: bind one
+# address ("192.0.2.10:8443") or install aqmas-firewall.nft (install.sh prints the steps).
 listen_agent    = ":8443"                       # agent API, TLS 1.3 + client certificates
 listen_web      = "127.0.0.1:8080"              # web UI/API, reached only via cloudflared
 data_dir        = "/var/lib/aqmas"

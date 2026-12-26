@@ -83,7 +83,9 @@ service; nothing there is granted to a host.
   and can add, rename and remove them; rename and remove are passkey-signed actions with their
   own canonical text (API.md), every change is audited and pushed to ntfy, and the **last
   passkey can never be removed** (server-enforced): losing them all means a new enroll code on
-  the bastion. Removing a passkey ends its web sessions.
+  the bastion. Removing a passkey ends its web sessions; **Sign out everywhere** (Settings →
+  Sessions) ends every web session at once, with a session alone, since it only takes access
+  away (decision `decisions/261224-202043-01-sign-out-everywhere.md`).
 - **Host identity:** each fleet host enrolls once (`aqmas enroll`): it generates an ECDSA P-256
   client key, aqmasd issues a client certificate (`clientAuth` EKU, `client_cert_days`, default
   730) from its internal CA after the owner approves the enrollment in the web UI (the card shows
@@ -127,8 +129,10 @@ service; nothing there is granted to a host.
   stolen client key used elsewhere gets no silent grants), and none is allowed for high-risk
   requests (`high_risk` targets, targets with `source_address = false` whose certificates are
   not bound to the requesting address, root, TTL above 4 h). No other auto-approval in M1. Undecided
-  requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests;
-  enrollments are limited to 20 pending, 3 per address. Ctrl-C in `aqmas` cancels the pending
+  requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests, and
+  120 an hour that wait for the owner (withdrawn ones included);
+  enrollments are limited to 20 pending, 3 per source (an IPv4 address or an IPv6 /64; those
+  denied or lapsed in the last hour count too). Ctrl-C in `aqmas` cancels the pending
   request (`cancelled`).
 - **Certificate reuse:** a cached certificate for (user, host) is reused by any aqmas process
   of the same Unix user on the requesting host while >= 2 min remain: the owner approves access
@@ -145,8 +149,12 @@ service; nothing there is granted to a host.
   CA keys under `/var/lib/aqmas/ca/` (mode 600, user `aqmas`). Audit log table, append-only.
 - **Runtime on the bastion:** system user `aqmas`, systemd unit with hardening
   (`deploy/bastion/aqmasd.service`); agent API on `:8443` (TLS 1.3, client certs required except
-  for enrollment; firewall it to the LAN), web UI on `127.0.0.1:8080` (its own cloudflared
-  connector → it). Web API guards: `X-Aqmas` header, `Origin`/`Sec-Fetch-Site` checks, strict
+  for enrollment). That is every interface, IPv4 and IPv6, and aqmas does not restrict it:
+  keeping the port to the LAN is the operator's step, by binding one address in
+  `listen_agent` or by installing `deploy/bastion/aqmas-firewall.nft` with its unit (the
+  installer prints the steps and performs none of them). Web UI on `127.0.0.1:8080` (its own cloudflared
+  connector → it, running as an unprivileged account of its own:
+  `deploy/bastion/cloudflared-aqmas.service`). Web API guards: `X-Aqmas` header, `Origin`/`Sec-Fetch-Site` checks, strict
   CSP, optional Cloudflare Access JWT validation bound to the owner's identity.
 - **Toolchain:** Go 1.27 (user-local install at `~/.local/toolchains/go`), web UI in TypeScript built with Bun 1.4.4 into
   static files embedded in the aqmasd binary (`go:embed`). aqmasd is built for linux/arm64;
@@ -184,9 +192,15 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   is not in the canonical text). A grant can be used as a SOCKS pivot into the target's
   networks; making it a per-target opt-in would need a config key and possibly a canonical
   field.
-- **Cached certificates after revoke:** the CLI stops reusing a revoked grant, but the files
-  stay on the requesting host until expiry and a compromised agent there can still use them
-  (KRL distribution is a later milestone). An unreachable server does not block reuse.
+- **Cached certificates after revoke:** the CLI stops reusing a revoked grant and removes
+  its key and certificate from the cache when it learns of the revocation, which is the next
+  time it is asked for that target. Until then, and in any copy made before, the certificate
+  works until it expires, and a compromised agent on the requesting host can still use it
+  (KRL distribution is a later milestone). An unreachable server does not block reuse; a
+  server that answers with a certificate the pinned CA does not vouch for does (the CLI
+  reports it and uses no cached certificate, although an attacker who can answer can also
+  just drop the packets: the point is that the one event that is evidence of interception
+  is reported as such).
 - **Re-enrolling an expired host** still shows "replaces an existing host" (the old row is only
   expired, not revoked), which is accurate but makes the warning routine every 730 days.
 - **Targets with `source_address = false`:** their certificates work from any address, so the
@@ -204,6 +218,11 @@ Build and test: `make vet test build` (aqmasd linux/arm64; aqmas linux/arm64 and
   than aqmas's own pid. Not added; display only either way.
 - **`aqmas git-ssh`**: a `GIT_SSH_COMMAND` helper mapping `git@<forgejo host>:2222` to the
   `forgejo` target.
-- **cloudflared runs as root** (packaged default) with systemd hardening; a dedicated user is
-  possible later. aqmasd has no outbound IP filter (it needs ntfy, the Access certs and the
-  browsers' push services); its Web Push client refuses non-public addresses itself.
+- **No outbound IP filter for aqmasd** (it needs ntfy, the Access certs and the browsers'
+  push services); its Web Push client refuses non-public addresses itself.
+- **cloudflared as root: answered** (decision `261224-204036-01`). The shipped
+  `cloudflared-aqmas.service` runs it as an unprivileged dynamic account that gets its
+  configuration and tunnel credentials from systemd. A bastion installed before that keeps
+  its old unit until it is changed by hand ([UPDATES.md](UPDATES.md)), and the unit
+  cloudflared's own installer writes (`cloudflared.service`) still runs it as root: until
+  then, the unit's hardening does not bound a compromise of cloudflared.

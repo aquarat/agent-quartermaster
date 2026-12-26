@@ -152,4 +152,16 @@ func TestExecTemplatesPlan(t *testing.T) {
 	if _, err := Build(Action{Object: ObjectExecTemplates, Action: "replace", ID: c.Org.ID, Plan: string(plan)}, NewNonce(), time.Now()); err == nil {
 		t.Fatal("auto shell template signed")
 	}
+	// The list being replaced may hold an auto template stored under older lists that carries
+	// a flag by today's: the change that removes it (or makes it a tap template) can be signed.
+	c.Old, c.New, c.Org.Revision, c.ResultRevision = []api.ExecTemplate{c.New[0]}, []api.ExecTemplate{}, 1, 2
+	plan, _ = json.Marshal(c)
+	if _, err := Build(Action{Object: ObjectExecTemplates, Action: "replace", ID: c.Org.ID, Plan: string(plan)}, NewNonce(), time.Now()); err != nil {
+		t.Fatalf("removing a stored template that is flagged now: %v", err)
+	}
+	c.Old[0].Users = []string{"root"}
+	plan, _ = json.Marshal(c)
+	if _, err := Build(Action{Object: ObjectExecTemplates, Action: "replace", ID: c.Org.ID, Plan: string(plan)}, NewNonce(), time.Now()); err == nil {
+		t.Fatal("a malformed current list signed")
+	}
 }
