@@ -41,6 +41,7 @@ func (s *Server) WebHandler() http.Handler {
 	api.HandleFunc("POST /api/ui/passkeys/register/finish", s.handleRegisterFinish)
 	// Session required.
 	api.Handle("POST /api/ui/logout", s.requireSession(s.handleLogout))
+	api.Handle("POST /api/ui/logout/all", s.requireSession(s.handleLogoutAll))
 	api.Handle("GET /api/ui/state", s.requireSession(s.handleState))
 	api.Handle("GET /api/ui/mobile/inbox", s.requireSession(s.mobileInbox))
 	api.Handle("POST /api/ui/mobile/{action}", s.requireSession(s.mobileDevice))
@@ -138,7 +139,7 @@ func (s *Server) apiGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.maintenance && r.Method != "GET" {
 			p := r.URL.Path
-			allowed := p == "/api/ui/login/begin" || p == "/api/ui/login/finish" || p == "/api/ui/logout" || p == "/api/ui/setup/cancel"
+			allowed := p == "/api/ui/login/begin" || p == "/api/ui/login/finish" || p == "/api/ui/logout" || p == "/api/ui/logout/all" || p == "/api/ui/setup/cancel"
 			if s.cutover != nil {
 				prefix := "/api/ui/migrations/" + s.cutover.ID + "/"
 				allowed = allowed || p == prefix+"challenge" || p == prefix+"activate"
@@ -870,20 +871,30 @@ func (s *Server) handleEnrollmentItem(w http.ResponseWriter, r *http.Request, _ 
 // notifyDecision pushes what was just signed and applied, as an out-of-band check: if code on
 // the approval origin showed one action but had another signed, this push reveals it.
 func (s *Server) notifyDecision(sg canon.Signed) {
-	a := sg.Action
+	s.notify.Send("aqmas: decision", appliedNotice(sg.Action), s.cfg.PublicBaseURL+"/")
+}
+
+// appliedText is what the notice of an applied decision says, built from the signed action
+// in two parts (docs/NOTIFICATIONS.md "After a decision"). fixed is what the owner compares
+// with the card, in one order for every kind: the item, the action, what it is for, the
+// requesting host, how long, the "don't ask again" rule, the Ref, and INDEFINITE and "beyond
+// soft cap" when so. Each field in it is bounded where it is accepted (names, slugs, login
+// users and scope names by their patterns), so it is published whole. chosen is text the
+// requester wrote at a length of its choosing (Cloudflare scope parameters, a command): it
+// comes last, and notify.Fit shortens it to the room that is left.
+func appliedText(a canon.Action) (fixed, chosen string) {
 	text := fmt.Sprintf("aqmas: %s %s %s", a.Action, a.Object, a.ID)
 	switch a.Object {
 	case canon.ObjectRequest:
-		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s, ttl %ds, standing %dh", a.Action, a.Kind, a.LoginUser, a.Target, a.RequestingHost, a.TTLSeconds, a.StandingHours)
+		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s, %s, %s", a.Action, a.Kind, a.LoginUser, a.Target, a.RequestingHost, ttlWords(a), standingWords(a))
 		if a.Kind == api.KindCloudflare {
-			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, ttl %ds, standing %dh", a.Action, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost, a.TTLSeconds, a.StandingHours)
+			text = fmt.Sprintf("aqmas: %s cloudflare %s (%s) for %s, %s, %s", a.Action, a.Scope, a.Mode, a.RequestingHost, ttlWords(a), standingWords(a))
+			chosen = a.ScopeParams
 		}
 		if a.Kind == api.KindExec {
 			argv, _ := execspec.DecodeList(a.Argv)
-			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s: %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, execShort(argv))
-			if a.StandingSeconds > 0 {
-				text += fmt.Sprintf(" (don't ask again for %ds)", a.StandingSeconds)
-			}
+			text = fmt.Sprintf("aqmas: %s exec on %s as %s for %s, %s", a.Action, a.Target, a.LoginUser, a.RequestingHost, standingWords(a))
+			chosen = execShort(argv)
 		}
 	case canon.ObjectExecTemplates:
 		var c api.ExecTemplatesChange
@@ -917,7 +928,8 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 	case canon.ObjectStanding, canon.ObjectGrant:
 		text = fmt.Sprintf("aqmas: %s %s %s@%s for %s", a.Action, a.Object, a.LoginUser, a.Target, a.RequestingHost)
 		if a.Kind == api.KindCloudflare {
-			text = fmt.Sprintf("aqmas: %s %s cloudflare %s (%s) for %s", a.Action, a.Object, cfDesc(a.Scope, a.ScopeParams), a.Mode, a.RequestingHost)
+			text = fmt.Sprintf("aqmas: %s %s cloudflare %s (%s) for %s", a.Action, a.Object, a.Scope, a.Mode, a.RequestingHost)
+			chosen = a.ScopeParams
 		}
 	case canon.ObjectPasskey:
 		if a.Action == canon.ActionRename {
@@ -942,7 +954,28 @@ func (s *Server) notifyDecision(sg canon.Signed) {
 	if a.OrgID != "" {
 		text = a.OrgSlug + "/" + a.ServiceSlug + "/" + a.SetSlug + ": " + text
 	}
-	s.notify.Send("aqmas: decision", text, s.cfg.PublicBaseURL+"/")
+	return text, chosen
+}
+
+// ttlWords is how long an approval lasts, as the applied notice says it.
+func ttlWords(a canon.Action) string {
+	if a.Indefinite {
+		return "ttl INDEFINITE"
+	}
+	return fmt.Sprintf("ttl %ds", a.TTLSeconds)
+}
+
+// standingWords is the "don't ask again" rule an approval makes, as the applied notice says
+// it: the length in the unit it was signed in (standing_hours, standing_seconds) or
+// INDEFINITE; "standing 0h" when the action makes no rule.
+func standingWords(a canon.Action) string {
+	switch {
+	case a.StandingIndefinite:
+		return "standing INDEFINITE"
+	case a.StandingSeconds > 0:
+		return fmt.Sprintf("standing %ds", a.StandingSeconds)
+	}
+	return fmt.Sprintf("standing %dh", a.StandingHours)
 }
 
 // ref is the short reference the UI and CLI show: the last 6 characters of the id, upper-cased.

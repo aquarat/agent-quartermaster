@@ -1408,6 +1408,16 @@ export function startMock(opts: MockOptions = {}) {
       store.audit("owner", "logout", "session", "");
       return json({ ok: true }, 200, { "Set-Cookie": "aqmas_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" });
     }
+    // "Sign out everywhere": every session ends, this one included (docs/API.md).
+    if (p === "/api/ui/logout/all" && isPost) {
+      needSession();
+      const ended = store.sessions.size;
+      const by = "passkey:" + (store.sessionPasskey.get(session!) ?? "unknown");
+      store.sessions.clear();
+      store.sessionPasskey.clear();
+      store.audit("owner", "logout_all", by, `sessions=${ended}`);
+      return json({ ok: true, sessions: ended }, 200, { "Set-Cookie": "aqmas_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" });
+    }
     if (p === "/api/ui/login/begin" && isPost) {
       if (store.passkeys.length === 0) throw new HttpError(409, "conflict", "no passkey registered yet: use the enroll code");
       const { id, rec } = issue("login");

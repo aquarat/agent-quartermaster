@@ -280,7 +280,9 @@ func (s *Shim) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // report prints what the agent's tool would not show: refusals with a ready request command,
 // snapshots and guard-rail warnings of writes. The call is shown with its query, and a dry run
 // (?dry_run=true: Cloudflare checks the call and writes nothing; OpenTofu's plan sends them)
-// is marked as one, so that it doesn't read as an attempted write.
+// is marked as one, so that it doesn't read as an attempted write. The mark follows aqmasd's
+// verdict (api.CFDryRunHeader: a zone ruleset write), never the query alone: on any other
+// call Cloudflare may ignore dry_run and write, so the line must not call it a dry run.
 func (s *Shim) report(method, cfPath, query string, resp *http.Response) {
 	info := ParseCFInfo(resp.Header)
 	p := sanitize(cfPath)
@@ -294,7 +296,7 @@ func (s *Shim) report(method, cfPath, query string, resp *http.Response) {
 		}
 		p += "?" + q
 	}
-	if api.CFDryRun(query) {
+	if resp.Header.Get(api.CFDryRunHeader) == "true" {
 		p += " (dry run)"
 	}
 	switch {

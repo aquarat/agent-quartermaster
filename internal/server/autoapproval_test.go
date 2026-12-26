@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,8 +96,22 @@ func TestAutoApprovalLapsesAndRenews(t *testing.T) {
 		t.Fatalf("lapsed: %+v", it)
 	}
 
-	// Renew: a tap over the setting and its time; it approves again for the full time.
+	// Renew: a tap over the setting and its time; it approves again for the full time, and the
+	// owner is told what was renewed and until when.
+	var mu sync.Mutex
+	var sent []string
+	x.s.notify.Dispatch = func(title, text, _ string) {
+		mu.Lock()
+		sent = append(sent, title+"|"+text)
+		mu.Unlock()
+	}
 	mustStatus(t, "renew", x.autoRenew(it, 86400), 200)
+	mu.Lock()
+	renewed := slices.Clone(sent)
+	mu.Unlock()
+	if want := "aqmas: automatic approval|aqmas: automatic approval renewed until " + x.clock.Now().Add(24*time.Hour).UTC().Format("2006-01-02 15:04 UTC") + " [ref " + ref(it.ID) + "]: exec template uptime"; !slices.Contains(renewed, want) {
+		t.Fatalf("notices of the renewal %q, want %q", renewed, want)
+	}
 	if ask().Status != api.StatusApproved || x.audited("auto_approval_renew") != 1 {
 		t.Fatal("not on again after renewing")
 	}

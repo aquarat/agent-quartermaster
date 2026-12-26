@@ -33,7 +33,7 @@ func LevelRank(l string) int { return slices.Index(Levels, l) }
 // Capabilities beyond a level. High-risk ones need an individual red-card tap, a grant of at
 // most HighRiskMaxSeconds and never "don't ask again".
 const (
-	CapAccount   = "account"   // the bot's account-wide lists and searches (normal)
+	CapAccount   = "account"   // the bot's account-wide lists and searches, over every repository it can read (normal)
 	CapForks     = "forks"     // fork a granted repository (normal)
 	CapApprove   = "approve"   // approve pull requests (high)
 	CapActions   = "actions"   // dispatch, re-run and cancel workflows; delete runs and artifacts (high)
@@ -57,7 +57,7 @@ type Capability struct {
 
 // Capabilities is the catalogue, in the order cards list them.
 var Capabilities = []Capability{
-	{CapAccount, "the bot's account-wide lists and searches: its repositories and organisations by name, notifications, issue, repository and user search; never the content of repositories outside the grant", false},
+	{CapAccount, "the bot's account-wide lists and searches: its repositories with their metadata, organisations and teams, notifications, activity feeds, packages by name, issue, repository and user search. Not limited to the granted repositories: they return issues, pull requests, comments and commit messages of every repository the bot can read, but no files. At write: mark notifications read, star, follow", false},
 	{CapForks, "fork the granted repositories into the bot's account or an organisation", false},
 	{CapApprove, "approve pull requests as the bot", true},
 	{CapActions, "dispatch, re-run and cancel workflows; delete runs and artifacts", true},
