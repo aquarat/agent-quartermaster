@@ -323,6 +323,29 @@ func (s *Server) listable(ctx context.Context, q *store.Q, t store.DescribeTarge
 	return true, nil
 }
 
+// describeHidden is why a host's proposal is refused for a character plain text may not hold
+// ("" when it holds none): the text may have line feeds, a fact's label and value are one
+// line each. The owner's own edits keep the rule the page checks with them
+// (describe.Description.Problem); a host's text is what reaches a card unread.
+func describeHidden(sent describe.Parts) string {
+	if sent.Text != nil {
+		if p := textProblem(*sent.Text, true); p != "" {
+			return "text: " + p
+		}
+	}
+	if sent.Facts != nil {
+		for _, f := range *sent.Facts {
+			if p := textProblem(f.Label, false); p != "" {
+				return "fact label: " + p
+			}
+			if p := textProblem(f.Value, false); p != "" {
+				return "fact value: " + p
+			}
+		}
+	}
+	return ""
+}
+
 // describePropose is POST /v2/describe/proposals.
 func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Request, h *store.Host) (any, error) {
 	var in describe.ProposalRequest
@@ -330,7 +353,7 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 		return nil, err
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || !utf8.ValidString(in.Reason) || hasControl(in.Reason, false) {
-		return nil, errBad("a reason is required: one line of 1 to 500 characters saying why")
+		return nil, errBad("a reason is required: one line of 1 to 500 characters saying why" + textNote(in.Reason, false))
 	}
 	sent := in.Parts()
 	if sent.None() {
@@ -340,6 +363,9 @@ func (s *Server) describePropose(ctx context.Context, q *store.Q, r *http.Reques
 	// owner's to fix on the card, and nothing here may depend on the current description
 	// where the host may not read it.
 	if p := sent.Problem(); p != "" {
+		return nil, errBad(p)
+	}
+	if p := describeHidden(sent); p != "" {
 		return nil, errBad(p)
 	}
 	peer := peerIP(r)

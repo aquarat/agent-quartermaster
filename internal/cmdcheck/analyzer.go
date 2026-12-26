@@ -26,10 +26,13 @@ type cword struct {
 	// pattern: a word that is not lit, as a glob of what it can be ($HOME as /home/u, any
 	// other expansion as *); "" unless it starts with literal text or $HOME.
 	pattern string
+	// cwd: the working directory a relative path in the word is read against ("" is the
+	// login user's home).
+	cwd string
 }
 
-func argvWord(i int, w string) cword {
-	return cword{val: w, lit: true, at: span{i, 0, len(w)}, sub: func(s, e int) span { return span{i, s, e} }}
+func argvWord(i int, w, cwd string) cword {
+	return cword{val: w, lit: true, at: span{i, 0, len(w)}, sub: func(s, e int) span { return span{i, s, e} }, cwd: cwd}
 }
 
 // subWord is the part of w from byte off on (an option's attached value: -o/path, --x=v).
@@ -102,6 +105,8 @@ type analyzer struct {
 	scripts  int
 	funcs    map[string]bool // functions and aliases defined in the scripts so far
 	written  map[string]bool // literal paths the command writes (to refuse running them)
+	cwd      string          // the working directory of the command ("" is the login user's home)
+	trails   int             // commands read behind a first word that is in no list (rules.go trailing)
 }
 
 func (a *analyzer) add(code string, at span) {
@@ -130,8 +135,24 @@ func set(l ...string) map[string]bool {
 	return m
 }
 
-// shellName: a shell, also with a version suffix (bash5.2, sh5); "" otherwise.
+// buildSuffixes are what distributions append to the name of another build of a program
+// (bash-static, busybox.static, python3.11-dbg, vim.tiny, emacs-nox).
+var buildSuffixes = []string{"static", "dbg", "debug", "minimal", "basic", "tiny", "nox", "gtk", "gtk3", "athena", "lucid", "motif"}
+
+// stem is a program name without a build suffix.
+func stem(name string) string {
+	for _, s := range buildSuffixes {
+		if b, ok := strings.CutSuffix(name, s); ok && (strings.HasSuffix(b, "-") || strings.HasSuffix(b, ".")) && len(b) > 1 {
+			return b[:len(b)-1]
+		}
+	}
+	return name
+}
+
+// shellName: a shell, also with a version or build suffix (bash5.2, zsh-5.9, bash-static);
+// "" otherwise.
 func shellName(name string) string {
+	name = stem(name)
 	if posixShells[name] || otherShells[name] {
 		return name
 	}
@@ -156,8 +177,12 @@ func stdinPath(v string) bool {
 // then the program's own rules apply.
 func (a *analyzer) simple(ws []cword, in input, depth int) {
 	dyn := false // arguments are appended when the command runs (xargs, find -exec)
-	for guard := 0; guard < 16 && len(ws) > 0; guard++ {
+	for guard := 0; len(ws) > 0; guard++ {
 		w0 := ws[0]
+		if guard == MaxWrappers {
+			a.add("limits.wrappers", w0.at)
+			return
+		}
 		if !w0.lit {
 			a.add("dynamic.command-name", w0.at)
 			return
@@ -165,7 +190,7 @@ func (a *analyzer) simple(ws []cword, in input, depth int) {
 		if !a.nameOK(w0) {
 			return
 		}
-		name := progName(w0.val)
+		name := stem(progName(w0.val))
 		inner, done := a.unwrap(name, ws, in, depth, &dyn)
 		if done {
 			return

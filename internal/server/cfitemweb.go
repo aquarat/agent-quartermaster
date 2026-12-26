@@ -1196,7 +1196,7 @@ func (s *Server) takeAttemptOf(sess, attempt string) {
 
 // cfItemAnnounce tells the owner on ntfy and every browser. No token value, no free text.
 func (s *Server) cfItemAnnounce(r *http.Request, pl *cfItemPlan, words string) {
-	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: %s, on the approval page %s. If this was not you, remove the item in the Vault, delete its token at Cloudflare and sign out everywhere.", words, s.whereFrom(r)), "/#/vault", "")
+	s.ownerNotice("aqmas: Cloudflare", fmt.Sprintf("aqmas: %s, on the approval page %s. If this was not you, remove the item in the Vault, delete its token at Cloudflare and sign out everywhere (Settings).", words, s.whereFrom(r)), "/#/vault", "")
 }
 
 // cfItemLookup is the finish of a Look up: the tap opened the item's bucket for an instant.

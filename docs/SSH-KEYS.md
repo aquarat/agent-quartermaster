@@ -79,13 +79,18 @@ don't ask again for 1, 6 or 24 hours" (or 3, 7 or 30 days), up to that limit and
   same binding (key, revision, admission, policy) gets a login grant without a tap: no
   longer and no more logins than the grant you approved (a larger ask is cut down to it);
 * only while the key's bucket is open. After a broker restart, or Close all, the first such
-  request is a card again; approving it re-arms the key's live rules (the tap says so);
+  request is a card again; approving it re-arms the key's live rules (the tap says so).
+  Only a tap that names a rule puts it back in force: approving a hand-out of the same key
+  opens the key for that delivery and re-arms nothing;
 * at most 20 grants an hour from one rule (and the host's 30 requests for keys an hour);
 * each automatic approval is in the activity log (`ssh_auto_approve`, naming the rule);
 * the rule lasts what you chose, at most the key's limit, and ends earlier when you revoke it
   (Approvals → the rule → Revoke, a tap: the login grants it approved end too), when you
-  change the key's limit, or when the key, the host's admission or the organisation's
-  policy changes.
+  revoke the grant whose approval made it or a grant it approved (Vault → the key → Revoke:
+  the rule and the other grants it approved end with that grant, and the confirmation says
+  so), when you change the key's limit, or when the key, the host's admission or the
+  organisation's policy changes. A grant the host itself gives back early (`aqmas ssh-agent
+  KEY --end`) leaves the rule as it is.
 
 A hand-out never has a rule: it is break-glass (below). Signing keys have a rule of their own,
 for single-use signing requests with an hourly cap on signatures ([SIGNING.md](SIGNING.md)

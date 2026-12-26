@@ -86,6 +86,10 @@ func (f *fakeServer) setupCF(mux *http.ServeMux) {
 		if item != "" && !noEcho {
 			w.Header().Set(api.CFItemHeader, item)
 		}
+		// As aqmasd: only a zone ruleset write asked as a dry run is marked as one.
+		if r.Method != http.MethodGet && strings.Contains(r.URL.Path, "/rulesets") && api.CFDryRun(r.URL.RawQuery) {
+			w.Header().Set(api.CFDryRunHeader, "true")
+		}
 		f.cf.standIn.ServeHTTP(w, r)
 	})
 }
