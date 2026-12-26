@@ -11,6 +11,30 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Data tree: a read rule's grants, the audit branch, refused proposals, the owner's routes (security review of 0.27.0)
+
+- `261224-202545-01-tree-rule-grants.md`: ending a "don't ask again" rule for reads ends
+  every live grant it approved, and a grant reads only while its rule has not been ended; a
+  rule holds one live grant per path (a repeat renews it) and at most 16 at once (`429`
+  beyond, no card); the owner's list shows everything the owner approved without a cut,
+  before the grants rules approved. No schema change (the `rule` column since 0.24.0).
+- `261224-204535-01-tree-revoked-grant-ends-its-rule.md`: the owner's End on a grant that a
+  rule approved ends that rule and the other grants it approved (the host's next request is
+  a card again), not the grant the rule came with; the host's own end of such a grant ends
+  that grant only.
+- `261224-202959-01-tree-audit-details-stop-at-listing.md`: in the `audit` branch, the
+  entries about an organisation (`organisation:`, `org_policy:`) and about the host's
+  admissions (`org_host:`) come with their detail only where that organisation admits the
+  host and lets hosts list its items; elsewhere the entry stays and the detail is withheld,
+  because it carries the signed change, which names items and per-item rules. By object, not
+  by content.
+- `261224-203314-01-tree-refused-proposals.md`: a write proposal refused before a card names
+  a setting's current value only where a live read grant of the host covers the path, is
+  audited (`tree_write_refused`) and counts in the host's tree rate (60 a minute with reads
+  and read requests); the yes-or-no answer of the checks themselves stays, on record.
+- `261224-203555-01-tree-page-is-the-owners.md`: `/api/ui/tree`, its `challenge` and its
+  `revoke` take the owner's session only (an empty view, 403 and 403 for anyone else's);
+  what an organisation's approver may see of the tree is left for the owner.
 ## Key rules: what ends them, and when they are in force (security review of 0.27.0)
 
 - `261224-202137-01-key-grant-revoke-ends-its-rules.md`: the owner's Revoke of an SSH login

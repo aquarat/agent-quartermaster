@@ -4467,7 +4467,8 @@ the raw key.
   max_ttl_seconds, max_uses, operations, organisations, projects, resources}`; every list 1 to
   32 names, each in the launcher's ceiling; `max_ttl_seconds` 60 up to the ceiling's;
   `max_uses` 1 up to the ceiling's; `max_grants_per_hour` 1 to 600; `duration_seconds` 60 to
-  86400; 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
+  `ttl.auto_approval_hours` in seconds (86400 unless set, at most 2592000; the page offers up
+  to 86400); 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
   (or, for `automatic-on`, the launcher is not active), and for an approval when the host's
   enrolment ended, the launcher was revoked, the workload ended, the grant no longer fits the
   ceiling or the admission, or (0.24.0) a launcher's project is not a project tag on a live
@@ -4547,7 +4548,7 @@ organisations (404 otherwise, and during a migration).
   answer); 409 when the subtree has more than 20,000 nodes. `limit` (default 200, at most 1000)
   and `before` page `audit`; one read carries about 1 MiB of entries at most (at least one), so
   page on from the last `id` returned. Each read is audited (`tree_read`). 429 `rate_limited`
-  past 60 reads and read requests a minute from one host.
+  past 60 reads, read requests and write proposals a minute from one host.
 * `POST /v2/tree/requests` `TreeReadIn {path, ttl_seconds?, reason}` → 201 `TreeRequest`
   (`kind` `read`). `ttl_seconds` 0 means 3600; otherwise `[ttl] min_seconds` to 86400 and at most
   the host class's `max_seconds`. 404 when the path does not exist for this host. Approved at
@@ -4555,7 +4556,10 @@ organisations (404 otherwise, and during a migration).
   address covers the path and its grant is at least this long, and the rule has been armed by
   the owner's tap since the broker started (a restart or Close all pauses every rule:
   `rule_paused` on the rule's own request); otherwise `pending` and announced (push kind
-  `tree-read`). 429 when the host has five requests pending (all kinds), or past the rate above.
+  `tree-read`). A rule holds one live grant per path: a repeat for a path it already approved
+  answers 201 with that grant (the same `id`), renewed to `ttl_seconds` from now when it would
+  end sooner. 429 when the host has five requests pending (all kinds), past the rate above, or
+  when the rule that would approve the request already holds 16 live grants (no card is made).
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
@@ -4566,15 +4570,20 @@ organisations (404 otherwise, and during a migration).
   the one asked for; 400 when a number is below the path's floor or not a whole minute, when
   a creation's title is not the new item's name (the path's segment before `title`), or
   when the organisation's policy, its approval windows or an item's bounds would not be valid
-  after the batch. Announced (push kind `tree-write`). There is no rule for writes.
+  after the batch. Announced (push kind `tree-write`). There is no rule for writes. A refusal's
+  message names a setting's current value only when a live read grant of this host and
+  address covers the path; every refused proposal is audited (`tree_write_refused`, object
+  `host:NAME`: the status, the code and the paths). 429 `rate_limited` past the rate above,
+  which proposals share with reads and read requests.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live
   read grants. `GET /v2/tree/requests/{id}[?wait=25]` → `TreeRequest` (long-poll while pending;
   another host's request is 404). Statuses: `pending`, `approved` (read), `applied` (write),
   `denied` (with `owner_note` when the owner gave a reason), `expired`, `cancelled`, `revoked`
   (read grant ended), `stale` (write that could no longer apply; `note` says why).
 * `POST /v2/tree/requests/{id}/cancel` withdraws a pending request (409 otherwise).
-  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now (409 when
-  nothing is live). Neither needs the owner.
+  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now, and with
+  a rule every live grant it approved (409 when nothing is live); for a grant a rule approved
+  it ends that grant only. Neither needs the owner.
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
@@ -4584,20 +4593,29 @@ all) and `rule` (the rule that approved it without a card); for a write
 
 ## Web API (owner session)
 
-* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`.
+The session must be the owner's on all four routes. For the session of a person who only
+approves for an organisation, `GET /api/ui/tree` answers the empty view and `challenge`,
+`decide` and `revoke` answer 403: the view and the revocation span every host and
+organisation.
+
+* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`. `live` lists every live
+  read grant and rule the owner approved, without a limit, then the grants rules approved
+  (`rule` set; the newest 500).
 * `POST /api/ui/tree/challenge` `{action, id, ttl_seconds?, standing_seconds?}` →
   `ChallengeResponse`. `action` `read-approve`, `read-deny`, `write-approve`, `write-deny`. For
   `read-approve`: `ttl_seconds` 1 to what was asked, `standing_seconds` 0 or at least
-  `ttl_seconds` and at most `max_rule_seconds` (the smaller of a day and the class's
-  `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
+  `ttl_seconds` and at most `max_rule_seconds` (the smaller of `ttl.rule_max_hours`, a day
+  unless set, and the class's `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
   or the host's enrolment ended; for `write-approve`, 409 when any value or revision changed
   since the proposal, and the batch becomes `stale`.
 * `POST /api/ui/tree/decide` `DecideRequest {challenge_id, assertion, note?}` → the decided
   `TreeRequest`. The signer must be the owner; the record is derived again from the store and
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
-* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule. Session
-  only.
+* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
+  a rule every live grant it approved, listed or not. For a grant a rule approved (`rule`
+  set) it also ends that rule and the other grants the rule approved, not the grant the rule
+  came with. The owner's session, no passkey.
 
 ## Canonical text (object `tree`, version 1)
 
@@ -4605,7 +4623,9 @@ Keys: the common ones and `params`, the compact JSON of the record (encoding/jso
 alphabetical order, no HTML escaping) whose `request` equals `id`:
 
 * `read-approve`, `read-deny`: `{address, enrollment, host, path, request, standing_seconds,
-  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 86400, always 0 for a
+  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 2592000 (what the text's
+  own check and the page accept: `ttl.rule_max_hours` at its highest; the broker holds an
+  approval to `max_rule_seconds`, 86400 unless the configuration allows more), always 0 for a
   refusal (which signs the length that was asked).
 * `write-approve`, `write-deny`: `{address, enrollment, host, request, writes}`; each write
   `{action, new, old, path, revision}` with `action` one of `fleet:off`, `org_policy:replace`,
@@ -4634,5 +4654,6 @@ with `via=tree:ID`.
 
 `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`, `tree_read`,
 `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`, `tree_write_approve`,
-`tree_write_deny`, `tree_write_stale` (object `tree:ID`), plus the applied actions' own entries.
+`tree_write_deny`, `tree_write_stale` (object `tree:ID`), `tree_write_refused` (a proposal
+refused before a card; object `host:NAME`), plus the applied actions' own entries.
 New requests are announced (push kinds `tree-read`, `tree-write`); decisions go to ntfy.
