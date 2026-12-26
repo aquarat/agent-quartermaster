@@ -756,6 +756,12 @@ call against one grant the owner approved and adds the token on the bastion.
   it`). If that is really needed, run the command again with those flags and an honest
   `--why`; do not try to reach GitHub another way. A request outside what the owner allows
   for the item at all is refused at once (exit 3): tell the owner.
+- A call aqmas cannot tie to the repositories of a grant is refused whatever the grant
+  (HTTP 403, `aqmas refused: ...`, no flags named). Under `/repos/OWNER/NAME` that is every
+  write (`gh api -X POST|PUT|PATCH|DELETE ...`, `curl`) on a route or method aqmas does not
+  list (the list is meant to hold what gh's own commands write to; reads are not limited
+  this way). No flag changes it: do not retry or look for another route to the same end,
+  tell the owner which call the task needs.
 - A warning that the token lacks a scope means the owner's token cannot do that: tell the
   owner, do not retry.
 - Only some request headers reach GitHub: `Accept`, `Content-Type`, `X-GitHub-Api-Version`,
