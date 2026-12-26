@@ -803,7 +803,8 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   check `aqmas fj api /repos/OWNER/NAME/labels` first if unsure. At most 10 issues an hour.
 - **Everything else** asks for (or reuses) a grant: `--access read` (the default for
   reading) or `write` (comments, closing, pull requests, labels, releases, branches,
-  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo),
+  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo;
+  they cover every repository the bot can read, not only the granted ones),
   `forks`, and the **high-risk** `approve`, `actions` (dispatch, re-run, cancel runs),
   `workflows`, `secrets`, `admin`, `delete`, `create`, `org`, `packages`, `user` (a red
   card, at most an hour). The repository comes from `--repo`, the API path, or this clone's
@@ -812,6 +813,12 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   more. A call the grant does not cover is refused with the flags that would allow it
   (`ask again with --repo aquarat/other`): run it again with those and an honest `--why`.
 - The curated commands print plain text; `--json` prints Forgejo's JSON.
+- A new branch, tag or release starts from a branch or tag named in `old_ref_name`,
+  `target` or `target_commitish` (or from the default branch when left out), never from a
+  commit ID, a pull request's ref or an expression such as `main~1`. aqmas checks the name
+  with Forgejo and sends its full form (`refs/heads/main`), which the answer shows. A name
+  of four or more hex digits, or ending in `-g` and hex digits, is refused as a commit ID:
+  use git for those.
 - **Container images** (`aqmas fj registry`): `push` and `pull` run docker against a
   registry on 127.0.0.1 that aqmas starts for the run. aqmas adds the bot's credential on the
   bastion; never `docker login` to Forgejo yourself. The grant names the image's owner

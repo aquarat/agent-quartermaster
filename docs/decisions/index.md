@@ -11,6 +11,27 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Forgejo: scope checks after the review of 0.27.0
+
+- `261224-202523-01-forgejo-ref-sources-by-lookup.md`: what a new branch, tag or release
+  starts from (`old_ref_name`, `old_branch_name`, `target`, `target_commitish`) must be a
+  branch or tag Forgejo confirms by name, and goes to Forgejo as its full name
+  (`refs/heads/NAME`, `refs/tags/NAME`; `old_branch_name` as `old_ref_name`); a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits) is refused
+  whatever exists. A contributor's decision; the full name in a release's target and the
+  refusal of hex-like names await the owner's confirmation.
+- `261224-202807-01-forgejo-account-card.md`: `account` keeps its routes (issue search,
+  notifications, activity feeds, tracked time) and its card no longer says "never the content
+  of repositories outside the grant": it says that these calls return issues, pull requests,
+  comments and commit messages of every repository the bot can read, and no files. Normal
+  risk as before. A contributor's decision; narrowing instead (a capability of its own, or
+  high risk) awaits the owner.
+- `261224-203121-01-forgejo-ids-outside-the-grant.md`: a repository or team named by ID
+  that the grant does not cover is refused with the answer for an ID Forgejo does not know,
+  and the refusal names nothing.
+- `261224-203121-02-forgejo-pull-files-until-an-empty-page.md`: the workflow-file check
+  before a merge reads the pull request's files until an empty page (one more lookup), not
+  until a page shorter than 50; at most 1000 files or 100 pages.
 ## GitHub REST search: names resolved (after 0.27.0)
 
 - `261224-202935-01-github-rest-search-resolves-names.md`: a REST search limited by `repo:`
