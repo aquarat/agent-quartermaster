@@ -622,14 +622,11 @@ func (g *gqlWalk) walk(sel ast.SelectionSet, parent string, own bool, depth int)
 }
 
 // under is the type a fragment's selection is judged as: the type the fragment is on, except
-// that an owner stays an owner inside a fragment on a type that is not one, such as an
-// interface it shares with repository-scoped types (ProjectV2Owner, PackageOwner, Node). The
-// object there is still the owner, so its fields need CapAccount like its others.
+// that a selection whose matching runtime types are owners stays an owner inside a fragment on
+// a shared interface (ProjectV2Owner, PackageOwner, Subscribable, Node), whether parent is an
+// owner type or a union mixing owners with apps (PushAllowanceActor, BypassActor).
 func (g *gqlWalk) under(parent, cond string) string {
-	if cond == "" || g.scope.owner(parent) && !g.scope.owner(cond) {
-		return parent
-	}
-	return cond
+	return g.scope.under(parent, cond)
 }
 
 var identityScalars = map[string]bool{"id": true, "__typename": true, "url": true, "resourcePath": true, "number": true,

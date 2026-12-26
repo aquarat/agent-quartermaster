@@ -13,7 +13,7 @@ import (
 // ownerBase are the owner object types; an interface or union is an owner when every type it
 // can be is one.
 var ownerBase = map[string]bool{"User": true, "Organization": true, "Bot": true, "Mannequin": true, "Team": true,
-	"Enterprise": true, "EnterpriseUserAccount": true}
+	"Enterprise": true, "EnterpriseTeam": true, "EnterpriseUserAccount": true}
 
 // scopedExtra are object types that belong to a repository without a repository field of their
 // own (or with one that takes arguments).
@@ -89,6 +89,7 @@ type scopeTables struct {
 	scopedT  map[string]bool
 	wrappers map[string]bool
 	same     map[string]bool
+	possible map[string]map[string]bool
 }
 
 var (
@@ -105,6 +106,53 @@ func (t *scopeTables) owner(name string) bool   { return t.owners[name] }
 func (t *scopeTables) scoped(name string) bool  { return t.scopedT[name] }
 func (t *scopeTables) wrapper(name string) bool { return t.wrappers[name] }
 
+// under is the type a fragment on cond inside parent is judged as. Where every runtime type
+// that can match both parent and cond is an owner (User under ProjectV2Owner, or
+// PushAllowanceActor = App | Team | User under ProjectV2Owner, where only User matches both),
+// the selection is an owner's: keep parent when it is already an owner, else take the matched
+// owner type. Where parent mixes owners with non-scoped types (App | Team | User) and cond
+// keeps both (Node), keep parent so a nested fragment inside it still narrows to the owner.
+func (t *scopeTables) under(parent, cond string) string {
+	if cond == "" {
+		return parent
+	}
+	if t.owners[cond] {
+		return cond
+	}
+	pp, cp := t.possible[parent], t.possible[cond]
+	if len(pp) == 0 || len(cp) == 0 {
+		if t.owners[parent] {
+			return parent
+		}
+		return cond
+	}
+	var anyOwner, anyOther bool
+	firstOwner := ""
+	for name := range pp {
+		if !cp[name] {
+			continue
+		}
+		if t.owners[name] {
+			if firstOwner == "" || name < firstOwner {
+				firstOwner = name
+			}
+			anyOwner = true
+		} else {
+			anyOther = true
+		}
+	}
+	switch {
+	case anyOwner && !anyOther:
+		if t.owners[parent] {
+			return parent
+		}
+		return firstOwner
+	case anyOwner && !t.scopedT[parent]:
+		return parent
+	}
+	return cond
+}
+
 // sameRepo reports whether parent.field keeps an object inside the same repository.
 func (t *scopeTables) sameRepo(parent, field, fieldType string) bool {
 	if t.wrappers[parent] && (field == "nodes" || field == "node" || field == "edges") {
@@ -117,13 +165,31 @@ func (t *scopeTables) sameRepo(parent, field, fieldType string) bool {
 }
 
 func buildTables(sch *ast.Schema) *scopeTables {
-	t := &scopeTables{owners: map[string]bool{}, scopedT: map[string]bool{}, wrappers: map[string]bool{}, same: map[string]bool{}}
+	t := &scopeTables{
+		owners:   map[string]bool{},
+		scopedT:  map[string]bool{},
+		wrappers: map[string]bool{},
+		same:     map[string]bool{},
+		possible: map[string]map[string]bool{},
+	}
 	for p, fs := range sameRepoEdges {
 		for _, f := range fs {
 			t.same[p+"."+f] = true
 		}
 	}
 	abstract := func(d *ast.Definition) bool { return d.Kind == ast.Interface || d.Kind == ast.Union }
+	for name, d := range sch.Types {
+		switch {
+		case d.Kind == ast.Object:
+			t.possible[name] = map[string]bool{name: true}
+		case abstract(d):
+			m := map[string]bool{}
+			for _, p := range sch.PossibleTypes[name] {
+				m[p.Name] = true
+			}
+			t.possible[name] = m
+		}
+	}
 	// Owners.
 	for name, d := range sch.Types {
 		if ownerBase[name] {
