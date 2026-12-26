@@ -60,7 +60,7 @@ Dropping a second source is a decision for the owner at the machine, never a sid
 
 ## Rebuild a release
 
-Use a clean checkout of the exact tag, a clean environment, Go 1.27.4 and Bun 1.4.4. `bash ci/toolchains.sh /path/to/new-directory` installs the pinned Linux distributions after checking their archive SHA-256. Add its `go/bin` and `bin` to `PATH`. The version comes from `VERSION`; the separate commit stamp identifies the source for diffs. Go targets are explicit (`CGO_ENABLED=0`, baseline ISA, `-trimpath -buildvcs=false`, stripped symbols). The release web build has no runtime npm dependencies and uses the frozen lockfile in production/offline mode. Development/web tests need `cd web && bun install --frozen-lockfile`.
+Use a clean checkout of the exact tag, a clean environment, Go 1.27.5 and Bun 1.4.4 (releases up to 0.27.0: Go 1.27.4; the tag's own `ci/toolchains.sh` and `make pins` say which). `bash ci/toolchains.sh /path/to/new-directory` installs the pinned Linux distributions after checking their archive SHA-256. Add its `go/bin` and `bin` to `PATH`. The version comes from `VERSION`; the separate commit stamp identifies the source for diffs. Go targets are explicit (`CGO_ENABLED=0`, baseline ISA, `-trimpath -buildvcs=false`, stripped symbols). The release web build has no runtime npm dependencies and uses the frozen lockfile in production/offline mode. Development/web tests need `cd web && bun install --frozen-lockfile`.
 
 ```sh
 make release
@@ -138,7 +138,19 @@ Its last job, `compare`, checks the published manifest against a second source *
 
 It is read from a **secret only**: GitHub prints repository *variables* in the job log, which is public for a public repository, while secrets are masked. The job prints nothing but the final HTTP status. A second source the runner cannot reach (private network, an access policy) is a notice, not a failure: the checks at install time are what count. A manifest that was served and differs fails the job, and so does a second source that serves `SHA256SUMS` but answers 404 for `SHA256SUMS.extra` (releases from 0.9.3).
 
+**Private names (`make check-private`), in both workflows.** The check that keeps an installation's own names (hosts, domains, projects) out of the tree needs patterns that are private themselves, so a workflow can only get them from its repository's settings:
+
+| Actions secret | Value |
+|---|---|
+| `AQMAS_PRIVATE_PATTERNS` | One extended regular expression per line (what the untracked `.private-patterns` file holds on a developer's machine). Blank lines are ignored. |
+
+Without the secret **nothing is checked**: the step says so (a notice on GitHub) and passes, so a fork or an installation with no such names builds as before. With it, a match fails the build before anything is published, and so does a line git cannot use as a pattern. The step prints only the names of the files that match, never the matching text or a pattern (`AQMAS_PRIVATE_QUIET`): run `make check-private` locally for the lines. Set the secret at each forge that builds; neither workflow passes it to the tests or the build. By the time a release build runs, the commit is already pushed (and mirrored), so this stops a release, not a publication: run `make vet` before pushing.
+
+Both workflows install the web dependencies without running any package script (`--ignore-scripts`) and then run the Go tests with `AQMAS_WEB_DIR` set, so the tests that drive the broker with the approval page's own code (`TestUIFlows`, `TestUIFlowsCloudflare`, `TestUIFlowsVetting`) run instead of being skipped. `make test` does the same once `web/node_modules` exists.
+
 **A second builder** (`.forgejo/workflows/release.yml`, optional): the generic workflow for a Forgejo/Gitea instance that hosts a copy of the repository. It names no host (it uses the instance it runs on). Its `linux-arm64` Docker job runs tests on a `VERSION` change on main, skips an existing tag, then creates the tag/release for the event commit and uploads the assets. Use the repository job token with `contents: write`. If release creation is denied, use the `RELEASE_TOKEN` Actions secret restricted to **this repository** with `write:repository`, and expire/rotate it. A failed upload leaves a draft; inspect it, verify the tag and assets, then complete it manually. Do not move a published tag.
+
+Its tests, interop run and build start as an unprivileged user with an empty environment (`env -i`, then `HOME` and `PATH` only), so nothing the runner puts into a job's environment (its tokens and addresses) reaches the tests or the dependencies they load. A runner that needs more there, proxy variables for instance, must have them added to that line. The release token is given to the last step of the `publish` job only, which runs no repository code. The job's container image, `node:24-bookworm`, is named **by tag, not by digest**: whoever can change what that tag resolves to for the runner runs code in both jobs, the one with the release token included. Pin it for your runner by writing `node:24-bookworm@sha256:<digest>` in both `container:` lines, with the digest read from the registry (`docker buildx imagetools inspect node:24-bookworm`), and renew it when the image should be updated. The image is not an input of the reproducible build (the toolchains come from `ci/toolchains.sh`), and a second build that differs from GitHub's blocks installs instead of being accepted; what the pin protects is the job and its token.
 
 If that forge is where development happens, mirror it to GitHub with an SSH **push** mirror to `ssh://git@github.com/aquarat/agent-quartermaster.git`, branch filter `main` (tags are mirrored too), sync-on-commit plus an interval for catch-up. Select *use SSH* so the forge generates and retains the private key. Add **only the generated public key** on GitHub:
 
@@ -210,7 +222,51 @@ cache or the pins. Give `/var/lib/aqmas/update.git` its own size-limited filesys
 project quota so remote git objects cannot fill the credential database volume. Rehearse an
 update and rollback on a disposable bastion before relying on it. A failed build or check
 needs a fresh approval; `journalctl -u aqmas-maint.service` has the detail. A pinned
-toolchain bump or a changed unit file is still a manual change on the machine.
+toolchain bump or a changed unit file is still a manual change on the machine
+(for the toolchains: [the next section](#a-release-that-changes-the-pinned-toolchains)).
+
+### A release that changes the pinned toolchains
+
+The installer builds with the toolchains that are already on the machine: `/opt/aqmas-tools`,
+mounted read-only into the sandbox, with `GOTOOLCHAIN=local` and no network while it builds.
+"Enable self-update" put them there from the pins compiled into the broker that ran it. An
+update does not touch them, and the installer never takes a toolchain from the release it is
+building: that would be the candidate choosing its own compiler.
+
+A release whose `ci/toolchains.sh` names another Go or Bun can therefore not be installed
+until the machine has that toolchain. The attempt stops before anything is changed and the
+page reports "Update refused or build failed"; the journal has the reason: for a newer Go,
+`go: go.mod requires go >= X (running go Y; GOTOOLCHAIN=local)` at the dependency step,
+otherwise `need Go X and Bun Y` from `make pins`. (Built with another toolchain, the binaries
+would not have the published hashes anyway.)
+
+**Releases up to 0.27.0 pin Go 1.27.4; later releases pin Go 1.27.5** (six standard-library
+advisories fixed; Bun stays 1.4.4). Before approving the first upgrade across a pin change, on
+the bastion:
+
+1. Take `ci/toolchains.sh` from a clean checkout of the tag you are about to install and
+   read its change: the upgrade card's diff shows it, and it should be the version in the
+   download address and one archive checksum per architecture, nothing else. Go publishes
+   its checksums at <https://go.dev/dl/>. The script runs as root in the next step, outside
+   any sandbox, as it does in "Enable self-update".
+2. Replace the toolchains (the last line is what "Enable self-update" does after installing:
+   the unprivileged builder must be able to read them, and only root to write):
+
+   ```sh
+   sudo mv /opt/aqmas-tools /opt/aqmas-tools.before-upgrade
+   sudo bash ci/toolchains.sh /opt/aqmas-tools
+   sudo chmod -R a+rX,go-w /opt/aqmas-tools
+   ```
+
+3. Approve the upgrade. Do not run "Enable self-update" in between: the broker still running
+   would put its own pins back. Once the new release runs and is healthy, remove
+   `/opt/aqmas-tools.before-upgrade`; its "Enable self-update" finds its pins installed and
+   leaves them.
+
+An upgrade approved before this was done fails as described and changes nothing; replace the
+toolchains and approve again. The automatic rollback right after an install is unaffected,
+and the toolchains need not go back with the binary: they are used only to build newer
+releases. Fleet CLIs build nothing and need nothing.
 
 ### Upgrading from 0.8.1
 

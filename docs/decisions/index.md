@@ -11,6 +11,22 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Toolchain and release workflows (security review of 0.27.0)
+
+- `261224-202716-01-go-1-27-5-toolchain-pin.md`: Go 1.27.5 is the pinned toolchain (six
+  standard-library advisories in 1.27.4) and `go.mod` follows the pin; the installer builds
+  with the toolchains already on the bastion and never with the candidate's, so a bastion on
+  an earlier release replaces `/opt/aqmas-tools` by hand before it can install a release with
+  the new pin (procedure in `UPDATES.md`); a toolchain change through the page is left to the
+  owner.
+- `261224-202716-02-private-name-check-from-a-secret.md`: both release workflows run
+  `make check-private` with patterns from the Actions secret `AQMAS_PRIVATE_PATTERNS`; without
+  it the step says that nothing was checked and passes; with it a match, or a pattern git
+  cannot use, fails the build; the log gets file names only.
+- `261224-202716-03-release-workflow-tests-and-second-builder-environment.md`: both
+  workflows run the UI flow tests (`AQMAS_WEB_DIR`) and install web dependencies without
+  package scripts; the second builder's tests start with an empty environment (`env -i`); its
+  image stays named by tag until the owner pins a digest read from the registry.
 ## Updates and the bastion's units: review fixes (unreleased)
 
 - `261224-204213-01-agent-port-restriction-is-the-operators.md`: nothing in the installer
