@@ -936,7 +936,10 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   JWT-passthrough upload routes).
 - Responses are Cloudflare's (status, body after redaction, whitelisted headers) plus
   `X-Aqmas-Grant-Used`, and for writes `X-Aqmas-Snapshot-Before`/`-After` and repeated
-  `X-Aqmas-Warning`.
+  `X-Aqmas-Warning`. `X-Aqmas-Dry-Run: true` (answers and refusals) marks a call aqmasd treated
+  as a dry run: a zone ruleset write whose query asks Cloudflare for one (`docs/CLOUDFLARE.md`
+  4.1). A `dry_run` parameter on any other call does not set it; the CLI marks `(dry run)` from
+  this header only.
 - aqmasd's own refusals are Cloudflare-shaped so tools print them:
   `{"success":false,"errors":[{"code":10403,"message":"aqmas <code>: <text>"}],"messages":[],"result":null}`
   with `X-Aqmas-Error: <code>`: `no_grant` (403: no offered grant covers the call, "no grant
@@ -1655,8 +1658,10 @@ Metadata is the complete reviewed draft or release
 record (immutable IDs, path/title, revisions, admission, identity, manifest,
 mode, address and policy limits); the untrusted free-form reason is blank
 in the signed release. Approving a release opens the set's bucket until the
-values are collected (10 minutes at most). Every decision is a fresh individual tap, including
-denials; no window or batch approves an env release. Rotation
+values are collected (10 minutes at most). Every decision is a fresh tap, including
+denials: an individual one, or since 0.15.0 one Batch tap over the complete signed texts of
+several ordinary releases of one host ("Env releases in a Batch" above); no approval window
+decides an env release. Rotation
 means replacing the value at its provider as well as importing the new set.
 
 **Delivery modes.** `process` (`aqmas run`), `file` (`aqmas checkout`), `shell`
@@ -1673,7 +1678,8 @@ release needed its own tap. The owner relaxed that on purpose: an approval may c
 `standing_seconds` (the page offers 3600, 21600 and 86400; "just this once" is the
 default and nothing is preselected), at least 60 and at most the set's **longest don't
 ask again** (`standing_cap_seconds`: one hour unless the owner changes it with the vault
-action `standing-cap`, 0 turns it off, 86400 is the most), and only with a finite TTL.
+action `standing-cap`, 0 turns it off, the most is `ttl.rule_max_hours`, 24 hours unless
+set), and only with a finite TTL.
 The approval then also records a rule, under the ID of the approved release. A later
 `POST /v2/env/requests` is approved without a tap when all of this holds:
 
@@ -1991,8 +1997,8 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
   result that would not fit an env set (64 keys, 8192 bytes a value, 24 KiB together; checked
   against the set as it is, so a `put` onto a full set is refused at once), 429 when the host
   already has five things pending (proposals count with requests, env releases and signing
-  requests). The request body is limited to 64 KiB like every agent route; a set near its
-  24 KiB limit whose values need heavy JSON escaping may not fit in one import.
+  requests). The request body is limited to 512 KiB, as on the other routes that carry a
+  set's values (`POST /v2/env/upload`, the collect); every other agent route takes 64 KiB.
 * `GET /v2/env/proposals/{id}[?wait=SECONDS]` → the Proposal (long-poll like
   `GET /v1/requests/{id}`: it answers as soon as the proposal is no longer pending), only to
   the proposing host at the address it proposed from; 404 otherwise. The host can read the
@@ -2825,7 +2831,7 @@ set_title, kind, revision`.
 | `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID of an env set, a secret or (0.24.0) an SSH key or a signing key | `standing_cap_seconds` (0 to `ttl.rule_max_hours`, 24 hours unless set, for every kind; whole minutes. Since 0.25.0 an env set or a secret may go above 24 hours too: kept in `set_standing_long`, with `set_standing` at 86400) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end (for a key, with the grants they approved) |
-| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md) |
+| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md). `sign-revoke` also ends the rule made by that request's approval and the rule that approved it (`rule`), each with the grants it approved; the audit row names the rules that were live (`rules_ended=`) |
 | `ssh-standing-revoke`, rule ID (0.24.0) | none | the key's target fields, `rule_id, host, enrollment, address, max_ttl_seconds, max_signatures, expires_at`, and for a signing rule `signatures_per_hour` | `{ok}`; the rule and the grants it approved end; 409 when the rule is not live |
 | `ssh-key-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme` (`ssh-ed25519` or `ssh-ecdsa-p256`), `source` (`generate` or `import`), `comment, handout`; for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `ssh-key`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, authorized_key, comment, handout, result_revision` (0) | `{set_id, path, scheme, public_key, fingerprint, authorized_key, comment, handout}` |
 | `ssh-key-handout`, set ID | `handout` (must differ from the current value) | target fields, `fingerprint, old_handout, handout` | `{ok}`; turning it off ends hand-out requests that are waiting or approved and not collected |
@@ -2906,6 +2912,9 @@ the algorithm and **this key's** public blob, with nothing after it. Anything el
 the key is not a signing oracle; `POST /v2/sign/requests` for such a key is 400 and names
 `aqmas ssh-agent`. A private key is a signing key or an SSH key, never both: creating
 either with a key the broker already holds as the other (binned items included) is 409.
+A key is also held under one scheme only: `signer-create` with a key the broker already holds
+under another signing scheme (`ed25519` and `ed25519-sha256`, say) is 409, binned items
+included.
 The key is generated by the broker or parsed from the sealed import
 packet (`{"private_key": text}`, purpose `signer-import`: an unencrypted OpenSSH, PKCS#8 or
 SEC1 PEM, or a hex seed). `comment` is 1 to 100 printable ASCII characters without a space
@@ -3993,7 +4002,9 @@ in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level`
 and standing revoke sign the approved values (`repositories`, `level`, `caps` as granted,
 `ttl_seconds` the granted TTL, `high_risk` of the granted access, `beyond_soft_cap` from that
 TTL) with `standing_seconds` 0; standing revoke adds `standing_until` (ms). Revoke ends the grant,
-its rule and the grants the rule approved; standing revoke ends the rule and the grants it
+its rule and the grants the rule approved; revoking a grant that a rule approved also ends that
+rule and the other grants it approved (the audit row adds `rule_ended=`; the same for
+`forgejo-revoke` and `linear-revoke`); standing revoke ends the rule and the grants it
 approved, not the grant it came with. The reason is never signed.
 
 Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):
@@ -4470,7 +4481,8 @@ the raw key.
   max_ttl_seconds, max_uses, operations, organisations, projects, resources}`; every list 1 to
   32 names, each in the launcher's ceiling; `max_ttl_seconds` 60 up to the ceiling's;
   `max_uses` 1 up to the ceiling's; `max_grants_per_hour` 1 to 600; `duration_seconds` 60 to
-  86400; 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
+  `ttl.auto_approval_hours` in seconds (86400 unless set, at most 2592000; the page offers up
+  to 86400); 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
   (or, for `automatic-on`, the launcher is not active), and for an approval when the host's
   enrolment ended, the launcher was revoked, the workload ended, the grant no longer fits the
   ceiling or the admission, or (0.24.0) a launcher's project is not a project tag on a live
@@ -4550,7 +4562,7 @@ organisations (404 otherwise, and during a migration).
   answer); 409 when the subtree has more than 20,000 nodes. `limit` (default 200, at most 1000)
   and `before` page `audit`; one read carries about 1 MiB of entries at most (at least one), so
   page on from the last `id` returned. Each read is audited (`tree_read`). 429 `rate_limited`
-  past 60 reads and read requests a minute from one host.
+  past 60 reads, read requests and write proposals a minute from one host.
 * `POST /v2/tree/requests` `TreeReadIn {path, ttl_seconds?, reason}` → 201 `TreeRequest`
   (`kind` `read`). `ttl_seconds` 0 means 3600; otherwise `[ttl] min_seconds` to 86400 and at most
   the host class's `max_seconds`. 404 when the path does not exist for this host. Approved at
@@ -4558,7 +4570,10 @@ organisations (404 otherwise, and during a migration).
   address covers the path and its grant is at least this long, and the rule has been armed by
   the owner's tap since the broker started (a restart or Close all pauses every rule:
   `rule_paused` on the rule's own request); otherwise `pending` and announced (push kind
-  `tree-read`). 429 when the host has five requests pending (all kinds), or past the rate above.
+  `tree-read`). A rule holds one live grant per path: a repeat for a path it already approved
+  answers 201 with that grant (the same `id`), renewed to `ttl_seconds` from now when it would
+  end sooner. 429 when the host has five requests pending (all kinds), past the rate above, or
+  when the rule that would approve the request already holds 16 live grants (no card is made).
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
@@ -4569,15 +4584,20 @@ organisations (404 otherwise, and during a migration).
   the one asked for; 400 when a number is below the path's floor or not a whole minute, when
   a creation's title is not the new item's name (the path's segment before `title`), or
   when the organisation's policy, its approval windows or an item's bounds would not be valid
-  after the batch. Announced (push kind `tree-write`). There is no rule for writes.
+  after the batch. Announced (push kind `tree-write`). There is no rule for writes. A refusal's
+  message names a setting's current value only when a live read grant of this host and
+  address covers the path; every refused proposal is audited (`tree_write_refused`, object
+  `host:NAME`: the status, the code and the paths). 429 `rate_limited` past the rate above,
+  which proposals share with reads and read requests.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live
   read grants. `GET /v2/tree/requests/{id}[?wait=25]` → `TreeRequest` (long-poll while pending;
   another host's request is 404). Statuses: `pending`, `approved` (read), `applied` (write),
   `denied` (with `owner_note` when the owner gave a reason), `expired`, `cancelled`, `revoked`
   (read grant ended), `stale` (write that could no longer apply; `note` says why).
 * `POST /v2/tree/requests/{id}/cancel` withdraws a pending request (409 otherwise).
-  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now (409 when
-  nothing is live). Neither needs the owner.
+  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now, and with
+  a rule every live grant it approved (409 when nothing is live); for a grant a rule approved
+  it ends that grant only. Neither needs the owner.
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
@@ -4587,20 +4607,29 @@ all) and `rule` (the rule that approved it without a card); for a write
 
 ## Web API (owner session)
 
-* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`.
+The session must be the owner's on all four routes. For the session of a person who only
+approves for an organisation, `GET /api/ui/tree` answers the empty view and `challenge`,
+`decide` and `revoke` answer 403: the view and the revocation span every host and
+organisation.
+
+* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`. `live` lists every live
+  read grant and rule the owner approved, without a limit, then the grants rules approved
+  (`rule` set; the newest 500).
 * `POST /api/ui/tree/challenge` `{action, id, ttl_seconds?, standing_seconds?}` →
   `ChallengeResponse`. `action` `read-approve`, `read-deny`, `write-approve`, `write-deny`. For
   `read-approve`: `ttl_seconds` 1 to what was asked, `standing_seconds` 0 or at least
-  `ttl_seconds` and at most `max_rule_seconds` (the smaller of a day and the class's
-  `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
+  `ttl_seconds` and at most `max_rule_seconds` (the smaller of `ttl.rule_max_hours`, a day
+  unless set, and the class's `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
   or the host's enrolment ended; for `write-approve`, 409 when any value or revision changed
   since the proposal, and the batch becomes `stale`.
 * `POST /api/ui/tree/decide` `DecideRequest {challenge_id, assertion, note?}` → the decided
   `TreeRequest`. The signer must be the owner; the record is derived again from the store and
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
-* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule. Session
-  only.
+* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
+  a rule every live grant it approved, listed or not. For a grant a rule approved (`rule`
+  set) it also ends that rule and the other grants the rule approved, not the grant the rule
+  came with. The owner's session, no passkey.
 
 ## Canonical text (object `tree`, version 1)
 
@@ -4608,7 +4637,9 @@ Keys: the common ones and `params`, the compact JSON of the record (encoding/jso
 alphabetical order, no HTML escaping) whose `request` equals `id`:
 
 * `read-approve`, `read-deny`: `{address, enrollment, host, path, request, standing_seconds,
-  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 86400, always 0 for a
+  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 2592000 (what the text's
+  own check and the page accept: `ttl.rule_max_hours` at its highest; the broker holds an
+  approval to `max_rule_seconds`, 86400 unless the configuration allows more), always 0 for a
   refusal (which signs the length that was asked).
 * `write-approve`, `write-deny`: `{address, enrollment, host, request, writes}`; each write
   `{action, new, old, path, revision}` with `action` one of `fleet:off`, `org_policy:replace`,
@@ -4637,5 +4668,6 @@ with `via=tree:ID`.
 
 `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`, `tree_read`,
 `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`, `tree_write_approve`,
-`tree_write_deny`, `tree_write_stale` (object `tree:ID`), plus the applied actions' own entries.
+`tree_write_deny`, `tree_write_stale` (object `tree:ID`), `tree_write_refused` (a proposal
+refused before a card; object `host:NAME`), plus the applied actions' own entries.
 New requests are announced (push kinds `tree-read`, `tree-write`); decisions go to ntfy.

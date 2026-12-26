@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,9 +24,10 @@ import (
 //     up to the rule's hourly cap on signatures ([ttl] signing_rule_per_hour when it was
 //     made). A time-boxed request (--ttl) still asks.
 //
-// Both work only while the key's bucket is open: after a restart or Close all the first such
-// request is a card again, and its tap re-arms the key's rules. A hand-out (the private key
-// leaves aqmas) never carries a rule.
+// Both work only while the key's bucket is open with the rule's own hold on it: after a
+// restart or Close all the first such request is a card again, and its tap re-arms the key's
+// rules (it names them). A hand-out (the private key leaves aqmas) never carries a rule, and
+// its tap re-arms none.
 
 // MaxSSHStandingPerHour bounds the login grants one rule approves in an hour (each host's
 // requests for keys are also bounded, signer.MaxRequestsPerHour).
@@ -42,8 +44,8 @@ func ruleCovers(r signer.Request) bool {
 }
 
 // sshStandingFor finds the live rule that approves r without a tap, with the key's bucket
-// row; nil when none does (no rule, another address or binding, the key's limit off, or
-// the bucket closed).
+// row; nil when none does (no rule, another address or binding, the key's limit off, the
+// bucket closed, or the rule waiting for a tap that re-arms it).
 func (s *Server) sshStandingFor(ctx context.Context, q *store.Q, host int64, r signer.Request) (*store.SSHStanding, store.BucketRow, error) {
 	if !ruleCovers(r) || !s.sealServing() {
 		return nil, store.BucketRow{}, nil
@@ -60,7 +62,10 @@ func (s *Server) sshStandingFor(ctx context.Context, q *store.Q, host int64, r s
 		return nil, store.BucketRow{}, nil
 	}
 	for _, st := range rules {
-		if st.HostID == host && st.Peer == r.Peer && signBindingEqual(st.Binding, r.Binding) && (st.Kind == store.KeyRuleSSHLogin) == (r.Use == signer.UseSSHAgent) {
+		// In force only while the rule's own hold is on the bucket: the tap that made it or a
+		// tap that named it put it there. A bucket that something else opened (a hand-out of
+		// the same key) leaves a paused rule paused.
+		if st.HostID == host && st.Peer == r.Peer && signBindingEqual(st.Binding, r.Binding) && (st.Kind == store.KeyRuleSSHLogin) == (r.Use == signer.UseSSHAgent) && s.seal.pool.holding(bucketSealID(row), "sshstanding:"+st.ID) {
 			return &st, row, nil
 		}
 	}
@@ -143,7 +148,7 @@ func (s *Server) sshStandingNeeds(ctx context.Context, q *store.Q, v signer.Requ
 	if c.StandingSeconds > 0 {
 		out = append(out, sshStandingHold(v.ID, now.Add(secs(c.StandingSeconds))))
 	}
-	if v.Use == signer.UseSSHHandout {
+	if v.Use == signer.UseSSHHandout { // a hand-out re-arms no rule (sshStandingFor)
 		return out, nil
 	}
 	rules, err := q.ActiveSSHStanding(ctx, 0, v.Set, now)
@@ -217,6 +222,25 @@ func (s *Server) endSSHStanding(ctx context.Context, q *store.Q, now time.Time, 
 	}
 	s.seal.pool.release(refs...)
 	return nil
+}
+
+// endSSHStandingOf ends the rules behind a grant the owner revokes: the rule made by its
+// approval (a rule has the ID of that request) and the rule that approved it, each with the
+// grants it approved. It returns the rules that were live, for the audit row.
+func (s *Server) endSSHStandingOf(ctx context.Context, q *store.Q, now time.Time, v signer.Request) ([]string, error) {
+	var ids, live []string
+	for _, id := range []string{v.ID, v.Rule} {
+		if id == "" {
+			continue
+		}
+		ids = append(ids, id)
+		if _, err := q.SSHStandingRule(ctx, id, now); err == nil {
+			live = append(live, id)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return live, s.endSSHStanding(ctx, q, now, "", ids...)
 }
 
 // sshStandingLiveHolds are the holds the live rules of a key's bucket need.

@@ -105,6 +105,18 @@ func (p *bucketPool) isOpen(id seal.ID) bool {
 	return ob != nil && !ob.closing
 }
 
+// holding reports whether an open bucket has the hold with this ref.
+func (p *bucketPool) holding(id seal.ID, ref string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ob := p.open[id]
+	if ob == nil || ob.closing {
+		return false
+	}
+	_, ok := ob.holds[ref]
+	return ok
+}
+
 // use lends the key for the dynamic extent of fn. fn must not retain it.
 func (p *bucketPool) use(id seal.ID, fn func(*seal.Key) error) error {
 	p.mu.Lock()

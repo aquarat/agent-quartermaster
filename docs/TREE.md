@@ -79,7 +79,15 @@ spelling. A grant on a path covers that path and the paths that start with all o
    (`tree_read`, object `tree:GRANT`, with the path and the address).
 4. While a "don't ask again" rule lasts, a later read request **from the same host and
    address**, for the rule's branch or a path below it, and no longer than the rule's grant, is
-   approved at once without a card (`tree_auto_approve`). A rule never approves a write and is
+   approved at once without a card (`tree_auto_approve`). A rule holds **one live grant per
+   path**: asking again for a path the rule already approved answers with that same grant,
+   renewed to the length asked when it would end sooner (`tree_auto_approve` with `renewed=1`),
+   not with another one. And it holds **at most 16 live grants at once**: a request that would
+   be the seventeenth is refused (`429 rate_limited`, no card) until one of them lapses or the
+   host ends one (a grant on the rule's branch covers everything below it, so one is
+   enough). A grant a rule approved lasts the length asked, also past the rule's own time
+   when it was approved shortly before (as a workload grant may outlast its automatic
+   approval); only ending the rule ends it early. A rule never approves a write and is
    never created, extended or changed by an agent. As every other kind of rule
    ([BUCKETS.md](BUCKETS.md) §5), a rule is armed by the owner's tap in the running broker:
    after a restart, or Close all, it is **paused** (`rule_paused`; the Hosts page says so) and
@@ -87,7 +95,17 @@ spelling. A grant on a path covers that path and the paths that start with all o
    a new rule.
 5. The agent ends its grant (and its rule) with `aqmas tree end ID`; the owner ends any with
    End on the Hosts page. Both need no passkey: they only take access away. Revoking the
-   host ends them too.
+   host ends them too. **Ending a rule ends every live grant it approved**, in the same
+   step (`rule_grants_ended=N` in the `tree_end` or `tree_revoke` entry), and a grant whose
+   rule has been ended reads nothing. **The owner's End on a grant a rule approved ends
+   that rule too**, and the other grants it approved (`rule_ended=ID`): otherwise the host's
+   next request would bring the grant back without a card. The grant the rule came with,
+   which the owner approved on a card, stays on the list with its own End, and while it
+   lasts the host reads what it covers. The host's own `aqmas tree end` of a grant a rule
+   approved ends that grant only.
+   The owner's list shows every live grant and rule the owner approved, however many there
+   are, before the grants rules approved (the newest 500 of those, which a rule's limit of 16
+   keeps far below), so nothing a host does can push a rule off the list.
 
 A read grant is bound to the host and the address that asked, like other grants. Reads are
 answered from the store at the moment of the read, with the scope worked out again each time:
@@ -125,6 +143,20 @@ boundary. The audit table has no organisation column, so `audit` is a fixed filt
   about their items (`set:SET`) only where the organisation lets hosts list its items
   (`discovery`), as for the items themselves.
 
+Item names stop at listing in the details too. The entries about an organisation
+(`organisation:ORG`, `org_policy:ORG`) and about the host's admissions (`org_host:`) carry the
+change the owner signed: an admission lists every service and item of the organisation and its
+automatic scopes, a policy change its per-item rules, a window policy the items a window
+covers. They are returned in full only for an organisation that admits the host **and** lets
+hosts list its items now; otherwise the entry is there with its time, actor, action and
+object, and its `detail` reads `withheld (the organisation does not list its items to this
+host)`. That holds for an admission to an organisation that no longer admits the host, and for
+one whose organisation cannot be read from the entry. The rule goes by the entry's object, not
+by what its detail contains, so a new kind of entry about an organisation is covered when it
+is added (`treeScope.auditStopAtListing`; test
+`TestTreeAuditOrganisationEntriesStopAtListing`, with entries written by the owner's own
+admission and policy cards).
+
 Everything else (other hosts' activity, other organisations, the owner's passkeys, sessions,
 seal and notification settings) is not returned. Newest first, 200 by default, at most 1000 a
 read and about 1 MiB of text (at least one entry); `--before ID` pages back from the last
@@ -146,7 +178,8 @@ The audit log itself never records a secret value (a token's or key's ID, digest
 fingerprint at most: `cf_lookup` and `cf_token_mint` name a Cloudflare token ID and account
 ID, for example), so the tree inherits that rule rather than enforcing it: a new audit entry
 that wrote a value would reach every host with an `audit` grant. The sentinel test covers
-only the entries its fixture makes.
+only the entries its fixture makes. Item names in details are a narrower matter and are
+enforced, by the entry's object ("Audit" above).
 
 ## Writing (Stage 1: narrowing only)
 
@@ -184,6 +217,17 @@ Before a card exists, every change is checked:
    standing default at most the standing soft cap), its windows (300 to 3600 seconds, idle 15
    seconds to the window's length), an item's bounds (the bounds' own `Validate`: for example
    the default length at most the longest). Otherwise `400`, saying what to lower too.
+
+These checks compare the proposal with the current values, so their outcome says something
+about a setting to a host that holds no read grant for it: an accepted `false` means the
+switch was on, "may only lower it" means the number is not above the one proposed, a refused
+`old` means the value is another. That is inherent in checking before the owner is asked, and
+an accepted proposal answers with each `old` value and puts a card in front of the owner. A
+**refused** proposal gives no more than that answer: it names a setting's current value only
+where a live read grant of this host, from this address, covers the path (otherwise "is not
+X now" and "may only lower it", without the value); it is audited (`tree_write_refused`, object
+`host:NAME`, with the answer's status and the paths, never text the host wrote); and
+proposals count in the host's rate with reads and read requests, 60 a minute together.
 
 The owner's card lists each path with its current value, the new value, the revision and the
 canonical action it maps to, and says what applying each action does. **Any policy write
@@ -275,6 +319,7 @@ text it read.
 | A path trick widens a grant (`..`, `%2e`, `fleet/hosts/web-0` covering `fleet/hosts/web-01`, case, Unicode look-alikes, empty segments) | One canonical spelling (`treepath.Parse` refuses, never repairs); covering compares whole segments; tests |
 | A read grant used from elsewhere, or by another host | Bound to the host's enrolment and address; another host's request is `not_found` |
 | An agent turns a read into a rule, or extends one | Only the owner's signed approval sets a rule; its length is signed, at most `[ttl] rule_max_hours` (a day unless set) and the class's standing maximum; a rule only approves reads below its branch, from the same host and address, no longer than its grant; a rule-approved grant creates no rule; a rule is paused after a restart or Close all until the owner taps again |
+| A rule's grants outlive the owner's End, or a host with a rule fills the owner's list until the rule and other hosts' grants are off it | Ending a rule ends the grants it approved in the same transaction, and a grant reads only while its rule has not been ended; one live grant per rule and path (a repeat renews it), at most 16 per rule; the owner's End on one of a rule's grants ends the rule, so the next request is a card; the owner's list is never cut for what the owner approved; tests `TestTreeRuleGrants`, `TestTreeRevokedGrantEndsItsRule`, `TestTreeLiveListKeepsRules` |
 | An agent writes something that widens access, or approves itself | Allowlist of writable paths, narrowing direction checked at proposal and again at apply; decisions, hosts and approvers have no writable path, and grants and rules only `revoked` (true); pending workload principals and grant requests (decisions) are not in the tree; the card shows each old → new |
 | An agent revokes or ends what another host holds, or closes another client's access | It sees, and so can name, only its own host's grants, rules, workloads and principals (`not_found` otherwise). Close all is global, as fleet off is: it only closes, the card says so in capitals, and it reveals nothing (it always reads `false`) |
 | An agent creates items to clutter an organisation, or to learn which names exist | Only where the organisation lets hosts list its items, so it learns nothing it could not list; each creation is on the card, empty (no value, no rule, nothing to ask for until the owner commits a value), and refused where anything exists |
@@ -283,7 +328,8 @@ text it read.
 | A batch hides a dangerous change among harmless ones | Stage 1 has no dangerous change to hide: everything writable narrows, or (a creation) gives nothing. Changes that narrow one thing but widen another, such as vetting narrowing (less oversight), are not built (below). Stage 3 changes will never be batched (roadmap) |
 | A write bypasses the action's own checks | It goes through the action's own code (the table above: `fleetOffQ`; `catalogueApplyQ` with `validateChange`; the Vault's `vaultReview` and apply; `windowPolicyQ`; `applyQ`; `wlRevokeQ`), in the same transaction |
 | Text in the tree (titles, reasons, audit details, host reports) steers the agent | It is data. The guide, the CLI and the MCP tool say so; the CLI strips control characters; nothing in the tree is ever executed |
-| Read volume, or many cards | Every read is audited; at most 60 reads and read requests a minute per host (`429 rate_limited`); at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused; an audit read carries at most 1000 entries and about 1 MiB |
+| Read volume, or many cards | Every read is audited; at most 60 reads, read requests and write proposals a minute per host (`429 rate_limited`); at most five pending requests per host across kinds; a read larger than 20,000 nodes is refused; an audit read carries at most 1000 entries and about 1 MiB |
+| An agent with no read grant learns settings from the refusals of write proposals | A refusal names a current value only under a live read grant that covers the path; every refused proposal is audited (`tree_write_refused`) and counts in the rate. What remains is one yes-or-no answer per audited call (is the proposal a narrowing of the current value), which checking before a card cannot avoid; test `TestTreeRefusedProposals` |
 | A narrowing write used as a denial of service (a policy or bounds write ends live grants; fleet off stops upgrades; Close all makes everything wait for a tap) | Each is the owner's tap with that consequence on the card; reversing is the owner's ordinary card |
 
 Residual risks: the owner can approve a harmful narrowing; an approved read lets the agent see
@@ -300,14 +346,16 @@ free text it wrote.
   every other request and counted on the tab (issue #17): read cards (choose the grant's length
   and "don't ask again"), write cards (old → new per path, and what applying it does). Hosts →
   "Agents reading and changing aqmas" shows the same cards and the live read grants with End.
-  Either place takes the same passkey review; never an approval window or a batch.
+  Either place takes the same passkey review; never an approval window or a batch. The
+  panel's routes (`/api/ui/tree…`) are the owner's: a session of a person who only approves
+  for an organisation gets an empty panel and may neither prepare a decision nor end a grant.
 - A write batch that changes an organisation's policy keeps every field it does not write,
   `standing_indefinite` included (issue #23, decision `261217-120000-01`); a batch can turn
   that switch off, never on.
 - Canonical object `tree` (v1), key `params`.
 - Audit: `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`,
   `tree_read`, `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`,
-  `tree_write_approve`, `tree_write_deny`, `tree_write_stale`; applied actions keep their own
+  `tree_write_refused`, `tree_write_approve`, `tree_write_deny`, `tree_write_stale`; applied actions keep their own
   entries with `via=tree:ID` (`fleet_upgrade_off`, `org_policy_replace`, `vault_policy`,
   `vault_standing_cap`, `vault_ssh_key_handout`, `vault_github_bounds`, `vault_forgejo_bounds`,
   `window_policy`, `grant_revoke`, `standing_revoke`, `workload_revoke`, `seal_close_all`,
