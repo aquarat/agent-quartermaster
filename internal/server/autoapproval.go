@@ -397,6 +397,7 @@ func (s *Server) autoRenew(w http.ResponseWriter, r *http.Request, sess string) 
 	}
 	settle(false)
 	var x autoSetting
+	var until time.Time
 	err = s.store.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.wlDecider(ctx, q, sess, pk, ""); err != nil {
 			return err
@@ -416,7 +417,8 @@ func (s *Server) autoRenew(w http.ResponseWriter, r *http.Request, sess string) 
 		if err := q.ArmAuto(ctx, x.Kind, x.Key, x.OrgID, "renew", s.cfg.TTL.AutoApprovalSeconds(), now); err != nil {
 			return err
 		}
-		return q.Audit(ctx, now, "owner", "auto_approval_renew", "auto_approval:"+sg.ID, fmt.Sprintf("%s signer=%d nonce=%s until=%s", x.What, pk, sg.Nonce, now.Add(time.Duration(s.cfg.TTL.AutoApprovalSeconds())*time.Second).UTC().Format(time.RFC3339)))
+		until = now.Add(time.Duration(s.cfg.TTL.AutoApprovalSeconds()) * time.Second)
+		return q.Audit(ctx, now, "owner", "auto_approval_renew", "auto_approval:"+sg.ID, fmt.Sprintf("%s signer=%d nonce=%s until=%s", x.What, pk, sg.Nonce, until.UTC().Format(time.RFC3339)))
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -424,6 +426,8 @@ func (s *Server) autoRenew(w http.ResponseWriter, r *http.Request, sess string) 
 	}
 	s.rearmAutoHold(ctx, x)
 	s.bcast.notify()
+	// Approval without a tap is on again: the owner is told what was renewed and until when.
+	s.notify.Send("aqmas: automatic approval", autoRenewNotice(x.What, until, sg.ID), s.cfg.PublicBaseURL)
 	writeJSON(w, http.StatusOK, api.OK{OK: true})
 }
 

@@ -167,6 +167,51 @@ func TestBucketWrapsAndRecords(t *testing.T) {
 	}
 }
 
+// What a writer of the database can put in place of a stored key without holding one
+// (docs/BUCKETS.md §1, "DB writer"). A bucket wrap is public-key encryption to the
+// scope, so a key pair made by anyone and wrapped to the scope's public key opens as
+// that bucket: a replaced bucket key is not refused at the next open. A replaced scope
+// key is, because a passkey wrap and the recovery wrap are bound to the scope's public
+// key.
+func TestSubstitutedKeysAtTheNextOpen(t *testing.T) {
+	o, kek := testPasskeyScope(t, "org-1")
+	defer kek.Destroy()
+	scope, scopePub, _ := NewKeyPair()
+	defer scope.Destroy()
+	other, otherPub, _ := NewKeyPair()
+	defer other.Destroy()
+
+	b, sk := testBucket(t, o.Scope, "env-set")
+	sk.Destroy()
+	b.Public = otherPub
+	w, err := b.WrapTo(scopePub, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := b.UnwrapWith(scope, scopePub, w)
+	if err != nil || !bytes.Equal(k.Bytes(), other.Bytes()) {
+		t.Fatal("a key pair wrapped to the scope's public key did not open as the bucket", err)
+	}
+	k.Destroy()
+
+	wrap, err := o.Wrap(kek, scope, scopePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Unwrap(kek, wrap, otherPub); err == nil {
+		t.Fatal("the passkey wrap opened under a replaced scope public key")
+	}
+	id, _ := age.GenerateX25519Identity()
+	rcp := id.Recipient().String()
+	rw, err := Scope{o.Installation, o.Scope, scopePub}.RecoveryWrap(rcp, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Scope{o.Installation, o.Scope, otherPub}).Recover(id, rcp, rw); err == nil {
+		t.Fatal("the recovery wrap opened under a replaced scope public key")
+	}
+}
+
 func TestOpenAttemptsAndPacket(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	a := NewOpenAttempts(func() time.Time { return now })

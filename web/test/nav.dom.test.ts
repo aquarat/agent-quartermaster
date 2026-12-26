@@ -119,9 +119,9 @@ describe("navigation", () => {
       ["#/hosts", "Hosts", ["fleet", "workloads", "tree", "hosts"]],
       ["#/activity", "Activity", ["recent"]],
       ["#/security", "Security", ["readiness", "passkeys", "buckets", "recovery"]],
-      ["#/settings", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]],
+      ["#/settings", "Settings", ["notifications", "sessions", "config", "setup", "bastion", "orgs", "vetting"]],
       ["#/help", "Help", ["help"]],
-      ["#/admin", "Settings", ["notifications", "config", "setup", "bastion", "orgs", "vetting"]], // an old bookmark
+      ["#/admin", "Settings", ["notifications", "sessions", "config", "setup", "bastion", "orgs", "vetting"]], // an old bookmark
       ["#/setup", "Settings", []], // Setup is a page of Settings
       ["#/vetting", "Settings", []], // and so is Shadow votes
       ["#/", "Approvals", ["pending", "decided", "grants", "standing", "auto"]],

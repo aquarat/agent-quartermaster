@@ -597,7 +597,7 @@ func (e *Env) CFCurl(ctx context.Context, o CFEnvOptions, curlArgs []string) (in
 		}
 		name := f.Name()
 		cleanup := func() { os.Remove(name) }
-		if err := f.Chmod(0o600); err == nil {
+		if err = f.Chmod(0o600); err == nil {
 			_, err = fmt.Fprintf(f, "Authorization: Bearer %s\n", s.Bearer())
 			if cerr := f.Close(); err == nil {
 				err = cerr
