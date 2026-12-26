@@ -11,6 +11,45 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Exec: the risk tier after an independent security review (after 0.27.0)
+
+- `261224-203815-01-exec-paths-working-directory.md`: the command analysis is told where the
+  command runs (`cmdcheck.AnalyzeIn`; the login user's home without a `cwd`) and reads a
+  relative path against it, so `.ssh/id_ed25519`, `.bashrc` and `../../etc/shadow` are judged
+  as their absolute spellings are; the `/proc` names of the root and of the working directory
+  are replaced by what they name; a path is judged as it resolves and as it is written (never
+  lower); under a `cwd` a relative dot path is also read as in a home (awaits the owner);
+  wildcards in a relative pattern skip dot files as the shell does.
+- `261224-205121-01-exec-unknown-first-word.md`: a new list `plain` (programs that take plain
+  arguments and run none of them; its content awaits the owner); after a first word that is
+  neither in it nor flagged by its own name, every later word (and the value of
+  `-name=value`) is a command position, so a wrapper the lists do not name no longer gives a
+  shell, interpreter, privilege tool or wrapper the ordinary tier; the page mirrors the rule
+  (shared vectors `test/vectors/execflags.json`); in the argv the analysis reads the command
+  behind such a word; the helper classifies the resolved file by its name only
+  (`execspec.ResolvedFlags`). Supersedes `261130-140158-01` in part.
+- `261224-205121-02-exec-wrappers-added.md`: `setarch` and its common links, `prlimit`,
+  `runcon`, `logsave`, `systemd-inhibit`, `systemd-cat`, `dbus-run-session` and others are
+  wrappers (flagged, looked through); `split` is `indirect` by its name (`--filter`);
+  `compress-program`, `strip-program`, `use-askpass` and `dbus-daemon` are options that take
+  a command.
+- `261224-205121-03-exec-stored-templates.md`: the list a signed template change replaces is
+  not classified again (`execspec.ValidateStoredTemplates`), so a template stored under
+  shorter lists cannot make the list impossible to change; it approves nothing that is
+  flagged now, and the next change must make it a tap template or remove it.
+- `261224-205557-01-exec-wrapper-limit.md`: more than 16 wrappers in front of one command is
+  refused (`limits.wrappers`) instead of ending the analysis without a finding.
+- `261224-205754-01-exec-packaged-names.md`: shells, interpreters and editors are classified
+  under the names distributions install them by (`vim.tiny`, `emacs-nox`, `bash-static`,
+  `zsh-5.9`, `python3.11-dbg`, `perl5.36-x86_64-linux-gnu`), as patterns in the shared data;
+  the pagers `zless` and friends, `java`, `ftp`, `lftp` and a few more names are interpreters.
+- `261224-205934-01-exec-systemctl-rules.md`: `systemctl start|restart` of a shutdown, sleep
+  or rescue unit is `service.reboot`; `set-environment` and `import-environment` follow the
+  rules of `env NAME=VALUE`; `daemon-reexec` is a warning; `-H` is network egress.
+- `261224-210144-01-exec-curl-rules.md`: curl's `--data-urlencode NAME@FILE`, `--url-query`
+  and `--variable` are uploads; its proxy is a host of its own; `--unix-socket` to a
+  container runtime's socket is high; hosts written as one number, in hexadecimal or octal
+  are classified as the address they are.
 ## LLM vetting: fixes from a security review (after 0.27.0)
 
 - `261224-202123-01-vetting-cloudflare-bodies-group.md`: withholding `cloudflare-bodies` did

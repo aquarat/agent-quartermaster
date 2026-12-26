@@ -159,11 +159,40 @@ var wrappers = map[string]wrapSpec{
 	"flock":      {optSpec: optSpec{short: "wE", long: []string{"timeout", "conflict-exit-code"}}, positional: 1},
 	"runuser":    {optSpec: optSpec{short: "ugGs", long: []string{"user", "group", "supp-group", "shell"}}},
 	"caffeinate": {optSpec: optSpec{short: "tw"}},
+	// prlimit's resource options take their value attached (--nofile=1024, -n1024).
+	"prlimit":          {optSpec: optSpec{short: "po", long: []string{"pid", "output"}}},
+	"logsave":          {positional: 1},
+	"systemd-inhibit":  {optSpec: optSpec{long: []string{"what", "who", "why", "mode"}}},
+	"systemd-cat":      {optSpec: optSpec{short: "tp", long: []string{"identifier", "priority", "stderr-priority", "level-prefix", "namespace"}}},
+	"dbus-run-session": {optSpec: optSpec{long: []string{"config-file", "dbus-daemon"}}},
+	"dbus-launch":      {},
+	"chronic":          {},
+	"ifne":             {},
+	"unbuffer":         {},
+	"choom":            {optSpec: optSpec{short: "np", long: []string{"adjust", "pid"}}},
+	"setpgid":          {},
+	"fakeroot":         {optSpec: optSpec{short: "lisb", long: []string{"lib", "faked"}}},
+	"faketime":         {optSpec: optSpec{short: "p", long: []string{"date-prog"}}, positional: 1},
+	"eatmydata":        {},
+	"torsocks":         {optSpec: optSpec{short: "upaP", long: []string{"user", "pass", "address", "port"}}},
+	"torify":           {},
+	"proxychains":      {optSpec: optSpec{short: "f"}},
+	"proxychains4":     {optSpec: optSpec{short: "f"}},
+	"xvfb-run":         {optSpec: optSpec{short: "efnpsw", long: []string{"error-file", "auth-file", "server-num", "xauth-protocol", "server-args", "wait"}}},
+	"dumb-init":        {optSpec: optSpec{short: "r", long: []string{"rewrite"}}},
+	"tini":             {optSpec: optSpec{short: "ep"}},
 }
 
 // specialWrappers have a case of their own in unwrap.
 var specialWrappers = set("su", "script", "watch", "ssh", "rsh", "mosh", "busybox", "toybox", "bwrap", "capsh", "sg", "tmux", "screen", "parallel",
-	"machinectl", "perf", "docker", "podman", "nerdctl", "kubectl", "oc", "find")
+	"machinectl", "perf", "docker", "podman", "nerdctl", "kubectl", "oc", "find", "setarch", "linux32", "linux64", "uname26", "i386", "x86_64", "runcon")
+
+// setarchNames are the architectures setarch takes before its options ("setarch x86_64 -R
+// PROGRAM"); since util-linux 2.33 the architecture may be left out, and under one of its
+// link names (linux64, x86_64, ...) there is none.
+var setarchNames = set("uname26", "linux32", "linux64", "i386", "i486", "i586", "i686", "athlon", "x86_64", "ia64", "ppc", "ppc32", "ppc64", "ppc64le", "ppcle",
+	"ppc32le", "s390", "s390x", "sparc", "sparc32", "sparc32bash", "sparc64", "mips", "mips32", "mips64", "alpha", "parisc", "parisc32", "parisc64", "armv7l",
+	"armv8l", "aarch64", "arm64", "riscv32", "riscv64", "loongarch64")
 
 // unwrap looks through a program that runs another one. It returns the inner command, or
 // done when it analysed everything itself (a shell string: su -c, ssh, watch), or neither
@@ -305,6 +334,26 @@ func (a *analyzer) unwrap(name string, ws []cword, in input, depth int, dyn *boo
 		return ops, false
 	case "xargs":
 		*dyn = true
+	case "setarch", "linux32", "linux64", "uname26", "i386", "x86_64":
+		// [ARCH] [options] PROGRAM...: none of the options takes a value.
+		_, ops, _ := parseOpts(ws, 1, optSpec{})
+		if name == "setarch" && len(ops) > 0 && ops[0].lit && setarchNames[ops[0].val] {
+			_, ops, _ = parseOpts(ops, 1, optSpec{})
+		}
+		if len(ops) == 0 {
+			return nil, false
+		}
+		return ops, false
+	case "runcon":
+		// runcon CONTEXT COMMAND..., or runcon -u USER -r ROLE -t TYPE -l RANGE COMMAND...
+		opts, ops, _ := parseOpts(ws, 1, optSpec{short: "urtl", long: []string{"user", "role", "type", "range"}})
+		if !has(opts, "c", "u", "r", "t", "l", "compute", "user", "role", "type", "range") && len(ops) > 0 {
+			ops = ops[1:]
+		}
+		if len(ops) == 0 {
+			return nil, false
+		}
+		return ops, false
 	case "bwrap":
 		return bwrapCommand(ws), false
 	case "capsh":
@@ -620,7 +669,7 @@ func (a *analyzer) find(ws []cword, depth int) {
 		case "-delete":
 			high := false
 			for _, s := range starts {
-				if !s.lit || s.glob || broadPath(s.val) || rootDir(s.val) {
+				if !s.lit || s.glob || pathIs(s, broadPath) || pathIs(s, rootDir) {
 					high = true
 				}
 			}
@@ -640,7 +689,7 @@ func (a *analyzer) find(ws []cword, depth int) {
 			}
 			if j > i+1 {
 				cmd := ws[i+1 : j]
-				if removers[progName(cmd[0].val)] && slices.ContainsFunc(starts, func(s cword) bool { return !s.lit || s.glob || broadPath(s.val) || rootDir(s.val) }) {
+				if removers[progName(cmd[0].val)] && slices.ContainsFunc(starts, func(s cword) bool { return !s.lit || s.glob || pathIs(s, broadPath) || pathIs(s, rootDir) }) {
 					a.add("destructive.find-delete", cmd[0].at)
 				}
 				a.simpleDyn(cmd, depth)
@@ -653,7 +702,11 @@ func (a *analyzer) find(ws []cword, depth int) {
 // simpleDyn analyses a command whose arguments are completed when it runs (find -exec).
 func (a *analyzer) simpleDyn(ws []cword, depth int) {
 	dyn := true
-	for guard := 0; guard < 16 && len(ws) > 0; guard++ {
+	for guard := 0; len(ws) > 0; guard++ {
+		if guard == MaxWrappers {
+			a.add("limits.wrappers", ws[0].at)
+			return
+		}
 		if !ws[0].lit {
 			a.add("dynamic.command-name", ws[0].at)
 			return
@@ -661,7 +714,7 @@ func (a *analyzer) simpleDyn(ws []cword, depth int) {
 		if !a.nameOK(ws[0]) {
 			return
 		}
-		name := progName(ws[0].val)
+		name := stem(progName(ws[0].val))
 		inner, done := a.unwrap(name, ws, input{}, depth, &dyn)
 		if done {
 			return
