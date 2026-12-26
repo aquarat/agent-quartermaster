@@ -32,13 +32,18 @@ type Resolver interface {
 	// Canonical is a repository's current lower-case owner/name (after renames and
 	// transfers); an error when there is none.
 	Canonical(ctx context.Context, name string) (string, error)
-	// RepoByID maps a repository's numeric ID to its lower-case owner/name.
+	// RepoByID maps a repository's numeric ID to its lower-case owner/name. One the grant
+	// does not cover is an error like an unknown ID: the refusal must not name it.
 	RepoByID(ctx context.Context, id int64) (string, error)
-	// TeamOrg is the lower-case name of the organisation that owns a team.
+	// TeamOrg is the lower-case name of the organisation that owns a team; an error, as for
+	// an unknown ID, when the grant covers no repository of that organisation.
 	TeamOrg(ctx context.Context, id int64) (string, error)
 	// PullFiles lists the paths a pull request changes (old and new names of a rename);
 	// an error when they cannot all be read.
 	PullFiles(ctx context.Context, name string, n int64) ([]string, error)
+	// RefExists reports whether the repository has exactly this branch (ref is
+	// refs/heads/NAME) or tag (refs/tags/NAME) now; an error when Forgejo could not say.
+	RefExists(ctx context.Context, name, ref string) (bool, error)
 }
 
 // Refusal is a call the proxy will not forward. Status is the HTTP status (400 for a

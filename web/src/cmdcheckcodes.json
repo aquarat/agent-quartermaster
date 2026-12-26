@@ -54,6 +54,7 @@
     "limits.nesting": {"severity": "refuse", "words": "the script nests blocks, loops and substitutions too deeply to read"},
     "limits.nodes": {"severity": "refuse", "words": "the script is too large to check"},
     "limits.script-size": {"severity": "refuse", "words": "the script is too long to check"},
+    "limits.wrappers": {"severity": "refuse", "words": "too many wrapper programs stand in front of the command to check what runs"},
     "network.dev-tcp": {"severity": "high", "words": "opens a network connection through /dev/tcp or /dev/udp"},
     "network.dynamic-host": {"severity": "high", "words": "connects to a host that is only known when the command runs"},
     "network.external": {"severity": "warn", "words": "connects to a host outside the local networks"},

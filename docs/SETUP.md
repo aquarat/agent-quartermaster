@@ -195,8 +195,9 @@ broker (or anything that can alter the page in transit, such as the party termin
 for the tunnel) can therefore turn any passkey tap, even a login, into an approval of any
 task on this page: replace the pins with its own key, start a sealing, approve an upgrade.
 It can also show the browser another key to seal pasted secrets to. What it still cannot do
-is make root run anything that is not compiled in, or install a build that the two release
-sources pinned at the machine do not both publish. So the root boundary holds against a broker bug or a
+is make root run anything that is not compiled in, or install a build that the release
+sources decided at the machine (GitHub alone by default, a second source where one is
+configured) do not all publish. So the root boundary holds against a broker bug or a
 stolen database; against a broker you have reason to distrust, the defence is not to tap.
 Rebuild it instead.
 
@@ -230,7 +231,9 @@ embedded release installer.
 An interrupted task (crash, power loss) leaves a journal; the path unit starts the runner
 again and it either finishes (after a signed activation) or restores the previous state. If
 finishing keeps failing it retries a few times, then stops and names the one command to run
-on the machine. A task that fails or a request that is refused is reported on the page and
+on the machine. An upgrade whose automatic rollback fails is retried and stopped the same way
+([UPDATES.md](UPDATES.md) "Approval, install and recovery"); until a person has dealt with
+either, no new task runs. A task that fails or a request that is refused is reported on the page and
 is not an error for systemd: `journalctl -u aqmas-maint` has the detail.
 
 ## Sealing from the browser
@@ -314,7 +317,11 @@ All under a signed-in session. `GET` works in every mode, with every bucket clos
 * `GET /api/ui/setup/cutover/preview` → `{id, plan}`: the plan the cutover would propose now.
 * `POST /api/ui/setup/host-key {repo}` → `{host, keys:[{line, fingerprint}]}`: the forge's SSH
   host keys as the broker sees them, for you to compare (an `ssh://` repository only). They
-  only count once signed.
+  only count once signed. The route needs a session and no passkey tap, so the broker connects
+  only for `update_sources.repo`, the repository this machine takes releases from (409 for any
+  other; the page sends no other), at most 10 times per 10 minutes for every session together
+  (429 `rate_limited`), and audits each read before it connects (`setup_host_key`, object
+  `setup:enable-updates`, detail `host=…`; decision `261224-202043-03`).
 * `POST /api/ui/setup/{task}/challenge {params, secrets_sha256}` → the usual
   `{challenge_id, canonical, public_key}`.
 * `POST /api/ui/setup/{task}/run {challenge_id, assertion, secrets, request?}` → `{ok}`; the
@@ -345,8 +352,8 @@ extra whitespace; `secrets_sha256` is the SHA-256 of the raw secrets packet, or 
 | `buckets` | `{"purge_backups"}` | none |
 | `enable-updates` | `{"repo","github_api","second_api","known_hosts":[sorted lines],"github_token":bool,"second_token":bool}`; `second_api` is `""` without a second source, `known_hosts` is `[]` unless `repo` is `ssh://` | `github_token` and/or `second_token` as flagged |
 | `sync-passkeys` | `{"pins":[{"id","key_sha256"}]}` | none |
-| `bastion-access` | `{"name","address","port","admin_user","ssh_ca"}` | none |
-| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` (sorted by `id`) | none |
+| `bastion-access` | `{"name","address","port","admin_user","ssh_ca","exec"}` | none |
+| `bastion-allow` | `{"hosts":[{"id","name","address"}]}` (sorted by `id`), or `{"hosts":[],"any_personal":true}` for any host admitted to Personal | none |
 | `bastion-access-remove`, `reboot`, `restart-cloudflared`, `restart-broker`, `disk-usage` | `{}` | none |
 | `os-update` | `{"kernel"}` | none |
 | `journal-vacuum` | `{"keep_days"}` | none |

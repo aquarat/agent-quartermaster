@@ -133,7 +133,7 @@ func validReason(reason string) error {
 		return errBad("a reason is required (--why)")
 	}
 	if len(reason) > MaxReasonLen || !utf8.ValidString(reason) || hasControl(reason, true) {
-		return errBad("reason must be at most 500 bytes of text")
+		return errBad("reason must be at most 500 bytes of text" + textNote(reason, true))
 	}
 	return nil
 }
@@ -205,6 +205,9 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 			}
 		}
 		if err := s.pendingRoom(ctx, q, h.ID, now); err != nil {
+			return err
+		}
+		if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
 			return err
 		}
 		// Not InsertPersonalRequest: a bastion request has no catalogue binding.
@@ -713,8 +716,10 @@ func (s *Server) afterBastionDecision(ctx context.Context, sg canon.Signed) (api
 	return out, nil
 }
 
-// closeAllDrained closes every bucket, hold, window and pending tap and reports whether every
-// key is gone from memory. A key that an operation is using at that instant is wiped when
+// closeAllDrained closes every bucket, hold, window and pending tap, drops the Vault's
+// secrets in transit, and reports whether every key the broker holds has been wiped (not
+// what libraries left behind from earlier opens: docs/BUCKETS.md §5, "What a wipe
+// reaches"). A key that an operation is using at that instant is wiped when
 // the operation ends: it is waited for briefly, and "not drained" means do not issue yet.
 func (s *Server) closeAllDrained() bool {
 	if !s.sealServing() {

@@ -214,6 +214,21 @@ func (p *vaultPool) logout(sess string) {
 	}
 }
 
+// wipe drops every secret in transit (Close all, shutdown): a generated key is
+// cleared, an upload's recipient key and packet are let go. A ceremony the owner had
+// begun is refused as expired and starts again.
+func (p *vaultPool) wipe() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, v := range p.m {
+		clear(v.priv)
+		// The entry's timer still refers to it: release what it holds now. The packet
+		// slices are shared with snapshots and never modified.
+		v.recipient, v.enc, v.ct = nil, nil, nil
+		delete(p.m, id)
+	}
+}
+
 func (s *Server) vaultInfo(purpose string) []byte {
 	return seal.Tuple("hpke-vault", s.seal.installation[:], []byte(purpose))
 }
@@ -827,7 +842,7 @@ func (s *Server) vaultReview(ctx context.Context, q *store.Q, sess string, pk in
 		default:
 			return "", nil, errBad("choose generate or import")
 		}
-		if err = s.oneFamilyKey(ctx, q, pub, false); err != nil {
+		if err = s.oneFamilyKey(ctx, q, pub, sc.ID); err != nil {
 			return "", nil, err
 		}
 		m = targetFields(t)
@@ -1756,6 +1771,18 @@ func (s *Server) vaultFinish(ctx context.Context, r *http.Request, sess string) 
 			auditObject, detail, note = "request:"+m.ID, v.Path+" host="+v.Host, fmt.Sprintf("Signing with %s for %s: %s", v.Path, v.Host, status)
 			if v.Use != "" {
 				detail, note = v.Path+" host="+v.Host+" use="+v.Use, fmt.Sprintf("SSH key %s for %s: %s", v.Path, v.Host, status)
+			}
+			if m.Action == "sign-revoke" {
+				// Revoking a grant also ends the "don't ask again" rule its approval made and
+				// the rule that approved it, as revoking an env release does: otherwise the
+				// host's next request would be approved again at once.
+				ended, err := s.endSSHStandingOf(ctx, q, now, v)
+				if err != nil {
+					return err
+				}
+				if len(ended) > 0 {
+					detail, note = detail+" rules_ended="+strings.Join(ended, ","), note+", and its don't-ask-again rule ended"
+				}
 			}
 		}
 		return q.Audit(ctx, now, "owner", auditAction, auditObject, fmt.Sprintf("passkey=%d nonce=%s %s", pk, canonNonce(c.Canonical), detail))

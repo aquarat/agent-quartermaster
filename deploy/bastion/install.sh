@@ -82,16 +82,29 @@ cat <<'NEXT'
 
 Next steps (by hand, on the bastion):
   1. Edit /etc/aqmas/config.toml: targets (+ host_key pins), ntfy topic, access.team_domain/aud.
-  2. Open the agent API to the LAN only:
+  2. Limit the agent API (TCP 8443) to the LAN. Nothing in this installer does it: with the
+     example's listen_agent = ":8443" aqmasd listens on every interface, IPv4 and IPv6, and
+     that port takes enrolment requests without a client certificate. Either give it one
+     address (listen_agent = "<LAN address>:8443" in config.toml), or install the shipped rule
+     set, which drops every other source, all of IPv6 included. Put the LAN's range in
+     aqmas-firewall.nft in place of the example range first:
+       install -o root -g root -m 0644 aqmas-firewall.nft /etc/aqmas/aqmas-firewall.nft
+       install -o root -g root -m 0644 aqmas-firewall.service /etc/systemd/system/
+       systemctl daemon-reload && systemctl enable --now aqmas-firewall
+     Where firewalld runs and its zone does not admit the port, also open it for the LAN.
+     This rule only opens the port; by itself it keeps nobody out:
        firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=<LAN CIDR> port port=8443 protocol=tcp accept'
        firewall-cmd --reload
   3. systemctl enable --now aqmasd && journalctl -u aqmasd -n 20
      (first start generates /var/lib/aqmas/ca/*: SSH user CA, client CA, server cert)
   4. sudo -u aqmas aqmasd print-ssh-ca       -> /etc/ssh/aqmas_user_ca.pub on fleet hosts (docs/HOSTS.md)
      sudo -u aqmas aqmasd tls-fingerprint    -> the pin for `aqmas enroll --ca-pin` (sha256:<hex>)
-  5. Tunnel: cloudflared-aqmas.yml.example -> /etc/cloudflared/aqmas.yml, cloudflared-aqmas.service
-     -> /etc/systemd/system/, then systemctl enable --now cloudflared-aqmas. Put an Access app
-     (owner only) on the public_base_url host name.
+  5. Tunnel: cloudflared-aqmas.yml.example -> /etc/cloudflared/aqmas.yml, the tunnel's credentials
+     -> /etc/cloudflared/aqmas.json (both root:root 0600), cloudflared-aqmas.service
+     -> /etc/systemd/system/, then systemctl enable --now cloudflared-aqmas. That unit runs
+     cloudflared as an unprivileged account; the unit `cloudflared service install` creates
+     runs it as root, so do not use that one. Put an Access app (owner only) on the
+     public_base_url host name.
   6. sudo -u aqmas aqmasd passkey-enroll-code, open public_base_url within 15 minutes
      and register the owner passkey.
   7. sudo aqmasd maint-init   (after the owner passkey exists): installs the maintenance

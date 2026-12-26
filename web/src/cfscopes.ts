@@ -78,11 +78,17 @@ const SCOPES: CFScopeDesc[] = [
     params: [],
     phrase: () => ["read the Cloudflare configuration (allow-listed reads only)"],
     can: [
-      "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata.",
+      "Read tunnels and their routes, Access apps, policies and groups, zones, DNS records, DNSSEC, rulesets, zone settings, certificate packs and custom hostnames (domain-validation tokens hidden), and Workers/Pages/R2/D1 metadata (of Pages: the projects' names and domains).",
       "Read the account's rulesets, IP and hostname lists, Worker cron triggers, Worker and Pages custom domains, and Turnstile widgets (their secret keys hidden).",
+      "Read that configuration as it was written: Access policies and groups name the people they allow (email addresses), email routing rules name where mail is forwarded, a Worker's versions and deployments name who made them, DNS records include TXT values, and a rule's expression or header value holds whatever was typed into it.",
       "Have Cloudflare check a zone rule change without making it (a dry run, as OpenTofu's plan sends), under the same checks as the change itself.",
     ],
-    cannot: ["Change anything.", "Read secrets, tokens, personal data (Access logs, users) or object data."],
+    cannot: [
+      "Change anything.",
+      "Read API tokens, tunnel run tokens, or Worker, Pages and Turnstile secrets.",
+      "Read a Pages project's environment variables, bindings, build settings, deployments or build logs, or a Worker's settings or source.",
+      "Read Access logs and users, account members, or object data.",
+    ],
   },
   {
     name: "cf.read.private",
@@ -94,6 +100,7 @@ const SCOPES: CFScopeDesc[] = [
     phrase: () => ["read personal data in Cloudflare (Access logs and users, identity providers, email addresses, audit logs, account members, notifications)"],
     can: [
       "Read Access request logs and users (emails, IP addresses), identity provider settings, email routing addresses, full Pages project and Worker settings, the account audit log.",
+      "Read a Pages project's plain-text environment variables, bindings and build settings, its deployments (with their commit messages) and its build logs, which print whatever the build prints.",
       "Read the account's members (names, emails, roles), notification policies (recipients' emails) and webhook destinations (their URLs, which often work as a credential).",
     ],
     cannot: ["Change anything.", "Read API tokens or tunnel run tokens."],
@@ -253,9 +260,21 @@ const SCOPES: CFScopeDesc[] = [
     standing: true,
     token: false,
     params: [],
-    phrase: () => ["manage R2 buckets (create buckets, CORS, lifecycle, custom domains; no object data)"],
-    can: ["List and create R2 buckets; change bucket CORS, lifecycle rules and custom domains."],
-    cannot: ["Read or write objects.", "Create temporary S3 credentials."],
+    // No object passes through this scope, but two of its settings reach every object of a
+    // bucket, and the card must say so: a lifecycle rule deletes, a custom domain publishes.
+    phrase: () => ["manage R2 buckets (create buckets, CORS, lifecycle rules and custom domains, which can delete or publish a bucket's objects)"],
+    can: [
+      "List and create R2 buckets, and change the CORS rules of any bucket on the account.",
+      "Set and remove the lifecycle rules of any bucket. A lifecycle rule deletes objects: one that expires everything empties the bucket.",
+      "Add, change and remove custom domains of any bucket, in your configured zones. A custom domain makes the bucket public: anyone who knows or guesses an object's key can read it there, without aqmas.",
+      "See whether a bucket's public r2.dev address is on.",
+    ],
+    cannot: [
+      "Read, list or upload objects itself (it can only make them public or have them deleted, as above).",
+      "Turn a bucket's public r2.dev address on or off.",
+      "Put a custom domain on a protected hostname or outside your configured zones (guard rail).",
+      "Create temporary S3 credentials.",
+    ],
   },
   {
     name: "cf.r2.objects",
@@ -312,7 +331,13 @@ const SCOPES: CFScopeDesc[] = [
     ],
     phrase: (p) => (p["override"] ? ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"]), ", PASSING the guard rail ", v(p["override"])] : ["make exactly one Cloudflare API call, ", v(p["method"]), " ", v(p["path"])]),
     can: ["Make exactly this call (with any query string), as often as the agent likes until the grant ends.", "Make a call no other scope covers, including one that creates or returns a credential.", "Pass the guard rails the card names, for this call only (at most 15 minutes)."],
-    cannot: ["Make any other call, or this one with another method or below this path.", "Pass any other guard rail, or your deny-list.", "Last longer than 1 hour, be auto-approved or approved again without asking."],
+    cannot: [
+      "Make any other call, or this one with another method or below this path.",
+      "Pass any other guard rail, or your deny-list.",
+      "Last longer than 1 hour, be auto-approved or approved again without asking.",
+      // The response redaction applies to this grant as to every other (docs/CLOUDFLARE.md 3.3).
+      "Receive a secret that Cloudflare answers in a field aqmas always hides (secret, client_secret, tunnel_secret, token, password, private_key): the call is made and the credential exists at Cloudflare, but its secret comes back hidden. Create such a credential in the Cloudflare dashboard instead.",
+    ],
   },
 ];
 

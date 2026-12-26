@@ -264,7 +264,10 @@ func (s *Server) batchFinish(ctx context.Context, r *http.Request, sess string) 
 		return nil, err
 	}
 	s.bcast.notify()
-	s.notify.Send("aqmas: batch", fmt.Sprintf("Applied %d reviewed decisions [ref %s]", b.Count, ref(b.ID)), s.cfg.PublicBaseURL+"/")
+	// What was applied, member by member, from the texts that were signed.
+	for i, text := range items {
+		s.notify.Send("aqmas: batch", batchMemberNotice(text, fmt.Sprintf("in batch %s (%d of %d)", ref(b.ID), i+1, b.Count)), s.cfg.PublicBaseURL+"/")
+	}
 	return api.OK{OK: true}, nil
 }
 

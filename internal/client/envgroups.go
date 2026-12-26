@@ -89,7 +89,16 @@ func (e *Env) EnvGroup(ctx context.Context, o GroupOptions) error {
 	if err != nil {
 		return err
 	}
-	got, err := e.groupRelease(ctx, c, o, why)
+	if o.Mode == "shell" {
+		// Before the owner is asked, as for one set: a set named outright that is still
+		// checked out to a shell (a glob's or the regex's matches are known only later).
+		for _, p := range o.Selectors.Paths {
+			if e.shellCheckedOut(cfg, p) {
+				return shellCheckoutLeft(p)
+			}
+		}
+	}
+	got, err := e.groupRelease(ctx, cfg, c, o, why)
 	if err != nil {
 		return err
 	}
@@ -154,6 +163,26 @@ type collected struct {
 	out envset.Collection
 }
 
+// shellCheckedOut reports whether path has a shell checkout that was never checked in: a new
+// one could not save its record, which is found out only after the values were collected.
+func (e *Env) shellCheckedOut(cfg *Config, path string) bool {
+	slot, err := e.envSlot(cfg, path, "shell")
+	if err != nil {
+		return false
+	}
+	d, err := trustedDir(e.Paths.ConfigDir, true)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	_, err = readRecord(d, slot)
+	return err == nil
+}
+
+func shellCheckoutLeft(path string) error {
+	return fmt.Errorf("%s is already checked out to a shell: eval \"$(aqmas checkin-shell %s)\" first", path, path)
+}
+
 // fileNames: each set's file is SET.env; sets that share a name get SERVICE.SET.env. A slug
 // holds no dot, so SERVICE.SET.env never meets another set's SET.env, and two sets of one
 // organisation never share SERVICE and SET; fileNames still refuses a duplicate.
@@ -167,7 +196,8 @@ func fileNames(got []collected) ([]string, error) {
 		}
 		out[i] = parts[2] + ".env"
 		for j, y := range got {
-			if j != i && strings.Split(y.b.Path, "/")[2] == parts[2] {
+			// A path of another shape is refused when its own turn comes.
+			if p := strings.Split(y.b.Path, "/"); j != i && len(p) == 3 && p[2] == parts[2] {
 				out[i] = parts[1] + "." + parts[2] + ".env"
 			}
 		}
@@ -181,7 +211,7 @@ func fileNames(got []collected) ([]string, error) {
 
 // groupRelease makes the request, waits for the owner, verifies what was approved against
 // what was asked and collects each approved set once.
-func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, why string) ([]collected, error) {
+func (e *Env) groupRelease(ctx context.Context, cfg *Config, c *APIClient, o GroupOptions, why string) ([]collected, error) {
 	sel := o.Selectors
 	if sel.Paths == nil {
 		sel.Paths = []string{}
@@ -249,8 +279,9 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 	var out []collected
 	seen := map[string]bool{}
 	for _, v := range g.Releases {
-		// In the selectors' organisation (written out in every selector), and matched by them.
-		if !strings.HasPrefix(v.Path, m.Org+"/") || !m.Match(v.Path) || v.Mode != o.Mode || seen[v.Set] || !safeID(v.ID) || !safeID(v.Grant) || v.Status != "approved" || v.Consumed || v.Until <= e.now().UnixMilli() || len(out) > 0 && v.Org != out[0].b.Org {
+		// A set's path (a regex selector may match text that is none), in the selectors'
+		// organisation (written out in every selector), and matched by them.
+		if !envset.ValidPath(v.Path) || !strings.HasPrefix(v.Path, m.Org+"/") || !m.Match(v.Path) || v.Mode != o.Mode || seen[v.Set] || !safeID(v.ID) || !safeID(v.Grant) || v.Status != "approved" || v.Consumed || v.Until <= e.now().UnixMilli() || len(out) > 0 && v.Org != out[0].b.Org {
 			return nil, errors.New("the approved sets are not the ones asked for")
 		}
 		seen[v.Set] = true
@@ -284,6 +315,14 @@ func (e *Env) groupRelease(ctx context.Context, c *APIClient, o GroupOptions, wh
 		for _, name := range names {
 			if err := filePreflight(o.FileDir, name); err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	if o.Mode == "shell" {
+		// Every record can be saved before anything is collected (a collection is once only).
+		for _, x := range out {
+			if e.shellCheckedOut(cfg, x.b.Path) {
+				return nil, shellCheckoutLeft(x.b.Path)
 			}
 		}
 	}

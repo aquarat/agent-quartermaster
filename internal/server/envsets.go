@@ -269,7 +269,7 @@ func (s *Server) envRequest(ctx context.Context, q *store.Q, r *http.Request, h 
 		}
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid delivery mode or reason")
+		return nil, errBad("invalid delivery mode or reason" + textNote(in.Reason, false))
 	}
 	ttl := in.TTL
 	if ttl == 0 {
