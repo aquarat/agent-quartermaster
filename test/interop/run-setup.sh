@@ -303,14 +303,19 @@ ok "self-update enabled with GitHub alone: no deploy key, no host key, no token;
 
 # --- 3b. a second source, named at the machine: from now on it must agree ---
 REPO="ssh://git@127.0.0.1:$PS/example/agent-quartermaster.git"
-HOSTKEY=$(owner setup-host-key "$REPO" | bun -e 'const r=await Bun.stdin.json();if(!r.keys[0].fingerprint.startsWith("SHA256:"))process.exit(1);console.log(r.keys.map(k=>k.line).filter(l=>l.includes("ssh-ed25519"))[0])')
-[[ $HOSTKEY == "[127.0.0.1]:$PS ssh-ed25519 $(cut -d' ' -f2 "$T/sshd/hostkey.pub")" ]] || fail "host key lookup returned '$HOSTKEY'"
+HOSTKEY="[127.0.0.1]:$PS ssh-ed25519 $(cut -d' ' -f2 "$T/sshd/hostkey.pub")"
 UP_PARAMS="{\"repo\":\"$REPO\",\"github_api\":\"$GH_API\",\"second_api\":\"$SECOND_API\",\"known_hosts\":[\"$HOSTKEY\"],\"github_token\":true,\"second_token\":true}"
 UP_SECRETS="{\"github_token\":\"$GH_TOKEN\",\"second_token\":\"$SECOND_TOKEN\"}"
 # Still GitHub only on this machine: a request cannot add the second source by itself.
 if owner setup-run enable-updates "$UP_PARAMS" "$UP_SECRETS" 2>"$T/sign-second.err"; then fail "a request added a second source"; fi
+# ... and the broker reads no host key for a repository this machine does not take releases from.
+if owner setup-host-key "$REPO" >/dev/null 2>"$T/hostkey-unbound.err"; then fail "a host key was read for a repository the machine is not bound to"; fi
+grep -q 'fixed on this machine' "$T/hostkey-unbound.err" || { cat "$T/hostkey-unbound.err"; fail "refusal of a host key for another repository"; }
 maint maint-init --repo "$REPO" --second-api "$SECOND_API" --github-api "$GH_API" || fail "pinning the release sources"
 [[ $(sources) == "pinned 2 1 second" ]] || fail "sources after pinning a second one: $(sources)"
+# Now it is the machine's repository: the broker reads the forge's key for the owner to compare.
+SCANNED=$(owner setup-host-key "$REPO" | bun -e 'const r=await Bun.stdin.json();if(!r.keys[0].fingerprint.startsWith("SHA256:"))process.exit(1);console.log(r.keys.map(k=>k.line).filter(l=>l.includes("ssh-ed25519"))[0])')
+[[ $SCANNED == "$HOSTKEY" ]] || fail "host key lookup returned '$SCANNED'"
 [[ -s $L/etc/repo-key.pub ]] || fail "no deploy key for the SSH repository"
 if owner setup-run enable-updates "${UP_PARAMS/agent-quartermaster.git/elsewhere.git}" "$UP_SECRETS" 2>"$T/moved.err"; then fail "a request moved the pinned sources"; fi
 grep -q 'fixed on this machine' "$T/moved.err" || { cat "$T/moved.err"; fail "pinned-source refusal"; }

@@ -43,7 +43,8 @@ A compromised launcher can use every grant of every workload it started and ask 
 within its ceiling: the ceiling, a passkey tap per grant, short lifetimes and use budgets
 bound it. **Where the owner made part of the ceiling automatic, a compromised launcher also
 gets, without a tap, any grant inside that subset, up to its hourly cap, until the automatic
-approval ends** (at most 24 hours after the tap, or earlier when the owner turns it off): the
+approval ends** (at most `[ttl] auto_approval_hours` after the tap, 24 hours unless set, or
+earlier when the owner turns it off): the
 subset, the cap and the duration are then the bound, not the owner's eye on each card.
 Root on the launcher's host is that launcher (as root on any host is that host).
 
@@ -129,7 +130,9 @@ The owner may sign, for one active launcher, a **subset of its ceiling as automa
 launcher's row, *Make automatic…*, choose organisations, projects, audiences, resources and
 operations (each inside the ceiling's), the longest automatic grant and the most uses (each at
 most the ceiling's), **an hourly cap** on automatic grants (1 to 600) and **how long it stays
-on** (at most 24 hours), and tap. The card states all of it; the passkey signs exactly that
+on**, and tap. The page offers up to 24 hours; the broker accepts up to `[ttl]
+auto_approval_hours` (24 unless set, 1 to 720), the one setting for every automatic approval
+(decision `261217-120000-01`). The card states all of it; the passkey signs exactly that
 record (canonical action `automatic-on`).
 
 While it is on, a grant request of that launcher that lies entirely inside the subset, and
@@ -149,7 +152,8 @@ This is the workload form of the owner's rule (2026-12-15) that every kind of re
 offer "don't ask again" for up to 24 hours, except bastion access and similar break-glass
 grants: a host's "don't ask again" repeats one decision for the same request; an automatic
 approval is the owner's decision, in advance, about a signed class of requests of one
-launcher, bounded by the subset, the hourly cap and 24 hours.
+launcher, bounded by the subset, the hourly cap and its signed duration (24 hours at most
+unless `[ttl] auto_approval_hours` is set higher).
 
 Proposals and grant requests reach the owner as every request does: a notice on ntfy that
 opens the card (`/#r=ID`), a browser or phone notification with the kind (`workload-principal`,

@@ -108,18 +108,34 @@ type TargetChange struct {
 	PinnedSHA string `json:"pinned_sha256"`
 }
 
+// Why the broker's own reading of a host key failed (TargetKeyCheck.ScanResult).
+const (
+	// TargetScanNoAnswer: nothing answered (the name did not resolve, the connection was
+	// refused or timed out).
+	TargetScanNoAnswer = "no_answer"
+	// TargetScanAnswered: a machine answered, but no host key that can be pinned was read.
+	TargetScanAnswered = "answered"
+	// TargetScanAddress: the address is, or resolves on the bastion to, one the broker does
+	// not connect to (loopback, link-local, multicast, unspecified). Cannot be approved.
+	TargetScanAddress = "address"
+)
+
 // TargetKeyCheck is what the broker found when it read the target's host key itself.
 type TargetKeyCheck struct {
-	// Scanned is the key the broker read ("" when it could not), ScanError why it could not.
+	// Scanned is the key the broker read ("" when it could not), ScanError why it could not:
+	// one of the broker's own fixed sentences, never text the machine at the address sent.
 	Scanned            string `json:"scanned,omitempty"`
 	ScannedFingerprint string `json:"scanned_fingerprint,omitempty"`
 	ScanError          string `json:"scan_error,omitempty"`
+	// ScanResult is the kind of failure ("" when a key was read; absent from an earlier
+	// broker): TargetScanNoAnswer, TargetScanAnswered or TargetScanAddress.
+	ScanResult string `json:"scan_result,omitempty"`
 	// Supplied is the agent's key and its fingerprint ("" when it gave none).
 	Supplied            string `json:"supplied,omitempty"`
 	SuppliedFingerprint string `json:"supplied_fingerprint,omitempty"`
 	// Match: "match" (both, equal), "mismatch" (both, different: cannot be approved),
-	// "scanned" (the broker's only), "supplied" (the agent's only: the broker could not reach
-	// the target) or "none" (neither: cannot be approved).
+	// "scanned" (the broker's only), "supplied" (the agent's only: the broker read none,
+	// ScanResult says why) or "none" (neither: cannot be approved).
 	Match string `json:"match"`
 	// Pinned is the key approving pins ("" when it cannot be approved), and its fingerprint.
 	Pinned            string `json:"pinned,omitempty"`

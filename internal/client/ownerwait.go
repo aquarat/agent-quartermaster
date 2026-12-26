@@ -78,11 +78,11 @@ func (w *ownerWait[T]) wait(ctx context.Context, p T) (T, error) {
 		if ctx.Err() != nil {
 			return p, w.giveUp(ErrCancelled)
 		}
-		var ue *UnreachableError
 		var ae *APIError
-		if errors.As(err, &ue) || errors.As(err, &ae) && ae.HTTPStatus >= 500 {
+		if offline(err) || errors.As(err, &ae) && ae.HTTPStatus >= 500 {
 			// A broker restart or a network blip: the item is still there. Keep asking
-			// until it would have expired.
+			// until it would have expired. (A server whose certificate was refused is
+			// neither: that ends the wait.)
 			if time.Now().After(w.until) {
 				return p, w.giveUp(&UnreachableError{Err: fmt.Errorf("no answer about %s %s since it was made: %w", w.what, w.ref, err)})
 			}

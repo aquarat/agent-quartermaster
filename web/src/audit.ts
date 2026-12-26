@@ -47,6 +47,7 @@ const KNOWN: Record<string, EventInfo> = {
   expire: { kind: "revoke", label: "Expired", groups: ["requests"] },
   login: { kind: "passkey", label: "Signed in", groups: ["passkeys"] },
   logout: { kind: "passkey", label: "Signed out", groups: ["passkeys"] },
+  logout_all: { kind: "passkey", label: "Signed out everywhere", groups: ["passkeys"] },
   passkey_register: { kind: "passkey", label: "Passkey added", groups: ["passkeys"] },
   passkey_rename: { kind: "passkey", label: "Passkey renamed", groups: ["passkeys"] },
   passkey_remove: { kind: "passkey", label: "Passkey removed", groups: ["passkeys"] },

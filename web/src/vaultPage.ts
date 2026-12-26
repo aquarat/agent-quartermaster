@@ -61,6 +61,7 @@ import {
   nameProblem,
   newSetId,
   parseDotenv,
+  revokeEndsRule,
   validateEntries,
   vaultCommit,
   vaultPolicy,
@@ -267,7 +268,7 @@ function sshCard(host: VaultHost, seal: SealView, state: VaultState, req: SignRe
           ".",
         ),
       ],
-      actions: [revoke(handout ? "Withdraws the approval if the key was not collected yet. A key already collected stays with the host." : "Ends this grant now. Sessions already open stay open.")],
+      actions: [revoke(handout ? "Withdraws the approval if the key was not collected yet. A key already collected stays with the host." : "Ends this grant now. Sessions already open stay open." + revokeEndsRule(state, req))],
       after: [slot],
     });
   const minutes = h("input", { type: "number", class: "text num", id: `sg-min-${req.id}`, inputmode: "numeric" });
@@ -442,7 +443,7 @@ function signCard(host: VaultHost, seal: SealView, state: VaultState, req: SignR
         ),
       ],
       reason,
-      actions: [btn("Revoke…", "deny", () => ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSignDecision(host.api, seal, set, req, "sign-revoke", 0, 0, location.hostname), () => [h("p", null, "Ends this signing grant now. Signatures already made stay valid.")], () => host.changed()))],
+      actions: [btn("Revoke…", "deny", () => ceremony(slot, host.auth, "Revoke with passkey", "deny", () => vaultSignDecision(host.api, seal, set, req, "sign-revoke", 0, 0, location.hostname), () => [h("p", null, "Ends this signing grant now. Signatures already made stay valid." + revokeEndsRule(state, req))], () => host.changed()))],
       after: [slot],
     });
   }
