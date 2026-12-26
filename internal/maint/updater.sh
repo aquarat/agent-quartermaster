@@ -58,7 +58,8 @@ install -d -o aqmas-build -g aqmas-build -m 0700 "$t/work"
 uid=$(id -u aqmas-build); gid=$(id -g aqmas-build)
 echo "aqmas-build:x:$uid:$gid:Builder:/tmp/home:/bin/sh" > "$t/passwd"
 echo "aqmas-build:x:$gid:" > "$t/group"
-chmod 0444 "$t/passwd" "$t/group"
+printf '127.0.0.1 localhost\n::1 localhost\n' > "$t/hosts"
+chmod 0444 "$t/passwd" "$t/group" "$t/hosts"
 
 # Whitelist mounts, not a writable checkout on the host root. The builder account
 # is dedicated to this unit. No home, system bus, broker state, sockets or spool.
@@ -67,6 +68,7 @@ box=(setpriv --reuid=aqmas-build --regid=aqmas-build --clear-groups --no-new-pri
   --ro-bind /usr /usr --tmpfs /usr/local --symlink usr/bin /bin --symlink usr/lib /lib
   --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --dir /etc
   --ro-bind "$t/passwd" /etc/passwd --ro-bind "$t/group" /etc/group
+  --ro-bind "$t/hosts" /etc/hosts
   --ro-bind "$TOOLS" /tools --bind "$t/work" /work --chdir /work
   --setenv PATH /tools/go/bin:/tools/bin:/usr/bin:/bin --setenv HOME /tmp/home
   --setenv GOTOOLCHAIN local --setenv GOFLAGS -mod=readonly --setenv GOWORK off

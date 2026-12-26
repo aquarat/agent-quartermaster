@@ -162,6 +162,11 @@ func proposableIP(ip net.IP) bool {
 	return !(ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast())
 }
 
+func isLocalhostName(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
+}
+
 // checkProposed validates and normalises what an agent proposes (the parts of a [[targets]]
 // entry it may set); ttl is the broker's [ttl].
 func checkProposed(in api.ProposedTarget, ttl config.TTL) (api.ProposedTarget, error) {
@@ -175,7 +180,7 @@ func checkProposed(in api.ProposedTarget, ttl config.TTL) (api.ProposedTarget, e
 	// A name is checked for what it resolves to when the broker reads the host key (keyscan):
 	// nothing is resolved here, where a host asks. localhost and names under it are loopback
 	// by definition.
-	if ip := net.ParseIP(in.Address); ip != nil && !proposableIP(ip) || strings.EqualFold(in.Address, "localhost") || strings.HasSuffix(strings.ToLower(in.Address), ".localhost") {
+	if ip := net.ParseIP(in.Address); ip != nil && !proposableIP(ip) || isLocalhostName(in.Address) {
 		return out, errBad("address: a machine's own LAN or public address (not loopback, link-local, multicast or unspecified)")
 	}
 	if out.Port == 0 {
@@ -555,6 +560,9 @@ func scanFailureOf(err error) scanFailure {
 // the key: no login is attempted. It connects only to an address a target may have
 // (proposableIP), whatever a name resolves to. Its errors are scanFailures.
 func keyscan(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error) {
+	if isLocalhostName(address) {
+		return nil, scanAddress
+	}
 	return scanHostKey(ctx, address, port, algos, proposableIP)
 }
 

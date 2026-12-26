@@ -490,7 +490,7 @@ func talker(t *testing.T, serve func(net.Conn)) (int, *atomic.Int32) {
 // connection is made.
 func TestKeyscanRefusesLocalAddresses(t *testing.T) {
 	port, conns := talker(t, func(c net.Conn) { _, _ = c.Write([]byte("SSH-2.0-test\r\n")) })
-	for _, a := range []string{"127.0.0.1", "::ffff:127.0.0.1", "localhost"} {
+	for _, a := range []string{"127.0.0.1", "::ffff:127.0.0.1", "localhost", "sub.localhost", "localhost."} {
 		if _, err := keyscan(t.Context(), a, port, hostKeyAlgos[""]); err != scanAddress {
 			t.Fatalf("%s: %v", a, err)
 		}
