@@ -676,7 +676,11 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
   and may also keep writes in a shape the guard rails do not check (DNS batch or import, page
   rules, custom hostnames, deleting a whole ruleset, ...) for a card of their own. A
   credential you get that way keeps working after the grant ends; say in `--why` what it is
-  for and how long it is needed, and tell the owner when you are done with it.
+  for and how long it is needed, and tell the owner when you are done with it. Not every
+  credential can be had this way: a secret Cloudflare answers as `client_secret`, `secret`,
+  `token` or `tunnel_secret` (an Access service token, a new tunnel, a rotated Turnstile
+  secret) comes back as `[redacted by aqmas]` although the call created it. Do not make such
+  a call; ask the owner to create the credential in the dashboard.
 - **Guard rails.** `cf.admin` runs without them unless the owner keeps them; the other scopes
   run them. When one refuses a write (`guard_rail`, exit 3), first change the call so that it
   passes: the rail is usually right. Only when this exact call is what the task needs, ask
@@ -705,12 +709,16 @@ A Cloudflare token stays in aqmas; calls go through its proxy under a scope and 
 - **OpenTofu or Terraform on zone rules**: `tofu plan` sends each ruleset change as a dry run
   (`?dry_run=true`: Cloudflare checks it and changes nothing). `cf.read` is enough for those,
   under the same checks as the change; `tofu apply` needs `cf.rulesets`. `aqmas cf env` marks
-  them `(dry run)` in what it prints. Give every rule a `ref` in the configuration: aqmas
+  them `(dry run)` in what it prints. Only zone rule changes have a dry run: on any other call
+  (a DNS record, a tunnel, a Worker) `dry_run` is not a Cloudflare parameter, the change is
+  made, and aqmas reports it to the owner as a change. Give every rule a `ref` in the configuration: aqmas
   knows a changed rule from a replaced one by its `ref`, and refuses an update that drops one.
 - **OpenTofu or Terraform on the account** (rulesets, lists, Workers, Pages, D1, Access,
   Turnstile, notifications, members): `cf.read` reads the configuration (a Turnstile widget's
-  secret comes back redacted); members, notification policies, webhook destinations, identity
-  providers, a Pages project and a Worker's settings need `cf.read.private` (a tap). Ask for
+  secret comes back redacted; the list of Pages projects carries their names and domains
+  only); members, notification policies, webhook destinations, identity providers, a Pages
+  project with its deployments and build logs, and a Worker's settings need
+  `cf.read.private` (a tap). Ask for
   both in one run: `aqmas cf env PATH --request cf.read --request cf.read.private --ttl 1h
   --why "..." -- tofu plan`. A Worker's source is in neither: a plan of a Worker script stops
   there with `no_grant`. A refusal names the scope that has the path.
@@ -756,6 +764,12 @@ call against one grant the owner approved and adds the token on the bastion.
   it`). If that is really needed, run the command again with those flags and an honest
   `--why`; do not try to reach GitHub another way. A request outside what the owner allows
   for the item at all is refused at once (exit 3): tell the owner.
+- A call aqmas cannot tie to the repositories of a grant is refused whatever the grant
+  (HTTP 403, `aqmas refused: ...`, no flags named). Under `/repos/OWNER/NAME` that is every
+  write (`gh api -X POST|PUT|PATCH|DELETE ...`, `curl`) on a route or method aqmas does not
+  list (the list is meant to hold what gh's own commands write to; reads are not limited
+  this way). No flag changes it: do not retry or look for another route to the same end,
+  tell the owner which call the task needs.
 - A warning that the token lacks a scope means the owner's token cannot do that: tell the
   owner, do not retry.
 - Only some request headers reach GitHub: `Accept`, `Content-Type`, `X-GitHub-Api-Version`,
@@ -797,7 +811,8 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   check `aqmas fj api /repos/OWNER/NAME/labels` first if unsure. At most 10 issues an hour.
 - **Everything else** asks for (or reuses) a grant: `--access read` (the default for
   reading) or `write` (comments, closing, pull requests, labels, releases, branches,
-  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo),
+  files), and `--cap` for more: `account` (the bot's lists and searches across Forgejo;
+  they cover every repository the bot can read, not only the granted ones),
   `forks`, and the **high-risk** `approve`, `actions` (dispatch, re-run, cancel runs),
   `workflows`, `secrets`, `admin`, `delete`, `create`, `org`, `packages`, `user` (a red
   card, at most an hour). The repository comes from `--repo`, the API path, or this clone's
@@ -806,6 +821,12 @@ Git itself stays on SSH (the forge's SSH address, with aqmas SSH certificates).
   more. A call the grant does not cover is refused with the flags that would allow it
   (`ask again with --repo aquarat/other`): run it again with those and an honest `--why`.
 - The curated commands print plain text; `--json` prints Forgejo's JSON.
+- A new branch, tag or release starts from a branch or tag named in `old_ref_name`,
+  `target` or `target_commitish` (or from the default branch when left out), never from a
+  commit ID, a pull request's ref or an expression such as `main~1`. aqmas checks the name
+  with Forgejo and sends its full form (`refs/heads/main`), which the answer shows. A name
+  of four or more hex digits, or ending in `-g` and hex digits, is refused as a commit ID:
+  use git for those.
 - **Container images** (`aqmas fj registry`): `push` and `pull` run docker against a
   registry on 127.0.0.1 that aqmas starts for the run. aqmas adds the bot's credential on the
   bastion; never `docker login` to Forgejo yourself. The grant names the image's owner
