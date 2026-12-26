@@ -63,6 +63,20 @@ func TestProtectedR2Domains(t *testing.T) {
 	expect(t, h.call("POST", cd, `{"domain":"files.example.com","zoneId":"`+zoneB+`","enabled":true}`, g("R2")), 403, api.CFErrNoGrant)
 	expectGuard(t, h.call("DELETE", cd+"/id.example.com", nil, g("R2")), GProtectedHost)
 	expect(t, h.call("PUT", cd+"/files.example.com", `{"enabled":false}`, g("R2")), 200, "")
+	// The public r2.dev address: read under cf.r2.admin, never switched (it publishes every
+	// object of the bucket; the hint is cf.admin).
+	md := "/accounts/" + acct + "/r2/buckets/photos/domains/managed"
+	expect(t, h.call("GET", md, nil, g("R2")), 200, "")
+	for _, body := range []string{`{"enabled":true}`, `{"enabled":false}`} {
+		r := h.call("PUT", md, body, g("R2"))
+		expect(t, r, 403, api.CFErrNoGrant)
+		if got := r.Header().Get(api.CFNeedsScopeHeader); got != api.CFScopeAdmin {
+			t.Fatalf("hint %q", got)
+		}
+	}
+	if h.cf.count("PUT", md) != 0 {
+		t.Fatal("the r2.dev switch was forwarded")
+	}
 }
 
 func TestProtectedTunnelRules(t *testing.T) {

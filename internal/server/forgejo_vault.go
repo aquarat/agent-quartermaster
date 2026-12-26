@@ -707,6 +707,7 @@ func (s *Server) applyForgejo(ctx context.Context, q *store.Q, sess, action, id 
 		if err != nil {
 			return nil, "", "", "", err
 		}
+		ended := ""
 		switch action {
 		case "forgejo-deny":
 			err = q.DecideFJ(ctx, id, "denied", "", fjaccess.Access{}, 0, 0, 0)
@@ -716,6 +717,16 @@ func (s *Server) applyForgejo(ctx context.Context, q *store.Q, sess, action, id 
 			if v.Grant != "" {
 				s.fjRegCut(v.Grant) // registry transfers in flight end too (docs/FORGEJO.md §6.4)
 			}
+			if err == nil && v.Rule != "" {
+				// The rule that approved this grant ends with it, as the rule its own approval
+				// made does: otherwise the host's next request would be approved again at once.
+				if err = q.StopFJStanding(ctx, v.Rule, now); err == nil {
+					ended = " rule_ended=" + v.Rule
+				} else if errors.Is(err, store.ErrConflict) {
+					err = nil // that rule had ended already
+				}
+				s.seal.pool.release("fjstanding:" + v.Rule)
+			}
 		default:
 			err = q.StopFJStanding(ctx, id, now)
 			s.seal.pool.release("fjstanding:" + id)
@@ -723,7 +734,7 @@ func (s *Server) applyForgejo(ctx context.Context, q *store.Q, sess, action, id 
 		if err != nil {
 			return nil, "", "", "", errConflict("the request changed; reload")
 		}
-		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host, fmt.Sprintf("Forgejo for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "forgejo-")), nil
+		return out, "request:" + id, v.Binding.Path + " host=" + v.Binding.Host + ended, fmt.Sprintf("Forgejo for %s: %s", v.Binding.Host, strings.TrimPrefix(action, "forgejo-")), nil
 	case "forgejo-issue-approve", "forgejo-issue-deny":
 		v, err := q.FJIssue(ctx, id)
 		if err != nil {

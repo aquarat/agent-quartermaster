@@ -165,6 +165,13 @@ describe("cf.call: one exact call (Forgejo #25)", () => {
     expect(d.warnings.join(" ")).toMatch(/keeps working after the grant ends: aqmas cannot revoke it/);
     expect(d.details!.map(partsText)).toEqual(["Method: POST", "Path: /user/tokens", "Mode: through the aqmas proxy"]);
   });
+  test("the card says that a secret in a field aqmas always hides still comes back hidden", () => {
+    // The response redaction applies to a cf.call grant too: the call creates the credential
+    // at Cloudflare, and its secret (client_secret, token, ...) does not reach the agent.
+    const cannot = cfScope("cf.call")!.cannot.join(" ");
+    expect(cannot).toMatch(/Receive a secret that Cloudflare answers in a field aqmas always hides \(secret, client_secret, tunnel_secret, token, password, private_key\)/);
+    expect(cannot).toMatch(/the credential exists at Cloudflare, but its secret comes back hidden/);
+  });
   test("never longer than an hour, never don't ask again, never a token, method from the closed set", () => {
     expect(() => parse({ ...call, ttl_seconds: 7200 })).toThrow(/at most 1 hour/);
     expect(() => parse({ ...call, standing_hours: 1 })).toThrow(/never allows auto-approval/);
@@ -242,6 +249,40 @@ describe("cloudflare describe()", () => {
     expect(head("cf.r2.objects", "access=read;bucket=photos-bucket")).toContain("list and download objects in R2 bucket photos-bucket");
     expect(head("cf.r2.objects", "access=write;bucket=photos-bucket")).toContain("read, upload and delete objects in R2 bucket photos-bucket");
     expect(head("cf.email", "zone=example.net")).toContain("change email routing and sending for zone example.net");
+  });
+
+  test("cf.read and cf.read.private say what each returns", () => {
+    // cf.read is approved without a tap: of Pages it lists names and domains only (the whole
+    // project, its deployments and build logs are cf.read.private's), and the card no longer
+    // says "no personal data" of configuration that names people.
+    const rd = cfScope("cf.read")!;
+    const can = rd.can.join(" ");
+    const cannot = rd.cannot.join(" ");
+    expect(can).toMatch(/of Pages: the projects' names and domains/);
+    expect(can).toMatch(/Access policies and groups name the people they allow \(email addresses\)/);
+    expect(can).toMatch(/a Worker's versions and deployments name who made them/);
+    expect(can).toMatch(/expression or header value holds whatever was typed into it/);
+    expect(cannot).toMatch(/Pages project's environment variables, bindings, build settings, deployments or build logs/);
+    expect(cannot).not.toMatch(/personal data/);
+    const priv = cfScope("cf.read.private")!.can.join(" ");
+    expect(priv).toMatch(/plain-text environment variables, bindings and build settings/);
+    expect(priv).toMatch(/deployments \(with their commit messages\) and its build logs/);
+  });
+
+  test("cf.r2.admin says what its settings do to a bucket's objects", () => {
+    // No object passes through the scope, but a lifecycle rule deletes objects and a custom
+    // domain publishes them: the card says so, and no longer "no object data".
+    const h = head("cf.r2.admin");
+    expect(h).toContain("lifecycle rules and custom domains, which can delete or publish a bucket's objects");
+    expect(h).not.toContain("no object data");
+    const r2 = cfScope("cf.r2.admin")!;
+    const can = r2.can.join(" ");
+    const cannot = r2.cannot.join(" ");
+    expect(can).toMatch(/lifecycle rule deletes objects/);
+    expect(can).toMatch(/custom domain makes the bucket public/);
+    expect(can).toMatch(/any bucket/);
+    expect(cannot).toMatch(/Turn a bucket's public r2\.dev address on or off/);
+    expect(cannot).not.toMatch(/Read or write objects\./);
   });
 
   test("cf.admin is loud", () => {

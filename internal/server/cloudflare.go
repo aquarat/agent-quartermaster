@@ -549,6 +549,9 @@ func (s *Server) handleCreateCloudflare(w http.ResponseWriter, r *http.Request, 
 		} else if n >= MaxPendingPerHost {
 			return &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, "too many pending requests from this host"}
 		}
+		if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
+			return err
+		}
 		if err := insert(); err != nil {
 			return err
 		}

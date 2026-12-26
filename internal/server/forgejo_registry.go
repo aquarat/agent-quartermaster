@@ -786,7 +786,7 @@ func (s *Server) fjRegAfterCall(ctx context.Context, h *store.Host, g *store.FJR
 		if !audit {
 			return nil
 		}
-		return q.Audit(ctx, s.now(), "host:"+h.Name, "forgejo_registry_write", "grant:"+g.Grant, fmt.Sprintf("%s %s %s name=%s status=%d", g.Binding.Path, method, need.Route, call.Name, status))
+		return q.Audit(ctx, s.now(), "host:"+h.Name, "forgejo_registry_write", "grant:"+g.Grant, auditLine(fmt.Sprintf("%s %s %s name=%s status=%d", g.Binding.Path, method, need.Route, call.Name, status)))
 	})
 	if err != nil {
 		s.log.Warn("forgejo registry: audit failed", "error", err)
