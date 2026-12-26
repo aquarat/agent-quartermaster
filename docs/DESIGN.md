@@ -83,7 +83,9 @@ service; nothing there is granted to a host.
   and can add, rename and remove them; rename and remove are passkey-signed actions with their
   own canonical text (API.md), every change is audited and pushed to ntfy, and the **last
   passkey can never be removed** (server-enforced): losing them all means a new enroll code on
-  the bastion. Removing a passkey ends its web sessions.
+  the bastion. Removing a passkey ends its web sessions; **Sign out everywhere** (Settings →
+  Sessions) ends every web session at once, with a session alone, since it only takes access
+  away (decision `decisions/261224-202043-01-sign-out-everywhere.md`).
 - **Host identity:** each fleet host enrolls once (`aqmas enroll`): it generates an ECDSA P-256
   client key, aqmasd issues a client certificate (`clientAuth` EKU, `client_cert_days`, default
   730) from its internal CA after the owner approves the enrollment in the web UI (the card shows
@@ -127,8 +129,10 @@ service; nothing there is granted to a host.
   stolen client key used elsewhere gets no silent grants), and none is allowed for high-risk
   requests (`high_risk` targets, targets with `source_address = false` whose certificates are
   not bound to the requesting address, root, TTL above 4 h). No other auto-approval in M1. Undecided
-  requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests;
-  enrollments are limited to 20 pending, 3 per address. Ctrl-C in `aqmas` cancels the pending
+  requests expire after 10 min, enrollments after 1 h. A host may have 5 pending requests, and
+  120 an hour that wait for the owner (withdrawn ones included);
+  enrollments are limited to 20 pending, 3 per source (an IPv4 address or an IPv6 /64; those
+  denied or lapsed in the last hour count too). Ctrl-C in `aqmas` cancels the pending
   request (`cancelled`).
 - **Certificate reuse:** a cached certificate for (user, host) is reused by any aqmas process
   of the same Unix user on the requesting host while >= 2 min remain: the owner approves access

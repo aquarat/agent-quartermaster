@@ -102,6 +102,11 @@ type Server struct {
 	// keyscan reads an SSH target's host key for a proposal's review (targetproposals.go);
 	// nil: the real one. Tests replace it.
 	keyscan func(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error)
+	// configReads remembers which session was handed which version of the configuration
+	// file, so each is audited once (configproposal.go).
+	configReads configReadLog
+	// hostKeys limits the host-key reads a session asks for in Setup (setup.go).
+	hostKeys hostKeyReads
 	// bastionOn: the bastion tables exist and the bastion endpoints serve (normal serving
 	// only: never during a cutover, a seal import, a migration or recovery).
 	bastionOn bool
@@ -138,6 +143,10 @@ type Server struct {
 	// only); fleet throttles recording what each host's CLI reports (fleet.go).
 	fleetOn bool
 	fleet   fleetState
+	// hourly are the hourly per-host counts kept in memory (hostlimit.go).
+	hourly hostLimits
+	// enrollPolls counts the enrollment status polls in flight (agent.go).
+	enrollPolls enrollPolls
 	// wl throttles the audit of workload check refusals (workload.go).
 	wl wlState
 	// tree holds the "don't ask again" rules for tree reads armed in this process, and the

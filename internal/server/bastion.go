@@ -133,7 +133,7 @@ func validReason(reason string) error {
 		return errBad("a reason is required (--why)")
 	}
 	if len(reason) > MaxReasonLen || !utf8.ValidString(reason) || hasControl(reason, true) {
-		return errBad("reason must be at most 500 bytes of text")
+		return errBad("reason must be at most 500 bytes of text" + textNote(reason, true))
 	}
 	return nil
 }
@@ -205,6 +205,9 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 			}
 		}
 		if err := s.pendingRoom(ctx, q, h.ID, now); err != nil {
+			return err
+		}
+		if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
 			return err
 		}
 		// Not InsertPersonalRequest: a bastion request has no catalogue binding.

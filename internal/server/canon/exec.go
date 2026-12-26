@@ -83,7 +83,9 @@ func validateExecTemplates(a Action) error {
 	if a.Action != "replace" || c.Org.ID != a.ID || !lowerHex(c.Org.ID, 32) || !lowerHex(c.Owner, 32) || c.Org.Revision < 0 || c.ResultRevision != c.Org.Revision+1 {
 		return errors.New("invalid exec template binding")
 	}
-	if err := execspec.ValidateTemplates(c.Old); err != nil {
+	// The list being replaced was valid when it was stored; the lists behind the flags may have
+	// grown since, so its auto templates are not classified again (the new list is).
+	if err := execspec.ValidateStoredTemplates(c.Old); err != nil {
 		return errors.New("current templates: " + err.Error())
 	}
 	if err := execspec.ValidateTemplates(c.New); err != nil {

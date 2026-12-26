@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -406,8 +407,50 @@ func (s *Server) setupCancel(w http.ResponseWriter, r *http.Request, _ string) {
 	writeJSON(w, 200, api.OK{OK: true})
 }
 
+// Host-key reads for Setup: at most hostKeyReadsMax per hostKeyReadsWindow, for every
+// session together.
+const (
+	hostKeyReadsMax    = 10
+	hostKeyReadsWindow = 10 * time.Minute
+)
+
+// hostKeyReads is the state of that limit. The zero value is ready.
+type hostKeyReads struct {
+	mu    sync.Mutex
+	times []time.Time
+	// scan, when set, replaces ssh-keyscan (tests).
+	scan func(ctx context.Context, name, port string) ([]byte, error)
+}
+
+// allowed applies the limit and counts this read.
+func (h *hostKeyReads) allowed(now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	kept := h.times[:0]
+	for _, t := range h.times {
+		if d := now.Sub(t); d >= 0 && d < hostKeyReadsWindow {
+			kept = append(kept, t)
+		}
+	}
+	h.times = kept
+	if len(h.times) >= hostKeyReadsMax {
+		return false
+	}
+	h.times = append(h.times, now)
+	return true
+}
+
+func sshKeyscan(ctx context.Context, name, port string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "ssh-keyscan", "-T", "8", "-t", "ed25519,ecdsa,rsa", "-p", port, "--", name)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/nonexistent"}
+	return cmd.Output()
+}
+
 // setupHostKey fetches the forge's SSH host keys for the owner to compare and sign. The
-// lines only take effect as part of the signed enable-updates parameters.
+// lines only take effect as part of the signed enable-updates parameters. A session asks
+// without a passkey tap, so the broker connects only to the host of the repository this
+// machine takes releases from (the one "Enable self-update" accepts, fixed at the machine),
+// a limited number of times, and audits each read (decision 261224-202043-03).
 func (s *Server) setupHostKey(w http.ResponseWriter, r *http.Request, _ string) {
 	var in struct {
 		Repo string `json:"repo"`
@@ -421,15 +464,31 @@ func (s *Server) setupHostKey(w http.ResponseWriter, r *http.Request, _ string) 
 		s.writeErr(w, r, errBad("repo must look like ssh://git@forge.example.com/owner/name.git"))
 		return
 	}
+	st, _ := s.runnerStatus()
+	if want, _ := maint.EffectiveSources(st.Runner.Sources, s.cfg.Updates); in.Repo != want.Repo {
+		s.writeErr(w, r, errConflict("the broker reads a host key only for the repository this machine takes releases from; the release sources are fixed on this machine"))
+		return
+	}
+	if !s.hostKeys.allowed(s.now()) {
+		s.writeErr(w, r, &apiErr{http.StatusTooManyRequests, api.ErrRateLimited, fmt.Sprintf("at most %d host-key reads per %d minutes: wait a little", hostKeyReadsMax, int(hostKeyReadsWindow/time.Minute))})
+		return
+	}
+	// Recorded before the connection is made: a read is never left out of the log.
+	if err := s.store.Q().Audit(r.Context(), s.now(), "owner", "setup_host_key", "setup:"+maint.TaskUpdates, "host="+host); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	name, port := host, "22"
 	if strings.HasPrefix(host, "[") {
 		name, port, _ = strings.Cut(strings.TrimPrefix(host, "["), "]:")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh-keyscan", "-T", "8", "-t", "ed25519,ecdsa,rsa", "-p", port, "--", name)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/nonexistent"}
-	out, err := cmd.Output()
+	scan := s.hostKeys.scan
+	if scan == nil {
+		scan = sshKeyscan
+	}
+	out, err := scan(ctx, name, port)
 	if err != nil || len(out) > 16<<10 {
 		s.writeErr(w, r, errConflict("could not reach the forge's SSH port from the broker"))
 		return
