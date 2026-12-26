@@ -11,6 +11,17 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Plain text: one list of characters for every text a host writes (not released)
+
+- `261224-203937-01-plain-text.md`: one list (`internal/plaintext`, the page's `visibleText`
+  list: controls, every Unicode format character, private use, line and paragraph separators,
+  variation selectors, invisible fillers, the tag block) replaces the differing ones; text a
+  host sends (reasons, notes, requester fields, labels, a Forgejo issue's text, a proposed
+  description) is refused with the character named; the proxies' audit rows write such a
+  character as `⟨U+XXXX⟩` on one line, notices have a space for it and the CLI prints `?`,
+  now on every line it logs; emoji written with a joiner or a variation selector are refused
+  (awaits the owner's confirmation); the owner's own text, exec commands and configuration
+  proposals keep their rules; shared cases in `test/vectors/plaintext.json`.
 ## Exec: the risk tier after an independent security review (after 0.27.0)
 
 - `261224-203815-01-exec-paths-working-directory.md`: the command analysis is told where the

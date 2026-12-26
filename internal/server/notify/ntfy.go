@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aquarat/agent-quartermaster/internal/plaintext"
 )
 
 // Notifier sends notifications; the zero value (empty TopicURL) does nothing.
@@ -92,7 +94,7 @@ func cut(s string, max int) string {
 
 func clean(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if plaintext.Hidden(r) {
 			return ' '
 		}
 		return r

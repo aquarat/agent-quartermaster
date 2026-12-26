@@ -133,7 +133,7 @@ func validReason(reason string) error {
 		return errBad("a reason is required (--why)")
 	}
 	if len(reason) > MaxReasonLen || !utf8.ValidString(reason) || hasControl(reason, true) {
-		return errBad("reason must be at most 500 bytes of text")
+		return errBad("reason must be at most 500 bytes of text" + textNote(reason, true))
 	}
 	return nil
 }

@@ -279,7 +279,7 @@ func (s *Server) fjRequest(ctx context.Context, q *store.Q, r *http.Request, h *
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	ask := fjAsk(in)
 	ttl := in.TTLSeconds
@@ -470,7 +470,7 @@ func (s *Server) fjIssueRequest(ctx context.Context, q *store.Q, r *http.Request
 		return nil, errConflict("revision changed: the item, its bounds or this host's admission changed; read it again")
 	}
 	if len(in.Reason) > MaxReasonLen || strings.TrimSpace(in.Reason) == "" || hasControl(in.Reason, false) {
-		return nil, errBad("invalid reason")
+		return nil, errBad("invalid reason" + textNote(in.Reason, false))
 	}
 	peer := peerIP(r)
 	if net.ParseIP(peer) == nil {
@@ -1256,7 +1256,7 @@ func fjOnlyAttachment(b []byte, boundary string) bool {
 func (s *Server) fjAuditRefusal(ctx context.Context, h *store.Host, g store.FJReq, method, path, msg string) {
 	bg := context.WithoutCancel(ctx)
 	if err := s.store.Tx(bg, func(q *store.Q) error {
-		return q.Audit(bg, s.now(), "host:"+h.Name, "forgejo_call_refused", "grant:"+g.Grant, fmt.Sprintf("%s %s %s %s", g.Binding.Path, method, ghShortPath(path), msg))
+		return q.Audit(bg, s.now(), "host:"+h.Name, "forgejo_call_refused", "grant:"+g.Grant, auditLine(fmt.Sprintf("%s %s %s %s", g.Binding.Path, method, ghShortPath(path), msg)))
 	}); err != nil {
 		s.log.Warn("forgejo proxy: audit failed", "error", err)
 	}
@@ -1271,7 +1271,7 @@ func (s *Server) fjAfterCall(ctx context.Context, h *store.Host, g *store.FJReq,
 		if !need.Write {
 			return nil
 		}
-		return q.Audit(ctx, s.now(), "host:"+h.Name, "forgejo_write", "grant:"+g.Grant, fmt.Sprintf("%s %s %s repositories=%s status=%d", g.Binding.Path, method, need.Route, strings.Join(need.Repositories, ","), status))
+		return q.Audit(ctx, s.now(), "host:"+h.Name, "forgejo_write", "grant:"+g.Grant, auditLine(fmt.Sprintf("%s %s %s repositories=%s status=%d", g.Binding.Path, method, need.Route, strings.Join(need.Repositories, ","), status)))
 	})
 	if err != nil {
 		s.log.Warn("forgejo proxy: audit failed", "error", err)

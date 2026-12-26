@@ -391,7 +391,10 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
    merged [ref ABC123]: acme-dev/web pulls/7/merge`. A REST pull request merge adds
    `pulls/{n}/merge` to its audit row, whose route template reads `pulls/…`. The audit row of
    a GraphQL mutation names every mutation the operation runs, those spread from a fragment
-   included.
+   included. The route's
+   first word and a push's object names are the caller's text: an audit row (`github_write`,
+   `github_call_refused`) is one line with every control, format or invisible character of it
+   written as `⟨U+XXXX⟩`, and a notice has a space for each (`docs/API.md` "Plain text").
 
 Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documentation_url":""}`) so
 `gh` and `git` print them.

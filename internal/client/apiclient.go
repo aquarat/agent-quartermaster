@@ -55,7 +55,7 @@ func notAgentAPI(server, what string) string {
 // lockedNotice is what the CLI prints while a bucket it needs is closed (423
 // "locked"): the broker's own words when it names the bucket, else a generic line.
 func lockedNotice(e *APIError) string {
-	if e != nil && strings.Contains(e.Message, "waiting for the owner") && len(e.Message) <= 200 && !strings.ContainsFunc(e.Message, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+	if e != nil && strings.Contains(e.Message, "waiting for the owner") && len(e.Message) <= 200 && !strings.ContainsFunc(e.Message, hidden) {
 		return e.Message
 	}
 	return "waiting for the owner to reopen the credential's bucket"
@@ -453,8 +453,10 @@ func waitQuery(wait time.Duration) string {
 // server-controlled text such as certificate names).
 func Sanitize(s string) string { return sanitize(s) }
 
-// sanitize strips control characters (terminal escape injection) from server- or
-// user-supplied text before it is printed, and caps its length.
+// sanitize replaces the characters plain text may not hold (hidden: terminal escapes, direction
+// controls, invisible characters) in server- or user-supplied text before it is printed, and
+// caps its length. It never refuses: what a broker of any version sends is still printed, with
+// a "?" where such a character was.
 func sanitize(s string) string {
 	var b strings.Builder
 	n := 0
@@ -466,7 +468,7 @@ func sanitize(s string) string {
 		switch {
 		case r == '\t':
 			b.WriteRune(' ')
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == ' ' || r == ' ' || (r >= '‪' && r <= '‮') || (r >= '⁦' && r <= '⁩'):
+		case hidden(r):
 			b.WriteRune('?')
 		default:
 			b.WriteRune(r)
