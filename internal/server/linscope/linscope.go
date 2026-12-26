@@ -589,7 +589,11 @@ func (w *walk) field(f *ast.Field, depth int) float64 {
 	mult := 1.0
 	if strings.HasSuffix(named, "Connection") || t.Elem != nil && !strings.HasSuffix(f.ObjectDefinition.Name, "Connection") {
 		mult = defaultPage
-		args := f.ArgumentMap(w.vars)
+		args, err := gqlargs.Of(w.sch, f, w.vars)
+		if err != nil {
+			w.fail(refused(f.Name + ": " + err.Error()))
+			return 0
+		}
 		given := false
 		for _, k := range []string{"first", "last"} {
 			if n, ok := pageSize(args[k]); ok && (!given || n > mult) {

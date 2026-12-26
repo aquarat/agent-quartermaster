@@ -380,6 +380,22 @@ func TestOneValueForAList(t *testing.T) {
 	if why := scanArgs(map[string]any{"a": []any{"s", true, int64(1), 1.5, nil, map[string]any{}}}, 0, map[string]bool{}); why != "" {
 		t.Errorf("scanArgs refused plain values: %s", why)
 	}
+
+	// Out-of-range numeric literals at custom-scalar positions pass validation and are refused
+	// cleanly rather than panicking inside ArgumentMap.
+	for name, q := range map[string]string{
+		"DateTime int overflow":         `mutation { issueReminder(id:"x", reminderAt: 99999999999999999999999999999) { success } }`,
+		"DateTime float overflow":       `mutation { issueReminder(id:"x", reminderAt: 1e500) { success } }`,
+		"JSON nested int overflow":      `mutation { fileUpload(contentType:"text/plain", filename:"a.txt", size:1, metaData:{a:[99999999999999999999999999999]}) { success } }`,
+		"JSON nested float overflow":    `mutation { fileUpload(contentType:"text/plain", filename:"a.txt", size:1, metaData:{a:1e500}) { success } }`,
+		"UUID single-for-list overflow": `mutation { issueBatchUpdate(ids: 99999999999999999999999999999, input:{}) { success } }`,
+		"UUID list item overflow":       `mutation { issueBatchUpdate(ids: [99999999999999999999999999999], input:{}) { success } }`,
+	} {
+		wantRefused(t, name, q, nil, "out of range")
+	}
+	if _, err := Classify([]byte(`{"query":"mutation($m: JSON) { fileUpload(contentType:\"text/plain\", filename:\"a.txt\", size:1, metaData:$m) { success } }","variables":{"m":{"a":1e500}}}`)); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("JSON variable float overflow: got %v", err)
+	}
 }
 
 func TestDocumentRefusals(t *testing.T) {

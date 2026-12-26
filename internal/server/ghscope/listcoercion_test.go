@@ -96,3 +96,17 @@ func TestCommitOnBranchUnreadShapes(t *testing.T) {
 		t.Errorf("a list of additions: %v, caps %v", g.err, g.caps)
 	}
 }
+
+// Literals overflowing 64 bits at custom-scalar positions pass GraphQL validation and must be
+// refused as malformed arguments (400), never panic inside ArgumentMap.
+func TestOutOfRangeCustomScalarLiterals(t *testing.T) {
+	for name, q := range map[string]string{
+		"GitObjectID int overflow":       `{ repository(owner:"acme", name:"web") { object(oid: 99999999999999999999999999999) { id } } }`,
+		"GitObjectID negative overflow":  `{ repository(owner:"acme", name:"web") { object(oid: -99999999999999999999999999999) { id } } }`,
+		"GitObjectID float overflow":     `{ repository(owner:"acme", name:"web") { object(oid: 1e500) { id } } }`,
+		"GitTimestamp int overflow":      `{ repository(owner:"acme", name:"web") { defaultBranchRef { target { ... on Commit { history(since: 99999999999999999999999999999) { totalCount } } } } } }`,
+		"node selection custom overflow": `{ node(id:"R_web") { ... on Repository { object(oid: 99999999999999999999999999999) { id } } } }`,
+	} {
+		check(t, name, gql(q, nil, ""), want{status: 400})
+	}
+}

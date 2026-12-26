@@ -2,6 +2,7 @@ package gqlargs
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ scalar JSON
 input Item { id: ID, tags: [String!], children: [Item!], grid: [[Item!]], extra: JSON }
 input Batch { items: [Item!]!, note: String }
 type Query {
-  q(ids: [ID!], item: Item, batch: Batch, n: Int, j: JSON): Boolean
+  q(ids: [ID!], item: Item, batch: Batch, n: Int, j: JSON, js: [JSON!]): Boolean
   d(def: [String!] = "one"): Boolean
 }
 `
@@ -173,5 +174,37 @@ func TestOfShapes(t *testing.T) {
 	}
 	if _, err := Of(sch, &ast.Field{Name: "q"}, nil); err == nil {
 		t.Error("a field without its definition was read")
+	}
+}
+
+// Validation skips literals at custom-scalar positions, so an Int or Float literal overflowing
+// 64 bits reaches Of; it must return an error rather than panicking inside ArgumentMap.
+func TestOutOfRangeLiterals(t *testing.T) {
+	sch := schema(t)
+	for name, q := range map[string]string{
+		"int64 overflow at custom scalar":         `{ q(j: 99999999999999999999999999999) }`,
+		"negative int64 overflow":                 `{ q(j: -99999999999999999999999999999) }`,
+		"float64 overflow at custom scalar":       `{ q(j: 1e500) }`,
+		"int64 overflow inside custom-scalar obj": `{ q(j: {a: {b: [1, 99999999999999999999999999999]}}) }`,
+		"float64 overflow inside custom-scalar":   `{ q(j: {a: [1e500]}) }`,
+		"int64 overflow at single-for-list":       `{ q(js: 99999999999999999999999999999) }`,
+		"int64 overflow in custom-scalar list":    `{ q(js: [1, {a: 99999999999999999999999999999}]) }`,
+	} {
+		f, vars := field(t, sch, q, nil)
+		if got, err := Of(sch, f, vars); err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Errorf("%s: got %#v, %v; want out-of-range error", name, got, err)
+		}
+	}
+	f, _ := field(t, sch, `query($j: JSON) { q(j: $j) }`, nil)
+	for name, v := range map[string]any{
+		"+Inf float64":       math.Inf(1),
+		"-Inf float64":       math.Inf(-1),
+		"NaN float64":        math.NaN(),
+		"+Inf float32":       float32(math.Inf(1)),
+		"nested +Inf in map": map[string]any{"a": []any{math.Inf(1)}},
+	} {
+		if got, err := Of(sch, f, map[string]any{"j": v}); err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Errorf("%s: got %#v, %v; want out-of-range error", name, got, err)
+		}
 	}
 }

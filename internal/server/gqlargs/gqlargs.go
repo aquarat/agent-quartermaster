@@ -20,6 +20,7 @@ package gqlargs
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 
 	"github.com/vektah/gqlparser/v2/ast"
@@ -29,8 +30,9 @@ import (
 const MaxDepth = 64
 
 var (
-	errDeep = errors.New("arguments are nested too deeply to check")
-	errKind = errors.New("an argument has a form that cannot be checked")
+	errDeep  = errors.New("arguments are nested too deeply to check")
+	errKind  = errors.New("an argument has a form that cannot be checked")
+	errRange = errors.New("a number in the arguments is out of range")
 )
 
 // Of returns the arguments of f, a field of a document validated against sch, with variables
@@ -41,7 +43,10 @@ func Of(sch *ast.Schema, f *ast.Field, vars map[string]any) (map[string]any, err
 	if sch == nil || f == nil || f.Definition == nil {
 		return nil, errors.New("a field is unknown to the schema")
 	}
-	args := f.ArgumentMap(vars)
+	args, err := rawArgs(f, vars)
+	if err != nil {
+		return nil, err
+	}
 	for _, def := range f.Definition.Arguments {
 		v, ok := args[def.Name]
 		if !ok {
@@ -54,6 +59,41 @@ func Of(sch *ast.Schema, f *ast.Field, vars map[string]any) (map[string]any, err
 		args[def.Name] = c
 	}
 	return args, nil
+}
+
+// rawArgs substitutes variables and applies argument defaults as ast.Field.ArgumentMap does,
+// returning an error instead of panicking when a literal number overflows 64 bits (validation
+// skips literals at custom-scalar positions, so an out-of-range Int or Float reaches here).
+func rawArgs(f *ast.Field, vars map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(f.Definition.Arguments))
+	for _, def := range f.Definition.Arguments {
+		var val any
+		var has bool
+		if a := f.Arguments.ForName(def.Name); a != nil && a.Value != nil {
+			if a.Value.Kind == ast.Variable {
+				val, has = vars[a.Value.Raw]
+			} else {
+				var err error
+				val, err = a.Value.Value(vars)
+				if err != nil {
+					return nil, errRange
+				}
+				has = true
+			}
+		}
+		if !has && def.DefaultValue != nil {
+			var err error
+			val, err = def.DefaultValue.Value(vars)
+			if err != nil {
+				return nil, errRange
+			}
+			has = true
+		}
+		if has {
+			out[def.Name] = val
+		}
+	}
+	return out, nil
 }
 
 // coerce shapes v for a position of type t (nil: a position the schema does not describe).
@@ -113,8 +153,13 @@ func plain(v any, depth int) (any, error) {
 	if depth > MaxDepth {
 		return nil, errDeep
 	}
-	switch v.(type) {
-	case nil, string, bool, int, int64, float64, json.Number:
+	switch x := v.(type) {
+	case nil, string, bool, int, int64, json.Number:
+		return v, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, errRange
+		}
 		return v, nil
 	}
 	if m, ok := asMap(v); ok {
@@ -139,11 +184,15 @@ func plain(v any, depth int) (any, error) {
 		}
 		return out, nil
 	}
-	switch reflect.ValueOf(v).Kind() {
+	switch rv := reflect.ValueOf(v); rv.Kind() {
 	case reflect.Bool, reflect.String,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return v, nil
+	case reflect.Float32, reflect.Float64:
+		if f := rv.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, errRange
+		}
 		return v, nil
 	}
 	return nil, errKind
