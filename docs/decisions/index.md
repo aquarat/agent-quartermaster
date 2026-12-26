@@ -11,6 +11,30 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Updates and the bastion's units: review fixes (unreleased)
+
+- `261224-204213-01-agent-port-restriction-is-the-operators.md`: nothing in the installer
+  keeps the agent API's port to the LAN (the printed firewalld rule only opens it, the example
+  listens on every interface, the shipped nft table is installed by nothing); the installer's
+  text, the example and DESIGN.md now say so and give the two ways to do it; the installer
+  still performs no network step (the owner's to decide).
+- `261224-204036-01-tunnel-unit-unprivileged.md`: `cloudflared-aqmas.service` runs cloudflared
+  as an unprivileged dynamic account and hands it its configuration and tunnel credentials as
+  systemd credentials (the files stay root's; the credentials file gets a fixed name), with
+  the hardening of `aqmasd.service`; existing installations change the unit by hand
+  (`docs/UPDATES.md`); not exercised under systemd; answers DESIGN.md's open question.
+- `261224-203611-01-update-diff-binary-files.md`: git treats a file with one NUL byte as
+  binary and leaves its content out of a patch, while a shell still runs it; the update card
+  now has the change of every such file in its diff as text, first, names those files above
+  the diff and warns about one that changed between text and binary (new API field `binary`);
+  only images, by name, stay listed by size (awaits the owner's confirmation, as does showing
+  such a release instead of refusing it).
+- `261224-202744-01-failed-rollback-is-a-failure.md`: a rollback that fails ends the
+  installer with an error in every pass; the runner takes a rollback journal that is still
+  there as a failed restore whatever the exit status, counts the attempts and after six sets
+  the journal aside (`pending-rollback.json.stuck`), which ends the restarts of aqmasd; no
+  new task runs until a person has dealt with it (that last part awaits the owner's
+  confirmation).
 ## Sealed store: what a wipe reaches, what a database writer is caught by (security review, after 0.27.0)
 
 - `261224-202054-01-key-scalars-read-from-the-locked-page.md`: a scope key, a bucket key and

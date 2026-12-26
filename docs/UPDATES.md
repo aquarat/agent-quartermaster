@@ -100,10 +100,10 @@ as `SHA256SUMS` (exactly `aqmas-darwin-amd64`). Builds added from 0.18.0 on are 
 `SHA256SUMS.more` (from 0.18.0: `aqmas-linux-arm`, the 32-bit ARM Linux CLI), in the same
 format, and that file is read differently so that a third file is never needed:
 
-- Every line is `<sha256>  <name>`, with a lowercase 64-hex digest and a name of the form
-  `aqmas[d]-<os>-<arch>[.exe]` (lowercase letters and digits) that is not in `SHA256SUMS` or
-  `SHA256SUMS.extra`; no name twice, at least one line. A malformed line refuses the whole
-  file, so does a known name with a bad digest.
+- Every line is `<sha256>  <name>`, with a lowercase 64-hex digest and a plain file name (a
+  letter or digit, then up to 127 letters, digits, `.`, `_`, `+` or `-`) that is not in
+  `SHA256SUMS` or `SHA256SUMS.extra`; no name twice, at least one line, at most 4096 bytes in
+  all. A malformed line refuses the whole file, so does a known name with a bad digest.
 - A reader records the names it knows (0.18.0: `aqmas-linux-arm`) and skips other well-formed
   names. A later release adds a build as one more line: brokers and CLIs that do not know it
   keep working and only do not learn about it.
@@ -146,7 +146,7 @@ If that forge is where development happens, mirror it to GitHub with an SSH **pu
 gh repo deploy-key add mirror.pub -R aquarat/agent-quartermaster --allow-write --title aqmas-push-mirror
 ```
 
-Verify GitHub's SSH host key at the forge. Check mirror status after syncing. This key can write code and tags in one repository. It is not a cross-account PAT and must never enter a job, the broker, or the bastion. On tag push, GitHub independently builds and publishes all five files.
+Verify GitHub's SSH host key at the forge. Check mirror status after syncing. This key can write code and tags in one repository. It is not a cross-account PAT and must never enter a job, the broker, or the bastion. On tag push, GitHub independently builds and publishes all nine files (the six binaries and the three checksum files).
 
 ## Bastion: one-time setup by the owner
 
@@ -263,11 +263,13 @@ remove its table from the configuration, restart, and run "Enable self-update" a
 
 ## Approval, install and recovery
 
-Every 5 minutes (`[updates] check_minutes`, 1–1440) the daemon fetches main and tag refs (anonymous HTTPS with the system's certificate authorities, no redirects and no credential helper; or SSH with strict host checking and the read-only key), verifies fetched object integrity, resolves the latest version tag to a full commit, checks `VERSION` at both refs, and checks ancestry from the running commit through the tag to main. These are **content/ancestry checks, not a maintainer signature**. It computes stat and patch from local objects; binary files are listed, not inlined; a text patch over 4 MiB blocks approval. The signed `update` binds both versions, both commits and four digests ([API.md](API.md)). Only a release whose hashes every configured source publishes identically is offered; the card says how many sources were compared and names them. The audit records the signed description; the spool carries that description and the original assertion.
+Every 5 minutes (`[updates] check_minutes`, 1–1440) the daemon fetches main and tag refs (anonymous HTTPS with the system's certificate authorities, no redirects and no credential helper; or SSH with strict host checking and the read-only key), verifies fetched object integrity, resolves the latest version tag to a full commit, checks `VERSION` at both refs, and checks ancestry from the running commit through the tag to main. These are **content/ancestry checks, not a maintainer signature**. It computes stat and patch from local objects. Git decides by content what is binary (one NUL byte among a file's first 8000 is enough, and a shell still runs such a script) and leaves a binary file's content out of a patch, so the card treats those files separately (decision `261224-203611-01`): each is named above the diff with what it was and is (text, binary, absent); the change of every one that is not an image is in the patch as text, ahead of the other files, with unprintable bytes written as escapes (`\x00`); and a file that changed between text and binary gets a warning of its own and its part of the diff is open, not collapsed. Only an image (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.ico`) that is text in neither release is listed by size and not inlined. A patch over 4 MiB, or more than 100 files git treats as binary, blocks approval. The signed `update` binds both versions, both commits and four digests ([API.md](API.md)). Only a release whose hashes every configured source publishes identically is offered; the card says how many sources were compared and names them. The audit records the signed description; the spool carries that description and the original assertion.
 
 The maintenance runner (`aqmasd maint-run` as root, [SETUP.md](SETUP.md)) independently verifies the WebAuthn signature against its pins, UV, RP/origin, signed issuance time, replay record and installed identity, then re-fetches the manifest from **every configured source** (GitHub, and the second source when one is configured; an unreachable or disagreeing configured source refuses the install) and hands them to the installer embedded in the release. The installer checks the running binary against the root-owned installed record. Git fetch is sandboxed, with only the read-only deploy key for an SSH remote and nothing at all for an HTTPS one; it independently checks the latest stable tag, main VERSION, both ancestry relationships and exact target commit. Module fetch uses the Go proxy/checksum database, `-mod=readonly`, no `GONOSUMDB`, and checks that dependency files did not change. Build and tests have **no external network**, broker sockets, keys or writable host paths beyond their private workspace. Only bounded copies of four fixed outputs are extracted, unprivileged, for hashing in root-owned staging.
 
-Verified executables install by rename, preserving the old inode. A synced root-owned rollback journal precedes activation. An unhealthy restart restores `aqmasd.prev`; the path unit also recovers an interrupted activation after boot. Cache publication follows process-identity and database health checks. Binary rollback does not reverse database migrations: require backwards-compatible migrations for self-update. For a breaking migration, take a consistent SQLite backup and perform a supervised manual upgrade. If recovery fails, stop the path unit, inspect the journal and hashes, and restore the compatible database backup if necessary before re-enabling.
+Verified executables install by rename, preserving the old inode. A synced root-owned rollback journal precedes activation. An unhealthy restart restores `aqmasd.prev`; the path unit also recovers an interrupted activation after boot. Cache publication follows process-identity and database health checks. Binary rollback does not reverse database migrations: require backwards-compatible migrations for self-update. For a breaking migration, take a consistent SQLite backup and perform a supervised manual upgrade.
+
+**When the rollback fails too** (the previous binary is not healthy within 20 seconds either, or `aqmasd.prev` is not the recorded binary), the installer writes `URGENT: automatic rollback failed; inspect aqmasd and its database.`, exits with an error and keeps its journal (`/var/lib/aqmas-maint/pending-rollback.json`). The journal starts the runner again, and every attempt restarts aqmasd, so the runner counts them: after six failed attempts it renames the journal to `pending-rollback.json.stuck`, which ends the restarts, ends the Upgrade task as failed with "Automatic retries stopped" and the command below, and refuses every new task until a person has dealt with it. A journal that is still there after a pass is a failed restore whatever the installer's exit status was. At the machine: inspect aqmasd (`journalctl -u aqmasd -u aqmas-maint`), the journal and the hashes of `/usr/local/bin/aqmasd` and `aqmasd.prev`, and restore the compatible database backup if necessary. Then either have the runner restore the previous broker once more (`sudo mv /var/lib/aqmas-maint/pending-rollback.json.stuck /var/lib/aqmas-maint/pending-rollback.json`; one attempt for each time the file is put back), or, once the installed binary is the one `/var/lib/aqmas-releases/latest.json` names and aqmasd is healthy, remove the `.stuck` file.
 
 **Rolling back from 0.10.0 to an earlier release.** The 0.10.0 additions are tables and
 columns an earlier binary ignores, so it starts and serves. Three things it does not know,
@@ -495,6 +497,39 @@ install is unaffected. By hand:
   `s`), which 0.12.0 does not read: delivering that set fails authentication on 0.12.0 until
   the key is stored again. Proposals waiting at the rollback with such names cannot be
   committed. Nothing else is stored differently ([API.md](API.md) "Env names").
+
+**The tunnel unit of a bastion installed with 0.27.0 or earlier: a change by hand** (decision
+`261224-204036-01`). Up to 0.27.0 the shipped `cloudflared-aqmas.service` had no `User=`:
+cloudflared ran as root with its capabilities dropped, which does not keep a process of uid 0
+from reading root's files or from having systemd start a unit as root. The unit now runs it
+as an unprivileged dynamic account and hands it its two files as systemd credentials. An
+upgrade never replaces unit files, so an existing installation keeps the old unit until this
+is done on the machine, from a root shell that does not depend on the tunnel (the approval
+page is unreachable while the tunnel is down):
+
+1. Keep the old unit: `cp /etc/systemd/system/cloudflared-aqmas.service /root/cloudflared-aqmas.service.old`.
+2. Give the tunnel credentials their fixed name, root-only:
+   `install -o root -g root -m 0600 /etc/cloudflared/<TUNNEL-UUID>.json /etc/cloudflared/aqmas.json`.
+3. In `/etc/cloudflared/aqmas.yml` (root:root 0600) set
+   `credentials-file: /run/credentials/cloudflared-aqmas.service/credentials.json`: the path
+   the service sees, not a file on disk.
+4. Install `deploy/bastion/cloudflared-aqmas.service` of the new release as
+   `/etc/systemd/system/cloudflared-aqmas.service` (root:root 0644). A tunnel run from a token
+   changes two lines, as the unit's header says.
+5. `systemctl daemon-reload`, then `systemctl restart cloudflared-aqmas`. Check
+   `systemctl is-active cloudflared-aqmas`, that
+   `ps -o uid= -p "$(systemctl show -p MainPID --value cloudflared-aqmas)"` prints a number
+   other than 0, and that the approval page loads.
+
+If the tunnel does not come up, `journalctl -u cloudflared-aqmas -n 50` says why (a
+credential file that is missing stops the unit before cloudflared starts). To go back, put
+the old `credentials-file` line and the old unit back, reload and restart. A bastion that
+runs the tunnel from `cloudflared.service`, the unit cloudflared's own
+`cloudflared service install` writes, runs it as root as well: move it to this unit the same
+way (`systemctl disable --now cloudflared`, then steps 2 to 5 and `systemctl enable
+cloudflared-aqmas`). Nothing in aqmasd depends on which unit runs the tunnel: the new unit
+works with every release, a rollback of aqmasd leaves it alone, and "Restart cloudflared"
+restarts whichever is installed.
 
 **Rolling back from 0.27.0 to 0.26.0.** The automatic rollback right after an
 install is unaffected. Going further back, to 0.25.0, also needs the 0.26.0 notes below.
