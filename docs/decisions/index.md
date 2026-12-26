@@ -11,6 +11,29 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Agent API: target key readings and limits (security review of 0.27.0)
+
+- `261224-202706-01-target-key-reading-address-and-words.md`: the broker's own reading of a
+  proposed target's host key checks the address of every connection it makes, after the name
+  was resolved on the bastion (no loopback, link-local, multicast or unspecified address;
+  `localhost` and names under it are refused at the proposal); such an address cannot be
+  approved whatever key the agent gave; a failed reading is one of the broker's own fixed
+  sentences with its kind in `scan_result`, and nothing the machine sent is repeated; the
+  agent's key may still be pinned unchecked when a machine answered without a key, and the
+  card says so (the owner's to confirm, with the fixed sentences); a key the broker reads is
+  held to the 2048-bit RSA floor; a second reading only when a machine answered.
+- `261224-203153-01-per-host-hourly-bounds.md`: one host may make 120 requests an hour that
+  wait for the owner (SSH, exec, Cloudflare and bastion together, whatever became of them;
+  requests approved as they are made are not counted), have 12 upgrade outcomes an hour
+  recorded with its fleet check-ins, and have 60 commands an hour refused by the static
+  analysis before the answer is 429; the last two counts are in memory; no configuration key
+  and no schema change; the numbers are the owner's to confirm.
+- `261224-203647-01-enrolment-limits-by-source.md`: the 3 enrolments of one source are
+  counted per IPv4 address or IPv6 /64, and include those denied or lapsed in the last hour
+  (a denial does not make room for the same source); the limits are checked in a read before
+  the body is read and again in the transaction; at most 4 polls of one enrolment at once;
+  seven sources can still hold all 20 places, which only a gate held by the owner (an
+  enrolment window or code) would end: not built, the owner's to decide.
 ## Plain text: one list of characters for every text a host writes (not released)
 
 - `261224-203937-01-plain-text.md`: one list (`internal/plaintext`, the page's `visibleText`

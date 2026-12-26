@@ -207,6 +207,9 @@ func (s *Server) handleBastionCreate(w http.ResponseWriter, r *http.Request, h *
 		if err := s.pendingRoom(ctx, q, h.ID, now); err != nil {
 			return err
 		}
+		if err := s.requestRoom(ctx, q, h.ID, now); err != nil {
+			return err
+		}
 		// Not InsertPersonalRequest: a bastion request has no catalogue binding.
 		if err := q.InsertRequest(ctx, req); err != nil {
 			return err

@@ -148,8 +148,10 @@ earlier broker). The listing is not audited; what a host then asks for is.
 `EnrollRequest {hostname, class?, csr_pem, ssh_host_key_fingerprints[]?, note?, poll_token}` ->
 `201 EnrollResponse {id, status:"pending", approve_url, poll_after_ms}`.
 
-- `hostname`: `[a-z0-9][a-z0-9-]{0,62}`; the CSR's CommonName must equal it. CSR key: ECDSA
-  P-256 or Ed25519.
+- `hostname`: `[a-z0-9][a-z0-9-]{0,62}`. CSR key: ECDSA P-256 or Ed25519. Only the CSR's key
+  and signature are used: its subject and extensions are ignored (the CLI writes the host name
+  as the CommonName, the broker does not compare it), and the certificate's CommonName is
+  always the approved `hostname`.
 - `ssh_host_key_fingerprints`: `SHA256:...` of the host's `/etc/ssh/ssh_host_*_key.pub`
   (best effort; self-reported, anyone can copy them with `ssh-keyscan`: display only).
 - `poll_token`: 32-128 random characters the enrolling host keeps. Only polls presenting it
@@ -161,11 +163,17 @@ earlier broker). The listing is not audited; what a host then asks for is.
   the passkey-approved class with the enrollment, never trusting a class on an access request.
 - If a host of that name is enrolled, approving the enrollment **replaces** it (old client
   certificate revoked at once, its pending requests expired); the card shows risk `high`.
-- Limits: 20 pending enrollments in total, 3 per source address (429 `rate_limited`).
-  Undecided enrollments expire after `ttl.enrollment_expiry_seconds` (1 h).
+- Limits (429 `rate_limited`): 20 pending enrollments in total, and 3 per source. A source
+  is an IPv4 address or the /64 of an IPv6 address. Its 3 are the enrollments that wait, or
+  that were made in the last hour and denied or left to expire: denying one does not make room
+  for another from the same source before the hour is over; approved ones do not count. The
+  limits are checked before the body is read, and an attempt they refuse writes nothing. They
+  do not bound a party with many addresses: seven sources can hold all 20 places until the
+  owner denies them or they expire. Undecided enrollments expire after
+  `ttl.enrollment_expiry_seconds` (1 h).
 
 ### GET /v1/enroll/{id}  (no client cert; long-poll; header `X-Aqmas-Enroll-Token: <poll_token>`)
-404 without the right token. ->
+404 without the right token; 429 `rate_limited` beyond 4 polls of one enrollment at once. ->
 `EnrollStatus {id, status: pending|approved|denied|expired, client_cert_pem?, ca_cert_pem?}`.
 The certificate is returned once; afterwards `status` stays `approved` without it. The CLI
 refuses a certificate whose key is not the CSR's or whose CN is not the requested name, and
@@ -200,6 +208,11 @@ checks it against `ca_cert_pem`.
 - At most 5 pending requests per host (429 `rate_limited`). Undecided requests expire after
   `ttl.pending_expiry_seconds` (10 min). Requests from a revoked or replaced host cannot be
   approved and are expired on revoke.
+- At most 120 requests an hour from one host that wait for the owner (429 `rate_limited`),
+  whatever became of them, counted over SSH, exec, Cloudflare and bastion requests together:
+  each one notifies the owner, and a withdrawn request frees its pending slot at once. A
+  request approved as it is made (a standing approval, an exec template or rule, an automatic
+  Cloudflare scope) is not counted and never refused by this limit.
 - `approve_url` = `<public_base_url>/#r=<id>` (the UI scrolls to and highlights that card).
 
 ### GET /v1/requests/{id}  (long-poll)
@@ -2702,7 +2715,10 @@ Agent API (client certificate; the store must be cut over, else 404):
 * `POST /v2/target-proposals` `{name, address, port?, users[], aliases?, host_key?,
   exec_helper?, high_risk?, max_ttl_seconds?, reason}` → `TargetProposal` (pending, ten minutes,
   as an env proposal). Only a host with an active admission to the personal organisation (else
-  403 `not_admitted`). Checks: the name as a target name, the address as a host (not loopback, unspecified, link-local or multicast), port 1-65535
+  404 `not_admitted`). Checks: the name as a target name, the address as a host (an IP address
+  that is not loopback, unspecified, link-local or multicast, or a name other than `localhost`
+  and names under `.localhost`; a name is not resolved here, but when the broker reads the
+  host key, below), port 1-65535
   (default 22), 1-8 distinct login users, at most 8 aliases, `host_key` one public key line
   (`ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`, or `ssh-rsa` of at least 2048 bits; a comment
   is dropped), `exec_helper` an absolute path, `max_ttl_seconds` 0 or at least `[ttl]
@@ -2735,21 +2751,36 @@ ask again"):
   config_sha256?, review?, proposal_text?, target_text?, problems[], warnings[]}`. For `add`
   the broker reads the target's host key itself (a TCP connection and an SSH key exchange from
   the bastion, at most 10 s, asking for the agent's key type, or ed25519, ECDSA, RSA in that
-  order; it stops at the key and never logs in). `key`: `scanned` and its fingerprint (or
-  `scan_error`), `supplied` (the agent's) and its fingerprint, `match` and the key approving
-  pins:
+  order; it stops at the key and never logs in). The broker connects only to an address a
+  target may have: every address the connection is about to be made to, after a name was
+  resolved on the bastion, is checked against the rule for a proposed IP address (not
+  loopback, unspecified, link-local or multicast), and one refused address refuses the
+  reading. A key the broker reads is held to the 2048-bit RSA floor. `key`: `scanned` and its
+  fingerprint (or `scan_error` and `scan_result`), `supplied` (the agent's) and its
+  fingerprint, `match` and the key approving pins:
 
   | `match` | meaning | pinned |
   |---|---|---|
   | `match` | both, equal | the key |
   | `scanned` | the agent gave none | the broker's |
-  | `supplied` | the broker could not reach the target | the agent's (a warning says unchecked) |
+  | `supplied` | the broker read none (`scan_result` says whether anything answered) | the agent's (a warning says unchecked); none when `scan_result` is `address` |
   | `mismatch` | both, different (also when the machine does not offer the agent's key type) | none: cannot be approved |
   | `none` | neither | none: cannot be approved |
 
+  `scan_result` (absent when a key was read, and from an earlier broker) is `no_answer` (the
+  name did not resolve, the connection was refused or timed out), `answered` (a machine
+  answered, but no host key that can be pinned was read: not an SSH server, no algorithm in
+  common, a disconnect, silence after the connection, an RSA key below the floor) or `address`
+  (the address is, or resolves on the bastion to, one the broker does not connect to: a
+  problem, never approvable, whatever key the agent gave). `scan_error` is one of the broker's
+  own fixed sentences for the failure. Nothing the machine at the address sent is in it or
+  anywhere else in the answer: the proposing host chooses that machine. A second reading with
+  the usual key types is made only when the first, for the agent's key type, got an answer
+  without a key.
+
   `problems` say why it cannot be approved (a name in use, a clash with the served targets'
   names, aliases, addresses or principals, another target at the same address and port for a
-  shared login user or with a different pinned key, a host no longer admitted, a key problem above, a waiting configuration review
+  shared login user or with a different pinned key, a host no longer admitted, a key problem above, an address the broker does not connect to, a waiting configuration review
   or restart, a pin that cannot be read back); Deny is always possible. `review` is the
   configuration review the tap signs: exactly one target `added` (or `removed`), nothing else.
   `proposal_text` and `target_text` are the signed text's fields of those names, verbatim.
@@ -3257,7 +3288,8 @@ generic request endpoints (`/v1/requests…`, batches, windows) answer 404 or re
 * `POST /v1/bastion/requests {level, public_key, reason, ttl_seconds, requester}` → 201
   `RequestCreated`. `level`: `inspect` | `root`. `reason` is required. `ttl_seconds` 0 means
   the default (inspect 3600, root 1800); it is clamped to the level's maximum (root 3600).
-  `root` from a host or address that is not on root's allowlist → 403, nothing queued.
+  `root` from a host or address that is not on root's allowlist → 403, nothing queued. The
+  limits of `POST /v1/requests` apply (5 pending, 120 an hour that wait for the owner).
 * `GET /v1/bastion/requests/{id}?wait=` → `RequestStatus`. The grant is `{id, kind:"bastion",
   not_before, not_after, ssh{certificate, principals, target_host, target_address,
   target_port, login_user, known_hosts_line}}`. Inspect: the certificate on every poll. Root:
@@ -3803,7 +3835,9 @@ and templates: `internal/execspec`. Exec exists only after the organisation cut-
   never pending; the message is one line: `the command is too hard to read to put before the
   owner: <where>: <what>; ... Write a plainer command: ...` (where: `word N "text"`, `word N at
   "text"` or `stdin line N "text"`). Audited `exec_refused` (host, login user, target, argv,
-  stdin size, the findings). A high finding adds the flag `analysis`: high tier.
+  stdin size, the findings). After 60 refusals of one host in an hour, a further refused
+  command is 429 `rate_limited` and not audited (the count is kept in memory; a restart of the
+  broker starts it again). A high finding adds the flag `analysis`: high tier.
 * `201 RequestCreated`; `status` is already `approved` when a template, an exec "don't ask
   again" rule or an SSH standing rule decided it (never for the high tier).
 
@@ -4161,7 +4195,9 @@ cleared when the version changed. Informational only: nothing is decided by them
   from the process that replaced itself). A result is recorded, audited
   (`fleet_upgrade_upgraded` / `fleet_upgrade_failed`, actor `host:<name>`) and announced to
   open pages when it differs from the host's last one or that one is an hour old; the same
-  outcome again within the hour only counts as a check-in. 503 `unavailable` while the broker
+  outcome again within the hour only counts as a check-in. At most 12 outcomes of one host
+  are recorded in an hour (one per check-in interval), whatever they say: a report beyond
+  that only counts as a check-in too (the count is kept in memory). 503 `unavailable` while the broker
   is not serving normally (maintenance, migration): the CLI retries later. A bastion before
   0.13.0 answers 404: the CLI then does nothing.
 

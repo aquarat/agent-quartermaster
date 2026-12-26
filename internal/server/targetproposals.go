@@ -23,9 +23,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -136,12 +139,27 @@ func parseHostKey(line string) (ssh.PublicKey, string, error) {
 	if _, ok := hostKeyAlgos[k.Type()]; !ok {
 		return nil, "", errors.New("a host key is ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa")
 	}
-	if ck, ok := k.(ssh.CryptoPublicKey); ok && k.Type() == ssh.KeyAlgoRSA {
-		if rk, ok := ck.CryptoPublicKey().(interface{ Size() int }); ok && rk.Size()*8 < 2048 {
-			return nil, "", errors.New("an RSA host key needs at least 2048 bits")
-		}
+	if weakRSA(k) {
+		return nil, "", errors.New("an RSA host key needs at least 2048 bits")
 	}
 	return k, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))), nil
+}
+
+// weakRSA reports an RSA key of fewer than 2048 bits: no such host key is pinned, whether an
+// agent gave it or the broker read it.
+func weakRSA(k ssh.PublicKey) bool {
+	if ck, ok := k.(ssh.CryptoPublicKey); ok && k.Type() == ssh.KeyAlgoRSA {
+		rk, ok := ck.CryptoPublicKey().(interface{ Size() int })
+		return ok && rk.Size()*8 < 2048
+	}
+	return false
+}
+
+// proposableIP reports whether ip may be a proposed target's address: a machine's own LAN or
+// public address, so not loopback, link-local, multicast or unspecified. checkProposed applies
+// it to an address written as an IP, keyscan to every address it is about to connect to.
+func proposableIP(ip net.IP) bool {
+	return !(ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast())
 }
 
 // checkProposed validates and normalises what an agent proposes (the parts of a [[targets]]
@@ -154,7 +172,10 @@ func checkProposed(in api.ProposedTarget, ttl config.TTL) (api.ProposedTarget, e
 	if !sshtarget.ValidHost(in.Address) {
 		return out, errBad("address: an IP address or a host name")
 	}
-	if ip := net.ParseIP(strings.Trim(in.Address, "[]")); ip != nil && (ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()) || strings.EqualFold(in.Address, "localhost") {
+	// A name is checked for what it resolves to when the broker reads the host key (keyscan):
+	// nothing is resolved here, where a host asks. localhost and names under it are loopback
+	// by definition.
+	if ip := net.ParseIP(in.Address); ip != nil && !proposableIP(ip) || strings.EqualFold(in.Address, "localhost") || strings.HasSuffix(strings.ToLower(in.Address), ".localhost") {
 		return out, errBad("address: a machine's own LAN or public address (not loopback, link-local, multicast or unspecified)")
 	}
 	if out.Port == 0 {
@@ -470,18 +491,108 @@ func keyFingerprint(line string) string {
 	return ssh.FingerprintSHA256(k)
 }
 
+// A scanFailure is why the broker's own reading of a host key failed, one of a fixed set. The
+// machine at the address is chosen by the proposing host, and an SSH error quotes what the
+// other side sent: the card gets the broker's words for the failure, never the machine's.
+type scanFailure int
+
+const (
+	scanAnswered    scanFailure = iota // something answered, but with no host key the broker could read
+	scanNoAlgorithm                    // an SSH server with no algorithm in common with the broker
+	scanStalled                        // it accepted the connection and sent no host key in time
+	scanWeakKey                        // its host key is an RSA key below the floor (weakRSA)
+	scanNoName                         // the name does not resolve on the bastion
+	scanRefused                        // the connection was refused
+	scanTimeout                        // no answer in time
+	scanUnreachable                    // any other failure to connect
+	scanAddress                        // not an address the broker connects to (proposableIP)
+)
+
+func (f scanFailure) Error() string {
+	switch f {
+	case scanNoAlgorithm:
+		return "the machine speaks SSH but offers no key exchange, cipher or host key type the broker accepts"
+	case scanStalled:
+		return fmt.Sprintf("the machine accepted the connection but sent no host key within %d s", keyscanTimeout/time.Second)
+	case scanWeakKey:
+		return "the machine's host key is an RSA key of fewer than 2048 bits"
+	case scanNoName:
+		return "the name does not resolve on the bastion"
+	case scanRefused:
+		return "connection refused"
+	case scanTimeout:
+		return fmt.Sprintf("no answer within %d s", keyscanTimeout/time.Second)
+	case scanUnreachable:
+		return "no connection from the bastion"
+	case scanAddress:
+		return "the address is, or resolves on the bastion to, a loopback, link-local, multicast or unspecified address"
+	}
+	return "the machine answered, but not with an SSH host key the broker could read"
+}
+
+// result is the failure as api.TargetKeyCheck.ScanResult.
+func (f scanFailure) result() string {
+	switch f {
+	case scanAddress:
+		return api.TargetScanAddress
+	case scanNoName, scanRefused, scanTimeout, scanUnreachable:
+		return api.TargetScanNoAnswer
+	}
+	return api.TargetScanAnswered
+}
+
+// scanFailureOf is err as a scanFailure (any other error: scanAnswered, the class that
+// claims least).
+func scanFailureOf(err error) scanFailure {
+	var f scanFailure
+	if errors.As(err, &f) {
+		return f
+	}
+	return scanAnswered
+}
+
 // keyscan reads the host key the target presents (the first of algos it offers). It stops at
-// the key: no login is attempted.
+// the key: no login is attempted. It connects only to an address a target may have
+// (proposableIP), whatever a name resolves to. Its errors are scanFailures.
 func keyscan(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error) {
+	return scanHostKey(ctx, address, port, algos, proposableIP)
+}
+
+// scanHostKey is keyscan with the rule for the addresses it may connect to.
+func scanHostKey(ctx context.Context, address string, port int, algos []string, allow func(net.IP) bool) (ssh.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, keyscanTimeout)
 	defer cancel()
-	d := net.Dialer{}
+	// The rule is applied to the address of each connection attempt, after the name was
+	// resolved and just before the socket connects: no second lookup can answer differently.
+	// One refused address refuses the reading, even where another address of the name answers.
+	var refused atomic.Bool
+	d := net.Dialer{Control: func(_, to string, _ syscall.RawConn) error {
+		if ap, err := netip.ParseAddrPort(to); err != nil || !allow(net.IP(ap.Addr().Unmap().AsSlice())) {
+			refused.Store(true)
+			return scanAddress
+		}
+		return nil
+	}}
 	addr := net.JoinHostPort(address, strconv.Itoa(port))
 	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("could not connect to %s: %w", addr, err)
+	if conn != nil {
+		defer conn.Close()
 	}
-	defer conn.Close()
+	var noName *net.DNSError
+	var ne net.Error
+	switch {
+	case refused.Load():
+		return nil, scanAddress
+	case err == nil:
+	case errors.As(err, &noName):
+		return nil, scanNoName
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return nil, scanRefused
+	case errors.As(err, &ne) && ne.Timeout():
+		return nil, scanTimeout
+	default:
+		return nil, scanUnreachable
+	}
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 	var got ssh.PublicKey
@@ -492,10 +603,14 @@ func keyscan(ctx context.Context, address string, port int, algos []string) (ssh
 	if got != nil {
 		return got, nil
 	}
-	if err == nil {
-		err = errors.New("no host key")
+	var noAlgo *ssh.AlgorithmNegotiationError
+	switch {
+	case errors.As(err, &noAlgo):
+		return nil, scanNoAlgorithm
+	case errors.As(err, &ne) && ne.Timeout():
+		return nil, scanStalled
 	}
-	return nil, fmt.Errorf("SSH handshake with %s: %w", addr, err)
+	return nil, scanAnswered
 }
 
 // checkKey compares the broker's reading of the host key with the agent's.
@@ -514,16 +629,22 @@ func (s *Server) checkKey(ctx context.Context, t api.ProposedTarget) *api.Target
 		scan = keyscan
 	}
 	got, err := scan(ctx, t.Address, t.Port, algos)
-	if err != nil && want != nil {
+	if f := scanFailureOf(err); err != nil && want != nil && (f == scanAnswered || f == scanNoAlgorithm) {
 		// The machine may simply not offer the agent's key type: then it does not have the
-		// agent's key. Only a machine that cannot be reached at all leaves the agent's key
-		// standing (review finding: an unoffered type must not read as "unreachable").
+		// agent's key (review finding: an unoffered type must not read as "unreachable"). Only
+		// a machine that answered is asked again: nothing else is worth a second connection.
 		if k, err2 := scan(ctx, t.Address, t.Port, hostKeyAlgos[""]); err2 == nil {
 			got, err = k, nil
 		}
 	}
+	if got != nil && want == nil && weakRSA(got) {
+		// The floor an agent's key is held to (an agent's key never equals such a key, so with
+		// one this is a mismatch below).
+		got, err = nil, scanWeakKey
+	}
 	if err != nil {
-		c.ScanError = err.Error()
+		f := scanFailureOf(err)
+		c.ScanError, c.ScanResult = f.Error(), f.result()
 	} else {
 		c.Scanned = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(got)))
 		c.ScannedFingerprint = ssh.FingerprintSHA256(got)
@@ -539,6 +660,9 @@ func (s *Server) checkKey(ctx context.Context, t api.ProposedTarget) *api.Target
 		c.Match, c.Pinned = "supplied", c.Supplied
 	default:
 		c.Match = "none"
+	}
+	if c.ScanResult == api.TargetScanAddress {
+		c.Pinned = "" // cannot be approved (targetDerive)
 	}
 	c.PinnedFingerprint = keyFingerprint(c.Pinned)
 	return c
@@ -589,13 +713,23 @@ func (s *Server) targetDerive(ctx context.Context, sess string, in api.TargetCha
 			pinKey = s.checkKey(ctx, t)
 		}
 		pl.key = pinKey
-		switch pinKey.Match {
+		match := pinKey.Match
+		if pinKey.ScanResult == api.TargetScanAddress {
+			// Whatever the agent gave: the address is not one a target may have.
+			match = "address"
+			pl.problems = append(pl.problems, pinKey.ScanError+", which the broker does not connect to: the proposal must name the machine's own LAN or public address")
+		}
+		switch match {
 		case "mismatch":
 			pl.problems = append(pl.problems, "the host key the broker read differs from the one the agent gave: someone may be in the middle, or the agent read another machine. Check the machine and ask for a new proposal")
 		case "none":
 			pl.problems = append(pl.problems, "the broker could not read the host key ("+pinKey.ScanError+") and the agent gave none: there is no key to pin")
 		case "supplied":
-			pl.warnings = append(pl.warnings, "The broker could not reach the target to read its host key ("+pinKey.ScanError+"): approving pins the key the agent gave, unchecked.")
+			lead := "The broker could not reach the target to read its host key"
+			if pinKey.ScanResult == api.TargetScanAnswered {
+				lead = "A machine answered at the address, but the broker could not read its host key"
+			}
+			pl.warnings = append(pl.warnings, lead+" ("+pinKey.ScanError+"): approving pins the key the agent gave, unchecked.")
 		}
 		if slices.ContainsFunc(live, func(c config.Target) bool { return c.Name == t.Name }) {
 			pl.problems = append(pl.problems, "a target named "+t.Name+" exists already")
