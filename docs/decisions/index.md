@@ -11,6 +11,27 @@ while working on aqmas (design choices included, not only the owner's). Records 
 2026-11-30 were not kept here; the design documents (`DESIGN.md`, `ORGANISATIONS.md`, ...) hold
 those decisions in their "owner decisions" sections.
 
+## Notices of what was applied (security review of 0.27.0)
+
+- `261224-202650-01-applied-notice-text.md`: the notice of an applied decision is built in two
+  parts: a fixed part (item, action, what for, host, TTL, the rule, the Ref, `INDEFINITE`,
+  `beyond soft cap`) in one order and never cut, then the text the requester chose (Cloudflare
+  scope parameters, a command), which alone is shortened; a rule is named in the unit it was
+  signed in (`standing 4h`, `standing 3600s`, `standing INDEFINITE`); an ntfy text is at most
+  1000 bytes (was 300), cut between characters. Awaits the owner's confirmation.
+- `261224-203244-01-github-write-notices.md`: what a GitHub write is announced as (push,
+  merge, approval) is set by the rule that recognises the call, not read from the route text,
+  so a pull request merged over REST or GraphQL is announced; a pull request set to merge
+  automatically or queued to merge is announced too (awaits the owner's confirmation); the
+  audit route of a GraphQL mutation names mutations spread from a fragment.
+- `261224-203757-01-batch-window-renewal-notices.md`: a batch sends one notice for each member
+  and a window click one for its decision, each with what was applied (as a tap's notice) and
+  the batch or window; renewing an automatic approval is announced with the time it now ends.
+  One notice per member awaits the owner's confirmation.
+- `261224-204016-01-github-push-detail.md`: a gzip-coded push is inflated to read its ref
+  updates for the audit row and the notice (another content coding on a push is refused); a
+  list of ref updates not read to its end says so. Reading instead of refusing gzip awaits
+  the owner's confirmation.
 ## Data tree: a read rule's grants, the audit branch, refused proposals, the owner's routes (security review of 0.27.0)
 
 - `261224-202545-01-tree-rule-grants.md`: ending a "don't ask again" rule for reads ends

@@ -334,7 +334,12 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   above 4 h (the UI does not offer them there).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
-  page that showed something else is noticed on the phone.
+  page that showed something else is noticed on the phone. The rule is named in the unit it
+  was signed in: `standing 1h` (`standing_hours`), `standing 3600s` (`standing_seconds`),
+  `standing INDEFINITE`; `standing 0h` means the approval made no rule. A grant until revoked
+  reads `ttl INDEFINITE`. These fields and the Ref are never cut; text whose length the
+  requester chose (Cloudflare scope parameters, a command) follows after `: ` and is what is
+  shortened (NOTIFICATIONS.md "After a decision: what was applied").
 
 ### Notifications (Settings → Notifications)
 
@@ -1024,7 +1029,9 @@ exit 3. The forms below show the personal item without a path.
 - Challenges/decisions use the same endpoints (`/api/ui/requests/{id}/challenge|decide`,
   `/api/ui/standing/{id}/...`, `/api/ui/grants/{id}/...`) with the 5.4 canonical text.
 - After every Cloudflare decision aqmasd pushes what it applied:
-  `aqmas: approve cloudflare cf.dns.edit zone=example.com (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]`.
+  `aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]: zone=example.com`.
+  The scope parameters come last and are the only part that is shortened
+  (NOTIFICATIONS.md "After a decision: what was applied").
 - Audit entries for Cloudflare: `cf_auto_approve`, `cf_write`, `cf_refused`, `cf_token_mint`,
   `cf_token_delete`, `cf_token_orphan` (object `grant:<id>` or `request:<id>`).
 
@@ -1615,6 +1622,9 @@ advance idle. Close/reload drops secrets, logout ends that session's windows,
 and a signed authority change fences old windows in SQLite. Security → Buckets can close
 from another live owner session. A forwarded HTTP request or issued grant is
 not recalled by closing a window. A window click is not a passkey signature.
+Each applied click, and each member of an applied batch, is announced on ntfy with what was
+applied, as a tap's decision is, and with its window or batch
+(NOTIFICATIONS.md "After a decision: what was applied").
 # Env sets: immutable revisions and collection
 
 The sealed runtime resolves `GET /v2/env/set?path=org/service/set` only for
@@ -3146,7 +3156,8 @@ upgrade, from the first start of 0.24.0. Then matching requests are pending requ
   `params` = the compact JSON of `{kind, key, org_id, organisation, what, seconds}`; 409 when
   the setting is not on in its policy. `POST /api/ui/auto-approvals/renew {challenge_id,
   assertion}` → `{ok}`, re-checked against the policy in the transaction; audited
-  `auto_approval_renew`.
+  `auto_approval_renew` and announced on ntfy with the time it now ends (`aqmas: automatic
+  approval renewed until 2026-12-25 20:40 UTC [ref ABC123]: exec template uptime`).
 * `POST /api/ui/auto-approvals/off {id}` → `{ok}`, no tap (it only takes access away; the
   owner or an approver of the setting's organisation); 409 when it lapsed or is off already
   (one with no time limit yet, listed `live` with `expires_at` 0, gets one and is turned off).
@@ -4014,8 +4025,11 @@ Example (`github-approve`; the owner kept one of two repositories; IDs shortened
 `github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
 repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
-admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
-approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
+admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges (also a
+pull request set to merge automatically or queued to merge) and approvals `aqmas: build-1
+pushed [ref ABC123]: acme-dev/web refs/heads/fix-42 new 1a2b3c4`, `aqmas: build-1 merged [ref
+ABC123]: acme-dev/web pulls/7/merge` (the host, what it did and the Ref whole; the
+repositories and the detail after them, shortened if long; GITHUB.md §3.2); a token within
 ten days of its expiry, or expired at most three days ago, `aqmas: the GitHub main token of
 personal/github/owner expires in 4 days (4 Dec 2026): make a new one and Replace it in the
 Vault` (title `aqmas: GitHub token`, link `/#/vault/SET_ID`), from 09:00 broker local time, at
