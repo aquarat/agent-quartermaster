@@ -35,6 +35,47 @@ on every card and the CLI prints it with every request and enrollment, so the ow
 a card to the terminal that asked (an agent relays `approve_url`, so a highlighted card alone
 proves nothing).
 
+**Plain text** (decision `261224-203937-01`). Text that a host writes and a person or another
+agent reads (a reason, an enrolment note, a requester field, a workload label, the text of an
+issue to file, a description a host proposes) is plain text: valid UTF-8 without
+
+- control characters (C0, DEL, C1; a line feed and a tab only where the field says lines are
+  allowed),
+- Unicode format characters (general category Cf: zero-width space, joiner and non-joiner,
+  left-to-right and right-to-left marks, every direction embedding, override and isolate, the
+  soft hyphen, the word joiner, the byte order mark, interlinear annotation and tag
+  characters),
+- private-use characters, the line and paragraph separators (U+2028, U+2029),
+- variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF, the Mongolian ones) and the
+  characters that draw nothing (U+034F, U+115F, U+1160, U+17B4, U+17B5, U+3164, U+FFA0).
+
+Letters of any script, combining accents and emoji that need none of the above are plain. An
+emoji written with a joiner or a variation selector (U+200D, U+FE0F) is not: send the text
+without it. One list (`internal/plaintext`; the page's `visibleText` marks every character on
+it and, since the page only shows, may mark others too, such as blank characters that are not
+the space; `test/vectors/plaintext.json` holds the cases both are checked against) is used
+three ways:
+
+- **Refused at input.** The answer is 400 `bad_request`, and its message ends with the first
+  such character and where it is, in ASCII: `...; character 9 is U+200D (zero width joiner,
+  part of some emoji): only one line without control, format or invisible characters is
+  accepted; send the text without it`. Nothing is stored. A CLI of any version prints the
+  message; a current one refuses such a `--why` itself, in the same words, for SSH,
+  Cloudflare, bastion and exec requests (the commands that already checked it).
+- **Written out where a record is kept.** Text that can no longer be refused (a path, a name
+  or a hostname of a call that was already forwarded or refused) goes into its audit row on
+  one line with each such character as `⟨U+XXXX⟩`, a line feed included. The page shows text
+  already stored the same way.
+- **Replaced where the text is one short line.** A notice (ntfy, browser push) has a space
+  for it (dropped in a browser push), and the CLI prints `?` for it in everything it prints
+  that the broker or an upstream sent. The CLI never refuses what a broker sends for this.
+
+Text the owner types where its own rule is given (a refusal reason, a passkey nickname, a
+description the owner writes or edits) and the text of an exec command and of a configuration
+proposal keep those rules. The owner's fields that go through the broker's shared filter (a
+secret's note and link, a browser's label, the ntfy topic and a Forgejo address) follow this
+list.
+
 ## 1. Agent API (`https://<bastion>:8443`)
 
 TLS 1.3. The server presents **leaf + internal CA**; the leaf has the `serverAuth` EKU only
@@ -117,7 +158,7 @@ earlier broker). The listing is not audited; what a host then asks for is.
   see the enrollment (below), so someone who learns the id from the approve link or the push
   notification cannot collect the once-only certificate first. The CLI also prints the CSR
   key fingerprint (`client key: SHA256:<hex>`), which the card shows as "Client key".
-- `note`: at most 500 bytes.
+- `note`: at most 500 bytes of plain text (above; line feeds and tabs allowed).
 - `class`: `agent` (default) or `owner-device` (CLI `--owner-device`). The server stores
   the passkey-approved class with the enrollment, never trusting a class on an access request.
 - If a host of that name is enrolled, approving the enrollment **replaces** it (old client
@@ -150,8 +191,12 @@ checks it against `ca_cert_pem`.
   authorized_keys format (ephemeral, generated per request by the CLI).
 - `Requester {tool, session_id?, cwd?, pid?, user}`: self-reported (`tool` = `claude-code` /
   `opencode` / `owner-cli` / `other`); **untrusted, display only**. `session_id` at most 128
-  bytes, `cwd` 1024 (`api.Max*Bytes`; the CLI truncates on a UTF-8 boundary).
-- `reason`: at most 500 **bytes** of UTF-8, no control characters; **untrusted, display only**.
+  bytes, `cwd` 1024 (`api.Max*Bytes`; the CLI truncates on a UTF-8 boundary). Each is one
+  line of plain text (above); the CLI sends its user name, session ID and working directory
+  with any other character already written as `⟨U+XXXX⟩`, so that a directory name cannot
+  make every request from it fail.
+- `reason`: at most 500 **bytes** of plain text (above; line feeds and tabs allowed here, one
+  line in every other kind of request); **untrusted, display only**.
 - `ttl_seconds`: clamped to `[ttl.min_seconds, min(ttl.max_seconds, target max_ttl_seconds)]`
   (defaults 60 s .. 8 h; 0 means `ttl.default_seconds`, 30 min). A target with
   `source_address = false` has a `max_ttl_seconds` of at most 3600 (3600 when unset); before
@@ -260,7 +305,8 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
 | `GET /api/ui/session` (no session needed) | | `UISession {authenticated, owner: {name, passkeys}}` |
 | `POST /api/ui/login/begin` | `{}` | `CeremonyBegin {challenge_id, public_key}`; 409 `conflict` when no passkey exists yet (UI shows the enroll-code form) |
 | `POST /api/ui/login/finish` | `LoginFinish {challenge_id, assertion}` | `OK {ok}` + session cookie |
-| `POST /api/ui/logout` | `{}` | `OK` |
+| `POST /api/ui/logout` | `{}` | `OK`; ends the calling session only |
+| `POST /api/ui/logout/all` | `{}` | `{ok, sessions}`: "Sign out everywhere" (below); `sessions` is how many ended |
 | `POST /api/ui/passkeys/register/begin` | `RegisterBegin`: first passkey `{enroll_code}`; later ones (session) `{challenge_id, assertion}` for a signed `passkey add` | `CeremonyBegin` (creation options; `residentKey` and UV required, `credProps` requested) |
 | `POST /api/ui/passkeys/register/finish` | `RegisterFinish {challenge_id, credential, name?}` (`name` = nickname) | `RegisterResult {ok, passkey: PasskeyInfo}` |
 | `POST /api/ui/passkeys/challenge` | `{action: "add", nickname?}` | `ChallengeResponse` (object `passkey`, id `new`, `new_nickname` = the nickname) |
@@ -347,7 +393,21 @@ lives on the server, keyed by `challenge_id` (no state in cookies).
   above 4 h (the UI does not offer them there).
 - After every decision aqmasd pushes what it **applied** to ntfy
   (`aqmas: approve ssh alice@db-1 for hosta, ttl 300s, standing 1h [ref ABC123]`), so a
-  page that showed something else is noticed on the phone.
+  page that showed something else is noticed on the phone. The rule is named in the unit it
+  was signed in: `standing 1h` (`standing_hours`), `standing 3600s` (`standing_seconds`),
+  `standing INDEFINITE`; `standing 0h` means the approval made no rule. A grant until revoked
+  reads `ttl INDEFINITE`. These fields and the Ref are never cut; text whose length the
+  requester chose (Cloudflare scope parameters, a command) follows after `: ` and is what is
+  shortened (NOTIFICATIONS.md "After a decision: what was applied").
+- **Sign out everywhere** (`POST /api/ui/logout/all`, Settings → Sessions; decision
+  `261224-202043-01`): ends every web session, the calling one included (its cookie is
+  cleared), and with them every approval window, what the sessions staged for the Vault and
+  their env drafts. It needs a session and the usual POST guards, no passkey tap: it only takes
+  access away, and an owner without a session gets one by signing in. Passkeys, hosts, grants,
+  rules, open buckets and notification channels are not touched. Audited `logout_all` (object
+  the passkey of the calling session, detail `sessions=N`) and announced on ntfy and to every
+  enabled browser with where it came from. It works in every mode `logout` works in. The
+  notices that say "sign out everywhere" mean this.
 
 ### Notifications (Settings → Notifications)
 
@@ -944,7 +1004,10 @@ On the agent API listener (`:8443`, mTLS client certificate required).
   JWT-passthrough upload routes).
 - Responses are Cloudflare's (status, body after redaction, whitelisted headers) plus
   `X-Aqmas-Grant-Used`, and for writes `X-Aqmas-Snapshot-Before`/`-After` and repeated
-  `X-Aqmas-Warning`.
+  `X-Aqmas-Warning`. `X-Aqmas-Dry-Run: true` (answers and refusals) marks a call aqmasd treated
+  as a dry run: a zone ruleset write whose query asks Cloudflare for one (`docs/CLOUDFLARE.md`
+  4.1). A `dry_run` parameter on any other call does not set it; the CLI marks `(dry run)` from
+  this header only.
 - aqmasd's own refusals are Cloudflare-shaped so tools print them:
   `{"success":false,"errors":[{"code":10403,"message":"aqmas <code>: <text>"}],"messages":[],"result":null}`
   with `X-Aqmas-Error: <code>`: `no_grant` (403: no offered grant covers the call, "no grant
@@ -1034,7 +1097,9 @@ exit 3. The forms below show the personal item without a path.
 - Challenges/decisions use the same endpoints (`/api/ui/requests/{id}/challenge|decide`,
   `/api/ui/standing/{id}/...`, `/api/ui/grants/{id}/...`) with the 5.4 canonical text.
 - After every Cloudflare decision aqmasd pushes what it applied:
-  `aqmas: approve cloudflare cf.dns.edit zone=example.com (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]`.
+  `aqmas: approve cloudflare cf.dns.edit (proxy) for hosta, ttl 7200s, standing 0h [ref ABC123]: zone=example.com`.
+  The scope parameters come last and are the only part that is shortened
+  (NOTIFICATIONS.md "After a decision: what was applied").
 - Audit entries for Cloudflare: `cf_auto_approve`, `cf_write`, `cf_refused`, `cf_token_mint`,
   `cf_token_delete`, `cf_token_orphan` (object `grant:<id>` or `request:<id>`).
 
@@ -1625,6 +1690,9 @@ advance idle. Close/reload drops secrets, logout ends that session's windows,
 and a signed authority change fences old windows in SQLite. Security → Buckets can close
 from another live owner session. A forwarded HTTP request or issued grant is
 not recalled by closing a window. A window click is not a passkey signature.
+Each applied click, and each member of an applied batch, is announced on ntfy with what was
+applied, as a tap's decision is, and with its window or batch
+(NOTIFICATIONS.md "After a decision: what was applied").
 # Env sets: immutable revisions and collection
 
 The sealed runtime resolves `GET /v2/env/set?path=org/service/set` only for
@@ -1658,8 +1726,10 @@ Metadata is the complete reviewed draft or release
 record (immutable IDs, path/title, revisions, admission, identity, manifest,
 mode, address and policy limits); the untrusted free-form reason is blank
 in the signed release. Approving a release opens the set's bucket until the
-values are collected (10 minutes at most). Every decision is a fresh individual tap, including
-denials; no window or batch approves an env release. Rotation
+values are collected (10 minutes at most). Every decision is a fresh tap, including
+denials: an individual one, or since 0.15.0 one Batch tap over the complete signed texts of
+several ordinary releases of one host ("Env releases in a Batch" above); no approval window
+decides an env release. Rotation
 means replacing the value at its provider as well as importing the new set.
 
 **Delivery modes.** `process` (`aqmas run`), `file` (`aqmas checkout`), `shell`
@@ -1676,7 +1746,8 @@ release needed its own tap. The owner relaxed that on purpose: an approval may c
 `standing_seconds` (the page offers 3600, 21600 and 86400; "just this once" is the
 default and nothing is preselected), at least 60 and at most the set's **longest don't
 ask again** (`standing_cap_seconds`: one hour unless the owner changes it with the vault
-action `standing-cap`, 0 turns it off, 86400 is the most), and only with a finite TTL.
+action `standing-cap`, 0 turns it off, the most is `ttl.rule_max_hours`, 24 hours unless
+set), and only with a finite TTL.
 The approval then also records a rule, under the ID of the approved release. A later
 `POST /v2/env/requests` is approved without a tap when all of this holds:
 
@@ -1994,8 +2065,8 @@ service or set row behind. The row itself (metadata only) is forgotten a day aft
   result that would not fit an env set (64 keys, 8192 bytes a value, 24 KiB together; checked
   against the set as it is, so a `put` onto a full set is refused at once), 429 when the host
   already has five things pending (proposals count with requests, env releases and signing
-  requests). The request body is limited to 64 KiB like every agent route; a set near its
-  24 KiB limit whose values need heavy JSON escaping may not fit in one import.
+  requests). The request body is limited to 512 KiB, as on the other routes that carry a
+  set's values (`POST /v2/env/upload`, the collect); every other agent route takes 64 KiB.
 * `GET /v2/env/proposals/{id}[?wait=SECONDS]` → the Proposal (long-poll like
   `GET /v1/requests/{id}`: it answers as soon as the proposal is no longer pending), only to
   the proposing host at the address it proposed from; 404 otherwise. The host can read the
@@ -2125,7 +2196,11 @@ organisation-scoped brokers only (the Vault's own condition).
 
 * `text`: at most 1000 characters (Unicode code points), plain text; line breaks (LF) are
   kept; no other control character, no U+2028/U+2029, no bidirectional embedding, override or
-  isolate control; no space or line break at either end. `""` = none.
+  isolate control; no space or line break at either end. `""` = none. That is the rule the
+  page and the broker check for the owner's own text and for stored descriptions. What a
+  **host proposes** must also be plain text in full ("Plain text" at the top: no format or
+  invisible characters in `text`, a fact's `label` or its `value`), and is refused with the
+  character named.
 * `url`: `""` or one link of at most 300 characters matching `describe.LinkRE` (the page runs
   the same expression): lower-case `http://` or `https://`; a host that is a DNS name of
   letters, digits and inner hyphens, a dotted IPv4 address or a bracketed IPv6 literal (no
@@ -2757,7 +2832,14 @@ card with a pinned passkey (setup/run, as every queued task), and the root runne
   `setup.params` the canonical `{"old_sha256":…,"config":…}`). The page shows the line
   difference against `GET /api/ui/config/file` (`{text, sha256, path, max_bytes}`, the owner's
   session), but only after checking that file's SHA-256 is the signed `old_sha256`; otherwise
-  it says the proposal would be refused. The card is marked "Changes aqmas itself".
+  it says the proposal would be refused. The card is marked "Changes aqmas itself". That
+  route needs only a session, so it refuses what `GET /v2/config` refuses, with the same 409:
+  a file that holds `[ntfy] topic_url` (the page shows the topic only after a passkey tap of
+  its own, "Notifications") or one that does not parse; the card then says it cannot show the
+  difference, and no proposal can be waiting against such a file. 404 when the broker was not
+  started from a file. A read that is answered is audited `config_file_read` (object `config`,
+  detail `sha256=… passkey=…`), once per session and version of the file (decision
+  `261224-202043-02`).
 * The signed setup canonical's `params` may be up to 48 KiB for `config-apply` (16 KiB for
   every other task).
 * The runner checks again, itself: the file on the machine has `old_sha256`, the new one
@@ -2846,7 +2928,7 @@ set_title, kind, revision`.
 | `secret-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, note, url, attempt_id, enc, ciphertext, commitment` | target fields of the new set (`kind` `secret`, `revision` 0), `attempt_id, recipient, env_name, note, url, commitment, result_revision` (1); 400 when `env_name` is blocked | `{set_id, path, env_name}`; the set, its marker and revision 1 |
 | `secret-convert`, set ID | `note, url` | target fields (`kind` `env-set`), `env_name, note, url` | `{ok}`; the same set and revision, now a secret |
 | `standing-cap`, set ID of an env set, a secret or (0.24.0) an SSH key or a signing key | `standing_cap_seconds` (0 to `ttl.rule_max_hours`, 24 hours unless set, for every kind; whole minutes. Since 0.25.0 an env set or a secret may go above 24 hours too: kept in `set_standing_long`, with `set_standing` at 86400) | target fields, `old_standing_cap_seconds, standing_cap_seconds` | `{ok}`; the set's live "don't ask again" rules end (for a key, with the grants they approved) |
-| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md) |
+| `sign-approve`, `sign-deny`, `sign-revoke`; request ID | approve: `ttl_seconds, max_signatures`; for SSH logins (`use` `ssh-agent`) and for signing also `standing_seconds` (0.24.0: 60 to the key's limit, whole minutes; 400 for a hand-out, a key whose limit is off, or a denial) | target fields, `request_id, host, enrollment, address, scheme, fingerprint, items` (each `name, size, sha256` and, for a SHA-512 scheme, `sha512`), `requested_ttl_seconds, requested_max_signatures, ttl_seconds, max_signatures, admission_generation, policy_revision, service_revision, soft_cap_seconds, beyond_soft_cap`; for a request about an SSH key also `use`, with `fingerprint` in the `SHA256:...` form and `items` `[]`; `standing_seconds` only when nonzero, and for signing with it `standing_signatures_per_hour` (`ttl.signing_rule_per_hour`) | `{ok}`; with `standing_seconds`, a "don't ask again" rule under the request's ID (docs/SSH-KEYS.md, docs/SIGNING.md). `sign-revoke` also ends the rule made by that request's approval and the rule that approved it (`rule`), each with the grants it approved; the audit row names the rules that were live (`rules_ended=`) |
 | `ssh-standing-revoke`, rule ID (0.24.0) | none | the key's target fields, `rule_id, host, enrollment, address, max_ttl_seconds, max_signatures, expires_at`, and for a signing rule `signatures_per_hour` | `{ok}`; the rule and the grants it approved end; 409 when the rule is not live |
 | `ssh-key-create`, new set ID (32 lower-case hex) | `service_id, set_slug, set_title, scheme` (`ssh-ed25519` or `ssh-ecdsa-p256`), `source` (`generate` or `import`), `comment, handout`; for import also `attempt_id, enc, ciphertext` | target fields of the new set (`kind` `ssh-key`, `revision` 0), `scheme, source, attempt_id, recipient` (empty for a generated key), `public_key, fingerprint, authorized_key, comment, handout, result_revision` (0) | `{set_id, path, scheme, public_key, fingerprint, authorized_key, comment, handout}` |
 | `ssh-key-handout`, set ID | `handout` (must differ from the current value) | target fields, `fingerprint, old_handout, handout` | `{ok}`; turning it off ends hand-out requests that are waiting or approved and not collected |
@@ -2896,8 +2978,8 @@ key (400 otherwise; the page replaces the value with an `import` of the one name
 upload tickets (`aqmas set ...`) are refused for it. `secret-create` uploads the form-edit
 packet below with `operation` `import` and exactly one entry, sealed for the new set ID
 with the commitment over revision 0; one tap creates the set, the marker and revision 1.
-`note` is one line of at most 200 bytes without control characters; `url` is empty or an
-`http(s)` URL of at most 300 bytes with a host and no credentials. Both are public
+`note` is one line of at most 200 bytes of plain text ("Plain text" at the top); `url` is
+empty or an `http(s)` URL of at most 300 bytes with a host and no credentials. Both are public
 metadata and are signed. `secret-convert` marks an env set that has exactly one key (409
 otherwise); the stored value, the path and the revision stay. There is no way back in this
 release (create an env set instead).
@@ -2927,6 +3009,9 @@ the algorithm and **this key's** public blob, with nothing after it. Anything el
 the key is not a signing oracle; `POST /v2/sign/requests` for such a key is 400 and names
 `aqmas ssh-agent`. A private key is a signing key or an SSH key, never both: creating
 either with a key the broker already holds as the other (binned items included) is 409.
+A key is also held under one scheme only: `signer-create` with a key the broker already holds
+under another signing scheme (`ed25519` and `ed25519-sha256`, say) is 409, binned items
+included.
 The key is generated by the broker or parsed from the sealed import
 packet (`{"private_key": text}`, purpose `signer-import`: an unencrypted OpenSSH, PKCS#8 or
 SEC1 PEM, or a hex seed). `comment` is 1 to 100 printable ASCII characters without a space
@@ -3168,7 +3253,8 @@ upgrade, from the first start of 0.24.0. Then matching requests are pending requ
   `params` = the compact JSON of `{kind, key, org_id, organisation, what, seconds}`; 409 when
   the setting is not on in its policy. `POST /api/ui/auto-approvals/renew {challenge_id,
   assertion}` → `{ok}`, re-checked against the policy in the transaction; audited
-  `auto_approval_renew`.
+  `auto_approval_renew` and announced on ntfy with the time it now ends (`aqmas: automatic
+  approval renewed until 2026-12-25 20:40 UTC [ref ABC123]: exec template uptime`).
 * `POST /api/ui/auto-approvals/off {id}` → `{ok}`, no tap (it only takes access away; the
   owner or an approver of the setting's organisation); 409 when it lapsed or is off already
   (one with no time limit yet, listed `live` with `expires_at` 0, gets one and is turned off).
@@ -3505,7 +3591,7 @@ the same fields as the approval card. Per kind (all have `facts.host`, `facts.de
 | `ssh` | target {name, high_risk, max_ttl_seconds, `not_address_bound` (only when true: a target with `source_address = false`)}, login_user, login_is_root, ttl_seconds, cert_profile (`no-source-address;…` for such a target) | — | — |
 | `exec` | target {name, high_risk}, login_user, login_is_root, ttl_seconds (60) | command: the canonical argv text the owner signs (a compact JSON array, as in the `argv` canonical key); bound: true; `parsed`: {argv, cwd, env, stdin_bytes, stdin_sha256 (never stdin itself), flags, tier, template, template_revision, analysis (the signed findings, 0.18.0)}; command and parsed both group `commands` | — |
 | `cloudflare` | scope, scope_params, mode, risk, ttl_seconds, indefinite | — | — |
-| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; group `cloudflare-bodies`; at most 16 KiB, else left out and named in `truncated`). Never the body itself | — |
+| `cf-write` | grant_scope, refused, refusal, upstream_status | method, path, query, route (the matched template), body_sha256, body_size, and `fields`: only the allow-listed fields of that route (`cfproxy.vetAllow`; at most 16 KiB, else left out and named in `truncated`). `fields` and `body_sha256` are group `cloudflare-bodies`: both are `"[withheld]"` when a scope withholds it. Never the body itself | — |
 | `bastion` | level, ttl_seconds, sealed | — | — |
 | `setup` | task | params | — |
 | `env-release` | path (group `paths`), item_kind, revision, key_names (group `key-names`), mode, ttl_seconds, indefinite | — | — |
@@ -3590,7 +3676,12 @@ older than their scope's retention are deleted hourly; the file is vacuumed dail
 `cost_unknown` (0 or 1, added to older databases at start, with a partial index on the rows
 where it is 1) marks a call whose model had no price:
 its `cost_microusd` is 0 but not its cost, and it never reaches `spend`. `skip_reason` `price`:
-the cost would be unknown and a cap or a replay's cost limit applies.
+the cost would be unknown and a cap or a replay's cost limit applies. An attempt that may have
+reached the provider and brought back no answer (outcome `timeout`, or `http` after a
+connection carried the request) reports no token counts, and the provider may have billed it:
+its `cost_microusd` is an upper bound at the model's price, one input token for every byte of
+the request body plus the call's whole `max_tokens` / `max_output_tokens` as output, with the
+token columns left 0. It is in `spend`, so a cap and a replay's cost limit count it.
 
 ## Operator commands (on the bastion, as the vetting service's user)
 
@@ -3648,7 +3739,9 @@ older service sends none of them (and never calls a cloud vetter without a confi
 
 * `GET /api/ui/vetting` → `{configured, enabled, reachable, health, scopes:[ScopeSetting +
   "default": bool], caps:{provider: usd}, groups, vetters, kinds, dropped, builtin_prices}`
-  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form). `configured` is
+  (`builtin_prices`: `vetapi.BuiltinPrices`, also when not configured, for the setup form;
+  `dropped`: events the broker did not hand over since it started, because its queue was full or
+  because a host's Cloudflare writes were over the per-host bound, LLM-VETTING.md §4). `configured` is
   false without `[vetting] socket`; then every other route answers 409. Archived organisations
   are listed (and pushed to the service) with `archived: true`: their data keeps its retention
   and can be purged.
@@ -4016,7 +4109,9 @@ in whole minutes and only when not high risk. Deny: `repositories` `[]`, `level`
 and standing revoke sign the approved values (`repositories`, `level`, `caps` as granted,
 `ttl_seconds` the granted TTL, `high_risk` of the granted access, `beyond_soft_cap` from that
 TTL) with `standing_seconds` 0; standing revoke adds `standing_until` (ms). Revoke ends the grant,
-its rule and the grants the rule approved; standing revoke ends the rule and the grants it
+its rule and the grants the rule approved; revoking a grant that a rule approved also ends that
+rule and the other grants it approved (the audit row adds `rule_ended=`; the same for
+`forgejo-revoke` and `linear-revoke`); standing revoke ends the rule and the grants it
 approved, not the grant it came with. The reason is never signed.
 
 Example (`github-approve`; the owner kept one of two repositories; IDs shortened with `…`):
@@ -4035,10 +4130,15 @@ Example (`github-approve`; the owner kept one of two repositories; IDs shortened
 `vault_github_approve|deny|revoke|standing_revoke|create|replace|bounds|check` (owner;
 `check` is "Check again", no tap),
 `github_end` (host), `github_write` (every forwarded write: grant, method, host, route,
-repositories, status, ref updates), `github_call_refused` (a write the proxy refused). Pushes: a
+repositories, status, ref updates), `github_call_refused` (a write the proxy refused). The
+detail of the last two is one line of plain text: a character of the caller's path or names
+that is not ("Plain text" at the top) is written as `⟨U+XXXX⟩`. Pushes: a
 new request `aqmas: build-1 wants GitHub write on acme-dev/web (+1) [ref ABC123]` (`+ approve,
-admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges and
-approvals `aqmas: build-1 pushed acme-dev/web refs/heads/fix-42 [ref ABC123]`; a token within
+admin` and `HIGH RISK` when so); decisions as for other Vault actions; pushes, merges (also a
+pull request set to merge automatically or queued to merge) and approvals `aqmas: build-1
+pushed [ref ABC123]: acme-dev/web refs/heads/fix-42 new 1a2b3c4`, `aqmas: build-1 merged [ref
+ABC123]: acme-dev/web pulls/7/merge` (the host, what it did and the Ref whole; the
+repositories and the detail after them, shortened if long; GITHUB.md §3.2); a token within
 ten days of its expiry, or expired at most three days ago, `aqmas: the GitHub main token of
 personal/github/owner expires in 4 days (4 Dec 2026): make a new one and Replace it in the
 Vault` (title `aqmas: GitHub token`, link `/#/vault/SET_ID`), from 09:00 broker local time, at
@@ -4084,8 +4184,8 @@ cleared when the version changed. Informational only: nothing is decided by them
 * `POST /v1/fleet/checkin {version, os, arch, install, autoupgrade, result?}` → 200
   `{mode, version?, asset?, sha256?, interval_seconds, note?}`. `result` is `{outcome:
   "upgraded"|"failed", from, to, error?}` after an automatic attempt; `error` is stored as one
-  line of at most 500 bytes with control and bidi characters replaced. `mode` is `off` or
-  `follow`. With `follow` and a verified release record (`latest.json`, what
+  line of at most 500 bytes with control, format and invisible characters replaced. `mode` is
+  `off` or `follow`. With `follow` and a verified release record (`latest.json`, what
   `/v1/releases/latest` serves), `version` is that record's release and `asset`/`sha256` name
   this platform's build and its verified digest (`sha256` is empty when the record has none
   for it, for example `aqmas-darwin-amd64` in a record without `SHA256SUMS.extra`, or
@@ -4192,8 +4292,8 @@ Agent API:
   `POST /v2/forgejo/grants/{grant}/end`.
 * `POST /v2/forgejo/issues` `FJIssueIn` → `FJIssue` (pending). The broker appends the footer
   `fjaccess.Footer(host, ref)`; 400 for the form (title one line ≤ 255 characters, body ≤ 64
-  KiB with the footer, ≤ 10 distinct labels, no control characters but newline and tab, no
-  bidirectional controls), 403 when the item's `issues` bound is off or the repository is
+  KiB with the footer, ≤ 10 distinct labels, all plain text ("Plain text" at the top: newline
+  and tab in the body only; the refusal names the character), 403 when the item's `issues` bound is off or the repository is
   outside its patterns, 429 past 10 an hour.
 * `GET /v2/forgejo/issues/{id}[?wait=25s]` → `FJIssue`: `pending`; `approved` while it is
   being filed; `filed` with `number` and `url`; `failed` with `error` (Forgejo's answer, for
@@ -4492,7 +4592,8 @@ the raw key.
   max_ttl_seconds, max_uses, operations, organisations, projects, resources}`; every list 1 to
   32 names, each in the launcher's ceiling; `max_ttl_seconds` 60 up to the ceiling's;
   `max_uses` 1 up to the ceiling's; `max_grants_per_hour` 1 to 600; `duration_seconds` 60 to
-  86400; 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
+  `ttl.auto_approval_hours` in seconds (86400 unless set, at most 2592000; the page offers up
+  to 86400); 400 otherwise; the broker sorts the lists). 409 when the item is no longer waiting
   (or, for `automatic-on`, the launcher is not active), and for an approval when the host's
   enrolment ended, the launcher was revoked, the workload ended, the grant no longer fits the
   ceiling or the admission, or (0.24.0) a launcher's project is not a project tag on a live
@@ -4572,7 +4673,7 @@ organisations (404 otherwise, and during a migration).
   answer); 409 when the subtree has more than 20,000 nodes. `limit` (default 200, at most 1000)
   and `before` page `audit`; one read carries about 1 MiB of entries at most (at least one), so
   page on from the last `id` returned. Each read is audited (`tree_read`). 429 `rate_limited`
-  past 60 reads and read requests a minute from one host.
+  past 60 reads, read requests and write proposals a minute from one host.
 * `POST /v2/tree/requests` `TreeReadIn {path, ttl_seconds?, reason}` → 201 `TreeRequest`
   (`kind` `read`). `ttl_seconds` 0 means 3600; otherwise `[ttl] min_seconds` to 86400 and at most
   the host class's `max_seconds`. 404 when the path does not exist for this host. Approved at
@@ -4580,7 +4681,10 @@ organisations (404 otherwise, and during a migration).
   address covers the path and its grant is at least this long, and the rule has been armed by
   the owner's tap since the broker started (a restart or Close all pauses every rule:
   `rule_paused` on the rule's own request); otherwise `pending` and announced (push kind
-  `tree-read`). 429 when the host has five requests pending (all kinds), or past the rate above.
+  `tree-read`). A rule holds one live grant per path: a repeat for a path it already approved
+  answers 201 with that grant (the same `id`), renewed to `ttl_seconds` from now when it would
+  end sooner. 429 when the host has five requests pending (all kinds), past the rate above, or
+  when the rule that would approve the request already holds 16 live grants (no card is made).
 * `POST /v2/tree/writes` `TreeWriteIn {writes: [{path, value, old?}], reason}` → 201
   `TreeRequest` (`kind` `write`, `writes` the batch as `{action, new, old, path, revision}`,
   sorted by path). 1 to 16 writes, each path once; `value` and `old` are `true`, `false`, a
@@ -4591,15 +4695,20 @@ organisations (404 otherwise, and during a migration).
   the one asked for; 400 when a number is below the path's floor or not a whole minute, when
   a creation's title is not the new item's name (the path's segment before `title`), or
   when the organisation's policy, its approval windows or an item's bounds would not be valid
-  after the batch. Announced (push kind `tree-write`). There is no rule for writes.
+  after the batch. Announced (push kind `tree-write`). There is no rule for writes. A refusal's
+  message names a setting's current value only when a live read grant of this host and
+  address covers the path; every refused proposal is audited (`tree_write_refused`, object
+  `host:NAME`: the status, the code and the paths). 429 `rate_limited` past the rate above,
+  which proposals share with reads and read requests.
 * `GET /v2/tree/requests` → `TreeRequests {requests}`: this host's pending requests and live
   read grants. `GET /v2/tree/requests/{id}[?wait=25]` → `TreeRequest` (long-poll while pending;
   another host's request is 404). Statuses: `pending`, `approved` (read), `applied` (write),
   `denied` (with `owner_note` when the owner gave a reason), `expired`, `cancelled`, `revoked`
   (read grant ended), `stale` (write that could no longer apply; `note` says why).
 * `POST /v2/tree/requests/{id}/cancel` withdraws a pending request (409 otherwise).
-  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now (409 when
-  nothing is live). Neither needs the owner.
+  `POST /v2/tree/requests/{id}/end` ends this host's live read grant and its rule now, and with
+  a rule every live grant it approved (409 when nothing is live); for a grant a rule approved
+  it ends that grant only. Neither needs the owner.
 
 `TreeRequest`: `id, ref, kind, status, host, enrollment, address, reason, created, expires,
 decided?`; for a read `path, ttl_seconds` (asked), once approved `grant_seconds, until,
@@ -4609,20 +4718,29 @@ all) and `rule` (the rule that approved it without a card); for a write
 
 ## Web API (owner session)
 
-* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`.
+The session must be the owner's on all four routes. For the session of a person who only
+approves for an organisation, `GET /api/ui/tree` answers the empty view and `challenge`,
+`decide` and `revoke` answer 403: the view and the revocation span every host and
+organisation.
+
+* `GET /api/ui/tree` → `TreeView {pending, live, max_rule_seconds}`. `live` lists every live
+  read grant and rule the owner approved, without a limit, then the grants rules approved
+  (`rule` set; the newest 500).
 * `POST /api/ui/tree/challenge` `{action, id, ttl_seconds?, standing_seconds?}` →
   `ChallengeResponse`. `action` `read-approve`, `read-deny`, `write-approve`, `write-deny`. For
   `read-approve`: `ttl_seconds` 1 to what was asked, `standing_seconds` 0 or at least
-  `ttl_seconds` and at most `max_rule_seconds` (the smaller of a day and the class's
-  `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
+  `ttl_seconds` and at most `max_rule_seconds` (the smaller of `ttl.rule_max_hours`, a day
+  unless set, and the class's `max_standing_hours`). A write takes neither (400). 409 when the request is no longer waiting
   or the host's enrolment ended; for `write-approve`, 409 when any value or revision changed
   since the proposal, and the batch becomes `stale`.
 * `POST /api/ui/tree/decide` `DecideRequest {challenge_id, assertion, note?}` → the decided
   `TreeRequest`. The signer must be the owner; the record is derived again from the store and
   must equal the signed one; for a write every value and revision is checked again and every
   change applied in the same transaction, or none (409, `stale`). `note` only with a refusal.
-* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule. Session
-  only.
+* `POST /api/ui/tree/revoke` `{id}` → `TreeView`: ends a live read grant and its rule, and with
+  a rule every live grant it approved, listed or not. For a grant a rule approved (`rule`
+  set) it also ends that rule and the other grants the rule approved, not the grant the rule
+  came with. The owner's session, no passkey.
 
 ## Canonical text (object `tree`, version 1)
 
@@ -4630,7 +4748,9 @@ Keys: the common ones and `params`, the compact JSON of the record (encoding/jso
 alphabetical order, no HTML escaping) whose `request` equals `id`:
 
 * `read-approve`, `read-deny`: `{address, enrollment, host, path, request, standing_seconds,
-  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 86400, always 0 for a
+  ttl_seconds}`. `ttl_seconds` 1 to 86400; `standing_seconds` 0 to 2592000 (what the text's
+  own check and the page accept: `ttl.rule_max_hours` at its highest; the broker holds an
+  approval to `max_rule_seconds`, 86400 unless the configuration allows more), always 0 for a
   refusal (which signs the length that was asked).
 * `write-approve`, `write-deny`: `{address, enrollment, host, request, writes}`; each write
   `{action, new, old, path, revision}` with `action` one of `fleet:off`, `org_policy:replace`,
@@ -4659,5 +4779,6 @@ with `via=tree:ID`.
 
 `tree_read_request`, `tree_auto_approve`, `tree_read_approve`, `tree_read_deny`, `tree_read`,
 `tree_end`, `tree_revoke`, `tree_cancel`, `tree_write_request`, `tree_write_approve`,
-`tree_write_deny`, `tree_write_stale` (object `tree:ID`), plus the applied actions' own entries.
+`tree_write_deny`, `tree_write_stale` (object `tree:ID`), `tree_write_refused` (a proposal
+refused before a card; object `host:NAME`), plus the applied actions' own entries.
 New requests are announced (push kinds `tree-read`, `tree-write`); decisions go to ntfy.

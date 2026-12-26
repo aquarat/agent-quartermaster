@@ -83,7 +83,9 @@ service; nothing there is granted to a host.
   and can add, rename and remove them; rename and remove are passkey-signed actions with their
   own canonical text (API.md), every change is audited and pushed to ntfy, and the **last
   passkey can never be removed** (server-enforced): losing them all means a new enroll code on
-  the bastion. Removing a passkey ends its web sessions.
+  the bastion. Removing a passkey ends its web sessions; **Sign out everywhere** (Settings →
+  Sessions) ends every web session at once, with a session alone, since it only takes access
+  away (decision `decisions/261224-202043-01-sign-out-everywhere.md`).
 - **Host identity:** each fleet host enrolls once (`aqmas enroll`): it generates an ECDSA P-256
   client key, aqmasd issues a client certificate (`clientAuth` EKU, `client_cert_days`, default
   730) from its internal CA after the owner approves the enrollment in the web UI (the card shows

@@ -79,7 +79,7 @@ func checkWhy(why string) (string, error) {
 		return "", &UsageError{Msg: fmt.Sprintf("--why is longer than %d bytes", MaxReasonLen)}
 	}
 	if !utf8.ValidString(why) || sanitize(why) != why {
-		return "", &UsageError{Msg: "--why must be plain single-line text"}
+		return "", &UsageError{Msg: "--why must be plain single-line text" + whyNote(why)}
 	}
 	return why, nil
 }

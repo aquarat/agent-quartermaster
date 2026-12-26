@@ -147,6 +147,8 @@ export interface Api {
   loginFinish(challengeId: string | undefined, assertion: unknown): Promise<unknown>;
   /** Ends this browser session (and its approval windows and held vault values). */
   logout(): Promise<unknown>;
+  /** POST /api/ui/logout/all: ends every session, this one included ("Sign out everywhere"). */
+  logoutAll?(): Promise<{ ok: boolean; sessions?: number }>;
   registerBegin(body: { enroll_code?: string; challenge_id?: string; assertion?: unknown }): Promise<BeginResponse>;
   /** `name`: the nickname (omitted = the server names it after the authenticator). */
   registerFinish(challengeId: string | undefined, credential: unknown, name?: string): Promise<unknown>;
@@ -274,6 +276,7 @@ export function createApi(opts: ApiOptions = {}): Api {
     },
     loginBegin: () => call<BeginResponse>("POST", "/api/ui/login/begin", {}),
     logout: () => call<unknown>("POST", "/api/ui/logout", {}),
+    logoutAll: () => call("POST", "/api/ui/logout/all", {}),
     loginFinish: (challengeId, assertion) =>
       call<unknown>("POST", "/api/ui/login/finish", challengeId ? { challenge_id: challengeId, assertion } : { assertion }),
     registerBegin: (body) => call<BeginResponse>("POST", "/api/ui/passkeys/register/begin", body),

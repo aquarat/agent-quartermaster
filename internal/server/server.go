@@ -102,6 +102,11 @@ type Server struct {
 	// keyscan reads an SSH target's host key for a proposal's review (targetproposals.go);
 	// nil: the real one. Tests replace it.
 	keyscan func(ctx context.Context, address string, port int, algos []string) (ssh.PublicKey, error)
+	// configReads remembers which session was handed which version of the configuration
+	// file, so each is audited once (configproposal.go).
+	configReads configReadLog
+	// hostKeys limits the host-key reads a session asks for in Setup (setup.go).
+	hostKeys hostKeyReads
 	// bastionOn: the bastion tables exist and the bastion endpoints serve (normal serving
 	// only: never during a cutover, a seal import, a migration or recovery).
 	bastionOn bool

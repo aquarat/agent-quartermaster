@@ -68,6 +68,38 @@ func TestFormerlyDeniedCallRequestedAndMade(t *testing.T) {
 	}
 }
 
+// The response redaction applies to a cf.call grant as to every grant (docs/CLOUDFLARE.md 2.2,
+// 3.3): a credential call is made, and a secret answered in a field of the global set comes
+// back redacted, so nobody holds it; one answered under another name, or as a bare value,
+// comes through.
+func TestCallGrantAnswerKeepsRedaction(t *testing.T) {
+	h := newHarness(t)
+	st := "/accounts/" + acct + "/access/service_tokens"
+	h.grant("S", api.CFScopeCall, callParams("POST", st))
+	h.cf.result("POST "+st, map[string]any{"id": "st1", "client_id": "cid.access", "client_secret": "SERVICE-SECRET"})
+	r := h.call("POST", st, map[string]any{"name": "ci"}, g("S"))
+	expect(t, r, 200, "")
+	if b := r.Body.String(); h.cf.count("POST", st) != 1 || strings.Contains(b, "SERVICE-SECRET") || !strings.Contains(b, RedactedMarker) || !strings.Contains(b, "cid.access") {
+		t.Fatalf("service token (upstream %d): %s", h.cf.count("POST", st), b)
+	}
+	tok := "/user/tokens"
+	h.grant("T", api.CFScopeCall, callParams("POST", tok))
+	h.cf.result("POST "+tok, map[string]any{"id": "t1", "value": "TOKEN-VALUE"})
+	r = h.call("POST", tok, map[string]any{"name": "ci"}, g("T"))
+	expect(t, r, 200, "")
+	if b := r.Body.String(); !strings.Contains(b, "TOKEN-VALUE") {
+		t.Fatalf("API token: %s", b)
+	}
+	run := "/accounts/" + acct + "/cfd_tunnel/" + tunHome + "/token"
+	h.grant("R", api.CFScopeCall, callParams("GET", run))
+	h.cf.result("GET "+run, "RUN-TOKEN-VALUE")
+	r = h.call("GET", run, nil, g("R"))
+	expect(t, r, 200, "")
+	if b := r.Body.String(); !strings.Contains(b, "RUN-TOKEN-VALUE") {
+		t.Fatalf("tunnel run token: %s", b)
+	}
+}
+
 func TestCallGrantKeepsGuardRails(t *testing.T) {
 	h := newHarness(t)
 	apps := "/accounts/" + acct + "/access/apps"

@@ -263,6 +263,9 @@ keep it, not raise it), but rules and the card stop at the ceiling (decision
 address, item revision, repositories covered by the approved ones, a level not above, capabilities
 a subset and a TTL within the approved one. It keeps the item's bucket open while it lives
 (BUCKETS.md §5); after a restart the first matching request is a card whose tap re-arms it.
+It ends at its time, on its own Revoke, and when the owner revokes the grant it came with or a
+grant it approved (the other grants it approved end too; Forgejo and Linear items alike). A
+grant the host ends itself leaves the rule.
 Batches and approval windows never decide GitHub requests.
 
 Bounds, signed at `github-create` and changed by `github-bounds` (one tap, revision bump that
@@ -376,7 +379,22 @@ On the agent listener (mTLS required), like `/cf/client/v4/`. aqmasd:
 7. audits writes (`github_write`: grant, method, host, route template, repositories, status, and
    for a push its ref updates) as soon as GitHub has answered, before the answer is passed on (a
    write that cannot be audited is announced to the owner), and pushes a notice for pushes, merges
-   and approvals; reads are logged, not audited. Never logged: the token, bodies.
+   and approvals; reads are logged, not audited. Never logged: the token, bodies. The notice
+   is decided by the rule that recognises the call, not by the text of the route (decision
+   `261224-203244-01-github-write-notices.md`): a push (`git-receive-pack`); a merge (`PUT
+   pulls/{n}/merge` and `POST merges` over REST, by whatever write method; `mergePullRequest`
+   and `mergeBranch` over GraphQL); a pull request set to merge with no further call
+   (`enablePullRequestAutoMerge`, `enqueuePullRequest`); an approving review. It is sent when
+   GitHub answers with a status below 300; a git or GraphQL answer can still report a refusal
+   inside such an answer, which aqmasd does not read. The text is the host, what it did and
+   the Ref of the grant's request, then the repositories and the detail: `aqmas: build-1
+   merged [ref ABC123]: acme-dev/web pulls/7/merge`. A REST pull request merge adds
+   `pulls/{n}/merge` to its audit row, whose route template reads `pulls/…`. The audit row of
+   a GraphQL mutation names every mutation the operation runs, those spread from a fragment
+   included. The route's
+   first word and a push's object names are the caller's text: an audit row (`github_write`,
+   `github_call_refused`) is one line with every control, format or invisible character of it
+   written as `⟨U+XXXX⟩`, and a notice has a space for each (`docs/API.md` "Plain text").
 
 Refusals have GitHub's error shape (`{"message":"aqmas no_grant: …","documentation_url":""}`) so
 `gh` and `git` print them.
@@ -417,8 +435,30 @@ level and capabilities; a call that maps to nothing is refused.
   wherever `protection` follows the first segment of the branch's name. An encoded slash
   anywhere else, and on `github.com` and `uploads.github.com`, is refused (400 `bad_path`).
 * **REST under `/repos/{owner}/{repo}/...`** (and `/repositories/{id}/...`, mapped to the name
-  through a cached lookup): the repository is the path's. GET/HEAD need `read`, other methods
-  `write`, except the capability routes: reading `hooks` (with their deliveries), deploy `keys`,
+  through a cached lookup): the repository is the path's. GET/HEAD need `read`, on any route:
+  a read the catalogue has no rule for is a read of the repository. Other methods need `write`
+  and pass **only on a route and method the catalogue knows** (decision `261224-202332-01`):
+  the capability routes below, the routes decided on their body, and a closed list of plain
+  writes (`plainWrites` in `rest.go`, one line per route with its methods): issues with their
+  comments, assignees, labels, locks and reactions; labels and milestones; pull requests
+  (update, merge, `update-branch`, requested reviewers, review comments and replies, updating,
+  deleting and dismissing a review); commit comments and statuses, `merges`,
+  `branches/{branch}/rename`; git blobs, commits, tags, trees and refs; `PUT|DELETE
+  contents/...`; releases, their assets and generated notes; check runs and suites; code
+  scanning, secret scanning and Dependabot alerts, code scanning analyses and SARIF uploads,
+  dependency snapshots, security advisories and attestations; the owner's `subscription` to
+  the repository and its `notifications`. In the list a number must be a number (`issues/{n}`
+  does not match `issues/anything`). Any other write under a repository is refused (403
+  `refused`), as a GraphQL mutation outside the table is, because its body would be passed on
+  unread: a route GitHub adds later, another method on a known route (`POST` or `PATCH` on
+  `contents/...`, `PUT` on `codespaces`, `POST` on `compare/...`), a route word with a suffix
+  or an escape left in it (`issues.json`), and routes left off the list because they reach
+  beyond `write` on the repository (`security-advisories/{id}/forks` creates a repository;
+  `secret-scanning/push-protection-bypasses`; `check-suites/preferences`). One listed route
+  writes outside the path's repository: `pulls/{n}/update-branch` merges the base branch into
+  the pull request's head branch, which is in a fork when the head is one; like the GraphQL
+  `updatePullRequestBranch` it is attributed to the base repository alone. The capability
+  routes: reading `hooks` (with their deliveries), deploy `keys`,
   `collaborators`, `invitations`, `teams` and `actions/runners` → `admin` even for GET;
   settings (`PATCH /repos/{o}/{r}`), visibility and
   archiving, `hooks`, `keys`, `collaborators`, `invitations`, `branches/{branch}/protection`
@@ -439,7 +479,14 @@ level and capabilities; a call that maps to nothing is refused.
   `organization` or the owner's login, and `name` or the same name) is a repository the call
   touches, so the grant must name it; `POST generate` (from a template) → `create` with the new
   name. Sub-issue changes name the issue by a global ID aqmas cannot attribute and are refused
-  (use the GraphQL mutations with node IDs). **Fork network**: `compare/{base}...{head}` (and a
+  (use the GraphQL mutations with node IDs). Issue dependency changes (any write under
+  `issues/{n}/dependencies/`) name the blocking issue the same way and are refused, as the
+  GraphQL `addBlockedBy` and `removeBlockedBy` are. A CodeQL variant analysis
+  (`code-scanning/codeql/variant-analyses`) runs a query over the repositories its body names
+  and keeps their results under the repository in the path: any write there is refused, and
+  reading one repository's result (`.../variant-analyses/{id}/repos/{owner}/{repo}`) touches
+  that repository too, so the grant must name it (decision `261224-201847-01`).
+  **Fork network**: `compare/{base}...{head}` (and a
   single ref, `compare/{ref}`) touches the repository a side names as `OWNER:REPO:BRANCH`; a
   side `OWNER:BRANCH` of another owner names a fork aqmas cannot attribute and is refused.
   `POST pulls` (body read): a `head` `OWNER:BRANCH` of another owner needs `head_repo`, which the
@@ -488,7 +535,10 @@ level and capabilities; a call that maps to nothing is refused.
   `repo:`". So `repo:acme/web OR fix` and `(repo:acme/web OR fix) is:open` are not limited,
   and `( fix OR repo:acme/api ) repo:acme/web` is. A limited issue, repository, code or
   commit search needs `read` on **every** repository a `repo:` qualifier names, inside groups
-  too; user
+  too. Each name is resolved to the repository's current name (`Resolver.Canonical`, as for
+  git and GraphQL: GitHub may answer an old name with the repository it moved to), so the
+  search touches both names; a name that does not resolve is refused, and a search may name
+  at most 16 (decision `261224-202935-01`). User
   and topic search need `account` whatever the qualifiers (`repo:` does not limit them);
   otherwise issue and repository search need `account`, and **code and commit search are
   refused** (they return repository content). Anything else is refused.
@@ -512,7 +562,8 @@ level and capabilities; a call that maps to nothing is refused.
   `Resolver.Canonical`, since GitHub serves an old name from the repository it moved to: the
   call touches both names; a name that does not resolve is refused): `info/refs?service=git-upload-pack`
   and `git-upload-pack` → `read`; `git-receive-pack` → `write`. **LFS** batch: `download` →
-  `read`, `upload` → `write`; locks → `write`. Other `github.com` paths (the website) are refused.
+  `read`, `upload` → `write`; locks → `write`. A repository's `archive/...`, `raw/...` and
+  `releases/download/...` (GET/HEAD) → `read`. Other `github.com` paths (the website) are refused.
 * **GraphQL `POST api.github.com/graphql`**, parsed against an embedded copy of GitHub's public
   schema (octokit/graphql-schema, MIT). Before validation the document's size after expanding
   fragments (memoised, so a fragment bomb costs linear time) is limited to 2000 selections and
@@ -675,7 +726,7 @@ level and capabilities; a call that maps to nothing is refused.
     own definitions. `__schema`, a lookup beside any other field, and `__type` anywhere but
     the top of a query are refused.
   * ID resolution is one `nodes(ids:)` query (`ghscope.NodesQuery`, read with
-    `ghscope.ParseNodes`) with the main token, cached for 10 minutes; it resolves every node type
+    `ghscope.ParseNodes`) with the main token, cached for one minute; it resolves every node type
     the mutation table accepts (repository-scoped types by their repository, labels, milestones,
     refs, checks, deployments and their statuses, releases and assets, review threads, discussion
     comments, commits, trees, tags, workflow runs, linked branches, rulesets by their source,
@@ -684,7 +735,11 @@ level and capabilities; a call that maps to nothing is refused.
     releases.
 * **Accepted residual.** What an own object returns as its own data is read in full, and some of
   it can mention other repositories: titles and numbers of cross-referenced issues (identity
-  fields), REST timelines, sub-issue lists and parents of a granted repository's issues, issue
+  fields), REST timelines, sub-issue lists, dependency lists (`issues/{n}/dependencies/...`:
+  the issues that block one or that it blocks, where someone other than the host made the
+  link) and parents of a granted repository's issues, the summary of a CodeQL variant analysis
+  the owner started with the granted repository as its controller (the names and result counts
+  of the repositories it ran over), issue
   search results with `account` (REST returns their bodies), notifications and `/issues` with
   `account`, and with `account` the metadata of every repository in an owner's repository
   list (descriptions, topics, language sizes, dates and counts say something about a
@@ -698,8 +753,14 @@ level and capabilities; a call that maps to nothing is refused.
 ### 3.4 Pushes and workflow files
 
 A push's body starts with its ref updates; aqmasd reads them (bounded) for the audit row and the
-notice (`aqmas: build-1 pushed acme-dev/web refs/heads/fix-42`). It does not unpack the pack (a
-thin pack refers to objects only GitHub has). Workflow-file changes are kept behind the
+notice (`aqmas: build-1 pushed [ref ABC123]: acme-dev/web refs/heads/fix-42 new 1a2b3c4`). It does not unpack the pack (a
+thin pack refers to objects only GitHub has). The detail is what the host sent, read as GitHub
+will read it (decision `261224-204016-01-github-push-detail.md`): a gzip-coded body is
+inflated first, and any other `Content-Encoding` on a push is refused (400). When the list
+was not read to its end (more ref updates than the first 64 KiB hold, or a body that is not a
+push's), the detail ends in `(ref updates not read in full)`, so an empty or short list is
+never taken for the whole push. Whether GitHub accepted each update is not in it: git reports
+a refused ref inside a 200 answer, which aqmasd does not read. Workflow-file changes are kept behind the
 `workflows` capability by **GitHub**: other grants use the main token, which lacks the `workflow`
 scope, and GitHub refuses such a push ("refusing to allow a Personal Access Token to create or
 update workflow ... without `workflow` scope"). That enforcement costs one optional second token
@@ -745,7 +806,10 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
 * **Mis-attribution in the proxy** is the main design risk: a route or GraphQL field reaching a
   repository the grant does not cover. Hence attribution by path for REST and git, a schema and
   identity-only traversal for GraphQL, resolution of every mutation ID, and refusal of anything
-  unattributable or unknown. One route is attributed by a query parameter alone (an
+  unattributable or unknown (a GraphQL field or mutation outside the schema and the table, a
+  REST write under a repository outside the list of §3.3; REST reads under a repository are
+  the exception: an unknown one is a read of that repository). One route is attributed by a
+  query parameter alone (an
   attachment's `repository_id`, §3.3): there the query is exactly three known parameters,
   rebuilt for GitHub, and the body may only be the file's bytes, so that nothing else in the
   call can name another repository to GitHub. An encoded slash (`%2F`) is accepted only in
@@ -768,7 +832,9 @@ level, caps}, note}`. Discovery lists a `github` item with its login and bounds.
   and GitHub's workflow-scope refusal, an LFS batch endpoint. Served under `/{host}/...` so one fake
   stands for the three hosts.
 * `ghscope` tables: every rule, capability and level; path tricks; search; GraphQL vectors including
-  gh's own queries and traversal and mutation attacks. Encoded slashes (`encodedslash_test.go`):
+  gh's own queries and traversal and mutation attacks. REST writes under a repository
+  (`TestRESTWrites`): every listed route and method, and a table of writes that must be
+  refused. Encoded slashes (`encodedslash_test.go`):
   gh's own paths, the refusals, and every listed route, method and tail classified the same
   with `%2F` as with `/`.
 * Server: grant selection, address binding, 423 after restart and Reopen, revocation at the next

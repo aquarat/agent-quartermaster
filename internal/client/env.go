@@ -72,8 +72,11 @@ func (e *Env) now() time.Time {
 	return time.Now()
 }
 
+// logf prints one line on stderr. The line is sanitised whole, after formatting: many of its
+// arguments are the broker's words (paths, names, statuses), and none of them may move the
+// cursor, start a line of its own or hide in the terminal.
 func (e *Env) logf(format string, args ...any) {
-	fmt.Fprintf(e.Stderr, "aqmas: "+format+"\n", args...)
+	fmt.Fprintf(e.Stderr, "aqmas: %s\n", sanitize(fmt.Sprintf(format, args...)))
 }
 
 // authedClient loads the config, trust and client certificate and returns an mTLS API client.
