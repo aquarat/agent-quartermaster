@@ -40,6 +40,49 @@ those decisions in their "owner decisions" sections.
   rotated Turnstile secret), while an API token's `value` and a tunnel's run token come
   through; the documents and the page's text now say so and no longer send a service token
   to `cf.call`; passing such a secret through, or refusing the request, is left to the owner.
+## Forgejo: scope checks after the review of 0.27.0
+
+- `261224-202523-01-forgejo-ref-sources-by-lookup.md`: what a new branch, tag or release
+  starts from (`old_ref_name`, `old_branch_name`, `target`, `target_commitish`) must be a
+  branch or tag Forgejo confirms by name, and goes to Forgejo as its full name
+  (`refs/heads/NAME`, `refs/tags/NAME`; `old_branch_name` as `old_ref_name`); a name git could
+  read as a commit ID (4 or more hex digits, or ending in `-g` and hex digits) is refused
+  whatever exists. A contributor's decision; the full name in a release's target and the
+  refusal of hex-like names await the owner's confirmation.
+- `261224-202807-01-forgejo-account-card.md`: `account` keeps its routes (issue search,
+  notifications, activity feeds, tracked time) and its card no longer says "never the content
+  of repositories outside the grant": it says that these calls return issues, pull requests,
+  comments and commit messages of every repository the bot can read, and no files. Normal
+  risk as before. A contributor's decision; narrowing instead (a capability of its own, or
+  high risk) awaits the owner.
+- `261224-203121-01-forgejo-ids-outside-the-grant.md`: a repository or team named by ID
+  that the grant does not cover is refused with the answer for an ID Forgejo does not know,
+  and the refusal names nothing.
+- `261224-203121-02-forgejo-pull-files-until-an-empty-page.md`: the workflow-file check
+  before a merge reads the pull request's files until an empty page (one more lookup), not
+  until a page shorter than 50; at most 1000 files or 100 pages.
+## GitHub REST search: names resolved (after 0.27.0)
+
+- `261224-202935-01-github-rest-search-resolves-names.md`: a REST search limited by `repo:`
+  resolves each name as git and GraphQL do and touches the repository it moved to as well;
+  a name that does not resolve is refused; at most 16 names.
+
+## GitHub REST: writes under a repository, a closed list (after 0.27.0)
+
+- `261224-202332-01-github-rest-write-routes-listed.md`: under `/repos/{owner}/{repo}` (and
+  by ID) a write that no rule decides passes as a plain `write` only on a route and method in
+  a closed list (`plainWrites`: issues, pull requests, commits, git data, files, releases,
+  checks, security findings); any other is refused, as a GraphQL mutation outside the table
+  is, so a route GitHub adds, another method on a known route and a route word with a suffix
+  no longer pass with their bodies unread. Reads stay allowed by default. The capability
+  rules are unchanged; `pulls/{n}/update-branch` stays listed and is documented as reaching a
+  fork's head branch (for the owner to confirm, with the list itself).
+- `261224-201847-01-github-issue-dependencies-and-variant-analyses.md`: writes under
+  `issues/{n}/dependencies` (the blocking issue is named by an ID aqmas cannot attribute, as
+  for sub-issues) and under `code-scanning/codeql/variant-analyses` (the body names the
+  repositories a query runs over) are refused; a variant analysis result read by another
+  repository's name touches that repository too; reading dependency lists and an analysis'
+  summary stays a read of the path's repository (residual, for the owner to confirm).
 
 ## GitHub: settings by PATCH only, the push exemption on the git host only (0.27.0)
 

@@ -217,7 +217,7 @@ var catalogue = []entry{
 	op(get, "/repos/{o}/{r}/branch_protections/{rule}", repo()),
 	op(patch, "/repos/{o}/{r}/branch_protections/{rule}", repo(capAdmin)),
 	op(get, "/repos/{o}/{r}/branches", repo()),
-	opBody(post, "/repos/{o}/{r}/branches", fromRef("old_ref_name", "old_branch_name")),
+	opBody(post, "/repos/{o}/{r}/branches", newBranch),
 	op(del, "/repos/{o}/{r}/branches/{branch...}", repo()),
 	op(get, "/repos/{o}/{r}/branches/{branch...}", repo()),
 	op(patch, "/repos/{o}/{r}/branches/{branch...}", repo()),
